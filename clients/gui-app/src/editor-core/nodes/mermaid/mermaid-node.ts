@@ -1,7 +1,5 @@
 import { mergeAttributes, Node } from "@tiptap/core";
 import type { MarkdownToken, MarkdownParseHelpers } from "@tiptap/core";
-import { ReactNodeViewRenderer } from "@tiptap/react";
-import { MermaidNodeView } from "./mermaid-node-view";
 import {
   matchesFenceLanguage,
   renderFencedBlock,
@@ -92,19 +90,6 @@ export const MermaidNode = Node.create({
       }),
       ["pre", {}, ["code", { class: `language-${FENCE_LANGUAGE}` }, code]],
     ];
-  },
-
-  addNodeView() {
-    return ReactNodeViewRenderer(MermaidNodeView, {
-      // Atom NodeViews don't have editable content, but the React subtree
-      // contains a CodeMirror editor when the user opens the source panel.
-      // ProseMirror must not interpret focus / input events inside that
-      // subtree as doc mutations.
-      stopEvent: () => true,
-      // Let the NodeView handle its own DOM updates; ProseMirror's
-      // attribute-driven re-render through React is the source of truth.
-      ignoreMutation: () => true,
-    });
   },
 
   markdownTokenName: "code",

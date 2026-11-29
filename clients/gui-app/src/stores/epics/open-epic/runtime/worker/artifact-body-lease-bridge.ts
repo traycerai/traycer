@@ -25,7 +25,10 @@ import {
   NO_TRANSFER,
   takeBytesForTransfer,
 } from "@traycer-clients/shared/replica-runtime/worker/transferable-bytes";
-import type { ArtifactBodySeedMode } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ArtifactBodyReplaySource,
+  ArtifactBodySeedMode,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   RuntimeScheduler,
   RuntimeTimer,
@@ -54,6 +57,12 @@ export interface MainThreadBodyDocs {
     readonly docGuid: string | null;
     readonly seedMode: ArtifactBodySeedMode;
     readonly hostStateVector: string | null;
+    readonly remoteUpdates?: readonly Uint8Array[];
+    readonly replay?: {
+      readonly source: ArtifactBodyReplaySource;
+      readonly tail: readonly Uint8Array[];
+      readonly throughLocalSequence: number;
+    };
   }): void;
   /** The doc's current state, for handing back to the worker. */
   encode(docKey: string): Uint8Array;
@@ -152,16 +161,33 @@ export interface ArtifactBodyLeaseBridge {
     artifactId: string,
     retention: ArtifactBodyRetention,
   ): Promise<ArtifactBodyGrant>;
+  /** Install a replacement for a still-resident lane body, keeping its holders. */
+  refreshBody(
+    artifactId: string,
+    readDocGuid: (artifactId: string) => string | undefined,
+  ): void;
+  /** Retain each local edit until the worker accepts its exact dispatch. */
+  noteLocalEdit(
+    docKey: string,
+    docGuid: string | null,
+    sequence: number,
+    update: Uint8Array,
+  ): void;
+  confirmLocalEdit(docKey: string, sequence: number): void;
+  retireLocalEdits(docKey: string): void;
+  /** Buffer traffic emitted by the new observer before materialize returns. */
+  deferRefreshTraffic(
+    docKey: string,
+    docGuid: string,
+    traffic: BodyRefreshTraffic,
+  ): void;
   /**
    * Re-materialize every awaiting body whose room the projection now calls
    * ready.
    *
    * The completion half of `"awaiting-seed"`. It is a RE-CALL rather than a
-   * pushed seed, and that was the ruling: `body/doc-in` carries bytes only, so
-   * installing from a push would have to invent `docGuid` / `seedMode` /
-   * `hostStateVector` or add them to the wire - and a body installed with
-   * `docGuid: null` on the lane arm is forward-only, which is un-demotable.
-   * The second `body/materialize` answers with the full identity.
+   * pushed seed: `body/doc-in` carries incremental updates for an existing
+   * document. A materialize answer carries the seed and binds its observer.
    *
    * The readiness answer is the CALLER's, over doc keys, because the
    * projection is main's and there must be one reader of it - the same reason
@@ -228,6 +254,25 @@ export interface ArtifactBodyLeaseBridge {
   flushLingering(): void;
 }
 
+interface BodyRefreshTraffic {
+  readonly kind: "update" | "awareness";
+  readonly bytes: Uint8Array;
+}
+
+interface BodyLocalEdit {
+  readonly docGuid: string;
+  readonly sequence: number;
+  readonly update: Uint8Array;
+  accepted: boolean;
+}
+
+interface BodyRefresh {
+  readonly readDocGuid: (artifactId: string) => string | undefined;
+  readonly sourceDocGuid: string | null;
+  readonly localTail: BodyLocalEdit[];
+  readonly traffic: Array<BodyRefreshTraffic & { readonly docGuid: string }>;
+}
+
 interface BodyEntry {
   leases: number;
   /**
@@ -257,7 +302,7 @@ interface BodyEntry {
    */
   docGuid: string | null;
   /**
-   * Bumped on every demote post AND on every re-acquire.
+   * Bumped on every demote post and on revival of a demoting entry.
    *
    * One counter serving both is what makes a late ack recognisable: an ack
    * naming a generation that is no longer current belongs to a demote the
@@ -356,6 +401,7 @@ interface InFlightAcquire {
    */
   holders: number;
   readonly answer: Promise<InFlightOutcome>;
+  retireDemotedBody: (() => void) | null;
 }
 
 /**
@@ -383,6 +429,7 @@ function worthAskingAgain(error: unknown): boolean {
 export function createArtifactBodyLeaseBridge(options: {
   readonly bridge: RuntimeWorkerPort;
   readonly docs: MainThreadBodyDocs;
+  readonly beforeMaterialize?: () => Promise<void> | null;
   readonly budget: HotBodyBudget;
   /**
    * Where the linger's timer comes from. INJECTED rather than `setTimeout`, so
@@ -428,6 +475,8 @@ export function createArtifactBodyLeaseBridge(options: {
   readonly reportAwaitingStalled: (docKey: string, artifactId: string) => void;
 }): ArtifactBodyLeaseBridge {
   const entries = new Map<string, BodyEntry>();
+  const refreshing = new Map<string, BodyRefresh>();
+  const unprovenLocalEdits = new Map<string, Map<number, BodyLocalEdit>>();
   /**
    * Bodies whose demand is held worker-side with no bytes yet, by doc key.
    *
@@ -696,11 +745,10 @@ export function createArtifactBodyLeaseBridge(options: {
       )
       .then(
         (answer) => {
-          const entry = entries.get(docKey);
-          // A late ack for a lease that has since been re-acquired. The doc is
-          // live again under a newer generation; dropping it here would take
-          // the document out from under a bound editor.
-          if (entry === undefined || entry.demotingGeneration !== generation) {
+          if (
+            entries.get(docKey) !== entry ||
+            entry.demotingGeneration !== generation
+          ) {
             return;
           }
           // The worker declined this generation. Keep the doc AND keep the
@@ -729,10 +777,27 @@ export function createArtifactBodyLeaseBridge(options: {
             armLinger(docKey);
             return;
           }
-          entry.demotingGeneration = null;
-          entries.delete(docKey);
-          options.budget.settleCold(docKey, answer.settledBytes);
-          options.docs.drop(docKey);
+          const retire = (): void => {
+            if (
+              entries.get(docKey) !== entry ||
+              entry.demotingGeneration !== generation
+            ) {
+              return;
+            }
+            entry.demotingGeneration = null;
+            entries.delete(docKey);
+            options.budget.settleCold(docKey, answer.settledBytes);
+            options.docs.drop(docKey);
+          };
+          // A later acquire is already establishing a new worker hold. Keep
+          // the renderer copy through that reply; if it fails, this accepted
+          // demote still proves the old copy can be retired.
+          const acquire = inFlight.get(docKey);
+          if (acquire !== undefined) {
+            acquire.retireDemotedBody = retire;
+          } else {
+            retire();
+          }
         },
         (error: unknown) => {
           // The doc stays live and the entry stays pending. Every rejection is
@@ -788,18 +853,33 @@ export function createArtifactBodyLeaseBridge(options: {
    *     coalesced holder's promise rejects and the NEXT acquire starts a fresh
    *     call rather than awaiting a promise that will never resolve again.
    */
+  function requestBody(artifactId: string, sourceDocGuid: string | null) {
+    const request = () =>
+      options.bridge.call(
+        "body/materialize",
+        { artifactId, sourceDocGuid },
+        NO_TRANSFER,
+      );
+    const barrier = options.beforeMaterialize?.();
+    return barrier === null || barrier === undefined
+      ? request()
+      : barrier.then(request);
+  }
+
   async function resolveAcquire(artifactId: string): Promise<InFlightOutcome> {
-    const answer = await options.bridge
-      .call("body/materialize", { artifactId }, NO_TRANSFER)
-      .catch((error: unknown) => {
+    const answer = await requestBody(artifactId, null).catch(
+      (error: unknown) => {
         // Edge case (b). Clear FIRST, then rethrow: every coalesced holder is
         // awaiting this promise and all of them are about to see the
         // rejection, so leaving the record in place would make the next
         // acquire join a promise that has already failed and can never resolve
         // again.
+        const acquire = inFlight.get(artifactId);
         inFlight.delete(artifactId);
+        acquire?.retireDemotedBody?.();
         throw error;
-      });
+      },
+    );
     // The count, read at the moment the answer lands and consumed in the same
     // step. There is no `await` between here and the install below, so a
     // release cannot land halfway through the transfer and decrement a count
@@ -810,8 +890,12 @@ export function createArtifactBodyLeaseBridge(options: {
     // has run by the time control reaches this line. The `1` is what a lone
     // uncounted holder would need if a future edit ever put a synchronous
     // return above that await - correct rather than clever, not a live case.
-    const holders = inFlight.get(artifactId)?.holders ?? 1;
+    const acquire = inFlight.get(artifactId);
+    const holders = acquire?.holders ?? 1;
     inFlight.delete(artifactId);
+    if (answer.docKey !== artifactId || answer.update === null) {
+      acquire?.retireDemotedBody?.();
+    }
     // THE DISCRIMINATOR, split. These two nulls used to be read as one
     // meaning and they are two:
     //
@@ -845,14 +929,16 @@ export function createArtifactBodyLeaseBridge(options: {
     // the generation guard, the entry is deleted, settled cold and dropped -
     // out from under the editor that just took the new grant.
     const raced = entries.get(docKey);
-    if (raced !== undefined) {
+    if (
+      raced !== undefined &&
+      (raced.demotingGeneration === null || answer.update !== null)
+    ) {
       reviveAndHold(raced, holders);
       return { kind: "resident", docKey };
     }
-    // AWAITING, checked after the raced-entry lookup on purpose: if this side
-    // already holds a live doc under this key, that doc is the better answer
-    // than a wait, and the worker dropped this call's lease rather than
-    // retaining it (`hasBodyDemand` covers both of its maps).
+    // A demoting cache entry is not a live hold. If the older demote's result
+    // is still in flight, it can retire that copy while the new hold waits.
+    // Installing the seed first supersedes the old entry and its callback.
     if (answer.update === null) {
       holdAwaiting(docKey, artifactId, holders);
       return { kind: "awaiting", docKey };
@@ -870,6 +956,26 @@ export function createArtifactBodyLeaseBridge(options: {
     // Stranded is therefore `@1`'s normal state, not a hazard this side
     // introduces. Refusing here would mean no `@1` body ever reaches an
     // editor, which is the whole arm going dark.
+    return installAcquiredBody(
+      {
+        docKey,
+        artifactId,
+        update: answer.update,
+        docGuid: answer.docGuid,
+        seedMode: answer.seedMode,
+        hostStateVector: answer.hostStateVector,
+        awarenessFrames: answer.awarenessFrames,
+        ...(answer.replay === undefined ? {} : { replay: answer.replay }),
+      },
+      holders,
+    );
+  }
+
+  function installAcquiredBody(
+    body: Omit<Parameters<typeof installGranted>[0], "leases">,
+    holders: number,
+  ): InFlightOutcome {
+    const { docKey, artifactId } = body;
     // Bytes for a key that is ALREADY AWAITING under other holders - an earlier
     // acquire answered byteless, or `forget` sent a still-held body back to
     // wait - and this call's answer is the first to carry them. Those holders
@@ -881,17 +987,16 @@ export function createArtifactBodyLeaseBridge(options: {
     // that retry stand down (`stillAwaiting === undefined`), and their
     // `releaseAwaitingFor` closures fall through to this entry.
     const waiting = awaiting.get(docKey);
-    if (waiting !== undefined) awaiting.delete(docKey);
-    installGranted({
-      docKey,
-      artifactId,
-      update: answer.update,
-      docGuid: answer.docGuid,
-      seedMode: answer.seedMode,
-      hostStateVector: answer.hostStateVector,
-      awarenessFrames: answer.awarenessFrames,
+    awaiting.delete(docKey);
+    const installed = installGranted({
+      ...body,
       leases: holders + (waiting?.leases ?? 0),
     });
+    if (!installed) {
+      if (waiting !== undefined) awaiting.set(docKey, waiting);
+      holdAwaiting(docKey, artifactId, holders);
+      return { kind: "awaiting", docKey };
+    }
     return { kind: "resident", docKey };
   }
 
@@ -924,10 +1029,170 @@ export function createArtifactBodyLeaseBridge(options: {
     };
   }
 
+  function replayForRefresh(
+    source: ArtifactBodyReplaySource | undefined,
+    refresh: BodyRefresh,
+  ): Parameters<MainThreadBodyDocs["install"]>[0]["replay"] {
+    if (source === undefined) {
+      if (refresh.localTail.length > 0) {
+        throw new Error(
+          "Replacement has no base for the renderer's local edits",
+        );
+      }
+      return undefined;
+    }
+    if (source.sourceDocGuid !== refresh.sourceDocGuid) {
+      throw new Error("Body replay source does not match the retired body");
+    }
+    // The worker's high sequence can cross a refused dispatch. Its cut
+    // excludes only rows whose exact dispatch it also accepted.
+    const tail = refresh.localTail.filter(
+      ({ accepted, sequence }) =>
+        !accepted || sequence > source.includedLocalSequence,
+    );
+    return {
+      source,
+      tail: tail.map(({ update }) => update),
+      throughLocalSequence: Math.max(
+        tail.at(-1)?.sequence ?? 0,
+        source.includedLocalSequence,
+      ),
+    };
+  }
+
+  function refreshBody(
+    artifactId: string,
+    readDocGuid: (artifactId: string) => string | undefined,
+  ): void {
+    const entry = entries.get(artifactId);
+    const requestedDocGuid = readDocGuid(artifactId);
+    if (
+      entry === undefined ||
+      requestedDocGuid === undefined ||
+      entry.docGuid === requestedDocGuid ||
+      refreshing.has(artifactId)
+    ) {
+      return;
+    }
+
+    // A demote already sent for the old identity may still reply. Once a
+    // refresh is issued only this lease can finish the rebind or release it.
+    entry.demotingGeneration = null;
+    const refresh: BodyRefresh = {
+      readDocGuid,
+      sourceDocGuid: entry.docGuid,
+      localTail: [
+        ...(unprovenLocalEdits.get(artifactId)?.values() ?? []),
+      ].filter(({ docGuid }) => docGuid === entry.docGuid),
+      traffic: [],
+    };
+    refreshing.set(artifactId, refresh);
+
+    const finish = (): void => {
+      if (refreshing.get(artifactId) !== refresh) return;
+      refreshing.delete(artifactId);
+      if (entries.get(artifactId) !== entry) return;
+      if (readDocGuid(artifactId) !== requestedDocGuid) {
+        refreshBody(artifactId, readDocGuid);
+      }
+      if (entry.leases === 0 && entry.lingerTimer === null) {
+        postLifecycleEnd(artifactId, entry);
+      }
+    };
+
+    void requestBody(artifactId, refresh.sourceDocGuid)
+      .then((answer) => {
+        if (refreshing.get(artifactId) !== refresh) return;
+        if (
+          entries.get(artifactId) === entry &&
+          answer.docKey === artifactId &&
+          answer.update !== null &&
+          answer.docGuid !== null &&
+          answer.docGuid === readDocGuid(artifactId)
+        ) {
+          const replay = replayForRefresh(answer.replay, refresh);
+          const traffic = refresh.traffic.filter(
+            (frame) => frame.docGuid === answer.docGuid,
+          );
+          options.docs.install({
+            docKey: artifactId,
+            docGuid: answer.docGuid,
+            update: answer.update,
+            seedMode: answer.seedMode,
+            hostStateVector: answer.hostStateVector,
+            remoteUpdates: traffic
+              .filter((frame) => frame.kind === "update")
+              .map((frame) => frame.bytes),
+            ...(replay === undefined ? {} : { replay }),
+          });
+          entry.docGuid = answer.docGuid;
+          for (const frame of answer.awarenessFrames) {
+            options.docs.applyRemoteAwareness(artifactId, frame);
+          }
+          for (const frame of traffic) {
+            if (frame.kind === "awareness") {
+              options.docs.applyRemoteAwareness(artifactId, frame.bytes);
+            }
+          }
+          options.budget.chargeHot(artifactId, answer.update.byteLength);
+        }
+        finish();
+      })
+      .catch((cause: unknown) => {
+        if (refreshing.get(artifactId) !== refresh) return;
+        if (!worthAskingAgain(cause)) {
+          refreshing.delete(artifactId);
+          return;
+        }
+        options.reportAwaitingStalled(artifactId, artifactId);
+        finish();
+      });
+  }
+
   return {
+    refreshBody,
+    noteLocalEdit(docKey, docGuid, sequence, update) {
+      // Replay can acknowledge an already-present edit with no Yjs bytes.
+      // This marker is not an update a later replay can apply.
+      if (docGuid === null || update.byteLength === 0) return;
+      const edit: BodyLocalEdit = {
+        docGuid,
+        sequence,
+        update,
+        accepted: false,
+      };
+      let unproven = unprovenLocalEdits.get(docKey);
+      if (unproven === undefined) {
+        unproven = new Map();
+        unprovenLocalEdits.set(docKey, unproven);
+      }
+      unproven.set(sequence, edit);
+      const refresh = refreshing.get(docKey);
+      if (refresh?.sourceDocGuid === docGuid) refresh.localTail.push(edit);
+    },
+    confirmLocalEdit(docKey, sequence) {
+      const unproven = unprovenLocalEdits.get(docKey);
+      const edit = unproven?.get(sequence);
+      if (unproven === undefined || edit === undefined) return;
+      edit.accepted = true;
+      unproven.delete(sequence);
+      if (unproven.size === 0) unprovenLocalEdits.delete(docKey);
+    },
+    retireLocalEdits(docKey) {
+      unprovenLocalEdits.delete(docKey);
+    },
+    deferRefreshTraffic(docKey, docGuid, traffic) {
+      const refresh = refreshing.get(docKey);
+      if (refresh?.readDocGuid(docKey) === docGuid) {
+        refresh.traffic.push({ docGuid, ...traffic });
+      }
+    },
     async acquire(artifactId, retention): Promise<ArtifactBodyGrant> {
       const existing = findByArtifact(entries, artifactId);
-      if (existing !== null) {
+      // A sent demote may already have released the worker lease and its
+      // observer while this side still holds the document awaiting its reply.
+      // Re-materialize through the worker before granting a new hold.
+      if (existing !== null && existing.entry.demotingGeneration === null) {
         reviveAndHold(existing.entry, 1);
         return grantFor(
           { kind: "resident", docKey: existing.docKey },
@@ -950,6 +1215,7 @@ export function createArtifactBodyLeaseBridge(options: {
       const record: InFlightAcquire = {
         holders: 1,
         answer: resolveAcquire(artifactId),
+        retireDemotedBody: null,
       };
       inFlight.set(artifactId, record);
       return grantFor(await record.answer, retention);
@@ -983,6 +1249,7 @@ export function createArtifactBodyLeaseBridge(options: {
       return keys;
     },
     forget(docKey): void {
+      refreshing.delete(docKey);
       const entry = entries.get(docKey);
       if (entry === undefined) return;
       cancelLinger(entry);
@@ -1012,7 +1279,7 @@ export function createArtifactBodyLeaseBridge(options: {
       // awaiting holder's last release uses.
       if (entry.leases > 0) {
         holdAwaiting(docKey, entry.artifactId, entry.leases);
-      } else {
+      } else if (!awaiting.has(docKey)) {
         releaseDemandOnceAcquiresSettle(docKey);
       }
       // The hot charge is LOCAL and still has to come back. The doc-comment
@@ -1031,6 +1298,7 @@ export function createArtifactBodyLeaseBridge(options: {
       options.budget.settleCold(docKey, 0);
     },
     flushLingering(): void {
+      refreshing.clear();
       // Snapshot first: `postLifecycleEnd` mutates `entries` for the
       // forward-only arm (it retires the entry inline, having no ack to wait
       // for), and mutating a Map mid-iteration skips entries.
@@ -1096,6 +1364,7 @@ export function createArtifactBodyLeaseBridge(options: {
    * by advancing the generation, because both make any outstanding ack stale.
    */
   function postLifecycleEnd(docKey: string, entry: BodyEntry): void {
+    if (refreshing.has(docKey) || awaiting.has(docKey)) return;
     entry.generation += 1;
     entry.demotingGeneration = entry.generation;
     postDemote(docKey, entry.generation);
@@ -1128,7 +1397,13 @@ export function createArtifactBodyLeaseBridge(options: {
       let victimKey: string | null = null;
       let victim: BodyEntry | null = null;
       for (const [docKey, entry] of entries) {
-        if (entry.leases > 0 || entry.demotingGeneration !== null) continue;
+        if (
+          entry.leases > 0 ||
+          entry.demotingGeneration !== null ||
+          refreshing.has(docKey)
+        ) {
+          continue;
+        }
         if (victim === null || entry.lastHeldSeq < victim.lastHeldSeq) {
           victimKey = docKey;
           victim = entry;
@@ -1164,121 +1439,122 @@ export function createArtifactBodyLeaseBridge(options: {
     }
     held.retrying = true;
     held.retryRequested = false;
-    void options.bridge
-      .call("body/materialize", { artifactId: held.artifactId }, NO_TRANSFER)
-      .then(
-        (answer) => {
-          const stillAwaiting = awaiting.get(docKey);
-          // Every holder released while this was in flight. The release already
-          // posted `body/release`, so there is nothing to install INTO and
-          // nothing to keep waiting for.
-          if (stillAwaiting === undefined) return;
-          stillAwaiting.retrying = false;
-          // THE RETURNED KEY, not the captured one, and re-keyed BEFORE either
-          // outcome is handled rather than only on the granted one. On the `@1`
-          // arm a doc key is the ROOM id, and the legacy root projection can
-          // reassign this artifact to a different room while its
-          // materialization is awaiting a seed - so the answer can name a room
-          // this retry did not ask about. Installing under the captured key
-          // left `getArtifactFragment` reading the new key and finding nothing,
-          // so the mounted editor stayed blank, while the worker kept the new
-          // room's demand, observer and subscription alive behind an accounting
-          // entry nothing would ever release.
+    void requestBody(held.artifactId, null).then(
+      (answer) => {
+        const stillAwaiting = awaiting.get(docKey);
+        // All original holders may have released and a fresh request may
+        // have claimed the same key. Only this attempt's holder may install.
+        if (stillAwaiting !== held) return;
+        stillAwaiting.retrying = false;
+        // THE RETURNED KEY, not the captured one, and re-keyed BEFORE either
+        // outcome is handled rather than only on the granted one. On the `@1`
+        // arm a doc key is the ROOM id, and the legacy root projection can
+        // reassign this artifact to a different room while its
+        // materialization is awaiting a seed - so the answer can name a room
+        // this retry did not ask about. Installing under the captured key
+        // left `getArtifactFragment` reading the new key and finding nothing,
+        // so the mounted editor stayed blank, while the worker kept the new
+        // room's demand, observer and subscription alive behind an accounting
+        // entry nothing would ever release.
+        //
+        // The reassignment does not wait for the new room to have bytes. A
+        // non-null `docKey` beside `update: null` is the AWAITING answer, and
+        // that answer's whole contract is that THE DEMAND IS RETAINED - under
+        // the key it just named. Handling the move only where bytes arrived
+        // left exactly the same leak on the byteless path: the entry stayed
+        // under the old key with no redirect, readiness kept targeting the
+        // old room, and the release posted `body/release` for a key the
+        // worker no longer held anything under.
+        const grantedKey = answer.docKey;
+        const moved = grantedKey !== null && grantedKey !== docKey;
+        const activeKey = moved ? grantedKey : docKey;
+        // NOT named `held`: that is this function's own parameter, captured
+        // when the retry was started, and this is the entry as it stands now
+        // - re-read after the await and possibly merged into another by the
+        // move above.
+        const activeAwaiting = moved
+          ? adoptMovedAwaiting(docKey, grantedKey, stillAwaiting)
+          : stillAwaiting;
+        if (grantedKey === null || answer.update === null) {
+          if (activeAwaiting.retryRequested) {
+            // A newer projection landed mid-flight, so this answer is already
+            // stale - which is the ordinary seed sequence, not a fault. Ask
+            // again on the state that push described, and say nothing.
+            activeAwaiting.retryRequested = false;
+            startAwaitingRetry(activeKey, activeAwaiting);
+            return;
+          }
+          // STILL byteless, with the room reading ready and nothing newer to
+          // go on. Stay awaiting - a later push tries again - but say so: this
+          // is a disagreement between the availability map and the tier, and
+          // the symptom it produces is a tile that never fills in.
           //
-          // The reassignment does not wait for the new room to have bytes. A
-          // non-null `docKey` beside `update: null` is the AWAITING answer, and
-          // that answer's whole contract is that THE DEMAND IS RETAINED - under
-          // the key it just named. Handling the move only where bytes arrived
-          // left exactly the same leak on the byteless path: the entry stayed
-          // under the old key with no redirect, readiness kept targeting the
-          // old room, and the release posted `body/release` for a key the
-          // worker no longer held anything under.
-          const grantedKey = answer.docKey;
-          const moved = grantedKey !== null && grantedKey !== docKey;
-          const activeKey = moved ? grantedKey : docKey;
-          // NOT named `held`: that is this function's own parameter, captured
-          // when the retry was started, and this is the entry as it stands now
-          // - re-read after the await and possibly merged into another by the
-          // move above.
-          const activeAwaiting = moved
-            ? adoptMovedAwaiting(docKey, grantedKey, stillAwaiting)
-            : stillAwaiting;
-          if (grantedKey === null || answer.update === null) {
-            if (activeAwaiting.retryRequested) {
-              // A newer projection landed mid-flight, so this answer is already
-              // stale - which is the ordinary seed sequence, not a fault. Ask
-              // again on the state that push described, and say nothing.
-              activeAwaiting.retryRequested = false;
-              startAwaitingRetry(activeKey, activeAwaiting);
-              return;
-            }
-            // STILL byteless, with the room reading ready and nothing newer to
-            // go on. Stay awaiting - a later push tries again - but say so: this
-            // is a disagreement between the availability map and the tier, and
-            // the symptom it produces is a tile that never fills in.
-            //
-            // Named by the ACTIVE key. A move that just happened is reported
-            // against the room the demand is actually on, and the later push
-            // that resolves it drives a retry keyed there - whose granted arm
-            // is where a room that turns out to be already resident is joined.
-            options.reportAwaitingStalled(activeKey, activeAwaiting.artifactId);
+          // Named by the ACTIVE key. A move that just happened is reported
+          // against the room the demand is actually on, and the later push
+          // that resolves it drives a retry keyed there - whose granted arm
+          // is where a room that turns out to be already resident is joined.
+          options.reportAwaitingStalled(activeKey, activeAwaiting.artifactId);
+          return;
+        }
+        awaiting.delete(activeKey);
+        if (moved) {
+          const raced = entries.get(activeKey);
+          if (raced !== undefined) {
+            // A concurrent acquire already materialized the new room. Its
+            // entry is the live one - `installGranted` would overwrite its
+            // lease count with ours - so these holders join it instead,
+            // which is exactly what the acquire path's own raced-entry
+            // branch does.
+            reviveAndHold(raced, activeAwaiting.leases);
             return;
           }
-          awaiting.delete(activeKey);
-          if (moved) {
-            const raced = entries.get(activeKey);
-            if (raced !== undefined) {
-              // A concurrent acquire already materialized the new room. Its
-              // entry is the live one - `installGranted` would overwrite its
-              // lease count with ours - so these holders join it instead,
-              // which is exactly what the acquire path's own raced-entry
-              // branch does.
-              reviveAndHold(raced, activeAwaiting.leases);
-              return;
-            }
-          }
-          // The awaiting count carries across whole. Every one of those holders
-          // is still mounted and still owes a release; restarting at one would
-          // let the first unmount demote a doc the others hold.
-          installGranted({
-            docKey: activeKey,
-            artifactId: activeAwaiting.artifactId,
-            update: answer.update,
-            docGuid: answer.docGuid,
-            seedMode: answer.seedMode,
-            hostStateVector: answer.hostStateVector,
-            awarenessFrames: answer.awarenessFrames,
-            leases: activeAwaiting.leases,
-          });
-        },
-        // The rejection arm, which this call was the only one in this module
-        // without. The other three detached bridge calls here already take the
-        // two-argument form; this one took a fulfillment-only `.then`, so a
-        // worker-handler fault or a disposed bridge left `retrying` latched
-        // TRUE forever. Every later ready/seed push then took the
-        // `held.retrying` branch and set `retryRequested` for an in-flight call
-        // that no longer existed, and the mounted artifact awaited for the life
-        // of the session — a permanently blank tile from one transient failure.
-        () => {
-          const stillAwaiting = awaiting.get(docKey);
-          if (stillAwaiting === undefined) return;
-          // Unlatch FIRST, so the entry is retryable again whatever follows.
-          stillAwaiting.retrying = false;
-          if (stillAwaiting.retryRequested) {
-            // A push landed mid-flight and is owed an attempt. Honouring it here
-            // mirrors the fulfillment path, and it cannot spin: the re-drive
-            // clears `retryRequested` on the way in, so a bridge that rejects
-            // every time costs one extra call per push rather than a loop.
-            stillAwaiting.retryRequested = false;
-            startAwaitingRetry(docKey, stillAwaiting);
-            return;
-          }
-          // No push is owed, so nothing here will ask again. Report it for the
-          // same reason the byteless-answer branch above does: the symptom is a
-          // tile that never fills in, and silence is what made that unexplainable.
-          options.reportAwaitingStalled(docKey, held.artifactId);
-        },
-      );
+        }
+        // The awaiting count carries across whole. Every one of those holders
+        // is still mounted and still owes a release; restarting at one would
+        // let the first unmount demote a doc the others hold.
+        const installed = installGranted({
+          docKey: activeKey,
+          artifactId: activeAwaiting.artifactId,
+          update: answer.update,
+          docGuid: answer.docGuid,
+          seedMode: answer.seedMode,
+          hostStateVector: answer.hostStateVector,
+          awarenessFrames: answer.awarenessFrames,
+          ...(answer.replay === undefined ? {} : { replay: answer.replay }),
+          leases: activeAwaiting.leases,
+        });
+        if (!installed) {
+          awaiting.set(activeKey, activeAwaiting);
+        }
+      },
+      // The rejection arm, which this call was the only one in this module
+      // without. The other three detached bridge calls here already take the
+      // two-argument form; this one took a fulfillment-only `.then`, so a
+      // worker-handler fault or a disposed bridge left `retrying` latched
+      // TRUE forever. Every later ready/seed push then took the
+      // `held.retrying` branch and set `retryRequested` for an in-flight call
+      // that no longer existed, and the mounted artifact awaited for the life
+      // of the session — a permanently blank tile from one transient failure.
+      () => {
+        const stillAwaiting = awaiting.get(docKey);
+        if (stillAwaiting !== held) return;
+        // Unlatch FIRST, so the entry is retryable again whatever follows.
+        stillAwaiting.retrying = false;
+        if (stillAwaiting.retryRequested) {
+          // A push landed mid-flight and is owed an attempt. Honouring it here
+          // mirrors the fulfillment path, and it cannot spin: the re-drive
+          // clears `retryRequested` on the way in, so a bridge that rejects
+          // every time costs one extra call per push rather than a loop.
+          stillAwaiting.retryRequested = false;
+          startAwaitingRetry(docKey, stillAwaiting);
+          return;
+        }
+        // No push is owed, so nothing here will ask again. Report it for the
+        // same reason the byteless-answer branch above does: the symptom is a
+        // tile that never fills in, and silence is what made that unexplainable.
+        options.reportAwaitingStalled(docKey, held.artifactId);
+      },
+    );
   }
 
   /**
@@ -1329,15 +1605,45 @@ export function createArtifactBodyLeaseBridge(options: {
     readonly seedMode: ArtifactBodySeedMode;
     readonly hostStateVector: string | null;
     readonly awarenessFrames: readonly Uint8Array[];
+    readonly replay?: ArtifactBodyReplaySource;
     readonly leases: number;
-  }): void {
-    options.docs.install({
-      docKey: input.docKey,
-      update: input.update,
+  }): boolean {
+    const previous = entries.get(input.docKey);
+    const entry: BodyEntry = {
+      leases: input.leases,
+      artifactId: input.artifactId,
+      generation: 1,
       docGuid: input.docGuid,
-      seedMode: input.seedMode,
-      hostStateVector: input.hostStateVector,
-    });
+      demotingGeneration: null,
+      lingerTimer: null,
+      lastHeldSeq: (leaseSeq += 1),
+    };
+    entries.set(input.docKey, entry);
+    try {
+      options.docs.install({
+        docKey: input.docKey,
+        update: input.update,
+        docGuid: input.docGuid,
+        seedMode: input.seedMode,
+        hostStateVector: input.hostStateVector,
+        ...(input.replay === undefined
+          ? {}
+          : {
+              replay: {
+                source: input.replay,
+                tail: [],
+                throughLocalSequence: input.replay.includedLocalSequence,
+              },
+            }),
+      });
+    } catch {
+      if (entries.get(input.docKey) === entry) {
+        if (previous === undefined) entries.delete(input.docKey);
+        else entries.set(input.docKey, previous);
+      }
+      options.reportAwaitingStalled(input.docKey, input.artifactId);
+      return false;
+    }
     // Presence, in the same step as the install and never before it. These
     // frames rode the response precisely because a push could not: the worker
     // attaches its observer inside the materialize handler, so a pushed frame
@@ -1347,20 +1653,12 @@ export function createArtifactBodyLeaseBridge(options: {
     for (const frame of input.awarenessFrames) {
       options.docs.applyRemoteAwareness(input.docKey, frame);
     }
-    entries.set(input.docKey, {
-      leases: input.leases,
-      artifactId: input.artifactId,
-      generation: 1,
-      docGuid: input.docGuid,
-      demotingGeneration: null,
-      lingerTimer: null,
-      lastHeldSeq: (leaseSeq += 1),
-    });
     options.budget.chargeHot(input.docKey, input.update.byteLength);
     // AFTER the new doc is installed and charged, so the entry that just
     // arrived is part of the population being measured - and it is leased, so
     // it can never be its own victim.
     enforceHotCap();
+    return true;
   }
 
   /**
@@ -1411,6 +1709,7 @@ export function createArtifactBodyLeaseBridge(options: {
     if (held.leases > 0) return;
     awaiting.delete(docKey);
     releaseDemandOnceAcquiresSettle(docKey);
+    if (entries.has(docKey)) armLinger(docKey);
   }
 
   /**

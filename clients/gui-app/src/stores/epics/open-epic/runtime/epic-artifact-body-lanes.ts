@@ -97,6 +97,7 @@ export interface EpicArtifactBodyLanes {
    * and {@link syncToAuthorityEpoch} opens it later.
    */
   ensureAttached(artifactId: string): void;
+  retry(artifactId: string): void;
   /**
    * Drop ONE demand for a body, closing its lane when the last one goes.
    *
@@ -164,6 +165,7 @@ export interface EpicArtifactBodyLanes {
 
 interface OpenBodyLane {
   readonly adapter: ArtifactLaneAdapter;
+  transport: "unobserved" | "open" | "down";
   /** The epoch this adapter was built under. Fixed for its life. */
   readonly authorityEpoch: string;
   /**
@@ -176,6 +178,10 @@ interface OpenBodyLane {
    */
   docGuid: string | null;
   readOnly: boolean;
+}
+
+function hasLiveBody(lane: OpenBodyLane): boolean {
+  return lane.docGuid !== null && lane.transport !== "down";
 }
 
 export function createEpicArtifactBodyLanes(
@@ -248,6 +254,32 @@ export function createEpicArtifactBodyLanes(
     if (lane === undefined) return;
     open.delete(artifactId);
     lane.adapter.detach(reason);
+    reportAttachment(artifactId, demand.has(artifactId) ? "reset" : "released");
+  }
+
+  function reportAttachment(
+    artifactId: string,
+    state: "pending" | "reset" | "live" | "released",
+  ): void {
+    onRoomEvent(
+      { kind: "room-body-attachment", artifactRoomId: artifactId, state },
+      false,
+    );
+  }
+
+  function finishUnavailable(artifactId: string, moved: boolean): void {
+    if (!moved) refused.add(artifactId);
+    closeLane(artifactId, "superseded");
+    if (!moved) {
+      reportAttachment(artifactId, "released");
+      return;
+    }
+    // A move is a fresh attachment under this authority. Refusals wait for
+    // new demand or a reconnect instead of immediately retrying.
+    const authorityEpoch = readAuthorityEpoch();
+    if (demand.has(artifactId) && authorityEpoch !== null) {
+      openLane(artifactId, authorityEpoch);
+    }
   }
 
   function openLane(artifactId: string, authorityEpoch: string): void {
@@ -264,16 +296,29 @@ export function createEpicArtifactBodyLanes(
       authorityEpoch,
       docGuid: null,
       readOnly: false,
+      transport: "unobserved",
     };
     open.set(artifactId, lane);
+    reportAttachment(artifactId, "pending");
     adapter.attach({
       environment,
       emit: (event) => {
-        // Applying a seed can synchronously reconcile pending local edits.
+        if (open.get(artifactId) !== lane) return;
+        if (event.kind === "doc-ready") return;
+        if (
+          event.kind === "doc-coverage-ack" &&
+          event.docGuid !== lane.docGuid
+        ) {
+          return;
+        }
+        // Learn the guid from the seed, before translating: the outbound path
+        // needs it to name the document it is writing to, and the snapshot is
+        // the only frame that carries it.
         if (event.kind === "doc-snapshot") {
           lane.docGuid = event.docGuid;
           lane.readOnly = event.readOnly === true;
         }
+        if (event.kind === "doc-unavailable") lane.docGuid = null;
         const translated = laneBodyTranslationOf(event);
         if (translated.kind === "replace-replica") {
           // Not a per-body state: this client's whole epic view is void. The
@@ -297,43 +342,13 @@ export function createEpicArtifactBodyLanes(
           event.terminal &&
           event.code === "body-moved";
         onRoomEvent(translated.event, bodyMoved);
-        // THE EAGER FORGET, and it comes AFTER the room event on purpose: the
-        // availability this frame carries has to reach the projection, and
-        // retiring the lane first would be doing the bookkeeping before
-        // delivering the news.
-        //
-        // The adapter says it plainly - "the consumer reattaches with a new
-        // adapter if it still wants the body" - and this module IS the
-        // consumer. Left in `open`, the finished adapter is a corpse that
-        // answers `existing.authorityEpoch === authorityEpoch` to every later
-        // reconcile, so nothing can ever dial again at this epoch. Forgetting
-        // it here is what makes the permitted stimuli reachable at all; the
-        // `refused` set is what keeps the forbidden ones out.
-        //
-        // Only the TERMINAL case. A retrying refusal keeps its subscription -
-        // a later `doc` frame on it re-announces readiness - so tearing that
-        // one down would replace a recovery the host is already running with a
-        // redial it did not ask for.
-        if (event.kind === "doc-unavailable" && event.terminal) {
-          if (bodyMoved) {
-            // Not a refusal: the body lives somewhere else now, and the
-            // reattach is served it there. A reattach is never answered this
-            // code, so reopening at once cannot become a dial per frame.
-            closeLane(artifactId, "superseded");
-            const authorityEpoch = readAuthorityEpoch();
-            if (demand.has(artifactId) && authorityEpoch !== null) {
-              openLane(artifactId, authorityEpoch);
-            }
-            return;
-          }
-          refused.add(artifactId);
-          // `"superseded"` because that is what happens next: this lane object
-          // is retired while its DEMAND outlives it, and the reconcile after
-          // the next edge builds its replacement. The adapter ignores the
-          // reason, so this is documentation - but it is the same word
-          // `ensureAttached` and `syncToAuthorityEpoch` already use for a lane
-          // retired under a live demand.
-          closeLane(artifactId, "superseded");
+        if (open.get(artifactId) !== lane) return;
+        if (event.kind === "doc-snapshot" && hasLiveBody(lane)) {
+          reportAttachment(artifactId, "live");
+        }
+        if (event.kind === "doc-unavailable") {
+          if (event.terminal) finishUnavailable(artifactId, bodyMoved);
+          else reportAttachment(artifactId, "pending");
         }
       },
       // A body has no cursor - its resume state is "which document, and how
@@ -350,6 +365,14 @@ export function createEpicArtifactBodyLanes(
       // this METHOD - a statement about the arm, not the tile - and on a
       // forever-unknown remote connection nothing else will ever say it.
       reportStatus: (status) => {
+        if (open.get(artifactId) !== lane) return;
+        lane.transport = status.connection === "open" ? "open" : "down";
+        if (status.connection !== "open" && status.continuity !== "held") {
+          lane.docGuid = null;
+          reportAttachment(artifactId, "reset");
+        } else {
+          reportAttachment(artifactId, hasLiveBody(lane) ? "live" : "pending");
+        }
         if (isMethodIncompatibleClose(status.closeReason)) {
           onLaneUnsupported();
         }
@@ -401,6 +424,22 @@ export function createEpicArtifactBodyLanes(
       openLane(artifactId, authorityEpoch);
     },
 
+    retry(artifactId): void {
+      if (isDisposed() || !demand.has(artifactId)) return;
+      const authorityEpoch = readAuthorityEpoch();
+      if (authorityEpoch === null) return;
+      const held = open.get(artifactId);
+      if (
+        held !== undefined &&
+        held.authorityEpoch === authorityEpoch &&
+        hasLiveBody(held)
+      )
+        return;
+      refused.delete(artifactId);
+      closeLane(artifactId, "superseded");
+      openLane(artifactId, authorityEpoch);
+    },
+
     release(artifactId, reason): void {
       const held = demand.get(artifactId);
       // A release with nothing held is a no-op, not an error: a lease taken
@@ -413,7 +452,8 @@ export function createEpicArtifactBodyLanes(
         return;
       }
       demand.delete(artifactId);
-      closeLane(artifactId, reason);
+      if (open.has(artifactId)) closeLane(artifactId, reason);
+      else reportAttachment(artifactId, "released");
     },
 
     rebuildDemandedBodies(): void {
@@ -498,7 +538,7 @@ export function createEpicArtifactBodyLanes(
       // outcome that is worse than waiting - `docGuid` is the host's write-path
       // generation guard, and a wrong one either drops the edit silently or
       // applies it to a document it did not come from.
-      if (lane.docGuid === null) {
+      if (lane.docGuid === null || !hasLiveBody(lane)) {
         return { kind: "queued", reason: "body-not-seeded" };
       }
       return lane.adapter.send({
@@ -541,7 +581,12 @@ export function createEpicArtifactBodyLanes(
     },
 
     closeTransport(): void {
-      for (const lane of open.values()) lane.adapter.closeTransport();
+      for (const [artifactId, lane] of open) {
+        lane.transport = "down";
+        lane.docGuid = null;
+        reportAttachment(artifactId, "reset");
+        lane.adapter.closeTransport();
+      }
     },
 
     openTransport(): void {

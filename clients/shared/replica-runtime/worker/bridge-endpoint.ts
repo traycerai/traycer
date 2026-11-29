@@ -560,6 +560,20 @@ async function serve(
           transfer: reply.transfer,
         };
       }
+      case "body/accept-carry": {
+        const reply = await handlers["body/accept-carry"](call.request);
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
+      case "body/read-carry": {
+        const reply = await handlers["body/read-carry"](call.request);
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
       case "body/update": {
         const reply = await handlers["body/update"](call.request);
         return {

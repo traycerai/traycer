@@ -100,12 +100,14 @@ import type {
   EpicStatusStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes";
 import type { ArtifactStreamCallbacks } from "@traycer-clients/shared/host-transport/artifact-stream-client";
-import type { EpicStateSnapshotFrame } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
+import type {
+  EpicStateSnapshotFrame,
+  EpicStateStreamCallbacks,
+} from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import type {
   EpicStatusSnapshotFrame,
   EpicStatusStreamCallbacks,
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
-import type { EpicStateStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import {
   artifactSubscribeServerFrameSchemaV10,
   artifactSubscribeServerFrameSchemaV13,
@@ -125,6 +127,7 @@ import {
   EpicSessionContext,
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
+import { useEpicSyncPillState } from "@/lib/epic-selectors";
 import "@/lib/registries/epic-session-controller";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
@@ -223,10 +226,8 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     // The four body selectors (`useEpicArtifactFragment`,
     // `useEpicArtifactBodyAwareness`, `useEpicArtifactBodyAvailability`,
     // `useEpicArtifactBodySubscribeAnswered`) are LEFT REAL - see the header.
-    // Only selectors that would need unrelated store content stay overridden:
-    // a full state-lane snapshot for `snapshotLoaded`, and comment-room
-    // durability, which this suite never seeds and never asserts on.
-    useEpicSnapshotLoaded: () => true,
+    // Comment-room durability is unrelated; this suite never seeds or asserts
+    // on it. Snapshot readiness comes from the real records lane below.
     useEpicCommentsHaveNoUsableRoom: () => false,
   };
 });
@@ -349,6 +350,7 @@ function statusSnapshot(
     securityEpoch: 1,
     permissionRole,
     cloudSyncStatus: "connected",
+    durability: "cloud",
     dirty: false,
     migration: null,
     deletion: { state: "none" },
@@ -389,6 +391,7 @@ interface BodyRig {
   bodyAdapterOpenCount(artifactId: string): number;
   bodyAdapterCloseCount(artifactId: string): number;
   replayOutboundWrites(artifactId: string, startIndex: number): string;
+  applyAndAcknowledgeFirstWrite(artifactId: string): Promise<void>;
   readBodyAfterOutboundWrites(
     artifactId: string,
     startIndex: number,
@@ -396,6 +399,9 @@ interface BodyRig {
   /** The status lane names the epoch bodies attach under. */
   announceEpoch(permissionRole: "editor" | "viewer" | "owner"): Promise<void>;
   holdTransport(): Promise<void>;
+  disconnect(artifactId: string): Promise<void>;
+  recoverRecords(): Promise<void>;
+  recoverBodyTransport(artifactId: string): Promise<void>;
   /** The host reports a non-terminal `unavailable` on the lane that is open. */
   deliverUnavailable(artifactId: string, terminal: boolean): Promise<void>;
   /** The host serves this body on the lane that is open. */
@@ -620,6 +626,47 @@ function createBodyRig(hostSeeds: Map<string, HostBodySeed>): BodyRig {
     });
   }
 
+  async function applyAndAcknowledgeFirstWrite(
+    artifactId: string,
+  ): Promise<void> {
+    const write = outboundWrites.find(
+      (candidate) => candidate.artifactId === artifactId,
+    );
+    if (write === undefined) throw new Error("no body write to acknowledge");
+    const seed = hostSeeds.get(artifactId);
+    if (seed === undefined) throw new Error("the body must have a host seed");
+    if (seed.docGuid !== write.docGuid) {
+      throw new Error("the body write must match the host seed GUID");
+    }
+    const authority = new Y.Doc();
+    try {
+      Y.applyUpdate(authority, seed.update);
+      Y.applyUpdate(authority, write.update);
+      hostSeeds.set(artifactId, {
+        docGuid: write.docGuid,
+        update: Y.encodeStateAsUpdate(authority),
+        stateVectorBase64: encodeDocStateVectorBase64(authority),
+      });
+      const parsed = artifactSubscribeServerFrameSchemaV10.parse({
+        kind: "docAck",
+        hasBinaryPayload: false,
+        authorityEpoch: EPOCH,
+        artifactId,
+        docGuid: write.docGuid,
+        coverageStateVectorBase64: encodeDocStateVectorBase64(authority),
+      });
+      if (parsed.kind !== "docAck") {
+        throw new Error("expected a docAck frame");
+      }
+      await act(async () => {
+        liveBody(artifactId).onDocAck(parsed);
+        await settle();
+      });
+    } finally {
+      authority.destroy();
+    }
+  }
+
   function replayBodyAfterOutboundWrites(
     artifactId: string,
     startIndex: number,
@@ -698,6 +745,7 @@ function createBodyRig(hostSeeds: Map<string, HostBodySeed>): BodyRig {
         replay.destroy();
       }
     },
+    applyAndAcknowledgeFirstWrite,
     async announceEpoch(permissionRole): Promise<void> {
       await act(async () => {
         liveStatus().onConnectionStatus("open", null, null, null);
@@ -748,6 +796,35 @@ function createBodyRig(hostSeeds: Map<string, HostBodySeed>): BodyRig {
       threadId: string,
     ): Promise<void> {
       await deliverDoc(artifactId, docGuid, readOnly, threadId);
+    },
+    async disconnect(artifactId: string): Promise<void> {
+      await act(async () => {
+        liveStatus().onConnectionStatus("reconnecting", null, null, null);
+        liveState().onConnectionStatus("reconnecting", null, null, null);
+        const body = bodyCallbacksByArtifactId.get(artifactId);
+        if (body === undefined)
+          throw new Error(`no body lane for ${artifactId}`);
+        body.onConnectionStatus("reconnecting", null, null, null);
+        await settle();
+      });
+    },
+    async recoverRecords(): Promise<void> {
+      await act(async () => {
+        liveStatus().onConnectionStatus("open", null, null, null);
+        liveState().onConnectionStatus("open", null, null, null);
+        liveStatus().onSnapshot(statusSnapshot("owner"), true);
+        liveState().onSnapshot(stateSnapshot());
+        await settle();
+      });
+    },
+    async recoverBodyTransport(artifactId: string): Promise<void> {
+      await act(async () => {
+        const body = bodyCallbacksByArtifactId.get(artifactId);
+        if (body === undefined)
+          throw new Error(`no body lane for ${artifactId}`);
+        body.onConnectionStatus("open", null, null, null);
+        await settle();
+      });
     },
     async deliverDocUpdate(artifactId, docGuid, update): Promise<void> {
       const parsed = artifactSubscribeServerFrameSchemaV10.parse({
@@ -907,6 +984,12 @@ const TWO_PANE_NODE_B: EpicNodeRef = {
   instanceId: "instance-pane-b",
 };
 
+function SyncPillStateProbe(): ReactElement {
+  return (
+    <div data-testid="sync-pill-state" data-state={useEpicSyncPillState()} />
+  );
+}
+
 function tileElement(
   handle: OpenedStoreForTest,
   node: EpicNodeRef,
@@ -934,6 +1017,7 @@ function twoPaneTileElement(
 ): ReactElement {
   return (
     <EpicSessionContext.Provider value={handle}>
+      <SyncPillStateProbe />
       <CollabTileBody
         node={node}
         viewTabId={`view-${paneId}`}
@@ -1459,6 +1543,12 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         editor.schema.marks.threadAnchor,
       ),
     ).toBe(false);
+    expect(rig.outboundWrites).toHaveLength(writesBeforeSubmit + 1);
+    await rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
+    const writesAfterPrefixAck = rig.outboundWrites.length;
+    expect(
+      rig.readBodyAfterOutboundWrites(NODE_A.id, writesAfterPrefixAck),
+    ).toMatchObject({ text: `${insertedPrefix}${currentText}`, anchors: [] });
 
     answer.resolve({ threadId: "thread-held-remap" });
     await waitFor(() => {
@@ -1474,9 +1564,12 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       ).toBeNull();
     });
     await settleLeaseAttach(rig.handle);
+    await waitFor(() =>
+      expect(rig.outboundWrites).toHaveLength(writesAfterPrefixAck + 1),
+    );
 
     expect(
-      rig.readBodyAfterOutboundWrites(NODE_A.id, writesBeforeSubmit),
+      rig.readBodyAfterOutboundWrites(NODE_A.id, writesAfterPrefixAck),
     ).toEqual({
       text: `${insertedPrefix}${currentText}`,
       anchors: [
@@ -1851,6 +1944,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     await mountTile(rig.handle, NODE_A);
     await rig.seedDoc(NODE_A.id, "guid-1", false);
 
+    expect(rig.handle.store.getState().hostTransportStatus).toBe("open");
     expect(screen.getByTestId("editor-content")).toBeTruthy();
 
     // THE TRANSITION a pure helper test cannot represent: the room leaves
@@ -2028,7 +2122,11 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     localParagraph.insert(0, [new Y.XmlText("local edit")]);
     body.insert(body.length, [localParagraph]);
     await settleLeaseAttach(rig.handle);
-    expect(rig.outboundWrites.length).toBeGreaterThan(0);
+    expect(rig.outboundWrites).toHaveLength(1);
+    await rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
+    expect(
+      rig.replayOutboundWrites(NODE_A.id, rig.outboundWrites.length),
+    ).toContain("local edit");
 
     const writesBeforeMarkedSeed = rig.outboundWrites.length;
     await rig.seedDoc(NODE_A.id, "guid-1", true);
@@ -2058,6 +2156,8 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     );
     expect(reconciledBody).toContain("local edit");
     expect(reconciledBody).toContain("queued edit");
+    expect(reconciledBody.match(/local edit/g)).toHaveLength(1);
+    expect(reconciledBody.match(/queued edit/g)).toHaveLength(1);
   });
 
   it("holds an edit made before a reattached body's first marked seed on the same materialized replica", async () => {

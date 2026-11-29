@@ -187,6 +187,9 @@ export function createEpicRoomsReplica(
    */
   const bodySyncingByRoom = new Set<string>();
   const readOnlyByRoom = new Set<string>();
+  const reconnectingByRoom = new Set<string>();
+  const bodyGenerationByRoom = new Map<string, number>();
+  let nextBodyGeneration = 1;
   let bindingBumpScheduled = false;
   let observedAtMs: number | null = null;
 
@@ -200,9 +203,16 @@ export function createEpicRoomsReplica(
    */
   function deriveArtifactRooms(): ArtifactRoomsSlice {
     const stateByArtifactId: Record<string, EpicArtifactRoomAvailability> = {};
+    const docGuidByArtifactId: Record<string, string> = {};
+    const bodyGenerationByArtifactId: Record<string, number> = {};
     for (const [artifactRoomId, availability] of availabilityByRoom) {
+      const docGuid = tier.statedDocGuid(artifactRoomId);
+      const generation = bodyGenerationByRoom.get(artifactRoomId);
       for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
         stateByArtifactId[artifactId] = availability;
+        if (docGuid !== null) docGuidByArtifactId[artifactId] = docGuid;
+        if (generation !== undefined)
+          bodyGenerationByArtifactId[artifactId] = generation;
       }
     }
     const bodySyncingByArtifactId: Record<string, true> = {};
@@ -217,12 +227,21 @@ export function createEpicRoomsReplica(
         readOnlyByArtifactId[artifactId] = true;
       }
     }
+    const reconnectingByArtifactId: Record<string, true> = {};
+    for (const artifactRoomId of reconnectingByRoom) {
+      for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
+        reconnectingByArtifactId[artifactId] = true;
+      }
+    }
     return {
       stateByArtifactId,
       bodySyncingByArtifactId,
       ...(Object.keys(readOnlyByArtifactId).length > 0
         ? { readOnlyByArtifactId }
         : {}),
+      docGuidByArtifactId,
+      bodyGenerationByArtifactId,
+      reconnectingByArtifactId,
     };
   }
 
@@ -243,6 +262,18 @@ export function createEpicRoomsReplica(
       sameRecord(
         held.readOnlyByArtifactId ?? {},
         next.readOnlyByArtifactId ?? {},
+      ) &&
+      sameRecord(
+        held.docGuidByArtifactId ?? {},
+        next.docGuidByArtifactId ?? {},
+      ) &&
+      sameRecord(
+        held.bodyGenerationByArtifactId ?? {},
+        next.bodyGenerationByArtifactId ?? {},
+      ) &&
+      sameRecord(
+        held.reconnectingByArtifactId ?? {},
+        next.reconnectingByArtifactId ?? {},
       )
     );
   }
@@ -285,6 +316,8 @@ export function createEpicRoomsReplica(
     availabilityByRoom.clear();
     bodySyncingByRoom.clear();
     readOnlyByRoom.clear();
+    reconnectingByRoom.clear();
+    bodyGenerationByRoom.clear();
     observedAtMs = null;
     invalidateBindings();
     sink.publish({
@@ -314,6 +347,10 @@ export function createEpicRoomsReplica(
     // this replica knows or should: the arm states what its wire states, and
     // the tier applies the rule. That is what lets one rooms replica serve
     // both heads.
+    if (event.docGuid !== null) {
+      bodyGenerationByRoom.set(event.artifactRoomId, nextBodyGeneration);
+      nextBodyGeneration += 1;
+    }
     const outcome: RoomSnapshotOutcome = tier.applySnapshot({
       artifactRoomId: event.artifactRoomId,
       snapshotBytes: event.update,
@@ -347,16 +384,27 @@ export function createEpicRoomsReplica(
   function applyAvailability(
     artifactRoomId: string,
     availability: EpicArtifactRoomAvailability,
+    retryingNamedBody: boolean,
   ): void {
     const current = availabilityByRoom.get(artifactRoomId);
+    if (
+      retryingNamedBody &&
+      current === "ready" &&
+      tier.hasDirtyBody(artifactRoomId)
+    ) {
+      // Keep the dirty resident body available to its editor during a retry.
+      // The attachment proof remains pending until the host reseeds it.
+      return;
+    }
     if (availability !== "ready") {
       // Unconditional, even when availability is unchanged: the local replica
       // is invalid the moment the host says the room is not ready, and the next
       // snapshot rebuilds it.
-      tier.invalidate(artifactRoomId);
+      tier.invalidate(artifactRoomId, retryingNamedBody);
       // The sync state describes a served body; there is none now.
       bodySyncingByRoom.delete(artifactRoomId);
       readOnlyByRoom.delete(artifactRoomId);
+      bodyGenerationByRoom.delete(artifactRoomId);
     }
     // No publish at all when nothing moved. The closure returned the previous
     // state object from its updater here, which zustand reads as "no change"
@@ -370,6 +418,23 @@ export function createEpicRoomsReplica(
     // epoch bump still has to reach the consumer.
     publishAvailabilityUngated();
     publishDivergence();
+  }
+
+  function applyBodyAttachment(
+    event: Extract<EpicRoomEvent, { kind: "room-body-attachment" }>,
+  ): void {
+    const { artifactRoomId, state } = event;
+    if (state === "reset" || state === "released") {
+      bodyGenerationByRoom.delete(artifactRoomId);
+      tier.abandonPendingReceipt(artifactRoomId);
+    }
+    if (state === "pending" || state === "reset") {
+      reconnectingByRoom.add(artifactRoomId);
+    } else {
+      reconnectingByRoom.delete(artifactRoomId);
+    }
+    publishAvailability();
+    if (state === "live") tier.flushPending(artifactRoomId);
   }
 
   function applyBodySync(
@@ -422,7 +487,14 @@ export function createEpicRoomsReplica(
           tier.applyAwareness(event.artifactRoomId, event.frame);
           break;
         case "room-availability":
-          applyAvailability(event.artifactRoomId, event.availability);
+          applyAvailability(
+            event.artifactRoomId,
+            event.availability,
+            event.retryingNamedBody === true,
+          );
+          break;
+        case "room-body-attachment":
+          applyBodyAttachment(event);
           break;
         case "room-body-sync":
           applyBodySync(event.artifactRoomId, event.state);
@@ -505,6 +577,8 @@ export function createEpicRoomsReplica(
       availabilityByRoom.clear();
       bodySyncingByRoom.clear();
       readOnlyByRoom.clear();
+      reconnectingByRoom.clear();
+      bodyGenerationByRoom.clear();
       if (!hadRoomState) return false;
       invalidateBindings();
       sink.publish({

@@ -1,3 +1,5 @@
+import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { RuntimeWorkerCallRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -102,6 +104,7 @@ import { readEpicWriteAdoptionPrefix } from "./epic-write-adoption-prefix";
 import { deliverInto } from "./projection-delivery";
 import {
   createArtifactRoomTier,
+  type ArtifactBodyReplaySource,
   type ArtifactRoomColdSettlement,
   type ArtifactRoomColdState,
 } from "./artifact-room-tier";
@@ -467,6 +470,7 @@ export interface EpicReplicaRuntime {
     docKey: string,
     frame: Uint8Array,
     localClientId: number,
+    docGuid: string | null,
   ): void;
   /**
    * Is this body pinned by tier state? See the tier member - the lease arm is
@@ -496,7 +500,19 @@ export interface EpicReplicaRuntime {
     expectedDocGuid: string,
   ): ArtifactRoomColdSettlement;
   /** A local body edit on its way to the lane. The lane's own verdict. */
-  sendArtifactBodyUpdate(docKey: string, update: Uint8Array): SendOutcome;
+  sendArtifactBodyUpdate(
+    input: RuntimeWorkerCallRequest<"body/update">,
+  ): SendOutcome;
+  acceptArtifactBodyCarry(
+    input: RuntimeWorkerCallRequest<"body/accept-carry">,
+  ): Promise<boolean>;
+  readArtifactBodyCarryManifest(): ArtifactBodyCarryManifest;
+  readArtifactBodyReplaySource(
+    docKey: string,
+    sourceDocGuid: string | null,
+    targetDocGuid: string,
+  ): ArtifactBodyReplaySource | null;
+  retryArtifactBody(artifactId: string): void;
   acquireArtifactBodyLease(artifactId: string): () => void;
   hasAttachmentBytes(hash: string): boolean;
   readAttachmentBytes(
@@ -1649,7 +1665,19 @@ export function createEpicReplicaRuntime(
     records.replaceReplica();
     records.resetCoverage();
     laneArm?.reset(cause);
-    rooms.reset(cause);
+    if (
+      installedArm === "lanes" &&
+      cause.origin === "authority" &&
+      cause.reason === "authority-epoch-changed"
+    ) {
+      // Stop the former attachments immediately. Keep their local bodies until
+      // the replacement seeds can reconcile them.
+      laneArm?.bodies.detachAll("superseded");
+      rooms.invalidateBindings();
+      rooms.project();
+    } else {
+      rooms.reset(cause);
+    }
     // AFTER `rooms.reset`, which is the step that actually discards the
     // bodies. The arm decides whether this cause needs anything - only a
     // security-epoch replacement does, because it is the one authority-side
@@ -2012,6 +2040,7 @@ export function createEpicReplicaRuntime(
   function detachTransport(): void {
     if (disposed || transportDetached) return;
     transportDetached = true;
+    tier.cancelCarryWaiters();
     // Fence incoming frames and end subscriptions while keeping the local
     // replica and its unsynced work available for the registry to retain.
     delivery.batch(() => {
@@ -2271,7 +2300,10 @@ export function createEpicReplicaRuntime(
     isArtifactBodyPinned: (docKey) => tier.isRoomPinnedByTierState(docKey),
     encodeArtifactBodyPeerAwareness: (docKey) =>
       tier.encodeRoomPeerAwareness(docKey),
-    sendArtifactBodyAwareness: (docKey, frame, localClientId) => {
+    sendArtifactBodyAwareness: (docKey, frame, localClientId, docGuid) => {
+      if (installedArm === "lanes" && tier.statedDocGuid(docKey) !== docGuid) {
+        return;
+      }
       tier.relayLocalAwareness(docKey, frame, localClientId);
     },
     observeArtifactBodyAwareness: (docKey, onFrame) =>
@@ -2288,7 +2320,73 @@ export function createEpicReplicaRuntime(
     },
     settleArtifactBodyColdState: (docKey, update, expectedDocGuid) =>
       tier.settleColdState(docKey, update, expectedDocGuid),
-    sendArtifactBodyUpdate: (docKey, update) =>
+    retryArtifactBody: (artifactId) => {
+      if (installedArm === "lanes") laneArm?.bodies.retry(artifactId);
+    },
+    acceptArtifactBodyCarry: async ({
+      artifactId,
+      docGuid,
+      generation,
+      update,
+      seedSnapshot,
+    }) => {
+      function isCurrentAttachment(): boolean {
+        const rooms = roomsSink.read().artifactRooms;
+        return (
+          !disposed &&
+          !transportDetached &&
+          installedArm === "lanes" &&
+          rooms.docGuidByArtifactId?.[artifactId] === docGuid &&
+          rooms.bodyGenerationByArtifactId?.[artifactId] === generation &&
+          rooms.reconnectingByArtifactId?.[artifactId] !== true &&
+          rooms.readOnlyByArtifactId?.[artifactId] !== true
+        );
+      }
+      if (!isCurrentAttachment()) return false;
+      const covered = await tier.acceptExternalCarry(
+        artifactId,
+        docGuid,
+        update,
+        seedSnapshot,
+      );
+      return covered && isCurrentAttachment();
+    },
+    readArtifactBodyCarryManifest: () => {
+      const manifest = tier.readCarryManifest();
+      const root = recordsSink.read();
+      return {
+        bodies: manifest.bodies,
+        complete:
+          manifest.complete &&
+          root.dirtyWatermarkStateVectorBase64 === null &&
+          root.unsyncedQueueSize === 0 &&
+          root.writeCommands.length === 0,
+      };
+    },
+    readArtifactBodyReplaySource: (docKey, sourceDocGuid, targetDocGuid) =>
+      tier.statedDocGuid(docKey) !== targetDocGuid
+        ? null
+        : tier.readReplaySource(docKey, sourceDocGuid),
+    sendArtifactBodyUpdate: ({
+      docKey,
+      update,
+      docGuid,
+      localSequence,
+      replay,
+    }) => {
+      if (replay !== undefined) {
+        return docGuid !== null &&
+          tier.settleReplay(docKey, {
+            ...replay,
+            targetDocGuid: docGuid,
+            update: update.length === 0 ? null : update,
+          })
+          ? { kind: "sent" }
+          : {
+              kind: "dropped",
+              reason: "artifact replay source was superseded",
+            };
+      }
       // THROUGH THE TIER ON BOTH ARMS. The tier holds the worker-side replica
       // of every body on every arm - only the TRANSPORT differs - and its own
       // update handler is what owns "send now versus queue for reconnect",
@@ -2316,9 +2414,10 @@ export function createEpicReplicaRuntime(
       // the one case where nothing took them: a cold room with no live doc to
       // apply to, where buffering would replay the edit on the next
       // materialize as though it had arrived from the host.
-      tier.relayLocalUpdate(docKey, update)
+      return tier.relayLocalUpdate(docKey, update, docGuid, localSequence)
         ? { kind: "sent" }
-        : { kind: "dropped", reason: "artifact room is not materialized" },
+        : { kind: "dropped", reason: "artifact room is not materialized" };
+    },
 
     acquireArtifactBodyLease(artifactId): () => void {
       const docKey = artifactBodyDocKey(artifactId);
