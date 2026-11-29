@@ -29,59 +29,40 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
-import type { TabRef } from "@/stores/tabs/types";
-import { tabAutoTint } from "@/components/layout/tabs/tab-identity";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
 
-const sidebarRenderCounts = vi.hoisted(() => ({
-  liveHost: 0,
-  loadingHost: 0,
+const panelRenderCounts = vi.hoisted(() => ({
+  live: 0,
+  loading: 0,
 }));
 
-vi.mock("@/components/epic-canvas/sidebar/epic-sidebar", () => ({
-  EpicLeftPanelHost: (props: { epicId: string; tabId: string }) => {
-    sidebarRenderCounts.liveHost += 1;
+// The column's own behaviour is its width, its collapse and which panel it
+// mounts; the panel's content has suites of its own.
+vi.mock("@/components/task-bots/task-panel/task-panel", () => ({
+  TaskPanel: (props: { epicId: string; tabId: string }) => {
+    panelRenderCounts.live += 1;
     return (
       <div
-        data-testid="epic-sidebar-host-stub"
+        data-testid="task-panel-stub"
         data-epic-id={props.epicId}
         data-tab-id={props.tabId}
       />
     );
   },
-  EpicLeftPanelLoadingHost: (props: { epicId: string; tabId: string }) => {
-    sidebarRenderCounts.loadingHost += 1;
+  TaskPanelLoading: (props: { epicId: string; tabId: string }) => {
+    panelRenderCounts.loading += 1;
     return (
       <div
-        data-testid="epic-sidebar-loading-stub"
+        data-testid="task-panel-loading-stub"
         data-epic-id={props.epicId}
         data-tab-id={props.tabId}
       />
     );
   },
-}));
-
-vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-rail", () => ({
-  EpicLeftPanelRail: (props: { orientation: string }) => (
-    <div
-      data-testid="epic-rail-live-stub"
-      data-orientation={props.orientation}
-    />
-  ),
-  EpicLeftPanelStaticRail: (props: { orientation: string }) => (
-    <div
-      data-testid="epic-rail-static-stub"
-      data-orientation={props.orientation}
-    />
-  ),
 }));
 
 // The snapshot scope reads session-bound selectors; stub them so the live
 // branch renders against the fake handle without a full projector store.
-// Everything else (incl. `useRegisteredEpicTitle` /
-// `useRegisteredEpicTitleGenerating`, which the panel task header reads) stays
-// real: both fall back safely to `null`/`false` for an epic id with no
-// registered handle, which is every case in this file.
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
   return {
@@ -139,7 +120,7 @@ function buildSessionHandle(epicId: string): OpenedStoreForTest {
   });
 }
 
-/** The app root's query client; the panel header's rename reads it. */
+/** The app root's query client. */
 function QueryWrapper(props: { readonly children: ReactNode }) {
   const [client] = useState(() => new QueryClient());
   return (
@@ -171,34 +152,11 @@ function renderColumnWithSession(handle: OpenedStoreForTest) {
   );
 }
 
-/**
- * A tab's colour as the organization projection writes it: straight onto the
- * layout. There is no client action for it any more - colour belongs to the
- * account's task appearance.
- */
-function seedTabColor(ref: TabRef, color: string): void {
-  const key = `${ref.kind}:${ref.id}`;
-  const current = useTabsStore.getState().customizations?.[key];
-  useTabsStore.setState({
-    customizations: {
-      ...useTabsStore.getState().customizations,
-      [key]: {
-        color,
-        icon: current?.icon ?? null,
-        groupId: current?.groupId ?? null,
-        // Stamped, because only the account's projection writes a colour.
-        organizationOwnerId: "user-1",
-      },
-    },
-  });
-  useTabsStore.getState().repair();
-}
-
 describe("<EpicSidebarColumn />", () => {
   beforeEach(() => {
     window.localStorage.clear();
-    sidebarRenderCounts.liveHost = 0;
-    sidebarRenderCounts.loadingHost = 0;
+    panelRenderCounts.live = 0;
+    panelRenderCounts.loading = 0;
     useLeftPanelStore.setState({
       mainCollapsedByTabId: {},
       sidebarWidthPx: DEFAULT_SIDEBAR_WIDTH_PX,
@@ -212,38 +170,32 @@ describe("<EpicSidebarColumn />", () => {
     cleanup();
   });
 
-  it("renders the loading host and static rail while no session is registered", () => {
+  it("shows the loading panel while no session is registered", () => {
     renderColumn();
 
     const column = screen.getByTestId("epic-sidebar-column");
     expect(column.dataset.sessionReady).toBe("false");
     expect(column.dataset.collapsed).toBe("false");
-    expect(screen.getByTestId("epic-sidebar-loading-stub").dataset.epicId).toBe(
-      EPIC_ID,
-    );
-    expect(
-      screen.getByTestId("epic-rail-static-stub").dataset.orientation,
-    ).toBe("horizontal");
-    expect(screen.queryByTestId("epic-sidebar-host-stub")).toBeNull();
+    const loading = screen.getByTestId("task-panel-loading-stub");
+    expect(loading.dataset.epicId).toBe(EPIC_ID);
+    expect(loading.dataset.tabId).toBe(TAB_ID);
+    expect(screen.queryByTestId("task-panel-stub")).toBeNull();
   });
 
-  it("uses the live host from its enclosing pane session provider", () => {
+  it("shows the task panel once its enclosing pane has a session", () => {
     renderColumnWithSession(buildSessionHandle(EPIC_ID));
 
     const column = screen.getByTestId("epic-sidebar-column");
     expect(column.dataset.sessionReady).toBe("true");
-    const host = screen.getByTestId("epic-sidebar-host-stub");
-    expect(host.dataset.epicId).toBe(EPIC_ID);
-    expect(host.dataset.tabId).toBe(TAB_ID);
-    expect(screen.getByTestId("epic-rail-live-stub").dataset.orientation).toBe(
-      "horizontal",
-    );
-    expect(screen.queryByTestId("epic-sidebar-loading-stub")).toBeNull();
+    const panel = screen.getByTestId("task-panel-stub");
+    expect(panel.dataset.epicId).toBe(EPIC_ID);
+    expect(panel.dataset.tabId).toBe(TAB_ID);
+    expect(screen.queryByTestId("task-panel-loading-stub")).toBeNull();
   });
 
   it("does not rerender its subtree when its parent rerenders with the same surface identity", () => {
     const view = renderColumn();
-    expect(sidebarRenderCounts.loadingHost).toBe(1);
+    expect(panelRenderCounts.loading).toBe(1);
 
     view.rerender(
       <TooltipProvider>
@@ -253,19 +205,19 @@ describe("<EpicSidebarColumn />", () => {
       </TooltipProvider>,
     );
 
-    expect(sidebarRenderCounts.loadingHost).toBe(1);
+    expect(panelRenderCounts.loading).toBe(1);
   });
 
   it("still rerenders for sidebar-owned store updates", () => {
     renderColumn();
-    expect(sidebarRenderCounts.loadingHost).toBe(1);
+    expect(panelRenderCounts.loading).toBe(1);
 
     act(() => {
       useLeftPanelStore.getState().setSidebarWidthPx(480);
     });
 
     expect(screen.getByTestId("epic-sidebar-column").style.width).toBe("480px");
-    expect(sidebarRenderCounts.loadingHost).toBe(2);
+    expect(panelRenderCounts.loading).toBe(2);
   });
 
   it("still rerenders when its enclosing session context becomes ready", () => {
@@ -279,7 +231,7 @@ describe("<EpicSidebarColumn />", () => {
         </EpicSessionContext.Provider>
       </TooltipProvider>,
     );
-    expect(sidebarRenderCounts.loadingHost).toBe(1);
+    expect(panelRenderCounts.loading).toBe(1);
     expect(screen.getByTestId("epic-sidebar-column").dataset.sessionReady).toBe(
       "false",
     );
@@ -297,37 +249,31 @@ describe("<EpicSidebarColumn />", () => {
     expect(screen.getByTestId("epic-sidebar-column").dataset.sessionReady).toBe(
       "true",
     );
-    expect(sidebarRenderCounts.liveHost).toBe(1);
+    expect(panelRenderCounts.live).toBe(1);
   });
 
-  it("collapses via CSS only: the panel column stays mounted and the rail goes vertical", () => {
+  it("collapses via CSS only: the panel stays mounted while the column and its handle hide", () => {
     renderColumnWithSession(buildSessionHandle(EPIC_ID));
+    expect(panelRenderCounts.live).toBe(1);
 
     act(() => {
       useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
     });
 
     const column = screen.getByTestId("epic-sidebar-column");
+    const handle = screen.getByTestId("epic-sidebar-resize-handle");
     expect(column.dataset.collapsed).toBe("true");
     expect(column.classList.contains("hidden")).toBe(true);
-    // Keep-alive: the panel host is hidden, NOT unmounted.
-    expect(screen.getByTestId("epic-sidebar-host-stub")).not.toBeNull();
-    expect(screen.getByTestId("epic-rail-live-stub").dataset.orientation).toBe(
-      "vertical",
-    );
-    expect(
-      screen
-        .getByTestId("epic-sidebar-resize-handle")
-        .classList.contains("hidden"),
-    ).toBe(true);
+    expect(handle.classList.contains("hidden")).toBe(true);
+    // Keep-alive: the panel is hidden, never unmounted and mounted again.
+    const panel = screen.getByTestId("task-panel-stub");
 
     act(() => {
       useLeftPanelStore.getState().setMainCollapsed(TAB_ID, false);
     });
     expect(column.classList.contains("hidden")).toBe(false);
-    expect(screen.getByTestId("epic-rail-live-stub").dataset.orientation).toBe(
-      "horizontal",
-    );
+    expect(handle.classList.contains("hidden")).toBe(false);
+    expect(screen.getByTestId("task-panel-stub")).toBe(panel);
   });
 
   it("toggles the left panel collapse state through the configurable shortcut action", () => {
@@ -373,18 +319,21 @@ describe("<EpicSidebarColumn />", () => {
     expect(column.style.width).toBe(`${DEFAULT_SIDEBAR_WIDTH_PX}px`);
   });
 
-  // Bug #1: the rail is mocked out in this file, so the widest-mounted-rail
-  // floor is exercised directly through its store rather than through a real
-  // rail's own measurement (that measurement is covered in
-  // `epic-sidebar-rail.test.tsx`).
+  // The widest-mounted-rail floor is driven through its store; a rail's own
+  // measurement is covered in `epic-sidebar-rail.test.tsx`. The floor sits
+  // above the default so the widening is the floor's doing.
   it("widens the panel past the persisted width for a wider mounted rail, and settles back once it unmounts", () => {
+    const floorPx = DEFAULT_SIDEBAR_WIDTH_PX + 120;
+    expect(floorPx).toBeLessThanOrEqual(MAX_SIDEBAR_WIDTH_PX);
     act(() => {
       useSidebarRailWidthStore
         .getState()
-        .setRailNaturalWidthPx("other-tab", 400);
+        .setRailNaturalWidthPx("other-tab", floorPx);
     });
     renderColumn();
-    expect(screen.getByTestId("epic-sidebar-column").style.width).toBe("400px");
+    expect(screen.getByTestId("epic-sidebar-column").style.width).toBe(
+      `${String(floorPx)}px`,
+    );
 
     act(() => {
       useSidebarRailWidthStore.getState().clearRailNaturalWidthPx("other-tab");
@@ -601,73 +550,5 @@ describe("<EpicSidebarColumn />", () => {
     expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(
       DEFAULT_SIDEBAR_WIDTH_PX,
     );
-  });
-});
-
-describe("<EpicSidebarColumn /> panel task header", () => {
-  beforeEach(() => {
-    window.localStorage.clear();
-    useLeftPanelStore.setState({
-      mainCollapsedByTabId: {},
-      sidebarWidthPx: DEFAULT_SIDEBAR_WIDTH_PX,
-    });
-    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-    useTabsStore.setState(useTabsStore.getInitialState(), true);
-  });
-
-  afterEach(() => {
-    cleanup();
-  });
-
-  it("tints the chip with the tab's own colour when it has one", () => {
-    useEpicCanvasStore
-      .getState()
-      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
-    // The colour is written onto the strip's own layout item, so the ref has
-    // to be present in it first - unlike the epic-canvas tab record, this
-    // store has no seed for a ref that was never opened through it.
-    useTabsStore.getState().ensurePresent({ kind: "epic", id: TAB_ID });
-    seedTabColor({ kind: "epic", id: TAB_ID }, "#3355ee");
-
-    renderColumn();
-
-    expect(screen.getByTestId("epic-sidebar-task-header")).not.toBeNull();
-    expect(screen.getByText("Header Task")).not.toBeNull();
-    const chip = screen.getByTestId("side-tab-monogram-chip");
-    expect(chip.style.getPropertyValue("--side-tab-tint")).toBe("#3355ee");
-  });
-
-  it("falls back to the epic's auto tint when the tab has no colour", () => {
-    useEpicCanvasStore
-      .getState()
-      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
-
-    renderColumn();
-
-    const chip = screen.getByTestId("side-tab-monogram-chip");
-    expect(chip.style.getPropertyValue("--side-tab-tint")).toBe(
-      tabAutoTint(EPIC_ID),
-    );
-  });
-
-  it("shows no header while the panel is collapsed", () => {
-    useEpicCanvasStore
-      .getState()
-      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
-
-    renderColumn();
-    expect(screen.getByTestId("epic-sidebar-task-header")).not.toBeNull();
-
-    act(() => {
-      useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
-    });
-
-    expect(screen.queryByTestId("epic-sidebar-task-header")).toBeNull();
-  });
-
-  it("renders no header when the tab cannot be resolved", () => {
-    renderColumn();
-
-    expect(screen.queryByTestId("epic-sidebar-task-header")).toBeNull();
   });
 });
