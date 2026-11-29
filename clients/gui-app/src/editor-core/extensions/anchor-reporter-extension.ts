@@ -26,14 +26,14 @@ export interface AnchorReporterOptions {
   readonly epicId: string;
   /** Stable artifact id; used by the report callback as a partition key. */
   readonly artifactId: string;
-  /** Receives the latest anchor map. Identity-equal results are NOT filtered
-   *  here - the receiver should de-dupe (the `useAnchorPositionsStore`
-   *  already shallow-compares before re-emitting). */
-  readonly onAnchorsChanged: (
+  /** Owns the report for this editor view until it is destroyed. */
+  readonly openReporter: (
     epicId: string,
     artifactId: string,
-    anchors: AnchorPositionMap,
-  ) => void;
+  ) => {
+    report(anchors: AnchorPositionMap): void;
+    close(): void;
+  };
 }
 
 const PLUGIN_KEY = new PluginKey("anchorReporter");
@@ -45,18 +45,22 @@ export const AnchorReporter = Extension.create<AnchorReporterOptions>({
     return {
       epicId: "",
       artifactId: "",
-      onAnchorsChanged: () => undefined,
+      openReporter: () => ({
+        report: () => undefined,
+        close: () => undefined,
+      }),
     };
   },
 
   addProseMirrorPlugins() {
-    const { epicId, artifactId, onAnchorsChanged } = this.options;
+    const { epicId, artifactId, openReporter } = this.options;
     return [
       new Plugin({
         key: PLUGIN_KEY,
         view: (view) => {
+          const reporter = openReporter(epicId, artifactId);
           const report = (doc: ProseMirrorNode) => {
-            onAnchorsChanged(epicId, artifactId, scanThreadAnchorsFromDoc(doc));
+            reporter.report(scanThreadAnchorsFromDoc(doc));
           };
 
           report(view.state.doc);
@@ -65,6 +69,7 @@ export const AnchorReporter = Extension.create<AnchorReporterOptions>({
               if (prevState.doc === currentView.state.doc) return;
               report(currentView.state.doc);
             },
+            destroy: () => reporter.close(),
           };
         },
       }),

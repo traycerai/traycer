@@ -54,7 +54,6 @@ import {
   useOpenEpicId,
 } from "@/lib/epic-selectors";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
 import { useRegisterTileFindAdapter } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import {
   useActiveThreadId,
@@ -715,21 +714,6 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     liveThreadIds,
     ownedDraftRange,
   ]);
-
-  // Anchor positions: the `AnchorReporter` Tiptap extension (mounted by
-  // `useCollabTileEditor` when `anchorScope` is non-null) writes into
-  // `useAnchorPositionsStore` on every editor transaction. We only need
-  // an unmount-time cleanup here so a closed tile's bucket doesn't outlive
-  // the editor instance.
-  const clearAnchorPositions = useAnchorPositionsStore(
-    (s) => s.clearForArtifact,
-  );
-  useEffect(() => {
-    if (!commentsSupported) return;
-    return () => {
-      clearAnchorPositions(epicId, node.id);
-    };
-  }, [commentsSupported, epicId, node.id, clearAnchorPositions]);
 
   // Preserve the document's reading position across epic switches and remount.
   // Gated on the editor existing so restore waits for real content to lay out.
