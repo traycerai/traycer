@@ -50,6 +50,7 @@ import {
 } from "@/components/task-bots/chat-rows";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
+import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import {
   setCourierDetailedView,
   useCourierDetailedView,
@@ -439,7 +440,7 @@ export function TabStrip(props: TabStripProps) {
             taskTools={taskTools}
             taskPane={taskPane}
             epicId={epicId}
-            activeChatId={activeChatTabId(tabs, activeTabId)}
+            activeChat={activeChatTile(tabs, activeTabId)}
             groupId={groupId}
             onSplit={onSplit}
             onCloseGroup={onCloseGroup}
@@ -452,13 +453,19 @@ export function TabStrip(props: TabStripProps) {
   );
 }
 
-function activeChatTabId(
+/** A chat in front of a strip: its id and the host its tab is bound to. */
+interface ActiveChatTile {
+  readonly chatId: string;
+  readonly hostId: string;
+}
+
+function activeChatTile(
   tabs: ReadonlyArray<EpicCanvasTileRef>,
   activeTabId: string | null,
-): string | null {
+): ActiveChatTile | null {
   const active = tabs.find((tab) => tab.instanceId === activeTabId);
   if (active === undefined || active.type !== "chat") return null;
-  return active.id;
+  return { chatId: active.id, hostId: active.hostId };
 }
 
 function TabStripTools(props: {
@@ -466,7 +473,7 @@ function TabStripTools(props: {
   readonly taskPane: boolean;
   readonly epicId: string;
   /** The chat the strip's active tab shows, null for any other tile. */
-  readonly activeChatId: string | null;
+  readonly activeChat: ActiveChatTile | null;
   readonly groupId: string;
   readonly onSplit: (groupId: string, direction: SplitDirection) => void;
   readonly onCloseGroup: (groupId: string) => void;
@@ -484,7 +491,7 @@ function TabStripTools(props: {
         />
         <TaskPaneMoreMenu
           epicId={props.epicId}
-          activeChatId={props.activeChatId}
+          activeChat={props.activeChat}
           canCloseOtherTiles={props.canCloseOtherTiles}
           onCloseOtherTiles={props.onCloseOtherTiles}
         />
@@ -708,7 +715,7 @@ function splitActionLabel(splitsDown: boolean, tiles: boolean): string {
 
 function TaskPaneMoreMenu(props: {
   readonly epicId: string;
-  readonly activeChatId: string | null;
+  readonly activeChat: ActiveChatTile | null;
   readonly canCloseOtherTiles: boolean;
   readonly onCloseOtherTiles: (() => void) | undefined;
 }): ReactNode {
@@ -726,8 +733,8 @@ function TaskPaneMoreMenu(props: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {props.activeChatId === null ? null : (
-          <DetailedViewMenuItem chatId={props.activeChatId} />
+        {props.activeChat === null ? null : (
+          <DetailedViewMenuItem chat={props.activeChat} />
         )}
         <DropdownMenuItem
           onSelect={() => {
@@ -758,13 +765,17 @@ function TaskPaneMoreMenu(props: {
 
 /**
  * Switches the bot's chat or the thread in front between its conversation and
- * Detailed view, as the eye in the chat does; none for any other chat.
+ * Detailed view, as the eye in the chat does; none for any other chat, nor for
+ * a new thread nothing has been written in yet.
  */
-function DetailedViewMenuItem(props: { readonly chatId: string }): ReactNode {
-  const { chatId } = props;
+function DetailedViewMenuItem(props: {
+  readonly chat: ActiveChatTile;
+}): ReactNode {
+  const { chatId } = props.chat;
   const courierChat = useIsCourierChat(chatId);
   const detailed = useCourierDetailedView(chatId);
-  if (!courierChat) return null;
+  const blank = useIsBlankNewThread(props.chat);
+  if (!courierChat || blank) return null;
   return (
     <DropdownMenuItem
       onSelect={() => {
@@ -774,6 +785,31 @@ function DetailedViewMenuItem(props: { readonly chatId: string }): ReactNode {
       <Eye aria-hidden />
       {detailed ? "Leave detailed view" : "Detailed view"}
     </DropdownMenuItem>
+  );
+}
+
+/**
+ * Whether the chat is a thread started on its own, not from a message, whose
+ * conversation, as last drawn here, has nothing in it yet.
+ */
+function useIsBlankNewThread(chat: ActiveChatTile): boolean {
+  // The host its conversation is keyed by, while it is such a thread.
+  const threadHostId = useMaybeEpicStore((s) => {
+    if (!Object.hasOwn(s.chats.byId, chat.chatId)) return null;
+    const record = s.chats.byId[chat.chatId];
+    if (record.threadOf === undefined) return null;
+    if (record.anchorMessageId !== undefined) return null;
+    return record.hostId ?? chat.hostId;
+  }, null);
+  const summary = useCourierThreadSummary({
+    hostId: threadHostId,
+    chatId: chat.chatId,
+  });
+  return (
+    threadHostId !== null &&
+    summary !== null &&
+    summary.count === 0 &&
+    summary.newest === null
   );
 }
 
