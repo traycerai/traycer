@@ -413,11 +413,11 @@ export const ChatTimeline = memo(function ChatTimeline({
     [onVisibleRowRangeChange],
   );
 
-  // Stable renderItem: `rowHeightMemory` is a mount-lifetime object, not a
-  // value that changes as rows are measured, so naming it as a dep does not
-  // cost the identity this callback is kept stable for. ChatTimelineRow reads
-  // shared state from ChatTimelineRowCtx, which propagates through
-  // LegendList's memo.
+  // A mounted row re-runs `renderItem` only when its item or `extraData`
+  // changes, so everything it closes over besides the item is `extraData`:
+  // `setupRows` is passed as it. `rowHeightMemory` is a mount-lifetime
+  // object. ChatTimelineRow reads shared state from ChatTimelineRowCtx,
+  // which propagates through LegendList's memo.
   const renderItem = useCallback(
     ({ item }: { item: TranscriptListRow }) => {
       // A placeholder's reserved height already holds the setup rows its
@@ -665,6 +665,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           keyExtractor={chatTimelineKeyExtractor}
           getItemType={chatTimelineGetItemType}
           renderItem={renderItem}
+          extraData={setupRows}
           estimatedItemSize={90}
           alwaysRender={alwaysRender}
           // Keep LegendList's proximity threshold explicit for onEndReached and
