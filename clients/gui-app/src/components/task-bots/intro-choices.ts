@@ -60,11 +60,21 @@ export function useSomethingElseChosen(key: string): boolean {
 }
 
 /**
+ * What a composer's send checks beyond its `canSubmit`, read when a choice
+ * would be sent and watched only while one waits on it.
+ */
+export interface IntroSendGate {
+  readonly open: () => boolean;
+  readonly subscribe: (onChange: () => void) => () => void;
+}
+
+/**
  * Lets a greeting's choices answer through this composer. In an empty
  * composer a choice is put in and sent as the first message, through the
- * composer's own submit, once the composer can send it; typing anything else
- * first drops the choice. A composer already holding text or files keeps
- * them: the choice is added at the caret and waits for the person's Send.
+ * composer's own submit, once the composer can send it: `canSubmit` and, when
+ * given, `sendGate` both open. Typing anything else first drops the choice.
+ * A composer already holding text or files keeps them: the choice is added at
+ * the caret and waits for the person's Send.
  *
  * Returns the prompt the composer shows while the greeting has "Something
  * else" chosen, or `null` for its own.
@@ -73,10 +83,12 @@ export function useIntroChoiceSubmit(input: {
   readonly key: string | null;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly canSubmit: boolean;
+  /** `null` when `canSubmit` already covers everything its send checks. */
+  readonly sendGate: IntroSendGate | null;
   /** The composer's own send. What it returns is not read. */
   readonly submit: () => unknown;
 }): string | null {
-  const { key, editorRef, canSubmit, submit } = input;
+  const { key, editorRef, canSubmit, sendGate, submit } = input;
   const somethingElse = useSomethingElseStore(
     (state) => key !== null && state.keys.has(key),
   );
@@ -107,16 +119,22 @@ export function useIntroChoiceSubmit(input: {
   }, [editorRef, key]);
   useEffect(() => {
     const chosen = pendingRef.current;
-    if (chosen === null || requested === 0) return;
+    if (chosen === null || requested === 0) return undefined;
     const editor = editorRef.current;
-    if (editor === null) return;
+    if (editor === null) return undefined;
     if (composerDisplayPlainText(editor.getJSON()).trim() !== chosen) {
       pendingRef.current = null;
-      return;
+      return undefined;
     }
-    if (!canSubmit) return;
+    if (!canSubmit) return undefined;
+    if (sendGate !== null && !sendGate.open()) {
+      return sendGate.subscribe(() => {
+        if (sendGate.open()) setRequested((count) => count + 1);
+      });
+    }
     pendingRef.current = null;
     submit();
-  }, [canSubmit, editorRef, requested, submit]);
+    return undefined;
+  }, [canSubmit, editorRef, requested, sendGate, submit]);
   return somethingElse ? SOMETHING_ELSE_PROMPT : null;
 }

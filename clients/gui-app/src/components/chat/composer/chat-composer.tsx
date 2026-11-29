@@ -64,7 +64,11 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { ComposerShell } from "@/components/home/composer/composer-shell";
-import { useIntroChoiceSubmit } from "@/components/task-bots/intro-choices";
+import {
+  useIntroChoiceSubmit,
+  type IntroSendGate,
+} from "@/components/task-bots/intro-choices";
+import { composerModelUnresolved } from "@/lib/chats/composer-send-gates";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
@@ -1171,10 +1175,21 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const handleSubmitFromButton = useCallback((): void => {
     handleSubmitDraft("enter");
   }, [handleSubmitDraft]);
+  // The model gate `canSubmit` leaves out, so a choice made while the
+  // catalog loads waits for it instead of being refused at dispatch.
+  const introSendGate = useMemo<IntroSendGate>(
+    () => ({
+      open: () =>
+        !composerModelUnresolved(toolbarStore.getState().selection.modelSlug),
+      subscribe: (onChange) => toolbarStore.subscribe(onChange),
+    }),
+    [toolbarStore],
+  );
   const introPlaceholder = useIntroChoiceSubmit({
     key: taskId,
     editorRef,
     canSubmit,
+    sendGate: introSendGate,
     submit: handleSubmitFromButton,
   });
 

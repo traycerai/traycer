@@ -1252,6 +1252,7 @@ export function LandingComposer(props: LandingComposerProps) {
     key: props.draftId,
     editorRef,
     canSubmit,
+    sendGate: null,
     submit: handleSubmit,
   });
   // Whether the terminal agent's create went out: false on a refusal, which
