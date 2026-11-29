@@ -66,8 +66,10 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
+import type { ExternalSession } from "@/lib/auth/auth-service";
 import { HostRuntimeProvider, type MessengerFactory } from "@/lib/host";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   REPORT_OTHER_HOST_LOG_READ_TIMEOUT_MS,
   REPORT_OTHER_HOST_LOGS_HOLD_MS,
@@ -3045,7 +3047,72 @@ interface MountedComputerDialog {
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
 }
 
-async function mountComputerDialog(args: {
+interface HeldSignInStorageProbe {
+  readonly release: () => void;
+}
+
+function holdSignInStorageProbe(
+  runnerHost: ComputerRunnerHost,
+): HeldSignInStorageProbe {
+  let releaseProbe: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    releaseProbe = resolve;
+  });
+  runnerHost.tokenStore.getSignInStorageLow = () => gate.then(() => false);
+  return { release: releaseProbe };
+}
+
+function signedInSessionFor(userId: string, token: string): ExternalSession {
+  const now = new Date("2026-07-30T10:00:00.000Z");
+  return {
+    status: "signed-in",
+    token,
+    profile: {
+      userId,
+      userName: `${userId} display`,
+      email: `${userId}@example.com`,
+      avatarUrl: null,
+    },
+    user: {
+      user: {
+        id: userId,
+        name: `${userId} display`,
+        providerId: `gh-${userId}`,
+        providerHandle: userId,
+        providerType: "GITHUB",
+        email: `${userId}@example.com`,
+        avatarUrl: null,
+        activatedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        lastSeenAt: null,
+        privacyMode: false,
+        isLearningEnabled: true,
+      },
+      userSubscription: {
+        id: `sub-${userId}`,
+        userID: userId,
+        orgID: null,
+        teamID: null,
+        customerId: `cus-${userId}`,
+        createdAt: now,
+        updatedAt: now,
+        subscriptionExpiry: null,
+        trialEndsAt: null,
+        subscriptionStatus: "FREE",
+        hasPaymentMethod: false,
+        isInTrial: false,
+        rechargeRateSeconds: 0,
+      },
+      teamSubscriptions: [],
+      payAsYouGoUsage: { allowPayAsYouGo: false },
+      environments: { personal: null, teams: [] },
+      actingAs: null,
+    },
+  };
+}
+
+async function openComputerDialog(args: {
   readonly runnerHost: ComputerRunnerHost;
   readonly tail: OtherComputerTailHandler;
   readonly remoteFetcher: RemoteHostFetcher;
@@ -3103,13 +3170,22 @@ async function mountComputerDialog(args: {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  return { messenger };
+}
+
+async function mountComputerDialog(args: {
+  readonly runnerHost: ComputerRunnerHost;
+  readonly tail: OtherComputerTailHandler;
+  readonly remoteFetcher: RemoteHostFetcher;
+}): Promise<MountedComputerDialog> {
+  const mounted = await openComputerDialog(args);
   await waitFor(
     () => {
       expect(getHostBindingSnapshot()).not.toBeNull();
     },
     { timeout: COMPUTER_STARTUP_TIMEOUT_MS },
   );
-  return { messenger };
+  return mounted;
 }
 
 async function waitUntilDiscoveryConcluded(): Promise<void> {
@@ -3875,6 +3951,94 @@ describe("Report issue dialog — other computers' log tails", () => {
     expect(harness.freezeOtherHostLogCalls[0]?.logs).toEqual([
       { hostId: OTHER_COMPUTER_HOST_ID, version: null, lines: ["a", "b"] },
     ]);
+  });
+
+  it("shows the computer and sends its tail when the dialog opens before the binding is published", async () => {
+    const tailLine = "line frozen after the binding arrived";
+    const harness = manualBugHarness();
+    harness.answerFreezeOtherHostLogs = (input) =>
+      Promise.resolve({
+        logs: input.logs.map((log) => ({
+          hostId: log.hostId,
+          lines: log.lines === null ? null : [tailLine],
+        })),
+      });
+    const runnerHost = createComputerRunnerHost(harness);
+    const startup = holdSignInStorageProbe(runnerHost);
+    await openComputerDialog({
+      runnerHost,
+      tail: hostTail(["raw line from the computer"]),
+      remoteFetcher: () =>
+        Promise.resolve({
+          kind: "hosts",
+          entries: [remoteEntry(OTHER_COMPUTER_HOST_ID, null)],
+        }),
+    });
+    expect(getHostBindingSnapshot()).toBeNull();
+    openManualReport();
+    expect(
+      await screen.findByRole("heading", { name: "Report an issue" }),
+    ).not.toBeNull();
+    expect(getHostBindingSnapshot()).toBeNull();
+
+    startup.release();
+    await waitUntilDiscoveryConcluded();
+    await openOtherComputerLogs();
+
+    expect(await screen.findByText(OTHER_COMPUTER_NAME)).not.toBeNull();
+    expect(screen.getByText(tailLine)).not.toBeNull();
+    expect(screen.queryByText("raw line from the computer")).toBeNull();
+    await waitFor(() => {
+      expect(sendReportButton().hasAttribute("disabled")).toBe(false);
+    });
+    fireEvent.change(bugIntentField(), {
+      target: { value: "The computer was listed after the dialog opened" },
+    });
+    fireEvent.click(sendReportButton());
+
+    await screen.findByRole("heading", { name: "Report sent" });
+    expect(lastSubmittedForm(harness).includeOtherHostLogs).toBe(true);
+  });
+
+  it("sends includeOtherHostLogs false after a different person signs in", async () => {
+    const tailLine = "line frozen for the first person";
+    const harness = manualBugHarness();
+    harness.answerFreezeOtherHostLogs = (input) =>
+      Promise.resolve({
+        logs: input.logs.map((log) => ({
+          hostId: log.hostId,
+          lines: log.lines === null ? null : [tailLine],
+        })),
+      });
+    await renderReachableComputer(
+      createComputerRunnerHost(harness),
+      hostTail(["raw line from the computer"]),
+    );
+    openManualReport();
+    await openOtherComputerLogs();
+    expect(await screen.findByText(tailLine)).not.toBeNull();
+
+    const binding = getHostBindingSnapshot();
+    if (binding === null) {
+      throw new Error("host binding is not published");
+    }
+    binding.auth.applyExternalSession(
+      signedInSessionFor("user-2", "user-2-token"),
+    );
+    expect(useAuthStore.getState().profile?.userId).toBe("user-2");
+
+    await waitFor(() => {
+      expect(screen.queryByText("Other computers' log tails")).toBeNull();
+      expect(sendReportButton().hasAttribute("disabled")).toBe(false);
+    });
+    fireEvent.change(bugIntentField(), {
+      target: { value: "This draft belongs to someone else now" },
+    });
+    fireEvent.click(sendReportButton());
+
+    await screen.findByRole("heading", { name: "Report sent" });
+    expect(lastSubmittedForm(harness).includeOtherHostLogs).toBe(false);
+    expect(screen.queryByText("Other computers' log tails")).toBeNull();
   });
 });
 

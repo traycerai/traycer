@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useSyncExternalStore } from "react";
 import {
   queryOptions,
   useQuery,
@@ -18,11 +18,15 @@ import { useDirectoryDiscoveryConcluded } from "@/hooks/host/use-host-discovery-
 import { registerHostPickerDirectory } from "@/hooks/host/use-host-picker-list";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import type { HostRpcRegistry } from "@/lib/host";
-import { getHostBindingSnapshot } from "@/lib/host/runtime";
+import {
+  getHostBindingSnapshot,
+  subscribeHostBindingSnapshot,
+} from "@/lib/host/runtime";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { computerNameFromLabel } from "@/lib/host/host-name";
 import { runnerQueryKeys, supportBridgeQueryScopeId } from "@/lib/query-keys";
 import type { DesktopSupportBridge } from "@/lib/windows/types";
+import { useAuthStore, type AuthState } from "@/stores/auth/auth-store";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 
 /**
@@ -43,6 +47,12 @@ interface ReportOtherComputer {
   readonly hostId: string;
   readonly name: string;
   readonly version: string | null;
+}
+
+/** A draft's other computers, and the person they were listed for. */
+interface ReportOtherComputerRoster {
+  readonly userId: string | null;
+  readonly computers: readonly ReportOtherComputer[];
 }
 
 /** One other computer's frozen host log tail, as the report ships it. */
@@ -165,9 +175,15 @@ function supportOtherHostRosterQueryOptions(args: {
       binding === null ? null : registerHostPickerDirectory(binding.directory),
       draftId,
     ),
-    queryFn: async (): Promise<readonly ReportOtherComputer[]> => {
+    queryFn: async (): Promise<ReportOtherComputerRoster> => {
       if (binding === null) throw new Error("Host directory unavailable");
-      return reportOtherComputers(await binding.directory.list(), chatHostId);
+      return {
+        userId: signedInUserId(useAuthStore.getState()),
+        computers: reportOtherComputers(
+          await binding.directory.list(),
+          chatHostId,
+        ),
+      };
     },
     enabled: binding !== null && args.discoveryConcluded,
     staleTime: Infinity,
@@ -238,6 +254,11 @@ function supportOtherHostLogsQueryOptions(args: {
 
 const NO_COMPUTERS: readonly ReportOtherComputer[] = [];
 
+/** The signed-in person, or null when nobody is signed in. */
+function signedInUserId(state: AuthState): string | null {
+  return state.profile === null ? null : state.profile.userId;
+}
+
 export interface SupportOtherHostLogs {
   /**
    * The tails query, or null when the draft has no other computer to read,
@@ -279,9 +300,13 @@ export function useSupportOtherHostLogs(args: {
 }): SupportOtherHostLogs {
   // The report dialog renders above `HostRuntimeProvider`, so that it
   // survives a crash of everything below it; the binding's context does not
-  // reach it. Read from the provider's own snapshot, once: a draft reads the
-  // computers that were there when it was opened.
-  const [binding] = useState(() => getHostBindingSnapshot());
+  // reach it. Read from the provider's own snapshot, and followed, so a
+  // dialog opened while the app is still starting sees the binding arrive.
+  const binding = useSyncExternalStore(
+    subscribeHostBindingSnapshot,
+    getHostBindingSnapshot,
+  );
+  const userId = useAuthStore(signedInUserId);
   const discoveryConcluded = useDirectoryDiscoveryConcluded(
     binding === null ? null : binding.directory,
   );
@@ -299,7 +324,12 @@ export function useSupportOtherHostLogs(args: {
       discoveryConcluded,
     }),
   );
-  const computers = roster.data ?? NO_COMPUTERS;
+  // The tails belong to the person the computers were listed for. After a
+  // sign-out or another person's sign-in the draft shows and sends none.
+  const computers =
+    roster.data !== undefined && roster.data.userId === userId
+      ? roster.data.computers
+      : NO_COMPUTERS;
   const query = useQuery(
     supportOtherHostLogsQueryOptions({
       support: args.support,
