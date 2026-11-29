@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   renameSync,
@@ -550,6 +551,38 @@ describe("buildHostRestartCommand", () => {
     expect(result.data).toMatchObject({ restarted: true });
   });
 
+  it("reports a Windows supervisor relaunch without provisioning credentials before it starts", async () => {
+    mocks.platform = "win32";
+    mocks.fallbackSupervisorPid = 99005;
+    mocks.crossSpawnEdge = true;
+    const { SpawnAcknowledgementTimeoutError } =
+      await import("../../service/spawn-edge");
+    mocks.spawnWaitFor = async (publication) => async () => {
+      if (publication === 1) throw new SpawnAcknowledgementTimeoutError();
+    };
+    const { buildHostRestartCommand } = await import("../host-restart");
+
+    const result = await buildHostRestartCommand({
+      ifIdle: false,
+      force: false,
+      deferIfParked: false,
+      expectedHost: null,
+      lifecycleOrigin: "terminal",
+    })(fakeCtx());
+
+    expect(result.data).toMatchObject({
+      restarted: true,
+      supervisorRelaunchingPid: 99005,
+      credentialProvision: null,
+    });
+    expect(mocks.controllerCalls).toEqual([
+      "stopForRestart",
+      "relaunchAfterRestart",
+    ]);
+    expect(mocks.publishedOrigins).toEqual(["maintenance"]);
+    expect(mocks.credentialProvisionMock).not.toHaveBeenCalled();
+  });
+
   it("returns the install record it observed under cli-lock for Desktop's post-restart CAS", async () => {
     await writeInstallRecordForAttestation();
     const { buildHostRestartCommand } = await import("../host-restart");
@@ -861,7 +894,20 @@ describe("buildHostRestartCommand", () => {
     | "newer Restart"
     | "successor during diagnostic";
 
-  async function lateTakingSchedulerFixture(fault: LateHelperFault) {
+  interface LateTakingSchedulerFixture {
+    readonly firstDemand: Promise<void>;
+    readonly allowParentToFinish: () => void;
+    readonly counts: () => {
+      demands: number;
+      instances: number;
+      diagnostics: number;
+    };
+    readonly close: () => Promise<void>;
+  }
+
+  async function lateTakingSchedulerFixture(
+    fault: LateHelperFault,
+  ): Promise<LateTakingSchedulerFixture> {
     const windows = await import("../../service/platforms/windows");
     const { serviceLabelFor } = await import("../../service");
     const { captureSpawnEvidenceBaseline } =
@@ -1039,7 +1085,6 @@ describe("buildHostRestartCommand", () => {
               socket.write("taking\n");
             };
             frameReceived.resolve(requestedAt);
-            if (fault === "read expired") socket.end();
           }
         });
       });
@@ -1048,13 +1093,14 @@ describe("buildHostRestartCommand", () => {
         server.listen(`\\\\.\\pipe\\${pipe}`, resolve);
       });
       if (fault === "destroyed") mocks.afterStop = () => readClosed.promise;
-      const fixture =
-        fault === "destroyed" || fault === "read expired"
-          ? null
-          : await lateTakingSchedulerFixture(fault);
-      if (fixture !== null)
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      let fixture: LateTakingSchedulerFixture | null = null;
       try {
+        if (fault === "read expired")
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        if (fault !== "destroyed" && fault !== "read expired") {
+          fixture = await lateTakingSchedulerFixture(fault);
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        }
         const { buildHostRestartCommand } = await import("../host-restart");
         const { HELPER_ARM_WAIT_MS } =
           await import("../../upgrade/finalize-helper");
@@ -1065,7 +1111,17 @@ describe("buildHostRestartCommand", () => {
           expectedHost: null,
           lifecycleOrigin: "terminal",
         })(fakeCtx());
-        if (fixture !== null) {
+        if (fault === "read expired") {
+          await Promise.race([
+            frameReceived.promise,
+            restart.then(() => {
+              throw new Error("Restart exited before sending the frame");
+            }),
+          ]);
+          await vi.advanceTimersByTimeAsync(HELPER_ARM_WAIT_MS);
+          vi.useRealTimers();
+          await restart;
+        } else if (fixture !== null) {
           const requestedAt = await Promise.race([
             frameReceived.promise,
             restart.then(() => {
@@ -1196,11 +1252,12 @@ describe("buildHostRestartCommand", () => {
             ?.stagedBinaryPath,
         ).toBe(stagedBinaryPath);
       } finally {
-        if (fixture !== null) {
-          vi.useRealTimers();
-          await fixture.close();
+        vi.useRealTimers();
+        try {
+          if (fixture !== null) await fixture.close();
+        } finally {
+          await new Promise<void>((resolve) => server.close(() => resolve()));
         }
-        await new Promise<void>((resolve) => server.close(() => resolve()));
       }
     },
   );
@@ -1780,6 +1837,44 @@ describe("buildHostRestartCommand", () => {
     expect(result.human).toContain(
       "could not restart the service (schtasks /Run failed: service already stopped)",
     );
+  });
+
+  it("consumes a retained failed-start receipt after the ordinary restart relaunch succeeds", async () => {
+    const { newCliPostFinalizeReceiptPath } = await import("../../store/paths");
+    const failurePath = newCliPostFinalizeReceiptPath("production");
+    mkdirSync(dirname(failurePath), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      failurePath,
+      JSON.stringify({
+        status: "start-only",
+        attemptedAt: "2026-05-11T00:00:00Z",
+        livePath: "",
+        stagedBinaryPath: "",
+        errorMessage: null,
+        serviceStartError: "The prior service start was not confirmed.",
+        serviceObservation: { status: "not-ready" },
+      }),
+      { encoding: "utf8", mode: 0o600 },
+    );
+    mocks.afterStop = async () => {
+      expect(existsSync(failurePath)).toBe(true);
+    };
+
+    const { buildHostRestartCommand } = await import("../host-restart");
+    const result = await buildHostRestartCommand({
+      ifIdle: false,
+      force: false,
+      deferIfParked: false,
+      expectedHost: null,
+      lifecycleOrigin: "terminal",
+    })(fakeCtx());
+
+    expect(mocks.controllerCalls).toEqual([
+      "stopForRestart",
+      "relaunchAfterRestart",
+    ]);
+    expect(result.human).toContain("requested restart");
+    expect(existsSync(failurePath)).toBe(false);
   });
 
   it.each([

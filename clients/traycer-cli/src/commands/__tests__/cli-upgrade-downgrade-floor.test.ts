@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -294,54 +295,58 @@ async function withWindowsTaskDefinition<T>(
   action: (queryCalls: string[]) => Promise<T>,
 ): Promise<T> {
   const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
-  Object.defineProperty(process, "platform", { value: "win32" });
-  const windows = await import("../../service/platforms/windows");
-  const { serviceLabelFor } = await import("../../service/label");
-  const queryCalls: string[] = [];
-  const label = serviceLabelFor("production");
-  const result: ScheduledTaskXmlQuery =
-    mode === "absent" || mode === "hidden"
-      ? { kind: "absent" }
-      : mode === "unavailable"
-        ? { kind: "failed", reason: "Task Scheduler is unavailable" }
-        : {
-            kind: "xml",
-            xml: windows.buildScheduledTaskXml(
-              {
-                label,
-                cli: { command: "C:\\Traycer\\traycer.exe", args: [] },
-                windowsBootRunLevel:
-                  mode === "boot" ? "HighestAvailable" : null,
-              },
-              "S-1-5-21-1234-5678-9012-1001",
-              true,
-            ),
-          };
-  windows.setWindowsTaskUserSidReaderForTests(
-    () => "S-1-5-21-1234-5678-9012-1001",
-  );
-  windows.setWindowsTaskHiddenProbeForTests(async () => mode === "hidden");
-  windows.setWindowsDefinitionDepsForTests({
-    queryTaskXml: async (taskName) => {
-      queryCalls.push(taskName);
-      return result;
-    },
-    predictCli: async () => {
-      throw new Error("predictCli should not be called");
-    },
-    resolveCli: async () => {
-      throw new Error("resolveCli should not be called");
-    },
-  });
+  if (originalPlatform === undefined)
+    throw new Error("Missing process platform descriptor");
+  let windows: typeof import("../../service/platforms/windows") | null = null;
   try {
+    Object.defineProperty(process, "platform", {
+      ...originalPlatform,
+      value: "win32",
+    });
+    windows = await import("../../service/platforms/windows");
+    const { serviceLabelFor } = await import("../../service/label");
+    const queryCalls: string[] = [];
+    const label = serviceLabelFor("production");
+    const result: ScheduledTaskXmlQuery =
+      mode === "absent" || mode === "hidden"
+        ? { kind: "absent" }
+        : mode === "unavailable"
+          ? { kind: "failed", reason: "Task Scheduler is unavailable" }
+          : {
+              kind: "xml",
+              xml: windows.buildScheduledTaskXml(
+                {
+                  label,
+                  cli: { command: "C:\\Traycer\\traycer.exe", args: [] },
+                  windowsBootRunLevel:
+                    mode === "boot" ? "HighestAvailable" : null,
+                },
+                "S-1-5-21-1234-5678-9012-1001",
+                true,
+              ),
+            };
+    windows.setWindowsTaskUserSidReaderForTests(
+      () => "S-1-5-21-1234-5678-9012-1001",
+    );
+    windows.setWindowsTaskHiddenProbeForTests(async () => mode === "hidden");
+    windows.setWindowsDefinitionDepsForTests({
+      queryTaskXml: async (taskName) => {
+        queryCalls.push(taskName);
+        return result;
+      },
+      predictCli: async () => {
+        throw new Error("predictCli should not be called");
+      },
+      resolveCli: async () => {
+        throw new Error("resolveCli should not be called");
+      },
+    });
     return await action(queryCalls);
   } finally {
-    windows.setWindowsDefinitionDepsForTests(null);
-    windows.setWindowsTaskHiddenProbeForTests(null);
-    windows.setWindowsTaskUserSidReaderForTests(null);
-    if (originalPlatform !== undefined) {
-      Object.defineProperty(process, "platform", originalPlatform);
-    }
+    windows?.setWindowsDefinitionDepsForTests(null);
+    windows?.setWindowsTaskHiddenProbeForTests(null);
+    windows?.setWindowsTaskUserSidReaderForTests(null);
+    Object.defineProperty(process, "platform", originalPlatform);
   }
 }
 
@@ -815,6 +820,10 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
                 version,
                 pendingUpgrade: null,
               });
+              expect(
+                readFileSync(`${liveBinaryPath}.release-evidence.json`, "utf8"),
+              ).toBe(envelope);
+              expect(existsSync(receipt)).toBe(false);
             }
           },
         );

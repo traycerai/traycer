@@ -240,17 +240,34 @@ export async function writeMarkSource(opts: {
         ? wellKnownCliBinaryPath(opts.ctx.runtime.environment)
         : binaryPath;
       const interpreterDistribution = isInterpreterDistribution(opts.source);
-      const stage = (): Promise<WellKnownCliStageOutcome> =>
+      const next: CliInstallManifest = {
+        version: opts.version,
+        installedAt: new Date().toISOString(),
+        binaryPath: installedPath,
+        source: opts.source,
+        // Mark-source / re-anchor is the moment the new binary IS the
+        // live binary - no pending swap. Clear any prior pendingUpgrade
+        // since the user explicitly re-anchored the install.
+        pendingUpgrade: null,
+      };
+      let manifestCommitted = false;
+      const writeManifest = async (): Promise<void> => {
+        await writeCliManifest(opts.ctx.runtime.environment, next);
+        manifestCommitted = true;
+      };
+      const stage = (
+        commitWindowsManifest: (() => Promise<void>) | undefined,
+      ): Promise<WellKnownCliStageOutcome> =>
         stageWellKnownCliBinary({
           environment: opts.ctx.runtime.environment,
           binaryPath,
+          commitWindowsManifest,
         });
-      // A refused Windows publication must leave the active anchor and
-      // pending record intact. Other platforms retain their manifest-first
-      // best-effort staging.
+      // Refused Windows publication must leave the active anchor and pending
+      // record intact. Other platforms retain manifest-first staging.
       const windowsStaging =
         process.platform === "win32" && !interpreterDistribution
-          ? await stage()
+          ? await stage(writeManifest)
           : null;
       if (desktopPublish && windowsStaging?.staged === "failed") {
         throw cliError({
@@ -269,17 +286,7 @@ export async function writeMarkSource(opts: {
           previousSource: previous?.source ?? null,
         },
       );
-      const next: CliInstallManifest = {
-        version: opts.version,
-        installedAt: new Date().toISOString(),
-        binaryPath: installedPath,
-        source: opts.source,
-        // Mark-source / re-anchor is the moment the new binary IS the
-        // live binary - no pending swap. Clear any prior pendingUpgrade
-        // since the user explicitly re-anchored the install.
-        pendingUpgrade: null,
-      };
-      await writeCliManifest(opts.ctx.runtime.environment, next);
+      if (!manifestCommitted) await writeManifest();
       opts.ctx.runtime.logger.info("CLI install source manifest written", {
         environment: opts.ctx.runtime.environment,
         reason: opts.reason,
@@ -320,7 +327,7 @@ export async function writeMarkSource(opts: {
             staged: "not-applicable",
             wellKnownPath: wellKnownCliBinaryPath(opts.ctx.runtime.environment),
           }
-        : (windowsStaging ?? (await stage()));
+        : (windowsStaging ?? (await stage(undefined)));
       if (wellKnown.staged === "failed") {
         opts.ctx.runtime.logger.warn(
           "CLI install source well-known staging failed",

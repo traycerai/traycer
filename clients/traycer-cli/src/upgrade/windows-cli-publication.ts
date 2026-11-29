@@ -179,12 +179,16 @@ export function unverifiedWindowsCliPublication(): Error {
   });
 }
 
+export function windowsCliEvidencePath(binaryPath: string): string {
+  return `${binaryPath}.release-evidence.json`;
+}
+
 export async function readWindowsCliEvidence(
   binaryPath: string,
 ): Promise<string | null> {
   let handle: FileHandle;
   try {
-    handle = await open(`${binaryPath}.release-evidence.json`, "r");
+    handle = await open(windowsCliEvidencePath(binaryPath), "r");
   } catch (error) {
     if (isErrnoException(error) && error.code === "ENOENT") return null;
     throw error;
@@ -215,7 +219,7 @@ export async function saveWindowsCliEvidence(
   binaryPath: string,
   envelope: string,
 ): Promise<void> {
-  const path = `${binaryPath}.release-evidence.json`;
+  const path = windowsCliEvidencePath(binaryPath);
   const temp = `${path}.${randomUUID()}.tmp`;
   try {
     const handle = await open(temp, "wx", 0o600);

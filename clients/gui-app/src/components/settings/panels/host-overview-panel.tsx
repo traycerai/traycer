@@ -1531,6 +1531,7 @@ export function HostOverviewPanel(props: {
   // withheld rather than simply lose its controls.
   const legacyDebtRestart =
     !statusLive ||
+    !policyWritable ||
     capabilityRestartDegrade !== null ||
     anyPending ||
     (legacyFacts?.activationDebt ?? null) === null
@@ -1594,6 +1595,7 @@ export function HostOverviewPanel(props: {
   // offered only when no stage waits; see the card's `onForceRestart`.
   const parkForceRestart =
     statusLive &&
+    policyWritable &&
     capabilityRestartDegrade === null &&
     !anyPending &&
     legacyFacts !== null &&

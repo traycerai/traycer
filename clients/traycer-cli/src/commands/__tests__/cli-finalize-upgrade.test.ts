@@ -341,6 +341,55 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
     });
   });
 
+  it("keeps a confirmed Windows swap successful when post-finalize receipt publication fails", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+    if (platform === undefined) throw new Error("missing platform descriptor");
+    Object.defineProperty(process, "platform", {
+      ...platform,
+      value: "win32",
+    });
+    try {
+      const paths = await import("../../store/paths");
+      const blocked = join(workHome, "blocked-receipt-directory");
+      const receipt = join(blocked, "post-finalize.json");
+      writeFileSync(blocked, "receipt parent is a file");
+      vi.spyOn(paths, "newCliPostFinalizeReceiptPath").mockReturnValue(receipt);
+      mocks.finalizeResult = {
+        status: "finalised",
+        previousVersion: "1.4.0",
+        version: "1.5.0",
+        binaryPath: join(workHome, "traycer.exe"),
+      };
+
+      const { buildCliFinalizeUpgradeCommand } =
+        await import("../cli-finalize-upgrade");
+      const result = await buildCliFinalizeUpgradeCommand({
+        expectedStagedPath: join(workHome, "staged.exe"),
+      })(fakeCtx());
+
+      expect(mocks.callOrder).toEqual([
+        "lock-enter",
+        "finalize-call",
+        "guarded-start",
+        "lock-exit",
+        "credential-provision",
+      ]);
+      expect(result.data).toEqual({
+        status: "swapped",
+        version: "1.5.0",
+        previousVersion: "1.4.0",
+        serviceStartError: null,
+        serviceRestore: "started",
+        credentialProvision: null,
+      });
+      expect(result.human).toBe("The CLI upgrade finished.");
+      expect(readFileSync(blocked, "utf8")).toBe("receipt parent is a file");
+      expect(existsSync(receipt)).toBe(false);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+
   // Finding 6 (ticket-2 review round 1): no test in this repo executes the
   // Windows finalize-helper's full real path (parent-exit wait -> staged-
   // executable invocation -> real staged->live rename -> service start) -

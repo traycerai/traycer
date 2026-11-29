@@ -64,6 +64,7 @@ import {
   WINDOWS_HELPER_DID_NOT_ARM,
   defaultSpawnImpl,
   defaultWriteImpl,
+  discardSupersededFinalizeStartFailures,
   reconcilePostFinalizeMarker,
   scheduleFinalizationHelper,
   WINDOWS_RESTART_STOP_WAIT_MS,
@@ -497,15 +498,23 @@ async function restartWithPendingCliUpgradeFinalizeWithAttempt(
         noteStopTargetProgress("stop-ran");
         return stopped;
       },
-      relaunch: (stopped) =>
-        relaunchHostAfterRestartWithAttempt(
+      relaunch: async (stopped) => {
+        const startedAt = Date.now();
+        const outcome = await relaunchHostAfterRestartWithAttempt(
           capability,
           contenderOptions,
           "maintenance",
           args.controller,
           args.label,
           stopped,
-        ),
+        );
+        if (outcome.kind === "started")
+          await discardSupersededFinalizeStartFailures(
+            args.environment,
+            startedAt,
+          );
+        return outcome;
+      },
     }),
   );
 }
@@ -558,12 +567,13 @@ async function restartWithActuators(
       );
     }
     const stopped = await actuators.stop();
-    await actuators.relaunch(stopped);
+    const relaunchOutcome = await actuators.relaunch(stopped);
     return {
       finalize: { status: manifest === null ? "no-manifest" : "no-pending" },
       helper: null,
       markerReconcile,
       helperArmed: false,
+      ...(relaunchOutcome === undefined ? {} : { relaunchOutcome }),
     };
   }
 

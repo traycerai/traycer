@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { accessSync, constants, statSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { powershellSingleQuoted } from "@traycer-clients/shared/platform/powershell-quote";
 
@@ -8,7 +8,14 @@ export const windowsReceiptTestPowerShell =
     ? "powershell.exe"
     : process.env.PATH?.split(delimiter)
         .map((dir) => join(dir, "pwsh"))
-        .find((path) => existsSync(path));
+        .find((path) => {
+          try {
+            accessSync(path, constants.X_OK);
+            return statSync(path).isFile();
+          } catch {
+            return false;
+          }
+        });
 
 export async function exerciseWindowsRecoveryReceipt(opts: {
   readonly powerShell: string;

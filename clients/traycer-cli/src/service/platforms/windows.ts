@@ -224,6 +224,7 @@ export function createWindowsController(
         relaunchRefusedReport(label),
         taskOwnershipDeps(label),
         null,
+        null,
       ),
     // SMAppService is macOS-only, so there is no second registration path
     // that could compete with the Scheduled Task here.
@@ -387,7 +388,14 @@ async function installService(
     // No grant was published above and nothing was stopped in here, so this is
     // the install's first and only edge and a refusal at it propagates as
     // itself - exactly as a plain `traycer host service start` does.
-    await runTaskAndVerifyStart(options.label, run, null, ownershipDeps, null);
+    await runTaskAndVerifyStart(
+      options.label,
+      run,
+      null,
+      ownershipDeps,
+      null,
+      null,
+    );
     return;
   }
   if (
@@ -594,7 +602,14 @@ async function installService(
   // it cannot refuse here unless the gate's first read found the task
   // disabled and the write found it enabled. Its gate read uses this
   // install's SID, like every other read after the edge.
-  await runTaskAndVerifyStart(options.label, run, null, ownershipDeps, null);
+  await runTaskAndVerifyStart(
+    options.label,
+    run,
+    null,
+    ownershipDeps,
+    null,
+    null,
+  );
 }
 
 async function prepareUnattendedHostSwap(
@@ -624,31 +639,15 @@ async function prepareUnattendedHostSwap(
     });
   }
 
-  return async () => {
-    const latest = await readWindowsServiceTaskOwnership(label);
-    if (
-      latest.kind !== "caller" ||
-      !taskUsesUnattendedRegistration(latest.xml) ||
-      (await recognizeWindowsTaskAction(label, latest.xml))?.kind !== "current"
-    ) {
-      throw serviceDefinitionRefreshFailed({
-        subject: `Scheduled Task '${windowsTaskName(label)}'`,
-        reason: "the unattended task changed during the host update",
-        remedy: SERVICE_REFRESH_COMMAND,
-      });
-    }
-    if (taskXmlEnabledState(latest.xml).kind === "disabled") {
-      reportServiceInstallKeptDisabled();
-      return;
-    }
-    await runTaskAndVerifyStart(
+  return () =>
+    runTaskAndVerifyStart(
       label,
       run,
       null,
       taskOwnershipDeps(label),
       null,
+      "unattended-update",
     );
-  };
 }
 
 type WindowsRegistrationMode =
@@ -739,6 +738,9 @@ async function refreshWindowsUnattendedLauncher(
   const wasDisabled = taskXmlEnabledState(current.xml).kind === "disabled";
   if (!wasDisabled) await atServiceInstallEdge();
   const launcherPath = hiddenHostLauncherPath(options.label);
+  const previousLauncher = actionStale
+    ? await readPreviousLauncher(launcherPath, taskName)
+    : null;
   await verifyServiceMutationAuthority();
   await mkdir(dirname(launcherPath), { recursive: true });
   await replaceDefinitionFile(
@@ -749,17 +751,27 @@ async function refreshWindowsUnattendedLauncher(
     ),
     null,
   );
-  const written = actionStale
-    ? await rewriteWindowsTaskAction(options.label, run, create)
-    : current;
-  const disabled = taskXmlEnabledState(written.xml).kind === "disabled";
-  if (disabled && !wasDisabled) withdrawServiceSpawnEdge();
-  if (disabled) {
-    reportServiceInstallKeptDisabled();
-    return;
+  if (actionStale) {
+    try {
+      await rewriteWindowsTaskAction(options.label, run, create);
+    } catch (cause) {
+      throw await stagingFailedAfterLauncherRestore(
+        cause,
+        taskName,
+        launcherPath,
+        previousLauncher,
+      );
+    }
   }
   try {
-    await runTaskAndVerifyStart(options.label, run, null, ownershipDeps, null);
+    await runTaskAndVerifyStart(
+      options.label,
+      run,
+      null,
+      ownershipDeps,
+      null,
+      "launcher-refresh",
+    );
   } catch (cause) {
     throw actionStale ? markRegistrationCommitted(cause) : cause;
   }
@@ -949,7 +961,8 @@ async function uninstallService(
     if (
       result.exitCode !== 0 &&
       remove.task.kind === "caller" &&
-      taskUsesUnattendedRegistration(remove.task.xml)
+      taskUsesUnattendedRegistration(remove.task.xml) &&
+      !(await readWindowsServiceTaskAbsent(options.label))
     ) {
       throw cliError({
         code: CLI_ERROR_CODES.SERVICE_UNINSTALL_FAILED,
@@ -2166,6 +2179,7 @@ async function startService(
     null,
     taskOwnershipDeps(label),
     runDemand,
+    null,
   );
 }
 
@@ -2181,6 +2195,7 @@ async function runTaskAndVerifyStart(
   // front of its install edge, since this read then runs after that edge.
   ownershipDeps: WindowsTaskOwnershipDeps,
   runDemand: ProcessRunner | null,
+  unattendedStart: "unattended-update" | "launcher-refresh" | null,
 ): Promise<void> {
   const taskName = windowsTaskName(label);
   // The ownership gate, in front of the baseline and the edge: a task another
@@ -2190,7 +2205,29 @@ async function runTaskAndVerifyStart(
   // unreadable before it publishes the start grant. The eventual `/Run`
   // uses the task name and runs the definition Task Scheduler finds then.
   const start = await gateWindowsTaskRun(label, ownershipDeps);
+  if (
+    unattendedStart === "unattended-update" &&
+    (start.kind !== "permitted" ||
+      start.task.kind !== "caller" ||
+      !taskUsesUnattendedRegistration(start.task.xml) ||
+      (await recognizeWindowsTaskAction(label, start.task.xml))?.kind !==
+        "current")
+  ) {
+    throw serviceDefinitionRefreshFailed({
+      subject: `Scheduled Task '${taskName}'`,
+      reason: "the unattended task changed during the host update",
+      remedy: SERVICE_REFRESH_COMMAND,
+    });
+  }
   if (start.kind === "not-owned") throw start.error;
+  if (
+    unattendedStart !== null &&
+    startedRegistrationDisabled(start.task) === true
+  ) {
+    if (unattendedStart === "launcher-refresh") withdrawServiceSpawnEdge();
+    reportServiceInstallKeptDisabled();
+    return;
+  }
   if (
     runDemand !== null &&
     (start.task.kind !== "caller" ||
@@ -2431,6 +2468,7 @@ async function restartService(
     run,
     relaunchRefusedReport(label),
     taskOwnershipDeps(label),
+    null,
     null,
   );
 }
@@ -4750,12 +4788,28 @@ export async function refreshWindowsServiceDefinition(
       break;
   }
   const launcherPath = hiddenHostLauncherPath(label);
+  const restoreOnRewriteFailure =
+    plan.redefinedTaskXml !== null &&
+    taskUsesUnattendedRegistration(registered.xml);
   const write = async (): Promise<void> => {
+    const previousLauncher = restoreOnRewriteFailure
+      ? await readPreviousLauncher(launcherPath, taskName)
+      : null;
     await verifyServiceMutationAuthority();
     await mkdir(dirname(launcherPath), { recursive: true });
     await replaceDefinitionFile(launcherPath, plan.launcherBytes, null);
     if (plan.redefinedTaskXml !== null) {
-      await rewriteWindowsTaskAction(label, run, create);
+      try {
+        await rewriteWindowsTaskAction(label, run, create);
+      } catch (cause) {
+        if (!restoreOnRewriteFailure) throw cause;
+        throw await stagingFailedAfterLauncherRestore(
+          cause,
+          taskName,
+          launcherPath,
+          previousLauncher,
+        );
+      }
     }
   };
   try {

@@ -12,9 +12,8 @@ import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
  *                 which admits whoever may stop or destroy it.
  *  - `denied`   — a team's sandbox the list answered without: the control
  *                 plane refuses this person the write.
- *  - `unknown`  — a team's sandbox while the list has no answer, loading or
- *                 unreadable. Not a refusal; nothing is offered until it
- *                 answers.
+ *  - `unknown`  — the directory has not identified the host, or the sandbox
+ *                 list has not answered. Writes wait for those reads.
  */
 export type HostPolicyWriteRoute =
   | { readonly kind: "registry" }
@@ -37,8 +36,8 @@ export function useHostPolicyWriteRoute(
 ): HostPolicyWriteRoute {
   const entry = useHostDirectoryEntry(hostId);
   const list = useSandboxList().data ?? null;
+  if (entry === null) return { kind: "unknown" };
   const teamSandbox =
-    entry !== null &&
     isRemoteHostDirectoryEntry(entry) &&
     entry.sandbox !== null &&
     entry.owner?.kind === "team";

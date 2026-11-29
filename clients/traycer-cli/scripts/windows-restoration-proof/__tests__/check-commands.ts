@@ -78,8 +78,9 @@ try {
     cli: { command: join(fixture, "traycer.exe"), args: commands.supervisor },
     label: serviceLabelFor("dev"),
     fixtureVariables: [["HOME", fixture]],
-    supervisorStderr: join(fixture, "supervisor.stderr"),
-    cmdPath: "C:\\Windows\\System32\\cmd.exe",
+    supervisorStderr: join(fixture, "supervisor-$&.stderr"),
+    powerShellPath:
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
   });
   console.log(
     "Proof install record round-trips and launcher matches production bytes outside fixture instrumentation",

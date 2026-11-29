@@ -1071,8 +1071,8 @@ export type WellKnownCliStageOutcome =
     };
 
 // Stage the well-known CLI slot with a COPY of the bytes at `binaryPath`.
-// Never throws: staging is an availability upgrade layered on top of the
-// caller's primary write, so failure is data, not an abort.
+// Staging failures are data. Publication refusals and a supplied manifest
+// commit failure propagate to the caller.
 //
 // A copy, deliberately NOT a symlink - keep this in lockstep with
 // Desktop's `installBundledCli` (clients/desktop .../cli/cli-discovery.ts),
@@ -1100,6 +1100,8 @@ export async function stageWellKnownCliBinary(opts: {
   readonly environment: Environment;
   readonly binaryPath: string;
   readonly windowsCandidate?: WindowsCliCandidate;
+  /** The caller holds the CLI lock and commits its anchor before slot metadata. */
+  readonly commitWindowsManifest?: () => Promise<void>;
 }): Promise<WellKnownCliStageOutcome> {
   const wellKnownPath = wellKnownCliBinaryPath(opts.environment);
   const source = resolve(opts.binaryPath);
@@ -1109,6 +1111,9 @@ export async function stageWellKnownCliBinary(opts: {
   // slot does not exist, so a publish failure must put the old binary BACK -
   // see the restore in the catch.
   let asidePath: string | null = null;
+  let staged: "staged" | "already-well-known" = "staged";
+  let copiedSource: Stats | null;
+  let publishedImage: Stats | null = null;
   try {
     const fromEntryImage =
       isWindowsCliEntryPath(source) &&
@@ -1160,16 +1165,15 @@ export async function stageWellKnownCliBinary(opts: {
           runningSha256: windowsCliEntryImage()?.sha256 ?? null,
         },
       });
-      if (publication.kind === "identical") {
-        await rm(staging, { force: true });
-        return { staged: "already-well-known", wellKnownPath };
-      }
+      if (publication.kind === "identical") staged = "already-well-known";
     }
-    await sweepSlotLeftovers(wellKnownPath, staging);
-    if (process.platform === "win32") {
-      asidePath = await renameSlotBinaryAside(wellKnownPath);
-    } else {
-      await chmod(staging, 0o755);
+    if (staged === "staged") {
+      await sweepSlotLeftovers(wellKnownPath, staging);
+      if (process.platform === "win32") {
+        asidePath = await renameSlotBinaryAside(wellKnownPath);
+      } else {
+        await chmod(staging, 0o755);
+      }
     }
     // Mirror the source's timestamps onto the copy. This is what lets
     // `refreshWellKnownSlotIfStale` decide freshness by identity rather
@@ -1188,52 +1192,30 @@ export async function stageWellKnownCliBinary(opts: {
     const sourceAfter = await statOrNull(source);
     // The one stat PROVEN to describe the bytes now sitting in `staging`, or
     // null when the source moved under the copy and no such stat exists.
-    const copiedSource =
+    copiedSource =
       sourceBefore !== null &&
       sourceAfter !== null &&
       isSameFile(sourceBefore, sourceAfter)
         ? sourceAfter
         : null;
-    if (copiedSource !== null) {
-      await utimes(staging, copiedSource.atime, copiedSource.mtime).catch(
-        () => undefined,
-      );
+    if (staged === "already-well-known") {
+      await rm(staging, { force: true });
+    } else {
+      if (copiedSource !== null) {
+        await utimes(staging, copiedSource.atime, copiedSource.mtime).catch(
+          () => undefined,
+        );
+      }
+      // `renameWithRetry`, not a bare rename: Windows releases a dead
+      // process's handles asynchronously, and staging often runs right after
+      // a service stop with antivirus scanning the fresh copy - the exact
+      // transient EBUSY/EPERM window installer/rename-retry.ts exists for. A
+      // single-attempt publish would report that hiccup as a failed staging.
+      if (opts.commitWindowsManifest !== undefined) {
+        publishedImage = await lstat(staging);
+      }
+      await renameWithRetryLegacy(staging, wellKnownPath);
     }
-    // `renameWithRetry`, not a bare rename: Windows releases a dead
-    // process's handles asynchronously, and staging often runs right after
-    // a service stop with antivirus scanning the fresh copy - the exact
-    // transient EBUSY/EPERM window installer/rename-retry.ts exists for. A
-    // single-attempt publish would report that hiccup as a failed staging.
-    await renameWithRetryLegacy(staging, wellKnownPath);
-    if (
-      process.platform === "win32" &&
-      opts.windowsCandidate?.kind === "release" &&
-      opts.windowsCandidate.signedEnvelope !== undefined
-    ) {
-      // A missing receipt only removes version evidence. The copied image
-      // has already passed admission, and receipts are verified on reuse.
-      await saveWindowsCliEvidence(
-        wellKnownPath,
-        opts.windowsCandidate.signedEnvelope,
-      ).catch(() => undefined);
-    }
-    // Deliberately no record when the copy raced a replacement. The next run
-    // finds none and falls back to the timestamp test - which the skipped
-    // `utimes` above makes FAIL - and restages. That costs one redundant copy;
-    // writing a record anyway would cost a slot that is permanently stale and
-    // permanently sure it is not.
-    //
-    // The skipped `utimes` is doing double duty now that the fallback can
-    // ADOPT a record instead of only staging. An un-mirrored slot fails the
-    // size/mtime test, so it can never be adopted either - which matters more
-    // than it used to, because an adoption here would bind a record to the
-    // RACING replacement's identity and reach exactly the permanent staleness
-    // this branch declines to write. Both escapes from this state are closed
-    // by the same one line not running.
-    if (copiedSource !== null) {
-      await writeSlotSourceRecord(wellKnownPath, source, copiedSource);
-    }
-    return { staged: "staged", wellKnownPath };
   } catch (error) {
     await rm(staging, { force: true }).catch(() => undefined);
     if (
@@ -1269,6 +1251,60 @@ export async function stageWellKnownCliBinary(opts: {
       errorMessage: named.message,
     };
   }
+  if (opts.commitWindowsManifest !== undefined) {
+    try {
+      await opts.commitWindowsManifest();
+    } catch (error) {
+      const current = await lstatOrNull(wellKnownPath);
+      if (
+        current?.isFile() &&
+        publishedImage !== null &&
+        publishedImage.ino !== 0 &&
+        isSameFile(publishedImage, current)
+      ) {
+        // Slot publishers share the caller's lock. A different image here
+        // belongs to a writer outside it and is left in place.
+        if (asidePath === null) {
+          await rm(wellKnownPath, { force: true }).catch(() => undefined);
+        } else {
+          await renameWithRetryLegacy(asidePath, wellKnownPath).catch(
+            () => undefined,
+          );
+        }
+      }
+      throw error;
+    }
+  }
+  if (
+    staged === "staged" &&
+    process.platform === "win32" &&
+    opts.windowsCandidate?.kind === "release" &&
+    opts.windowsCandidate.signedEnvelope !== undefined
+  ) {
+    // A missing receipt only removes version evidence. The copied image
+    // has already passed admission, and receipts are verified on reuse.
+    await saveWindowsCliEvidence(
+      wellKnownPath,
+      opts.windowsCandidate.signedEnvelope,
+    ).catch(() => undefined);
+  }
+  // Deliberately no record when the copy raced a replacement. The next run
+  // finds none and falls back to the timestamp test - which the skipped
+  // `utimes` above makes FAIL - and restages. That costs one redundant copy;
+  // writing a record anyway would cost a slot that is permanently stale and
+  // permanently sure it is not.
+  //
+  // The skipped `utimes` is doing double duty now that the fallback can
+  // ADOPT a record instead of only staging. An un-mirrored slot fails the
+  // size/mtime test, so it can never be adopted either - which matters more
+  // than it used to, because an adoption here would bind a record to the
+  // RACING replacement's identity and reach exactly the permanent staleness
+  // this branch declines to write. Both escapes from this state are closed
+  // by the same one line not running.
+  if (copiedSource !== null) {
+    await writeSlotSourceRecord(wellKnownPath, source, copiedSource);
+  }
+  return { staged, wellKnownPath };
 }
 
 // Move a (possibly running) slot binary out of the stable name so a new

@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -81,7 +82,9 @@ if (
   !/^[a-f0-9]{32}$/.test(id) ||
   !root.endsWith(`traycer-win-restore-${id}`) ||
   !["Logon", "Boot"].includes(mode) ||
-  (oldCli !== undefined && (mode !== "Logon" || proofCase !== "legacy")) ||
+  (proofCase === "legacy"
+    ? mode !== "Logon" || !oldCli
+    : oldCli !== undefined) ||
   ![
     "cold",
     "legacy",
@@ -184,6 +187,7 @@ async function waitFor<T>(
   const end = performance.now() + timeoutMs;
   do {
     const value = await observe();
+    if (performance.now() >= end) break;
     if (value !== null) return value;
     await delay(50);
   } while (performance.now() < end);
@@ -399,7 +403,7 @@ async function prepareTask(): Promise<void> {
       label,
       fixtureVariables,
       supervisorStderr,
-      cmdPath: join(windows, "System32", "cmd.exe"),
+      powerShellPath: powershell,
     }),
   );
   const taskXmlPath = join(root, "task.xml");
@@ -419,6 +423,12 @@ let ownsTask = false;
 let parent: ChildProcess | null = null;
 let locker: { child: ChildProcess; done: Promise<number | null> } | null = null;
 let suspendedParent: number | null = null;
+const suspendedHelperMarker = join(root, "suspended-helper-restart.pid");
+
+function resumeFixtureHelper(parentPid: number): void {
+  helperControl("resume", parentPid);
+  rmSync(suspendedHelperMarker, { force: true });
+}
 
 async function run(): Promise<void> {
   console.log(`Preparing ${proofCase} ${mode}: ${root}`);
@@ -540,6 +550,10 @@ async function run(): Promise<void> {
     },
   );
   if (proofCase === "disabled" || proofCase === "receipt") {
+    writeFileSync(suspendedHelperMarker, String(pid), { flag: "wx" });
+    console.log(
+      `Suspending the identified helper for restart PID ${pid} in ${root}`,
+    );
     helperControl("suspend", pid);
     suspendedParent = pid;
   }
@@ -575,7 +589,7 @@ async function run(): Promise<void> {
     mkdirSync(receiptPath);
   }
   if (suspendedParent !== null) {
-    helperControl("resume", suspendedParent);
+    resumeFixtureHelper(suspendedParent);
     suspendedParent = null;
   }
 
@@ -716,14 +730,14 @@ export const proofRun = run()
   .finally(async () => {
     if (proofCase === "hold-lock" || proofCase === "prepare") return;
     try {
-      if (suspendedParent !== null) helperControl("resume", suspendedParent);
+      if (suspendedParent !== null) resumeFixtureHelper(suspendedParent);
     } finally {
-      if (parent?.exitCode === null) parent.kill();
-      if (locker?.child.exitCode === null) {
-        signal("contend-lock");
-        signal("release-lock");
-      }
       try {
+        if (parent?.exitCode === null) parent.kill();
+        if (locker?.child.exitCode === null) {
+          signal("contend-lock");
+          signal("release-lock");
+        }
         if (locker !== null && (await locker.done) !== 0)
           throw new Error("The disposable lock holder did not release cleanly");
       } finally {

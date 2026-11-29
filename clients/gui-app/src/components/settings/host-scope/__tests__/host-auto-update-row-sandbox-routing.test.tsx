@@ -26,7 +26,7 @@ import {
   updateSandboxVersionPolicyViaHttp,
   type SandboxVersionPolicyFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
-import { authQueryKeys } from "@/lib/query-keys";
+import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { HostAutoUpdateRow } from "@/components/settings/host-scope/host-registry-updates";
 import { useUpdateHostVersionPolicy } from "@/hooks/auth/use-update-host-version-mutation";
@@ -128,11 +128,12 @@ function renderRow(item: HostListItem | undefined) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
+  const rendered = render(
     <QueryClientProvider client={queryClient}>
       <Row item={item} />
     </QueryClientProvider>,
   );
+  return { ...rendered, queryClient };
 }
 
 function answerPolicyWritesWith(status: number, body: object): void {
@@ -273,6 +274,52 @@ describe("HostAutoUpdateRow sandbox routing", () => {
     const toggle = screen.getByRole("switch");
     expect(toggle).toHaveProperty("disabled", true);
     expect(toggle.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("keeps the update switch disabled until the host directory identifies the route", () => {
+    hookState.entry = null;
+    renderRow(undefined);
+
+    const toggle = screen.getByRole("switch");
+    expect(toggle).toHaveProperty("disabled", true);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("invalidates both the captured host list and sandbox list after a policy write", async () => {
+    const sandboxWrite = vi.fn<IRunnerHost["updateSandboxVersionPolicy"]>(() =>
+      Promise.resolve({
+        kind: "ok",
+        result: {
+          hostId: HOST_ID,
+          updatePolicy: "manual",
+          desiredVersion: null,
+        },
+      }),
+    );
+    const runnerHost = createFakeRunnerHost({
+      updateSandboxVersionPolicy: sandboxWrite,
+    });
+    const auth = hookState.auth;
+    if (auth === null) throw new Error("test setup has no auth binding");
+    hookState.auth = {
+      ...auth,
+      updateSandboxVersionPolicy: (sandboxId, input) =>
+        runnerHost.updateSandboxVersionPolicy("test-bearer", sandboxId, input),
+    };
+    const capturedAuth = hookState.auth;
+    const { queryClient } = renderRow(undefined);
+    const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
+
+    fireEvent.click(screen.getByRole("switch"));
+
+    await vi.waitFor(() => expect(sandboxWrite).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(invalidateQueries).toHaveBeenCalledTimes(2));
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: authQueryKeys.registeredHosts(capturedAuth, "user-1"),
+    });
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: sandboxQueryKeys.list(capturedAuth, "user-1"),
+    });
   });
 
   it.each(["personal-sandbox", "computer"] as const)(

@@ -26,6 +26,7 @@ import {
   type ServiceStartOutcome,
 } from "../host/update-mutation";
 import type { Environment } from "../runner/environment";
+import { discardSupersededFinalizeStartFailures } from "../upgrade/finalize-helper";
 import type { ILogger } from "../logger";
 import { findLiveIncumbentHost } from "../host/incumbent-check";
 import { refuseForegroundHostRun } from "../host/foreground-host-run";
@@ -246,6 +247,7 @@ async function runServiceStart(
         // redirects the start to the agent label that launchd can actually
         // start. Refusing here would leave the one platform where Desktop is
         // the common setup without a background start.
+        const startedAt = Date.now();
         let outcome: ServiceStartOutcome;
         try {
           outcome = await startHostServiceWithAttempt(
@@ -300,6 +302,7 @@ async function runServiceStart(
           };
         }
         started = true;
+        await discardSupersededFinalizeStartFailures(environment, startedAt);
         // Also best-effort: the start was ACCEPTED, and a descriptive readback
         // that fails afterwards must not turn that into a nonzero result. This
         // command promises an accepted request, not readiness.

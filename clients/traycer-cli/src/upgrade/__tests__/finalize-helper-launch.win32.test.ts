@@ -1057,6 +1057,10 @@ describe.skipIf(process.platform !== "win32")(
             defaultHelperArmWaitDeps,
           } = await loadHelper();
           const runnerPath = join(process.cwd(), "dist-sea", "traycer.exe");
+          expect(
+            existsSync(runnerPath),
+            `Windows handoff test requires the SEA build at ${runnerPath}`,
+          ).toBe(true);
           const startPath = join(workRoot, "start-admission.txt");
           const parentSource = [
             'const { createConnection } = require("node:net");',
@@ -1084,11 +1088,40 @@ describe.skipIf(process.platform !== "win32")(
           const exited = new Promise<void>((resolve) => {
             parent.once("exit", () => resolve());
           });
-          const attempted = new Promise<void>((resolve) => {
-            parent.once("message", (message) => {
-              expect(message).toBe("frame-attempted");
+          const attempted = new Promise<void>((resolve, reject) => {
+            const cleanup = (): void => {
+              parent.off("message", onMessage);
+              parent.off("error", onError);
+              parent.off("exit", onExit);
+            };
+            const onMessage = (message: unknown): void => {
+              cleanup();
+              if (message !== "frame-attempted") {
+                reject(
+                  new Error(`Unexpected fixture message: ${String(message)}`),
+                );
+                return;
+              }
               resolve();
-            });
+            };
+            const onError = (error: Error): void => {
+              cleanup();
+              reject(error);
+            };
+            const onExit = (
+              code: number | null,
+              signal: NodeJS.Signals | null,
+            ): void => {
+              cleanup();
+              reject(
+                new Error(
+                  `Fixture parent exited before frame-attempted (code=${String(code)}, signal=${String(signal)})`,
+                ),
+              );
+            };
+            parent.once("message", onMessage);
+            parent.once("error", onError);
+            parent.once("exit", onExit);
           });
           try {
             if (parent.pid === undefined)
@@ -1196,8 +1229,13 @@ describe.skipIf(process.platform !== "win32")(
             defaultHelperArmWaitDeps,
           } = await loadHelper();
           const label = serviceLabelFor("production");
+          const runnerPath = join(process.cwd(), "dist-sea", "traycer.exe");
+          expect(
+            existsSync(runnerPath),
+            `Windows fallback test requires the SEA build at ${runnerPath}`,
+          ).toBe(true);
           const runner = join(workRoot, "fixture-cli.exe");
-          copyFileSync(join(process.cwd(), "dist-sea", "traycer.exe"), runner);
+          copyFileSync(runnerPath, runner);
           mkdirSync(cliInstallHomeDir("production"), { recursive: true });
           await writeCliManifest("production", {
             version: "1.4.0",
@@ -1229,10 +1267,18 @@ describe.skipIf(process.platform !== "win32")(
             },
             { stop, relaunch },
           );
-          expect(result.helper).toMatchObject({
-            status: "failed",
-            refusalReason: "in-job",
-          });
+          if (ambient === "denied") {
+            expect(result.helper).toMatchObject({
+              status: "failed",
+              errorMessage: expect.stringContaining("launcher failed"),
+            });
+            expect(result.helper?.refusalReason).toBeUndefined();
+          } else {
+            expect(result.helper).toMatchObject({
+              status: "failed",
+              refusalReason: "in-job",
+            });
+          }
           expect(stop).toHaveBeenCalledOnce();
           expect(relaunch).toHaveBeenCalledExactlyOnceWith({
             forcedRecycle: false,
@@ -1797,12 +1843,14 @@ describe.skipIf(process.platform !== "win32")(
         readonly notArmedReason: string | null;
         readonly exitCode: number | null;
         readonly marker: unknown;
+        readonly fallbackExecuted: boolean;
       }): void {
         expect(run.armed).toBe(false);
         const reason = run.notArmedReason?.trim();
         expect(FIXED_NOT_ARMED_REASONS).toContain(reason);
         expect(run.exitCode).toBe(reason === "in-job" ? 0 : 1);
         expect(run.marker).toBeNull();
+        expect(run.fallbackExecuted).toBe(false);
       }
 
       it(

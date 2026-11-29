@@ -376,29 +376,33 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  if (readinessServer !== null) {
-    readinessServer.closeAllConnections();
-    await new Promise<void>((resolve, reject) => {
-      readinessServer?.close((error) => (error ? reject(error) : resolve()));
-    });
-    readinessServer = null;
+  const server = readinessServer;
+  readinessServer = null;
+  try {
+    if (server?.listening === true) {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
+  } finally {
+    config.hostTrustedPubkeys = previousTrustedKeys;
+    config.environment = previousEnvironment;
+    if (originalPlatform !== undefined) {
+      Object.defineProperty(process, "platform", originalPlatform);
+    }
+    if (ORIGINAL_HOME === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = ORIGINAL_HOME;
+    }
+    if (ORIGINAL_USERPROFILE === undefined) {
+      delete process.env.USERPROFILE;
+    } else {
+      process.env.USERPROFILE = ORIGINAL_USERPROFILE;
+    }
+    rmSync(workHome, { recursive: true, force: true });
   }
-  config.hostTrustedPubkeys = previousTrustedKeys;
-  config.environment = previousEnvironment;
-  if (originalPlatform !== undefined) {
-    Object.defineProperty(process, "platform", originalPlatform);
-  }
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
-  rmSync(workHome, { recursive: true, force: true });
 });
 
 interface StubCalls {
@@ -1771,6 +1775,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
 
     const { rmSync } = await import("node:fs");
     const sentinelFiles: string[] = [];
+    let lateArmPublishedBeforeWaitReturned = false;
     const blocking =
       sentinel === "arm-blocked" || sentinel === "commit-blocked";
     const blockedIo = Promise.withResolvers<void>();
@@ -1845,15 +1850,32 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       };
       const { restartWithPendingCliUpgradeFinalize } =
         await import("../host-restart");
+      const { serviceLabelFor } = await import("../../service/label");
+      if (blocking)
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const armWait = fakeArmWait();
+      const armWaitWithLatePublication = {
+        ...armWait,
+        sleep: async (ms: number): Promise<void> => {
+          if (sentinel === "late-arm" && armWait.now() + ms >= armWait.waitMs) {
+            const armedPath = (writeCalls[0]?.path ?? "").replace(
+              /\.ps1$/u,
+              ".armed",
+            );
+            writeFileSync(armedPath, "99001");
+            sentinelFiles.push(armedPath);
+            lateArmPublishedBeforeWaitReturned = true;
+          }
+          await armWait.sleep(ms);
+        },
+      };
       const args = {
         ...defaultArgs(controller),
         platform: "win32",
         spawnImpl: spawnStub,
         writeImpl: writeStub,
+        armWait: armWaitWithLatePublication,
       } as RestartArgsBaseline;
-      const { serviceLabelFor } = await import("../../service/label");
-      if (blocking)
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const pending = withBootTaskDefinition(
         serviceLabelFor("production"),
         () =>
@@ -1891,14 +1913,6 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
         await vi.advanceTimersByTimeAsync(10_000);
       }
       const result = await verified;
-      if (sentinel === "late-arm") {
-        const armedPath = (writeCalls[0]?.path ?? "").replace(
-          /\.ps1$/u,
-          ".armed",
-        );
-        writeFileSync(armedPath, "99001");
-        sentinelFiles.push(armedPath);
-      }
       if (
         sentinel === "runner-replaced" ||
         sentinel === "prep-failed" ||
@@ -1918,6 +1932,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
         stagedSha256: fsMocks.feedSha256,
         runnerPath,
         runnerDigest,
+        lateArmPublishedBeforeWaitReturned,
       };
     } finally {
       if (blocking) vi.useRealTimers();
@@ -1991,6 +2006,8 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       expect(
         run.writeCalls.some(({ path }) => path.endsWith(".committed")),
       ).toBe(false);
+      if (fault === "late-arm")
+        expect(run.lateArmPublishedBeforeWaitReturned).toBe(true);
     },
   );
 

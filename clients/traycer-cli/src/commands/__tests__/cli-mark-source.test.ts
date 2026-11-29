@@ -43,6 +43,36 @@ import { CLI_ERROR_CODES } from "../../runner/errors";
 const osHome = vi.hoisted(() => ({ current: "" }));
 const sea = vi.hoisted(() => ({ packaged: false }));
 vi.mock("node:sea", () => ({ isSea: () => sea.packaged }));
+const manifestWriteFault = vi.hoisted(() => ({
+  error: null as Error | null,
+  competingSlotBytes: null as Buffer | null,
+  slotBytesAtFailure: null as Buffer | null,
+}));
+vi.mock("../../manifest/cli-manifest", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../manifest/cli-manifest")>();
+  return {
+    ...actual,
+    writeCliManifest: async (
+      environment: Parameters<typeof actual.writeCliManifest>[0],
+      manifest: Parameters<typeof actual.writeCliManifest>[1],
+    ) => {
+      if (manifestWriteFault.error !== null) {
+        manifestWriteFault.slotBytesAtFailure = readFileSync(
+          manifest.binaryPath,
+        );
+        if (manifestWriteFault.competingSlotBytes !== null) {
+          writeFileSync(
+            manifest.binaryPath,
+            manifestWriteFault.competingSlotBytes,
+          );
+        }
+        throw manifestWriteFault.error;
+      }
+      return actual.writeCliManifest(environment, manifest);
+    },
+  };
+});
 vi.mock("../../registry/cli-versions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../registry/cli-versions")>()),
   fetchCliVersions: async () => {
@@ -124,6 +154,9 @@ beforeEach(() => {
   process.env.HOME = workHome;
   process.env.USERPROFILE = workHome;
   lockMocks.calls = [];
+  manifestWriteFault.error = null;
+  manifestWriteFault.competingSlotBytes = null;
+  manifestWriteFault.slotBytesAtFailure = null;
   vi.resetModules();
 });
 
@@ -299,56 +332,70 @@ describe("Windows publication with an unattended task", () => {
     const execPath = Object.getOwnPropertyDescriptor(process, "execPath");
     if (platform === undefined || execPath === undefined)
       throw new Error("missing process properties");
-    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
-    const windows = await import("../../service/platforms/windows");
-    const { serviceLabelFor } = await import("../../service/label");
-    const { wellKnownCliBinaryPath } =
-      await import("../../store/well-known-cli");
-    const { writeCliManifest, readCliManifest } =
-      await import("../../manifest/cli-manifest");
-    const slot = wellKnownCliBinaryPath(ENVIRONMENT);
-    mkdirSync(dirname(slot), { recursive: true });
-    writeFileSync(slot, "installed CLI image");
-    const manifest: CliInstallManifest = {
-      version: "recorded-build-without-release-order",
-      source: "manual",
-      binaryPath: slot,
-      installedAt: "2026-01-01T00:00:00.000Z",
-      pendingUpgrade: null,
+    const previousPackaged = sea.packaged;
+    let windows: typeof import("../../service/platforms/windows") | null = null;
+    let restored = false;
+    const restore = (): void => {
+      if (restored) return;
+      restored = true;
+      windows?.setWindowsDefinitionDepsForTests(null);
+      windows?.setWindowsTaskUserSidReaderForTests(null);
+      Object.defineProperty(process, "execPath", execPath);
+      Object.defineProperty(process, "platform", platform);
+      sea.packaged = previousPackaged;
     };
-    await writeCliManifest(ENVIRONMENT, manifest);
-    const sid = "S-1-5-21-1000-2000-3000-1001";
-    const xml = windows.buildScheduledTaskXml(
-      {
-        cli: { command: slot, args: [] },
-        label: serviceLabelFor(ENVIRONMENT),
-        windowsBootRunLevel: "LeastPrivilege",
-      },
-      sid,
-      true,
-    );
-    windows.setWindowsTaskUserSidReaderForTests(() => sid);
-    windows.setWindowsDefinitionDepsForTests({
-      queryTaskXml: async () => ({ kind: "xml", xml }),
-      predictCli: async () => {
-        throw new Error("unexpected prediction");
-      },
-      resolveCli: async () => {
-        throw new Error("unexpected resolution");
-      },
-    });
-    return {
-      slot,
-      manifest,
-      readManifest: () => readCliManifest(ENVIRONMENT),
-      restore: () => {
-        windows.setWindowsDefinitionDepsForTests(null);
-        windows.setWindowsTaskUserSidReaderForTests(null);
-        Object.defineProperty(process, "execPath", execPath);
-        Object.defineProperty(process, "platform", platform);
-        sea.packaged = false;
-      },
-    };
+    try {
+      Object.defineProperty(process, "platform", {
+        ...platform,
+        value: "win32",
+      });
+      windows = await import("../../service/platforms/windows");
+      const { serviceLabelFor } = await import("../../service/label");
+      const { wellKnownCliBinaryPath } =
+        await import("../../store/well-known-cli");
+      const { writeCliManifest, readCliManifest } =
+        await import("../../manifest/cli-manifest");
+      const slot = wellKnownCliBinaryPath(ENVIRONMENT);
+      mkdirSync(dirname(slot), { recursive: true });
+      writeFileSync(slot, "installed CLI image");
+      const manifest: CliInstallManifest = {
+        version: "recorded-build-without-release-order",
+        source: "manual",
+        binaryPath: slot,
+        installedAt: "2026-01-01T00:00:00.000Z",
+        pendingUpgrade: null,
+      };
+      await writeCliManifest(ENVIRONMENT, manifest);
+      const sid = "S-1-5-21-1000-2000-3000-1001";
+      const xml = windows.buildScheduledTaskXml(
+        {
+          cli: { command: slot, args: [] },
+          label: serviceLabelFor(ENVIRONMENT),
+          windowsBootRunLevel: "LeastPrivilege",
+        },
+        sid,
+        true,
+      );
+      windows.setWindowsTaskUserSidReaderForTests(() => sid);
+      windows.setWindowsDefinitionDepsForTests({
+        queryTaskXml: async () => ({ kind: "xml", xml }),
+        predictCli: async () => {
+          throw new Error("unexpected prediction");
+        },
+        resolveCli: async () => {
+          throw new Error("unexpected resolution");
+        },
+      });
+      return {
+        slot,
+        manifest,
+        readManifest: () => readCliManifest(ENVIRONMENT),
+        restore,
+      };
+    } catch (error) {
+      restore();
+      throw error;
+    }
   }
 
   it("refuses a real re-anchor with incomparable versions and leaves the boot slot and anchor intact", async () => {
@@ -418,6 +465,59 @@ describe("Windows publication with an unattended task", () => {
         });
         expect(readFileSync(boot.slot)).toEqual(image);
       } finally {
+        boot.restore();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "preserves the old slot if the manifest commit fails (competing writer: %s)",
+    async (competingWriter) => {
+      const boot = await setupBootSlot();
+      const previousSlotBytes = readFileSync(boot.slot);
+      const previousManifest = await boot.readManifest();
+      const competitorBytes = Buffer.from("another publisher's CLI image");
+      const failure = new Error("manifest commit failed");
+      const binaryPath = join(workHome, "bundle", "traycer.exe");
+      mkdirSync(dirname(binaryPath), { recursive: true });
+      const header = Buffer.alloc(68);
+      header.write("MZ");
+      header.writeUInt32LE(64, 0x3c);
+      header.write("PE\0\0", 64);
+      const candidateBytes = Buffer.concat([
+        header,
+        readFileSync(
+          new URL(
+            "../../../scripts/windows-boot-task-capability.txt",
+            import.meta.url,
+          ),
+        ),
+      ]);
+      writeFileSync(binaryPath, candidateBytes);
+      try {
+        sea.packaged = true;
+        const { captureWindowsCliFixture } =
+          await import("../../__tests__/support/windows-cli-entry-image");
+        captureWindowsCliFixture(binaryPath);
+        manifestWriteFault.error = failure;
+        manifestWriteFault.competingSlotBytes = competingWriter
+          ? competitorBytes
+          : null;
+
+        const { buildPublishDesktopSlotCommand } =
+          await import("../cli-mark-source");
+        await expect(
+          buildPublishDesktopSlotCommand("desktop")(fakeCtx()),
+        ).rejects.toBe(failure);
+
+        expect(manifestWriteFault.slotBytesAtFailure).toEqual(candidateBytes);
+        expect(await boot.readManifest()).toEqual(previousManifest);
+        expect(readFileSync(boot.slot)).toEqual(
+          competingWriter ? competitorBytes : previousSlotBytes,
+        );
+      } finally {
+        manifestWriteFault.error = null;
+        manifestWriteFault.competingSlotBytes = null;
         boot.restore();
       }
     },

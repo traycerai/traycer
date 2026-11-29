@@ -46,10 +46,18 @@ A helper refusal or unconfirmed handoff, missing Logon marker, timed-out driver,
 
 Each case uses a unique `%TEMP%\traycer-win-restore-<id>` home and a `\Traycer\Host-Dev-Restoreproof-<id>` task. The kit releases its fixture lock and resumes a helper it suspended. It disables, ends, and unregisters the identified fixture task, terminates remaining fixture runtimes by their exact executable path, waits for them to exit, and then removes the case home. It also removes the one-time Logon probe task and its temp directory, and deletes `\Traycer` only if the kit created the folder and it is empty. The downloaded ZIP, extracted kit, transcript, and any Windows event logs remain.
 
-If cleanup fails or you interrupt the command, use the exact fixture directory in that case's `Preparing` or `Fixture cleanup failed` line. Once the proof processes have exited, run the validated cleanup from the kit folder before removing that one case directory. Retain the transcript and any leftover fixture directory if cleanup still fails.
+If cleanup fails or you interrupt the command, use the exact fixture directory in that case's `Preparing` or `Fixture cleanup failed` line. Wait for the case driver to exit. From the kit folder, run:
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-& .\Set-ProofTask.ps1 -Action remove -Root '<exact fixture directory>'
-Remove-Item -LiteralPath '<exact fixture directory>' -Recurse -Force
+$fixture = '<exact fixture directory>'
+$pendingResume = Join-Path $fixture 'suspended-helper-restart.pid'
+if (Test-Path -LiteralPath $pendingResume -PathType Leaf) {
+    $restartPid = [int](Get-Content -LiteralPath $pendingResume -Raw)
+    & .\Set-ProofTask.ps1 -Action resume -Root $fixture -RestartPid $restartPid -WaitForHelperExit
+}
+& .\Set-ProofTask.ps1 -Action remove -Root $fixture
+Remove-Item -LiteralPath $fixture -Recurse -Force
 ```
+
+The resume step verifies the fixture's arm and the helper's command line before resuming that process, then waits up to 60 seconds for it to exit. If helper identity is unavailable, it is still running, or cleanup fails, keep the fixture and transcript.

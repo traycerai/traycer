@@ -39,6 +39,7 @@ import {
   readWindowsCliEvidence,
   saveWindowsCliEvidence,
   unverifiedWindowsCliPublication,
+  windowsCliEvidencePath,
   type WindowsCliCandidate,
 } from "../upgrade/windows-cli-publication";
 
@@ -646,15 +647,28 @@ async function tryReplaceLiveBinary(
       opts.platform === "win32"
         ? await readWindowsCliEvidence(opts.stagedBinaryPath).catch(() => null)
         : null;
-    if (signedEnvelope !== null) {
-      await saveWindowsCliEvidence(opts.livePath, signedEnvelope).catch(
-        (error) => {
-          opts.logger.warn("CLI release evidence could not be saved", {
-            environment: opts.environment,
-            errorMessage: errorFromUnknown(error).message,
-          });
-        },
-      );
+    const separateStage =
+      opts.platform === "win32" &&
+      resolve(opts.stagedBinaryPath).toLowerCase() !==
+        resolve(opts.livePath).toLowerCase();
+    if (signedEnvelope !== null && separateStage) {
+      let saved = false;
+      try {
+        await saveWindowsCliEvidence(opts.livePath, signedEnvelope);
+        saved = true;
+      } catch (error) {
+        opts.logger.warn("CLI release evidence could not be saved", {
+          environment: opts.environment,
+          errorMessage: errorFromUnknown(error).message,
+        });
+      }
+      if (saved) {
+        await safeUnlink(
+          windowsCliEvidencePath(opts.stagedBinaryPath),
+          opts.environment,
+          opts.logger,
+        );
+      }
     }
     await refreshWellKnownSlot(
       opts.environment,

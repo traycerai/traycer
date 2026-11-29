@@ -935,7 +935,7 @@ function describeInstallRefusal(
  * parked update because the catalog has since moved, which is exactly the
  * state a park needs to be resumable out of.
  *
- * `null` means the host does not advertise that method.
+ * `null` means the method is unavailable or writes are withheld.
  * `useHostSupportsMethod` fails closed on a manifest it has not seen, so the
  * page keeps its legacy routes until a handshake positively proves the method
  * present — never dispatching something the transport would refuse.

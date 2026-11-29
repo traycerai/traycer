@@ -134,7 +134,8 @@ jobs:
         || github.event.pull_request.user.type == 'Bot'
       ) && github.event_name == 'workflow_dispatch' && inputs.windows_restoration_head != ''
     runs-on: windows-2025
-    timeout-minutes: 30
+    # The proof runs seven armed drivers serially, plus two in-job cases and setup.
+    timeout-minutes: 140
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:

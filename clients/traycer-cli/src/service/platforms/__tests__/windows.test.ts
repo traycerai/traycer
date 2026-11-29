@@ -53,6 +53,8 @@ afterAll(() => {
 
 import {
   buildScheduledTaskXml,
+  buildWindowsHiddenHostLauncherBytes,
+  buildWindowsTaskActionForLauncher,
   buildWindowsHandleBoundKillScript,
   buildWindowsSlotProcessDetailScanScript,
   buildWindowsSlotProcessTableScanScript,
@@ -1142,6 +1144,70 @@ describe("Windows service stale host cleanup", () => {
     });
 
     expect(mocks.removeHostPidMetadata).toHaveBeenCalledWith("staging");
+  });
+
+  it("uninstall cleans up after /Delete fails when a fresh read confirms the task is absent", async () => {
+    const label = serviceLabelFor("win-delete-error-but-task-absent");
+    setWindowsTaskUserSidReaderForTests(() => TEST_TASK_USER_SID);
+    setWindowsAccountSidResolverForTests(async () => null);
+    const xml = unattendedOwnedTaskXml(label);
+    const queryResults: ScheduledTaskXmlQuery[] = [
+      { kind: "xml", xml },
+      { kind: "xml", xml },
+      { kind: "absent" },
+      { kind: "absent" },
+    ];
+    const queryCalls: string[] = [];
+    setWindowsDefinitionDepsForTests({
+      queryTaskXml: async (taskName) => {
+        queryCalls.push(taskName);
+        const result = queryResults.shift();
+        if (result === undefined) throw new Error("unexpected task query");
+        return result;
+      },
+      predictCli: async () => {
+        throw new Error("unexpected CLI prediction");
+      },
+      resolveCli: async () => {
+        throw new Error("unexpected CLI resolution");
+      },
+    });
+    const launcherPath = await writeLeftoverLauncher(label);
+    const calls: RecordedCall[] = [];
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      if (command === "schtasks" && args[0] === "/Delete") {
+        return {
+          stdout: "",
+          stderr: "ERROR: The system cannot find the file specified.",
+          exitCode: 1,
+        };
+      }
+      return command.toLowerCase().includes("powershell")
+        ? success("[]")
+        : success("");
+    };
+
+    await expect(
+      createWindowsController(runner, noTimingDeps).uninstall({
+        label,
+        leaveForegroundRun: null,
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(
+      calls.filter(
+        (call) => call.command === "schtasks" && call.args[0] === "/Delete",
+      ),
+    ).toHaveLength(1);
+    expect(queryCalls).toEqual([
+      windowsTaskName(label),
+      windowsTaskName(label),
+      windowsTaskName(label),
+      windowsTaskName(label),
+    ]);
+    expect(existsSync(launcherPath)).toBe(false);
+    expect(mocks.removeHostPidMetadata).toHaveBeenCalledWith(label.environment);
   });
 
   it("purges pid metadata on stop so a deliberate stop never reads as a crash", async () => {
@@ -5562,6 +5628,36 @@ function ownedTaskXml(label: ServiceLabel): string {
 </Task>`;
 }
 
+function unattendedOwnedTaskXml(label: ServiceLabel): string {
+  return ownedTaskXml(label).replace(
+    `<UserId>${TEST_TASK_USER_SID}</UserId>`,
+    `<UserId>${TEST_TASK_USER_SID}</UserId><LogonType>S4U</LogonType>`,
+  );
+}
+
+function unattendedLauncherTaskXml(
+  label: ServiceLabel,
+  enabled: boolean,
+  logonType: "S4U" | "InteractiveToken",
+): string {
+  const action = buildWindowsTaskActionForLauncher(
+    hiddenHostLauncherPathForTest(label),
+  );
+  return unattendedOwnedTaskXml(label)
+    .replace(
+      `<Command>${testCliCommandFor(label)}</Command><Arguments>host start</Arguments>`,
+      `<Command>${action.command}</Command><Arguments>${action.argumentsLine}</Arguments>`,
+    )
+    .replace(
+      "<LogonType>S4U</LogonType>",
+      `<LogonType>${logonType}</LogonType>`,
+    )
+    .replace(
+      "<Enabled>true</Enabled>",
+      `<Enabled>${enabled ? "true" : "false"}</Enabled>`,
+    );
+}
+
 const STAGING_TASK_LABEL = serviceLabelFor("staging");
 const OWNED_TASK_XML = ownedTaskXml(STAGING_TASK_LABEL);
 
@@ -6814,6 +6910,104 @@ describe("Windows controller — installService launcher-restore behavior", () =
     await rm(launcherPath, { force: true });
   });
 
+  it("unattended stale-action rewrite restores the previous launcher when /Create fails", async () => {
+    const label = serviceLabelFor("win-stale-unattended-refresh-rollback");
+    useOwnedTaskFixture(label);
+    const xml = unattendedOwnedTaskXml(label);
+    setWindowsDefinitionDepsForTests({
+      queryTaskXml: async () => ({ kind: "xml", xml }),
+      predictCli: async () => {
+        throw new Error("unexpected CLI prediction");
+      },
+      resolveCli: async () => {
+        throw new Error("unexpected CLI resolution");
+      },
+    });
+    const launcherPath = await writeLeftoverLauncher(label);
+    const previousLauncher = await readFile(launcherPath);
+    const seen = { bytesAtCreate: Buffer.alloc(0) };
+    const calls: RecordedCall[] = [];
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      if (command === "schtasks" && args[0] === "/Create") {
+        seen.bytesAtCreate = readFileSync(launcherPath);
+        throw new ProcessRunError(
+          "schtasks /Create exited with code 1: Access is denied.",
+          command,
+          args,
+          1,
+          "",
+          "ERROR: Access is denied.",
+        );
+      }
+      return success("");
+    };
+
+    await expect(
+      createWindowsController(runner, noTimingDeps).install({
+        windowsBootRunLevel: null,
+        label,
+        cli: { command: testCliCommandFor(label), args: [] },
+        enableLinger: false,
+      }),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
+      details: {
+        schedulerFailure: "access-denied",
+        launcherRestoreFailed: false,
+      },
+    });
+
+    expect(seen.bytesAtCreate.length).toBeGreaterThan(0);
+    expect(seen.bytesAtCreate.equals(previousLauncher)).toBe(false);
+    expect((await readFile(launcherPath)).equals(previousLauncher)).toBe(true);
+    expect(
+      calls.filter(
+        (call) => call.command === "schtasks" && call.args[0] === "/Create",
+      ),
+    ).toHaveLength(1);
+    await rm(launcherPath, { force: true });
+  });
+
+  it("refuses an unrecognized task action with the create verb", async () => {
+    const label = serviceLabelFor(
+      "win-unrecognized-task-action-refuses-create",
+    );
+    const xml = unattendedOwnedTaskXml(label).replace(
+      `<Command>${testCliCommandFor(label)}</Command><Arguments>host start</Arguments>`,
+      "<Command>C:\\Other\\unrelated.exe</Command><Arguments>run</Arguments>",
+    );
+    setWindowsTaskUserSidReaderForTests(() => TEST_TASK_USER_SID);
+    setWindowsAccountSidResolverForTests(async () => null);
+    setWindowsDefinitionDepsForTests({
+      queryTaskXml: async () => ({ kind: "xml", xml }),
+      predictCli: async () => {
+        throw new Error("unexpected CLI prediction");
+      },
+      resolveCli: async () => {
+        throw new Error("unexpected CLI resolution");
+      },
+    });
+    const run = vi.fn(async () => success(""));
+
+    await expect(
+      createWindowsController(run, noTimingDeps).install({
+        windowsBootRunLevel: "LeastPrivilege",
+        label,
+        cli: { command: testCliCommandFor(label), args: [] },
+        enableLinger: false,
+      }),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED,
+      details: {
+        reason: "unconfirmed",
+        task: windowsTaskName(label),
+        verb: "create",
+      },
+    });
+    expect(run).not.toHaveBeenCalled();
+  });
+
   // Fresh install, /Create fails. No launcher existed before, so the
   // one staging just wrote is an orphan with no task pointing at it -
   // removed, not left behind as a stray file. This is the narrowed survivor
@@ -7100,6 +7294,131 @@ describe("Windows controller — installService launcher-restore behavior", () =
     const stillThere = await readFile(launcherPath);
     expect(stillThere.toString("utf8")).toBe("leftover-launcher");
     await rm(launcherPath, { force: true });
+  });
+});
+
+describe("Windows controller — unattended task final snapshots", () => {
+  const label = serviceLabelFor("win-unattended-final-snapshot");
+  const cli = { command: testCliCommandFor(label), args: [] };
+
+  beforeEach(() => {
+    useOwnedTaskFixture(label);
+  });
+
+  afterEach(async () => {
+    setWindowsDefinitionDepsForTests(null);
+    setWindowsStartEvidenceDepsForTests(null);
+    await rm(hiddenHostLauncherPathForTest(label), { force: true });
+  });
+
+  async function useCurrentTaskWithFinalSnapshot(finalXml: string): Promise<{
+    readonly relaunch: () => Promise<void>;
+    readonly calls: RecordedCall[];
+    readonly reads: () => number;
+  }> {
+    const launcherPath = hiddenHostLauncherPathForTest(label);
+    await mkdir(dirname(launcherPath), { recursive: true });
+    await writeFile(
+      launcherPath,
+      buildWindowsHiddenHostLauncherBytes(cli, label),
+    );
+    const currentXml = unattendedLauncherTaskXml(label, true, "S4U");
+    const snapshots = [currentXml, currentXml, finalXml];
+    let queryCount = 0;
+    setWindowsDefinitionDepsForTests({
+      queryTaskXml: async () => ({
+        kind: "xml",
+        xml:
+          snapshots[Math.min(queryCount++, snapshots.length - 1)] ?? finalXml,
+      }),
+      predictCli: async () => cli,
+      resolveCli: async () => cli,
+    });
+    const calls: RecordedCall[] = [];
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      return success("");
+    };
+    const relaunch = await createWindowsController(
+      runner,
+      noTimingDeps,
+    ).prepareUnattendedHostSwap(label);
+    if (relaunch === null) {
+      throw new Error("the owned S4U task was not prepared for a host swap");
+    }
+    return { relaunch, calls, reads: () => queryCount };
+  }
+
+  it.each(["stale action", "changed logon mode"] as const)(
+    "refuses the unattended relaunch when its one final snapshot has a %s",
+    async (change) => {
+      const finalXml =
+        change === "stale action"
+          ? unattendedOwnedTaskXml(label)
+          : unattendedLauncherTaskXml(label, true, "InteractiveToken");
+      const { relaunch, calls, reads } =
+        await useCurrentTaskWithFinalSnapshot(finalXml);
+
+      const rejection: unknown = await relaunch().catch(
+        (cause: unknown) => cause,
+      );
+
+      expect(rejection).toMatchObject({
+        message: expect.stringContaining(
+          "the unattended task changed during the host update",
+        ),
+      });
+      expect(reads()).toBe(3);
+      expect(calls).toEqual([]);
+    },
+  );
+
+  it("withdraws the install start grant when launcher refresh's final snapshot is disabled", async () => {
+    const currentXml = unattendedLauncherTaskXml(label, true, "S4U");
+    const snapshots = [
+      currentXml,
+      currentXml,
+      unattendedLauncherTaskXml(label, false, "S4U"),
+    ];
+    let queryCount = 0;
+    setWindowsDefinitionDepsForTests({
+      queryTaskXml: async () => ({
+        kind: "xml",
+        xml:
+          snapshots[Math.min(queryCount++, snapshots.length - 1)] ?? currentXml,
+      }),
+      predictCli: async () => cli,
+      resolveCli: async () => cli,
+    });
+    const calls: RecordedCall[] = [];
+    const runner: ProcessRunner = async (command, args) => {
+      calls.push({ command, args });
+      return success("");
+    };
+    const lease = {
+      waitForSpawn: vi.fn(async () => undefined),
+      cancel: vi.fn(async () => undefined),
+    };
+    const publish = vi.fn(async () => lease);
+
+    await runWithLeaseAtServiceSpawnEdge(publish, () =>
+      createWindowsController(runner, noTimingDeps).install({
+        windowsBootRunLevel: null,
+        label,
+        cli,
+        enableLinger: false,
+      }),
+    );
+
+    expect(queryCount).toBe(3);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(lease.waitForSpawn).not.toHaveBeenCalled();
+    expect(lease.cancel).toHaveBeenCalledOnce();
+    expect(
+      calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/Run",
+      ),
+    ).toBe(false);
   });
 });
 

@@ -39,6 +39,7 @@ vi.mock("../../../logger", async (importOriginal) => {
 });
 
 import {
+  buildScheduledTaskXml,
   readWindowsServiceTaskOwnership,
   setWindowsAccountSidResolverForTests,
   setWindowsDefinitionDepsForTests,
@@ -54,7 +55,17 @@ function whoamiOutput(sid: string): string {
   return `"HOST\\someone","${sid}"\r\n`;
 }
 
-const TASK_XML = `<Task><Principals><Principal id="Author"><UserId>${CALLER_SID}</UserId><LogonType>InteractiveToken</LogonType></Principal></Principals><Actions Context="Author"><Exec><Command>C:\\traycer.exe</Command><Arguments>host start</Arguments></Exec></Actions></Task>`;
+function taskXml(sid: string): string {
+  return buildScheduledTaskXml(
+    {
+      label,
+      cli: { command: "C:\\traycer.exe", args: [] },
+      windowsBootRunLevel: null,
+    },
+    sid,
+    true,
+  );
+}
 
 let queries = 0;
 
@@ -70,7 +81,7 @@ beforeEach(() => {
   setWindowsDefinitionDepsForTests({
     queryTaskXml: async () => {
       queries += 1;
-      return { kind: "xml", xml: TASK_XML };
+      return { kind: "xml", xml: taskXml(CALLER_SID) };
     },
     predictCli: async () => {
       throw new Error("not used");
@@ -103,7 +114,11 @@ describe("the ownership gate's inputs: the caller's SID is memoised, the task's 
   it("a `whoami` that failed is not kept: the next read asks again, and the failed one fails closed", async () => {
     whoami.answer = null;
     const failed = await readWindowsServiceTaskOwnership(label);
-    expect(failed).toMatchObject({ kind: "not-owned", reason: "unconfirmed" });
+    expect(failed).toMatchObject({
+      kind: "not-owned",
+      reason: "unconfirmed",
+      probe: "caller-sid-unreadable",
+    });
     whoami.answer = whoamiOutput(CALLER_SID);
     const recovered = await readWindowsServiceTaskOwnership(label);
     expect(recovered.kind).toBe("caller");
@@ -118,7 +133,7 @@ describe("the ownership gate's inputs: the caller's SID is memoised, the task's 
         queries += 1;
         return {
           kind: "xml",
-          xml: TASK_XML.replace(CALLER_SID, "S-1-5-21-1111-2222-3333-1002"),
+          xml: taskXml("S-1-5-21-1111-2222-3333-1002"),
         };
       },
       predictCli: async () => {

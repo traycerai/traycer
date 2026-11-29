@@ -100,7 +100,7 @@ export function proofLauncher(opts: {
   readonly label: ServiceLabel;
   readonly fixtureVariables: readonly (readonly [string, string])[];
   readonly supervisorStderr: string;
-  readonly cmdPath: string;
+  readonly powerShellPath: string;
 }): Buffer {
   const production = buildWindowsHiddenHostLauncherBytes(opts.cli, opts.label);
   const source = production.toString("utf16le");
@@ -117,20 +117,42 @@ export function proofLauncher(opts: {
     throw new Error(
       "The production launcher no longer has the expected shell and runtime call",
     );
-  const redirect = vbsString(` 2>"${opts.supervisorStderr}"`);
-  const command = vbsString(`"${opts.cmdPath}" /d /s /c `);
-  const instrumentedRun = `  exitCode = shell.Run(${command} & Chr(34) & commandLine & ${redirect} & Chr(34), 0, True)`;
+  const wrapper = `
+$ErrorActionPreference = 'Stop'
+$command = $env:TRAYCER_PROOF_SUPERVISOR_COMMAND
+if ($command -match '^"([^"]+)"[ ]+(.*)$') {
+  $executable = $Matches[1]
+  $arguments = $Matches[2]
+} elseif ($command -match '^([^ ]+)[ ]+(.*)$') {
+  $executable = $Matches[1]
+  $arguments = $Matches[2]
+} else {
+  throw 'The fixture supervisor command has no executable and arguments.'
+}
+$process = Start-Process -FilePath $executable -ArgumentList $arguments -RedirectStandardError $env:TRAYCER_PROOF_SUPERVISOR_STDERR -NoNewWindow -PassThru
+$process.WaitForExit()
+exit $process.ExitCode
+`;
+  const encoded = Buffer.from(wrapper, "utf16le").toString("base64");
+  const command = vbsString(
+    `"${opts.powerShellPath}" -NoProfile -NonInteractive -EncodedCommand ${encoded}`,
+  );
+  const instrumentedRun = [
+    '  shell.Environment("Process").Item("TRAYCER_PROOF_SUPERVISOR_COMMAND") = commandLine',
+    `  shell.Environment("Process").Item("TRAYCER_PROOF_SUPERVISOR_STDERR") = ${vbsString(opts.supervisorStderr)}`,
+    `  exitCode = shell.Run(${command}, 0, True)`,
+  ].join("\r\n");
   const bytes = Buffer.from(
     source
-      .replace(createShell, instrumentedShell)
-      .replace(runChild, instrumentedRun),
+      .replace(createShell, () => instrumentedShell)
+      .replace(runChild, () => instrumentedRun),
     "utf16le",
   );
   const recovered = Buffer.from(
     bytes
       .toString("utf16le")
-      .replace(instrumentedRun, runChild)
-      .replace(instrumentedShell, createShell),
+      .replace(instrumentedRun, () => runChild)
+      .replace(instrumentedShell, () => createShell),
     "utf16le",
   );
   if (bytes[0] !== 0xff || bytes[1] !== 0xfe || !recovered.equals(production))

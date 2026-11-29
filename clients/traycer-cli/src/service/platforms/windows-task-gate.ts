@@ -577,23 +577,17 @@ export type WindowsTaskRunGate =
   | {
       readonly kind: "not-owned";
       /**
-       * The refusal, for the one verdict that reaches it: a task this read
-       * ATTRIBUTED to another account - its principal resolved to another
-       * SID, or the task is hidden from this account. An unconfirmed owner
-       * does not refuse a `/Run`, so this error's `details.reason` is always
-       * `other-owner`.
+       * The gate either attributed the task to another account
+       * (`other-owner`) or could not recognize its unattended action
+       * (`unconfirmed`). Other unconfirmed ownership probes allow `/Run`.
        */
       readonly error: CliError;
     };
 
 /**
- * The one door to `/Run`: read ownership now, then start the task unless this
- * read ATTRIBUTED it to another account - a principal resolved to another
- * SID, or a task hidden from this account. `/Run` writes no definition and
- * creates and destroys nothing - it starts whatever is registered - so a task
- * whose owner could not be confirmed is started rather than refused (THE
- * INVARIANT above), and the scheduler's own answer, not this read's silence,
- * decides the outcome.
+ * Read ownership before `/Run`. Refuse another account's task or an
+ * unrecognized unattended action. The Scheduler decides whether a task
+ * with other unconfirmed ownership evidence can start.
  */
 export async function gateWindowsTaskRun(
   label: ServiceLabel,
@@ -648,7 +642,7 @@ function refuseNotOwned(
       code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED,
       message:
         "The Windows task at the host label does not launch this Traycer host.",
-      details: { reason: ownership.reason, task: windowsTaskName(label) },
+      details: { reason: ownership.reason, task: windowsTaskName(label), verb },
       exitCode: 1,
     });
   }

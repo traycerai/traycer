@@ -11,7 +11,11 @@ import type {
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { useHostBinding } from "@/lib/host";
-import { authMutationKeys, authQueryKeys } from "@/lib/query-keys";
+import {
+  authMutationKeys,
+  authQueryKeys,
+  sandboxQueryKeys,
+} from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostPolicyWriteRoute } from "@/hooks/auth/use-host-policy-write-route";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
@@ -108,6 +112,9 @@ export function useUpdateHostVersionPolicy(
       }
       void queryClient.invalidateQueries({
         queryKey: authQueryKeys.registeredHosts(context.auth, context.userId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: sandboxQueryKeys.list(context.auth, context.userId),
       });
     },
     onError: (error) => toastFromAuthError(error, "Couldn't update this host."),

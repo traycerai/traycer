@@ -5,6 +5,9 @@ param(
     [Parameter(Mandatory)] [string] $Kit
 )
 $ErrorActionPreference = 'Stop'
+if ($Case -eq 'legacy' -and $Mode -ne 'Logon') {
+    throw 'A disposable Windows logon or boot fixture is required'
+}
 Set-StrictMode -Version Latest
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'Proof-Process.ps1')
@@ -21,18 +24,21 @@ $common = @('--root', $root, '--task', $task, '--mode', $Mode, '--cli', $cli)
 $caseFailure = $null
 try {
     if ($Mode -eq 'Boot') {
-        Invoke-ProofProcess -File $proof -Arguments ($common + @('--case', 'prepare')) -Case 'prepare boot' -TimeoutMilliseconds 60000
+        Invoke-ProofProcess -File $proof -Arguments ($common + @('--case', 'prepare')) -Case 'prepare boot' -TimeoutMilliseconds $proofBootPrepareTimeoutMilliseconds
         & (Join-Path $kitPath 'Set-ProofTask.ps1') -Action register -Root $root
     }
     $arguments = $common + @('--case', $Case)
     if ($Case -eq 'legacy') {
         $arguments += @('--old-cli', (Join-Path $kitPath 'traycer-win-restore-legacy-writer.exe'))
     }
-    Invoke-ProofProcess -File $proof -Arguments $arguments -Case "$Case $Mode" -TimeoutMilliseconds 680000
+    Invoke-ProofProcess -File $proof -Arguments $arguments -Case "$Case $Mode" -TimeoutMilliseconds $proofCaseTimeoutMilliseconds
 } catch {
     $caseFailure = $_
 }
 try {
+    if ([IO.File]::Exists((Join-Path $root 'suspended-helper-restart.pid'))) {
+        throw "Fixture cleanup needs the identified helper resumed first: $root"
+    }
     & (Join-Path $kitPath 'Set-ProofTask.ps1') -Action remove -Root $root
     Remove-Item -LiteralPath $root -Recurse -Force
 } catch {

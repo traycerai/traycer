@@ -26,8 +26,9 @@ if ($DemandStartRecordingPassed) {
 function Invoke-Driver([string] $Case, [string] $Mode) {
     $driverArgs = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
         (Join-Path $PSScriptRoot 'Run-RestartCase.ps1'), '-Kit', $kitPath, '-Case', $Case, '-Mode', $Mode)
+    $timeout = if ($Mode -eq 'Boot') { $proofBootDriverTimeoutMilliseconds } else { $proofLogonDriverTimeoutMilliseconds }
     Invoke-ProofProcess -File $powerShell -Arguments $driverArgs -Case "$Case $Mode driver" `
-        -TimeoutMilliseconds 750000 -TranscriptPath $transcriptPath
+        -TimeoutMilliseconds $timeout -TranscriptPath $transcriptPath
 }
 
 try {
@@ -43,24 +44,31 @@ try {
     try {
         Start-ScheduledTask -TaskName $probe
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        while (-not [IO.File]::Exists($marker) -and $clock.Elapsed.TotalSeconds -lt 15) {
+        while (-not [IO.File]::Exists($marker) -and $clock.Elapsed.TotalSeconds -lt $proofLogonProbeTimeoutSeconds) {
             Start-Sleep -Milliseconds 100
         }
     } catch {
         $probeError = $_.Exception
     }
     $canRunLogon = [IO.File]::Exists($marker)
-    $probeResult = '0x{0:X8}' -f (Get-ScheduledTaskInfo -TaskName $probe).LastTaskResult
     if ($canRunLogon) {
         Write-ProofLine 'PASS Logon probe reached its InteractiveToken marker' $transcriptPath
-    } elseif ($probeResult -eq '0x80041320' -or ($null -ne $probeError -and
-        ('0x{0:X8}' -f $probeError.HResult) -eq '0x80041320')) {
-        $logonFailure = 'Logon proof not run: no interactive task session'
-        Write-ProofLine $logonFailure $transcriptPath
     } else {
-        $logonFailure = "Logon proof not run: interactive probe failed before its marker (LastTaskResult: $probeResult)"
-        Write-ProofLine $logonFailure $transcriptPath
-        if ($null -ne $probeError) { Write-ProofLine $probeError.Message $transcriptPath }
+        $probeResult = 'unknown'
+        try {
+            $probeResult = '0x{0:X8}' -f (Get-ScheduledTaskInfo -TaskName $probe).LastTaskResult
+        } catch {
+            Write-ProofLine $_.Exception.Message $transcriptPath
+        }
+        if ($probeResult -eq '0x80041320' -or ($null -ne $probeError -and
+            ('0x{0:X8}' -f $probeError.HResult) -eq '0x80041320')) {
+            $logonFailure = 'Logon proof not run: no interactive task session'
+            Write-ProofLine $logonFailure $transcriptPath
+        } else {
+            $logonFailure = "Logon proof not run: interactive probe failed before its marker (LastTaskResult: $probeResult)"
+            Write-ProofLine $logonFailure $transcriptPath
+            if ($null -ne $probeError) { Write-ProofLine $probeError.Message $transcriptPath }
+        }
     }
 } finally {
     if (Get-ScheduledTask -TaskName $probe -ErrorAction SilentlyContinue) {
@@ -84,7 +92,7 @@ try {
 try {
     $failures = [Collections.Generic.List[string]]::new()
     $logonCases = if ($InJobFallback) { @('in-job') } else {
-        @('cold', 'legacy', 'busy-release', 'busy-deadline', 'disabled', 'receipt')
+        $proofArmedLogonCases
     }
     $bootCase = if ($InJobFallback) { 'in-job' } else { 'cold' }
     if ($canRunLogon) {

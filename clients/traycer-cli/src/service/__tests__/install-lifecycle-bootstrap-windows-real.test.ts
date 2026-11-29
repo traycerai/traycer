@@ -102,12 +102,14 @@ const CALLER_SID = "S-1-5-21-1000-2000-3000-1001";
 const CLI = { command: TEST_CLI_PATH, args: [] };
 
 function callerTaskXml(enabled: boolean): string {
-  return `<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <Principals><Principal id="Author"><UserId>${CALLER_SID}</UserId></Principal></Principals>
-  <Settings><Enabled>${enabled ? "true" : "false"}</Enabled></Settings>
-  <Actions Context="Author"><Exec><Command>${TEST_CLI_PATH}</Command><Arguments>host start</Arguments></Exec></Actions>
-</Task>`;
+  return windowsRedefinedTaskXml(
+    buildScheduledTaskXml(
+      { label: LABEL, cli: CLI, windowsBootRunLevel: null },
+      CALLER_SID,
+      enabled,
+    ),
+    { command: TEST_CLI_PATH, argumentsLine: "host start" },
+  );
 }
 
 interface RecordedCall {
@@ -129,21 +131,23 @@ it.each([
     staleAction: false,
     enabled: false,
     deny: null,
-    expectedVerbs: ["/Create"],
+    expectedVerbs:
+      process.platform === "win32" ? ["/Create", "stop"] : ["/Create"],
   },
   {
     startsAtBoot: true,
     staleAction: false,
     enabled: false,
     deny: null,
-    expectedVerbs: [],
+    expectedVerbs: process.platform === "win32" ? ["stop"] : [],
   },
   {
     startsAtBoot: true,
     staleAction: true,
     enabled: false,
     deny: null,
-    expectedVerbs: ["/Create"],
+    expectedVerbs:
+      process.platform === "win32" ? ["/Create", "stop"] : ["/Create"],
   },
   {
     startsAtBoot: true,

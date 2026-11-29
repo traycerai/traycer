@@ -145,7 +145,8 @@ try {
                 try {
                     $action = New-ScheduledTaskAction -Execute $powerShell -Argument $arguments -WorkingDirectory $kitPath
                     $principal = New-ScheduledTaskPrincipal -UserId $user.Name -LogonType Interactive -RunLevel Highest
-                    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 18)
+                    $taskCap = New-TimeSpan -Seconds ($proofHostedResultTimeoutSeconds + $proofLauncherProbeTimeoutSeconds)
+                    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit $taskCap
                     Register-ScheduledTask -TaskPath '\' -TaskName $taskName -Action $action -Principal $principal -Settings $settings | Out-Null
                     $taskRegistered = $true
                     Start-ScheduledTask -TaskPath '\' -TaskName $taskName
@@ -172,7 +173,7 @@ try {
 
             $clock = [Diagnostics.Stopwatch]::StartNew()
             while (-not [IO.File]::Exists($result)) {
-                $limit = if ([IO.File]::Exists($probe)) { 900 } else { 45 }
+                $limit = if ([IO.File]::Exists($probe)) { $proofHostedResultTimeoutSeconds } else { $proofLauncherProbeTimeoutSeconds }
                 if ($clock.Elapsed.TotalSeconds -ge $limit) {
                     throw "The $route launcher did not produce a terminal result within $limit seconds."
                 }
@@ -189,19 +190,22 @@ try {
                 throw "Hosted armed proof via $route failed: $detail"
             }
         } finally {
-            if ([IO.File]::Exists($candidateTranscript)) {
-                foreach ($line in [IO.File]::ReadLines($candidateTranscript)) {
-                    Write-ProofLine $line $transcriptPath
+            try {
+                if ([IO.File]::Exists($candidateTranscript)) {
+                    foreach ($line in [IO.File]::ReadLines($candidateTranscript)) {
+                        Write-ProofLine $line $transcriptPath
+                    }
                 }
-            }
-            if ($taskRegistered) {
-                Stop-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction SilentlyContinue
-                Unregister-ScheduledTask -TaskPath '\' -TaskName $taskName -Confirm:$false
-            }
-            if ($null -ne $candidatePid -and -not [IO.File]::Exists($result)) {
-                $candidate = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $candidatePid" -OperationTimeoutSec 15
-                if ($null -ne $candidate -and $candidate.CommandLine -and $candidate.CommandLine.Contains($encoded)) {
-                    $null = Invoke-CimMethod -InputObject $candidate -MethodName Terminate -OperationTimeoutSec 15
+            } finally {
+                if ($taskRegistered) {
+                    Stop-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction SilentlyContinue
+                    Unregister-ScheduledTask -TaskPath '\' -TaskName $taskName -Confirm:$false
+                }
+                if ($null -ne $candidatePid -and -not [IO.File]::Exists($result)) {
+                    $candidate = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $candidatePid" -OperationTimeoutSec 15
+                    if ($null -ne $candidate -and $candidate.CommandLine -and $candidate.CommandLine.Contains($encoded)) {
+                        $null = Invoke-CimMethod -InputObject $candidate -MethodName Terminate -OperationTimeoutSec 15
+                    }
                 }
             }
         }

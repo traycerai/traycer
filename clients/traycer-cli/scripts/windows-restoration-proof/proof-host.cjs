@@ -18,8 +18,12 @@ const processTime = spawnSync(
   ],
   { encoding: "utf8", timeout: 10_000, windowsHide: true },
 );
+if (processTime.error) throw processTime.error;
+if (processTime.status !== 0) {
+  throw new Error("The disposable runtime creation time is unconfirmed");
+}
 const started = processTime.stdout.trim();
-if (processTime.status !== 0 || !/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(started)) {
+if (!/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(started)) {
   throw new Error("The disposable runtime creation time is unconfirmed");
 }
 

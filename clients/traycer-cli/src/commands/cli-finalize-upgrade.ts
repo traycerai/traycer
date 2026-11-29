@@ -56,6 +56,7 @@ import {
 } from "@traycer-clients/shared/host-update";
 import type { WithCliUpdateContenderOptions } from "../host/update-contender";
 import {
+  discardSupersededFinalizeStartFailures,
   type PostFinalizeMarker,
   type WindowsServiceObservation,
 } from "../upgrade/finalize-helper";
@@ -147,6 +148,7 @@ export function buildCliFinalizeUpgradeCommand(
         exitCode: 0,
       };
     }
+    const commandBeganAt = Date.now();
     let outcome: FinalizeSwapOutcome;
     try {
       outcome = await withCliUpdateContender(contenderOptions, (capability) =>
@@ -186,6 +188,10 @@ export function buildCliFinalizeUpgradeCommand(
     let serviceRestore: WindowsTaskRestoreResult | null = null;
     if (windowsHandoff) {
       if (start.started) {
+        await discardSupersededFinalizeStartFailures(
+          environment,
+          commandBeganAt,
+        );
         serviceRestore = { status: "started" };
       } else {
         serviceRestore = await recordWindowsRestoreFailure(
@@ -469,14 +475,19 @@ async function runFinalizeUpgradeSwapWithAttempt(
   contenderOptions: WithCliUpdateContenderOptions,
   start: FinalizeStartObservation,
 ): Promise<FinalizeSwapOutcome> {
-  return runFinalizeUpgradeSwapWithStart(opts, async () => {
-    await startHostWithAttempt(
-      opts.environment,
-      capability,
-      contenderOptions,
-      start,
-    );
-  });
+  return runFinalizeUpgradeSwapWithStart(
+    {
+      ...opts,
+      windowsStartConfirmed: () => start.confirmWindowsStart && start.started,
+    },
+    () =>
+      startHostWithAttempt(
+        opts.environment,
+        capability,
+        contenderOptions,
+        start,
+      ),
+  );
 }
 
 async function startHostWithAttempt(
@@ -948,6 +959,7 @@ async function runFinalizeUpgradeSwapWithStart(
     readonly environment: Environment;
     readonly receiptPath?: string;
     readonly coordinatorOwnsReceipt?: boolean;
+    readonly windowsStartConfirmed?: () => boolean;
   } & DetachedFinalizeOptions,
   startService: (() => Promise<void>) | null,
 ): Promise<FinalizeSwapOutcome> {
@@ -1105,14 +1117,19 @@ async function runFinalizeUpgradeSwapWithStart(
 
   // swap.status === "finalised"
   const serviceStartError = await handBack();
-  await writeReceipt({
-    status: "swapped",
-    attemptedAt: new Date().toISOString(),
-    livePath: swap.binaryPath,
-    stagedBinaryPath: "",
-    errorMessage: null,
-    serviceStartError,
-  });
+  try {
+    await writeReceipt({
+      status: "swapped",
+      attemptedAt: new Date().toISOString(),
+      livePath: swap.binaryPath,
+      stagedBinaryPath: "",
+      errorMessage: null,
+      serviceStartError,
+    });
+  } catch (error) {
+    if (opts.windowsStartConfirmed?.() !== true) throw error;
+    // The receipt is diagnostic; the binary, manifest and start are settled.
+  }
   return {
     status: "swapped",
     previousVersion: swap.previousVersion,

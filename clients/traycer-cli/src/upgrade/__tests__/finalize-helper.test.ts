@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { powershellSingleQuoted } from "@traycer-clients/shared/platform/powershell-quote";
 import {
@@ -40,12 +40,28 @@ import {
 // abandoned files land under it.
 const osHome = vi.hoisted(() => ({ current: "" }));
 const osTmp = vi.hoisted(() => ({ current: "" }));
+const directoryReadFailure = vi.hoisted(() => ({
+  path: null as string | null,
+  error: null as NodeJS.ErrnoException | null,
+}));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return {
     ...actual,
     homedir: () => osHome.current || actual.tmpdir(),
     tmpdir: () => osTmp.current || actual.tmpdir(),
+  };
+});
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    readdir: (...args: Parameters<typeof actual.readdir>) => {
+      if (directoryReadFailure.path === args[0] && directoryReadFailure.error) {
+        return Promise.reject(directoryReadFailure.error);
+      }
+      return actual.readdir(...args);
+    },
   };
 });
 
@@ -56,6 +72,8 @@ let workHome: string;
 
 beforeEach(() => {
   osTmp.current = "";
+  directoryReadFailure.path = null;
+  directoryReadFailure.error = null;
   workHome = mkdtempSync(join(tmpdir(), "traycer-finalize-helper-test-"));
   osHome.current = workHome;
   osTmp.current = join(workHome, "tmp");
@@ -67,6 +85,8 @@ beforeEach(() => {
 
 afterEach(() => {
   osTmp.current = "";
+  directoryReadFailure.path = null;
+  directoryReadFailure.error = null;
   if (ORIGINAL_HOME === undefined) {
     delete process.env.HOME;
   } else {
@@ -1210,6 +1230,145 @@ describe("scheduleFinalizationHelper", () => {
 });
 
 describe("reconcilePostFinalizeMarker", () => {
+  it.each([
+    {
+      label: "missing metadata runtime version",
+      observation: {
+        status: "endpoint-ready",
+        pidRecordCurrentBeforeAndAfter: true,
+      },
+    },
+    {
+      label: "missing current pid record proof",
+      observation: {
+        status: "endpoint-ready",
+        metadataRuntimeVersion: "1.5.0",
+      },
+    },
+    {
+      label: "false current pid record proof",
+      observation: {
+        status: "endpoint-ready",
+        metadataRuntimeVersion: "1.5.0",
+        pidRecordCurrentBeforeAndAfter: false,
+      },
+    },
+    {
+      label: "unknown observation discriminant",
+      observation: { status: "ready-ish" },
+    },
+  ])("rejects endpoint observations with $label", async ({ observation }) => {
+    const { cliPostFinalizeMarkerPath } = await import("../../store/paths");
+    const { readPostFinalizeMarker, reconcilePostFinalizeMarker } =
+      await import("../finalize-helper");
+    const environment = "production";
+    const path = cliPostFinalizeMarkerPath(environment);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(
+      path,
+      JSON.stringify({
+        status: "swapped",
+        attemptedAt: "2026-04-29T00:00:00Z",
+        livePath: "/tmp/live",
+        stagedBinaryPath: "/tmp/staged",
+        errorMessage: null,
+        serviceStartError: null,
+        serviceObservation: observation,
+      }),
+    );
+
+    expect(await readPostFinalizeMarker({ environment })).toMatchObject({
+      status: "invalid",
+    });
+    expect(await reconcilePostFinalizeMarker({ environment })).toMatchObject({
+      status: "marker-invalid",
+    });
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it.each([
+    ["legacy omitted observation", undefined],
+    [
+      "endpoint-ready",
+      {
+        status: "endpoint-ready",
+        metadataRuntimeVersion: "1.5.0",
+        pidRecordCurrentBeforeAndAfter: true,
+      },
+    ],
+    ["incumbent-not-proven-gone", { status: "incumbent-not-proven-gone" }],
+    ["not-observed", { status: "not-observed" }],
+    ["not-ready", { status: "not-ready" }],
+    ["superseded-by-later-stop", { status: "superseded-by-later-stop" }],
+  ] as const)(
+    "accepts %s service observations",
+    async (_label, observation) => {
+      const { cliPostFinalizeMarkerPath } = await import("../../store/paths");
+      const { readPostFinalizeMarker } = await import("../finalize-helper");
+      const environment = "production";
+      const path = cliPostFinalizeMarkerPath(environment);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(
+        path,
+        JSON.stringify({
+          status: "swapped",
+          attemptedAt: "2026-04-29T00:00:00Z",
+          livePath: "/tmp/live",
+          stagedBinaryPath: "/tmp/staged",
+          errorMessage: null,
+          serviceStartError: null,
+          ...(observation === undefined
+            ? {}
+            : { serviceObservation: observation }),
+        }),
+      );
+
+      expect(await readPostFinalizeMarker({ environment })).toMatchObject({
+        status: "present",
+        marker: {
+          status: "swapped",
+          ...(observation === undefined
+            ? {}
+            : { serviceObservation: observation }),
+        },
+      });
+    },
+  );
+
+  it("reports receipt-directory EACCES as unreadable and keeps ENOENT absent", async () => {
+    const { cliPostFinalizeMarkerPath } = await import("../../store/paths");
+    const { readPostFinalizeMarker, reconcilePostFinalizeMarker } =
+      await import("../finalize-helper");
+    const environment = "production";
+    const path = cliPostFinalizeMarkerPath(environment);
+    const dir = dirname(path);
+    mkdirSync(dir, { recursive: true });
+    directoryReadFailure.path = dir;
+    directoryReadFailure.error = Object.assign(new Error("permission denied"), {
+      code: "EACCES",
+    });
+
+    expect(await readPostFinalizeMarker({ environment })).toMatchObject({
+      status: "unreadable",
+      path,
+      errorMessage: "permission denied",
+    });
+    expect(await reconcilePostFinalizeMarker({ environment })).toMatchObject({
+      status: "marker-invalid",
+      errorMessage: "permission denied",
+    });
+
+    directoryReadFailure.path = null;
+    directoryReadFailure.error = null;
+    rmSync(dir, { recursive: true, force: true });
+    expect(await readPostFinalizeMarker({ environment })).toEqual({
+      status: "absent",
+    });
+    expect(await reconcilePostFinalizeMarker({ environment })).toEqual({
+      status: "no-marker",
+    });
+  });
+
   it("consumes independent and legacy receipts while leaving unpublished scratch files", async () => {
     const { cliPostFinalizeMarkerPath, newCliPostFinalizeReceiptPath } =
       await import("../../store/paths");

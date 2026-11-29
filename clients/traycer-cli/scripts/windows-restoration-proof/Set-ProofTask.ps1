@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)] [ValidateSet('register', 'disable', 'remove', 'suspend', 'resume')] [string] $Action,
     [Parameter(Mandatory)] [string] $Root,
-    [int] $RestartPid
+    [int] $RestartPid,
+    [switch] $WaitForHelperExit
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -22,10 +23,6 @@ if ($Action -in @('suspend', 'resume')) {
     if ($arms.Count -ne 1) { throw 'The disposable helper arm was not identified.' }
     $helperPid = [int] [IO.File]::ReadAllText($arms[0].FullName)
     $script = [IO.Path]::ChangeExtension($arms[0].FullName, '.ps1')
-    $listed = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$helperPid"
-    if ($null -eq $listed -or -not $listed.CommandLine.Contains('"' + $script + '"')) {
-        throw 'The disposable helper process does not own the arm.'
-    }
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -38,12 +35,22 @@ public static class DisposableHelper {
 '@
     $process = [Diagnostics.Process]::GetProcessById($helperPid)
     try {
+        $handle = $process.Handle
+        $listed = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$helperPid" -OperationTimeoutSec 15
+        if ($null -eq $listed -or -not $listed.CommandLine -or
+            -not $listed.CommandLine.Contains('"' + $script + '"') -or $process.HasExited) {
+            throw 'The disposable helper process does not own the arm.'
+        }
         $result = if ($Action -eq 'suspend') {
-            [DisposableHelper]::NtSuspendProcess($process.Handle)
+            [DisposableHelper]::NtSuspendProcess($handle)
         } else {
-            [DisposableHelper]::NtResumeProcess($process.Handle)
+            [DisposableHelper]::NtResumeProcess($handle)
         }
         if ($result -ne 0) { throw 'The disposable helper fault could not be controlled.' }
+        if ($Action -eq 'resume' -and $WaitForHelperExit) {
+            if (-not $process.WaitForExit(60000)) { throw 'The identified fixture helper is still running.' }
+            Remove-Item -LiteralPath (Join-Path $Root 'suspended-helper-restart.pid') -ErrorAction Stop
+        }
     } finally { $process.Dispose() }
     return
 }
@@ -66,13 +73,13 @@ if ($null -ne $task -and $task.Description -cne $description) {
 }
 if ($Action -eq 'disable') {
     if ($null -eq $task) { throw 'The disposable scheduler task could not be identified.' }
-    if ($task.State -eq 'Running') { Stop-ScheduledTask -InputObject $task }
     Disable-ScheduledTask -InputObject $task | Out-Null
+    Stop-ScheduledTask -InputObject $task
     return
 }
 if ($null -ne $task) {
     Disable-ScheduledTask -InputObject $task | Out-Null
-    if ($task.State -eq 'Running') { Stop-ScheduledTask -InputObject $task }
+    Stop-ScheduledTask -InputObject $task
     Unregister-ScheduledTask -InputObject $task -Confirm:$false
 }
 # Ending the task can leave its detached runtime holding the executable.

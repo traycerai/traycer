@@ -41,16 +41,15 @@ vi.mock("node:os", async (importOriginal) => {
 const seaState = vi.hoisted(() => ({ current: false }));
 vi.mock("node:sea", () => ({ isSea: () => seaState.current }));
 
-// Lets the win32 publish-failure test intercept exactly ONE `rename()` call
-// by its 1-based call number: the call at `failOnCallNumber` throws, and
-// every other call - the rename-aside before it, the restore after it -
-// delegates to the real implementation. That way the test exercises the
-// module's actual on-disk recovery path rather than a fully-stubbed one.
-// Every other test in this file leaves `failOnCallNumber` null, so every
-// `rename()` call is a plain passthrough.
+// The win32 publish-failure test rejects every staging-file rename to the
+// stable slot, including retries, while allowing the `.old-*` restore rename
+// through. This exercises the real on-disk recovery path without making a
+// transient failure disappear on retry.
 const renameControl = vi.hoisted(() => ({
   callCount: 0,
-  failOnCallNumber: null as number | null,
+  publishAttempts: 0,
+  restoreAttempts: 0,
+  failPublishTarget: null as string | null,
 }));
 // A deliberately far-future, arbitrary timestamp the copyFile race mock
 // below stamps onto its replacement file. The race test tells "mirrored"
@@ -100,9 +99,17 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ...actual,
     rename: async (oldPath: PathLike, newPath: PathLike): Promise<void> => {
       renameControl.callCount += 1;
-      if (renameControl.callCount === renameControl.failOnCallNumber) {
+      const from = String(oldPath);
+      const to = String(newPath);
+      if (
+        renameControl.failPublishTarget === to &&
+        from.includes(".staging-")
+      ) {
+        renameControl.publishAttempts += 1;
         throw new Error("simulated publish rename failure");
       }
+      if (renameControl.failPublishTarget === to && from.includes(".old-"))
+        renameControl.restoreAttempts += 1;
       await actual.rename(oldPath, newPath);
     },
     copyFile: async (src: PathLike, dest: PathLike): Promise<void> => {
@@ -265,7 +272,9 @@ beforeEach(() => {
   process.env.USERPROFILE = workHome;
   seaState.current = false;
   renameControl.callCount = 0;
-  renameControl.failOnCallNumber = null;
+  renameControl.publishAttempts = 0;
+  renameControl.restoreAttempts = 0;
+  renameControl.failPublishTarget = null;
   copyFileControl.raceSourcePath = null;
   utimesControl.noop = false;
   statControl.failEaccesForPath = null;
@@ -517,10 +526,15 @@ describe("stageWellKnownCliBinary", () => {
       process,
       "platform",
     );
+    const originalSystemRoot = process.env.SystemRoot;
+    const originalSYSTEMROOT = process.env.SYSTEMROOT;
     if (platformDescriptor === undefined) {
       throw new Error("process.platform descriptor missing");
     }
+    process.env.SystemRoot = join(workHome, "isolated-windows-root");
+    process.env.SYSTEMROOT = join(workHome, "isolated-windows-root");
     Object.defineProperty(process, "platform", {
+      ...platformDescriptor,
       value: "win32",
       configurable: true,
     });
@@ -535,14 +549,11 @@ describe("stageWellKnownCliBinary", () => {
       },
     });
     windows.setWindowsTaskHiddenProbeForTests(async () => false);
-    // Call #1 is the rename-aside (real move); call #2 is the publish,
-    // which must fail here. Any further call (the failure-path restore)
-    // is left un-intercepted and delegates to the real implementation.
-    renameControl.failOnCallNumber = 2;
     try {
       const { stageWellKnownCliBinary, wellKnownCliBinaryPath } =
         await import("../well-known-cli");
       const wellKnownPath = wellKnownCliBinaryPath(ENVIRONMENT);
+      renameControl.failPublishTarget = wellKnownPath;
       mkdirSync(dirname(wellKnownPath), { recursive: true });
       const originalBytes = "original slot bytes";
       writeFileSync(wellKnownPath, originalBytes);
@@ -555,6 +566,8 @@ describe("stageWellKnownCliBinary", () => {
       });
 
       expect(result.staged).toBe("failed");
+      expect(renameControl.publishAttempts).toBeGreaterThan(0);
+      expect(renameControl.restoreAttempts).toBe(1);
       if (result.staged === "failed") {
         expect(result.wellKnownPath).toBe(wellKnownPath);
         expect(result.errorName.length).toBeGreaterThan(0);
@@ -575,7 +588,19 @@ describe("stageWellKnownCliBinary", () => {
       windows.setWindowsTaskHiddenProbeForTests(null);
       Object.defineProperty(process, "platform", platformDescriptor);
       renameControl.callCount = 0;
-      renameControl.failOnCallNumber = null;
+      renameControl.publishAttempts = 0;
+      renameControl.restoreAttempts = 0;
+      renameControl.failPublishTarget = null;
+      if (originalSystemRoot === undefined) {
+        delete process.env.SystemRoot;
+      } else {
+        process.env.SystemRoot = originalSystemRoot;
+      }
+      if (originalSYSTEMROOT === undefined) {
+        delete process.env.SYSTEMROOT;
+      } else {
+        process.env.SYSTEMROOT = originalSYSTEMROOT;
+      }
     }
   });
 
@@ -839,6 +864,64 @@ function seedMirroredSlot(slotPath: string, source: string): void {
   writeFileSync(slotPath, readFileSync(source));
   const sourceStat = statSync(source);
   utimesSync(slotPath, sourceStat.atime, sourceStat.mtime);
+}
+
+function windowsBootCliBytes(): Buffer {
+  const image = Buffer.alloc(68);
+  image.write("MZ", 0, "ascii");
+  image.writeUInt32LE(64, 0x3c);
+  image.write("PE\0\0", 64, "binary");
+  return Buffer.concat([
+    image,
+    Buffer.from(
+      "traycer:windows-unattended-service:1:ed362e23-7428-47cf-b857-ff24ea69d5d2\n",
+      "ascii",
+    ),
+  ]);
+}
+
+async function withWindowsUnattendedTask<T>(
+  action: () => Promise<T>,
+): Promise<T> {
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+  if (originalPlatform === undefined)
+    throw new Error("process.platform descriptor missing");
+  let windows: typeof import("../../service/platforms/windows") | null = null;
+  try {
+    Object.defineProperty(process, "platform", {
+      ...originalPlatform,
+      value: "win32",
+    });
+    windows = await import("../../service/platforms/windows");
+    const { serviceLabelFor } = await import("../../service/label");
+    const sid = "S-1-5-21-1000-2000-3000-1001";
+    const xml = windows.buildScheduledTaskXml(
+      {
+        cli: { command: "C:\\Traycer\\traycer.exe", args: [] },
+        label: serviceLabelFor(ENVIRONMENT),
+        windowsBootRunLevel: "LeastPrivilege",
+      },
+      sid,
+      true,
+    );
+    windows.setWindowsTaskUserSidReaderForTests(() => sid);
+    windows.setWindowsTaskHiddenProbeForTests(async () => false);
+    windows.setWindowsDefinitionDepsForTests({
+      queryTaskXml: async () => ({ kind: "xml", xml }),
+      predictCli: async () => {
+        throw new Error("predictCli should not be called");
+      },
+      resolveCli: async () => {
+        throw new Error("resolveCli should not be called");
+      },
+    });
+    return await action();
+  } finally {
+    windows?.setWindowsDefinitionDepsForTests(null);
+    windows?.setWindowsTaskHiddenProbeForTests(null);
+    windows?.setWindowsTaskUserSidReaderForTests(null);
+    Object.defineProperty(process, "platform", originalPlatform);
+  }
 }
 
 describe("refreshWellKnownSlotIfStale", () => {
@@ -1193,7 +1276,7 @@ describe("refreshWellKnownSlotIfStale", () => {
       const first = await withExecPath(running, () =>
         refreshWellKnownSlotIfStale(ENVIRONMENT),
       );
-      expect(first?.staged).toBe("staged");
+      expect(first).toMatchObject({ staged: "staged" });
       expect(readFileSync(wellKnownPath, "utf8")).toBe("BBBBBBBBBB");
       const staged = statSync(running);
 
@@ -1599,6 +1682,96 @@ describe("refreshWellKnownSlotIfStale", () => {
     expect(readFileSync(wellKnownPath, "utf8")).toBe(
       "bytes from a racing installer that replaced the source mid-copy",
     );
+  });
+
+  it("win32 identical publication records a stable source replacement without replacing the slot", async () => {
+    seaState.current = true;
+    const { refreshWellKnownSlotIfStale, wellKnownCliBinaryPath } =
+      await import("../well-known-cli");
+    const source = join(workHome, "running-binary.exe");
+    const candidateBytes = windowsBootCliBytes();
+    writeFileSync(source, candidateBytes);
+    const sourceMtime = new Date(Date.now() - 120_000);
+    utimesSync(source, sourceMtime, sourceMtime);
+    const { captureWindowsCliFixture } =
+      await import("../../__tests__/support/windows-cli-entry-image");
+    captureWindowsCliFixture(source);
+
+    await withWindowsUnattendedTask(async () => {
+      const wellKnownPath = wellKnownCliBinaryPath(ENVIRONMENT);
+      const first = await withExecPath(source, () =>
+        refreshWellKnownSlotIfStale(ENVIRONMENT),
+      );
+      expect(first).toMatchObject({ staged: "staged" });
+      expect(readFileSync(wellKnownPath)).toEqual(candidateBytes);
+
+      const recordPath = `${wellKnownPath}.source.json`;
+      const priorRecord = JSON.parse(readFileSync(recordPath, "utf8")) as {
+        readonly sourceMtimeMs: number;
+      };
+      const slotBefore = statSync(wellKnownPath);
+      const replacement = `${source}.replacement`;
+      writeFileSync(replacement, candidateBytes);
+      const replacedSourceMtime = new Date(sourceMtime.getTime() + 60_000);
+      utimesSync(replacement, replacedSourceMtime, replacedSourceMtime);
+      renameSync(replacement, source);
+      const sourceAfterReplace = statSync(source);
+      expect(sourceAfterReplace.mtimeMs).not.toBe(priorRecord.sourceMtimeMs);
+
+      const result = await withExecPath(source, () =>
+        refreshWellKnownSlotIfStale(ENVIRONMENT),
+      );
+
+      expect(result).toEqual({
+        staged: "already-well-known",
+        wellKnownPath,
+      });
+      expect(statSync(wellKnownPath).mtimeMs).toBe(slotBefore.mtimeMs);
+      expect(readFileSync(wellKnownPath)).toEqual(candidateBytes);
+      expect(JSON.parse(readFileSync(recordPath, "utf8"))).toMatchObject({
+        sourcePath: resolve(source),
+        sourceMtimeMs: sourceAfterReplace.mtimeMs,
+      });
+    });
+  });
+
+  it("win32 identical publication does not record a source that moved during the copy", async () => {
+    seaState.current = true;
+    const { refreshWellKnownSlotIfStale, wellKnownCliBinaryPath } =
+      await import("../well-known-cli");
+    const source = join(workHome, "running-binary-race.exe");
+    const candidateBytes = windowsBootCliBytes();
+    writeFileSync(source, candidateBytes);
+    const sourceMtime = new Date(Date.now() - 120_000);
+    utimesSync(source, sourceMtime, sourceMtime);
+    const { captureWindowsCliFixture } =
+      await import("../../__tests__/support/windows-cli-entry-image");
+    captureWindowsCliFixture(source);
+
+    await withWindowsUnattendedTask(async () => {
+      const wellKnownPath = wellKnownCliBinaryPath(ENVIRONMENT);
+      mkdirSync(dirname(wellKnownPath), { recursive: true });
+      writeFileSync(wellKnownPath, candidateBytes);
+      const olderSlotTime = new Date(sourceMtime.getTime() - 120_000);
+      utimesSync(wellKnownPath, olderSlotTime, olderSlotTime);
+      const recordPath = `${wellKnownPath}.source.json`;
+      expect(existsSync(recordPath)).toBe(false);
+      copyFileControl.raceSourcePath = source;
+
+      const result = await withExecPath(source, () =>
+        refreshWellKnownSlotIfStale(ENVIRONMENT),
+      );
+
+      expect(result).toEqual({
+        staged: "already-well-known",
+        wellKnownPath,
+      });
+      expect(readFileSync(source, "utf8")).toBe(
+        "bytes from a racing installer that replaced the source mid-copy",
+      );
+      expect(readFileSync(wellKnownPath)).toEqual(candidateBytes);
+      expect(existsSync(recordPath)).toBe(false);
+    });
   });
 
   // Fix 1: an unreadable manifest (corrupt bytes, or a real I/O fault such

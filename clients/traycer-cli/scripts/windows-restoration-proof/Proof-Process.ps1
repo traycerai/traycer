@@ -1,3 +1,18 @@
+$proofCaseTimeoutMilliseconds = 680000
+$proofBootPrepareTimeoutMilliseconds = 60000
+$proofProcessTerminationTimeoutMilliseconds = 5000
+$proofProcessStreamDrainMilliseconds = 2000
+$proofProcessExitAllowanceMilliseconds = $proofProcessTerminationTimeoutMilliseconds + 2 * $proofProcessStreamDrainMilliseconds
+$proofDriverSchedulerAllowanceMilliseconds = 45000
+$proofLogonDriverTimeoutMilliseconds = $proofCaseTimeoutMilliseconds + $proofProcessExitAllowanceMilliseconds + $proofDriverSchedulerAllowanceMilliseconds
+$proofBootDriverTimeoutMilliseconds = $proofLogonDriverTimeoutMilliseconds + $proofBootPrepareTimeoutMilliseconds + $proofProcessExitAllowanceMilliseconds
+$proofLogonProbeTimeoutSeconds = 15
+$proofLauncherProbeTimeoutSeconds = 45
+$proofArmedLogonCases = @('cold', 'legacy', 'busy-release', 'busy-deadline', 'disabled', 'receipt')
+$proofArmedDriversMilliseconds = $proofArmedLogonCases.Count * ($proofLogonDriverTimeoutMilliseconds + $proofProcessExitAllowanceMilliseconds) + $proofBootDriverTimeoutMilliseconds + $proofProcessExitAllowanceMilliseconds
+$proofHostedResultTimeoutSeconds = $proofLauncherProbeTimeoutSeconds + $proofLogonProbeTimeoutSeconds +
+    [Math]::Ceiling(($proofArmedDriversMilliseconds + $proofDriverSchedulerAllowanceMilliseconds) / 1000)
+
 function Write-ProofLine([string] $Line, [string] $TranscriptPath) {
     [Console]::WriteLine($Line)
     if ($TranscriptPath) {
@@ -32,10 +47,19 @@ function Invoke-ProofProcess {
         $stderr = $process.StandardError.ReadToEndAsync()
         $exited = $process.WaitForExit($TimeoutMilliseconds)
         if (-not $exited) {
-            try { $process.Kill() } catch {}
+            $killError = 'the process remained active after termination'
+            try {
+                $process.Kill()
+            } catch {
+                $killError = $_.Exception.Message
+            }
+            if (-not $process.WaitForExit($proofProcessTerminationTimeoutMilliseconds)) {
+                Write-ProofLine "END $Case termination-failed" $TranscriptPath
+                throw "Proof process could not be terminated: $Case ($killError)"
+            }
         }
         foreach ($stream in @(@{ Name = 'stdout'; Read = $stdout }, @{ Name = 'stderr'; Read = $stderr })) {
-            if ($stream.Read.Wait(2000)) {
+            if ($stream.Read.Wait($proofProcessStreamDrainMilliseconds)) {
                 foreach ($line in ($stream.Read.Result -split '\r?\n')) {
                     if ($line.Length -gt 0) {
                         Write-ProofLine "[$Case $($stream.Name)] $line" $TranscriptPath

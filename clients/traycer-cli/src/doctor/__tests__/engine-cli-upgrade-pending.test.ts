@@ -847,6 +847,122 @@ describe("runDoctor pending CLI upgrade surface", () => {
     expect(existsSync(markerPath)).toBe(true);
   });
 
+  it.each(["start-only", "swap-unknown"] as const)(
+    "reports a retained %s service-start failure after reconciliation",
+    async (status) => {
+      stageDoctorMocks();
+      const cliDir = join(workHome, ".traycer", "cli");
+      mkdirSync(cliDir, { recursive: true, mode: 0o700 });
+      const { newCliPostFinalizeReceiptPath } =
+        await import("../../store/paths");
+      const markerPath = newCliPostFinalizeReceiptPath("production");
+      const markerBody = JSON.stringify({
+        status,
+        attemptedAt: "2026-05-11T00:00:00Z",
+        livePath: "",
+        stagedBinaryPath: "",
+        errorMessage: null,
+        serviceStartError: "Windows did not confirm the host service started.",
+        serviceObservation: { status: "not-ready" },
+      });
+      writeFileSync(markerPath, markerBody, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+
+      const { readPostFinalizeMarker, reconcilePostFinalizeMarker } =
+        await import("../../upgrade/finalize-helper");
+      await reconcilePostFinalizeMarker({ environment: "production" });
+      expect(
+        await readPostFinalizeMarker({ environment: "production" }),
+      ).toMatchObject({
+        status: "present",
+        marker: {
+          status,
+          serviceStartError:
+            "Windows did not confirm the host service started.",
+        },
+      });
+
+      const { runDoctor } = await import("../engine");
+      const result = await runDoctor({
+        environment: "production",
+        portConflictDeps: null,
+      });
+      const issue = result.issues.find(
+        (i) => i.code === "CLI_UPGRADE_SERVICE_START_FAILED",
+      );
+
+      expect(issue).toBeDefined();
+      expect(issue?.message).toContain(
+        "Windows did not confirm the host service started.",
+      );
+      expect(existsSync(markerPath)).toBe(true);
+      expect(readFileSync(markerPath, "utf8")).toBe(markerBody);
+    },
+  );
+
+  it("reports the newer swap-failed start after reconciliation alongside an older swapped receipt", async () => {
+    stageDoctorMocks();
+    const cliDir = join(workHome, ".traycer", "cli");
+    mkdirSync(cliDir, { recursive: true, mode: 0o700 });
+    const { newCliPostFinalizeReceiptPath } = await import("../../store/paths");
+    const olderSuccessPath = newCliPostFinalizeReceiptPath("production");
+    const newerFailurePath = newCliPostFinalizeReceiptPath("production");
+    writeFileSync(
+      olderSuccessPath,
+      JSON.stringify({
+        status: "swapped",
+        attemptedAt: "2026-05-10T00:00:00Z",
+        livePath: "",
+        stagedBinaryPath: "",
+        errorMessage: null,
+        serviceStartError: null,
+      }),
+      { encoding: "utf8", mode: 0o600 },
+    );
+    writeFileSync(
+      newerFailurePath,
+      JSON.stringify({
+        status: "swap-failed",
+        attemptedAt: "2026-05-11T00:00:00Z",
+        livePath: "",
+        stagedBinaryPath: "",
+        errorMessage: "The CLI swap is still pending.",
+        serviceStartError: "Windows did not confirm the host service started.",
+      }),
+      { encoding: "utf8", mode: 0o600 },
+    );
+
+    const { readPostFinalizeMarker, reconcilePostFinalizeMarker } =
+      await import("../../upgrade/finalize-helper");
+    await reconcilePostFinalizeMarker({ environment: "production" });
+    expect(existsSync(olderSuccessPath)).toBe(false);
+    expect(existsSync(newerFailurePath)).toBe(true);
+    expect(
+      await readPostFinalizeMarker({ environment: "production" }),
+    ).toMatchObject({
+      status: "present",
+      path: newerFailurePath,
+      marker: {
+        status: "swap-failed",
+        serviceStartError: "Windows did not confirm the host service started.",
+      },
+    });
+
+    const { runDoctor } = await import("../engine");
+    const result = await runDoctor({
+      environment: "production",
+      portConflictDeps: null,
+    });
+    const issue = result.issues.find(
+      (i) => i.code === "CLI_UPGRADE_SERVICE_START_FAILED",
+    );
+    expect(issue?.message).toContain(
+      "Windows did not confirm the host service started.",
+    );
+  });
+
   it("preserves an uncovered failed swap's paths and error when no upgrade is pending", async () => {
     stageDoctorMocks();
     const cliDir = join(workHome, ".traycer", "cli");

@@ -613,6 +613,8 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
   const matchingPendingMarker =
     pendingUpgrade !== null &&
     finalizeMarker.status === "present" &&
+    (finalizeMarker.marker.status === "swapped" ||
+      finalizeMarker.marker.status === "swap-failed") &&
     markerDescribesUpgrade(finalizeMarker.marker, {
       stagedBinaryPath: pendingUpgrade.pending.stagedBinaryPath,
       livePath: pendingUpgrade.binaryPath,
@@ -626,11 +628,15 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
   if (
     !markerCoveredByPendingCard &&
     finalizeMarker.status === "present" &&
-    (finalizeMarker.marker.status === "swapped" ||
-      finalizeMarker.marker.status === "swap-failed") &&
     finalizeMarker.marker.serviceStartError !== null
   ) {
     const markerSwapCompleted = finalizeMarker.marker.status === "swapped";
+    const startObservation = finalizeMarker.marker.serviceObservation?.status;
+    const startUnconfirmed =
+      startObservation === "not-ready" ||
+      startObservation === "not-observed" ||
+      finalizeMarker.marker.status === "start-only" ||
+      finalizeMarker.marker.status === "swap-unknown";
     // Empty paths are the explicit identity-less marker written when the
     // detached helper discovers that no pending manifest remains. Every
     // attempted swap carries both paths, even if its manifest is later
@@ -641,13 +647,14 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
       finalizeMarker.marker.stagedBinaryPath !== "";
     const markerOutcomeMessage = markerSwapCompleted
       ? "The upgrade itself succeeded - the new CLI is live - so this is not an upgrade to retry. "
-      : markerAttemptedSwap
-        ? `The CLI swap from ${finalizeMarker.marker.stagedBinaryPath} to ${finalizeMarker.marker.livePath} failed: ` +
-          `${finalizeMarker.marker.errorMessage ?? "no error message recorded"}. `
-        : "No pending CLI upgrade remained for the helper to apply. ";
+      : finalizeMarker.marker.status !== "swap-failed"
+        ? ""
+        : markerAttemptedSwap
+          ? `The CLI swap from ${finalizeMarker.marker.stagedBinaryPath} to ${finalizeMarker.marker.livePath} failed: ` +
+            `${finalizeMarker.marker.errorMessage ?? "no error message recorded"}. `
+          : "No pending CLI upgrade remained for the helper to apply. ";
     // THE MARKER IS HISTORY, NOT A LIVE READING. It records what happened at
-    // `attemptedAt` and then persists until some later `host restart`
-    // reconciles it - so on a machine whose supervisor already recovered the
+    // `attemptedAt` and persists until a later successful start - so on a machine whose supervisor already recovered the
     // host, an unconditional warning would assert "the host is down" while
     // this same doctor run has positive evidence that it is up. That is the
     // failure mode this PR exists to remove, and reporting it about a stale
@@ -693,23 +700,27 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
     issues.push({
       code: DOCTOR_ISSUE_CODES.CLI_UPGRADE_SERVICE_START_FAILED,
       severity: hostRunningNow ? "info" : "warning",
-      title: hostRunningNow
-        ? "Host briefly failed to start after CLI finalization (since recovered)"
-        : markerSwapCompleted
-          ? "CLI upgrade completed but the host service did not start"
-          : "CLI finalization ended without restarting the host service",
-      message: hostRunningNow
-        ? `The finalize helper ran at ${finalizeMarker.marker.attemptedAt} and could not start the host service: ` +
-          `${finalizeMarker.marker.serviceStartError}. ${markerOutcomeMessage}` +
-          "The host is running now, so this is a record of a past outage rather than a live fault - " +
-          "quote it if you are investigating why the host was briefly unavailable around that time. The next 'traycer host restart' clears the record."
-        : `The finalize helper ran at ${finalizeMarker.marker.attemptedAt} and then failed to start the host service: ` +
-          `${finalizeMarker.marker.serviceStartError}. ` +
-          markerOutcomeMessage +
-          (startAttemptedSince
-            ? "The host has been started at least once since then, so the outage you are looking at now may have a different cause - check the recent activity below. "
-            : "") +
-          "Either way the host is down; start it with 'traycer host restart'.",
+      title: startUnconfirmed
+        ? "The prior service start could not be confirmed."
+        : hostRunningNow
+          ? "Host briefly failed to start after CLI finalization (since recovered)"
+          : markerSwapCompleted
+            ? "CLI upgrade completed but the host service did not start"
+            : "CLI finalization ended without restarting the host service",
+      message: startUnconfirmed
+        ? `${markerOutcomeMessage}${finalizeMarker.marker.serviceStartError}`
+        : hostRunningNow
+          ? `The finalize helper ran at ${finalizeMarker.marker.attemptedAt} and could not start the host service: ` +
+            `${finalizeMarker.marker.serviceStartError}. ${markerOutcomeMessage}` +
+            "The host is running now, so this is a record of a past outage rather than a live fault - " +
+            "quote it if you are investigating why the host was briefly unavailable around that time."
+          : `The finalize helper ran at ${finalizeMarker.marker.attemptedAt} and then failed to start the host service: ` +
+            `${finalizeMarker.marker.serviceStartError}. ` +
+            markerOutcomeMessage +
+            (startAttemptedSince
+              ? "The host has been started at least once since then, so the outage you are looking at now may have a different cause - check the recent activity below. "
+              : "") +
+            "Either way the host is down; start it with 'traycer host restart'.",
       fixAction: hostRunningNow ? null : "host-restart",
       terminalCommand: hostRunningNow ? null : `traycer host restart`,
       details: {

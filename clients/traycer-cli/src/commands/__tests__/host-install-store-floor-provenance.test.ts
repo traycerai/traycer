@@ -245,9 +245,9 @@ function writeTargetArchive(target: TargetFixture): string {
   const treeDir = join(sandbox.root, "archive-tree", randomUUID());
   const runtimeDir = join(treeDir, "host-runtime");
   mkdirSync(runtimeDir, { recursive: true });
-  writeFileSync(join(runtimeDir, "traycer-host"), "target bytes", {
-    mode: 0o755,
-  });
+  const executable =
+    process.platform === "win32" ? "traycer-host.exe" : "traycer-host";
+  writeFileSync(join(runtimeDir, executable), "target bytes", { mode: 0o755 });
   if (target.sidecar !== null) {
     writeFileSync(
       join(runtimeDir, "version.json"),

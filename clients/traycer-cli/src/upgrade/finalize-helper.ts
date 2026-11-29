@@ -66,8 +66,8 @@ import {
 //   2. On Windows the script proves it is outside every job object and
 //      verifies its private executable copy before publishing "armed".
 //      The CLI waits up to `HELPER_ARM_WAIT_MS` for a complete PID.
-//      For a Windows restart, the acknowledged handoff grants recovery
-//      authority before the stop. The commit admits only the optional swap.
+//      During a Windows restart the helper acknowledges the completed stop
+//      before taking recovery. The commit admits only the optional swap.
 //   3. Parent exit releases the live binary for the swap. The Windows helper
 //      can attempt recovery without waiting for that exit.
 //   4. The Windows helper runs its workers from a digest-bound private copy
@@ -75,8 +75,8 @@ import {
 //      mutations.
 //   5. The Windows coordinator can authorize one guarded start and records
 //      the swap separately from the service observation.
-//   6. The next `host restart` reconciles the receipts and deletes only
-//      those it handled. Doctor reads the receipts without consuming them.
+//   6. The next `host restart` reconciles the receipts. Later successful
+//      starts supersede prior start failures. Doctor reads without consuming.
 //
 // Fail-safe: if the helper cannot complete (the script never arms, the
 // swap fails, the lock times out, the OS service start fails), the
@@ -1474,7 +1474,30 @@ function isPostFinalizeMarker(value: unknown): value is PostFinalizeMarker {
   ) {
     return false;
   }
-  return true;
+  const observation = obj.serviceObservation;
+  if (observation === undefined) return true;
+  if (
+    observation === null ||
+    typeof observation !== "object" ||
+    !("status" in observation)
+  )
+    return false;
+  switch (observation.status) {
+    case "endpoint-ready":
+      return (
+        "metadataRuntimeVersion" in observation &&
+        typeof observation.metadataRuntimeVersion === "string" &&
+        "pidRecordCurrentBeforeAndAfter" in observation &&
+        observation.pidRecordCurrentBeforeAndAfter === true
+      );
+    case "incumbent-not-proven-gone":
+    case "not-observed":
+    case "not-ready":
+    case "superseded-by-later-stop":
+      return true;
+    default:
+      return false;
+  }
 }
 
 // Narrow a validated payload to the declared `PostFinalizeMarker`, collapsing
@@ -1562,7 +1585,13 @@ async function readFinalizeReceipts(
 ): Promise<readonly LocatedFinalizeReceipt[]> {
   const legacyPath = cliPostFinalizeMarkerPath(environment);
   const dir = dirname(legacyPath);
-  const names = await readdir(dir).catch(() => []);
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (error) {
+    const receipt = finalizeReceiptReadFailure(error);
+    return receipt.status === "absent" ? [] : [{ path: legacyPath, receipt }];
+  }
   const existing = names.flatMap((name) => {
     if (
       /^post-finalize\.[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.json$/u.test(
@@ -1711,18 +1740,13 @@ export type ReconcileOutcome =
   | {
       readonly status: "applied-swap-failed";
       readonly errorMessage: string;
-      // Why the host is still stopped, when the finalizer's own attempt
-      // to restart the service also failed. The marker is deleted as it
-      // is read, so dropping this here would destroy the only durable
-      // record of that - leaving the next invocation able to report the
-      // failed swap but not the down host it caused.
+      // A failed service start is independent of the failed swap.
       readonly serviceStartError: string | null;
     }
   | { readonly status: "applied-parent-still-alive" }
   // The marker on disk describes a DIFFERENT staged upgrade than the one the
   // manifest is currently pending, so it was not evidence about this
-  // operation and nothing was applied from it. The marker is removed, because
-  // it refers to a swap nobody is waiting on any more.
+  // operation and nothing was applied from it.
   | {
       readonly status: "stale-marker-discarded";
       readonly markerStagedBinaryPath: string;
@@ -1748,18 +1772,27 @@ export async function reconcilePostFinalizeMarker(opts: {
   readonly environment: Environment;
 }): Promise<ReconcileOutcome> {
   let outcome: ReconcileOutcome = { status: "no-marker" };
-  for (const { path, receipt, claimDir } of await readFinalizeReceipts(
-    opts.environment,
-    "reconcile",
-  )) {
+  const receipts = await readFinalizeReceipts(opts.environment, "reconcile");
+  const mostRecentReady = receipts.findLast(
+    ({ receipt }) =>
+      receipt.status === "present" &&
+      receipt.marker.serviceObservation?.status === "endpoint-ready",
+  );
+  for (const { path, receipt, claimDir } of receipts) {
     if (receipt.status === "absent") continue;
     let handled: ReconcileOutcome;
     if (receipt.status === "present") {
       handled = await reconcileFinalizeReceipt(
         opts.environment,
-        path,
         receipt.marker,
       );
+      if (
+        receipt.marker.serviceStartError === null ||
+        (mostRecentReady !== undefined &&
+          receiptTime(receipt) < receiptTime(mostRecentReady.receipt))
+      ) {
+        await safeUnlink(path);
+      }
     } else {
       if (receipt.status === "invalid") await safeUnlink(path);
       handled = {
@@ -1781,21 +1814,49 @@ export async function reconcilePostFinalizeMarker(opts: {
   return outcome;
 }
 
+// Keep failures published at or after this operation began, including a
+// different helper's later failure. Claim the shared legacy filename before
+// removing it so a concurrent publication cannot be mistaken for this copy.
+export async function discardSupersededFinalizeStartFailures(
+  environment: Environment,
+  startBeganAt: number,
+): Promise<void> {
+  const legacyPath = cliPostFinalizeMarkerPath(environment);
+  for (const entry of await readFinalizeReceipts(environment, "inspect")) {
+    if (!isOlderStartFailure(entry.receipt, startBeganAt)) continue;
+    const { receipt, path, claimDir } =
+      entry.path === legacyPath
+        ? await readClaimedLegacyFinalizeReceipt(legacyPath)
+        : entry;
+    if (!isOlderStartFailure(receipt, startBeganAt)) continue;
+    await safeUnlink(path);
+    if (claimDir !== undefined) await rmdir(claimDir).catch(() => undefined);
+  }
+}
+
+function isOlderStartFailure(
+  receipt: PostFinalizeMarkerRead,
+  startBeganAt: number,
+): boolean {
+  return (
+    receipt.status === "present" &&
+    receipt.marker.serviceStartError !== null &&
+    receiptTime(receipt) < startBeganAt
+  );
+}
+
 async function reconcileFinalizeReceipt(
   environment: Environment,
-  markerPath: string,
   parsed: PostFinalizeMarker,
 ): Promise<ReconcileOutcome> {
   if (parsed.status === "start-only" || parsed.status === "swap-unknown") {
-    await safeUnlink(markerPath);
     return { status: "no-marker" };
   }
   const manifest = await readCliManifest(environment);
   if (manifest === null || manifest.pendingUpgrade === null) {
     // The helper completed but the manifest no longer references a
     // pending upgrade - either another finalize path beat us to it or
-    // the manifest was rewritten. Drop the marker either way.
-    await safeUnlink(markerPath);
+    // the manifest was rewritten.
     if (parsed.status === "swapped") {
       // No manifest change to make, but report success so callers can
       // log the outcome.
@@ -1861,7 +1922,6 @@ async function reconcileFinalizeReceipt(
       stagedAt: pending.stagedAt,
     })
   ) {
-    await safeUnlink(markerPath);
     return {
       status: "stale-marker-discarded",
       markerStagedBinaryPath: parsed.stagedBinaryPath,
@@ -1884,7 +1944,6 @@ async function reconcileFinalizeReceipt(
       binaryPath: manifest.binaryPath,
       installedAt: new Date().toISOString(),
     });
-    await safeUnlink(markerPath);
     return {
       status: "applied-swapped",
       previousVersion,
@@ -1893,12 +1952,7 @@ async function reconcileFinalizeReceipt(
     };
   }
   if (parsed.status === "swap-failed") {
-    // Helper tried and the swap itself failed. Leave pendingUpgrade
-    // in place so Doctor still surfaces it; consume the marker.
-    // `serviceStartError` rides along because consuming the marker
-    // destroys it - and on this path it is the only thing that explains
-    // a host that is still down rather than merely un-upgraded.
-    await safeUnlink(markerPath);
+    // Leave pendingUpgrade in place and report both parts of the attempt.
     return {
       status: "applied-swap-failed",
       errorMessage: parsed.errorMessage ?? "swap failed (no error message)",
@@ -1906,7 +1960,6 @@ async function reconcileFinalizeReceipt(
     };
   }
   // parent-still-alive - helper gave up waiting. Manifest unchanged.
-  await safeUnlink(markerPath);
   return { status: "applied-parent-still-alive" };
 }
 
