@@ -136,7 +136,7 @@ export function stoppedAtByChat(
 }
 
 /**
- * The task's bots, most recently active first, each with its state and the
+ * The task's bots, in the order they were added, each with its state and the
  * threads branched from it.
  *
  * A bot's agents are the agent chats and terminal agents under it. A thread's

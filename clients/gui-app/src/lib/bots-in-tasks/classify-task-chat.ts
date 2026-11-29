@@ -34,6 +34,7 @@ export interface ClassifiableTaskChat {
   readonly threadOf: string | null;
   readonly creatorIsAgent: boolean | null;
   readonly creatorOrigin: ChatCreatorOrigin | null;
+  readonly createdAt: number;
   readonly updatedAt: number;
   readonly archivedAt: number | null;
 }
@@ -45,6 +46,7 @@ export interface ClassifiableTaskChat {
 export interface TaskChatSource {
   readonly id: string;
   readonly parentId: string | null;
+  readonly createdAt: number;
   readonly updatedAt: number;
   readonly archivedAt: number | null;
   readonly threadOf?: string | null;
@@ -98,6 +100,7 @@ export function classifiableChat(source: TaskChatSource): ClassifiableTaskChat {
     threadOf: statedString(source.threadOf),
     creatorIsAgent: source.creatorIsAgent ?? null,
     creatorOrigin: source.creatorOrigin ?? null,
+    createdAt: source.createdAt,
     updatedAt: source.updatedAt,
     archivedAt: source.archivedAt,
   };
@@ -113,6 +116,7 @@ export function classifiableTerminalAgent(
     threadOf: null,
     creatorIsAgent: null,
     creatorOrigin: null,
+    createdAt: source.createdAt,
     updatedAt: source.updatedAt,
     archivedAt: source.archivedAt,
   };
@@ -250,12 +254,29 @@ function newestFirst(
   });
 }
 
-/** Active bot rows, most recently updated first. */
+/**
+ * The order bots were added to the task, oldest first, so a reply or a change
+ * of state never moves a row under the pointer. Equal times break on id.
+ */
+function inOrderAdded(
+  records: ReadonlyArray<ClassifiableTaskChat>,
+): ReadonlyArray<ClassifiableTaskChat> {
+  return records.slice().sort((left, right) => {
+    if (left.createdAt !== right.createdAt) {
+      return left.createdAt - right.createdAt;
+    }
+    if (left.id < right.id) return -1;
+    if (left.id > right.id) return 1;
+    return 0;
+  });
+}
+
+/** Active bot rows, in the order they were added to the task. */
 export function botsForPane(
   records: ReadonlyArray<ClassifiableTaskChat>,
   census: TaskChatCensus,
 ): ReadonlyArray<ClassifiableTaskChat> {
-  return newestFirst(
+  return inOrderAdded(
     records.filter(
       (record) =>
         record.archivedAt === null &&
@@ -264,7 +285,10 @@ export function botsForPane(
   );
 }
 
-/** {@link botsForPane}, keeping only {@link isSettledBot} rows. */
+/**
+ * Active {@link isSettledBot} rows, most recently updated first: the order a
+ * task with no saved layout opens its bot tabs in, the newest in front.
+ */
 export function settledBotsForPane(
   records: ReadonlyArray<ClassifiableTaskChat>,
   census: TaskChatCensus,

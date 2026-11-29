@@ -33,6 +33,7 @@ function chat(overrides: Partial<TaskChatSource>): ClassifiableTaskChat {
   return classifiableChat({
     id: "chat",
     parentId: null,
+    createdAt: 1,
     updatedAt: 1,
     archivedAt: null,
     ...overrides,
@@ -209,6 +210,7 @@ describe("classifyTaskChat", () => {
     const row = classifiableTerminalAgent({
       id: "tui",
       parentId: PARENT_CHAT,
+      createdAt: 1,
       updatedAt: 1,
       archivedAt: null,
     });
@@ -218,17 +220,24 @@ describe("classifyTaskChat", () => {
 });
 
 describe("bot panes", () => {
-  const person = chat({ id: "person", creatorOrigin: "person", updatedAt: 1 });
+  const person = chat({
+    id: "person",
+    creatorOrigin: "person",
+    createdAt: 2,
+    updatedAt: 1,
+  });
   const otherTask = chat({
     id: "other-task",
     creatorOrigin: "agent-other-task",
     parentId: FOREIGN,
+    createdAt: 3,
     updatedAt: 3,
   });
   const unresolved = chat({
     id: "unresolved",
     creatorOrigin: "unknown",
     parentId: FOREIGN,
+    createdAt: 1,
     updatedAt: 2,
   });
   const archived = chat({
@@ -245,15 +254,15 @@ describe("bot panes", () => {
   });
   const records = [person, unresolved, archived, otherTask, child];
 
-  it("lists active bots newest first, unresolved ones included", () => {
+  it("lists active bots in the order they were added, unresolved ones included", () => {
     expect(botsForPane(records, OPEN_TASK).map((row) => row.id)).toEqual([
-      "other-task",
       "unresolved",
       "person",
+      "other-task",
     ]);
   });
 
-  it("leaves a bot resting on an unseen parent out of the settled list", () => {
+  it("lists settled bots newest first, leaving out one resting on an unseen parent", () => {
     expect(settledBotsForPane(records, OPEN_TASK).map((row) => row.id)).toEqual(
       ["other-task", "person"],
     );
