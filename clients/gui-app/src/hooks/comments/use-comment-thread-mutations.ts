@@ -15,6 +15,7 @@ import { useHostMutation } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
+  commentThreadsBindingKey,
   commentThreadsQueryKey,
   type CommentThreadsRead,
 } from "./use-epic-comment-threads";
@@ -99,7 +100,8 @@ interface MutationContext {
   readonly hostId: string | null;
 }
 
-interface DeleteThreadMutationContext extends MutationContext {
+interface DeleteThreadMutationContext {
+  readonly queryKey: readonly unknown[] | null;
   readonly recordScope: {
     readonly handle: OpenEpicStoreHandle;
     readonly bindingVersion: number;
@@ -311,7 +313,6 @@ export function useDeleteCommentThreadForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
   const queryClient = useQueryClient();
-  const invalidate = useThreadInvalidator();
   const sessionHandle = useMaybeOpenEpicHandle();
   return useHostMutation({
     client,
@@ -334,11 +335,27 @@ export function useDeleteCommentThreadForClient(
                 bindingVersion: handle.store.getState().bindingVersion,
               }
             : null;
-        return { hostId, recordScope };
+        const queryKey =
+          hostId === null
+            ? null
+            : [
+                ...commentThreadsQueryKey(hostId, {
+                  epicId: variables.epicId,
+                  artifactType: variables.artifactType,
+                  artifactId: variables.artifactId,
+                }),
+                ...commentThreadsBindingKey(
+                  sessionHandle,
+                  hostId,
+                  variables.epicId,
+                  sessionHandle?.store.getState().bindingVersion ?? null,
+                ),
+              ];
+        return { queryKey, recordScope };
       },
       onSuccess: async (_data, variables, ctx) => {
         Analytics.getInstance().track(AnalyticsEvent.CommentDeleted, null);
-        const { hostId, recordScope } = ctx;
+        const { queryKey, recordScope } = ctx;
         recordScope?.handle.store
           .getState()
           .acknowledgeCommentThreadDeletion(
@@ -346,31 +363,20 @@ export function useDeleteCommentThreadForClient(
             variables.threadId,
             recordScope.bindingVersion,
           );
-        if (hostId !== null) {
-          const queryKey = commentThreadsQueryKey(hostId, {
-            epicId: variables.epicId,
-            artifactType: variables.artifactType,
-            artifactId: variables.artifactId,
-          });
-          // A read may have captured rows before the delete was acknowledged.
-          await queryClient.cancelQueries({ queryKey, exact: true });
-          queryClient.setQueryData<CommentThreadsRead>(queryKey, (prior) =>
-            prior === undefined
-              ? prior
-              : {
-                  ...prior,
-                  threads: prior.threads.filter(
-                    (t) => t.threadId !== variables.threadId,
-                  ),
-                },
-          );
-        }
-        invalidate(
-          hostId,
-          variables.epicId,
-          variables.artifactType,
-          variables.artifactId,
+        if (queryKey === null) return;
+        // A read may have captured rows before the delete was acknowledged.
+        await queryClient.cancelQueries({ queryKey, exact: true });
+        queryClient.setQueryData<CommentThreadsRead>(queryKey, (prior) =>
+          prior === undefined
+            ? prior
+            : {
+                ...prior,
+                threads: prior.threads.filter(
+                  (t) => t.threadId !== variables.threadId,
+                ),
+              },
         );
+        void queryClient.invalidateQueries({ queryKey, exact: true });
       },
       onError: (error) => {
         commentWriteErrorToast(error, "Couldn't delete thread.");

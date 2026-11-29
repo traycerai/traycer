@@ -32,6 +32,22 @@ export function commentThreadsQueryKey(
   return ["host", hostId, "epic.listCommentThreads", params] as const;
 }
 
+export function commentThreadsBindingKey(
+  handle: OpenEpicStoreHandle | null,
+  hostId: string | null,
+  epicId: string,
+  bindingVersion: number | null,
+): readonly number[] {
+  if (
+    handle?.epicId !== epicId ||
+    handle.hostId !== hostId ||
+    bindingVersion === null
+  ) {
+    return [];
+  }
+  return [handle.store.getState().ingestFenceIdentity, bindingVersion];
+}
+
 export type CommentThreadsRead = ListCommentThreadsResponse & {
   readonly requestedAt: number | null;
 };
@@ -124,8 +140,18 @@ export function useEpicCommentThreadsForClient(args: {
     false,
   );
   const sessionHandle = useMaybeOpenEpicHandle();
+  const bindingVersion = useMaybeEpicStore(
+    (state) => state.bindingVersion,
+    null,
+  );
+  const hostId = client?.getActiveHostId() ?? null;
   return useHostQueryWithResponseMap({
-    cacheKeyIdentity: undefined,
+    cacheKeyIdentity: commentThreadsBindingKey(
+      sessionHandle,
+      hostId,
+      epicId,
+      bindingVersion,
+    ),
     client,
     method: "epic.listCommentThreads",
     params: { epicId, artifactType, artifactId },
@@ -133,10 +159,13 @@ export function useEpicCommentThreadsForClient(args: {
     captureRequestContext: Date.now,
     mapResponse: ({ response, requestContext }) => {
       const handle = sessionHandle ?? getOpenEpicRegistry().peek(epicId);
+      const state = handle?.store.getState();
       const records =
-        handle?.epicId === epicId && handle.hostId === client?.getActiveHostId()
-          ? handle.store.getState()
-          : null;
+        handle?.epicId === epicId &&
+        handle.hostId === hostId &&
+        (sessionHandle === null || state?.bindingVersion === bindingVersion)
+          ? state
+          : undefined;
       return {
         threads:
           records?.filterAcknowledgedCommentThreads(

@@ -1321,7 +1321,7 @@ export function createOpenEpicStore(
   nextIngestFenceIdentity += 1;
 
   let storeApi: StoreApi<OpenEpicState> | null = null;
-  const acknowledgedCommentDeletions = new Map<string, Set<string>>();
+  const acknowledgedCommentDeletions = new Map<string, Map<string, boolean>>();
   const mainProjectionAccount = createMainProjectionAccount();
   /**
    * The worker's own dirty verdict, before main-only body refusals are folded
@@ -1773,10 +1773,14 @@ export function createOpenEpicStore(
       }
       if (byArtifactId === null || !Object.hasOwn(byArtifactId, artifactId))
         continue;
-      const retained = new Set<string>();
+      // Absence can retire an acknowledgement once this room served that ID.
+      const retained = new Map<string, boolean>();
+      for (const [threadId, seenInRecords] of deletedIds) {
+        if (!seenInRecords) retained.set(threadId, false);
+      }
       byArtifactId[artifactId] = byArtifactId[artifactId].filter((thread) => {
         if (!deletedIds.has(thread.threadId)) return true;
-        retained.add(thread.threadId);
+        retained.set(thread.threadId, true);
         return false;
       });
       if (retained.size === 0) acknowledgedCommentDeletions.delete(artifactId);
@@ -2146,15 +2150,24 @@ export function createOpenEpicStore(
               return;
             // Records can outlive any observer or unary cache for this artifact.
             const deletedIds =
-              acknowledgedCommentDeletions.get(artifactId) ?? new Set<string>();
-            deletedIds.add(threadId);
-            acknowledgedCommentDeletions.set(artifactId, deletedIds);
-            if (!Object.hasOwn(commentThreads.byArtifactId, artifactId)) return;
-            const threads = commentThreads.byArtifactId[artifactId];
+              acknowledgedCommentDeletions.get(artifactId) ??
+              new Map<string, boolean>();
+            const threads = Object.hasOwn(
+              commentThreads.byArtifactId,
+              artifactId,
+            )
+              ? commentThreads.byArtifactId[artifactId]
+              : [];
             const remaining = threads.filter(
               (thread) => thread.threadId !== threadId,
             );
-            if (remaining.length === threads.length) return;
+            const seenInRecords = remaining.length !== threads.length;
+            deletedIds.set(
+              threadId,
+              seenInRecords || deletedIds.get(threadId) === true,
+            );
+            acknowledgedCommentDeletions.set(artifactId, deletedIds);
+            if (!seenInRecords) return;
             set({
               commentThreads: {
                 byArtifactId: {

@@ -126,6 +126,9 @@ let listCommentThreadsCalls: number;
 let listReadDeleteCounts: number[];
 let deleteCommentThreadCalls: number;
 let deletedThreadIds: string[];
+let respondToDeleteCommentThread: () =>
+  | { readonly ok: true }
+  | Promise<{ readonly ok: true }>;
 /** Cloud-homed open-epic session for the read-failure suite: the sidebar now
  *  reads durability via `useEpicDurabilityStatus`, which requires a live
  *  epic session. Default is non-local so those cases still exercise the RPC
@@ -149,6 +152,7 @@ beforeEach(() => {
   listReadDeleteCounts = [];
   deleteCommentThreadCalls = 0;
   deletedThreadIds = [];
+  respondToDeleteCommentThread = () => ({ ok: true });
   queryClient = createAppQueryClient();
   let requestCount = 0;
   messenger = new MockHostMessenger<HostRpcRegistry>({
@@ -163,7 +167,7 @@ beforeEach(() => {
       "epic.deleteCommentThread": ({ threadId }) => {
         deleteCommentThreadCalls += 1;
         deletedThreadIds.push(threadId);
-        return { ok: true as const };
+        return respondToDeleteCommentThread();
       },
     },
   });
@@ -1118,6 +1122,357 @@ describe("a second window's rendered comment list", () => {
     stateCallbacks.onSnapshot(replacement);
     await settleLane(handle);
     expect(await screen.findByText("Replacement lane row")).not.toBeNull();
+  });
+
+  it("keeps an unseen deleted unary row masked across another artifact's update and a delayed lane upsert", async () => {
+    let clock = 1_000;
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const { handle, stateCallbacks } = openCommentRecordsLane();
+    const sessionHandle = {
+      ...handle,
+      hostId: mockLocalHostEntry.hostId,
+    };
+    const snapshot = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch",
+      basis: "cold",
+      position: 1,
+      reconciledWithCloud: true,
+      artifactRecords: [
+        {
+          kind: "spec",
+          id: ARTIFACT_ID,
+          folderName: "Artifact",
+          title: "Artifact",
+          createdAt: 1,
+          updatedAt: 1,
+          createdManually: true,
+          parentId: null,
+          revision: 1,
+        },
+        {
+          kind: "spec",
+          id: SECOND_ARTIFACT_ID,
+          folderName: "Second artifact",
+          title: "Second artifact",
+          createdAt: 1,
+          updatedAt: 1,
+          createdManually: true,
+          parentId: null,
+          revision: 1,
+        },
+      ],
+      deletedArtifacts: [],
+      commentThreads: [
+        stateBackedThread("known-lane-row", "Known lane row A", 1),
+      ],
+      roleClaims: { revision: 1, claims: [] },
+      epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 1 } },
+    });
+    if (snapshot.kind !== "snapshot") {
+      throw new Error("expected state snapshot");
+    }
+    stateCallbacks.onSnapshot(snapshot);
+    await settleLane(handle);
+
+    respondToListThreads = () => ({ threads: [] });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={sessionHandle}>
+          <StoreBackedSidebar artifactId={ARTIFACT_ID} />
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("Known lane row A")).not.toBeNull();
+    await waitFor(() => expect(listCommentThreadsCalls).toBe(1));
+
+    clock = 2_000;
+    act(() => stateCallbacks.onConnectionStatus("closed", null, null, null));
+    await settleLane(handle);
+    const droppedAt = clock;
+    clock = 3_000;
+    const postDropUnary = {
+      threads: [threadFixtureWith("unseen-delete", "Post-drop unary B")],
+    };
+    respondToListThreads = () => postDropUnary;
+    const query = queryClient
+      .getQueryCache()
+      .getAll()
+      .find((entry) => entry.queryKey.includes("epic.listCommentThreads"));
+    if (query === undefined) {
+      throw new Error("comment-thread query was not cached");
+    }
+    await act(async () => {
+      await queryClient.refetchQueries({
+        queryKey: query.queryKey,
+        exact: true,
+        type: "active",
+      });
+    });
+    expect(await screen.findByText("Post-drop unary B")).not.toBeNull();
+    expect(screen.queryByText("Known lane row A")).toBeNull();
+    expect(query.state.data).toMatchObject({
+      threads: postDropUnary.threads,
+      requestedAt: clock,
+    });
+    expect(clock).toBeGreaterThan(droppedAt);
+
+    fireEvent.click(screen.getByRole("button", { name: /Post-drop unary B/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete thread" }));
+    await waitFor(() => expect(deleteCommentThreadCalls).toBe(1));
+    await waitFor(() =>
+      expect(query.state.data).toMatchObject({ threads: [] }),
+    );
+    expect(screen.queryByText("Post-drop unary B")).toBeNull();
+
+    act(() => stateCallbacks.onConnectionStatus("open", null, null, null));
+    const otherArtifactChanged = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "delta",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch",
+      seq: 2,
+      artifactUpserts: [],
+      artifactTombstones: [],
+      commentThreadUpserts: [
+        {
+          ...stateBackedThread("other-artifact-row", "Other artifact row", 1),
+          artifactId: SECOND_ARTIFACT_ID,
+        },
+      ],
+      commentThreadRemovals: [],
+      roleClaims: null,
+      epicMeta: null,
+    });
+    if (otherArtifactChanged.kind !== "delta") {
+      throw new Error("expected state delta");
+    }
+    act(() => stateCallbacks.onDelta(otherArtifactChanged));
+    await settleLane(handle);
+    expect(
+      handle.store
+        .getState()
+        .commentThreads.byArtifactId[ARTIFACT_ID]?.map(
+          (thread) => thread.threadId,
+        ),
+    ).toEqual(["known-lane-row"]);
+    expect(
+      handle.store
+        .getState()
+        .commentThreads.byArtifactId[SECOND_ARTIFACT_ID]?.map(
+          (thread) => thread.threadId,
+        ),
+    ).toEqual(["other-artifact-row"]);
+    expect(await screen.findByText("Known lane row A")).not.toBeNull();
+
+    const delayedB = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "delta",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch",
+      seq: 3,
+      artifactUpserts: [],
+      artifactTombstones: [],
+      commentThreadUpserts: [
+        stateBackedThread("unseen-delete", "Delayed lane row B", 1),
+      ],
+      commentThreadRemovals: [],
+      roleClaims: null,
+      epicMeta: null,
+    });
+    if (delayedB.kind !== "delta") {
+      throw new Error("expected state delta");
+    }
+    act(() => stateCallbacks.onDelta(delayedB));
+    await settleLane(handle);
+    expect(
+      handle.store
+        .getState()
+        .commentThreads.byArtifactId[ARTIFACT_ID]?.map(
+          (thread) => thread.threadId,
+        ),
+    ).toEqual(["known-lane-row"]);
+    expect(screen.queryByText("Delayed lane row B")).toBeNull();
+    expect(await screen.findByText("Known lane row A")).not.toBeNull();
+  });
+
+  it("settles a held delete against its original binding after same-host replacement", async () => {
+    const { handle, statusCallbacks, stateCallbacks } =
+      openCommentRecordsLane();
+    const sessionHandle = {
+      ...handle,
+      hostId: mockLocalHostEntry.hostId,
+    };
+    const initialSnapshot = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch",
+      basis: "cold",
+      position: 1,
+      reconciledWithCloud: true,
+      artifactRecords: [
+        {
+          kind: "spec",
+          id: ARTIFACT_ID,
+          folderName: "Artifact",
+          title: "Artifact",
+          createdAt: 1,
+          updatedAt: 1,
+          createdManually: true,
+          parentId: null,
+          revision: 1,
+        },
+      ],
+      deletedArtifacts: [],
+      commentThreads: [
+        stateBackedThread("binding-delete", "Original binding row", 1),
+      ],
+      roleClaims: { revision: 1, claims: [] },
+      epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 1 } },
+    });
+    if (initialSnapshot.kind !== "snapshot") {
+      throw new Error("expected initial state snapshot");
+    }
+    stateCallbacks.onSnapshot(initialSnapshot);
+    await settleLane(handle);
+
+    respondToListThreads = () =>
+      listCommentThreadsCalls === 1
+        ? {
+            threads: [
+              threadFixtureWith("binding-delete", "Original unary row"),
+            ],
+          }
+        : {
+            threads: [
+              threadFixtureWith("binding-delete", "New binding unary row"),
+            ],
+          };
+    render(
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={sessionHandle}>
+          <StoreBackedSidebar artifactId={ARTIFACT_ID} />
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("Original binding row")).not.toBeNull();
+    await waitFor(() => expect(listCommentThreadsCalls).toBe(1));
+    const originalQuery = queryClient
+      .getQueryCache()
+      .getAll()
+      .find((entry) => entry.queryKey.includes("epic.listCommentThreads"));
+    if (originalQuery === undefined) {
+      throw new Error("original comment-thread query was not cached");
+    }
+    await waitFor(() =>
+      expect(originalQuery.state.data).toMatchObject({
+        threads: [threadFixtureWith("binding-delete", "Original unary row")],
+      }),
+    );
+
+    const heldDelete: {
+      resolve: ((value: { readonly ok: true }) => void) | null;
+    } = { resolve: null };
+    respondToDeleteCommentThread = () =>
+      new Promise((resolve) => {
+        heldDelete.resolve = resolve;
+      });
+    fireEvent.click(
+      screen.getByRole("button", { name: /Original binding row/ }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete thread" }));
+    await waitFor(() => expect(deleteCommentThreadCalls).toBe(1));
+    const resolveDelete = heldDelete.resolve;
+    if (resolveDelete === null) {
+      throw new Error("delete RPC did not hold its reply");
+    }
+
+    const replacementStatus = epicStatusSubscribeServerFrameSchemaV11.parse({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch-2",
+      securityEpoch: 2,
+      permissionRole: "editor",
+      cloudSyncStatus: "connected",
+      dirty: false,
+      migration: null,
+      deletion: { state: "none" },
+    });
+    if (replacementStatus.kind !== "snapshot") {
+      throw new Error("expected replacement status snapshot");
+    }
+    act(() => statusCallbacks.onSnapshot(replacementStatus, true));
+    const replacement = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch-2",
+      basis: "authorityEpochChanged",
+      position: 1,
+      reconciledWithCloud: true,
+      artifactRecords: [
+        {
+          kind: "spec",
+          id: ARTIFACT_ID,
+          folderName: "Artifact",
+          title: "Artifact",
+          createdAt: 1,
+          updatedAt: 2,
+          createdManually: true,
+          parentId: null,
+          revision: 2,
+        },
+      ],
+      deletedArtifacts: [],
+      commentThreads: [
+        stateBackedThread("binding-delete", "New binding lane row", 1),
+      ],
+      roleClaims: { revision: 1, claims: [] },
+      epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 2 } },
+    });
+    if (replacement.kind !== "snapshot") {
+      throw new Error("expected replacement state snapshot");
+    }
+    act(() => stateCallbacks.onSnapshot(replacement));
+    await settleLane(handle);
+    expect(await screen.findByText("New binding lane row")).not.toBeNull();
+    await waitFor(() => expect(listCommentThreadsCalls).toBe(2));
+
+    const replacementQuery = queryClient
+      .getQueryCache()
+      .getAll()
+      .find(
+        (entry) =>
+          entry !== originalQuery &&
+          entry.queryKey.includes("epic.listCommentThreads"),
+      );
+    if (replacementQuery === undefined) {
+      throw new Error("replacement comment-thread query was not cached");
+    }
+    expect(replacementQuery.queryKey).not.toEqual(originalQuery.queryKey);
+    await waitFor(() =>
+      expect(replacementQuery.state.data).toMatchObject({
+        threads: [threadFixtureWith("binding-delete", "New binding unary row")],
+      }),
+    );
+    expect(replacementQuery.isActive()).toBe(true);
+
+    await act(async () => {
+      resolveDelete({ ok: true });
+      await waitFor(() =>
+        expect(originalQuery.state.data).toMatchObject({ threads: [] }),
+      );
+    });
+    expect(replacementQuery.state.data).toMatchObject({
+      threads: [threadFixtureWith("binding-delete", "New binding unary row")],
+    });
+    expect(
+      handle.store
+        .getState()
+        .commentThreads.byArtifactId[ARTIFACT_ID]?.map(
+          (thread) => thread.data.quotedText,
+        ),
+    ).toEqual(["New binding lane row"]);
+    expect(await screen.findByText("New binding lane row")).not.toBeNull();
+    expect(screen.queryByText("Original binding row")).toBeNull();
   });
 });
 
