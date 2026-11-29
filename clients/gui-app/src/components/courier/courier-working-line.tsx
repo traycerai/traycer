@@ -19,7 +19,8 @@ export type CourierOpenAgentChat = (taskId: string, chatId: string) => void;
  * Above a bot's message box while agents it started are working: one line,
  * "Working with N agents", that opens a list of them between itself and the
  * box. Each row names the agent and what it is doing, opens the agent's chat,
- * and stops it with everything it started.
+ * and, from a Stop shown while the row is hovered or holds focus, stops it
+ * with everything it started.
  */
 export function CourierWorkingLine(props: {
   readonly epicId: string;
@@ -85,7 +86,7 @@ function CourierAgentRow(props: {
 }) {
   const { epicId, agent } = props;
   return (
-    <div className="flex min-h-8.5 min-w-0 items-center gap-2.5 rounded-md pr-1 pl-2.5 hover:bg-foreground/5">
+    <div className="group/agent-row flex min-h-8.5 min-w-0 items-center gap-2.5 rounded-md pr-1 pl-2.5 hover:bg-foreground/5">
       <span className="flex shrink-0 text-muted-foreground">
         <AgentSpinningDots
           className={undefined}
@@ -124,14 +125,16 @@ function CourierAgentRow(props: {
       <small className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
         {props.doing}
       </small>
-      <AgentStopButton
-        epicId={epicId}
-        agentId={agent.id}
-        hostId={agent.hostId}
-        label={`Stop ${agent.title}`}
-        iconOnly
-        testId={undefined}
-      />
+      <span className="flex shrink-0 opacity-0 transition-opacity group-hover/agent-row:opacity-100 group-focus-within/agent-row:opacity-100 pointer-coarse:opacity-100">
+        <AgentStopButton
+          epicId={epicId}
+          agentId={agent.id}
+          hostId={agent.hostId}
+          label="Stop"
+          iconOnly
+          testId={undefined}
+        />
+      </span>
     </div>
   );
 }

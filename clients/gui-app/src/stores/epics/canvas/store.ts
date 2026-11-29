@@ -84,6 +84,7 @@ import {
   openTile,
   openTileInSidePane,
   seedBotTabs,
+  withLegacyTaskPaneRoles,
   evictTileWithoutClosing,
   promotePreviewTile,
   openTileInBackgroundTab as openTileInBackgroundTabCanvas,
@@ -126,6 +127,7 @@ import {
   findPaneById,
   paneRemovalDissolveHandoffTargets,
   resolveActivePaneTab,
+  type TilePaneRole,
 } from "@/stores/epics/canvas/tile-tree";
 import {
   isUnsupportedEpicTerminalRef,
@@ -511,6 +513,14 @@ export interface EpicCanvasStore {
     paneId: string | null,
     nodes: ReadonlyArray<EpicCanvasTileRef>,
   ) => NestedFocusTarget | null;
+  /**
+   * Give a layout saved before bots and threads panes their roles
+   * (`withLegacyTaskPaneRoles`). No-op once any pane has one.
+   */
+  stampLegacyTaskPanesInTab: (
+    tabId: string,
+    roleOfChat: (chatId: string) => TilePaneRole | null,
+  ) => void;
   prepareOpenTileInTabFocusTarget: (
     tabId: string,
     node: EpicCanvasTileRef,
@@ -2120,6 +2130,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         prepareSeedBotTabsFocusTarget: (tabId, paneId, nodes) => {
           get().seedBotTabsInTab(tabId, paneId, nodes);
           return currentNestedFocusTargetForTab(get(), tabId);
+        },
+
+        stampLegacyTaskPanesInTab: (tabId, roleOfChat) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              withLegacyTaskPaneRoles(canvas, roleOfChat),
+            ),
+          );
         },
 
         prepareOpenTileInTabFocusTarget: (tabId, node) => {

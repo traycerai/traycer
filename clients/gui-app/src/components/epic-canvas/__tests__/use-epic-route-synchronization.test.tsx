@@ -64,6 +64,7 @@ type CanvasStoreSlice = Pick<
   | "closedTilePayloadsByTabId"
   | "seededOpenerPaneIdByTabId"
   | "pendingCreateArtifactIds"
+  | "stampLegacyTaskPanesInTab"
 >;
 
 interface TestState {
@@ -115,6 +116,11 @@ interface TestState {
     readonly setLastFocusedThreadId: Mock;
     readonly chats: { readonly byId: object; readonly allIds: string[] };
     readonly tuiAgents: { readonly byId: object; readonly allIds: string[] };
+    readonly artifacts: { readonly byId: object; readonly allIds: string[] };
+    readonly deletedArtifacts: {
+      readonly byId: object;
+      readonly allIds: string[];
+    };
   };
 }
 
@@ -147,12 +153,15 @@ const testState = vi.hoisted<TestState>(() => ({
     closedTilePayloadsByTabId: {},
     seededOpenerPaneIdByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
+    stampLegacyTaskPanesInTab: vi.fn(),
   },
   openEpicState: {
     setLastFocusedArtifactId: vi.fn(),
     setLastFocusedThreadId: vi.fn(),
     chats: { byId: {}, allIds: [] },
     tuiAgents: { byId: {}, allIds: [] },
+    artifacts: { byId: {}, allIds: [] },
+    deletedArtifacts: { byId: {}, allIds: [] },
   },
 }));
 

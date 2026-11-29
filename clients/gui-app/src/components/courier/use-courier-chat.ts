@@ -43,13 +43,14 @@ function taskChatRoleOf(s: OpenEpicState, chatId: string): TaskChatRole | null {
 
 /**
  * Whether this task's GUI chat is drawn as a conversation: a bot's chat or a
- * thread of one. A child agent's chat keeps the full transcript.
+ * thread of one. A child agent's chat keeps the full transcript, and so does
+ * any chat drawn with no task open.
  */
 export function useIsCourierChat(chatId: string): boolean {
-  return useEpicStore((s) => {
+  return useMaybeEpicStore((s) => {
     const role = taskChatRoleOf(s, chatId);
     return role === "bot" || role === "thread";
-  });
+  }, false);
 }
 
 /**
@@ -61,6 +62,20 @@ export function useIsCourierThread(chatId: string): boolean {
     (s) => taskChatRoleOf(s, chatId) === "thread",
     false,
   );
+}
+
+/**
+ * What a narrow message box says in a bot's chat or a thread, naming where
+ * the message goes; `null` for any other chat, or with no task open.
+ */
+export function useCourierNarrowPlaceholder(chatId: string): string | null {
+  return useMaybeEpicStore((s) => {
+    const role = taskChatRoleOf(s, chatId);
+    if (role === "thread") return "Reply in this thread…";
+    if (role !== "bot") return null;
+    const title = s.chats.byId[chatId].title;
+    return title.length === 0 ? "Message this bot…" : `Message ${title}…`;
+  }, null);
 }
 
 /**

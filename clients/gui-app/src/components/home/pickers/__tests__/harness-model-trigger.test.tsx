@@ -130,7 +130,7 @@ describe("<HarnessModelTrigger />", () => {
         labelDisplay="responsive"
       />,
     );
-    expect(screen.getByText("GPT-5.5").className).toContain("@max-lg:hidden");
+    expect(screen.getByText("GPT-5.5").className).toContain("@max-md:hidden");
   });
 
   it("shows the model name at every width when labelDisplay is model-only", () => {
@@ -152,7 +152,7 @@ describe("<HarnessModelTrigger />", () => {
       />,
     );
     expect(screen.getByText("GPT-5.5").className).not.toContain(
-      "@max-lg:hidden",
+      "@max-md:hidden",
     );
   });
 
