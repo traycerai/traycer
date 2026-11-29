@@ -179,6 +179,50 @@ function emitArmed(stream: FakeStreamSession): void {
   });
 }
 
+function insertTextEvent(data: string): InputEvent {
+  return new InputEvent("input", {
+    bubbles: true,
+    cancelable: true,
+    inputType: "insertText",
+    data,
+  });
+}
+
+function tapAt(button: HTMLElement, clientX: number, clientY: number): void {
+  fireEvent.pointerDown(button, touchInit({ clientX, clientY, buttons: 1 }));
+  fireEvent.pointerUp(button, touchInit({ clientX, clientY, buttons: 0 }));
+}
+
+function mouseClickAt(
+  button: HTMLElement,
+  clientX: number,
+  clientY: number,
+): void {
+  fireEvent.pointerDown(button, mouseInit({ clientX, clientY, buttons: 1 }));
+  fireEvent.pointerUp(button, mouseInit({ clientX, clientY, buttons: 0 }));
+}
+
+/**
+ * Clicks and committed text in the order the wire carried them. One pass over
+ * `sentFrames`, so a text frame cannot hide between two per-kind lists.
+ */
+function clickAndTextOrder(stream: FakeStreamSession): string[] {
+  const marks: string[] = [];
+  for (const frame of stream.sentFrames) {
+    if (
+      frame.kind === "pointer" &&
+      (frame.type === "down" || frame.type === "up")
+    ) {
+      marks.push(
+        `${frame.type}:${String(frame.normalizedX)},${String(frame.normalizedY)}`,
+      );
+    } else if (frame.kind === "insertText") {
+      marks.push(`text:${String(frame.text)}`);
+    }
+  }
+  return marks;
+}
+
 /**
  * The phone's own arm path: the press itself asks for control, and nothing has
  * touched the hidden IME input yet - which is what lets these tests observe
@@ -671,5 +715,71 @@ describe("BrowserPeekTile touch translation", () => {
 
     expect(pointerFrames(stream, "wheel")).toHaveLength(0);
     expect(pointerFrames(stream, "down")).toHaveLength(1);
+  });
+
+  it("replays two taps and the text between them in the order they were made", () => {
+    const stream = renderTile();
+    const button = overlayButton();
+
+    tapAt(button, 200, 300);
+    fireEvent(imeInput(), insertTextEvent("x"));
+    tapAt(button, 400, 150);
+    fireEvent(imeInput(), insertTextEvent("y"));
+    expect(clickAndTextOrder(stream)).toEqual([]);
+
+    emitArmed(stream);
+
+    expect(clickAndTextOrder(stream)).toEqual([
+      "down:0.25,0.5",
+      "up:0.25,0.5",
+      "text:x",
+      "down:0.5,0.25",
+      "up:0.5,0.25",
+      "text:y",
+    ]);
+  });
+
+  it("sends a buffered mouse click and typed text in the order they happened", () => {
+    const first = renderTile();
+    const button = overlayButton();
+    mouseClickAt(button, 200, 300);
+    fireEvent(imeInput(), insertTextEvent("x"));
+    emitArmed(first);
+    expect(clickAndTextOrder(first)).toEqual([
+      "down:0.25,0.5",
+      "up:0.25,0.5",
+      "text:x",
+    ]);
+
+    cleanup();
+    const second = renderTile();
+    const ime = imeInput();
+    fireEvent.focus(ime);
+    fireEvent(ime, insertTextEvent("x"));
+    mouseClickAt(overlayButton(), 400, 150);
+    emitArmed(second);
+    expect(clickAndTextOrder(second)).toEqual([
+      "text:x",
+      "down:0.5,0.25",
+      "up:0.5,0.25",
+    ]);
+  });
+
+  it("drops text that followed a tap the repaint discarded and keeps the next tap's text", () => {
+    const stream = renderTile();
+    const button = overlayButton();
+
+    tapAt(button, 200, 300);
+    paintNextFrame(stream, 8);
+    fireEvent(imeInput(), insertTextEvent("x"));
+    tapAt(button, 400, 150);
+    fireEvent(imeInput(), insertTextEvent("y"));
+    emitArmed(stream);
+
+    expect(clickAndTextOrder(stream)).toEqual([
+      "down:0.5,0.25",
+      "up:0.5,0.25",
+      "text:y",
+    ]);
   });
 });

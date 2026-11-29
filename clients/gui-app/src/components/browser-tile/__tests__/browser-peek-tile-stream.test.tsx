@@ -1198,10 +1198,13 @@ describe("BrowserPeekTile", () => {
     ]);
   });
 
-  it("arms on composition end and on soft-keyboard text, then delivers that text after the grant", () => {
+  it("arms on composition start and on soft-keyboard text, then delivers that text after the grant", () => {
     const { stream, ime } = focusedUnarmedIme();
     expect(document.activeElement).toBe(ime);
 
+    // The arm is the composition starting. The end only commits, and only
+    // while that composition is still this tile's.
+    fireEvent.compositionStart(ime);
     fireEvent.compositionEnd(ime, { data: "ok" });
     expect(framesOfKind(stream, "arm")).toEqual([armFrame(1), armFrame(2)]);
     expect(insertTextFrames(stream)).toEqual([]);
@@ -1219,6 +1222,7 @@ describe("BrowserPeekTile", () => {
     ]);
 
     emitRevoked(stream, 2, "stolen");
+    // No keydown and no composition: this arm is `commitText`'s.
     fireEvent(ime, imeInsertEvent("insertText", " "));
     expect(framesOfKind(stream, "arm")).toEqual([
       armFrame(1),
@@ -1245,6 +1249,29 @@ describe("BrowserPeekTile", () => {
         text: " ",
       }),
     ]);
+  });
+
+  it("does not type or re-arm a composition that outlives its arm", () => {
+    for (const cause of ["stolen", "denied"] as const) {
+      cleanup();
+      const { stream, ime } = focusedUnarmedIme();
+      fireEvent.compositionStart(ime);
+      expect(framesOfKind(stream, "arm")).toEqual([armFrame(1), armFrame(2)]);
+
+      emitRevoked(stream, 2, cause);
+      fireEvent.compositionEnd(ime, { data: "ok" });
+      expect(framesOfKind(stream, "arm")).toEqual([armFrame(1), armFrame(2)]);
+      expect(insertTextFrames(stream)).toEqual([]);
+
+      fireEvent.keyDown(ime, { key: "Enter", code: "Enter" });
+      expect(framesOfKind(stream, "arm")).toEqual([
+        armFrame(1),
+        armFrame(2),
+        armFrame(3),
+      ]);
+      emitArmed(stream, 3);
+      expect(insertTextFrames(stream)).toEqual([]);
+    }
   });
 
   it("does not arm an unarmed IME for a bare modifier or a mod chord", () => {

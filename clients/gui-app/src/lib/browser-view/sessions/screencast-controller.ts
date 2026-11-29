@@ -242,19 +242,23 @@ interface ActiveTouch {
 }
 
 /**
- * A touch gesture completed while the host had not yet answered the arm
- * request. They are held in ONE ordered queue rather than in per-kind slots,
- * because the finger's order is the only order the page can be replayed in: a
- * tap belongs before the swipe that followed it and after the swipe that
- * preceded it, and no rule about kinds can recover that.
+ * Input made while the host had not yet answered the arm request. It is held
+ * in ONE ordered queue rather than in per-kind slots, because the person's
+ * order is the only order the page can be replayed in: a tap belongs before
+ * the swipe that followed it and after the swipe that preceded it, and text
+ * goes to whatever field the page has focused, so it must land after the tap
+ * that chose that field and before the next one. No rule about kinds can
+ * recover that.
  *
  * The queue is also why touch does not use the arm buffer. That buffer holds
  * exactly one gesture and drops it when a second `up` lands outside the first
  * `down`'s slop - correct for a mouse, where a press and a release bracket one
  * click, and destructive for touch, where two taps in the window are two
- * gestures and forcing them through one pen annihilated both.
+ * gestures and forcing them through one pen annihilated both. The mouse click
+ * the buffer holds is still placed here, as `click`, at the point it was
+ * pressed; `lostPress` is a tap or click that will never reach the page.
  */
-type PendingTouchGesture =
+type PendingInput =
   | {
       readonly kind: "wheel";
       readonly pointer: PointerLike;
@@ -265,7 +269,11 @@ type PendingTouchGesture =
       readonly kind: "tap";
       readonly down: ScreencastPointerInput;
       readonly up: ScreencastPointerInput;
-    };
+    }
+  | { readonly kind: "click" }
+  | { readonly kind: "lostPress" }
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "nav"; readonly frame: ScreencastNavInput };
 
 /**
  * The non-React half of a screencast tile: the arm/disarm epoch protocol, the
@@ -370,11 +378,9 @@ export function createScreencastController(options: {
   let frameSize: ScreencastFrameSize | null = null;
   let capturedPointer: CapturedPointer | null = null;
   let activeTouch: ActiveTouch | null = null;
-  let pendingTouchGestures: PendingTouchGesture[] = [];
+  let pendingInput: PendingInput[] = [];
   let suppressPointerId: number | null = null;
   let pointerClickCount: PointerClickCount | null = null;
-  let pendingNav: ScreencastNavInput[] = [];
-  let pendingText = "";
   const acceptedPointerDowns = new Map<
     ScreencastPointerInput["button"],
     ScreencastPointerInput
@@ -412,6 +418,9 @@ export function createScreencastController(options: {
   const armBuffer = createScreencastArmBuffer<ScreencastPointerInput>(
     () => {
       pointerClickCount = null;
+      pendingInput = pendingInput.map((entry) =>
+        entry.kind === "click" ? { kind: "lostPress" } : entry,
+      );
       if (capturedPointer === null) return;
       suppressPointerId = capturedPointer.pointerId;
     },
@@ -517,9 +526,7 @@ export function createScreencastController(options: {
   const resetTransientInput = (): void => {
     armBuffer.drop();
     activeTouch = null;
-    pendingTouchGestures = [];
-    pendingNav = [];
-    pendingText = "";
+    pendingInput = [];
     forwardedKeyDowns.clear();
     claimedLocalCodes.clear();
     suppressPointerId = null;
@@ -608,69 +615,96 @@ export function createScreencastController(options: {
     sendFrame({ kind: "disarm", hasBinaryPayload: false, armEpoch });
   };
 
-  const deliverArmBuffer = (): void => {
+  /** Whether the buffered mouse click reached the page. */
+  const deliverArmBuffer = (): boolean => {
     const hadPending = armBuffer.hasPending();
     const gesture = armBuffer.takeIfCurrent(correlationToken());
     if (gesture === null) {
       if (hadPending && capturedPointer !== null) {
         suppressPointerId = capturedPointer.pointerId;
       }
-      return;
+      return false;
     }
     sendDiscretePointer(gesture.down);
     sendDiscretePointer(gesture.up);
+    return true;
   };
 
   /**
-   * The gestures a finger completed while the arm request was in flight,
-   * replayed in the order they were made now that there is an epoch to stamp
-   * them with. Without this the whole first interaction with a freshly-opened
-   * tile is lost: arming is a round trip, and on a relay it easily outlasts a
-   * swipe or a tap.
+   * The input made while the arm request was in flight, replayed in the order
+   * it was made now that there is an epoch to stamp it with. Without this the
+   * whole first interaction with a freshly-opened tile is lost: arming is a
+   * round trip, and on a relay it easily outlasts a swipe, a tap or a word.
    *
    * A stale TAP is dropped rather than sent. Its coordinates were normalized
    * against the frame that was on screen when the finger landed, so replaying
    * it against a frame that has since repainted clicks whatever moved into
    * that spot - the same refusal the arm buffer applies to a mouse click. A
    * wheel keeps no such promise: it carries a delta, and scrolling by it is
-   * right whatever the page has repainted underneath.
+   * right whatever the page has repainted underneath. Text typed after a press
+   * the page never received is dropped too, up to the next press that lands:
+   * it was meant for the field that press would have chosen, and the page's
+   * focus is somewhere else.
    */
-  const flushPendingTouchGestures = (): void => {
-    const queued = pendingTouchGestures;
-    pendingTouchGestures = [];
+  const flushPendingInput = (): void => {
+    const queued = pendingInput;
+    pendingInput = [];
     if (activeArmEpoch === null) return;
     // A multi-click chain describes what the PAGE received. Discarding a stale
     // tap breaks it, so nothing after the discard may claim to continue it -
     // neither the taps still in this queue, whose counts were stamped when they
     // were made, nor the next tap the finger produces.
     let chainBroken = false;
-    for (const gesture of queued) {
-      if (gesture.kind === "wheel") {
-        const frame = buildPointerFrame({
-          event: gesture.pointer,
-          type: "wheel",
-          clampToEdge: true,
-          deltaX: gesture.deltaX,
-          deltaY: gesture.deltaY,
-        });
-        if (frame !== null) sendDiscretePointer(frame);
-        continue;
+    let textTargetLost = false;
+    for (const entry of queued) {
+      switch (entry.kind) {
+        case "wheel": {
+          const frame = buildPointerFrame({
+            event: entry.pointer,
+            type: "wheel",
+            clampToEdge: true,
+            deltaX: entry.deltaX,
+            deltaY: entry.deltaY,
+          });
+          if (frame !== null) sendDiscretePointer(frame);
+          break;
+        }
+        case "tap": {
+          // Whichever plane stamped it: exactly one of the two tokens is set,
+          // and it is the one `correlationToken` was reading when the finger
+          // landed.
+          if (
+            (entry.down.castSequence ?? entry.down.viewportEpoch) !==
+            correlationToken()
+          ) {
+            chainBroken = true;
+            textTargetLost = true;
+            break;
+          }
+          sendDiscretePointer(
+            chainBroken ? { ...entry.down, clickCount: 1 } : entry.down,
+          );
+          sendDiscretePointer(
+            chainBroken ? { ...entry.up, clickCount: 1 } : entry.up,
+          );
+          textTargetLost = false;
+          break;
+        }
+        case "click":
+          textTargetLost = !deliverArmBuffer();
+          break;
+        case "lostPress":
+          textTargetLost = true;
+          break;
+        case "text":
+          if (!textTargetLost) {
+            sendInput({ kind: "insertText", text: entry.text });
+          }
+          break;
+        case "nav":
+          sendInput(entry.frame);
+          break;
       }
-      // Whichever plane stamped it: exactly one of the two tokens is set, and
-      // it is the one `correlationToken` was reading when the finger landed.
-      if (
-        (gesture.down.castSequence ?? gesture.down.viewportEpoch) !==
-        correlationToken()
-      ) {
-        chainBroken = true;
-        continue;
-      }
-      sendDiscretePointer(
-        chainBroken ? { ...gesture.down, clickCount: 1 } : gesture.down,
-      );
-      sendDiscretePointer(
-        chainBroken ? { ...gesture.up, clickCount: 1 } : gesture.up,
-      );
     }
     if (chainBroken) pointerClickCount = null;
   };
@@ -683,16 +717,7 @@ export function createScreencastController(options: {
     adoptPendingTransport();
     activeArmEpoch = armEpoch;
     if (gestureArmed) listeners.onControlEngaged(armEpoch);
-    // The finger's own gestures first, in the order it made them; then the
-    // mouse path's buffered click, which is a different pointer's business.
-    flushPendingTouchGestures();
-    deliverArmBuffer();
-    const pending = pendingNav;
-    pendingNav = [];
-    for (const frame of pending) sendInput(frame);
-    const text = pendingText;
-    pendingText = "";
-    if (text !== "") sendInput({ kind: "insertText", text });
+    flushPendingInput();
   };
 
   /**
@@ -708,8 +733,22 @@ export function createScreencastController(options: {
       sendInput({ kind: "insertText", text });
       return;
     }
-    pendingText = (pendingText + text).slice(0, PENDING_TEXT_LIMIT);
     armForGesture();
+    let held = 0;
+    for (const entry of pendingInput) {
+      if (entry.kind === "text") held += entry.text.length;
+    }
+    const kept = text.slice(0, Math.max(0, PENDING_TEXT_LIMIT - held));
+    if (kept === "") return;
+    const last = pendingInput.at(-1);
+    if (last?.kind === "text") {
+      pendingInput[pendingInput.length - 1] = {
+        kind: "text",
+        text: last.text + kept,
+      };
+      return;
+    }
+    pendingInput.push({ kind: "text", text: kept });
   };
 
   const requestNav = (frame: ScreencastNavInput): void => {
@@ -717,7 +756,7 @@ export function createScreencastController(options: {
       sendInput(frame);
       return;
     }
-    pendingNav = [...pendingNav, frame];
+    pendingInput.push({ kind: "nav", frame });
     armForGesture();
   };
 
@@ -811,7 +850,7 @@ export function createScreencastController(options: {
           deltaY: 0,
         });
         const token = correlationToken();
-        if (frame !== null && token !== null) {
+        if (frame !== null && token !== null && !armBuffer.hasPending()) {
           armBuffer.storeDown({
             payload: frame,
             correlationToken: token,
@@ -819,6 +858,7 @@ export function createScreencastController(options: {
             clientY: event.clientY,
             isPrimary: true,
           });
+          pendingInput.push({ kind: "click" });
         }
       }
     }
@@ -975,18 +1015,18 @@ export function createScreencastController(options: {
     if (deltaX === 0 && deltaY === 0) return;
     if (activeArmEpoch === null) {
       // Queued rather than dropped, and replayed by `noteArmed`. Consecutive
-      // moves fold into one wheel entry; a tap in between ends the run, so the
-      // scroll either side of it stays on its own side.
-      const last = pendingTouchGestures.at(-1);
+      // moves fold into one wheel entry; anything in between ends the run, so
+      // the scroll either side of it stays on its own side.
+      const last = pendingInput.at(-1);
       const carried = last?.kind === "wheel" ? last : null;
-      const next: PendingTouchGesture = {
+      const next: PendingInput = {
         kind: "wheel",
         pointer: touchPointerLike(event, 0),
         deltaX: (carried?.deltaX ?? 0) - deltaX,
         deltaY: (carried?.deltaY ?? 0) - deltaY,
       };
-      if (carried === null) pendingTouchGestures.push(next);
-      else pendingTouchGestures[pendingTouchGestures.length - 1] = next;
+      if (carried === null) pendingInput.push(next);
+      else pendingInput[pendingInput.length - 1] = next;
       return;
     }
     const frame = buildPointerFrame({
@@ -1105,7 +1145,7 @@ export function createScreencastController(options: {
     }
     // Still waiting on the host's `armed`: queue the pair behind whatever the
     // finger did before it.
-    pendingTouchGestures.push({ kind: "tap", down: pressed, up: released });
+    pendingInput.push({ kind: "tap", down: pressed, up: released });
   };
 
   const onTouchPointerCancel = (
@@ -1224,8 +1264,14 @@ export function createScreencastController(options: {
       // The finger's side of the same hazard: a queued tap carries the old
       // plane's token, and so does the finger still down. The scroll it may
       // still be making is token-free and keeps going; only the tap it could
-      // end with is refused, by the `null` both delivery paths reject.
-      pendingTouchGestures = [];
+      // end with is refused, by the `null` both delivery paths reject. A
+      // queued tap stays in place as a press that never lands, so the text
+      // typed after it is not sent to whatever field the page holds instead.
+      pendingInput = pendingInput.flatMap((entry): PendingInput[] => {
+        if (entry.kind === "wheel") return [];
+        if (entry.kind === "tap") return [{ kind: "lostPress" }];
+        return [entry];
+      });
       pointerClickCount = null;
       if (activeTouch !== null) {
         activeTouch = { ...activeTouch, downSequence: null };
@@ -1456,10 +1502,15 @@ export function createScreencastController(options: {
         if (activeArmEpoch === null) armForGesture();
       },
       onCompositionEnd: (event) => {
+        // `composing` is cleared by a lost or refused arm, which cannot end
+        // the keyboard's own composition. Its eventual end, however the
+        // keyboard finalizes it, belongs to the control that is gone, and
+        // must neither be typed nor ask the new owner for control.
+        const ownComposition = composing;
         composing = false;
         listeners.onComposingChange(false);
         event.currentTarget.value = "";
-        if (event.data !== "") commitText(event.data);
+        if (ownComposition && event.data !== "") commitText(event.data);
       },
       onInput: (event) => {
         if (composing) return;

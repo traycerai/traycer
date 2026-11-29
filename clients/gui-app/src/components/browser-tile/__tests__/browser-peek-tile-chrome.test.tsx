@@ -90,6 +90,25 @@ function framesOfKind(
   return stream.sentFrames.filter((frame) => frame.kind === kind);
 }
 
+function insertTextEvent(data: string): InputEvent {
+  return new InputEvent("input", {
+    bubbles: true,
+    cancelable: true,
+    inputType: "insertText",
+    data,
+  });
+}
+
+/** Text and nav frames in the order the wire carried them. */
+function textAndNavOrder(stream: FakeStreamSession): string[] {
+  const marks: string[] = [];
+  for (const frame of stream.sentFrames) {
+    if (frame.kind === "insertText") marks.push(`text:${String(frame.text)}`);
+    else if (frame.kind === "goBack") marks.push("goBack");
+  }
+  return marks;
+}
+
 function emitNavState(stream: FakeStreamSession, url: string): void {
   act(() => {
     stream.emit(
@@ -404,6 +423,53 @@ describe("BrowserPeekTile toolbar chrome", () => {
         seq: 0,
       },
     ]);
+  });
+
+  it("sends text typed before a cold toolbar back ahead of that goBack", async () => {
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+
+    act(() => {
+      stream.emit(
+        {
+          kind: "navState",
+          hasBinaryPayload: false,
+          url: URL_A,
+          canGoBack: true,
+          canGoForward: false,
+          loading: false,
+        },
+        null,
+      );
+    });
+    await flushMacrotask();
+
+    fireEvent(
+      screen.getByRole("textbox", { name: "Browser IME input" }),
+      insertTextEvent("x"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(textAndNavOrder(stream)).toEqual([]);
+
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+    });
+    await flushMacrotask();
+
+    expect(textAndNavOrder(stream)).toEqual(["text:x", "goBack"]);
   });
 
   it("flushes every pending cold toolbar nav after arm confirmation", async () => {
