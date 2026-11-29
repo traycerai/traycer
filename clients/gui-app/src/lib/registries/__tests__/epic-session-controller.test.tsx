@@ -5788,7 +5788,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           assertTestFixture(resetLane, "expected the reset same-GUID lane");
           const resetSeedDoc = new Y.Doc();
           Y.applyUpdate(resetSeedDoc, successorSeedUpdate);
-          Y.applyUpdate(resetSeedDoc, successorUpdate.update);
           deliverArtifactDoc(
             resetLane,
             SUCCESSOR_EPOCH,
@@ -5804,15 +5803,35 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
                 .getArtifactBodyAvailability(ARTIFACT_ID),
             ).toBe("ready");
           });
-          expect(resetLane.updates).toHaveLength(0);
+          await waitFor(() => expect(resetLane.updates).toHaveLength(1));
+          const resetUpdate = resetLane.updates.at(0);
+          assertTestFixture(resetUpdate, "expected the reset-lane carry resend");
+          expect(resetUpdate.docGuid).toBe(successorDocGuid);
+          expect(Array.from(resetUpdate.update)).toEqual(
+            Array.from(successorUpdate.update),
+          );
           expect(
             successorSession.bodyLanes.flatMap((lane) => lane.updates),
-          ).toHaveLength(1);
-          const resetFragment = successorHandle.store
-            .getState()
-            .getArtifactFragment(ARTIFACT_ID);
-          assertTestFixture(resetFragment, "expected the reset body");
-          expect(resetFragment.toString().match(/outage word/g)).toHaveLength(1);
+          ).toHaveLength(2);
+          Y.applyUpdate(resetSeedDoc, resetUpdate.update);
+          const resetHostBody = resetSeedDoc.getXmlFragment(
+            artifactBodyFragmentName(ARTIFACT_ID),
+          );
+          expect(resetHostBody.toString().match(/outage word/g)).toHaveLength(1);
+          const resetCoverageStateVectorBase64 =
+            encodeDocStateVectorBase64(resetSeedDoc);
+          expect(resetCoverageStateVectorBase64).toBe(
+            coverageStateVectorBase64,
+          );
+          await waitFor(() => {
+            const resetFragment = successorHandle.store
+              .getState()
+              .getArtifactFragment(ARTIFACT_ID);
+            assertTestFixture(resetFragment, "expected the reset body");
+            expect(resetFragment.toString().match(/outage word/g)).toHaveLength(
+              1,
+            );
+          });
           await act(async () => {
             deliverArtifactDocAck(
               updateLane,
@@ -5830,10 +5849,11 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
               resetLane,
               SUCCESSOR_EPOCH,
               successorDocGuid,
-              coverageStateVectorBase64,
+              resetCoverageStateVectorBase64,
             );
             await successorWorker.flush();
           });
+          resetSeedDoc.destroy();
         } else {
           await act(async () => {
             deliverArtifactDocAck(
