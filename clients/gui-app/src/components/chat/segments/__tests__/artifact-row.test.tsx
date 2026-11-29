@@ -533,7 +533,7 @@ describe("<ArtifactRow />", () => {
   it("shows a loading placeholder while the projection has not arrived yet (pending)", () => {
     renderRow(scopeWithClient(makeArtifactReadClient(neverRespond)), STAMP);
 
-    expect(screen.getByText("Loading artifact")).toBeTruthy();
+    expect(screen.getByText("Loading artifact…")).toBeTruthy();
     expect(screen.queryByTestId("sandbox-frame-mock")).toBeNull();
     expect(screen.queryByText("This artifact was deleted.")).toBeNull();
     expect(sandboxFrameMocks.mounts).toBe(0);
@@ -547,7 +547,7 @@ describe("<ArtifactRow />", () => {
 
     renderRow(scopeWithClient(makeArtifactReadClient(neverRespond)), STAMP);
 
-    expect(screen.queryByText("Loading artifact")).toBeNull();
+    expect(screen.queryByText("Loading artifact…")).toBeNull();
     expect(
       screen.getByText(ARTIFACT_INDEX_UNAVAILABLE_COPY["unsupported-epoch"]),
     ).toBeTruthy();
@@ -572,7 +572,7 @@ describe("<ArtifactRow />", () => {
 
       renderRow(scopeWithClient(makeArtifactReadClient(neverRespond)), STAMP);
 
-      expect(screen.queryByText("Loading artifact")).toBeNull();
+      expect(screen.queryByText("Loading artifact…")).toBeNull();
       expect(screen.getByText(artifactUnplacedCopy(reason))).toBeTruthy();
       expect(sandboxFrameMocks.mounts).toBe(0);
     },
@@ -692,7 +692,7 @@ describe("<ArtifactRow />", () => {
     serve("missing");
     rerenderRow(rerender, scopeWithClient(client), STAMP);
     expect(latestArtifactFrame().source.treePath).toBe("my-artifact-2");
-    expect(screen.queryByText("Loading artifact")).toBeNull();
+    expect(screen.queryByText("Loading artifact…")).toBeNull();
   });
 
   it("shows a loading placeholder when the client is not ready yet, even though the projection is live", () => {
@@ -702,7 +702,7 @@ describe("<ArtifactRow />", () => {
     };
     const { rerender } = renderRow(scopeWithClient(null), STAMP);
 
-    expect(screen.getByText("Loading artifact")).toBeTruthy();
+    expect(screen.getByText("Loading artifact…")).toBeTruthy();
     expect(screen.queryByTestId("sandbox-frame-mock")).toBeNull();
 
     rerenderRow(
@@ -711,7 +711,7 @@ describe("<ArtifactRow />", () => {
       STAMP,
     );
 
-    expect(screen.queryByText("Loading artifact")).toBeNull();
+    expect(screen.queryByText("Loading artifact…")).toBeNull();
     expect(screen.getByTestId("sandbox-frame-mock")).toBeTruthy();
   });
 
@@ -734,7 +734,7 @@ describe("<ArtifactRow />", () => {
     renderRow(scopeWithClient(makeArtifactReadClient(neverRespond)), STAMP);
 
     expect(screen.getByText("This artifact was deleted.")).toBeTruthy();
-    expect(screen.queryByText("Loading artifact")).toBeNull();
+    expect(screen.queryByText("Loading artifact…")).toBeNull();
     expect(screen.queryByTestId("sandbox-frame-mock")).toBeNull();
   });
 
@@ -744,7 +744,7 @@ describe("<ArtifactRow />", () => {
       STAMP,
     );
 
-    expect(screen.getByText("Loading artifact")).toBeTruthy();
+    expect(screen.getByText("Loading artifact…")).toBeTruthy();
     expect(screen.queryByTestId("sandbox-frame-mock")).toBeNull();
     expect(sandboxFrameMocks.mounts).toBe(0);
 
@@ -758,7 +758,7 @@ describe("<ArtifactRow />", () => {
       STAMP,
     );
 
-    expect(screen.queryByText("Loading artifact")).toBeNull();
+    expect(screen.queryByText("Loading artifact…")).toBeNull();
     expect(sandboxFrameMocks.mounts).toBe(1);
     const frame = latestArtifactFrame();
     expect(frame.source.treePath).toBe("my-artifact");
@@ -777,14 +777,14 @@ describe("<ArtifactRow />", () => {
 
     // The record lane drops the entry WITHOUT a tombstone - e.g. a
     // reconnect gap. The row must keep showing what it already resolved,
-    // not flash to "Loading artifact" or unmount the live document.
+    // not flash to "Loading artifact…" or unmount the live document.
     storeMocks.current = {
       artifacts: EMPTY_ARTIFACTS,
       deletedArtifacts: EMPTY_DELETED,
     };
     rerenderRow(rerender, scopeWithClient(client), STAMP);
 
-    expect(screen.queryByText("Loading artifact")).toBeNull();
+    expect(screen.queryByText("Loading artifact…")).toBeNull();
     expect(screen.queryByText("This artifact was deleted.")).toBeNull();
     const stillResolved = latestArtifactFrame();
     expect(stillResolved.source).toBe(resolved.source);

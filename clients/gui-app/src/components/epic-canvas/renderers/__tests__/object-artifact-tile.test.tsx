@@ -588,10 +588,10 @@ describe("<ObjectArtifactTile />", () => {
       render(tile("weather"));
 
       expect(screen.getByTestId("artifact-unplaced-notice").textContent).toBe(
-        "This artifact can't be opened.",
+        "This artifact can't be opened",
       );
       expect(new Set(sentences).size).toBe(known.length);
-      expect(sentences).not.toContain("This artifact can't be opened.");
+      expect(sentences).not.toContain("This artifact can't be opened");
     });
 
     it("says why for an unplaced canvas too, and never opens its surface", () => {

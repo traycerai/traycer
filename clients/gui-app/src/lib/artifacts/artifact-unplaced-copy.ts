@@ -1,20 +1,15 @@
 /** Its parent is deleted, hidden, unreadable or itself has no place. */
-const HIDDEN_PARENT_COPY =
-  "This artifact is inside one that isn't shown, so it can't be opened.";
+const HIDDEN_PARENT_COPY = "Its parent is hidden";
 /** A folder on its path is held for another artifact. */
-const RESERVED_PREFIX_COPY =
-  "This artifact's folder is in use by another artifact, so it can't be opened yet.";
+const RESERVED_PREFIX_COPY = "Its folder is in use";
 /** Its own fields name no location, or its parent is a file. */
-const NO_PATH_COPY =
-  "This artifact has no location in the task, so it can't be opened.";
+const NO_PATH_COPY = "It has no location yet";
 /** It shares a name with another and no shorter form of the name fits. */
-const NO_SUFFIX_FITS_COPY =
-  "This artifact's name is too long to tell it apart from another with the same name. Rename it to open it.";
-/** It is nested inside itself. */
-const PARENT_CYCLE_COPY =
-  "This artifact is nested inside itself, so it can't be opened.";
+const NO_SUFFIX_FITS_COPY = "Its name is too long to make unique";
+/** Its parent chain loops. */
+const PARENT_CYCLE_COPY = "Its folder path loops";
 /** A reason this app does not know: plain "unplaced", no reason of its own. */
-const UNPLACED_COPY = "This artifact can't be opened.";
+const UNPLACED_COPY = "This artifact can't be opened";
 
 const COPY_BY_REASON: Readonly<Record<string, string>> = Object.freeze({
   "hidden-parent": HIDDEN_PARENT_COPY,
@@ -24,8 +19,9 @@ const COPY_BY_REASON: Readonly<Record<string, string>> = Object.freeze({
   "parent-cycle": PARENT_CYCLE_COPY,
 });
 
-/** A page the host has not placed yet; it opens once the host has. */
-export const ARTIFACT_PLACEMENT_PENDING_COPY = "Loading artifact";
+/** The location of a page artifact has not been reported yet. */
+export const ARTIFACT_PLACEMENT_PENDING_COPY =
+  "Its location isn't available yet";
 
 /** What an artifact the host could not place says in place of its page. */
 export function artifactUnplacedCopy(reason: string): string {

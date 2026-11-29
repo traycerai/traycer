@@ -234,7 +234,7 @@ function pendingCardMessage(
     return artifactUnplacedCopy(artifact.placement.reason);
   if (pending && artifact?.placement?.kind === "pending")
     return ARTIFACT_PLACEMENT_PENDING_COPY;
-  return "Loading artifact";
+  return "Loading artifact…";
 }
 
 function ShownArtifact(props: {
