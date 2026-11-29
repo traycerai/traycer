@@ -590,6 +590,22 @@ function bodyHasTheme(body: unknown, id: string): boolean {
   return body.themes.some((entry) => isRecord(entry) && entry.id === id);
 }
 
+function libraryVersion(body: unknown): number | null {
+  if (!isRecord(body)) return null;
+  return typeof body.version === "number" ? body.version : null;
+}
+
+function selectedDark(body: unknown): string | null {
+  if (!isRecord(body) || !isRecord(body.selected)) return null;
+  const dark = body.selected.dark;
+  return typeof dark === "string" ? dark : null;
+}
+
+function contrastOf(body: unknown): number | null {
+  if (!isRecord(body)) return null;
+  return typeof body.contrast === "number" ? body.contrast : null;
+}
+
 function recordState(body: unknown): Record<string, unknown> | null {
   if (!isRecord(body) || !isRecord(body.state)) return null;
   return body.state;
@@ -791,6 +807,10 @@ describe("desktop preference import", () => {
     expect(second.seen("bob", "host-2")).toBe(true);
     first.markCleared("user-1", "host-1", 111);
     second.markCleared("user-2", "host-2", 222);
+    // The lane applies the clear on a later turn, and only that turn arms
+    // the batch timer. Advancing the clock before the timer exists never
+    // writes the file.
+    await flush();
     clock.advance(100);
     await fs.whenRenamed(`${DIRECTORY}/team-host-disclosure-seen.json`);
     await fs.whenRenamed(`${DIRECTORY}/local-snapshot-clears.json`);
@@ -811,6 +831,48 @@ describe("desktop preference import", () => {
         clears.localSnapshotClearScopeKey("user-2", "host-2"),
       ),
     ).toBe(222);
+  });
+
+  it("imports the theme library object and writes a confirmed save back", async () => {
+    const themes = await import("@/stores/settings/theme-library-store");
+    const saved = await themes.useThemeLibraryStore
+      .getState()
+      .saveTheme(theme(THEME_ID));
+    expect(saved).toBe(true);
+    const stored: unknown = JSON.parse(
+      window.localStorage.getItem(THEME_KEY) ?? "null",
+    );
+    expect(libraryVersion(stored)).toBe(2);
+    expect(bodyHasTheme(stored, THEME_ID)).toBe(true);
+    expect(selectedDark(stored)).toBe(THEME_ID);
+    expect(recordState(stored)).toBeNull();
+
+    const fs = new MemoryFs();
+    const service = createService(fs, new FakeClock());
+    await openWindow(service, new SaveGate());
+    const imported = await fileBody(fs, "theme-library");
+    expect(libraryVersion(imported)).toBe(2);
+    expect(bodyHasTheme(imported, THEME_ID)).toBe(true);
+    expect(selectedDark(imported)).toBe(THEME_ID);
+    expect(recordState(imported)).toBeNull();
+
+    window.localStorage.clear();
+    vi.resetModules();
+    await openWindow(service, new SaveGate());
+    const reopened = await import("@/stores/settings/theme-library-store");
+    expect(
+      reopened.useThemeLibraryStore.getState().themes.map((item) => item.id),
+    ).toEqual([THEME_ID]);
+    const writtenBack = await reopened.useThemeLibraryStore
+      .getState()
+      .setAppearancePreference({ contrast: 80 });
+    expect(writtenBack).toBe(true);
+    const written = await fileBody(fs, "theme-library");
+    expect(libraryVersion(written)).toBe(2);
+    expect(bodyHasTheme(written, THEME_ID)).toBe(true);
+    expect(selectedDark(written)).toBe(THEME_ID);
+    expect(contrastOf(written)).toBe(80);
+    expect(recordState(written)).toBeNull();
   });
 
   it("lists the same device keys as the renderer", () => {
