@@ -168,6 +168,11 @@ function OpenTabsList(props: {
               <DropdownMenuRadioItem value={tile.instanceId}>
                 {label.icon}
                 <span className="min-w-0 flex-1 truncate">{label.title}</span>
+                {label.detail === null ? null : (
+                  <span className="max-w-[46%] shrink-0 truncate text-ui-xs text-muted-foreground">
+                    {label.detail}
+                  </span>
+                )}
               </DropdownMenuRadioItem>
             )}
           </MobileTileLabel>

@@ -13,6 +13,7 @@ import {
 import { useThreadTabTitle } from "@/components/epic-canvas/canvas/use-thread-tab-title";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { parseHttpUrl } from "@/lib/browser-view/browser-tab-display";
 import {
   useEpicTabDisplayTitle,
   useEpicLiveArtifactTitleGenerating,
@@ -27,6 +28,11 @@ import type {
 export interface MobileTileLabelParts {
   readonly icon: ReactNode;
   readonly title: string;
+  /**
+   * What the title leaves out: a browser's address, or the program running in
+   * a terminal the person named; `null` for every other tile.
+   */
+  readonly detail: string | null;
 }
 
 interface MobileTileLabelProps {
@@ -169,5 +175,16 @@ function TileLabelBody(props: {
       />
     ),
     title,
+    detail:
+      browserPresentation === null
+        ? (terminalControl?.hiddenProcessName ?? null)
+        : browserAddress(browserPresentation.url),
   });
+}
+
+/** A page's address as the board writes it: host and path, no scheme. */
+function browserAddress(url: string): string | null {
+  const parsed = parseHttpUrl(url);
+  if (parsed === null) return null;
+  return parsed.pathname === "/" ? parsed.host : parsed.host + parsed.pathname;
 }

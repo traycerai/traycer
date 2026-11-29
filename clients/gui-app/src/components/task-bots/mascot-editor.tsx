@@ -1,13 +1,13 @@
 import { useId, useState, type ReactNode } from "react";
 import { Dices } from "lucide-react";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import {
+  PickerPopover,
+  PickerPopoverContent,
+  PickerPopoverTrigger,
+} from "@/components/home/pickers/picker-popover";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { Button } from "@/components/ui/button";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
 import {
   MASCOT_ACCESSORIES,
   MASCOT_COLOR_LINE_UP,
@@ -59,8 +59,8 @@ export function MascotEditor(props: {
   // A field locked while open (Save running) closes its editor with it.
   const shown: boolean = open && !props.disabled;
   return (
-    <Popover open={shown} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
+    <PickerPopover open={shown} onOpenChange={setOpen}>
+      <PickerPopoverTrigger asChild>
         <Button
           type="button"
           variant="outline"
@@ -69,8 +69,12 @@ export function MascotEditor(props: {
         >
           Customize
         </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" aria-label="Customize mascot">
+      </PickerPopoverTrigger>
+      <PickerPopoverContent
+        sheetTitle="Customize mascot"
+        align="end"
+        aria-label="Customize mascot"
+      >
         <div className="flex items-center gap-3">
           <BotMascot chatId={chatId} appearance={mascot} size="xl" />
           <Button
@@ -143,8 +147,8 @@ export function MascotEditor(props: {
             Done
           </Button>
         </div>
-      </PopoverContent>
-    </Popover>
+      </PickerPopoverContent>
+    </PickerPopover>
   );
 }
 
