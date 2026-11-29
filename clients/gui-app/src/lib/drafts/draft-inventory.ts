@@ -1,13 +1,9 @@
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { LANDING_DRAFT_TITLE_FALLBACK } from "@/lib/composer/landing-draft-title";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
-import {
-  cloudDraftServingHostId,
-  newChatBoundHostId,
-} from "@/lib/drafts/draft-mirror-coordinator";
+import { newChatBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
 import type { DraftState } from "@/stores/composer/composer-draft-store";
 import type { NewConversationModalDraftPatch } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -84,7 +80,6 @@ export interface DraftInventoryInput {
   readonly filter: DraftInventoryFilter;
   readonly landing: ReadonlyArray<LandingDraftTab>;
   readonly composer: Partial<Record<string, DraftState>>;
-  readonly composerAccountId?: string | null;
   readonly newChat: Readonly<
     Record<string, NewConversationModalDraftPatch | undefined>
   >;
@@ -183,31 +178,20 @@ function chatRows(
       chatId,
       draft,
       input.openChatIds.has(chatId),
-      input.composerAccountId ?? null,
     );
     if (row === null || isEmptyLandingDraftContent(row.content)) continue;
-    if (
-      !input.liveSessionHostIds.has(row.ownerHostId) &&
-      cloudDraftServingHostId(row.id, row.ownerHostId) !== POOL_HOST_ID
-    )
-      continue;
+    if (!input.liveSessionHostIds.has(row.ownerHostId)) continue;
     rows.push(row);
   }
   return rows;
 }
 
-export function chatDraftInventoryRow(
+function chatDraftInventoryRow(
   chatId: string,
   draft: DraftState,
   open: boolean,
-  account: string | null,
 ): Extract<DraftInventoryRow, { kind: "chat" }> | null {
   const { draftId, targetEpicId, ownerHostId } = draft;
-  if (
-    draft.poolDraftAccountId !== undefined &&
-    draft.poolDraftAccountId !== account
-  )
-    return null;
   if (draftId === null || targetEpicId === null || ownerHostId === null)
     return null;
   const chatTitle = draft.chatTitle ?? CHAT_TITLE_FALLBACK;
@@ -276,7 +260,10 @@ function commonFields(
  * chat and a new-agent row says so, rather than reading `Start Page` in an
  * epic it has nothing to do with.
  */
-function draftPreviewText(content: JsonContent, fallback: string): string {
+export function draftPreviewText(
+  content: JsonContent,
+  fallback: string,
+): string {
   const text = extractPlainTextFromComposerJSONContent(content)
     .replace(/\s+/g, " ")
     .trim()

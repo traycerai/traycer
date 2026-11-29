@@ -13,10 +13,8 @@ import {
   draftComposerHeadSchemaV11,
   type DraftComposerHeadV11,
 } from "@traycer/protocol/persistence/draft/schemas";
-import {
-  acquireDraftMirrorSession,
-  resetDraftMirrorCoordinatorForTests,
-} from "@/lib/drafts/draft-mirror-coordinator";
+import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
+import { drainPoolDraftEdits } from "@/lib/drafts/pool-drafts";
 import {
   pendingWholeDraftAcceptances,
   recordWholeDraftAcceptance,
@@ -36,12 +34,11 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
-import { fakeDraftStreamClient } from "./draft-mirror-test-stream";
 
 /**
  * The pool is the only thing faked: its request surface. The accepted send
- * hands its source row to the real retirement receipt, and the real mirror's
- * bootstrap is what retries a delete the pool refused.
+ * hands its source row to the retirement receipt. The named Drafts drain
+ * retries a delete the pool refused.
  */
 
 const pool = vi.hoisted(() => ({
@@ -57,7 +54,10 @@ vi.mock(
     readProcessHostRpcTierPlan: () => ({ pool: {} }),
   }),
 );
-vi.mock("@/lib/host/runtime", () => ({ getAppHostClientSnapshot: () => ({}) }));
+vi.mock("@/lib/host/runtime", async (load) => ({
+  ...(await load<typeof import("@/lib/host/runtime")>()),
+  getAppHostClientSnapshot: () => ({}),
+}));
 vi.mock("@/lib/host/binding-host-client", () => ({
   resolvePoolTierHostClient: () => ({ request: pool.request }),
 }));
@@ -68,6 +68,7 @@ vi.mock("@/lib/host/read-negotiated-method-version", () => ({
 const USER = "user-accept";
 const SOURCE_ID = "3f856fd4-f92a-4622-9a51-896bbdc38989";
 const ACTION = "send-action";
+const SCOPE = "drafts-scope";
 
 const FIRST_HEAD = draftComposerHeadSchemaV11.parse({
   dialect: "draft/v1",
@@ -114,11 +115,15 @@ async function headDigest(head: DraftComposerHeadV11): Promise<string> {
   return webCryptoSha256Hex(utf8Bytes(canonicalJsonStringify(head)));
 }
 
-async function installSource(head: DraftComposerHeadV11): Promise<boolean> {
+async function installSource(
+  head: DraftComposerHeadV11,
+  scopeId: string,
+): Promise<boolean> {
   return useLandingDraftStore.getState().installLandingDraft({
     id: SOURCE_ID,
     replaceWholeDraft: wholeLandingDraft(SOURCE_ID),
     wholeDraftAnnotations: [],
+    wholeDraftScopeId: scopeId,
     wholeDraftHeadSha256: await headDigest(head),
     content: head.portable.content,
     selection: null,
@@ -156,7 +161,7 @@ async function mockCloudHead(
         drafts: [],
         tombstones: [],
         snapshotSeq: 0,
-        scopeId: "drafts-scope",
+        scopeId: SCOPE,
       });
     if (method === "epic.resolveCloudChatHead")
       return Promise.resolve({
@@ -194,18 +199,9 @@ afterEach(() => {
 });
 
 describe("an accepted send's whole source draft", () => {
-  function mountPoolMirror(): void {
-    acquireDraftMirrorSession({
-      hostId: POOL_HOST_ID,
-      client: { request: pool.request } as never,
-      streamClient: fakeDraftStreamClient(),
-      timing: undefined,
-    });
-  }
-
-  it("suppresses the accepted head and a fresh mirror re-reads it before retrying a refused delete", async () => {
+  it("suppresses the accepted head and a fresh pool drain re-reads it before retrying a refused delete", async () => {
     await mockCloudHead(FIRST_HEAD, true);
-    expect(await installSource(FIRST_HEAD)).toBe(true);
+    expect(await installSource(FIRST_HEAD, SCOPE)).toBe(true);
     expect(retireSentWholeDraft(SOURCE_ID, sourceWitness(), USER, ACTION)).toBe(
       true,
     );
@@ -214,13 +210,11 @@ describe("an accepted send's whole source draft", () => {
     expect(pendingWholeDraftAcceptances(USER, SOURCE_ID)).toHaveLength(1);
 
     resetDraftMirrorCoordinatorForTests();
-    mountPoolMirror();
-    await vi.waitFor(() =>
-      expect(wholeDraftWasDeleted(SOURCE_ID, USER)).toBe(true),
-    );
+    await drainPoolDraftEdits(USER);
+    expect(wholeDraftWasDeleted(SOURCE_ID, USER, SCOPE)).toBe(true);
     expect(deleteRequests()).toEqual([
-      { kind: "delete", draftId: SOURCE_ID },
-      { kind: "delete", draftId: SOURCE_ID },
+      { kind: "delete", draftId: SOURCE_ID, scopeId: SCOPE },
+      { kind: "delete", draftId: SOURCE_ID, scopeId: SCOPE },
     ]);
     expect(
       pool.request.mock.calls.filter(
@@ -232,18 +226,37 @@ describe("an accepted send's whole source draft", () => {
     ).toHaveLength(2);
   });
 
+  it("does not replay a scoped receipt against a replacement scope with the same head", async () => {
+    await mockCloudHead(FIRST_HEAD, true);
+    expect(await installSource(FIRST_HEAD, SCOPE)).toBe(true);
+    expect(retireSentWholeDraft(SOURCE_ID, sourceWitness(), USER, ACTION)).toBe(
+      true,
+    );
+    await vi.waitFor(() => expect(deleteRequests()).toHaveLength(1));
+
+    const replacementScope = "replacement-drafts-scope";
+    await flushAcceptedWholeDraftDeletes(SOURCE_ID, replacementScope);
+    expect(deleteRequests()).toEqual([
+      { kind: "delete", draftId: SOURCE_ID, scopeId: SCOPE },
+    ]);
+    expect(await installSource(FIRST_HEAD, replacementScope)).toBe(true);
+    expect(wholeLandingDraft(SOURCE_ID)?.wholeDraftScopeId).toBe(
+      replacementScope,
+    );
+  });
+
   it("keeps a different cloud head visible and suppresses the exact accepted head after the edit", async () => {
     await mockCloudHead(EDITED_HEAD, false);
-    expect(await installSource(FIRST_HEAD)).toBe(true);
+    expect(await installSource(FIRST_HEAD, SCOPE)).toBe(true);
     expect(retireSentWholeDraft(SOURCE_ID, sourceWitness(), USER, ACTION)).toBe(
       true,
     );
     await flushAcceptedWholeDraftDeletes(SOURCE_ID, undefined);
 
     expect(deleteRequests()).toEqual([]);
-    expect(wholeDraftWasDeleted(SOURCE_ID, USER)).toBe(false);
-    expect(await installSource(EDITED_HEAD)).toBe(true);
-    expect(await installSource(FIRST_HEAD)).toBe(false);
+    expect(wholeDraftWasDeleted(SOURCE_ID, USER, SCOPE)).toBe(false);
+    expect(await installSource(EDITED_HEAD, SCOPE)).toBe(true);
+    expect(await installSource(FIRST_HEAD, SCOPE)).toBe(false);
     expect(wholeLandingDraft(SOURCE_ID)?.content).toEqual(
       EDITED_HEAD.portable.content,
     );
@@ -251,7 +264,7 @@ describe("an accepted send's whole source draft", () => {
 
   it("does not send a delete when this window already holds a newer edit", async () => {
     await mockCloudHead(FIRST_HEAD, false);
-    expect(await installSource(FIRST_HEAD)).toBe(true);
+    expect(await installSource(FIRST_HEAD, SCOPE)).toBe(true);
     const witness = sourceWitness();
     useLandingDraftStore.getState().setDraftComposerMode(SOURCE_ID, "terminal");
     expect(retireSentWholeDraft(SOURCE_ID, witness, USER, ACTION)).toBe(true);
@@ -260,15 +273,15 @@ describe("an accepted send's whole source draft", () => {
     expect(deleteRequests()).toEqual([]);
     expect(pendingWholeDraftAcceptances(USER, SOURCE_ID)).toEqual([]);
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-    await flushAcceptedWholeDraftDeletes(SOURCE_ID, "drafts-scope");
+    await flushAcceptedWholeDraftDeletes(SOURCE_ID, SCOPE);
     expect(deleteRequests()).toEqual([]);
-    expect(await installSource(FIRST_HEAD)).toBe(false);
+    expect(await installSource(FIRST_HEAD, SCOPE)).toBe(false);
   });
   it.each(["ledger", "handoff"] as const)(
     "settles the %s delete when projection admission first sees a different head",
     async (proof) => {
       await mockCloudHead(FIRST_HEAD, false);
-      expect(await installSource(FIRST_HEAD)).toBe(true);
+      expect(await installSource(FIRST_HEAD, SCOPE)).toBe(true);
       const witness = sourceWitness();
       if (proof === "ledger") {
         expect(
@@ -311,12 +324,12 @@ describe("an accepted send's whole source draft", () => {
       });
       const deleting =
         proof === "ledger"
-          ? flushAcceptedWholeDraftDeletes(SOURCE_ID, "drafts-scope")
+          ? flushAcceptedWholeDraftDeletes(SOURCE_ID, SCOPE)
           : Promise.resolve();
       try {
         if (proof === "ledger")
           await Promise.race([readingHead.promise, deleting]);
-        expect(await installSource(EDITED_HEAD)).toBe(true);
+        expect(await installSource(EDITED_HEAD, SCOPE)).toBe(true);
         expect(wholeLandingDraft(SOURCE_ID)?.content).toEqual(
           EDITED_HEAD.portable.content,
         );
@@ -327,9 +340,9 @@ describe("an accepted send's whole source draft", () => {
       }
 
       expect(pendingWholeDraftAcceptances(USER, SOURCE_ID)).toEqual([]);
-      await flushAcceptedWholeDraftDeletes(SOURCE_ID, "drafts-scope");
+      await flushAcceptedWholeDraftDeletes(SOURCE_ID, SCOPE);
       expect(deleteRequests()).toEqual([]);
-      expect(await installSource(FIRST_HEAD)).toBe(false);
+      expect(await installSource(FIRST_HEAD, SCOPE)).toBe(false);
     },
   );
 });

@@ -73,15 +73,23 @@ function newChatRow(
 
 const inventoryMock = vi.hoisted(() => ({
   rows: [] as DraftInventoryRow[],
-  calls: [] as Array<{ scope: unknown; filter: unknown }>,
+  calls: [] as Array<{ scope: unknown; filter: unknown; shown: unknown }>,
   servingPeerHostId: null as string | null,
+  refresh: vi.fn<() => Promise<void>>(),
 }));
-vi.mock("@/hooks/drafts/use-draft-inventory", () => ({
-  readCurrentDraftInventoryRow: (row: DraftInventoryRow) =>
-    inventoryMock.rows.find((live) => live.id === row.id),
-  useDraftInventory: (scope: unknown, filter: unknown) => {
-    inventoryMock.calls.push({ scope, filter });
-    return inventoryMock.rows;
+vi.mock("@/hooks/drafts/use-draft-inventory", async (load) => ({
+  ...(await load<typeof import("@/hooks/drafts/use-draft-inventory")>()),
+  useDraftInventory: (scope: unknown, filter: unknown, shown: unknown) => {
+    inventoryMock.calls.push({ scope, filter, shown });
+    return {
+      rows: inventoryMock.rows,
+      poolRows: [],
+      refresh: inventoryMock.refresh,
+      readCurrentRow: (seen: DraftInventoryRow) => {
+        const row = inventoryMock.rows.find((live) => live.id === seen.id);
+        return row === undefined ? null : { row, pool: null };
+      },
+    };
   },
 }));
 vi.mock("@/hooks/drafts/use-draft-mirror-for-host", () => ({
@@ -96,18 +104,48 @@ vi.mock("@/lib/host/serving-decision", () => ({
 // about what rows the dialog lists and which gesture reaches which action.
 const actionsMock = vi.hoisted(() => ({
   calls: [] as Array<{ hostId: string | null }>,
+  surfaceCalls: [] as Array<{
+    hostId: string | null;
+    surface: string;
+    shown: boolean;
+  }>,
   openRow:
     vi.fn<
       (row: DraftInventoryRow, input: string, usedSearch: boolean) => void
     >(),
   copyRow: vi.fn<(row: DraftInventoryRow) => void>(),
   deleteRow: vi.fn<(row: DraftInventoryRow) => void>(),
+  copyContent: vi.fn<(row: DraftInventoryRow, input: string) => void>(),
 }));
 vi.mock("@/hooks/drafts/use-draft-inventory-actions", () => ({
   recordDraftOpened: vi.fn(),
   useDraftInventoryActions: (hostId: string | null) => {
     actionsMock.calls.push({ hostId });
     return actionsMock;
+  },
+  useDraftSurfaceActions: (
+    hostId: string | null,
+    surface: string,
+    shown: boolean,
+  ) => {
+    actionsMock.surfaceCalls.push({ hostId, surface, shown });
+    return {
+      openRow: (
+        row: DraftInventoryRow,
+        input: string,
+        usedSearch: boolean,
+        callbacks: {
+          readonly beforeNavigate: () => void;
+          readonly showDetail: null;
+        },
+      ) => {
+        callbacks.beforeNavigate();
+        actionsMock.openRow(row, input, usedSearch);
+      },
+      copyRow: actionsMock.copyRow,
+      deleteRow: actionsMock.deleteRow,
+      copyContent: actionsMock.copyContent,
+    };
   },
 }));
 
@@ -116,10 +154,14 @@ beforeEach(() => {
   inventoryMock.rows = [];
   inventoryMock.calls = [];
   inventoryMock.servingPeerHostId = null;
+  inventoryMock.refresh.mockReset();
+  inventoryMock.refresh.mockResolvedValue(undefined);
   actionsMock.calls = [];
+  actionsMock.surfaceCalls = [];
   actionsMock.openRow.mockReset();
   actionsMock.copyRow.mockReset();
   actionsMock.deleteRow.mockReset();
+  actionsMock.copyContent.mockReset();
 });
 
 afterEach(() => {
@@ -188,10 +230,11 @@ describe("<DraftsDialog />", () => {
     expect(inventoryMock.calls.at(-1)).toEqual({
       scope: { surface: "landing", activeDraftId: null },
       filter: "all",
+      shown: true,
     });
   });
 
-  it("resolves the row actions against the dialog's own hostId", () => {
+  it("resolves the surface actions against the dialog's own hostId", () => {
     render(
       <DraftsDialog
         entryPoint="menu"
@@ -201,7 +244,11 @@ describe("<DraftsDialog />", () => {
       />,
     );
 
-    expect(actionsMock.calls.at(-1)).toEqual({ hostId: "host-effective" });
+    expect(actionsMock.surfaceCalls.at(-1)).toEqual({
+      hostId: "host-effective",
+      surface: "avatar_menu",
+      shown: true,
+    });
   });
 
   it("puts focus in the search box on open", () => {

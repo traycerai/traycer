@@ -14,22 +14,6 @@ import { isMobileApp } from "@/lib/mobile-app";
 type CanvasAnnotationsByChat = Partial<
   Record<string, ReadonlyArray<CanvasAnnotationRecord>>
 >;
-type DraftsWithAnnotations = Partial<
-  Record<
-    string,
-    { readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord> }
-  >
->;
-
-export interface WindowCanvasAnnotations {
-  readonly drafts: CanvasAnnotationsByChat;
-  readonly poolDraftsByAccount: ReadonlyMap<string, CanvasAnnotationsByChat>;
-}
-
-const EMPTY_WINDOW_ANNOTATIONS: WindowCanvasAnnotations = {
-  drafts: {},
-  poolDraftsByAccount: new Map(),
-};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -73,70 +57,45 @@ function windowStorage(): {
   }
 }
 
-function parseCanvasRows(value: unknown): CanvasAnnotationsByChat {
-  if (!isRecord(value)) return {};
-  return Object.fromEntries(
-    Object.entries(value).flatMap(([chatId, records]) =>
-      Array.isArray(records)
-        ? [[chatId, canvasAnnotations(parseBrowserAnnotationRecords(records))]]
-        : [],
-    ),
-  );
-}
-
-function parseCanvasAnnotations(raw: string | null): WindowCanvasAnnotations {
-  if (raw === null) return EMPTY_WINDOW_ANNOTATIONS;
+function parseCanvasAnnotations(raw: string | null): CanvasAnnotationsByChat {
+  if (raw === null) return {};
   try {
     const value: unknown = JSON.parse(raw);
-    if (!isRecord(value)) return EMPTY_WINDOW_ANNOTATIONS;
-    return {
-      drafts: parseCanvasRows(value),
-      poolDraftsByAccount: isRecord(value.poolDraftsByAccount)
-        ? new Map(
-            Object.entries(value.poolDraftsByAccount).map(([account, rows]) => [
-              account,
-              parseCanvasRows(rows),
-            ]),
-          )
-        : EMPTY_WINDOW_ANNOTATIONS.poolDraftsByAccount,
-    };
+    if (!isRecord(value)) return {};
+    return Object.fromEntries(
+      Object.entries(value).map(([chatId, records]) => [
+        chatId,
+        canvasAnnotations(parseBrowserAnnotationRecords(records)),
+      ]),
+    );
   } catch {
-    return EMPTY_WINDOW_ANNOTATIONS;
+    return {};
   }
-}
-
-function canvasRows(drafts: DraftsWithAnnotations): CanvasAnnotationsByChat {
-  return Object.fromEntries(
-    Object.entries(drafts).flatMap(([chatId, draft]) => {
-      const records =
-        draft === undefined ? [] : canvasAnnotations(draft.browserAnnotations);
-      return records.length === 0 ? [] : [[chatId, records]];
-    }),
-  );
 }
 
 /** Complete sidecars stay local to their native window, including across reload. */
 export function persistWindowCanvasAnnotations(
-  drafts: DraftsWithAnnotations,
-  poolDraftsByAccount: Readonly<Record<string, DraftsWithAnnotations>>,
+  drafts: Partial<
+    Record<
+      string,
+      { readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord> }
+    >
+  >,
 ): void {
   const target = windowStorage();
   if (target === null) return;
-  const ordinary = canvasRows(drafts);
-  const pooled = Object.fromEntries(
-    Object.entries(poolDraftsByAccount).flatMap(([account, rows]) => {
-      const cards = canvasRows(rows);
-      return Object.keys(cards).length === 0 ? [] : [[account, cards]];
-    }),
-  );
+  const entries = Object.entries(drafts).flatMap(([chatId, draft]) => {
+    const records =
+      draft === undefined ? [] : canvasAnnotations(draft.browserAnnotations);
+    return records.length === 0 ? [] : [[chatId, records]];
+  });
   try {
-    const snapshot =
-      Object.keys(pooled).length === 0
-        ? ordinary
-        : { ...ordinary, poolDraftsByAccount: pooled };
-    if (Object.keys(snapshot).length === 0)
-      target.storage.removeItem(target.key);
-    else target.storage.setItem(target.key, JSON.stringify(snapshot));
+    if (entries.length === 0) target.storage.removeItem(target.key);
+    else
+      target.storage.setItem(
+        target.key,
+        JSON.stringify(Object.fromEntries(entries)),
+      );
   } catch {
     // Storage may be unavailable or full; the in-memory draft remains sendable.
   }
@@ -146,18 +105,12 @@ export function persistWindowCanvasAnnotations(
 export function restoreReturnedCanvasAnnotations(
   chatId: string,
   missing: ReadonlyArray<BrowserAnnotationRecord>,
-  account: string | undefined,
 ): void {
   const target = windowStorage();
   if (target === null) return;
   const raw: unknown = JSON.parse(target.storage.getItem(target.key) ?? "{}");
   if (!isRecord(raw)) return;
-  const groups = isRecord(raw.poolDraftsByAccount)
-    ? raw.poolDraftsByAccount
-    : {};
-  const group = account === undefined ? raw : groups[account];
-  const rows = isRecord(group) ? group : {};
-  const records = rows[chatId] ?? [];
+  const records = raw[chatId] ?? [];
   if (!Array.isArray(records)) return;
   const saved: readonly unknown[] = records;
   const current = canvasAnnotations(parseBrowserAnnotationRecords(saved));
@@ -166,30 +119,25 @@ export function restoreReturnedCanvasAnnotations(
     canvasAnnotations(missing),
   );
   if (next === current) return;
-  const repaired = {
-    ...rows,
-    [chatId]: [...saved, ...next.slice(current.length)],
-  };
   target.storage.setItem(
     target.key,
-    JSON.stringify(
-      account === undefined
-        ? repaired
-        : { ...raw, poolDraftsByAccount: { ...groups, [account]: repaired } },
-    ),
+    JSON.stringify({
+      ...raw,
+      [chatId]: [...saved, ...next.slice(current.length)],
+    }),
   );
 }
 
 export function readWindowCanvasAnnotations(
   persistedPhone: boolean,
-): WindowCanvasAnnotations {
-  if (persistedPhone || isMobileApp()) return EMPTY_WINDOW_ANNOTATIONS;
+): CanvasAnnotationsByChat {
+  if (persistedPhone || isMobileApp()) return {};
   const target = windowStorage();
-  if (target === null) return EMPTY_WINDOW_ANNOTATIONS;
+  if (target === null) return {};
   try {
     return parseCanvasAnnotations(target.storage.getItem(target.key));
   } catch {
-    return EMPTY_WINDOW_ANNOTATIONS;
+    return {};
   }
 }
 
@@ -206,13 +154,11 @@ export function persistedCanvasAnnotationImageHashes(): ReadonlyArray<string> {
           !key.startsWith(composerCanvasAnnotationsKeyPrefix())
         )
           continue;
-        const { drafts, poolDraftsByAccount } = parseCanvasAnnotations(
-          storage.getItem(key),
+        records.push(
+          ...Object.values(
+            parseCanvasAnnotations(storage.getItem(key)),
+          ).flatMap((annotations) => annotations ?? []),
         );
-        for (const rows of [drafts, ...poolDraftsByAccount.values()])
-          records.push(
-            ...Object.values(rows).flatMap((annotations) => annotations ?? []),
-          );
       }
     }
   } catch {

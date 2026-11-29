@@ -37,7 +37,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { useDraftInventory } from "@/hooks/drafts/use-draft-inventory";
-import { useDraftInventoryActions } from "@/hooks/drafts/use-draft-inventory-actions";
+import { useDraftSurfaceActions } from "@/hooks/drafts/use-draft-inventory-actions";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   registerActiveDraftsControl,
@@ -89,11 +89,15 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
   const scrollFrameRef = useRef<number | null>(null);
   const pickerOpen = useStore(pickerStore, (state) => state.open);
 
-  const rows = useDraftInventory(scope, "current");
+  const shown = open && active && !pickerOpen;
+  const inventory = useDraftInventory(scope, "current", shown);
+  const { rows } = inventory;
   const currentCount = rows.length;
-  const { openRow, copyRow, deleteRow } = useDraftInventoryActions(
+  const { openRow, copyRow, deleteRow } = useDraftSurfaceActions(
     hostId,
     "start_page",
+    shown,
+    inventory,
   );
 
   const selectedId = resolveSelectedId(rows, highlightedId);
@@ -165,9 +169,13 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
 
   const handleOpenRow = useCallback(
     (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
-      restoreEditorFocusRef.current = false;
-      setOpenState(false);
-      openRow(row, input, false);
+      openRow(row, input, false, {
+        beforeNavigate: () => {
+          restoreEditorFocusRef.current = false;
+          setOpenState(false);
+        },
+        showDetail: null,
+      });
     },
     [openRow],
   );

@@ -1,5 +1,4 @@
 import { useEffect, type ReactNode } from "react";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   accountWideAnswerer,
   readProcessHostRpcTierPlan,
@@ -10,6 +9,7 @@ import { useComposerPlacement } from "@/hooks/host/use-composer-placement";
 import { useDraftMirrorForHost } from "./use-draft-mirror-for-host";
 import { useDraftMirrorFlush } from "./use-draft-mirror-flush";
 import { useCloudDraftsIngest } from "./use-cloud-drafts-ingest";
+import { useDrainPoolDraftEdits } from "./use-drain-pool-draft-edits";
 import { bindLandingAdoptionHost } from "@/lib/drafts/draft-mirror-coordinator";
 import { startLocalStashMigration } from "@/lib/drafts/stash-migration";
 
@@ -22,7 +22,6 @@ export function LandingDraftMirrorMount(): ReactNode {
     !placement.target.namedHostDead;
   const serving = useAppServingDecision();
   const hasPool = readProcessHostRpcTierPlan().pool !== null;
-  const poolHostId = hasPool ? POOL_HOST_ID : null;
   const placementHostId = reachable ? hostId : null;
   const computerHostId =
     accountWideAnswerer("drafts.list", null, serving) === "computer"
@@ -30,7 +29,6 @@ export function LandingDraftMirrorMount(): ReactNode {
       : null;
   const adoptionHostId = hasPool ? computerHostId : placementHostId;
   const ordinaryClient = useHostClientForHostId(adoptionHostId);
-  const poolClient = useHostClientForHostId(poolHostId);
   // Bind before `useDraftMirrorForHost`'s acquire effect so bootstrap's
   // `upsertDirty(null)` can adopt drafts that already exist. New drafts
   // adopt on the first debounced sync, not on this mount.
@@ -47,9 +45,8 @@ export function LandingDraftMirrorMount(): ReactNode {
     startLocalStashMigration();
   }, []);
   useDraftMirrorForHost(adoptionHostId);
-  useDraftMirrorForHost(poolHostId);
   useCloudDraftsIngest(ordinaryClient, adoptionHostId);
-  useCloudDraftsIngest(poolClient, poolHostId);
+  useDrainPoolDraftEdits(hasPool);
   useDraftMirrorFlush();
   return null;
 }

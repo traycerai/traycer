@@ -78,7 +78,21 @@ function writeRetirement(
   }
 }
 
-export function wholeDraftSourceWitness(row: LandingDraftTab): string {
+type WholeDraftWitnessRow = Pick<
+  LandingDraftTab,
+  | "id"
+  | "content"
+  | "wholeDraftAnnotations"
+  | "settings"
+  | "composerMode"
+  | "workspace"
+  | "generation"
+  | "syncedGeneration"
+  | "wholeDraftHeadSha256"
+  | "wholeDraftScopeId"
+>;
+
+export function wholeDraftSourceWitness(row: WholeDraftWitnessRow): string {
   const { content, wholeDraftAnnotations, settings, composerMode, workspace } =
     row;
   return uuidv5(
@@ -135,10 +149,29 @@ function readAcceptances(
 export function submittedWholeDraftWitness(row: LandingDraftTab): string {
   const fingerprint = wholeDraftSourceWitness(row);
   const digest =
-    row.generation === row.syncedGeneration
+    row.generation === row.syncedGeneration && row.wholeDraftScopeId !== null
       ? row.wholeDraftHeadSha256
       : undefined;
+  if (typeof row.wholeDraftScopeId === "string")
+    return `${fingerprint}:${digest ?? ""}:${row.wholeDraftScopeId}`;
   return digest === undefined ? fingerprint : `${fingerprint}:${digest}`;
+}
+
+export function acceptedWholeDraftScope(witness: string): string | undefined {
+  // Older receipts carried only the fingerprint and optionally the digest.
+  return witness.split(":").slice(2).join(":") || undefined;
+}
+
+function wholeDraftScopeDiffers(
+  scope: string | null | undefined,
+  witness: string,
+): boolean {
+  const acceptedScope = acceptedWholeDraftScope(witness);
+  return (
+    typeof scope === "string" &&
+    acceptedScope !== undefined &&
+    scope !== acceptedScope
+  );
 }
 
 export function acceptedWholeDraftHead(witness: string): string | undefined {
@@ -149,9 +182,10 @@ export function acceptedWholeDraftHead(witness: string): string | undefined {
 }
 
 export function wholeDraftMatchesAcceptance(
-  draft: LandingDraftTab,
+  draft: WholeDraftWitnessRow,
   witness: string,
 ): boolean {
+  if (wholeDraftScopeDiffers(draft.wholeDraftScopeId, witness)) return false;
   const digest = acceptedWholeDraftHead(witness);
   if (digest !== undefined && draft.generation === draft.syncedGeneration)
     return digest === draft.wholeDraftHeadSha256;
@@ -231,11 +265,17 @@ export function settleWholeDraftAcceptance(
   }
 }
 
-export function wholeDraftWasDeleted(draftId: string, userId: string): boolean {
+export function wholeDraftWasDeleted(
+  draftId: string,
+  userId: string,
+  scopeId: string | null | undefined,
+): boolean {
   try {
     return readAcceptances(draftId).some(
       (receipt) =>
-        receipt.userId === userId && receipt.deleteState === "deleted",
+        receipt.userId === userId &&
+        receipt.deleteState === "deleted" &&
+        !wholeDraftScopeDiffers(scopeId, receipt.witness),
     );
   } catch {
     return false;
@@ -250,6 +290,8 @@ export function isAcceptedWholeDraftWitness(
   if (draftId === undefined || userId === null || witness === undefined)
     return false;
   const matches = (other: string): boolean => {
+    if (wholeDraftScopeDiffers(acceptedWholeDraftScope(witness), other))
+      return false;
     const digest = acceptedWholeDraftHead(witness);
     const otherDigest = acceptedWholeDraftHead(other);
     if (digest !== undefined && otherDigest !== undefined)
@@ -274,7 +316,7 @@ export function isAcceptedWholeDraftWitness(
 
 /** A consumed submission suppresses just its own head, including stale projections. */
 export function admitWholeDraftProjection(
-  draft: LandingDraftTab,
+  draft: WholeDraftWitnessRow,
   userId: string,
 ): "admitted" | "suppressed" | "unreadable" {
   try {
@@ -283,6 +325,7 @@ export function admitWholeDraftProjection(
       const { sourceWholeDraftWitness: witness, clientActionId: actionId } =
         proof;
       if (witness === undefined || typeof actionId !== "string") continue;
+      if (wholeDraftScopeDiffers(draft.wholeDraftScopeId, witness)) continue;
       const localHeadDiffers = !wholeDraftMatchesAcceptance(draft, witness);
       if (
         recordWholeDraftAcceptance({
@@ -298,7 +341,11 @@ export function admitWholeDraftProjection(
       if (!localHeadDiffers) admitted = false;
     }
     for (const receipt of readAcceptances(draft.id)) {
-      if (receipt.userId !== userId) continue;
+      if (
+        receipt.userId !== userId ||
+        wholeDraftScopeDiffers(draft.wholeDraftScopeId, receipt.witness)
+      )
+        continue;
       if (wholeDraftMatchesAcceptance(draft, receipt.witness)) {
         admitted = false;
       } else if (receipt.deleteState === "pending") {

@@ -2,12 +2,9 @@ type DraftLocalEditListener = (draftId: string) => void;
 type DraftLocalDeleteListener = (draftId: string) => void;
 type DraftLocalFlushListener = (draftId: string) => void;
 
-type ComposerDraftStamp = (draftId: string, previous: number) => number;
-
 type LandingPlacementHostReader = () => string | null;
 
 let editListener: DraftLocalEditListener | null = null;
-let composerStamp: ComposerDraftStamp | null = null;
 let placementHostReader: LandingPlacementHostReader | null = null;
 let deleteListener: DraftLocalDeleteListener | null = null;
 let flushListener: DraftLocalFlushListener | null = null;
@@ -16,17 +13,6 @@ export function setDraftLocalEditListener(
   next: DraftLocalEditListener | null,
 ): void {
   editListener = next;
-}
-
-export function setDialogComposerDraftStamp(next: ComposerDraftStamp): void {
-  composerStamp = next;
-}
-
-export function composerDraftEditStamp(
-  draftId: string,
-  previous: number,
-): number {
-  return composerStamp?.(draftId, previous) ?? Date.now();
 }
 
 export function setDraftLocalDeleteListener(

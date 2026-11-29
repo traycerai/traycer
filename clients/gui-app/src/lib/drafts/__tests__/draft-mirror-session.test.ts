@@ -1386,7 +1386,7 @@ describe("DraftMirrorSession", () => {
         return Promise.resolve();
       },
       applyDelete: (draftId) => {
-        applyComposerHostDelete(draftId, false);
+        applyComposerHostDelete(draftId);
       },
       collectDirtyWrites: () => Promise.resolve([]),
       rememberSynced: () => undefined,
@@ -1534,7 +1534,7 @@ describe("DraftMirrorSession", () => {
         return Promise.resolve();
       },
       applyDelete: (draftId) => {
-        applyComposerHostDelete(draftId, false);
+        applyComposerHostDelete(draftId);
       },
       collectDirtyWrites: () => Promise.resolve([]),
       rememberSynced: () => undefined,
@@ -1750,8 +1750,7 @@ describe("DraftMirrorSession", () => {
             }),
           })),
         ),
-      rememberSynced: (draftId, revision, generation, { ownerHostId }) =>
-        landingDraftRememberSynced(draftId, revision, generation, ownerHostId),
+      rememberSynced: landingDraftRememberSynced,
       prepareWrite: (_hostId, write) => Promise.resolve(write),
       dropAbsentFromList: () => undefined,
       adoptUnadoptedLandingDrafts: (hostId, wanted) =>
