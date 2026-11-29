@@ -71,11 +71,8 @@ describe("pr-panel-store", () => {
       await rehydrateFrom(persisted, 1);
 
       expect(usePrPanelStore.getState().stateFilter).toBe(expected);
-      // Written back at the current version, so the next load skips this.
-      expect(readPersisted()).toEqual({
-        state: { stateFilter: expected },
-        version: 2,
-      });
+      // Hydration translates the older envelope for this read only.
+      expect(readPersisted()).toEqual({ state: persisted, version: 1 });
     });
   });
 });

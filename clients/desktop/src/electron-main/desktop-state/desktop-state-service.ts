@@ -89,6 +89,7 @@ export interface DesktopStateAccountLoad {
 /** An account's records, shaped like the device snapshot. */
 export interface DesktopStateAccountRecords {
   readonly revision: number;
+  readonly clearRevision: number;
   readonly records: Readonly<Record<string, DesktopStateRecord>>;
   readonly retiredKeys: readonly string[];
 }
@@ -281,6 +282,8 @@ export class DesktopStateService {
    * windows would serve one key from two places. The next launch imports.
    */
   private importFrozen = false;
+  /** The newest accepted clear's revision this launch, or 0 before any. */
+  private lastClearRevision = 0;
   /** Turns queued or running. */
   private pendingTurns = 0;
   private revisionCounter = 0;
@@ -685,6 +688,7 @@ export class DesktopStateService {
       this.clearWork.owed = true;
       this.clearWork.keys = keys;
       this.clearWork.files = files;
+      this.lastClearRevision = revision;
       this.emit({ kind: "cleared", requestId: request.requestId, revision });
       for (const unit of this.records.values()) await this.writeRecord(unit);
       await this.finishClear();
@@ -751,6 +755,11 @@ export class DesktopStateService {
   /** A routed key's route, or `null` for a key that is not routed. */
   routeOf(key: string): DesktopStateRoute | null {
     return this.routesByKey.get(key) ?? null;
+  }
+
+  /** The newest accepted clear's revision this launch, or 0 before any. */
+  clearRevision(): number {
+    return this.lastClearRevision;
   }
 
   private async loadFiles(): Promise<void> {
@@ -1366,6 +1375,7 @@ export class DesktopStateService {
     return {
       requestId,
       revision: this.revisionCounter,
+      clearRevision: this.lastClearRevision,
       records,
       localStorageKeys,
       retiredKeys,
@@ -1381,7 +1391,12 @@ export class DesktopStateService {
         retiredKeys.push(unit.route.key);
       }
     }
-    return { revision: this.revisionCounter, records, retiredKeys };
+    return {
+      revision: this.revisionCounter,
+      clearRevision: this.lastClearRevision,
+      records,
+      retiredKeys,
+    };
   }
 
   /** Nothing has decided this key yet: the window keeps it in Local Storage. */

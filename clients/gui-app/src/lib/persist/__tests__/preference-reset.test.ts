@@ -38,6 +38,7 @@ function snapshotFor(
   return {
     requestId: "snapshot",
     revision,
+    clearRevision: 0,
     records,
     localStorageKeys: [],
     retiredKeys: [],
@@ -279,6 +280,7 @@ describe("preference reset", () => {
     const bridge = new ScriptedBridge({
       requestId: "snapshot",
       revision: 4,
+      clearRevision: 0,
       records: { [SETTINGS_KEY]: record(envelope({ theme: "dark" }), 4) },
       localStorageKeys: [LAYOUT_KEY],
       retiredKeys: [],

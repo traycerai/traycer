@@ -52,6 +52,7 @@ function snapshotWithLocal(
   return {
     requestId: "snapshot",
     revision,
+    clearRevision: 0,
     records,
     localStorageKeys: [...localStorageKeys],
     retiredKeys: [],

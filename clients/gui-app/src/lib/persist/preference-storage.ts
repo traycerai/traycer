@@ -42,6 +42,8 @@ export type PreferenceImportReport =
 export interface PreferenceSnapshot {
   readonly requestId: string;
   readonly revision: number;
+  /** The newest accepted clear this launch, or 0: a window opened after one starts from it. */
+  readonly clearRevision: number;
   readonly records: Readonly<Record<string, PreferenceRecord>>;
   readonly localStorageKeys: readonly string[];
   readonly retiredKeys: readonly string[];
@@ -86,6 +88,8 @@ type PreferenceAccountLoadResult =
       readonly admissionId: number;
       readonly accountId: string;
       readonly revision: number;
+      /** The newest accepted clear the records reflect; `revision` never stands in for it. */
+      readonly clearRevision: number;
       readonly records: Readonly<Record<string, PreferenceRecord>>;
       readonly retiredKeys: readonly string[];
     }
@@ -115,6 +119,8 @@ export interface DesktopPreferenceBridge {
     readonly id: PreferenceRecordId;
     /** The admission an account copy was installed under; `null` for a device record. */
     readonly admissionId: number | null;
+    /** The newest clear an account copy reflects; `null` for a device record. */
+    readonly clearRevision: number | null;
     readonly value: PreferenceRecordValue;
   }): Promise<PreferenceWriteResult>;
   removeItem(request: {
@@ -126,6 +132,8 @@ export interface DesktopPreferenceBridge {
     readonly id: PreferenceRecordId;
     /** The admission an account copy was installed under; `null` for a device record. */
     readonly admissionId: number | null;
+    /** The newest clear an account copy reflects; `null` for a device record. */
+    readonly clearRevision: number | null;
     readonly value: PreferenceRecordValue;
     readonly baseRevision: number;
   }): Promise<PreferenceWriteResult & { readonly saved: boolean }>;
@@ -134,6 +142,8 @@ export interface DesktopPreferenceBridge {
     readonly id: PreferenceRecordId;
     /** The admission an account copy was installed under; `null` for a device record. */
     readonly admissionId: number | null;
+    /** The newest clear an account copy reflects; `null` for a device record. */
+    readonly clearRevision: number | null;
     readonly version: number;
     readonly scopeKey: string;
     readonly clearedAt: number;
@@ -143,6 +153,8 @@ export interface DesktopPreferenceBridge {
     readonly id: PreferenceRecordId;
     /** The admission an account copy was installed under; `null` for a device record. */
     readonly admissionId: number | null;
+    /** The newest clear an account copy reflects; `null` for a device record. */
+    readonly clearRevision: number | null;
     readonly version: number;
     readonly markKey: string;
     readonly seenAt: number;
@@ -152,6 +164,8 @@ export interface DesktopPreferenceBridge {
     readonly id: PreferenceRecordId;
     /** The admission an account copy was installed under; `null` for a device record. */
     readonly admissionId: number | null;
+    /** The newest clear an account copy reflects; `null` for a device record. */
+    readonly clearRevision: number | null;
     readonly version: number;
     readonly changes: readonly PreferencePinChange[];
   }): Promise<PreferenceWriteResult>;
@@ -294,6 +308,8 @@ let backend: PreferenceBackend = localStorageBackend;
  * `null` on the web and the phone.
  */
 let desktopBridge: DesktopPreferenceBridge | null = null;
+/** How a window whose open failed hears its own clear's answer; `null` otherwise. */
+let memoryAccountClear: ((revision: number) => void) | null = null;
 const listeners = new Map<string, Set<(notice: PreferenceNotice) => void>>();
 let storageEventsHeard = false;
 
@@ -431,6 +447,8 @@ interface AccountPreferenceBackend {
   readonly removeItem: (name: AccountName) => void;
   readonly setPins: (name: AccountName, pins: AccountPreferencePins) => void;
   readonly bind: (target: AccountPreferenceTarget | null) => void;
+  /** The account the stores are bound to now, installed or not. */
+  readonly boundTarget: () => AccountPreferenceTarget | null;
   /** The account whose records are installed: the stores may show it. */
   readonly installedAccount: () => string | null;
   /** The account's records live in the main process, not Local Storage. */
@@ -463,7 +481,7 @@ function notifyAccountListeners(): void {
   for (const listener of [...accountListeners]) listener();
 }
 
-let localBoundAccount: string | null = null;
+let localBoundTarget: AccountPreferenceTarget | null = null;
 
 const localStorageAccountBackend: AccountPreferenceBackend = {
   getItem: (name) => window.localStorage.getItem(name.name),
@@ -477,12 +495,13 @@ const localStorageAccountBackend: AccountPreferenceBackend = {
     editLocalStorageRecord(name.name, (record) => withPins(record, pins));
   },
   bind: (target) => {
-    const accountId = target?.accountId ?? null;
-    if (accountId === localBoundAccount) return;
-    localBoundAccount = accountId;
-    notifyAccountListeners();
+    const changed =
+      (target?.accountId ?? null) !== (localBoundTarget?.accountId ?? null);
+    localBoundTarget = target;
+    if (changed) notifyAccountListeners();
   },
-  installedAccount: () => localBoundAccount,
+  boundTarget: () => localBoundTarget,
+  installedAccount: () => localBoundTarget?.accountId ?? null,
   servedByMainProcess: false,
 };
 
@@ -562,6 +581,11 @@ export function removeLegacyAccountBuckets(
   }
 }
 
+/** The account the per-account stores are bound to now, installed or not, or `null`. */
+export function boundAccountPreferences(): AccountPreferenceTarget | null {
+  return accountBackend.boundTarget();
+}
+
 /** The account whose records the per-account stores may show now, or `null`. */
 export function installedAccountPreferences(): string | null {
   return accountBackend.installedAccount();
@@ -590,6 +614,10 @@ interface BoundAccount {
   installedUnder: number | null;
   /** The main process's revision when it answered, or a later clear's: no older change applies. */
   revision: number;
+  /** The newest clear the copies reflect, sent with every write: main refuses one older than its newest. */
+  clearRevision: number;
+  /** The newest admission of this account heard while bound: what a rebind must outrun. */
+  admittedUnder: number | null;
 }
 
 interface AccountLoad {
@@ -630,8 +658,15 @@ class DesktopPreferences implements PreferenceBackend {
   private readonly localKeys = new Set<string>();
   /** A reset is being heard: writes made now are a store resetting itself. */
   private resetting = false;
-  /** The newest clear's revision: a load answered before it installs as cleared. */
-  private clearedRevision = 0;
+  /** The newest clear's revision, from the snapshot or heard since: a load answered before it installs as cleared. */
+  private clearedRevision: number;
+  /**
+   * The newest admission an account this window let go of was admitted
+   * under. A later binding loads only under a newer one: the auth store can
+   * rebind before the main process has published the admission that goes
+   * with it, and the departed one must not stand in.
+   */
+  private departedAdmission = 0;
   /** The newest admission the main process has told this window about. */
   private admission: PreferenceAdmission | null = null;
   private target: AccountPreferenceTarget | null = null;
@@ -641,6 +676,7 @@ class DesktopPreferences implements PreferenceBackend {
   constructor(bridge: DesktopPreferenceBridge, snapshot: PreferenceSnapshot) {
     this.bridge = bridge;
     this.snapshotRevision = snapshot.revision;
+    this.clearedRevision = snapshot.clearRevision;
     for (const key of snapshot.localStorageKeys) {
       if (DEVICE_KEYS.has(key)) this.localKeys.add(key);
     }
@@ -677,6 +713,7 @@ class DesktopPreferences implements PreferenceBackend {
           requestId,
           id: deviceId(key),
           admissionId: null,
+          clearRevision: null,
           value: parsed,
         })
         .then((result) => result.record),
@@ -718,6 +755,7 @@ class DesktopPreferences implements PreferenceBackend {
           requestId,
           id: deviceId(mark.key),
           admissionId: null,
+          clearRevision: null,
           version: mark.version,
           markKey: mark.markKey,
           seenAt: mark.seenAt,
@@ -742,6 +780,7 @@ class DesktopPreferences implements PreferenceBackend {
           requestId,
           id: deviceId(time.key),
           admissionId: null,
+          clearRevision: null,
           version: time.version,
           scopeKey: time.scopeKey,
           clearedAt: time.clearedAt,
@@ -764,6 +803,7 @@ class DesktopPreferences implements PreferenceBackend {
         requestId,
         id: deviceId(key),
         admissionId: null,
+        clearRevision: null,
         value: parsed,
         baseRevision: copy.revision,
       })
@@ -849,6 +889,7 @@ class DesktopPreferences implements PreferenceBackend {
     let accountAdvanced = false;
     if (account !== null) {
       account.revision = Math.max(account.revision, revision);
+      account.clearRevision = Math.max(account.clearRevision, revision);
       for (const key of ACCOUNT_PREFERENCE_KEYS) {
         const name = accountNameOf(key, account.accountId).name;
         if (clearCopy(this.copyOf(name), revision)) accountAdvanced = true;
@@ -897,6 +938,10 @@ class DesktopPreferences implements PreferenceBackend {
       return;
     }
     this.admission = admission;
+    const bound = this.account;
+    if (bound !== null && admission.accountId === bound.accountId) {
+      bound.admittedUnder = admission.admissionId;
+    }
     // A load asked under an older admission is never installed, whether or
     // not this window's identity has moved yet.
     if (
@@ -947,6 +992,10 @@ class DesktopPreferences implements PreferenceBackend {
     this.loadAccountIfDue();
   }
 
+  boundTarget(): AccountPreferenceTarget | null {
+    return this.target;
+  }
+
   installedAccount(): string | null {
     const account = this.account;
     return account === null || account.installedUnder === null
@@ -977,12 +1026,14 @@ class DesktopPreferences implements PreferenceBackend {
     copy.value = value;
     const admissionId = account.installedUnder;
     if (admissionId === null) return;
+    const clearRevision = account.clearRevision;
     this.send(name.name, copy, (requestId) =>
       this.bridge
         .setItem({
           requestId,
           id: accountIdOf(name),
           admissionId,
+          clearRevision,
           value: parsed,
         })
         .then((result) => result.record),
@@ -1022,12 +1073,14 @@ class DesktopPreferences implements PreferenceBackend {
     copy.value = serialize(next);
     const admissionId = account.installedUnder;
     if (admissionId === null) return;
+    const clearRevision = account.clearRevision;
     this.send(name.name, copy, (requestId) =>
       this.bridge
         .setPins({
           requestId,
           id: accountIdOf(name),
           admissionId,
+          clearRevision,
           version: pins.version,
           changes: pins.changes,
         })
@@ -1040,10 +1093,18 @@ class DesktopPreferences implements PreferenceBackend {
     for (const key of EMAIL_BUCKETED_ACCOUNT_KEYS) {
       adoptEmailBucket(key, target.accountId, target.legacyEmail);
     }
+    const admission = this.admission;
     this.account = {
       accountId: target.accountId,
       installedUnder: null,
       revision: this.clearedRevision,
+      clearRevision: this.clearedRevision,
+      admittedUnder:
+        admission !== null &&
+        admission.accountId === target.accountId &&
+        admission.admissionId > this.departedAdmission
+          ? admission.admissionId
+          : null,
     };
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
       this.copies.set(
@@ -1060,6 +1121,7 @@ class DesktopPreferences implements PreferenceBackend {
     const account = this.account;
     if (target === null || admission === null || account === null) return;
     if (admission.accountId !== target.accountId) return;
+    if (admission.admissionId <= this.departedAdmission) return;
     if (account.installedUnder === admission.admissionId) return;
     if (this.loading?.admissionId === admission.admissionId) return;
     const load: AccountLoad = {
@@ -1106,13 +1168,15 @@ class DesktopPreferences implements PreferenceBackend {
   ): void {
     const account = this.account;
     if (account === null || account.accountId !== load.accountId) return;
+    // A clear the records already reflect is no later reset of them.
+    const clearRevision = Math.max(result.clearRevision, this.clearedRevision);
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
       const name = accountNameOf(key, load.accountId).name;
       const record = Object.hasOwn(result.records, key)
         ? result.records[key]
         : undefined;
       if (record === undefined || result.revision < this.clearedRevision) {
-        this.copies.set(name, newCopy(null, this.clearedRevision));
+        this.copies.set(name, newCopy(null, clearRevision));
       } else {
         this.copies.set(
           name,
@@ -1122,6 +1186,7 @@ class DesktopPreferences implements PreferenceBackend {
     }
     account.installedUnder = result.admissionId;
     account.revision = Math.max(result.revision, this.clearedRevision);
+    account.clearRevision = clearRevision;
     for (const key of result.retiredKeys) {
       if (ACCOUNT_KEYS.has(key)) {
         removeFromLocalStorage(accountNameOf(key, load.accountId).name);
@@ -1134,6 +1199,10 @@ class DesktopPreferences implements PreferenceBackend {
   private dropAccount(): void {
     const account = this.account;
     if (account === null) return;
+    this.departedAdmission = Math.max(
+      this.departedAdmission,
+      account.admittedUnder ?? 0,
+    );
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
       this.copies.delete(accountNameOf(key, account.accountId).name);
     }
@@ -1298,21 +1367,31 @@ export async function openDesktopPreferences(
   // snapshot's revision drops the ones it already holds.
   const early: PreferenceChange[] = [];
   let preferences: DesktopPreferences | null = null;
-  const subscription = bridge.onChange((change) => {
-    if (preferences === null) {
-      early.push(change);
-    } else {
+  let memory: MemoryAccountPreferences | null = null;
+  bridge.onChange((change) => {
+    if (preferences !== null) {
       preferences.receive(change);
+    } else if (memory === null) {
+      early.push(change);
+    } else if (change.kind === "cleared") {
+      memory.receiveCleared(change.revision);
     }
   });
   let snapshot: PreferenceSnapshot;
   try {
     snapshot = await bridge.open({ requestId: newRequestId(), importReport });
   } catch (error) {
-    subscription.dispose();
     // Account records live only in the main process on the desktop: without
-    // it they run in memory for this window, never from Local Storage.
-    accountBackend = memoryAccountBackend(bridge);
+    // it they run in memory for this window, never from Local Storage, and
+    // a clear still reaches them.
+    const opened = memoryAccountPreferences(bridge);
+    memory = opened;
+    memoryAccountClear = opened.receiveCleared;
+    accountBackend = opened.backend;
+    for (const change of early) {
+      if (change.kind === "cleared") opened.receiveCleared(change.revision);
+    }
+    early.length = 0;
     console.error(
       "[preferences] could not open the desktop preferences; device preferences use Local Storage, account preferences stay in memory",
       error,
@@ -1362,24 +1441,33 @@ function desktopAccountBackend(
     bind: (target) => {
       preferences.bindAccount(target);
     },
+    boundTarget: () => preferences.boundTarget(),
     installedAccount: () => preferences.installedAccount(),
     servedByMainProcess: true,
   };
 }
 
+/** The desktop account backend when the device open failed, and how it hears a clear. */
+interface MemoryAccountPreferences {
+  readonly backend: AccountPreferenceBackend;
+  /** A clear's revision, from its own answer or its broadcast; each applies once. */
+  readonly receiveCleared: (revision: number) => void;
+}
+
 /**
- * The desktop account backend when the device open failed: the bound
- * account's stores run in memory and never install. A delete still removes
- * the Local Storage copy and is sent to the main process.
+ * The bound account's stores run in memory and never install. A delete still
+ * removes the Local Storage copy and is sent to the main process, and a clear
+ * still empties the memory and resets the stores.
  */
-function memoryAccountBackend(
+function memoryAccountPreferences(
   bridge: DesktopPreferenceBridge,
-): AccountPreferenceBackend {
-  let accountId: string | null = null;
+): MemoryAccountPreferences {
+  let target: AccountPreferenceTarget | null = null;
+  let clearedRevision = 0;
   const values = new Map<string, string>();
   const ownsName = (name: AccountName): boolean =>
-    accountId !== null && name.bucket === accountId;
-  return {
+    target !== null && name.bucket === target.accountId;
+  const backend: AccountPreferenceBackend = {
     getItem: (name) => {
       if (name.bucket === ANONYMOUS_BUCKET) {
         return window.localStorage.getItem(name.name);
@@ -1418,20 +1506,33 @@ function memoryAccountBackend(
       const next = withPins(current, pins);
       if (next !== null) values.set(name.name, JSON.stringify(next));
     },
-    bind: (target) => {
-      const next = target?.accountId ?? null;
-      if (next === accountId) return;
+    bind: (next) => {
+      const changed = (next?.accountId ?? null) !== (target?.accountId ?? null);
+      target = next;
+      if (!changed) return;
       values.clear();
-      accountId = next;
-      if (target !== null) {
+      if (next !== null) {
         for (const key of EMAIL_BUCKETED_ACCOUNT_KEYS) {
-          adoptEmailBucket(key, target.accountId, target.legacyEmail);
+          adoptEmailBucket(key, next.accountId, next.legacyEmail);
         }
       }
       notifyAccountListeners();
     },
+    boundTarget: () => target,
     installedAccount: () => null,
     servedByMainProcess: true,
+  };
+  return {
+    backend,
+    receiveCleared: (revision) => {
+      // The clearing window hears its clear twice: an edit between the two
+      // is newer than the clear and stays.
+      if (revision <= clearedRevision) return;
+      clearedRevision = revision;
+      values.clear();
+      if (target === null) return;
+      for (const listener of [...accountClearListeners]) listener();
+    },
   };
 }
 
@@ -1503,9 +1604,12 @@ export async function clearDesktopPreferences(): Promise<void> {
   const result = await desktopBridge.clear({ requestId });
   // The broadcast says the same, but this window's copy must not wait on it:
   // the steps after this one run before the broadcast need arrive. A window
-  // whose open failed has no copy, only Local Storage, which the sweep empties.
+  // whose open failed has no device copy, only Local Storage, which the sweep
+  // empties; its account memory is emptied here.
   if (backend instanceof DesktopPreferences) {
     backend.receive({ kind: "cleared", requestId, revision: result.revision });
+  } else if (memoryAccountClear !== null) {
+    memoryAccountClear(result.revision);
   }
 }
 

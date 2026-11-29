@@ -3,6 +3,10 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
+  migrateOnRead,
+  type PersistMigration,
+} from "@/lib/persist/migrate-on-read";
+import {
   DEFAULT_ARRANGEMENT,
   type LayoutArrangement,
 } from "@/lib/layout/layout-arrangement";
@@ -112,9 +116,8 @@ const LAYOUT_PERSIST_KEY = persistKey(STORE_KEYS.layout);
  *
  * - 0: no layout record at all. Not a version anyone wrote: it is what the
  *   storage reads for a missing record (`layoutStorage`), so a fresh install
- *   and an install from before
- *   the layout store take the same migrate-and-write-back path as everyone
- *   else, rather than an implicit fallback. Which of the two it is, the
+ *   and an install from before the layout store take the same translation as
+ *   everyone else, rather than an implicit fallback. Which of the two it is, the
  *   legacy records tell (`legacyRecordsPresent`).
  * - 1: desktop-v1.4.0's record, `{ statusBar, composer }`.
  * - 7: desktop-v1.5.0 to v1.5.3: this store's shape without
@@ -170,9 +173,9 @@ const EARLIER_INSTALL_ARRANGEMENT: Pick<
 const EARLIER_INSTALL_OVERRIDES = { railFileTree: { shown: "shown" } };
 
 /**
- * A launch that finds no layout record at all reads version 0, so zustand's
- * own `migrate` translates it and writes the result back: the same one-shot
- * path every stored version takes, which is why no "carry done" flag exists.
+ * A launch that finds no layout record at all reads version 0, so it takes
+ * the same translation every stored version takes, which is why no "carry
+ * done" flag exists.
  *
  * It is a read, never a write: a record that exists, whatever it holds, is
  * left for `migrate` to read, and nothing written here can stand in for a
@@ -181,9 +184,8 @@ const EARLIER_INSTALL_OVERRIDES = { railFileTree: { shown: "shown" } };
  * (a reset, a delete) is gone, and rebuilding it from the legacy records
  * this launch captured would bring back what was cleared.
  *
- * On the desktop the migrated result is not written back either: zustand
- * writes it in the same task as the read, and that write would replace a
- * record another window saved meanwhile. The first real edit writes.
+ * The translation is never written back (`migrateOnRead`): the first real
+ * edit writes.
  */
 const MISSING_LAYOUT_RECORD = JSON.stringify({
   state: {},
@@ -191,7 +193,6 @@ const MISSING_LAYOUT_RECORD = JSON.stringify({
 });
 
 let layoutRecordRead = false;
-let migratedWriteDropped = false;
 
 const layoutStorage = {
   getItem: (key: string): string | null => {
@@ -199,27 +200,20 @@ const layoutStorage = {
     const first = !layoutRecordRead;
     layoutRecordRead = true;
     if (record !== null || !first) return record;
-    if (!preferenceStorage.servesFromLocalStorage(key)) {
-      // Hydration reads, migrates and writes synchronously; a write in a
-      // later task is an edit.
-      migratedWriteDropped = true;
-      queueMicrotask(() => {
-        migratedWriteDropped = false;
-      });
-    }
     return MISSING_LAYOUT_RECORD;
   },
   setItem: (key: string, value: string): void => {
-    if (migratedWriteDropped) {
-      migratedWriteDropped = false;
-      return;
-    }
     preferenceStorage.setItem(key, value);
   },
   removeItem: (key: string): void => {
     preferenceStorage.removeItem(key);
   },
 };
+
+const LAYOUT_MIGRATION = {
+  version: LAYOUT_PERSIST_VERSION,
+  migrate: migrateLayoutPersistedState,
+} satisfies PersistMigration;
 
 export const useLayoutStore = create<LayoutStoreState>()(
   persist(
@@ -262,9 +256,10 @@ export const useLayoutStore = create<LayoutStoreState>()(
     }),
     {
       ...basePersistOptions(LAYOUT_PERSIST_KEY),
-      version: LAYOUT_PERSIST_VERSION,
-      migrate: migrateLayoutPersistedState,
-      storage: createJSONStorage(() => layoutStorage),
+      ...LAYOUT_MIGRATION,
+      storage: createJSONStorage(() =>
+        migrateOnRead(layoutStorage, LAYOUT_MIGRATION),
+      ),
       // Field by field against the defaults, like every resolver in this app:
       // a corrupt arrangement cannot reach the values, and a value union this
       // build no longer has cannot reach a render path.

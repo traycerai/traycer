@@ -13,6 +13,7 @@ import {
 } from "@/lib/persist/preference-storage";
 
 const THEME_KEY = "traycer-gui-app:theme-library";
+const PR_PANEL_KEY = "traycer-gui-app:pr-panel";
 const THEME_ID = "routed-theme";
 
 const storeLoaders = import.meta.glob<Record<string, unknown>>(
@@ -88,6 +89,7 @@ function routingSnapshot(): PreferenceSnapshot {
   return {
     requestId: "routing",
     revision: 1,
+    clearRevision: 0,
     records,
     localStorageKeys: [],
     retiredKeys: [],
@@ -96,9 +98,9 @@ function routingSnapshot(): PreferenceSnapshot {
 
 class RecordingBridge implements DesktopPreferenceBridge {
   readonly writes: BridgeWrite[] = [];
+  opened: PreferenceSnapshot = routingSnapshot();
 
-  open: DesktopPreferenceBridge["open"] = () =>
-    Promise.resolve(routingSnapshot());
+  open: DesktopPreferenceBridge["open"] = () => Promise.resolve(this.opened);
 
   setItem: DesktopPreferenceBridge["setItem"] = (request) => {
     this.writes.push({
@@ -376,5 +378,28 @@ describe("desktop preference routing", () => {
     expect(deviceProbeErrors(results)).toEqual([]);
     expect(memberSentinels(results)).toEqual([]);
     expect(localStorageDrift()).toEqual([]);
+  });
+
+  it("translates an older device record without writing until a real edit", async () => {
+    const bridge = new RecordingBridge();
+    bridge.opened = {
+      ...bridge.opened,
+      records: {
+        ...bridge.opened.records,
+        [PR_PANEL_KEY]: {
+          value: { state: { openOnly: false }, version: 1 },
+          revision: 2,
+        },
+      },
+    };
+    await openDesktopPreferences(bridge);
+
+    const { usePrPanelStore } = await import("@/stores/epics/pr-panel-store");
+    await usePrPanelStore.persist.rehydrate();
+    expect(usePrPanelStore.getState().stateFilter).toBe("all");
+    expect(bridge.writes).toEqual([]);
+
+    usePrPanelStore.getState().setStateFilter("merged");
+    expect(bridge.writes).toEqual([{ key: PR_PANEL_KEY, probe: null }]);
   });
 });

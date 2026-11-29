@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { GithubMentionRepository } from "@traycer/protocol/host/mention-schemas";
-import { GithubMentionFiltersPersistLifecycleBridge } from "@/providers/github-mention-filters-persist-lifecycle-bridge";
+import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useGithubMentionFilterStore } from "@/stores/composer/github-mention-filter-store";
 import type { GithubMentionFilter } from "@/lib/composer/mentions/github-mention-rows";
@@ -88,7 +88,7 @@ function persistSnapshot(
   );
 }
 
-describe("<GithubMentionFiltersPersistLifecycleBridge />", () => {
+describe("<AccountPreferencesGate />", () => {
   beforeEach(() => {
     window.localStorage.clear();
     resetAuth("signed-out", null);
@@ -109,9 +109,9 @@ describe("<GithubMentionFiltersPersistLifecycleBridge />", () => {
     resetAuth("signed-in", ALICE_EMAIL);
 
     render(
-      <GithubMentionFiltersPersistLifecycleBridge>
+      <AccountPreferencesGate>
         <div />
-      </GithubMentionFiltersPersistLifecycleBridge>,
+      </AccountPreferencesGate>,
     );
 
     await waitFor(() => {
@@ -129,9 +129,9 @@ describe("<GithubMentionFiltersPersistLifecycleBridge />", () => {
     persistSnapshot(BOB_ID, BOB_FILTERS);
 
     render(
-      <GithubMentionFiltersPersistLifecycleBridge>
+      <AccountPreferencesGate>
         <div />
-      </GithubMentionFiltersPersistLifecycleBridge>,
+      </AccountPreferencesGate>,
     );
 
     act(() => {
@@ -166,9 +166,9 @@ describe("<GithubMentionFiltersPersistLifecycleBridge />", () => {
     );
 
     render(
-      <GithubMentionFiltersPersistLifecycleBridge>
+      <AccountPreferencesGate>
         <div />
-      </GithubMentionFiltersPersistLifecycleBridge>,
+      </AccountPreferencesGate>,
     );
 
     act(() => {

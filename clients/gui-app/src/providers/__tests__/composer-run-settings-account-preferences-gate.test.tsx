@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import { ComposerRunSettingsPersistLifecycleBridge } from "@/providers/composer-run-settings-persist-lifecycle-bridge";
+import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { composerRunSettingsKey } from "@/lib/persist";
@@ -104,7 +104,7 @@ function persistHostBucketSnapshot(
   );
 }
 
-describe("<ComposerRunSettingsPersistLifecycleBridge />", () => {
+describe("<AccountPreferencesGate />", () => {
   beforeEach(() => {
     window.localStorage.clear();
     resetAuth("signed-out", null);
@@ -126,9 +126,9 @@ describe("<ComposerRunSettingsPersistLifecycleBridge />", () => {
     resetAuth("signed-in", ALICE_EMAIL);
 
     render(
-      <ComposerRunSettingsPersistLifecycleBridge>
+      <AccountPreferencesGate>
         <div />
-      </ComposerRunSettingsPersistLifecycleBridge>,
+      </AccountPreferencesGate>,
     );
 
     await waitFor(() => {
@@ -146,9 +146,9 @@ describe("<ComposerRunSettingsPersistLifecycleBridge />", () => {
     persistSnapshot(BOB_ID, BOB_SETTINGS);
 
     render(
-      <ComposerRunSettingsPersistLifecycleBridge>
+      <AccountPreferencesGate>
         <div />
-      </ComposerRunSettingsPersistLifecycleBridge>,
+      </AccountPreferencesGate>,
     );
 
     act(() => {
@@ -182,9 +182,9 @@ describe("<ComposerRunSettingsPersistLifecycleBridge />", () => {
     persistHostBucketSnapshot(ALICE_ID, HOST_ID, ALICE_SETTINGS);
 
     render(
-      <ComposerRunSettingsPersistLifecycleBridge>
+      <AccountPreferencesGate>
         <div />
-      </ComposerRunSettingsPersistLifecycleBridge>,
+      </AccountPreferencesGate>,
     );
 
     act(() => {
@@ -225,9 +225,9 @@ describe("<ComposerRunSettingsPersistLifecycleBridge />", () => {
     );
 
     render(
-      <ComposerRunSettingsPersistLifecycleBridge>
+      <AccountPreferencesGate>
         <div />
-      </ComposerRunSettingsPersistLifecycleBridge>,
+      </AccountPreferencesGate>,
     );
 
     act(() => {

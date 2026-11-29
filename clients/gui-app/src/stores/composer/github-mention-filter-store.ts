@@ -90,8 +90,8 @@ export const useGithubMentionFilterStore = create<GithubMentionFilterStore>()(
       },
     }),
     {
-      // Anonymous bucket until the lifecycle bridge retargets to the
-      // signed-in identity; see GithubMentionFiltersPersistLifecycleBridge.
+      // Anonymous bucket until the account preference edge retargets to the
+      // signed-in identity; see `account-preference-edge.ts`.
       ...basePersistOptions(githubMentionFiltersKey(null)),
       storage: createJSONStorage(() => accountPreferenceStorage),
       // Task-keyed rows persist; the landing composer's do not. Its filter is

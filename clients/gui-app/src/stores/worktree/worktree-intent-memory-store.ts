@@ -2,6 +2,10 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { accountPreferenceStorage } from "@/lib/persist/preference-storage";
 import {
+  migrateOnRead,
+  type PersistMigration,
+} from "@/lib/persist/migrate-on-read";
+import {
   worktreeFolderIntentSchema,
   worktreeIntentSchema,
   type WorktreeFolderIntent,
@@ -169,6 +173,12 @@ export function selectRememberedEpicIntent(
     : null;
 }
 
+const WORKTREE_INTENT_MIGRATION = {
+  version: 2,
+  migrate: (persisted: unknown) =>
+    migrateWorktreeIntentMemoryPersistedState(persisted),
+} satisfies PersistMigration;
+
 export const useWorktreeIntentMemoryStore = create<WorktreeIntentMemoryStore>()(
   persist(
     (set, get) => ({
@@ -296,15 +306,15 @@ export const useWorktreeIntentMemoryStore = create<WorktreeIntentMemoryStore>()(
     }),
     {
       ...basePersistOptions(worktreeIntentMemoryKey(null)),
-      version: 2,
-      storage: createJSONStorage(() => accountPreferenceStorage),
+      ...WORKTREE_INTENT_MIGRATION,
+      storage: createJSONStorage(() =>
+        migrateOnRead(accountPreferenceStorage, WORKTREE_INTENT_MIGRATION),
+      ),
       partialize: (state) => ({
         byHost: state.byHost,
         legacyFolderIntentByPath: state.legacyFolderIntentByPath,
         legacyEpicIntentByEpicId: state.legacyEpicIntentByEpicId,
       }),
-      migrate: (persisted) =>
-        migrateWorktreeIntentMemoryPersistedState(persisted),
       // Defensive re-derivation on every rehydration (mirrors
       // `workspace-folders-store.ts`): every bucket, and every entry in it, is
       // validated from raw JSON and re-capped regardless of shape. `migrate`

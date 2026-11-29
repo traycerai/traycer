@@ -2,6 +2,10 @@ import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-in
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { accountPreferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  migrateOnRead,
+  type PersistMigration,
+} from "@/lib/persist/migrate-on-read";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatRunSettingsSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import { cappedByUpdatedAt } from "@/lib/bounded-record";
@@ -238,6 +242,12 @@ export function migrateComposerRunSettingsPersistedState(
   };
 }
 
+const RUN_SETTINGS_MIGRATION = {
+  version: 2,
+  migrate: (persisted: unknown) =>
+    migrateComposerRunSettingsPersistedState(persisted),
+} satisfies PersistMigration;
+
 export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
   persist(
     (set, get) => ({
@@ -363,16 +373,16 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
     }),
     {
       ...basePersistOptions(composerRunSettingsKey(null)),
-      version: 2,
-      storage: createJSONStorage(() => accountPreferenceStorage),
+      ...RUN_SETTINGS_MIGRATION,
+      storage: createJSONStorage(() =>
+        migrateOnRead(accountPreferenceStorage, RUN_SETTINGS_MIGRATION),
+      ),
       partialize: (state) => ({
         globalLastRunSettingsByHostId: state.globalLastRunSettingsByHostId,
         epicRunSettingsByEpicHost: state.epicRunSettingsByEpicHost,
         legacyGlobalLastRunSettings: state.legacyGlobalLastRunSettings,
         legacyEpicRunSettingsByEpicId: state.legacyEpicRunSettingsByEpicId,
       }),
-      migrate: (persisted) =>
-        migrateComposerRunSettingsPersistedState(persisted),
     },
   ),
 );

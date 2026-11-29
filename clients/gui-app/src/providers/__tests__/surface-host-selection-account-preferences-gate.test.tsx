@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { SurfaceHostSelectionPersistLifecycleBridge } from "@/providers/surface-host-selection-persist-lifecycle-bridge";
+import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { gitDiffPanelSurfaceKey } from "@/stores/host/surface-host-selection-store";
@@ -50,7 +50,7 @@ function persistSnapshot(bucketIdentity: string | null, hostId: string): void {
   );
 }
 
-describe("<SurfaceHostSelectionPersistLifecycleBridge />", () => {
+describe("<AccountPreferencesGate />", () => {
   beforeEach(() => {
     window.localStorage.clear();
     resetAuth("signed-out", null);
@@ -68,9 +68,9 @@ describe("<SurfaceHostSelectionPersistLifecycleBridge />", () => {
     persistSnapshot(ALICE_ID, "host-alice");
 
     render(
-      <SurfaceHostSelectionPersistLifecycleBridge>
+      <AccountPreferencesGate>
         <div />
-      </SurfaceHostSelectionPersistLifecycleBridge>,
+      </AccountPreferencesGate>,
     );
 
     act(() => {
@@ -87,9 +87,9 @@ describe("<SurfaceHostSelectionPersistLifecycleBridge />", () => {
   it("wipes pins on sign-out", async () => {
     persistSnapshot(ALICE_ID, "host-alice");
     render(
-      <SurfaceHostSelectionPersistLifecycleBridge>
+      <AccountPreferencesGate>
         <div />
-      </SurfaceHostSelectionPersistLifecycleBridge>,
+      </AccountPreferencesGate>,
     );
     act(() => {
       resetAuth("signed-in", ALICE_EMAIL);
@@ -117,9 +117,9 @@ describe("<SurfaceHostSelectionPersistLifecycleBridge />", () => {
     persistSnapshot(BOB_ID, "host-bob");
 
     render(
-      <SurfaceHostSelectionPersistLifecycleBridge>
+      <AccountPreferencesGate>
         <div />
-      </SurfaceHostSelectionPersistLifecycleBridge>,
+      </AccountPreferencesGate>,
     );
 
     act(() => {

@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  migrateOnRead,
+  type PersistMigration,
+} from "@/lib/persist/migrate-on-read";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import type { TaskRepoIdentifier } from "@traycer/protocol/host/epic/unary-schemas";
 import {
@@ -69,6 +73,16 @@ export function selectWorkspaceFoldersBucket(
   }
   return state.byHost[hostId];
 }
+
+// v1 -> v2: the flat selection is partitioned into per-host buckets by each
+// row's existing `hostId` stamp; null-stamped rows (pre-stamping legacy) are
+// dropped - they cannot be attributed to a host, and keeping them in every
+// bucket would recreate the cross-host leak this migration exists to fix.
+const WORKSPACE_FOLDERS_MIGRATION = {
+  version: 2,
+  migrate: (persisted: unknown) =>
+    migrateWorkspaceFoldersPersistedState(persisted),
+} satisfies PersistMigration;
 
 export const useWorkspaceFoldersStore = create<WorkspaceFoldersStore>()(
   persist(
@@ -140,14 +154,10 @@ export const useWorkspaceFoldersStore = create<WorkspaceFoldersStore>()(
     }),
     {
       ...basePersistOptions(persistKey(STORE_KEYS.workspaceFolders)),
-      storage: createJSONStorage(() => preferenceStorage),
-      version: 2,
-      // v1 -> v2: the flat selection is partitioned into per-host buckets by
-      // each row's existing `hostId` stamp; null-stamped rows (pre-stamping
-      // legacy) are dropped - they cannot be attributed to a host, and
-      // keeping them in every bucket would recreate the cross-host leak this
-      // migration exists to fix.
-      migrate: (persisted) => migrateWorkspaceFoldersPersistedState(persisted),
+      ...WORKSPACE_FOLDERS_MIGRATION,
+      storage: createJSONStorage(() =>
+        migrateOnRead(preferenceStorage, WORKSPACE_FOLDERS_MIGRATION),
+      ),
       // Defensive re-derivation on every rehydration (mirrors
       // `landing-draft-store.ts`'s `merge`): every bucket - and every field
       // in it - is validated from raw JSON regardless of shape, so an

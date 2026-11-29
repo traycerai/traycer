@@ -96,10 +96,14 @@ export interface DesktopStateOpenRequest {
  *   as today.
  * - `retiredKeys`: keys whose move is on disk. Only these may be deleted from
  *   Local Storage.
+ * - `clearRevision`: the revision of the newest accepted clear this launch,
+ *   or 0 before any. A window opened after a clear never hears its broadcast,
+ *   so it starts from this.
  */
 export interface DesktopStateSnapshot {
   readonly requestId: string;
   readonly revision: number;
+  readonly clearRevision: number;
   readonly records: Readonly<Record<string, DesktopStateRecord>>;
   readonly localStorageKeys: readonly string[];
   readonly retiredKeys: readonly string[];
@@ -131,7 +135,8 @@ export interface DesktopStateLoadAccountRequest {
  *   the account under `admissionId`. `revision` is the main process's
  *   revision when it answered: a change no newer is already in `records`.
  *   `retiredKeys` names the keys whose bucket's move is on disk: only these
- *   may be deleted from Local Storage.
+ *   may be deleted from Local Storage. `clearRevision` is the newest accepted
+ *   clear the records already reflect; `revision` never stands in for it.
  * - `stale`: the admission is no longer current, or names another account;
  *   `admission` is the current one.
  */
@@ -142,6 +147,7 @@ export type DesktopStateLoadAccountResult =
       readonly admissionId: number;
       readonly accountId: string;
       readonly revision: number;
+      readonly clearRevision: number;
       readonly records: Readonly<Record<string, DesktopStateRecord>>;
       readonly retiredKeys: readonly string[];
     }
@@ -153,13 +159,18 @@ export type DesktopStateLoadAccountResult =
 
 /**
  * Sent beside every write a window makes (`setItem`, `saveConfirmed` and the
- * member operations): the admission an account record's copy was installed
- * under, or `null` for a device record. The main process refuses an account
- * write whose admission is not the window's current one, so a copy from a
- * previous admission can never write.
+ * member operations), both `null` for a device record:
+ *
+ * - `admissionId`: the admission an account record's copy was installed
+ *   under. An account write whose admission is not the window's current one
+ *   is refused, so a copy from a previous admission can never write.
+ * - `clearRevision`: the newest clear that copy reflects. An account write
+ *   older than the newest accepted clear is refused, so a copy read before a
+ *   clear can never bring cleared records back.
  */
 export interface DesktopStateWriteAdmission {
   readonly admissionId: number | null;
+  readonly clearRevision: number | null;
 }
 
 export interface DesktopStateSetItemRequest {

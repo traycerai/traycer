@@ -2,6 +2,10 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  migrateOnRead,
+  type PersistMigration,
+} from "@/lib/persist/migrate-on-read";
 
 export interface GitPanelEpicState {
   readonly selectedRepo: GitPanelSelectedRepo | null;
@@ -146,6 +150,11 @@ export function migrateGitPanelPersistedState(
   };
 }
 
+const GIT_PANEL_MIGRATION = {
+  version: 2,
+  migrate: (persisted: unknown) => migrateGitPanelPersistedState(persisted),
+} satisfies PersistMigration;
+
 export const useGitPanelStore = create<GitPanelStore>()(
   persist(
     (set) => ({
@@ -207,8 +216,10 @@ export const useGitPanelStore = create<GitPanelStore>()(
       // v2 renamed the persisted per-epic selection `selectedWorktree` ->
       // `selectedRepo` (and retyped it); bump + migrate so a v1 blob is rebuilt
       // rather than rehydrating an entry whose `selectedRepo` is `undefined`.
-      version: 2,
-      storage: createJSONStorage(() => preferenceStorage),
+      ...GIT_PANEL_MIGRATION,
+      storage: createJSONStorage(() =>
+        migrateOnRead(preferenceStorage, GIT_PANEL_MIGRATION),
+      ),
       partialize: (state) => ({
         stateByEpicId: Object.entries(state.stateByEpicId).reduce<
           Record<string, unknown>
@@ -217,7 +228,6 @@ export const useGitPanelStore = create<GitPanelStore>()(
           return acc;
         }, {}),
       }),
-      migrate: (persisted) => migrateGitPanelPersistedState(persisted),
     },
   ),
 );
