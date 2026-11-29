@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   BROWSER_CDP_V23_COMMAND_KINDS,
-  browserCdpResultSchema,
   browserCdpCommandSchema,
   browserSessionsClientFrameSchema,
   browserSessionsServerFrameSchema,

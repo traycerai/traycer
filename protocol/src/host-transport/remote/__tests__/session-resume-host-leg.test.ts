@@ -1233,9 +1233,6 @@ describe("RemoteSession host-leg resume", () => {
     expect(
       fixture.session.getMethodSchemaVersion("loopbackTunnel.open"),
     ).toEqual({ major: 1, minor: 0 });
-    expect(fixture.publishedStreamVersions.has("loopbackTunnel.open")).toBe(
-      true,
-    );
     expect(fixture.publishedStreamVersions.get("loopbackTunnel.open")).toEqual({
       major: 1,
       minor: 0,
