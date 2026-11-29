@@ -19,7 +19,10 @@ import {
   idleAndRestingLine,
   state,
 } from "./sandbox-shape-sheet.test-fixtures";
-import { renderSheet, renderSheetWithInitialShape } from "./sandbox-shape-sheet.test-render";
+import {
+  renderSheet,
+  renderSheetWithInitialShape,
+} from "./sandbox-shape-sheet.test-render";
 import { renderWithQueryClient } from "@/components/composer/__tests__/composer-query-wrapper";
 import { SandboxShapeSheet } from "@/components/hosts/sandbox-shape-sheet";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
@@ -54,12 +57,12 @@ describe("<SandboxShapeSheet />", () => {
     },
   ])(
     "shows no readiness while the query is $name, though it still holds a sentence",
-    ({ state }) => {
+    ({ state: readinessQueryState }) => {
       state.catalogueInUse = servedReadiness({
         warm: 2,
         coldCreateMeasuredMs: SERVED_MS,
       });
-      state.readinessState = state;
+      state.readinessState = readinessQueryState;
       renderSheet(vi.fn());
       expect(screen.queryByTestId("sandbox-shape-sheet-readiness")).toBeNull();
     },
@@ -662,5 +665,4 @@ describe("<SandboxShapeSheet />", () => {
       diskMb: 50 * GIB,
     });
   });
-
 });

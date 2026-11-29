@@ -12,9 +12,7 @@ import {
   autoSizingListedNoRatesCatalogue,
   autoSizingScalarNoRatesCatalogue,
 } from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
-import type {
-  StageSize,
-} from "@/lib/sandboxes/sandbox-stage-model";
+import type { StageSize } from "@/lib/sandboxes/sandbox-stage-model";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type {
   SandboxCatalogue,
@@ -32,7 +30,6 @@ import {
   CHANGE_LABEL,
   idleAndRestingLine,
 } from "@/lib/sandboxes/sandbox-strings";
-
 
 export const WINDOWS_SANDBOX_LIMITATION =
   "Windows sandboxes have no desktop or Computer Use.";
@@ -95,7 +92,6 @@ export function catalogueWithShapes(): SandboxCatalogue {
   const [provider] = CATALOGUE.providers;
   return { providers: [{ ...provider, shapes: LADDER }] };
 }
-
 
 export function mixedLadderCatalogue(
   fixedDiskGb: number,
@@ -168,27 +164,25 @@ export function growingWithFixedSiblingCatalogue(input: {
 
 export const SERVED_MS = servedMinutes(7);
 
-  /** This file's provider carrying the readiness and duration a server would serve. */
+/** This file's provider carrying the readiness and duration a server would serve. */
 export function servedReadiness(input: {
-    readonly warm: number | null;
-    readonly coldCreateMeasuredMs: number | null | undefined;
-  }): SandboxCatalogue {
-    const [served] = readinessCatalogue(input).providers;
-    const [provider] = CATALOGUE.providers;
-    return {
-      providers: [
-        {
-          ...provider,
-          ...(served.coldCreateMeasuredMs === undefined
-            ? {}
-            : { coldCreateMeasuredMs: served.coldCreateMeasuredMs }),
-          readiness: served.readiness,
-        },
-      ],
-    };
-  }
-
-
+  readonly warm: number | null;
+  readonly coldCreateMeasuredMs: number | null | undefined;
+}): SandboxCatalogue {
+  const [served] = readinessCatalogue(input).providers;
+  const [provider] = CATALOGUE.providers;
+  return {
+    providers: [
+      {
+        ...provider,
+        ...(served.coldCreateMeasuredMs === undefined
+          ? {}
+          : { coldCreateMeasuredMs: served.coldCreateMeasuredMs }),
+        readiness: served.readiness,
+      },
+    ],
+  };
+}
 
 export {
   AUTO_SIZING_RUNGS,

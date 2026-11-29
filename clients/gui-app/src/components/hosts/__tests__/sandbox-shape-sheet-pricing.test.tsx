@@ -17,7 +17,10 @@ import {
   idleAndRestingLine,
   state,
 } from "./sandbox-shape-sheet.test-fixtures";
-import { renderSheet, renderSheetWithInitialShape } from "./sandbox-shape-sheet.test-render";
+import {
+  renderSheet,
+  renderSheetWithInitialShape,
+} from "./sandbox-shape-sheet.test-render";
 import { renderWithQueryClient } from "@/components/composer/__tests__/composer-query-wrapper";
 import { SandboxShapeSheet } from "@/components/hosts/sandbox-shape-sheet";
 import { fireEvent, screen, within } from "@testing-library/react";
@@ -358,5 +361,4 @@ describe("<SandboxShapeSheet />", () => {
       diskMb: 40 * GIB,
     });
   });
-
 });
