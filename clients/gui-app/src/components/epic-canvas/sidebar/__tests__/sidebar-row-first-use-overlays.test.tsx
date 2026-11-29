@@ -55,6 +55,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { LEAF_ROW } from "./cloud-chat-tree-entries";
 
 const overlayMounted = vi.hoisted(() => ({
   contextMenu: 0,
@@ -310,14 +311,6 @@ const ART_A = "ticket-a";
 const ART_B = "spec-b";
 const TITLE_ART_A = "Alpha ticket";
 const TOOLTIP_DELAY_MS = 150;
-/** A leaf row: no subagents beneath it, so nothing to expand. */
-const LEAF_ROW = {
-  hasChildren: false,
-  expanded: false,
-  expansionId: "leaf",
-  onToggleExpanded: () => undefined,
-} as const;
-
 /** Same summary the cloud-row suite already mounts. */
 const CLOUD_CHAT: CloudChatSummary = {
   identity: {

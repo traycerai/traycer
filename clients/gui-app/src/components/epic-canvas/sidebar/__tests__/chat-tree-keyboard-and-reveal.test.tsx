@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { userEvent } from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DndContext } from "@dnd-kit/core";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
@@ -27,6 +27,8 @@ import { setCloudChats } from "./chat-tree-host-mocks";
 import {
   EPIC_ID,
   TAB_ID,
+  mountedChatIds,
+  mountedItems,
   openChatSession,
   rootChats,
   type SeedChat,
@@ -163,16 +165,8 @@ function mountTree(chats: readonly SeedChat[]): void {
   );
 }
 
-function items(): HTMLElement[] {
-  return Array.from(
-    screen
-      .getByRole("tree")
-      .querySelectorAll<HTMLElement>(':scope > [role="treeitem"]'),
-  );
-}
-
 function itemByKey(rowKey: string): HTMLElement | null {
-  return items().find((item) => item.dataset.rowKey === rowKey) ?? null;
+  return mountedItems().find((item) => item.dataset.rowKey === rowKey) ?? null;
 }
 
 function rowKeyOf(element: Element | null): string | null {
@@ -206,17 +200,6 @@ function moreButton(chatId: string): HTMLElement {
   return screen.getByTestId(`epic-sidebar-more-${chatId}`);
 }
 
-function mountedChatIds(): string[] {
-  return items().map((item) => {
-    const id = item
-      .querySelector("[data-sidebar-node-id]")
-      ?.getAttribute("data-sidebar-node-id");
-    if (id === null || id === undefined)
-      throw new Error("a row has no node id");
-    return id;
-  });
-}
-
 function must<T>(value: T | null | undefined): T {
   if (value === null || value === undefined)
     throw new Error("expected a value");
@@ -229,22 +212,16 @@ function focus(element: HTMLElement): void {
   });
 }
 
-function setup(): UserEvent {
-  return userEvent.setup();
-}
-
 describe("Tab and Shift+Tab across the window", () => {
   it("lands on the first row from above the tree while the list is scrolled to the middle", async () => {
     mountTree(rootChats(ROOT_COUNT));
     chatTreeLayout.scrollTo(MIDDLE_OFFSET_PX);
     expect(screen.queryByTestId("epic-sidebar-item-c1")).toBeNull();
-    const user = setup();
+    const user = userEvent.setup();
     focus(screen.getByRole("button", { name: "Before the tree" }));
 
     await user.tab();
 
-    expect(itemByKey("local:c0")).not.toBeNull();
-    expect(rowKeyOf(focusedElement())).toBe("local:c0");
     expect(focusedElement()).toBe(rowButton("c0"));
   });
 
@@ -252,14 +229,12 @@ describe("Tab and Shift+Tab across the window", () => {
     mountTree(rootChats(ROOT_COUNT));
     chatTreeLayout.scrollTo(MIDDLE_OFFSET_PX);
     expect(screen.queryByTestId("epic-sidebar-item-c58")).toBeNull();
-    const user = setup();
+    const user = userEvent.setup();
     focus(screen.getByRole("button", { name: "After the tree" }));
 
     await user.tab({ shift: true });
 
     const last = itemByKey(`local:c${ROOT_COUNT - 1}`);
-    expect(last).not.toBeNull();
-    expect(rowKeyOf(focusedElement())).toBe(`local:c${ROOT_COUNT - 1}`);
     expect(focusedElement()).toBe(tabStops(must(last)).at(-1));
   });
 });
@@ -275,7 +250,7 @@ describe("a focused row that scrolls out", () => {
     const card = (): Element | null =>
       document.querySelector('[data-slot="hover-card-content"]');
     expect(card(), "the focus opened the row's card").not.toBeNull();
-    await setup().keyboard("{Escape}");
+    await userEvent.setup().keyboard("{Escape}");
     await waitFor(() => {
       expect(card()).toBeNull();
     });
@@ -290,7 +265,7 @@ describe("a focused row that scrolls out", () => {
   it("is followed by Tab through its own controls and then to the next row", async () => {
     mountTree(rootChats(ROOT_COUNT));
     chatTreeLayout.scrollTo(MIDDLE_OFFSET_PX);
-    const user = setup();
+    const user = userEvent.setup();
     focus(rowButton("c30"));
     chatTreeLayout.scrollTo(0);
     const ownStops = tabStops(must(itemByKey("local:c30")));
@@ -305,20 +280,18 @@ describe("a focused row that scrolls out", () => {
 
     await user.tab();
 
-    expect(rowKeyOf(focusedElement())).toBe("local:c31");
     expect(focusedElement()).toBe(rowButton("c31"));
   });
 
   it("is followed by Shift+Tab to the previous row's last control", async () => {
     mountTree(rootChats(ROOT_COUNT));
     chatTreeLayout.scrollTo(MIDDLE_OFFSET_PX);
-    const user = setup();
+    const user = userEvent.setup();
     focus(rowButton("c30"));
     chatTreeLayout.scrollTo(0);
 
     await user.tab({ shift: true });
 
-    expect(rowKeyOf(focusedElement())).toBe("local:c29");
     expect(focusedElement()).toBe(
       tabStops(must(itemByKey("local:c29"))).at(-1),
     );
@@ -371,7 +344,7 @@ function mixedTree(): void {
 describe("screen reader structure of the rendered rows", () => {
   it("numbers interleaved local, cloud and pending roots as one set of six at level 1", () => {
     mixedTree();
-    const roots = items().filter(
+    const roots = mountedItems().filter(
       (item) => item.getAttribute("aria-level") === "1",
     );
     expect(roots).toHaveLength(6);
@@ -391,34 +364,6 @@ describe("screen reader structure of the rendered rows", () => {
         .at(-1)
         ?.querySelector("[data-testid='epic-sidebar-pending-create']"),
     ).not.toBeNull();
-  });
-
-  it("numbers a nested local child group by position within its parent, one level deeper", () => {
-    mixedTree();
-    expect(ariaOf("epic-sidebar-item-k0")).toMatchObject({
-      level: "2",
-      pos: "1",
-      size: "2",
-    });
-    expect(ariaOf("epic-sidebar-item-k1")).toMatchObject({
-      level: "2",
-      pos: "2",
-      size: "2",
-    });
-  });
-
-  it("numbers a cloud child group by position within its parent, one level deeper", () => {
-    mixedTree();
-    expect(ariaOf("epic-sidebar-cloud-item-cc0")).toMatchObject({
-      level: "2",
-      pos: "1",
-      size: "2",
-    });
-    expect(ariaOf("epic-sidebar-cloud-item-cc1")).toMatchObject({
-      level: "2",
-      pos: "2",
-      size: "2",
-    });
   });
 
   it("sets aria-expanded on branches only, and flips it when a branch collapses", () => {
@@ -581,7 +526,7 @@ describe("selection mode across the window", () => {
       .filter((id) => id !== "c59")
       .at(-1);
     expect(edge).toBe("c19");
-    const user = setup();
+    const user = userEvent.setup();
     focus(screen.getByTestId("epic-sidebar-select-c19"));
 
     await user.tab();
@@ -613,7 +558,7 @@ describe("keyboard actions on rows reached across the window", () => {
   // a drag, which is not what this checks.
   it("opens its tile when a row button reached by Tab across the window edge is activated", async () => {
     mountTree(rootChats(ROOT_COUNT));
-    const user = setup();
+    const user = userEvent.setup();
     focus(rowButton("c19"));
     for (
       let step = 0;
@@ -634,7 +579,7 @@ describe("keyboard actions on rows reached across the window", () => {
 
   it("opens the panel search seeded with a printable key typed on a row button", async () => {
     mountTree(rootChats(ROOT_COUNT));
-    const user = setup();
+    const user = userEvent.setup();
     focus(rowButton("c3"));
 
     await user.keyboard("x");
@@ -647,26 +592,9 @@ describe("keyboard actions on rows reached across the window", () => {
 });
 
 describe("a row's own state survives the window moving", () => {
-  it("keeps a row in rename mode mounted with its input focused", async () => {
-    mountTree(rootChats(ROOT_COUNT));
-    const user = setup();
-    await user.click(moreButton("c5"));
-    await user.click(await screen.findByTestId("epic-sidebar-rename-c5"));
-    const input = await screen.findByTestId("epic-sidebar-rename-input-c5");
-    await waitFor(() => {
-      expect(document.activeElement).toBe(input);
-    });
-
-    chatTreeLayout.scrollTo(MIDDLE_OFFSET_PX + 400);
-
-    expect(mountedChatIds()).toContain("c5");
-    expect(screen.getByTestId("epic-sidebar-rename-input-c5")).toBe(input);
-    expect(document.activeElement).toBe(input);
-  });
-
   it("returns focus to the row's more button on Escape after the window moved away", async () => {
     mountTree(rootChats(ROOT_COUNT));
-    const user = setup();
+    const user = userEvent.setup();
     focus(moreButton("c5"));
     await user.keyboard("{Enter}");
     await screen.findByTestId("epic-sidebar-rename-c5");

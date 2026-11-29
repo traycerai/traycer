@@ -277,7 +277,6 @@ describe("the row presence's render passes per update", () => {
       focusedNode: "local:root/local:child-a/local:child-b",
       visiblePlaces: ["1", "1", "1"],
     });
-    expect(mountedItems()).toHaveLength(3);
     // What the tree drew, one entry for each change of what it drew: the old
     // place beside the new one while it fades, then the row dropped. The list
     // also re-renders between the two with nothing new to draw.

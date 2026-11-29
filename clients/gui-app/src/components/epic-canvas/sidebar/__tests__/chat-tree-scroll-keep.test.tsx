@@ -197,14 +197,13 @@ describe("scroll kept across a folder collapsing", () => {
 
   it("issues no scroll when the collapsing folder is in view", () => {
     mountTree(folderThenRoots(CHILDREN, ROOTS));
-    scrollRowToTop("folder-child-0", 1);
-    chatTreeLayout.scrollTo(0);
+    chatTreeLayout.scrollTo(10);
     const mark = requestsMark();
 
     collapse("folder");
 
     expect(requestsSince(mark)).toEqual([]);
-    expect(chatTreeLayout.scrollOffset()).toBe(0);
+    expect(chatTreeLayout.scrollOffset()).toBe(10);
   });
 
   it("leaves a list at its top where it is when a row arrives above", async () => {

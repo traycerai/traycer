@@ -1,27 +1,20 @@
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { EpicTreeIndex } from "@/lib/epic-selectors";
-import {
-  sortNodeIdsWithClock,
-  type NodeComparator,
-  type NodeSortClock,
-} from "@/lib/epic-sort";
+import type { NodeComparator, NodeSortClock } from "@/lib/epic-sort";
 import type {
   UnifiedChatEntry,
   UnifiedCloudChatEntry,
 } from "@/lib/chats/unified-chat-list";
+import { filterPanelChildIds } from "@/components/epic-canvas/sidebar/epic-sidebar-filter";
+import type { SidebarTreeFilterFn } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
 
 /**
  * The chat tree as the flat list of rows it draws, in the order it draws them.
  *
- * The sidebar used to render the tree recursively - a row's `<li>` held a
- * `<ul role="group">` of its children - which mounted every row of the task at
- * once. The virtual list renders a window of THIS list instead, so the list has
- * to say everything the nesting used to: which rows are drawn (a collapsed
- * branch draws none of its descendants), in which order, how deep, and where
- * each row sits in the group it would have been a child of.
- *
- * It is the same tree the recursive rendering drew, built from the same inputs
- * by the same rules - see {@link flattenChatTreeRows}.
+ * The virtual list renders a window of this list, so the list says everything
+ * a nested tree would: which rows are drawn (a collapsed branch draws none of
+ * its descendants), in which order, how deep, and where each row sits in the
+ * group of its parent's children - see {@link flattenChatTreeRows}.
  */
 interface ChatTreeRowBase {
   /**
@@ -112,8 +105,6 @@ function localChildSegment(nodeId: string): string {
   return `local:${nodeId}`;
 }
 
-type TreeFilterFn = (type: string | null | undefined) => boolean;
-
 export interface FlattenChatTreeRowsInput {
   /**
    * The interleaved root list (`mergeChatListEntries`): local roots and cloud
@@ -128,7 +119,7 @@ export interface FlattenChatTreeRowsInput {
    * hiding); `null` when nothing narrows the tree.
    */
   readonly visibleIds: ReadonlySet<string> | null;
-  readonly treeFilter: TreeFilterFn;
+  readonly treeFilter: SidebarTreeFilterFn;
   readonly comparator: NodeComparator | null;
   readonly clock: NodeSortClock | null;
 }
@@ -147,20 +138,17 @@ interface RowPlacement {
 }
 
 /**
- * The rows the chat tree draws, in preorder.
- *
- * Each group is what the recursive rendering put in that `<ul>`:
+ * The rows the chat tree draws, in preorder. Each group:
  *
  * - The root group is `listEntries` - local roots and cloud rows in their one
  *   interleaved order - followed by the pending-create rows.
  * - A local row's children are its children in the tree that pass the panel's
  *   node-kind filter and visibility, sorted by the panel's comparator and
- *   clock, exactly as the row's own `useFilteredPanelChildIds` listed them.
+ *   clock (`filterPanelChildIds`).
  * - A cloud row's children are its `children` entries.
  *
  * A branch's children are listed only while it is expanded. A local root the
- * tree no longer holds, or whose kind the panel does not draw, draws nothing -
- * the row component returned `null` for it.
+ * tree no longer holds, or whose kind the panel does not draw, draws no row.
  */
 export function flattenChatTreeRows(
   input: FlattenChatTreeRowsInput,
@@ -169,23 +157,14 @@ export function flattenChatTreeRows(
 
   const visibleLocalChildIds = (nodeId: string): readonly string[] => {
     if (!Object.hasOwn(tree.childrenByParent, nodeId)) return [];
-    const childIds = tree.childrenByParent[nodeId];
-    if (childIds.length === 0) return childIds;
-    const filtered = childIds.filter((childId) => {
-      if (!Object.hasOwn(tree.nodeById, childId)) return false;
-      if (!input.treeFilter(tree.nodeById[childId].type)) return false;
-      return input.visibleIds === null || input.visibleIds.has(childId);
-    });
-    return sortNodeIdsWithClock(
-      filtered,
+    return filterPanelChildIds(
+      tree.childrenByParent[nodeId],
       tree.nodeById,
-      input.comparator,
-      input.clock,
+      input,
     );
   };
 
-  // `ancestors` guards a malformed parent cycle: the recursive rendering
-  // would never have finished one, and a list must not either.
+  // `ancestors` guards a malformed parent cycle, which would never finish.
   const planLocal = (
     nodeId: string,
     at: RowPlacement,
