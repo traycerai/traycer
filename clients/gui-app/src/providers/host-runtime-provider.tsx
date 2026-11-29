@@ -673,6 +673,25 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
       queryClient,
     ]);
 
+    // A frozen window's failures describe the freeze, not its hosts, so the
+    // window's kernel holds them back while it sleeps (`noteSuspended`). An
+    // audio interruption is not the window sleeping.
+    useEffect(() => {
+      const kernel = acquireRendererSelectionKernel(
+        runnerHost.selectionAuthority,
+      );
+      const suspended = runnerHost.onSystemSuspended((cause) => {
+        if (cause !== "interrupted") kernel.noteSuspended();
+      });
+      const resumed = runnerHost.onSystemResumed(() => {
+        kernel.noteResumed();
+      });
+      return () => {
+        suspended.dispose();
+        resumed.dispose();
+      };
+    }, [runnerHost]);
+
     useEffect(() => {
       authorityRegistryDisposalGeneration.current += 1;
       return () => {

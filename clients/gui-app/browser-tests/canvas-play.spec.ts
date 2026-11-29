@@ -413,27 +413,31 @@ test.describe("the stage around a zoom gesture", () => {
           height: rect.height,
         };
       };
-      const before = { flow: box(flow), grid: box(grid) };
+      const pane = document.querySelector(".react-flow__pane");
+      if (pane === null) throw new Error("the canvas has no pane");
+      const flowBox = box(flow);
+      const before = { pane: box(pane), grid: box(grid) };
       for (let frame = 0; frame < 4; frame += 1) {
         flow.dispatchEvent(
           new WheelEvent("wheel", {
             deltaY: 120,
             ctrlKey: true,
-            clientX: before.flow.x + 300,
-            clientY: before.flow.y + 200,
+            clientX: flowBox.x + 300,
+            clientY: flowBox.y + 200,
             bubbles: true,
             cancelable: true,
           }),
         );
         await new Promise((resolve) => requestAnimationFrame(resolve));
       }
-      return { before, during: { flow: box(flow), grid: box(grid) } };
+      return { before, during: { pane: box(pane), grid: box(grid) } };
     });
 
-    // The gesture is scaling everything drawn in canvas coordinates...
-    expect(held.during.flow.width).toBeLessThan(held.before.flow.width * 0.8);
-    // ...and the backdrop still covers exactly what it covered: no edge of
-    // the shrinking layer shows against the stage.
+    // The gesture is scaling the boards, through React Flow's pane...
+    expect(held.during.pane.width).toBeLessThan(held.before.pane.width * 0.8);
+    // ...and the backdrop still covers exactly what it covered: React Flow's
+    // own box is never transformed, so no edge of anything shrinking shows
+    // against the stage.
     for (const side of ["x", "y", "width", "height"] as const)
       expect(
         Math.abs(held.during.grid[side] - held.before.grid[side]),
@@ -497,8 +501,8 @@ test.describe("a two-finger pinch on the canvas", () => {
     const paneBox = await pane.boundingBox();
     if (paneBox === null) throw new Error("the canvas pane has no box");
     const viewport = page.locator(".react-flow__viewport");
-    // The layer around React Flow is the one the pinch scales.
-    const zoomLayer = page.locator(".react-flow").locator("xpath=..");
+    // React Flow's pane, which holds the boards, is what the pinch scales.
+    const zoomLayer = page.locator(".react-flow__pane");
     const viewportScale = (): Promise<number> =>
       viewport.evaluate((element) => new DOMMatrix(element.style.transform).a);
     const layerTransform = (): Promise<string> =>
@@ -512,11 +516,11 @@ test.describe("a two-finger pinch on the canvas", () => {
     // under it. A read from here instead would race the quiet that ends the
     // gesture: on a loaded runner the zoom can be drawn before the read lands.
     const layerPaints = await page.evaluateHandle(() => {
-      const layer = document.querySelector(".react-flow")?.parentElement;
+      const layer = document.querySelector<HTMLElement>(".react-flow__pane");
       const drawn = document.querySelector<HTMLElement>(
         ".react-flow__viewport",
       );
-      if (layer === null || layer === undefined || drawn === null)
+      if (layer === null || drawn === null)
         throw new Error("the canvas has no zoom layer");
       const paints: { layer: string; viewport: string }[] = [];
       new MutationObserver(() =>
@@ -556,7 +560,7 @@ test.describe("a two-finger pinch on the canvas", () => {
       await nextFrames(page, 1);
     }
 
-    // The pinch was drawn by scaling the layer, over the viewport React Flow
+    // The pinch was drawn by scaling the pane, over the viewport React Flow
     // already had: it had been handed nothing new.
     await expect.poll(firstScaledPaint).toBe(viewportBefore);
 
@@ -568,6 +572,87 @@ test.describe("a two-finger pinch on the canvas", () => {
     const grewBy = (await viewportScale()) / scaleBefore;
     expect(grewBy).toBeGreaterThan((endHalfGap / startHalfGap) * 0.9);
     expect(grewBy).toBeLessThan((endHalfGap / startHalfGap) * 1.1);
+  });
+
+  // React Flow measures each finger against its own box, so a pinch that
+  // shifts that box misplaces every following move: the canvas zig-zags and
+  // drifts off the point between the fingers while the scale stays right.
+  test("keeps the canvas point between the fingers under them on every move", async ({
+    page,
+  }) => {
+    await open(page);
+    const flow = page.getByRole("application", { name: "Canvas workspace" });
+    const boardA = page.locator('iframe[title="A"]');
+    const flowBefore = await flow.boundingBox();
+    if (flowBefore === null) throw new Error("the canvas has no box");
+
+    // Far from the canvas's top-left corner: a finger measured against a
+    // shifted box lands further off the further it is from that corner.
+    const startMid = {
+      x: flowBefore.x + 700,
+      y: flowBefore.y + flowBefore.height - 120,
+    };
+    const startHalfGap = 40;
+    const endHalfGap = 100;
+    const steps = 8;
+    // The midpoint drifts as the fingers spread, as it does in a hand.
+    const drift = { x: 4, y: -3 };
+    const cdp = await page.context().newCDPSession(page);
+    const touchesAt = (step: number) => {
+      const mid = {
+        x: startMid.x + drift.x * step,
+        y: startMid.y + drift.y * step,
+      };
+      const halfGap =
+        startHalfGap + ((endHalfGap - startHalfGap) * step) / steps;
+      return {
+        mid,
+        gap: 2 * halfGap,
+        touchPoints: [
+          { x: mid.x - halfGap, y: mid.y, id: 1 },
+          { x: mid.x + halfGap, y: mid.y, id: 2 },
+        ],
+      };
+    };
+
+    const start = touchesAt(0);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: start.touchPoints,
+    });
+    const boxBefore = await boardA.boundingBox();
+    if (boxBefore === null) throw new Error("board A has no box");
+    try {
+      for (let step = 1; step <= steps; step += 1) {
+        const now = touchesAt(step);
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: now.touchPoints,
+        });
+        await nextFrames(page, 1);
+
+        // Zooming about the fingers: the canvas point that was under the
+        // starting midpoint is under the current one.
+        const ratio = now.gap / start.gap;
+        const box = await boardA.boundingBox();
+        if (box === null) throw new Error("board A has no box");
+        expect(box.x).toBeCloseTo(
+          now.mid.x + (boxBefore.x - start.mid.x) * ratio,
+          0,
+        );
+        expect(box.y).toBeCloseTo(
+          now.mid.y + (boxBefore.y - start.mid.y) * ratio,
+          0,
+        );
+        // The box React Flow measures the fingers against stays put.
+        expect(await flow.boundingBox()).toEqual(flowBefore);
+      }
+    } finally {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+    }
   });
 });
 

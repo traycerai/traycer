@@ -1,4 +1,10 @@
 import {
+  requestWindowReload,
+  respondToWindowReload,
+  setWindowReloadDialogAvailable,
+  setWindowReloadDirty,
+} from "../menu/window-reload-controller";
+import {
   readApplicationMenuSnapshot,
   executeApplicationMenuItem,
 } from "../menu/application-menu-snapshot";
@@ -16,6 +22,28 @@ import { cssPixelsToWindowDips } from "../windows/css-pixel-scale";
  * The native popup entry point remains available to existing desktop callers.
  */
 export function registerMenuIpc(bridge: RunnerIpcBridge): void {
+  // Record the document verdict and UI availability as independent facts.
+  bridge.handleSync(RunnerHostInvoke.menuExecuteItem, (event, fact) => {
+    if (typeof fact === "object" && fact !== null && "kind" in fact) {
+      if (
+        fact.kind === "windowReloadDirty" &&
+        "dirty" in fact &&
+        typeof fact.dirty === "boolean"
+      ) {
+        setWindowReloadDirty(event.sender, fact.dirty);
+        return null;
+      }
+      if (
+        fact.kind === "windowReloadDialogAvailable" &&
+        "available" in fact &&
+        typeof fact.available === "boolean"
+      ) {
+        setWindowReloadDialogAvailable(event.sender, fact.available);
+        return null;
+      }
+    }
+    throw new Error("Invalid window reload fact");
+  });
   bridge.handleInvoke(RunnerHostInvoke.menuGetSnapshot, (event) => {
     if (process.platform !== "win32" && process.platform !== "linux")
       return { revision: 0, menus: [] };
@@ -24,6 +52,41 @@ export function registerMenuIpc(bridge: RunnerIpcBridge): void {
   bridge.handleInvoke(
     RunnerHostInvoke.menuExecuteItem,
     (event, revision: unknown, itemId: unknown) => {
+      if (
+        typeof revision === "object" &&
+        revision !== null &&
+        "kind" in revision
+      ) {
+        if (
+          revision.kind === "requestWindowReload" &&
+          "ignoreCache" in revision &&
+          typeof revision.ignoreCache === "boolean"
+        ) {
+          const window = BrowserWindow.fromWebContents(event.sender);
+          const windowId = bridge.resolveSenderWindowId(event);
+          if (window !== null && windowId !== null && !window.isDestroyed()) {
+            requestWindowReload(window, windowId, revision.ignoreCache);
+          }
+          return;
+        }
+        if (
+          revision.kind === "windowReloadDecision" &&
+          "requestId" in revision &&
+          typeof revision.requestId === "string" &&
+          "decision" in revision &&
+          (revision.decision === "confirm" ||
+            revision.decision === "cancel" ||
+            revision.decision === "unavailable")
+        ) {
+          respondToWindowReload(
+            event.sender,
+            revision.requestId,
+            revision.decision,
+          );
+          return;
+        }
+        throw new Error("Invalid window reload request");
+      }
       if (process.platform !== "win32" && process.platform !== "linux") return;
       if (
         typeof revision !== "number" ||

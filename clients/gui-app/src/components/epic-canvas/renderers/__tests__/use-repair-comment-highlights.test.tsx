@@ -50,7 +50,12 @@ interface BodyStoreState {
 }
 
 interface BodyThreadQueryReadResult {
-  readonly data: { readonly threads: readonly CommentThreadWire[] } | undefined;
+  readonly data:
+    | {
+        readonly threads: readonly CommentThreadWire[];
+        readonly requestedAt: number;
+      }
+    | undefined;
   readonly dataUpdatedAt: number;
   readonly isSuccess: boolean;
   readonly isStale: boolean;
@@ -138,6 +143,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   };
 });
 vi.mock("@/providers/use-open-epic-handle", () => ({
+  useMaybeOpenEpicHandle: () => bodyFixture.residentStore,
   useOpenEpicHandle: () => ({
     store: bodyFixture.residentStore?.store ?? bodyFixture.store,
     epicId: EPIC_ID,
@@ -154,9 +160,16 @@ vi.mock("@/hooks/comments/use-lane-comment-threads", async (importOriginal) => {
     useEpicLaneCommentThreadsDroppedAt: () => bodyFixture.laneDroppedAt,
   };
 });
-vi.mock("@/hooks/comments/use-epic-comment-threads", () => ({
-  useEpicCommentThreadsForClient: () => bodyFixture.query,
-}));
+vi.mock("@/hooks/comments/use-epic-comment-threads", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/comments/use-epic-comment-threads")
+    >();
+  return {
+    ...actual,
+    useEpicCommentThreadsForClient: () => bodyFixture.query,
+  };
+});
 vi.mock("@/components/comments", () => ({
   FloatingDraftPopover: () => null,
   ThreadAnchorHoverPopover: () => null,
@@ -1004,7 +1017,7 @@ describe("repairing saved comment highlights", () => {
       expect(deferredReads.refetch).not.toHaveBeenCalled();
 
       bodyFixture.query = {
-        data: { threads: [] },
+        data: { threads: [], requestedAt: 2 },
         dataUpdatedAt: 2,
         isSuccess: true,
         isStale: true,
@@ -1054,7 +1067,7 @@ describe("repairing saved comment highlights", () => {
 
       const successfulRead = deferredReads.pending[1];
       bodyFixture.query = {
-        data: { threads: [item] },
+        data: { threads: [item], requestedAt: 3 },
         dataUpdatedAt: 3,
         isSuccess: true,
         isStale: false,
@@ -1072,7 +1085,7 @@ describe("repairing saved comment highlights", () => {
       );
       await act(async () => {
         successfulRead.resolve({
-          data: { threads: [item] },
+          data: { threads: [item], requestedAt: 3 },
           dataUpdatedAt: 3,
           isSuccess: true,
           isStale: false,
@@ -1122,7 +1135,7 @@ describe("repairing saved comment highlights", () => {
       collaboration.doc.on("update", recordUpdate);
 
       bodyFixture.query = {
-        data: { threads: [item] },
+        data: { threads: [item], requestedAt: 2 },
         dataUpdatedAt: 2,
         isSuccess: true,
         isStale: false,
@@ -1171,7 +1184,7 @@ describe("repairing saved comment highlights", () => {
       artifactRooms: { readOnlyByArtifactId: {} },
     }));
     bodyFixture.query = {
-      data: { threads: [staleItem] },
+      data: { threads: [staleItem], requestedAt: 2 },
       dataUpdatedAt: 2,
       isSuccess: true,
       isStale: true,
@@ -1196,7 +1209,7 @@ describe("repairing saved comment highlights", () => {
       bodyFixture.laneDroppedAt = null;
       bodyFixture.threads = [{ ...staleItem, resolved: true }, liveItem];
       bodyFixture.query = {
-        data: { threads: [staleItem] },
+        data: { threads: [staleItem], requestedAt: 3 },
         dataUpdatedAt: 3,
         isSuccess: true,
         isStale: false,
@@ -1217,7 +1230,7 @@ describe("repairing saved comment highlights", () => {
       const pendingRead = deferredReads.pending[0];
       await act(async () => {
         pendingRead.resolve({
-          data: { threads: [staleItem] },
+          data: { threads: [staleItem], requestedAt: 3 },
           dataUpdatedAt: 3,
           isSuccess: true,
           isStale: false,
@@ -1257,7 +1270,7 @@ describe("repairing saved comment highlights", () => {
       artifactRooms: { readOnlyByArtifactId: {} },
     }));
     bodyFixture.query = {
-      data: { threads: [staleItem] },
+      data: { threads: [staleItem], requestedAt: 2 },
       dataUpdatedAt: 2,
       isSuccess: true,
       isStale: true,
@@ -1280,7 +1293,7 @@ describe("repairing saved comment highlights", () => {
 
       const updatedItem = { ...staleItem, resolved: true };
       bodyFixture.query = {
-        data: { threads: [updatedItem] },
+        data: { threads: [updatedItem], requestedAt: 3 },
         dataUpdatedAt: 3,
         isSuccess: true,
         isStale: false,
@@ -1301,7 +1314,7 @@ describe("repairing saved comment highlights", () => {
       const pendingRead = deferredReads.pending[0];
       await act(async () => {
         pendingRead.resolve({
-          data: { threads: [staleItem] },
+          data: { threads: [staleItem], requestedAt: 3 },
           dataUpdatedAt: 3,
           isSuccess: true,
           isStale: false,

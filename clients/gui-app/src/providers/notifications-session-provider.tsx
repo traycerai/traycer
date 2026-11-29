@@ -1080,13 +1080,15 @@ function NotificationsSessionBody(
     clearNotificationIndicatorCaches(queryClient);
   }, [queryClient]);
 
-  // Cloud rows are a relay-session snapshot, not a durable replica. A lost
-  // binding or replacement stream client starts a new ownership epoch and
-  // stays non-authoritative while the new relay connects and delivers its own
-  // snapshot.
-  const resetCloudRelayOwnership = useCallback((): void => {
-    resetCloudRelaySession();
-  }, [resetCloudRelaySession]);
+  // A lost binding or a replacement stream client for the same account starts
+  // a new relay session: a new ownership epoch, non-authoritative until its
+  // own snapshot lands. The rows on screen stay until that snapshot replaces
+  // them, so a reconnect neither blanks the list nor rebuilds it piece by
+  // piece.
+  const retainCloudRelayRows = useCallback((): void => {
+    useCloudNotificationsStore.getState().retainRowsForNewSession();
+    resetCloudEntityReadDriver();
+  }, []);
 
   /**
    * Reconcile the open lanes with the CLOUD VERDICT.
@@ -1592,21 +1594,10 @@ function NotificationsSessionBody(
     ],
   );
 
-  // Two independent ways the replica goes stale across a serving-host move,
-  // each needing its own ref because neither sees the other's case:
-  //
-  //  - CLIENT SWAP (both sides non-null): the serving host respawned at a
-  //    fresh endpoint, so it is a NEW host process with new notification
-  //    state - the old rows must not survive into it.
-  //  - HOST SWITCH ACROSS A DISCONNECT (A -> null -> B): the disconnect
-  //    already nulled `previousStreamClientRef`, so the client comparison
-  //    sees nothing. `previousServingHostIdRef` is updated only on a non-null
-  //    host, so it still spans the gap (the cloud-only composition included).
-  //    A -> null -> A stays a reconnect (rows and cursors are preserved, the
-  //    re-landed snapshot refreshes them); A -> null -> B resets before B's
-  //    stream opens, or B's snapshot would land on A's stale rows for one
-  //    render.
-  const resetReplicaOnServingHostMove = useCallback(
+  // The last non-null host identifies the departed slice across a disconnect.
+  // A new stream client for that same host replaces its rows on the first
+  // snapshot, so the rows stay visible during the reconnect.
+  const reconcileServingHostMove = useCallback(
     (
       priorStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null,
     ): void => {
@@ -1614,18 +1605,26 @@ function NotificationsSessionBody(
       if (servingHostId !== null) {
         previousServingHostIdRef.current = servingHostId;
       }
-      const clientSwapped =
-        priorStreamClient !== null && priorStreamClient !== servingStreamClient;
-      const hostSwitchedAcrossDisconnect =
-        priorServingHostId !== null && priorServingHostId !== servingHostId;
-      if (!clientSwapped && !hostSwitchedAcrossDisconnect) return;
-      tearDown();
-      // Across a switch the departed slice is the PRIOR host; a client swap
-      // keeps the same host id, so that slice is the one being replaced.
-      const departedHostId = priorServingHostId ?? servingHostId;
-      if (departedHostId !== null) resetHostReplica(departedHostId);
+      if (priorServingHostId !== null && priorServingHostId !== servingHostId) {
+        tearDown();
+        resetHostReplica(priorServingHostId);
+      } else if (
+        priorStreamClient !== null &&
+        priorStreamClient !== servingStreamClient
+      ) {
+        tearDown();
+        markHostReplicaDisconnected();
+        retainCloudRelayRows();
+      }
     },
-    [servingHostId, servingStreamClient, tearDown, resetHostReplica],
+    [
+      servingHostId,
+      servingStreamClient,
+      tearDown,
+      resetHostReplica,
+      markHostReplicaDisconnected,
+      retainCloudRelayRows,
+    ],
   );
 
   // Auth identity transitions own the replica-reset responsibility: sign-out
@@ -1696,11 +1695,11 @@ function NotificationsSessionBody(
     // case where both sides are non-null.
     if (servingHostId === null && !cloudOnly) {
       tearDown();
-      resetCloudRelayOwnership();
+      retainCloudRelayRows();
       markHostReplicaDisconnected();
       return;
     }
-    resetReplicaOnServingHostMove(priorStreamClient);
+    reconcileServingHostMove(priorStreamClient);
     // The mode this pass DECIDES on. A rebuilt stream client reports every
     // method's support as `unknown` until its handshake lands, so the raw
     // negotiation reads `local` for a beat even when the same cloud-capable
@@ -1751,8 +1750,8 @@ function NotificationsSessionBody(
     // A replaced stream client under the SAME host + user (the app-wide
     // liveness rebuild after the client was closed underneath the provider)
     // closes the old client's sessions, so both notification streams must
-    // rebind to the new client. The identity did not change, so the replica
-    // is kept - the re-landed snapshot merges into the same doc.
+    // rebind to the new client. The identity did not change, so every replica
+    // is kept until the re-landed snapshots replace it.
     // Evaluated twice on purpose, not hoisted: the second read must see the
     // effect of the `tearDown()` immediately below it.
     const openStreams = [
@@ -1770,7 +1769,7 @@ function NotificationsSessionBody(
           openedCloudFeedClientRef.current !== cloudFeedStreamClient))
     ) {
       tearDown();
-      resetCloudRelayOwnership();
+      retainCloudRelayRows();
     }
     if (!anyStreamOpen(openStreams)) {
       openForCurrentUser(settledFeedMode, isSignedIn);
@@ -1796,9 +1795,9 @@ function NotificationsSessionBody(
     cloudOnly,
     tearDown,
     settleCloudVerdictEdge,
-    resetReplicaOnServingHostMove,
+    reconcileServingHostMove,
     resetHostProjection,
-    resetCloudRelayOwnership,
+    retainCloudRelayRows,
     resetCloudRelaySession,
     markHostReplicaDisconnected,
     openForCurrentUser,
