@@ -282,9 +282,11 @@ export function deleteComposerDraftRow(
     readonly draftId: string;
     readonly ownerHostId: string | null;
     readonly foreign: boolean;
+    readonly servingHostId?: string | null;
   },
   client: DraftClient,
 ): DraftRowDeleteOutcome {
+  const routeHostId = row.servingHostId ?? row.ownerHostId;
   const before = readComposerDraftSnapshot(row.chatId);
   const store = useComposerDraftStore.getState();
   store.clearDraft(row.chatId);
@@ -295,7 +297,7 @@ export function deleteComposerDraftRow(
   store.fenceAndDetachSubmittedDraft(
     row.chatId,
     row.draftId,
-    row.foreign ? null : row.ownerHostId,
+    row.foreign ? null : routeHostId,
   );
   // Undo may restore only this cleared buffer, never a later edit.
   const cleared = readComposerDraftSnapshot(row.chatId);
@@ -306,10 +308,12 @@ export function deleteComposerDraftRow(
         restoreComposerDraft(row.chatId, before, row.ownerHostId, client);
         return true;
       };
-  if (row.ownerHostId === null) return { deleted: true, undo };
+  if (routeHostId === null) return { deleted: true, undo };
   if (row.foreign) {
-    store.recordPendingSubmittedDraftRetract(row.draftId, row.ownerHostId);
-    if (client !== null) {
+    store.recordPendingSubmittedDraftRetract(row.draftId, routeHostId);
+    if (hasDraftMirrorSession(routeHostId)) {
+      void retrySubmittedDraftDelete(row.draftId);
+    } else if (client !== null) {
       settleComposerDelete(
         client.request("drafts.retract", { draftId: row.draftId }),
         row.draftId,
@@ -317,7 +321,7 @@ export function deleteComposerDraftRow(
     }
     return { deleted: true, undo };
   }
-  if (hasDraftMirrorSession(row.ownerHostId)) {
+  if (hasDraftMirrorSession(routeHostId)) {
     // A mounted session is preferred for the same reason a landing delete
     // prefers one: it serializes the tombstone behind this host's in-flight
     // upserts. The receipt this fence recorded is what it acts on.

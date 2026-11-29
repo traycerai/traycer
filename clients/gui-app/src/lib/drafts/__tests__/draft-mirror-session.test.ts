@@ -1732,7 +1732,7 @@ describe("DraftMirrorSession", () => {
       applyDelete: () => undefined,
       collectDirtyWrites: (hostId) =>
         Promise.resolve(
-          collectLandingDirtyWrites(hostId).map(({ draft }) => ({
+          collectLandingDirtyWrites(hostId, undefined).map(({ draft }) => ({
             generation: draft.generation,
             write: composerDraftWrite({
               draftId: draft.id,

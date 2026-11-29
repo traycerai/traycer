@@ -1,0 +1,116 @@
+import { useState, useSyncExternalStore } from "react";
+import { ArrowLeft, Copy } from "lucide-react";
+import { ComposerPromptEditor } from "@/components/chat/composer/composer-prompt-editor";
+import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { canEditOrdinaryDraftThroughPool } from "@/lib/drafts/draft-capability";
+import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
+import {
+  isPoolDraftEditRefused,
+  subscribeDraftMirrorSessions,
+} from "@/lib/drafts/draft-mirror-coordinator";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+
+type ChatDraftRow = Extract<DraftInventoryRow, { kind: "chat" }>;
+
+const ignore = (): void => undefined;
+
+export function DraftsChatDetail({
+  row,
+  sourceChip,
+  onBack,
+  onCopy,
+}: {
+  readonly row: ChatDraftRow;
+  readonly sourceChip: string | null;
+  readonly onBack: () => void;
+  readonly onCopy: (row: ChatDraftRow) => void;
+}) {
+  const [pickerStore] = useState(createComposerPickerStore);
+  const owner = useHostDirectoryEntry(row.ownerHostId);
+  const draft = useComposerDraftStore((state) => {
+    const current = state.drafts[row.chatId];
+    return current?.draftId === row.id &&
+      current.ownerHostId === row.ownerHostId
+      ? current
+      : undefined;
+  });
+  const readRefusal = () => isPoolDraftEditRefused(row.id, row.ownerHostId);
+  const refused = useSyncExternalStore(
+    subscribeDraftMirrorSessions,
+    readRefusal,
+    readRefusal,
+  );
+  const editable =
+    draft !== undefined &&
+    canEditOrdinaryDraftThroughPool(owner?.version ?? null) &&
+    !refused;
+  const content = draft?.content ?? row.content;
+
+  return (
+    <>
+      <DialogHeader className="flex-row items-center gap-2">
+        <DialogTitle>
+          <Button type="button" variant="link" size="sm" onClick={onBack}>
+            <ArrowLeft aria-hidden />
+            Drafts
+          </Button>
+        </DialogTitle>
+        {sourceChip === null ? null : (
+          <Badge variant="muted">{sourceChip}</Badge>
+        )}
+      </DialogHeader>
+      <div className="min-h-0 flex-1 overflow-y-auto rounded-md border border-border p-3">
+        <ComposerPromptEditor
+          key={draft?.resetEpoch}
+          ariaLabel="Draft"
+          initialContent={content}
+          initialSelection={draft?.selection ?? null}
+          pickerStore={pickerStore}
+          placeholder=""
+          editorClassName="min-h-[min(35dvh,15rem)] max-h-none"
+          stabilizeImageAttachmentCaret={false}
+          isActive
+          disabled={!editable}
+          slashProviderId={null}
+          hasPastedImageBytes={null}
+          ingestPastedComposerImages={null}
+          onDocumentChange={(next, selection) => {
+            const state = useComposerDraftStore.getState();
+            const current = state.drafts[row.chatId];
+            if (
+              editable &&
+              current?.draftId === row.id &&
+              current.ownerHostId === row.ownerHostId
+            ) {
+              state.setSnapshot(row.chatId, next, selection);
+            }
+          }}
+          onSelectionChange={ignore}
+          onSubmit={null}
+          onPaste={ignore}
+          onDragOver={ignore}
+          onDrop={(event) => event.preventDefault()}
+          onKeyDown={undefined}
+          interceptKeyDown={null}
+          onFocus={ignore}
+          onBlur={ignore}
+          onEditorReady={null}
+        />
+      </div>
+      <div className="flex justify-end">
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => onCopy({ ...row, content })}
+        >
+          <Copy aria-hidden />
+          Copy
+        </Button>
+      </div>
+    </>
+  );
+}

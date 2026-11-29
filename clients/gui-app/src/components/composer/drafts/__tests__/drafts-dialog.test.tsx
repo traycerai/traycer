@@ -1,7 +1,19 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { MIN_HOST_VERSION_FOR_ORDINARY_DRAFT_POOL_EDIT } from "@traycer/protocol/host/drafts/index";
+import {
+  applyComposerHostDocument,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
 import { DraftsDialog } from "@/components/composer/drafts/drafts-dialog";
@@ -75,12 +87,31 @@ const inventoryMock = vi.hoisted(() => ({
   rows: [] as DraftInventoryRow[],
   calls: [] as Array<{ scope: unknown; filter: unknown }>,
   servingPeerHostId: null as string | null,
+  servedDraftId: null as string | null,
+  ownerVersion: null as string | null,
+  refused: false,
+  subscribers: new Set<() => void>(),
 }));
 vi.mock("@/hooks/drafts/use-draft-inventory", () => ({
   useDraftInventory: (scope: unknown, filter: unknown) => {
     inventoryMock.calls.push({ scope, filter });
     return inventoryMock.rows;
   },
+}));
+vi.mock("@/lib/drafts/draft-mirror-coordinator", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/drafts/draft-mirror-coordinator")
+  >()),
+  cloudDraftServingHostId: (id: string) =>
+    id === inventoryMock.servedDraftId ? POOL_HOST_ID : null,
+  isPoolDraftEditRefused: () => inventoryMock.refused,
+  subscribeDraftMirrorSessions: (listener: () => void) => {
+    inventoryMock.subscribers.add(listener);
+    return () => inventoryMock.subscribers.delete(listener);
+  },
+}));
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: () => ({ version: inventoryMock.ownerVersion }),
 }));
 vi.mock("@/lib/host/serving-decision", () => ({
   useServingPeerHostId: () => inventoryMock.servingPeerHostId,
@@ -99,6 +130,7 @@ const actionsMock = vi.hoisted(() => ({
   deleteRow: vi.fn<(row: DraftInventoryRow) => void>(),
 }));
 vi.mock("@/hooks/drafts/use-draft-inventory-actions", () => ({
+  recordDraftOpened: vi.fn(),
   useDraftInventoryActions: (hostId: string | null) => {
     actionsMock.calls.push({ hostId });
     return actionsMock;
@@ -110,6 +142,10 @@ beforeEach(() => {
   inventoryMock.rows = [];
   inventoryMock.calls = [];
   inventoryMock.servingPeerHostId = null;
+  inventoryMock.servedDraftId = null;
+  inventoryMock.ownerVersion = null;
+  inventoryMock.refused = false;
+  useComposerDraftStore.setState({ drafts: {} });
   actionsMock.calls = [];
   actionsMock.openRow.mockReset();
   actionsMock.copyRow.mockReset();
@@ -532,5 +568,113 @@ describe("<DraftsDialog />", () => {
 
     expect(requestWhenOpenRowRan).toBeNull();
     expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+  });
+});
+
+function publishChatDraft(row: ChatRow): void {
+  expect(
+    applyComposerHostDocument({
+      draftId: row.id,
+      ownerHostId: row.ownerHostId,
+      kind: "chat-composer",
+      target: { epicId: row.epicId, chatId: row.chatId, blockId: null },
+      revision: 0,
+      lastTouchedAt: row.lastTouchedAt,
+      workspace: null,
+      origin: "replica",
+      adoption: { state: "adopted", hostId: row.ownerHostId },
+      publication: {
+        status: "current",
+        lastPublishedAt: 1,
+        publishedRevision: 0,
+        halted: null,
+      },
+      supersedes: null,
+      portable: {
+        content: row.content,
+        selection: null,
+        runSettings: null,
+        composerMode: "chat",
+        closed: false,
+        blobHashes: [],
+      },
+    }),
+  ).toBe(true);
+  inventoryMock.rows = [row];
+  inventoryMock.servedDraftId = row.id;
+}
+
+describe("a chat draft served by the pool", () => {
+  it("opens inside Drafts with Copy but no Send, and Escape returns to the list", async () => {
+    publishChatDraft(chatRow({ id: "pool-copy-draft", foreign: true }));
+    inventoryMock.ownerVersion = "1.5.4";
+    const onClose = vi.fn();
+    renderDialog({ activeEpicId: null, onClose });
+    fireEvent.keyDown(searchBox(), { key: "Enter" });
+
+    const editor = await screen.findByRole("textbox", { name: "Draft" });
+    expect(editor.getAttribute("contenteditable")).toBe("false");
+    expect(editor.textContent).toBe("a chat draft");
+    expect(
+      screen.queryByRole("button", { name: /send|save|delete/i }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(actionsMock.copyRow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "pool-copy-draft",
+        content: typed("a chat draft"),
+      }),
+      "pointer",
+    );
+    fireEvent.keyDown(editor, { key: "Escape" });
+    expect(searchBox()).toBeTruthy();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(actionsMock.openRow).not.toHaveBeenCalled();
+  });
+
+  it("autosaves the same chat draft and keeps typed text when the cloud refuses editing", async () => {
+    const row = chatRow({ id: "pool-edit-draft", foreign: true });
+    publishChatDraft(row);
+    inventoryMock.ownerVersion = MIN_HOST_VERSION_FOR_ORDINARY_DRAFT_POOL_EDIT;
+    renderDialog({ activeEpicId: null, onClose: noop });
+    fireEvent.keyDown(searchBox(), { key: "Enter" });
+    const editor = await screen.findByRole("textbox", { name: "Draft" });
+    expect(editor.getAttribute("contenteditable")).toBe("true");
+
+    const user = userEvent.setup();
+    act(() => {
+      editor.focus();
+      const selection = document.getSelection();
+      const textNode = editor.querySelector("p")?.firstChild;
+      if (selection === null || textNode === undefined || textNode === null)
+        throw new Error("Draft editor selection is unavailable");
+      selection.collapse(textNode, textNode.textContent?.length ?? 0);
+    });
+    await user.keyboard(" edited");
+    await waitFor(() =>
+      expect(useComposerDraftStore.getState().drafts[row.chatId]).toMatchObject(
+        {
+          draftId: row.id,
+          content: typed("a chat draft edited"),
+        },
+      ),
+    );
+
+    act(() => {
+      inventoryMock.refused = true;
+      for (const listener of inventoryMock.subscribers) listener();
+    });
+    expect(editor.getAttribute("contenteditable")).toBe("false");
+    expect(editor.textContent).toBe("a chat draft edited");
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(actionsMock.copyRow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: useComposerDraftStore.getState().drafts[row.chatId]?.content,
+      }),
+      "pointer",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Drafts" }));
+    expect(searchBox()).toBeTruthy();
   });
 });

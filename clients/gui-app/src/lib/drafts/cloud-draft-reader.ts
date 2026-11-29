@@ -15,7 +15,10 @@ import {
   DRAFT_HEAD_DOCUMENT_CORRUPTION_MESSAGES,
   type DraftHeadDocumentCorruptionReason,
 } from "@traycer/protocol/persistence/draft/document";
-import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/schemas";
+import type {
+  DraftComposerHeadV11,
+  DraftHeadReaderRecord,
+} from "@traycer/protocol/persistence/draft/schemas";
 
 /**
  * Byte-pipe read of a published draft head. Same digest-before-parse
@@ -48,9 +51,13 @@ export type CloudDraftReadOutcome =
       readonly diagnostic: string;
     };
 
-export async function readCloudDraft(
+type VerifiedCloudDraftHead =
+  | { readonly kind: "ok"; readonly head: string }
+  | Exclude<CloudDraftReadOutcome, { readonly kind: "ok" }>;
+
+async function readVerifiedCloudDraftHead(
   options: ReadCloudDraftOptions,
-): Promise<CloudDraftReadOutcome> {
+): Promise<VerifiedCloudDraftHead> {
   const resolved = await options.port.resolveHead(options.identity);
   const { outcome } = resolved;
   if (outcome.status === "unpublished" || outcome.status === "missing") {
@@ -72,7 +79,15 @@ export async function readCloudDraft(
       diagnostic: `Head document hashes to ${documentDigest} but the row promises ${outcome.headSha256}`,
     };
   }
-  const decoded = decodeDraftHeadDocument(outcome.head);
+  return { kind: "ok", head: outcome.head };
+}
+
+export async function readCloudDraft(
+  options: ReadCloudDraftOptions,
+): Promise<CloudDraftReadOutcome> {
+  const verified = await readVerifiedCloudDraftHead(options);
+  if (verified.kind !== "ok") return verified;
+  const decoded = decodeDraftHeadDocument(verified.head);
   if (decoded.status === "corrupt") {
     if (decoded.reason === "schema-rejected") {
       return {
@@ -90,22 +105,39 @@ export async function readCloudDraft(
   return { kind: "ok", record: decoded.record };
 }
 
-/** Read the current whole draft for an accepted source, with its bytes verified. */
-export async function readCloudWholeDraftDigest(
+export interface CloudWholeDraftHead {
+  readonly head: DraftComposerHeadV11;
+  readonly sha256: string;
+}
+
+/** Read the exact portable whole head from the pool and verify its stored bytes. */
+export async function readCloudWholeDraft(
   options: ReadCloudDraftOptions,
-): Promise<string | null> {
-  const { outcome } = await options.port.resolveHead(options.identity);
-  if (outcome.status !== "ok") return null;
-  if ((await options.sha256Hex(utf8Bytes(outcome.head))) !== outcome.headSha256)
-    return null;
-  const decoded = decodeDraftHeadDocumentV11(outcome.head);
+): Promise<CloudWholeDraftHead | null> {
+  const verified = await readVerifiedCloudDraftHead(options);
+  if (verified.kind !== "ok") return null;
+  const decoded = decodeDraftHeadDocumentV11(verified.head);
   if (
     decoded.status !== "ok" ||
     decoded.record.hostLocal.hostId !== POOL_HOST_ID
   )
     return null;
   const { operationId: _id, requestSha256: _request, ...head } = decoded.record;
+  const sha256 = await wholeDraftHeadDigest(head, options.sha256Hex);
+  return sha256 === null ? null : { head, sha256 };
+}
+
+export function wholeDraftHeadDigest(
+  head: DraftComposerHeadV11,
+  sha256Hex: Sha256Hex,
+): Promise<string | null> {
   return isJsonValue(head)
-    ? options.sha256Hex(utf8Bytes(canonicalJsonStringify(head)))
-    : null;
+    ? sha256Hex(utf8Bytes(canonicalJsonStringify(head)))
+    : Promise.resolve(null);
+}
+
+export async function readCloudWholeDraftDigest(
+  options: ReadCloudDraftOptions,
+): Promise<string | null> {
+  return (await readCloudWholeDraft(options))?.sha256 ?? null;
 }

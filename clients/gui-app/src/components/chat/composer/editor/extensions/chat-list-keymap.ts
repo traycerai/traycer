@@ -12,7 +12,7 @@ import type { ComposerPickerStore } from "../../picker/composer-picker-store";
 
 export interface ChatListKeymapOptions {
   readonly onSubmit: {
-    readonly current: (source: ChatComposerSubmitSource) => void;
+    readonly current: ((source: ChatComposerSubmitSource) => void) | null;
   };
   readonly pickerStore: ComposerPickerStore | null;
 }
@@ -41,7 +41,7 @@ export const ChatListKeymap = Extension.create<ChatListKeymapOptions>({
         // (disabled/loading) absorbs the chord exactly like Enter does, instead
         // of falling through to submit the half-typed trigger.
         if (commitPickerRefused(pickerStore)) return true;
-        onSubmit.current("mod-enter");
+        onSubmit.current?.("mod-enter");
         return true;
       },
       "Shift-Enter": ({ editor }) => {
@@ -60,10 +60,11 @@ export const ChatListKeymap = Extension.create<ChatListKeymapOptions>({
         // taking its keyboard away. Read imperatively per keypress; the
         // keymap is built once at editor creation and must not go stale
         // across resizes.
-        if (enterInsertsNewline()) {
+        const submit = onSubmit.current;
+        if (submit === null || enterInsertsNewline()) {
           return insertSoftNewline(editor);
         }
-        onSubmit.current("enter");
+        submit("enter");
         return true;
       },
     };

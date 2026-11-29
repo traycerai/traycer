@@ -1,4 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { serializeDraftHeadDocumentV11 } from "@traycer/protocol/persistence/draft/document";
+import {
+  utf8Bytes,
+  webCryptoSha256Hex,
+} from "@traycer-clients/shared/cloud-chat/bytes";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { installAcknowledgedWholeDraft } from "../save-unsent-whole-draft";
+import {
+  deleteWholeLandingDraft,
+  flushWholeLandingDrafts,
+} from "../whole-landing-draft-mirror";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ContextType } from "@traycer/protocol/common/json-content-serializer";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
@@ -45,7 +57,10 @@ vi.mock(
     readProcessHostRpcTierPlan: () => ({ pool: {} }),
   }),
 );
-vi.mock("@/lib/host/runtime", () => ({ getAppHostClientSnapshot: () => ({}) }));
+vi.mock("@/lib/host/runtime", async (load) => ({
+  ...(await load<typeof import("@/lib/host/runtime")>()),
+  getAppHostClientSnapshot: () => ({}),
+}));
 vi.mock("@/lib/host/binding-host-client", () => ({
   resolvePoolTierHostClient: () => ({ request: boundary.request }),
 }));
@@ -286,4 +301,77 @@ describe("saveUnsentWholeDraft", () => {
     expect(await save(MESSAGE_SEND, () => current)).toBeNull();
     expect(boundary.request).not.toHaveBeenCalled();
   });
+});
+
+afterEach(() => {
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+});
+
+it("edits and explicitly deletes a whole draft through the pool while its published image is cold", async () => {
+  const draftId = "7c7624a3-e400-4d6a-ab20-a0848508eb09";
+  const userId = "pool-draft-owner";
+  const scopeId = "scp_TESTDRAFTSSCOPEID000001";
+  useAuthStore.setState({ contextMetadata: { userId, username: userId } });
+  const base = await prepareUnsentWholeDraft(
+    MESSAGE_SEND,
+    NO_DRAFT_IMAGE_BYTE_TARGET,
+    1_000,
+    { stillCurrent: always, rootInlineImages: always },
+  );
+  if (base === null) throw new Error("whole draft was not prepared");
+  const stored = serializeDraftHeadDocumentV11({
+    ...base,
+    operationId: "2b5fb79d-c41b-437f-804a-0f505138820f",
+    requestSha256: "ab".repeat(32),
+  });
+  const sha256 = await webCryptoSha256Hex(utf8Bytes(stored));
+  expect(installAcknowledgedWholeDraft(draftId, base, sha256, null)).toBe(true);
+  const edited: JsonContent = {
+    ...base.portable.content,
+    content: [
+      ...(base.portable.content.content ?? []),
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: "edited offline" }],
+      },
+    ],
+  };
+  useLandingDraftStore.getState().setDraftContent(draftId, edited, null);
+  boundary.request.mockImplementation((method, params) => {
+    if (method === "epic.resolveCloudChatHead") {
+      expect(params).toEqual({
+        taskId: scopeId,
+        chatId: draftId,
+        ownerUserId: userId,
+      });
+      return Promise.resolve({
+        outcome: { status: "ok", head: stored, headSha256: sha256 },
+      });
+    }
+    return Promise.resolve({ kind: "saved", draftId, outcome: "written" });
+  });
+
+  expect(await flushWholeLandingDrafts(scopeId, null)).toEqual([]);
+  const sent = boundary.request.mock.lastCall;
+  expect(sent?.[0]).toBe("drafts.mutateWhole");
+  expect(sent?.[1]).toMatchObject({
+    kind: "save",
+    draftId,
+    head: {
+      hostLocal: { hostId: POOL_HOST_ID, workspace: null },
+      portable: {
+        content: edited,
+        annotations: base.portable.annotations,
+        blobHashes: base.portable.blobHashes,
+      },
+    },
+  });
+  expect(boundary.putDraftBlobs.mock.calls.at(-1)?.[2]).toEqual([]);
+  boundary.request.mockResolvedValueOnce({ kind: "deleted", draftId });
+  expect(await deleteWholeLandingDraft(draftId)).toBe(true);
+  expect(boundary.request).toHaveBeenLastCalledWith("drafts.mutateWhole", {
+    kind: "delete",
+    draftId,
+  });
+  expect(useLandingDraftStore.getState().drafts).toEqual([]);
 });

@@ -245,6 +245,7 @@ export interface ComposerPromptEditorProps {
   } | null;
   readonly pickerStore: ComposerPickerStore;
   readonly placeholder: string;
+  readonly ariaLabel?: string;
   readonly editorClassName: string | undefined;
   readonly stabilizeImageAttachmentCaret: boolean;
   readonly isActive: boolean;
@@ -287,7 +288,7 @@ export interface ComposerPromptEditorProps {
     readonly from: number;
     readonly to: number;
   }) => void;
-  readonly onSubmit: (source: ChatComposerSubmitSource) => void;
+  readonly onSubmit: ((source: ChatComposerSubmitSource) => void) | null;
   readonly onPaste: ClipboardEventHandler<HTMLElement>;
   readonly onDragOver: DragEventHandler<HTMLElement>;
   readonly onDrop: DragEventHandler<HTMLElement>;
@@ -376,6 +377,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     initialSelection,
     pickerStore,
     placeholder,
+    ariaLabel,
     editorClassName,
     stabilizeImageAttachmentCaret,
     isActive,
@@ -434,10 +436,10 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   });
 
   const [stableSubmitHolder] = useState<{
-    readonly current: (source: ChatComposerSubmitSource) => void;
+    readonly current: ComposerPromptEditorProps["onSubmit"];
   }>(() => ({
-    current: (source) => {
-      onSubmitRef.current(source);
+    get current() {
+      return onSubmitRef.current;
     },
   }));
   // Live placeholder source. The editor is built once, so a changing placeholder
@@ -472,8 +474,8 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   );
 
   const editorAttributesObject = useMemo(
-    () => editorAttributes(placeholder, editorClassName),
-    [editorClassName, placeholder],
+    () => editorAttributes(placeholder, ariaLabel, editorClassName),
+    [ariaLabel, editorClassName, placeholder],
   );
   const editor = useEditor(
     {
@@ -952,6 +954,7 @@ function setProgrammaticContent(input: {
 
 function editorAttributes(
   placeholder: string,
+  ariaLabel: string | undefined,
   className: string | undefined,
 ): Record<string, string> {
   return {
@@ -961,7 +964,7 @@ function editorAttributes(
     ),
     "data-testid": "composer-editor",
     "data-composer-editor": "",
-    "aria-label": placeholder,
+    "aria-label": ariaLabel ?? placeholder,
     "aria-placeholder": placeholder,
     role: "textbox",
     "aria-multiline": "true",

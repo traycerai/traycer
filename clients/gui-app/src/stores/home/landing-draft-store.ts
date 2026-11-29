@@ -992,6 +992,8 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               : entry,
           ),
         }));
+        if (draft?.wholeDraftAnnotations !== undefined)
+          notifyDraftLocalEdit(draftId);
         scheduleLandingImageReconcile();
       },
 
@@ -1002,7 +1004,10 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         draftRuntimeRegistry.close(id);
         const closing = get().drafts.find((d) => d.id === id);
         if (closing === undefined) return;
-        if (isLandingDraftEmpty(closing)) {
+        if (
+          closing.wholeDraftAnnotations === undefined &&
+          isLandingDraftEmpty(closing)
+        ) {
           // An empty foreign row is dropped locally only: the owner's row
           // is the owner's to keep, and nothing here was edited (an edit
           // would have forked it first).
@@ -1034,8 +1039,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         }));
         if (!local) {
           notifyDraftLocalEdit(id);
-          notifyDraftLocalFlush(id);
         }
+        if (!local || closing.wholeDraftAnnotations !== undefined)
+          notifyDraftLocalFlush(id);
         // Retained drafts stay in `currentDrafts()` so this sweep must not
         // reap their image hashes. The call still drops session entries of
         // a runtime that just closed.
@@ -1091,7 +1097,11 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       dropLocalMirror: (id) => {
         const { drafts, activeDraftId } = get();
         const current = drafts.find((d) => d.id === id);
-        if (current === undefined || current.adoption.state !== "adopted") {
+        if (
+          current === undefined ||
+          (current.adoption.state !== "adopted" &&
+            current.wholeDraftAnnotations === undefined)
+        ) {
           return;
         }
         draftRuntimeRegistry.close(id);
@@ -2505,7 +2515,10 @@ export function applyLandingHostDelete(draftId: string): void {
   useLandingDraftStore.getState().applyHostDelete(draftId);
 }
 
-export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{
+export function collectLandingDirtyWrites(
+  hostId: string,
+  writesReplica: ((draft: LandingDraftTab) => boolean) | undefined,
+): ReadonlyArray<{
   readonly draft: LandingDraftTab;
 }> {
   return useLandingDraftStore
@@ -2516,7 +2529,7 @@ export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{
       if (draft.adoption.state === "unadopted") return false;
       // A replica is never written through the owner's session: an edit
       // forks it first, so a dirty replica is a row the fork already copied.
-      if (draft.origin === "replica") return false;
+      if (draft.origin === "replica") return writesReplica?.(draft) === true;
       return draft.adoption.hostId === hostId;
     })
     .map((draft) => ({ draft }));
