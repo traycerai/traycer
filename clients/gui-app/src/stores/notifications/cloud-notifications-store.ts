@@ -220,11 +220,6 @@ function rowKey(
   return cloudNotificationFeedId(row.entryId);
 }
 
-/** The relay summary's `attentionCount` predicate (the seam's `needsAttention`). */
-function isUnreadAttention(row: HostNotificationsCloudFeedRowV19): boolean {
-  return notificationSummaryContribution(row.entry).attention === 1;
-}
-
 function isDroppedCloudRow(row: HostNotificationsCloudFeedRowV19): boolean {
   return isDroppedNotification(row.entry, row.entryId);
 }
@@ -338,7 +333,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         const key = cloudNotificationFeedId(entryId);
         const row = state.rows[key];
         if (row === undefined || row.entry.readAt !== null) return state;
-        const attentionDelta = isUnreadAttention(row) ? 1 : 0;
+        const counted = notificationSummaryContribution(row.entry);
         return {
           rows: {
             ...state.rows,
@@ -349,10 +344,13 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
               ? null
               : {
                   ...state.summary,
-                  unreadCount: Math.max(0, state.summary.unreadCount - 1),
+                  unreadCount: Math.max(
+                    0,
+                    state.summary.unreadCount - counted.unread,
+                  ),
                   attentionCount: Math.max(
                     0,
-                    state.summary.attentionCount - attentionDelta,
+                    state.summary.attentionCount - counted.attention,
                   ),
                 },
         };
@@ -380,7 +378,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
       set((state) => {
         const retries = { ...state.entityReadRetries };
         const rows = { ...state.rows };
-        let flipped = 0;
+        let unreadFlipped = 0;
         let attentionFlipped = 0;
         for (const entryId of entryIds) {
           retries[entryId] = {
@@ -390,9 +388,10 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           const key = cloudNotificationFeedId(entryId);
           const row = rows[key];
           if (row === undefined || row.entry.readAt !== null) continue;
-          if (isUnreadAttention(row)) attentionFlipped += 1;
+          const counted = notificationSummaryContribution(row.entry);
+          unreadFlipped += counted.unread;
+          attentionFlipped += counted.attention;
           rows[key] = { ...row, entry: { ...row.entry, readAt } };
-          flipped += 1;
         }
         return {
           rows,
@@ -402,7 +401,10 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
               ? null
               : {
                   ...state.summary,
-                  unreadCount: Math.max(0, state.summary.unreadCount - flipped),
+                  unreadCount: Math.max(
+                    0,
+                    state.summary.unreadCount - unreadFlipped,
+                  ),
                   attentionCount: Math.max(
                     0,
                     state.summary.attentionCount - attentionFlipped,

@@ -823,6 +823,41 @@ describe("the notification center carries agent states only", () => {
     ]);
   });
 
+  it.each([
+    {
+      read: "an entity read",
+      act: (entryId: string) =>
+        useCloudNotificationsStore
+          .getState()
+          .beginEntityRead([entryId], 1_700_000_100_000),
+    },
+    {
+      read: "a row read",
+      act: (entryId: string) =>
+        useCloudNotificationsStore
+          .getState()
+          .markReadLocally(entryId, 1_700_000_100_000),
+    },
+  ])(
+    "keeps the counted unread row's quiet dot when $read marks the invitation read first",
+    ({ act }) => {
+      const role = roleChangedEntry("role-unread");
+      const invited = taskInvitedEntry("invite-1");
+      holdCloud([role, invited], relayedCloudSummary([role, invited]));
+
+      act("invite-1");
+
+      expect(useCloudNotificationsStore.getState().summary).toEqual(
+        relayedCloudSummary([role, { ...invited, readAt: 1_700_000_100_000 }]),
+      );
+      expect(readCenter()).toEqual({
+        sourceIds: ["invite-1", "role-unread"],
+        bell: { kind: "quietDot" },
+        unread: 1,
+      });
+    },
+  );
+
   it("shows a room invitation as an unread Recent row when its cloud row is not held, and adds nothing to the counts", () => {
     holdCloud([], { totalCount: 0, unreadCount: 0, attentionCount: 0 });
     seedRoom([roomInvited("room-invite", "invite-missing")]);
