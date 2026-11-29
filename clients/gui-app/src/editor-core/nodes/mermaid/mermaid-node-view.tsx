@@ -1,3 +1,8 @@
+import { EditorOverlayPortal } from "../../editor-overlay-portal";
+import {
+  observeEditorOverlay,
+  readEditorOverlayAnchor,
+} from "../../editor-overlay-scope";
 import {
   lazy,
   Suspense,
@@ -74,6 +79,12 @@ export function MermaidNodeView(props: NodeViewProps) {
     error: "",
   });
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
+  useEffect(
+    () => observeEditorOverlay(editor, () => () => setFullscreenOpen(false)),
+    [editor],
+  );
+  const openFullscreen = () =>
+    readEditorOverlayAnchor(editor, () => setFullscreenOpen(true));
 
   const activeCode = editing ? draft : rawCode;
 
@@ -237,15 +248,17 @@ export function MermaidNodeView(props: NodeViewProps) {
       data-editing={editing ? "true" : "false"}
     >
       <BlockErrorBoundary title="Mermaid block crashed" onCopy={handleCopy}>
-        <MermaidBlockToolbar
-          editing={editing}
-          editable={editable}
-          onToggleEdit={handleToggleEdit}
-          onCopyCode={handleCopy}
-          onDownloadPng={downloadMermaidPng}
-          onSharePng={shareMermaidPng}
-          downloadDisabled={render.status !== "ready" || isDownloading}
-        />
+        <EditorOverlayPortal editor={editor}>
+          <MermaidBlockToolbar
+            editing={editing}
+            editable={editable}
+            onToggleEdit={handleToggleEdit}
+            onCopyCode={handleCopy}
+            onDownloadPng={downloadMermaidPng}
+            onSharePng={shareMermaidPng}
+            downloadDisabled={render.status !== "ready" || isDownloading}
+          />
+        </EditorOverlayPortal>
 
         <figure
           className="tc-node-mermaid__preview m-0"
@@ -264,7 +277,7 @@ export function MermaidNodeView(props: NodeViewProps) {
           {render.status === "ready" && (
             <MermaidExpandButton
               ariaLabel={ariaLabel}
-              onExpand={() => setFullscreenOpen(true)}
+              onExpand={openFullscreen}
             >
               {renderedSvg}
             </MermaidExpandButton>
@@ -292,17 +305,19 @@ export function MermaidNodeView(props: NodeViewProps) {
           )}
         </figure>
 
-        <MermaidFullscreenDialog
-          open={fullscreenOpen}
-          onOpenChange={setFullscreenOpen}
-          svg={render.svg}
-          code={activeCode}
-          title={ariaLabel}
-          onCopyCode={handleCopy}
-          onDownloadPng={downloadMermaidPng}
-          onSharePng={shareMermaidPng}
-          downloadDisabled={render.status !== "ready" || isDownloading}
-        />
+        <EditorOverlayPortal editor={editor}>
+          <MermaidFullscreenDialog
+            open={fullscreenOpen}
+            onOpenChange={setFullscreenOpen}
+            svg={render.svg}
+            code={activeCode}
+            title={ariaLabel}
+            onCopyCode={handleCopy}
+            onDownloadPng={downloadMermaidPng}
+            onSharePng={shareMermaidPng}
+            downloadDisabled={render.status !== "ready" || isDownloading}
+          />
+        </EditorOverlayPortal>
 
         {editing && editable ? (
           <div className="tc-node-mermaid__editor">
