@@ -24,6 +24,7 @@ import { createRef, type ReactNode, type RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LegendListRef } from "@legendapp/list/react";
 import { ChatTimeline } from "@/components/chat/chat-timeline";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import {
   CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
   moveChatTimelineScroller,
@@ -239,11 +240,10 @@ interface RenderTimelineOptions {
   readonly contentInsetEndAdjustment: number | undefined;
   readonly onItemSizeChanged: (() => void) | undefined;
   readonly onListMetricsChange:
-    | ((metrics: {
-        readonly headerSize: number;
-        readonly footerSize: number;
-      }) => void)
+    | ((metrics: { readonly topOffsetAdjustment: number }) => void)
     | undefined;
+  /** A bot's conversation (the bubble view) rather than an agent's. */
+  readonly courierSkin: boolean | undefined;
   readonly onFollowIntentChange: ((isFollowing: boolean) => void) | undefined;
   readonly followLatchRef:
     | RefObject<ChatTimelineFollowLatch | null>
@@ -277,34 +277,36 @@ function renderTimeline(
     contentInsetEndAdjustment: number,
     initialScrollAtEnd: boolean,
   ): ReactNode => (
-    <div
-      style={{
-        height: VIEWPORT_HEIGHT_PX,
-        width: VIEWPORT_WIDTH_PX,
-      }}
-    >
-      <ChatTimeline
-        rows={transcriptListRows({
-          window: null,
-          rendered: messages,
-          splitLongTurns: true,
-        })}
-        taskTitle="follow-latch integration"
-        backgroundToolBlockIds={new Set()}
-        getMessageActions={() => null}
-        nextStepActions={null}
-        listRef={listRef}
-        isTranscriptWindowInvalidated={false}
-        className="h-full"
-        initialScrollAtEnd={initialScrollAtEnd}
-        contentInsetEndAdjustment={contentInsetEndAdjustment}
-        onItemSizeChanged={options.onItemSizeChanged}
-        onListMetricsChange={options.onListMetricsChange}
-        onFollowIntentChange={options.onFollowIntentChange}
-        followLatchRef={options.followLatchRef}
-        isReattachSuppressed={options.isReattachSuppressed}
-      />
-    </div>
+    <CourierSkinContext value={options.courierSkin ?? false}>
+      <div
+        style={{
+          height: VIEWPORT_HEIGHT_PX,
+          width: VIEWPORT_WIDTH_PX,
+        }}
+      >
+        <ChatTimeline
+          rows={transcriptListRows({
+            window: null,
+            rendered: messages,
+            splitLongTurns: true,
+          })}
+          taskTitle="follow-latch integration"
+          backgroundToolBlockIds={new Set()}
+          getMessageActions={() => null}
+          nextStepActions={null}
+          listRef={listRef}
+          isTranscriptWindowInvalidated={false}
+          className="h-full"
+          initialScrollAtEnd={initialScrollAtEnd}
+          contentInsetEndAdjustment={contentInsetEndAdjustment}
+          onItemSizeChanged={options.onItemSizeChanged}
+          onListMetricsChange={options.onListMetricsChange}
+          onFollowIntentChange={options.onFollowIntentChange}
+          followLatchRef={options.followLatchRef}
+          isReattachSuppressed={options.isReattachSuppressed}
+        />
+      </div>
+    </CourierSkinContext>
   );
 
   let currentInset = options.contentInsetEndAdjustment ?? 0;
@@ -729,6 +731,34 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
   // -----------------------------------------------------------------------
   // 2. Core no-rerender proof
   // -----------------------------------------------------------------------
+
+  it("holds a bot's short conversation at the pane's bottom and reports the pad above it until the conversation fills the pane", async () => {
+    setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
+    const onListMetricsChange = vi.fn();
+    const { rerenderMessages } = renderTimeline({
+      messages: makeMessages(2),
+      courierSkin: true,
+      onListMetricsChange,
+    });
+    await settleLegendList();
+
+    // Everything above the first row - the header and the pad - leaves the
+    // two rows ending exactly at the pane's bottom.
+    expect(onListMetricsChange).toHaveBeenLastCalledWith({
+      topOffsetAdjustment: VIEWPORT_HEIGHT_PX - 2 * ITEM_HEIGHT_PX,
+    });
+
+    const rowCount = 40;
+    setLegendListScrollContainerScrollHeightOverride(
+      LEGEND_LIST_HEADER_PX + rowCount * ITEM_HEIGHT_PX,
+    );
+    rerenderMessages(makeMessages(rowCount), undefined);
+    await settleLegendList();
+
+    expect(onListMetricsChange).toHaveBeenLastCalledWith({
+      topOffsetAdjustment: LEGEND_LIST_HEADER_PX,
+    });
+  });
 
   describe("silent detach then layout callbacks with no ChatTimeline rerender", () => {
     it("attaches the latch when an initially empty transcript receives its first rows", async () => {

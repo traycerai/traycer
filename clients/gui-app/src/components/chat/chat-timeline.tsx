@@ -7,6 +7,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   type RefObject,
 } from "react";
 import {
@@ -246,15 +247,15 @@ export interface ChatTimelineProps {
   /** Fires for every mounted virtual row, including cached equal-size rows. */
   readonly onRowMount?: (messageId: string) => void;
   /**
-   * LegendList's measured header/footer sizes. The free-scrolling
-   * save path needs `headerSize` as the top-offset adjustment that
+   * The list's measured space above its first row: the header, plus the pad
+   * that holds a bot's short conversation at the bottom of its pane. The
+   * free-scrolling save path needs it as the top-offset adjustment that
    * `initialScrollIndex` / `scrollToIndex` re-add on restore (the
    * exact-pixel contract) - `positionAtIndex` is content-relative and does
    * not include it.
    */
   readonly onListMetricsChange?: (metrics: {
-    readonly headerSize: number;
-    readonly footerSize: number;
+    readonly topOffsetAdjustment: number;
   }) => void;
 }
 
@@ -475,13 +476,50 @@ export const ChatTimeline = memo(function ChatTimeline({
     [],
   );
 
+  const headerSizeRef = useRef(0);
+  const endPaddingRef = useRef(0);
+  const reportTopOffsetAdjustment = useCallback((): void => {
+    onListMetricsChange?.({
+      topOffsetAdjustment: headerSizeRef.current + endPaddingRef.current,
+    });
+  }, [onListMetricsChange]);
   const handleMetricsChange = useCallback(
     (metrics: { readonly headerSize: number; readonly footerSize: number }) => {
       followLatch.followEndIfPermitted();
-      onListMetricsChange?.(metrics);
+      headerSizeRef.current = metrics.headerSize;
+      reportTopOffsetAdjustment();
     },
-    [followLatch, onListMetricsChange],
+    [followLatch, reportTopOffsetAdjustment],
   );
+
+  // A bot's short conversation sits at the bottom of its pane, above the
+  // message box, where a long one ends once it fills the pane. The list pads
+  // above its header for that and every restore and landing re-adds the pad,
+  // so the list computes it and the timeline reports what the list says. The
+  // list announces only changes, and measures before this effect could
+  // listen, so the pad is switched on here once listening: its first value
+  // then arrives as a change.
+  const [alignAtEnd, setAlignAtEnd] = useState(false);
+  const hasRows = rows.length > 0;
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!courierSkin || !hasRows || list === null) {
+      setAlignAtEnd(false);
+      if (endPaddingRef.current !== 0) {
+        endPaddingRef.current = 0;
+        reportTopOffsetAdjustment();
+      }
+      return;
+    }
+    const unlisten = list
+      .getState()
+      .listen("alignItemsAtEndPadding", (padding) => {
+        endPaddingRef.current = padding;
+        reportTopOffsetAdjustment();
+      });
+    setAlignAtEnd(true);
+    return unlisten;
+  }, [courierSkin, hasRows, listRef, reportTopOffsetAdjustment]);
 
   // The geometry half of reattach suppression. A commit that changes the row
   // shape - a row's key or its kind, so a placeholder replaced by its hydrated
@@ -700,6 +738,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           {...TRANSCRIPT_LAYOUT_PASSIVE}
           ListHeaderComponent={listHeader}
           ListFooterComponent={courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+          alignItemsAtEnd={alignAtEnd}
           {...rest}
         />
       </ChatTimelineRowCtx>
