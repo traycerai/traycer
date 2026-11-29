@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
+import { EditorContent } from "@tiptap/react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -26,6 +27,7 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { FloatingDraftPopover } from "@/components/comments/floating-draft-popover";
 import { ThreadAnchor } from "@/editor-core/extensions/thread-anchor";
+import { collaboratorEntry } from "@/lib/identity/__tests__/collaborator-fixture";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -101,6 +103,7 @@ let epicHandle: OpenEpicStoreHandle;
 let hostClient: HostClient<HostRpcRegistry>;
 let artifactEditor: Editor;
 let artifactElement: HTMLElement;
+let lifecycleEditor: Editor | null;
 let creates: RecordedCreate[];
 const onCreated = vi.fn<(threadId: string) => void>();
 
@@ -109,6 +112,7 @@ beforeEach(() => {
   floatingUiHarness.computePosition.mockClear();
   floatingUiHarness.autoUpdate.mockClear();
   creates = [];
+  lifecycleEditor = null;
   onCreated.mockReset();
   useAuthStore
     .getState()
@@ -135,7 +139,12 @@ beforeEach(() => {
         },
         "epic.listCommentThreads": () => ({ threads: [] }),
         "epic.listCollaborators": () => ({
-          collaborators: [],
+          collaborators: [
+            collaboratorEntry("user-2", {
+              displayName: "Grace Hopper",
+              avatarUrl: "https://example.com/grace.png",
+            }),
+          ],
           collaboratorsAvailable: true,
         }),
       },
@@ -181,6 +190,10 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   cleanup();
+  if (lifecycleEditor !== null && !lifecycleEditor.isDestroyed) {
+    lifecycleEditor.destroy();
+  }
+  lifecycleEditor = null;
   if (!artifactEditor.isDestroyed) artifactEditor.destroy();
   artifactElement.remove();
   epicHandle.dispose();
@@ -212,6 +225,27 @@ async function renderPopover(): Promise<void> {
     </QueryClientProvider>,
   );
   await screen.findByRole("button", { name: /^Comment/ });
+}
+
+function popoverWithEditorView(editor: Editor, editorViewMounted: boolean) {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext.Provider value={epicHandle}>
+        <section data-testid="draft-lifecycle-parent">
+          {editorViewMounted ? <EditorContent editor={editor} /> : null}
+          <FloatingDraftPopover
+            epicId={EPIC_ID}
+            hostClient={hostClient}
+            artifactType="spec"
+            artifactId={ARTIFACT_ID}
+            tileId={TILE_ID}
+            editor={editor}
+            onCreated={onCreated}
+          />
+        </section>
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>
+  );
 }
 
 function submitButton(): HTMLElement {
@@ -301,6 +335,109 @@ describe("<FloatingDraftPopover /> positioning lifecycle", () => {
       await oldPosition.promise;
     });
     expect(floating.style.transform).toBe("translate3d(20px, 30px, 0)");
+  });
+
+  it("retires the real mention listbox with the artifact view and keeps the draft text", async () => {
+    let position = { x: 20, y: 30 };
+    floatingUiHarness.computePosition.mockImplementation(() =>
+      Promise.resolve({
+        x: position.x,
+        y: position.y,
+        placement: "bottom-start",
+        strategy: "absolute",
+        middlewareData: {},
+      }),
+    );
+    floatingUiHarness.autoUpdate.mockReturnValue(() => undefined);
+    lifecycleEditor = new Editor({
+      extensions: [StarterKit, ThreadAnchor],
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: DOCUMENT_TEXT }],
+          },
+        ],
+      },
+    });
+    const artifactViewEditor = lifecycleEditor;
+    const view = render(popoverWithEditorView(artifactViewEditor, true));
+    await screen.findByRole("button", { name: /^Comment/ });
+
+    await waitFor(() => {
+      const collaboratorResponseLoaded = queryClient
+        .getQueryCache()
+        .getAll()
+        .some((query) => {
+          const data: unknown = query.state.data;
+          if (
+            typeof data !== "object" ||
+            data === null ||
+            !("collaborators" in data)
+          ) {
+            return false;
+          }
+          return (
+            Array.isArray(data.collaborators) && data.collaborators.length === 1
+          );
+        });
+      expect(collaboratorResponseLoaded).toBe(true);
+    });
+    const composer = composerEditorAt(0);
+    typeIntoEditor(composer, "Please review @Grace");
+    await screen.findByRole("option", { name: /Grace Hopper/ });
+    const initialListbox = screen.getByRole("listbox", {
+      name: "Mention collaborator",
+    });
+    const dialog = screen.getByRole("dialog", { name: "New comment" });
+    await waitFor(() => {
+      expect(dialog.style.transform).toBe("translate3d(20px, 30px, 0)");
+    });
+    const persistedDraft = "Please review @Grace";
+    expect(composer.getText()).toBe(persistedDraft);
+    expect(document.body.querySelector('[role="listbox"]')).toBe(
+      initialListbox,
+    );
+
+    const positionsBeforeRetirement =
+      floatingUiHarness.computePosition.mock.calls.length;
+    view.rerender(popoverWithEditorView(artifactViewEditor, false));
+
+    await waitFor(() => {
+      expect(document.body.querySelector('[role="listbox"]')).toBeNull();
+    });
+    expect(document.body.contains(initialListbox)).toBe(false);
+    expect(view.getByTestId("draft-lifecycle-parent")).toBeTruthy();
+    expect(document.body.contains(dialog)).toBe(true);
+    expect(dialog.hasAttribute("open")).toBe(false);
+    expect(dialog.style.visibility).toBe("hidden");
+    expect(composerEditorAt(0)).toBe(composer);
+    expect(composer.getText()).toBe(persistedDraft);
+    expect(document.body.querySelector('[role="listbox"]')).toBeNull();
+
+    position = { x: 40, y: 50 };
+    view.rerender(popoverWithEditorView(artifactViewEditor, true));
+    await waitFor(() => {
+      expect(
+        floatingUiHarness.computePosition.mock.calls.length,
+      ).toBeGreaterThan(positionsBeforeRetirement);
+      expect(dialog.style.transform).toBe("translate3d(40px, 50px, 0)");
+    });
+    expect(screen.getByRole("dialog", { name: "New comment" })).toBe(dialog);
+    expect(dialog.hasAttribute("open")).toBe(true);
+    expect(document.body.querySelector('[role="listbox"]')).toBeNull();
+    expect(composer.getText()).toBe(persistedDraft);
+
+    typeIntoEditor(composer, " ");
+    await waitFor(() => {
+      expect(document.body.querySelector('[role="listbox"]')).toBeNull();
+    });
+    typeIntoEditor(composer, "@Grace");
+    await screen.findByRole("option", { name: /Grace Hopper/ });
+    expect(
+      screen.getByRole("listbox", { name: "Mention collaborator" }),
+    ).toBeTruthy();
   });
 });
 

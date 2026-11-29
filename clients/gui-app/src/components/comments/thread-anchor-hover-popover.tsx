@@ -1,4 +1,7 @@
-import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
+import {
+  observeEditorContentRemoval,
+  observeMountedEditorView,
+} from "@/editor-core/observe-mounted-editor-view";
 import {
   useCallback,
   useEffect,
@@ -253,13 +256,18 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
         root.addEventListener("pointerover", handlePointerOver);
         root.addEventListener("pointerout", handlePointerOut);
         root.addEventListener("click", handleClick);
+        const retire = () => {
+          cancelTimers();
+          clearHover();
+        };
+        const stopObserving = observeEditorContentRemoval(view, retire);
         return () => {
           root.removeEventListener("pointerdown", handlePointerDown);
           root.removeEventListener("pointerover", handlePointerOver);
           root.removeEventListener("pointerout", handlePointerOut);
           root.removeEventListener("click", handleClick);
-          cancelTimers();
-          clearHover();
+          stopObserving();
+          retire();
         };
       }),
     [editor, cancelTimers, clearHover],

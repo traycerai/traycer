@@ -1,5 +1,6 @@
 import {
   mountedEditorView,
+  observeEditorContentRemoval,
   observeMountedEditorView,
 } from "@/editor-core/observe-mounted-editor-view";
 import type { Editor } from "@tiptap/react";
@@ -206,12 +207,22 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
   });
   useLayoutEffect(
     () =>
-      observeMountedEditorView(editor, () => {
-        setToolbarView((view) => ({
-          mounted: true,
-          generation: view.generation + 1,
-        }));
-        return () => setToolbarView((view) => ({ ...view, mounted: false }));
+      observeMountedEditorView(editor, (view) => {
+        const replaceControls = () => {
+          setToolbarView((prior) => ({
+            mounted: view.dom.isConnected,
+            generation: prior.generation + 1,
+          }));
+        };
+        replaceControls();
+        const stopObserving = observeEditorContentRemoval(view, () => {
+          if (mountedEditorView(editor) === view) hideArtifactToolbar(editor);
+          replaceControls();
+        });
+        return () => {
+          stopObserving();
+          setToolbarView((prior) => ({ ...prior, mounted: false }));
+        };
       }),
     [editor],
   );
@@ -225,6 +236,8 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
   );
   const canShowToolbar = useCallback(
     (currentEditor: Editor, from: number, to: number): boolean => {
+      if (mountedEditorView(currentEditor)?.dom.isConnected !== true)
+        return false;
       // A viewer gets the bar only for what a viewer can do with it.
       if (!currentEditor.isEditable && !hasActions) return false;
       // Hide over atom blocks: text formatting does not apply to images, and
@@ -276,7 +289,7 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
     if (canShowToolbar(editor, from, to)) showArtifactToolbar(editor);
   }, [canShowToolbar, editor, suppressBubbleMenu]);
 
-  const { toolbarRef, compact } = useCompactToolbar(
+  const { toolbarRef, toolbar, compact } = useCompactToolbar(
     scrollTarget,
     showFormatting,
   );
@@ -296,6 +309,7 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
         editor={editor}
         state={state}
         compact={compact}
+        portalContainer={toolbar}
         run={run}
       />
     ) : null;
@@ -380,6 +394,7 @@ function useCompactToolbar(
   showFormatting: boolean,
 ): {
   readonly toolbarRef: (element: HTMLDivElement | null) => void;
+  readonly toolbar: HTMLDivElement | null;
   readonly compact: boolean;
 } {
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
@@ -409,13 +424,14 @@ function useCompactToolbar(
     return () => observer.disconnect();
   }, [compact, scrollTarget, showFormatting, toolbar]);
 
-  return { toolbarRef: setToolbar, compact };
+  return { toolbarRef: setToolbar, toolbar, compact };
 }
 
 interface FormattingControlsProps {
   readonly editor: Editor;
   readonly state: ToolbarState;
   readonly compact: boolean;
+  readonly portalContainer: HTMLElement | null;
   readonly run: (fn: () => void) => void;
 }
 
@@ -595,22 +611,14 @@ function formattingGroups(
 /**
  * The formatting toggles, either laid out as groups or folded into one menu.
  *
- * The folded menu portals into the editor's own wrapper rather than `<body>`.
- * The bubble plugin hides the bar when editor focus moves to anything outside
- * the bar's parent, and a Radix menu focuses its content as it opens; keeping
- * that content inside the same parent is what lets the menu open without the
- * bar vanishing underneath it. Selecting an item refocuses the editor, which
- * is what re-shows the bar after the menu closes.
+ * The folded menu portals into the toolbar so focus can move into it while
+ * the selection bubble remains open. The toolbar owns this container:
+ * EditorContent can move nodes out of its own host during detachment.
  */
 function FormattingControls(props: FormattingControlsProps) {
-  const { editor, state, compact, run } = props;
+  const { editor, state, compact, portalContainer, run } = props;
   const groups = formattingGroups(editor, state, run);
   const [menuOpen, setMenuOpen] = useState(false);
-  useEffect(
-    () => observeMountedEditorView(editor, () => () => setMenuOpen(false)),
-    [editor],
-  );
-
   if (!compact) {
     return (
       <>
@@ -645,7 +653,7 @@ function FormattingControls(props: FormattingControlsProps) {
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
-        container={mountedEditorView(editor)?.dom.parentElement}
+        container={portalContainer}
         className="min-w-44"
       >
         {groups.map((group, index) => (

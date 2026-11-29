@@ -1,5 +1,6 @@
 import {
   mountedEditorView,
+  observeEditorContentRemoval,
   observeMountedEditorView,
 } from "@/editor-core/observe-mounted-editor-view";
 import { getMarkRange, type Editor, type Range } from "@tiptap/core";
@@ -1249,6 +1250,15 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
           () => syncSelection({ transaction: null }),
           0,
         );
+        const retire = () => {
+          window.clearTimeout(initialSyncTimer);
+          cancelShow();
+          cancelHide();
+          hideDetachedCard();
+          setLiveTarget(null);
+          onOpenChange(false);
+        };
+        const stopObserving = observeEditorContentRemoval(view, retire);
         return () => {
           root.removeEventListener("pointerover", handlePointerOver);
           root.removeEventListener("pointerout", handlePointerOut);
@@ -1264,12 +1274,8 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
           );
           editor.off("selectionUpdate", syncSelection);
           editor.off("transaction", syncTransaction);
-          window.clearTimeout(initialSyncTimer);
-          cancelShow();
-          cancelHide();
-          hideDetachedCard();
-          setLiveTarget(null);
-          onOpenChange(false);
+          stopObserving();
+          retire();
         };
       }),
     [cancelHide, cancelShow, editor, onOpenChange, setLiveTarget],

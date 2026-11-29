@@ -1,4 +1,7 @@
-import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
+import {
+  observeEditorContentRemoval,
+  observeMountedEditorView,
+} from "@/editor-core/observe-mounted-editor-view";
 import type { EditorView } from "@tiptap/pm/view";
 import {
   useCallback,
@@ -33,7 +36,10 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
-import { CommentComposer } from "./comment-composer";
+import {
+  CommentComposer,
+  type CommentComposerHandle,
+} from "./comment-composer";
 
 export interface FloatingDraftPopoverProps {
   readonly epicId: string;
@@ -87,6 +93,8 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   const setDraft = useCommentThreadsStore((s) => s.setDraft);
   const createThread = useCreateCommentThreadForClient(hostClient);
   const floatingRef = useRef<HTMLDialogElement | null>(null);
+  const composerRef = useRef<CommentComposerHandle | null>(null);
+  const repositionDraft = useRef<(() => void) | null>(null);
   const [positionedEditor, setPositionedEditor] = useState<Editor | null>(null);
   const isDirtyRef = useRef(false);
   // Render into the pane's portal host so this kept-mounted composer (its typed
@@ -115,7 +123,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   );
   const draftActive = ownedDraft !== null;
   const handleDocumentKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && positionedEditor === editor) {
       event.preventDefault();
       dismiss(false);
     }
@@ -128,10 +136,21 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
     if (floating === null) return;
     const hide = () => {
       floating.style.visibility = "hidden";
+      floating.open = false;
+      composerRef.current?.dismissMentionMenu();
       setPositionedEditor(null);
     };
     if (editor.isDestroyed) hide();
-    return observeMountedEditorView(editor, () => hide);
+    return observeMountedEditorView(editor, (view) => {
+      const stopObserving = observeEditorContentRemoval(view, () => {
+        hide();
+        repositionDraft.current?.();
+      });
+      return () => {
+        stopObserving();
+        hide();
+      };
+    });
   }, [editor, paneContainer, draftActive]);
 
   useLayoutEffect(() => {
@@ -139,12 +158,16 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
     return observeMountedEditorView(editor, (view) => {
       if (floating === null || ownedDraft === null) return;
       const virtualReference = {
+        contextElement: view.dom,
         getBoundingClientRect: () =>
           coordsRectFor(view, ownedDraft.from, ownedDraft.to),
       };
       let active = true;
+      let positioning = 0;
       const reposition = () => {
-        if (!active) return;
+        const attempt = ++positioning;
+        if (!active || !view.dom.isConnected) return;
+        floating.open = true;
         void computePosition(virtualReference, floating, {
           placement: "bottom-start",
           // A selection taller than the pane has room neither below nor above
@@ -165,17 +188,21 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
           ],
         })
           .then(({ x, y }) => {
-            if (!active) return;
+            if (!active || attempt !== positioning || !view.dom.isConnected)
+              return;
             floating.style.visibility = "visible";
             setPositionedEditor(editor);
             floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
           })
           .catch(() => undefined);
       };
+      repositionDraft.current = reposition;
       reposition();
       const stopAutoUpdate = autoUpdate(virtualReference, floating, reposition);
       return () => {
         active = false;
+        if (repositionDraft.current === reposition)
+          repositionDraft.current = null;
         stopAutoUpdate();
       };
       // `paneContainer` is a dependency: when the portal host settles (initially
@@ -293,7 +320,6 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   return createPortal(
     <dialog
       ref={floatingRef}
-      open
       aria-label="New comment"
       data-slot="floating-draft-popover"
       className={cn(
@@ -301,6 +327,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       )}
     >
       <CommentComposer
+        ref={composerRef}
         key={ownedDraft.draftId}
         epicId={epicId}
         hostClient={hostClient}

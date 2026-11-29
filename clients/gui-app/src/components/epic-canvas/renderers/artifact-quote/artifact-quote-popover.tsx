@@ -1,5 +1,6 @@
 import {
   mountedEditorView,
+  observeEditorContentRemoval,
   observeMountedEditorView,
 } from "@/editor-core/observe-mounted-editor-view";
 import type { EditorView } from "@tiptap/pm/view";
@@ -103,8 +104,7 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
   useLayoutEffect(() => {
     const view = mountedEditorView(editor);
     const dom = view?.dom;
-    const host = dom?.parentNode ?? null;
-    if (view !== openedView || dom?.isConnected !== true || host === null) {
+    if (view === null || view !== openedView || dom?.isConnected !== true) {
       dismissPicker();
       return;
     }
@@ -115,19 +115,10 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
       setPositionedEditor(null);
       dismissPicker();
     };
-    // React EditorContent moves the ProseMirror DOM out of its host without
-    // calling Editor.unmount(). The detached picker must close on that path too.
-    const observer = new MutationObserver((records) => {
-      if (
-        records.some((record) => Array.from(record.removedNodes).includes(dom))
-      ) {
-        closePicker();
-      }
-    });
-    observer.observe(host, { childList: true });
+    const stopObserving = observeEditorContentRemoval(view, closePicker);
     editor.on("unmount", closePicker);
     return () => {
-      observer.disconnect();
+      stopObserving();
       editor.off("unmount", closePicker);
     };
   }, [editor, openedView]);

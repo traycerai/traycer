@@ -13,6 +13,9 @@ import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Placeholder } from "@tiptap/extensions";
 import Mention from "@tiptap/extension-mention";
+import { PluginKey } from "@tiptap/pm/state";
+import { exitSuggestion } from "@tiptap/suggestion";
+import { mountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -29,6 +32,7 @@ import {
 import { filterCollaborators, useStableCollaboratorRef } from "./mention-utils";
 
 const MAX_MENTION_RESULTS = 8;
+const commentMentionPluginKey = new PluginKey("comment-mention");
 
 interface MentionAttrs {
   readonly id: string | null;
@@ -90,6 +94,7 @@ export interface CommentComposerProps {
 export interface CommentComposerHandle {
   /** Empty the editor doc back to a single empty paragraph. */
   reset(): void;
+  dismissMentionMenu(): void;
   isDirty(): boolean;
   /** The document as typed so far, for a destination other than Submit. */
   getContent(): JsonContent;
@@ -217,6 +222,7 @@ export function CommentComposer(props: CommentComposerProps) {
         deleteTriggerWithBackspace: true,
         suggestion: {
           char: "@",
+          pluginKey: commentMentionPluginKey,
           allowSpaces: false,
           items: ({ query }) =>
             filterCollaborators(collaboratorsRef.current, query, {
@@ -380,6 +386,12 @@ export function CommentComposer(props: CommentComposerProps) {
   useImperativeHandle(
     ref,
     () => ({
+      dismissMentionMenu() {
+        const view = editor === null ? null : mountedEditorView(editor);
+        if (view !== null) exitSuggestion(view, commentMentionPluginKey);
+        suggestionActiveRef.current = false;
+        setSuggestionState(null);
+      },
       isDirty() {
         return editor !== null && !editor.isEmpty;
       },
