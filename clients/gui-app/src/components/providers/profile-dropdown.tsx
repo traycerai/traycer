@@ -184,6 +184,8 @@ function ProfileDropdownView({
   // A removed or unknown pin checks no row.
   const checkedProfile = pin.kind === "row" ? pin.profile : null;
   const triggerProfile = triggerRow(pin, profiles);
+  const unlistedLabel =
+    pin.kind === "terminal" ? "Terminal account" : REMOVED_PROFILE_PIN_TEXT;
   const activeCommitId =
     triggerProfile === null ? null : profileCommitId(triggerProfile);
   const [open, setOpen] = useState(false);
@@ -244,11 +246,13 @@ function ProfileDropdownView({
                 providerLabel,
                 triggerProfile,
                 showTerminalBadge,
+                unlistedLabel,
               )}
               className="flex h-8 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-input bg-transparent px-2.5 text-ui-sm text-foreground outline-none transition-colors hover:bg-input/30 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-open:bg-input/30 dark:bg-input/30 dark:hover:bg-input/50"
             >
               <ProfileTriggerContents
                 profile={triggerProfile}
+                unlistedLabel={unlistedLabel}
                 besideSwitch={
                   triggerProfile !== null && eligibilityControls !== null
                 }
@@ -367,15 +371,17 @@ function profileTriggerAccessibleLabel(
   providerLabel: string,
   profile: ProviderProfile | null,
   showTerminalBadge: boolean,
+  unlistedLabel: string,
 ): string {
   if (profile === null) {
-    return `${providerLabel} profile: ${REMOVED_PROFILE_PIN_TEXT}`;
+    return `${providerLabel} profile: ${unlistedLabel}`;
   }
   return `${providerLabel} profile: ${profileDisplayLabel(profile)}${terminalBadgeSuffix(profile, showTerminalBadge)}${profile.enabled ? "" : ", Disabled"}`;
 }
 
 function ProfileTriggerContents(props: {
   readonly profile: ProviderProfile | null;
+  readonly unlistedLabel: string;
   readonly besideSwitch: boolean;
   readonly showTerminalBadge: boolean;
 }): ReactNode {
@@ -383,7 +389,7 @@ function ProfileTriggerContents(props: {
   if (profile === null) {
     return (
       <span className="min-w-0 flex-1 truncate text-left font-medium">
-        {REMOVED_PROFILE_PIN_TEXT}
+        {props.unlistedLabel}
       </span>
     );
   }
@@ -694,7 +700,7 @@ function triggerRow(
   pin: ProfilePinResolution,
   profiles: readonly ProviderProfile[],
 ): ProviderProfile | null {
-  if (pin.kind === "removed") return null;
+  if (pin.kind === "removed" || pin.kind === "terminal") return null;
   return pin.kind === "row" ? pin.profile : (profiles.at(0) ?? null);
 }
 

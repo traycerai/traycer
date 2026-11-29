@@ -648,8 +648,7 @@ export function useEpicUpdateChatProfile(): UseMutationResult<
     options: {
       mutationKey: epicMutationKeys.updateChatProfile(),
       // Same host-swap capture and the same reason as
-      // `useEpicUpdateChatRunSettings` above - a profile move is a settings
-      // write that reaches only the host's own record.
+      // `useEpicUpdateChatRunSettings` above - this writes only the owning host's record.
       onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),
       onSuccess: (_data, _variables, ctx) => {
         invalidateChatRunSettings(queryClient, ctx.hostId);

@@ -1,9 +1,14 @@
 /**
- * Protocol-boundary contract for the born-object marker on the wire: a deleted
- * markdown artifact's tombstone carries `markdownBody: "object"` in the epic
- * document, and `epic.state.subscribe` never sends it. Every minor's deleted
- * record schema and server frame strips the key, so a client reads the same
- * tombstone whether or not the artifact was an object.
+ * Protocol-boundary contract for the tombstone keys that stay in the epic
+ * document and that `epic.state.subscribe` never sends.
+ *
+ * The born-object marker: a deleted markdown artifact's tombstone carries
+ * `markdownBody: "object"`. Every minor's deleted record schema and server frame
+ * strips the key, so a client reads the same tombstone whether or not the
+ * artifact was an object.
+ *
+ * A deleted html, canvas or file artifact's content pointer and placement: the
+ * live deleted record schema strips them.
  *
  * Self-contained per the protocol-test convention (no cross-workspace
  * fixture imports).
@@ -151,6 +156,72 @@ describe("epic.state.subscribe drops the born-object marker from a tombstone", (
       ).not.toContain("markdownBody");
     },
   );
+});
+
+/** A live html, canvas and file entry, each with a pointer and a placement. */
+function richEntries() {
+  const object = {
+    sha256: "c".repeat(64),
+    byteLength: 20,
+    mediaType: "text/html",
+    status: "published",
+  };
+  const head = { files: { "index.html": object }, capturedAt: 1000 };
+  const common = {
+    folderName: "report",
+    title: "Report",
+    createdAt: 1000,
+    updatedAt: 1000,
+    createdManually: false,
+    parentId: null,
+    relativePath: "docs/report",
+  };
+  return [
+    { ...common, kind: "html", id: "art-html", layout: "folder", head },
+    {
+      ...common,
+      kind: "canvas",
+      id: "art-canvas",
+      layout: "folder",
+      artifactRoomId: "artifact-room-0",
+      head,
+    },
+    { ...common, kind: "file", id: "art-file", layout: "file", object },
+  ];
+}
+
+const HOST_ONLY_RICH_KEYS = ["layout", "relativePath", "head", "object"];
+
+describe("epic.state.subscribe drops a rich tombstone's content pointer and placement", () => {
+  it("the live deleted record schema", () => {
+    const sent = richEntries().map((entry) => {
+      const tombstone = buildDeletedEpicArtifact(
+        epicArtifactSchema.parse(entry),
+        DELETED_AT,
+      );
+      expect(Object.keys(tombstone)).toEqual(
+        expect.arrayContaining([
+          "layout",
+          "relativePath",
+          entry.kind === "file" ? "object" : "head",
+        ]),
+      );
+      return epicDeletedArtifactRecordSchema.parse({
+        ...tombstone,
+        revision: REVISION,
+      });
+    });
+    expect(sent.map((record) => record.kind)).toEqual([
+      "html",
+      "canvas",
+      "file",
+    ]);
+    expect(
+      sent
+        .flatMap((record) => Object.keys(record))
+        .filter((key) => HOST_ONLY_RICH_KEYS.includes(key)),
+    ).toEqual([]);
+  });
 });
 
 function markdownHead(kind: (typeof MARKDOWN_KINDS)[number]) {
