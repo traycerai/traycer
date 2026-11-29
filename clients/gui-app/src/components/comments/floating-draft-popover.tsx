@@ -1,3 +1,5 @@
+import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
+import type { EditorView } from "@tiptap/pm/view";
 import {
   useCallback,
   useEffect,
@@ -147,40 +149,62 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   // Floating UI's autoUpdate handles re-flow on edits, scroll, and resize.
   useLayoutEffect(() => {
     const floating = floatingRef.current;
-    if (floating === null || ownedDraft === null) return;
-    const virtualReference = {
-      getBoundingClientRect: () =>
-        coordsRectFor(editor, ownedDraft.from, ownedDraft.to),
+    if (floating === null) return;
+    const hide = () => {
+      floating.style.visibility = "hidden";
     };
-    const reposition = () => {
-      void computePosition(virtualReference, floating, {
-        placement: "bottom-start",
-        // A selection taller than the pane has room neither below nor above
-        // it, so the box moves over the selection rather than out of view,
-        // clear of the device insets.
-        middleware: [
-          offset(8),
-          flip(),
-          shift({
-            crossAxis: true,
-            padding: {
-              top: insets.top + 8,
-              right: insets.right + 8,
-              bottom: insets.bottom + 8,
-              left: insets.left + 8,
-            },
-          }),
-        ],
-      }).then(({ x, y }) => {
-        floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
-      });
-    };
-    reposition();
-    return autoUpdate(virtualReference, floating, reposition);
-    // `paneContainer` is a dependency: when the portal host settles (initially
-    // null → the pane container), createPortal remounts the floating node, so
-    // the positioning effect must re-run to bind `autoUpdate` to the live node
-    // instead of the detached first-mount node.
+    if (editor.isDestroyed) hide();
+    return observeMountedEditorView(editor, () => hide);
+  }, [editor, paneContainer, draftActive]);
+
+  useLayoutEffect(() => {
+    const floating = floatingRef.current;
+    return observeMountedEditorView(editor, (view) => {
+      if (floating === null || ownedDraft === null) return;
+      const virtualReference = {
+        getBoundingClientRect: () =>
+          coordsRectFor(view, ownedDraft.from, ownedDraft.to),
+      };
+      let active = true;
+      const reposition = () => {
+        if (!active) return;
+        void computePosition(virtualReference, floating, {
+          placement: "bottom-start",
+          // A selection taller than the pane has room neither below nor above
+          // it, so the box moves over the selection rather than out of view,
+          // clear of the device insets.
+          middleware: [
+            offset(8),
+            flip(),
+            shift({
+              crossAxis: true,
+              padding: {
+                top: insets.top + 8,
+                right: insets.right + 8,
+                bottom: insets.bottom + 8,
+                left: insets.left + 8,
+              },
+            }),
+          ],
+        })
+          .then(({ x, y }) => {
+            if (!active) return;
+            floating.style.visibility = "visible";
+            floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+          })
+          .catch(() => undefined);
+      };
+      reposition();
+      const stopAutoUpdate = autoUpdate(virtualReference, floating, reposition);
+      return () => {
+        active = false;
+        stopAutoUpdate();
+      };
+      // `paneContainer` is a dependency: when the portal host settles (initially
+      // null → the pane container), createPortal remounts the floating node, so
+      // the positioning effect must re-run to bind `autoUpdate` to the live node
+      // instead of the detached first-mount node.
+    });
   }, [editor, ownedDraft, paneContainer, insets]);
 
   // Esc cancels (with dirty-confirm) at the document level so the editor
@@ -357,17 +381,18 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
  * Falls back to the editor wrapper's box if the positions aren't currently
  * paintable (e.g. the range was destroyed by a remote edit).
  */
-function coordsRectFor(editor: Editor, from: number, to: number): DOMRect {
+function coordsRectFor(view: EditorView, from: number, to: number): DOMRect {
+  if (view.isDestroyed) return new DOMRect();
   try {
-    const start = editor.view.coordsAtPos(from);
-    const end = editor.view.coordsAtPos(to);
+    const start = view.coordsAtPos(from);
+    const end = view.coordsAtPos(to);
     const left = Math.min(start.left, end.left);
     const right = Math.max(start.right, end.right);
     const top = Math.min(start.top, end.top);
     const bottom = Math.max(start.bottom, end.bottom);
     return new DOMRect(left, top, right - left, bottom - top);
   } catch {
-    const fallback = editor.view.dom.getBoundingClientRect();
+    const fallback = view.dom.getBoundingClientRect();
     return fallback;
   }
 }
