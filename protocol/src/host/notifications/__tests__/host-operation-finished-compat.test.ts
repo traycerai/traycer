@@ -35,6 +35,7 @@ import {
   hostNotificationsFeedSubscribeV16,
   hostNotificationsFeedSubscribeV17,
   hostNotificationsFeedSubscribeV18,
+  hostNotificationsFeedSubscribeV19,
   hostNotificationsSubscribeServerFrameSchemaV12,
   hostNotificationsSubscribeServerFrameSchemaV13,
   HOST_NOTIFICATIONS_FEED_PARTITION_SNAPSHOT_MINOR,
@@ -303,9 +304,10 @@ describe("registry wiring", () => {
     );
   });
 
-  it("advertises feed @1.8 with @1.0-@1.7 still installed for older peers", () => {
+  it("advertises feed @1.9 with @1.0-@1.8 still installed for older peers", () => {
     const line = hostStreamRpcRegistry["host.notifications.feed.subscribe"][1];
-    expect(line.latestMinor).toBe(8);
+    expect(line.latestMinor).toBe(9);
+    expect(line.versions[9].contract).toBe(hostNotificationsFeedSubscribeV19);
     expect(line.versions[8].contract).toBe(hostNotificationsFeedSubscribeV18);
     expect(line.versions[7].contract).toBe(hostNotificationsFeedSubscribeV17);
     expect(line.versions[6].contract).toBe(hostNotificationsFeedSubscribeV16);
