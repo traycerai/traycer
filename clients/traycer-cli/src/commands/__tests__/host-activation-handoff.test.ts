@@ -33,6 +33,22 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => fixture.home || actual.tmpdir() };
 });
 
+vi.mock("../../store/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../store/paths")>();
+  const { join } = await import("node:path");
+  // The executor's lock and attempt writes need an explicit fixture root.
+  // The homedir mock also covers the protocol helpers that resolve their own paths.
+  const hostHomeDir = (): string => {
+    if (fixture.home === "") throw new Error("host home fixture is missing");
+    return join(fixture.home, ".traycer", "host");
+  };
+  return {
+    ...actual,
+    hostHomeDir,
+    hostPidMetadataPath: () => actual.hostPidMetadataPathIn(hostHomeDir()),
+  };
+});
+
 vi.mock("../../internal/host-auth", () => ({
   resolveHostAuth: (...args: unknown[]) => fixture.resolveHostAuth(...args),
 }));
