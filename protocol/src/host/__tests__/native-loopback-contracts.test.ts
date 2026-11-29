@@ -35,6 +35,7 @@ const captureRequest = {
   tabId: "t",
   registrationId: "r",
   captureGeneration: 0,
+  captureToken: "capture-token-fixture",
 };
 const metadata = {
   offsetTop: 0,
@@ -111,6 +112,13 @@ describe("native capture and loopback contracts", () => {
         extra: true,
       }).success,
     ).toBe(false);
+    for (const captureToken of ["short", "x".repeat(257)])
+      expect(
+        nativeCaptureOpenRequestSchema.safeParse({
+          ...captureRequest,
+          captureToken,
+        }).success,
+      ).toBe(false);
     for (const frame of nativeClient)
       expect(
         nativeCaptureClientFrameSchema.safeParse({ ...frame, extra: true })

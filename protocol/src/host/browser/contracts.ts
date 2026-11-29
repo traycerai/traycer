@@ -1439,12 +1439,15 @@ const browserSessionsServerFrameV23Arms = [
     z
       .object({
         // Start one capture of one binding. The desktop answers by opening
-        // `nativeCapture.open` with this exact fence, or with
+        // `nativeCapture.open` with this exact fence and token, or with
         // `nativeCaptureStopped` when it cannot.
         kind: z.literal("startNativeCapture"),
         ...textFrameFields,
         ...nativeBindingFields,
         captureGeneration: captureGenerationSchema,
+        // Presented on the capture stream's open request. Minted per start, so
+        // the stream is tied to the attested subscriber that received it.
+        captureToken: z.string().min(16).max(256),
         format: z.literal("jpeg"),
         ...nativeCaptureParamsSchema.shape,
       })
