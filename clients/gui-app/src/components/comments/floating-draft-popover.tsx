@@ -106,24 +106,19 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
     },
     [draftId],
   );
-  // One create mutation serves every draft this box shows. Only the draft
-  // whose create is in flight stays frozen; a draft opened after it was
-  // cancelled is a new composer the reader types into at once.
+  // One create mutation serves every draft this box shows, and its pending
+  // state follows only the latest call. Only the draft whose create is in
+  // flight is frozen and cannot be sent again; a draft opened after it was
+  // cancelled is a new composer the reader can type into and send at once.
   const [savingDraftId, setSavingDraftId] = useState<string | null>(null);
   const sharedDraft = useMemo(
     () => ({
       content: draftContent,
       dirty: draftContent !== null,
-      pending: createThread.isPending && savingDraftId === draftId,
+      pending: draftId !== null && savingDraftId === draftId,
       onChange: rememberContent,
     }),
-    [
-      createThread.isPending,
-      draftContent,
-      draftId,
-      rememberContent,
-      savingDraftId,
-    ],
+    [draftContent, draftId, rememberContent, savingDraftId],
   );
   // This component retains the text when the portal unmounts. Keep its park
   // veto in place for the lifetime of that text.
@@ -358,7 +353,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
           focusOnMount
           sharedDraft={sharedDraft}
           submitLabel="Comment"
-          isPending={createThread.isPending}
+          isPending={sharedDraft.pending}
           onSubmit={handleSubmit}
           onCancel={() => dismiss(false)}
           leadingActions={null}
