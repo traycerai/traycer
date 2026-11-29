@@ -1,3 +1,4 @@
+import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import {
@@ -68,6 +69,7 @@ import {
 } from "@traycer/protocol/host/index";
 import type { ExternalSession } from "@/lib/auth/auth-service";
 import { HostRuntimeProvider, type MessengerFactory } from "@/lib/host";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -440,6 +442,30 @@ function createBaseRunnerHost(): IRunnerHost {
   };
 }
 
+function keepFirstOtherHostFreeze(
+  harness: SupportBridgeHarness,
+): (
+  input: DesktopSupportFreezeOtherHostLogsInput,
+) => Promise<DesktopSupportFreezeOtherHostLogsResult> {
+  const firstByReportId = new Map<
+    string,
+    DesktopSupportFreezeOtherHostLogsResult
+  >();
+  return (input) => {
+    harness.freezeOtherHostLogCalls.push(input);
+    const kept = firstByReportId.get(input.reportId);
+    if (kept !== undefined) return Promise.resolve(kept);
+    return Promise.resolve(harness.answerFreezeOtherHostLogs(input)).then(
+      (result) => {
+        const already = firstByReportId.get(input.reportId);
+        if (already !== undefined) return already;
+        firstByReportId.set(input.reportId, result);
+        return result;
+      },
+    );
+  };
+}
+
 function createRunnerHost(
   harness: SupportBridgeHarness,
 ): IRunnerHost & { readonly support: DesktopSupportBridge } {
@@ -484,10 +510,7 @@ function createRunnerHost(
           truncated: false,
         });
       },
-      freezeOtherHostLogs: (input: DesktopSupportFreezeOtherHostLogsInput) => {
-        harness.freezeOtherHostLogCalls.push(input);
-        return harness.answerFreezeOtherHostLogs(input);
-      },
+      freezeOtherHostLogs: keepFirstOtherHostFreeze(harness),
       saveDiagnosticBundle: (form: DesktopReportIssueForm) => {
         harness.savedBundles.push(form);
         return Promise.resolve({ path: "/tmp/bundle.json" });
@@ -3000,6 +3023,8 @@ describe("evidence review shows the whole error message", () => {
 
 const OTHER_COMPUTER_HOST_ID = "other-mac";
 const OTHER_COMPUTER_NAME = `label-${OTHER_COMPUTER_HOST_ID}`;
+const OTHER_COMPUTER_B_HOST_ID = "other-mac-b";
+const OTHER_COMPUTER_B_NAME = `label-${OTHER_COMPUTER_B_HOST_ID}`;
 const OTHER_COMPUTER_LOG_SWITCH = "Include Other computers' log tails";
 
 type OtherComputerTailHandler = NonNullable<
@@ -3112,17 +3137,42 @@ function signedInSessionFor(userId: string, token: string): ExternalSession {
   };
 }
 
-async function openComputerDialog(args: {
-  readonly runnerHost: ComputerRunnerHost;
-  readonly tail: OtherComputerTailHandler;
-  readonly remoteFetcher: RemoteHostFetcher;
-}): Promise<MountedComputerDialog> {
-  const restoreFetch = installAuthValidationFetch();
-  disposeComputerFixtures.push(restoreFetch);
-  await args.runnerHost.tokenStore.signIn(
+function computerHostRuntime(
+  messengerFactory: MessengerFactory<HostRpcRegistry>,
+  remoteFetcher: RemoteHostFetcher,
+): ReactNode {
+  return (
+    <HostRuntimeProvider
+      registry={hostRpcRegistry}
+      messengerFactory={messengerFactory}
+      invalidator={null}
+      requestId={null}
+      remoteFetcher={remoteFetcher}
+      fallback={null}
+    >
+      {null}
+    </HostRuntimeProvider>
+  );
+}
+
+async function signInComputerUser(
+  runnerHost: ComputerRunnerHost,
+): Promise<void> {
+  await runnerHost.tokenStore.signIn(
     { token: "user-token", refreshToken: "user-token-refresh" },
     { id: "user-1", email: "test@example.com", name: "Test User" },
   );
+}
+
+function renderDialogWithHostRuntime(args: {
+  readonly runnerHost: ComputerRunnerHost;
+  readonly tail: OtherComputerTailHandler;
+  readonly hostRuntime: (
+    messengerFactory: MessengerFactory<HostRpcRegistry>,
+  ) => ReactNode;
+}): MountedComputerDialog {
+  const restoreFetch = installAuthValidationFetch();
+  disposeComputerFixtures.push(restoreFetch);
   let requestSerial = 0;
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -3137,16 +3187,7 @@ async function openComputerDialog(args: {
     component: () => (
       <RunnerHostProvider runnerHost={args.runnerHost}>
         <ReportIssueDialogHost />
-        <HostRuntimeProvider
-          registry={hostRpcRegistry}
-          messengerFactory={messengerFactory}
-          invalidator={null}
-          requestId={null}
-          remoteFetcher={args.remoteFetcher}
-          fallback={null}
-        >
-          {null}
-        </HostRuntimeProvider>
+        {args.hostRuntime(messengerFactory)}
       </RunnerHostProvider>
     ),
   });
@@ -3171,6 +3212,33 @@ async function openComputerDialog(args: {
     </QueryClientProvider>,
   );
   return { messenger };
+}
+
+async function openComputerDialog(args: {
+  readonly runnerHost: ComputerRunnerHost;
+  readonly tail: OtherComputerTailHandler;
+  readonly remoteFetcher: RemoteHostFetcher;
+}): Promise<MountedComputerDialog> {
+  await signInComputerUser(args.runnerHost);
+  return renderDialogWithHostRuntime({
+    runnerHost: args.runnerHost,
+    tail: args.tail,
+    hostRuntime: (messengerFactory) =>
+      computerHostRuntime(messengerFactory, args.remoteFetcher),
+  });
+}
+
+function openSignedOutComputerDialog(args: {
+  readonly runnerHost: ComputerRunnerHost;
+  readonly tail: OtherComputerTailHandler;
+  readonly remoteFetcher: RemoteHostFetcher;
+}): MountedComputerDialog {
+  return renderDialogWithHostRuntime({
+    runnerHost: args.runnerHost,
+    tail: args.tail,
+    hostRuntime: (messengerFactory) =>
+      computerHostRuntime(messengerFactory, args.remoteFetcher),
+  });
 }
 
 async function mountComputerDialog(args: {
@@ -3275,6 +3343,109 @@ async function renderConcludedFetcher(
 ): Promise<void> {
   await mountComputerDialog({ runnerHost, tail, remoteFetcher });
   await waitUntilDiscoveryConcluded();
+}
+
+interface RestartableComputerDialog extends MountedComputerDialog {
+  readonly restart: (entries: readonly RemoteHostDirectoryEntry[]) => void;
+}
+
+async function renderRestartableComputers(
+  runnerHost: ComputerRunnerHost,
+  hostIds: readonly string[],
+  tail: OtherComputerTailHandler,
+): Promise<RestartableComputerDialog> {
+  await signInComputerUser(runnerHost);
+  const listing: { current: readonly RemoteHostDirectoryEntry[] } = {
+    current: hostIds.map((hostId) => remoteEntry(hostId, null)),
+  };
+  const remoteFetcher: RemoteHostFetcher = () =>
+    Promise.resolve({ kind: "hosts", entries: listing.current });
+  const restartRef: {
+    current: (entries: readonly RemoteHostDirectoryEntry[]) => void;
+  } = {
+    current: () => undefined,
+  };
+  function RestartableHostRuntime(props: {
+    readonly messengerFactory: MessengerFactory<HostRpcRegistry>;
+  }): ReactNode {
+    const [epoch, setEpoch] = useState(0);
+    useEffect(() => {
+      restartRef.current = (entries) => {
+        listing.current = entries;
+        setEpoch((value) => value + 1);
+      };
+    }, []);
+    return (
+      <HostRuntimeProvider
+        key={epoch}
+        registry={hostRpcRegistry}
+        messengerFactory={props.messengerFactory}
+        invalidator={null}
+        requestId={null}
+        remoteFetcher={remoteFetcher}
+        fallback={null}
+      >
+        {null}
+      </HostRuntimeProvider>
+    );
+  }
+  const mounted = renderDialogWithHostRuntime({
+    runnerHost,
+    tail,
+    hostRuntime: (messengerFactory) => (
+      <RestartableHostRuntime messengerFactory={messengerFactory} />
+    ),
+  });
+  await waitFor(
+    () => {
+      expect(getHostBindingSnapshot()).not.toBeNull();
+    },
+    { timeout: COMPUTER_STARTUP_TIMEOUT_MS },
+  );
+  await waitUntilDiscoveryConcluded();
+  return {
+    ...mounted,
+    restart: (entries) => {
+      restartRef.current(entries);
+    },
+  };
+}
+
+function publishedAuth(): {
+  applyExternalSession: (session: ExternalSession) => void;
+} {
+  const binding = getHostBindingSnapshot();
+  if (binding === null) {
+    throw new Error("host binding is not published");
+  }
+  return binding.auth;
+}
+
+async function waitForRestartedDiscovery(
+  previous: HostRuntimeBinding<HostRpcRegistry>,
+): Promise<void> {
+  await waitFor(
+    () => {
+      const binding = getHostBindingSnapshot();
+      if (
+        binding === null ||
+        binding === previous ||
+        !binding.directory.hasConcludedDiscovery()
+      ) {
+        throw new Error("restarted host directory has not concluded discovery");
+      }
+    },
+    { timeout: COMPUTER_STARTUP_TIMEOUT_MS },
+  );
+}
+
+async function submitEnabledReport(intent: string): Promise<void> {
+  await waitFor(() => {
+    expect(sendReportButton().hasAttribute("disabled")).toBe(false);
+  });
+  fireEvent.change(bugIntentField(), { target: { value: intent } });
+  fireEvent.click(sendReportButton());
+  await screen.findByRole("heading", { name: "Report sent" });
 }
 
 async function openOtherComputerLogs(): Promise<void> {
@@ -4039,6 +4210,171 @@ describe("Report issue dialog — other computers' log tails", () => {
     await screen.findByRole("heading", { name: "Report sent" });
     expect(lastSubmittedForm(harness).includeOtherHostLogs).toBe(false);
     expect(screen.queryByText("Other computers' log tails")).toBeNull();
+  });
+
+  it("keeps the row gone after the same person signs out and back in", async () => {
+    const tailLine = "line frozen for user-1";
+    const harness = manualBugHarness();
+    let fetches = 0;
+    const runnerHost = createComputerRunnerHost(harness);
+    await mountComputerDialog({
+      runnerHost,
+      tail: hostTail([tailLine]),
+      remoteFetcher: () => {
+        fetches += 1;
+        return Promise.resolve({
+          kind: "hosts",
+          entries: [remoteEntry(OTHER_COMPUTER_HOST_ID, null)],
+        });
+      },
+    });
+    await waitUntilDiscoveryConcluded();
+    openManualReport();
+    await openOtherComputerLogs();
+    expect(await screen.findByText(tailLine)).not.toBeNull();
+    const listedFetches = fetches;
+
+    const auth = publishedAuth();
+    auth.applyExternalSession({ status: "signed-out" });
+    expect(useAuthStore.getState().contextMetadata).toBeNull();
+    await waitFor(() => {
+      expect(screen.queryByText("Other computers' log tails")).toBeNull();
+      expect(sendReportButton().hasAttribute("disabled")).toBe(false);
+    });
+
+    auth.applyExternalSession(signedInSessionFor("user-1", "user-1-again"));
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-1");
+    await waitFor(() => {
+      if (fetches <= listedFetches) {
+        throw new Error("directory was not read again after signing back in");
+      }
+    });
+    expect(screen.queryByText("Other computers' log tails")).toBeNull();
+    await submitEnabledReport("The same person signed back in");
+    expect(lastSubmittedForm(harness).includeOtherHostLogs).toBe(false);
+    expect(screen.queryByText("Other computers' log tails")).toBeNull();
+  });
+
+  it("does not list the next person's computer when the host runtime restarts", async () => {
+    const tailLine = "line frozen for computer A";
+    const harness = manualBugHarness();
+    const mounted = await renderRestartableComputers(
+      createComputerRunnerHost(harness),
+      [OTHER_COMPUTER_HOST_ID],
+      hostTail([tailLine]),
+    );
+    openManualReport();
+    await openOtherComputerLogs();
+    expect(await screen.findByText(tailLine)).not.toBeNull();
+    await waitFor(() => {
+      expect(harness.freezeOtherHostLogCalls).toHaveLength(1);
+    });
+
+    const previous = getHostBindingSnapshot();
+    if (previous === null) {
+      throw new Error("host binding is not published");
+    }
+    previous.auth.applyExternalSession(
+      signedInSessionFor("user-2", "user-2-token"),
+    );
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-2");
+    act(() => {
+      mounted.restart([remoteEntry(OTHER_COMPUTER_B_HOST_ID, null)]);
+    });
+    await waitForRestartedDiscovery(previous);
+
+    expect(screen.queryByText("Other computers' log tails")).toBeNull();
+    expect(screen.queryByText(OTHER_COMPUTER_B_NAME)).toBeNull();
+    expect(harness.freezeOtherHostLogCalls).toHaveLength(1);
+    await submitEnabledReport("Another person is signed in on a new runtime");
+    expect(lastSubmittedForm(harness).includeOtherHostLogs).toBe(false);
+  });
+
+  it("does not list or freeze when the person changes while the registry is held", async () => {
+    const harness = manualBugHarness();
+    const held = await renderHeldRegistry(
+      createComputerRunnerHost(harness),
+      hostTail(["line that must not freeze"]),
+    );
+    openManualReport();
+    await waitUntilReportPrepared();
+    expect(
+      screen.queryByRole("switch", { name: OTHER_COMPUTER_LOG_SWITCH }),
+    ).toBeNull();
+    expect(harness.freezeOtherHostLogCalls).toHaveLength(0);
+
+    publishedAuth().applyExternalSession(
+      signedInSessionFor("user-2", "user-2-token"),
+    );
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-2");
+    held.release([remoteEntry(OTHER_COMPUTER_HOST_ID, null)]);
+    await waitUntilDiscoveryConcluded();
+
+    expect(screen.queryByText("Other computers' log tails")).toBeNull();
+    expect(harness.freezeOtherHostLogCalls).toHaveLength(0);
+    await submitEnabledReport("The list arrived for someone else");
+    expect(lastSubmittedForm(harness).includeOtherHostLogs).toBe(false);
+  });
+
+  it("keeps the frozen computer when the host runtime restarts with an empty list", async () => {
+    const tailLine = "line frozen before the runtime restarted";
+    const harness = manualBugHarness();
+    const mounted = await renderRestartableComputers(
+      createComputerRunnerHost(harness),
+      [OTHER_COMPUTER_HOST_ID],
+      hostTail([tailLine]),
+    );
+    openManualReport();
+    await openOtherComputerLogs();
+    expect(await screen.findByText(OTHER_COMPUTER_NAME)).not.toBeNull();
+    expect(screen.getByText(tailLine)).not.toBeNull();
+
+    const previous = getHostBindingSnapshot();
+    if (previous === null) {
+      throw new Error("host binding is not published");
+    }
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-1");
+    act(() => {
+      mounted.restart([]);
+    });
+    await waitForRestartedDiscovery(previous);
+
+    expect(screen.getByText("Other computers' log tails")).not.toBeNull();
+    expect(screen.getByText(OTHER_COMPUTER_NAME)).not.toBeNull();
+    expect(screen.getByText(tailLine)).not.toBeNull();
+    await submitEnabledReport("The same person still holds this draft");
+    expect(lastSubmittedForm(harness).includeOtherHostLogs).toBe(true);
+  });
+
+  it("sends without other-computer tails when nobody is signed in", async () => {
+    const harness = manualBugHarness();
+    const runnerHost = createComputerRunnerHost(harness);
+    useAuthStore.getState().setSignedOut();
+    openSignedOutComputerDialog({
+      runnerHost,
+      tail: hostTail(["line nobody should see"]),
+      remoteFetcher: () =>
+        Promise.resolve({
+          kind: "hosts",
+          entries: [remoteEntry(OTHER_COMPUTER_HOST_ID, null)],
+        }),
+    });
+    await waitFor(
+      () => {
+        expect(getHostBindingSnapshot()).not.toBeNull();
+      },
+      { timeout: COMPUTER_STARTUP_TIMEOUT_MS },
+    );
+    await waitUntilDiscoveryConcluded();
+    expect(await runnerHost.tokenStore.get()).toBeNull();
+    expect(useAuthStore.getState().contextMetadata).toBeNull();
+    openManualReport();
+    await waitUntilReportPrepared();
+
+    expect(screen.queryByText("Other computers' log tails")).toBeNull();
+    expect(harness.freezeOtherHostLogCalls).toHaveLength(0);
+    await submitEnabledReport("Nobody is signed in");
+    expect(lastSubmittedForm(harness).includeOtherHostLogs).toBe(false);
   });
 });
 
