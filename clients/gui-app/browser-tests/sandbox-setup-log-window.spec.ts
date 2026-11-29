@@ -1,0 +1,80 @@
+import { expect, test, type Locator } from "@playwright/test";
+import { fixture } from "./support/fixtures.ts";
+
+const offsetWithin = (pane: Locator, index: number) =>
+  pane.evaluate((node, pageIndex) => {
+    const entry = node.querySelector<HTMLElement>(
+      `[data-log-page="${pageIndex}"]`,
+    );
+    if (entry === null) throw new Error(`Missing page ${pageIndex}`);
+    return entry.offsetTop - node.scrollTop;
+  }, index);
+
+test("a log keeps a bounded window and the reading position through failure, retry and revisiting either end", async ({
+  page,
+}) => {
+  await page.goto(fixture("sandbox-setup-log-window"));
+  await page.getByRole("button", { name: "Open log" }).click();
+  const pane = page.getByRole("region", { name: "Open log" });
+  const pages = pane.locator("[data-log-page]");
+  await expect(pages).toHaveCount(1);
+  await expect
+    .poll(() =>
+      pane.evaluate(
+        (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+      ),
+    )
+    .toBeLessThan(2);
+  expect(
+    await pane.evaluate((node) => node.scrollHeight - node.clientHeight),
+  ).toBeGreaterThan(0);
+  await pane.focus();
+  await expect(pane).toBeFocused();
+
+  for (let index = 1; index <= 8; index += 1) {
+    const offset = await pane.evaluate((node, previousPage) => {
+      node.scrollTop = 0;
+      const entry = node.querySelector<HTMLElement>(
+        `[data-log-page="${previousPage}"]`,
+      );
+      if (entry === null) throw new Error(`Missing page ${previousPage}`);
+      return entry.offsetTop - node.scrollTop;
+    }, index - 1);
+    if (index === 3) {
+      await expect(page.getByRole("alert")).toHaveText("Could not load setup.");
+      await expect(pages).toHaveCount(3);
+      await expect(pages.first()).toHaveAttribute("data-log-page", "2");
+      await pane.press("PageUp");
+      await expect(page.getByRole("alert")).toHaveCount(0);
+    }
+    await expect(pages.first()).toHaveAttribute("data-log-page", String(index));
+    await expect(pages).toHaveCount(Math.min(index + 1, 4));
+    expect(
+      Math.abs((await offsetWithin(pane, index - 1)) - offset),
+    ).toBeLessThan(2);
+  }
+  await pane.evaluate((node) => {
+    node.scrollTop = 0;
+  });
+  await expect(pages.first()).toContainText("First byte of the log");
+  await expect(pages.last()).toHaveAttribute("data-log-page", "5");
+
+  for (let index = 4; index >= 0; index -= 1) {
+    await pane.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+    });
+    await expect(pages.last()).toHaveAttribute("data-log-page", String(index));
+    await expect(pages).toHaveCount(4);
+  }
+  await pane.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  await expect(pages.last()).toContainText("Last byte of the log");
+  await expect
+    .poll(() =>
+      pane.evaluate(
+        (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
+      ),
+    )
+    .toBeLessThan(2);
+});

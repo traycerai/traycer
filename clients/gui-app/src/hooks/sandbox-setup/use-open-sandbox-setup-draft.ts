@@ -4,6 +4,7 @@ import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxDefaults } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { mintDraftId } from "@/lib/drafts/draft-ids";
+import type { SandboxSetupFixFile } from "@/lib/sandboxes/sandbox-setup-fix-file";
 import {
   FILE_ATTACHMENT_NODE_TYPE,
   type ComposerFileAttachmentAttrs,
@@ -45,7 +46,10 @@ export function useOpenSandboxSetupDraft(
     | ((
         message: string,
         origin: OfferOrigin | null,
-        attachment: ComposerFileAttachmentAttrs | null,
+        attachment: {
+          readonly source: SandboxSetupFixFile;
+          readonly attrs: ComposerFileAttachmentAttrs;
+        } | null,
       ) => void)
     | null => {
     if (
@@ -94,7 +98,7 @@ export function useOpenSandboxSetupDraft(
                     content: [
                       {
                         type: FILE_ATTACHMENT_NODE_TYPE,
-                        attrs: { ...attachment },
+                        attrs: { ...attachment.attrs },
                       },
                     ],
                   },
@@ -109,6 +113,9 @@ export function useOpenSandboxSetupDraft(
         closed: false,
         returnedSandbox: null,
         namedHostId: null,
+        ...(attachment === null
+          ? {}
+          : { sandboxSetupFixFile: attachment.source }),
         ...(origin === null
           ? {}
           : {

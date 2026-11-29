@@ -79,7 +79,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { putImage, sha256Hex } from "@/lib/composer/landing-image-store";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -1253,6 +1253,120 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     // The create it joined was the one already made.
     expect(mocks.createSandbox).not.toHaveBeenCalled();
   });
+});
+
+describe("a sandbox setup Fix file", () => {
+  it.each(["rehydrated", "removed", "changed bytes"] as const)(
+    "handles a %s file before the receiving sandbox's first turn",
+    async (scenario) => {
+      const source = {
+        environmentId: "env-acme",
+        versionId: "approved-version",
+        buildId: "failed-build",
+        nodeId: "fix-file",
+      };
+      const log = "make test\ninstallation failed 🐙\n";
+      const text = `${JSON.stringify({ versionId: source.versionId, buildId: source.buildId, log: "end" })}\n\n${log}`;
+      const bytes = new TextEncoder().encode(text);
+      const hash = await sha256Hex(bytes);
+      const withFile = {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                text: "The build of this environment's setup failed. Fix it.",
+              },
+              {
+                type: "fileAttachment",
+                attrs: {
+                  id: source.nodeId,
+                  hash,
+                  fileName: "build-log.txt",
+                  mediaType: "text/plain",
+                  size: bytes.length,
+                  uploadState: null,
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const content = scenario === "removed" ? MESSAGE_CONTENT : withFile;
+      seed({ ...SEEDED, send: { sandboxSetupFixFile: source, content } });
+      if (scenario === "rehydrated") await reloadPendingSandboxStores();
+      mocks.readSetupLog.mockResolvedValue({
+        kind: "ok",
+        value: {
+          text:
+            scenario === "changed bytes" ? log.replace("make", "fake") : log,
+          before: null,
+          detail: null,
+        },
+      });
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 2 },
+        "drafts.putBlob": { major: 1, minor: 2 },
+      });
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+
+      if (scenario === "changed bytes") {
+        await waitFor(() =>
+          expect(readStagedSandbox(SURFACE)?.failure).toEqual({
+            kind: "not-sent",
+          }),
+        );
+        expect(createChatCalls()).toEqual([]);
+        expect(mocks.filePuts).toEqual([]);
+        expect(mocks.readSetupLog).toHaveBeenCalledWith(
+          source.environmentId,
+          source.buildId,
+          null,
+        );
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID],
+        ).toMatchObject({
+          content: withFile,
+          sandboxSetupFixFile: source,
+          delivery: null,
+        });
+        return;
+      }
+      await waitForCreateChats(1);
+      expect(createChatCalls()).toMatchObject([
+        { clientHostId: SANDBOX_HOST, input: { initialMessage: { content } } },
+      ]);
+      if (scenario === "removed") {
+        expect(mocks.readSetupLog).not.toHaveBeenCalled();
+        expect(mocks.wire).toEqual(["epic.createChat"]);
+      } else {
+        expect(mocks.readSetupLog).toHaveBeenCalledWith(
+          source.environmentId,
+          source.buildId,
+          null,
+        );
+        expect(mocks.filePuts).toEqual([
+          {
+            hostId: SANDBOX_HOST,
+            request: {
+              kind: "file",
+              fileName: "build-log.txt",
+              mediaType: "text/plain",
+              sha256: hash,
+              bytesBase64: Buffer.from(bytes).toString("base64"),
+            },
+          },
+        ]);
+        expect(mocks.wire).toEqual([
+          `drafts.putBlob:${hash}`,
+          "epic.createChat",
+        ]);
+      }
+    },
+  );
 });
 
 describe("a send that survives a reload", () => {

@@ -1,4 +1,5 @@
 import type { SandboxSetupToolSwitch } from "@traycer/protocol/host/sandbox-setup";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -104,7 +105,7 @@ export function SandboxSetupToolsUpdated(props: {
   );
 }
 
-export function SetupCode(props: { readonly children: string }) {
+export function SetupCode(props: { readonly children: ReactNode }) {
   return (
     <pre className="min-w-0 rounded-md border bg-background p-2 font-mono text-ui-xs wrap-anywhere whitespace-pre-wrap">
       {props.children}

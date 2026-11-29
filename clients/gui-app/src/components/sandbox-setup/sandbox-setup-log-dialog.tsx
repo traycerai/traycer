@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { infiniteQueryOptions, useInfiniteQuery } from "@tanstack/react-query";
 import {
   Dialog,
@@ -7,15 +7,27 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import type { AuthService } from "@/lib/auth/auth-service";
+import { cn } from "@/lib/utils";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import { SandboxSetupError, SetupCode } from "./sandbox-setup-cards";
 import { SandboxSetupWorking } from "./sandbox-setup-version-card";
+
+const maxLogPages = 4;
+
+interface LogPageParam {
+  readonly index: number;
+  readonly before: string | null;
+}
+
+const lastPage: LogPageParam = { index: 0, before: null };
 
 export function SandboxSetupLogDialog(props: {
   readonly environmentId: string;
   readonly buildId: string;
   readonly onClose: () => void;
 }) {
+  const { auth, userId } = useSandboxSetupIdentity();
   return (
     <Dialog
       open
@@ -27,29 +39,32 @@ export function SandboxSetupLogDialog(props: {
         <DialogHeader>
           <DialogTitle>Open log</DialogTitle>
         </DialogHeader>
-        <SandboxSetupLog {...props} />
+        <SandboxSetupLog
+          key={userId}
+          auth={auth}
+          userId={userId}
+          environmentId={props.environmentId}
+          buildId={props.buildId}
+        />
       </DialogContent>
     </Dialog>
   );
 }
 
 function SandboxSetupLog({
+  auth,
+  userId,
   environmentId,
   buildId,
 }: {
+  readonly auth: AuthService | null;
+  readonly userId: string | null;
   readonly environmentId: string;
   readonly buildId: string;
 }) {
-  const { auth, userId } = useSandboxSetupIdentity();
-  const {
-    data,
-    fetchNextPage,
-    hasNextPage,
-    isError,
-    isFetching,
-    isFetchingNextPage,
-    isPending,
-  } = useInfiniteQuery(
+  // The server only gives older cursors. Keep the addresses, never the evicted text.
+  const [cursors] = useState(() => new Map<number, string | null>());
+  const query = useInfiniteQuery(
     infiniteQueryOptions({
       queryKey: [
         ...sandboxSetupQueryKeys.environment(userId, environmentId),
@@ -57,68 +72,139 @@ function SandboxSetupLog({
         "build-log",
         buildId,
       ],
-      initialPageParam: null as string | null,
+      initialPageParam: lastPage,
       queryFn: async ({ pageParam }) => {
         if (auth === null) throw new Error("Could not load setup.");
         const result = await auth.readSandboxSetupBuildLog(
           environmentId,
           buildId,
-          pageParam,
+          pageParam.before,
         );
         if (result.kind !== "ok") throw new Error("Could not load setup.");
-        return result.value;
+        cursors.set(pageParam.index, pageParam.before);
+        return { ...result.value, index: pageParam.index };
       },
-      getNextPageParam: (page) => page.before,
+      getNextPageParam: (page) =>
+        page.before === null
+          ? null
+          : { index: page.index + 1, before: page.before },
+      getPreviousPageParam: (page) => {
+        const index = page.index - 1;
+        const before = cursors.get(index);
+        return before === undefined ? null : { index, before };
+      },
+      maxPages: maxLogPages,
       gcTime: 0,
       refetchOnWindowFocus: false,
       retry: false,
     }),
   );
   const scroll = useRef<HTMLDivElement>(null);
-  const laidOutPages = useRef(0);
-  const heightBeforePage = useRef(0);
-  const pageCount = data?.pages.length ?? 0;
+  const anchor = useRef<{ index: number; offset: number } | null>(null);
+  const scrollPosition = useRef(0);
+  const mountedPage = useRef(false);
+  const pages = query.data?.pages;
+  const newest = pages?.[0];
+  const oldest = pages?.at(-1);
+
   useLayoutEffect(() => {
     const pane = scroll.current;
-    if (pane === null || pageCount === laidOutPages.current) return;
-    if (laidOutPages.current === 0) pane.scrollTop = pane.scrollHeight;
-    else pane.scrollTop += pane.scrollHeight - heightBeforePage.current;
-    laidOutPages.current = pageCount;
-    if (
-      hasNextPage &&
-      !isFetching &&
-      pane.clientHeight > 0 &&
-      pane.scrollHeight <= pane.clientHeight
-    ) {
-      heightBeforePage.current = pane.scrollHeight;
-      void fetchNextPage({ cancelRefetch: false });
+    if (pane === null || pages === undefined) return;
+    if (!mountedPage.current) {
+      pane.scrollTop = pane.scrollHeight;
+      mountedPage.current = true;
+    } else if (anchor.current !== null) {
+      const page = pane.querySelector<HTMLElement>(
+        `[data-log-page="${anchor.current.index}"]`,
+      );
+      if (page !== null) {
+        pane.scrollTop = page.offsetTop - anchor.current.offset;
+      }
     }
-  }, [fetchNextPage, hasNextPage, isFetching, pageCount]);
+    anchor.current = null;
+    scrollPosition.current = pane.scrollTop;
+  }, [pages]);
 
-  const first = data?.pages[0];
-  const text =
-    data?.pages
-      .toReversed()
-      .map((page) => page.text)
-      .join("") ?? "";
+  function loadAtEdge(pane: HTMLDivElement, direction: "older" | "newer") {
+    if (query.isFetching) return;
+    const edge = direction === "older" ? oldest : newest;
+    if (edge === undefined) return;
+    if (direction === "older") {
+      if (!query.hasNextPage || pane.scrollTop > 0) return;
+    } else if (
+      !query.hasPreviousPage ||
+      pane.scrollHeight - pane.clientHeight - pane.scrollTop > 1
+    )
+      return;
+    const page = pane.querySelector<HTMLElement>(
+      `[data-log-page="${edge.index}"]`,
+    );
+    if (page !== null) {
+      anchor.current = {
+        index: edge.index,
+        offset: page.offsetTop - pane.scrollTop,
+      };
+    }
+    if (direction === "older")
+      void query.fetchNextPage({ cancelRefetch: false });
+    else void query.fetchPreviousPage({ cancelRefetch: false });
+  }
+
+  const canPage = query.hasNextPage || query.hasPreviousPage;
   return (
     <>
-      {isError ? <SandboxSetupError operation="load" /> : null}
-      {isPending || isFetchingNextPage ? <SandboxSetupWorking /> : null}
+      {query.isError ? <SandboxSetupError operation="load" /> : null}
+      {query.isPending ||
+      query.isFetchingNextPage ||
+      query.isFetchingPreviousPage ? (
+        <SandboxSetupWorking />
+      ) : null}
+      {/* A semantic scroll region handles paging keys and wheel gestures at its edges. */}
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
       <div
         ref={scroll}
-        className="max-h-[60dvh] min-w-0 overflow-auto [overflow-anchor:none]"
+        className={cn(
+          "max-h-[60dvh] min-w-0 overflow-auto [overflow-anchor:none]",
+          canPage && "h-[60dvh]",
+        )}
         role="region"
         aria-label="Open log"
+        // A scrollable region needs a tab stop even in browsers without automatic scroll focus.
+        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+        tabIndex={0}
         onScroll={(event) => {
           const pane = event.currentTarget;
-          if (!hasNextPage || isFetching || pane.scrollTop > 0) return;
-          heightBeforePage.current = pane.scrollHeight;
-          void fetchNextPage({ cancelRefetch: false });
+          const previous = scrollPosition.current;
+          scrollPosition.current = pane.scrollTop;
+          if (pane.scrollTop !== previous)
+            loadAtEdge(pane, pane.scrollTop < previous ? "older" : "newer");
+        }}
+        onWheel={(event) => {
+          if (event.deltaY !== 0)
+            loadAtEdge(
+              event.currentTarget,
+              event.deltaY < 0 ? "older" : "newer",
+            );
+        }}
+        onKeyDown={(event) => {
+          if (["Home", "ArrowUp", "PageUp"].includes(event.key))
+            loadAtEdge(event.currentTarget, "older");
+          if (["End", "ArrowDown", "PageDown"].includes(event.key))
+            loadAtEdge(event.currentTarget, "newer");
         }}
       >
-        {first === undefined ? null : <SetupCode>{text}</SetupCode>}
-        {first?.detail ? <SetupCode>{first.detail}</SetupCode> : null}
+        {pages === undefined ? null : (
+          <div className={cn("relative", canPage && "min-h-[calc(100%+1lh)]")}>
+            <SetupCode>
+              {pages.toReversed().map((page) => (
+                <span key={page.index} data-log-page={page.index}>
+                  {page.text}
+                </span>
+              ))}
+            </SetupCode>
+            {newest?.detail ? <SetupCode>{newest.detail}</SetupCode> : null}
+          </div>
+        )}
       </div>
     </>
   );
