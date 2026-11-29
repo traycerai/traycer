@@ -626,6 +626,7 @@ function CourierTextItem({
       <CourierBubbleActions
         scope={scope}
         author={scope.botName}
+        moreItems={null}
         anchor={{
           messageId: segment.id,
           at: courierSegmentTime(segment) ?? sentAt,

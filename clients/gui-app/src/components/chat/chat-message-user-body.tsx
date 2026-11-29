@@ -68,7 +68,10 @@ import {
   CourierBubbleActions,
   CourierBubbleLine,
 } from "@/components/courier/courier-bubble-actions";
-import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
+import {
+  useCourierChatScope,
+  type CourierChatScope,
+} from "@/components/courier/courier-chat-scope";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { useCourierBubbleQuoteColor } from "@/components/courier/use-courier-quote-color";
 import { SlackMark } from "@/components/icons/slack-mark";
@@ -133,6 +136,7 @@ import { useChatAttachmentByteReader } from "@/lib/attachments/use-chat-image-fe
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import type { BotThreadAnchor } from "@/lib/bots-in-tasks/start-thread";
 
 const NOOP: () => void = () => undefined;
 
@@ -572,7 +576,10 @@ function UserMessageDisplayView({
       <UserMessageCourierLine
         messageId={message.id}
         at={message.sentAt ?? message.createdAt}
+        confirmingDelete={confirmingDelete}
+        actions={actions}
         copyText={copyText}
+        structuredContent={message.structuredContent}
       />
       <MessageDeliveryFooter actions={actions} />
       {profileProvenance !== null && tombstoneIdentity !== null ? (
@@ -619,14 +626,16 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
 
 /**
  * In a bot's conversation, what follows the person's bubble: the thread opened
- * from it, then the line with the same actions a bot's bubble has. The
- * person's own messages show no time.
+ * from it, then the line with the same actions a bot's bubble has, whose More
+ * also edits and deletes the message. A delete waiting for its confirm holds
+ * the line instead. The person's own messages show no time.
  */
-function UserMessageCourierLine(props: {
-  readonly messageId: string;
-  readonly at: number;
-  readonly copyText: string;
-}): ReactNode {
+function UserMessageCourierLine(
+  props: UserMessageActionsInput & {
+    readonly messageId: string;
+    readonly at: number;
+  },
+): ReactNode {
   const courierSkin = useCourierSkin();
   const scope = useCourierChatScope();
   if (!courierSkin) return null;
@@ -646,19 +655,65 @@ function UserMessageCourierLine(props: {
         time={null}
         actions={
           scope === null ? null : (
-            <CourierBubbleActions
+            <UserMessageCourierActions
               scope={scope}
-              author="You"
               anchor={{
                 messageId: props.messageId,
                 at: props.at,
                 text: props.copyText,
               }}
+              input={props}
             />
           )
         }
-        actionsShown={false}
+        actionsShown={props.confirmingDelete}
       />
+    </>
+  );
+}
+
+function UserMessageCourierActions(props: {
+  readonly scope: CourierChatScope;
+  readonly anchor: BotThreadAnchor;
+  readonly input: UserMessageActionsInput;
+}): ReactNode {
+  const { actions, confirmingDelete } = props.input;
+  if (actions !== null && confirmingDelete) {
+    return <MessageActionBar actions={actions} size="icon-xs" />;
+  }
+  return (
+    <CourierBubbleActions
+      scope={props.scope}
+      author="You"
+      anchor={props.anchor}
+      moreItems={<UserMessageMoreItems input={props.input} />}
+    />
+  );
+}
+
+/** More on the person's own bubble: copy it, and edit or delete it while it can be changed. */
+function UserMessageMoreItems(props: {
+  readonly input: UserMessageActionsInput;
+}): ReactNode {
+  const { actions, copyText, structuredContent } = props.input;
+  const { onCopy } = useUserMessageCopy(copyText, structuredContent);
+  const canModify = actions !== null && actions.enabled;
+  return (
+    <>
+      {copyText.trim().length > 0 ? (
+        <DropdownMenuItem onSelect={onCopy}>Copy text</DropdownMenuItem>
+      ) : null}
+      {canModify ? (
+        <>
+          <DropdownMenuItem onSelect={actions.onEdit}>Edit</DropdownMenuItem>
+          <DropdownMenuItem
+            variant="destructive"
+            onSelect={actions.onDeleteRequest}
+          >
+            Delete
+          </DropdownMenuItem>
+        </>
+      ) : null}
     </>
   );
 }
