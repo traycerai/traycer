@@ -24,6 +24,7 @@ import { registerMenuIpc, scaleMenuAnchor } from "../menu-ipc";
 interface FakeBridge {
   channel: string | null;
   handler: ((event: unknown, ...args: unknown[]) => unknown) | null;
+  handlers: Map<string, (event: unknown, ...args: unknown[]) => unknown>;
   handleInvoke(
     channel: string,
     handler: (event: unknown, ...args: unknown[]) => unknown,
@@ -34,9 +35,11 @@ function makeBridge(): FakeBridge {
   return {
     channel: null,
     handler: null,
+    handlers: new Map(),
     handleInvoke(channel, handler) {
       this.channel = channel;
       this.handler = handler;
+      this.handlers.set(channel, handler);
     },
   };
 }
@@ -144,4 +147,36 @@ describe("registerMenuIpc", () => {
     expect(electronState.getApplicationMenu).not.toHaveBeenCalled();
     expect(electronState.popup).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "reloads the invoking renderer WebContents with ignoreCache=%s",
+    (ignoreCache) => {
+      const { bridge } = registerForTest();
+      const handler = bridge.handlers.get(RunnerHostInvoke.menuExecuteItem);
+      if (handler === undefined) throw new Error("menu handler missing");
+      const sender = {
+        isDestroyed: vi.fn(() => false),
+        reload: vi.fn(),
+        reloadIgnoringCache: vi.fn(),
+      };
+      const focusedWindowContents = {
+        reload: vi.fn(),
+        reloadIgnoringCache: vi.fn(),
+      };
+      electronState.fromWebContents.mockReturnValue({
+        webContents: focusedWindowContents,
+      });
+
+      handler({ sender }, { kind: "reloadWindow", ignoreCache }, null);
+
+      expect(sender.isDestroyed).toHaveBeenCalledOnce();
+      expect(sender.reload).toHaveBeenCalledTimes(ignoreCache ? 0 : 1);
+      expect(sender.reloadIgnoringCache).toHaveBeenCalledTimes(
+        ignoreCache ? 1 : 0,
+      );
+      expect(focusedWindowContents.reload).not.toHaveBeenCalled();
+      expect(focusedWindowContents.reloadIgnoringCache).not.toHaveBeenCalled();
+      expect(electronState.fromWebContents).not.toHaveBeenCalled();
+    },
+  );
 });
