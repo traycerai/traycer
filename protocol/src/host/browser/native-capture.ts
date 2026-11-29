@@ -6,10 +6,9 @@
  * Local link only. The host starts and stops a capture over
  * `browser.sessions@2.3` (`startNativeCapture` / `stopNativeCapture`); the
  * desktop answers a start by opening ONE stream for exactly that
- * `(registrationId, captureGeneration)`, presenting the `captureToken` the
- * start carried. The host admits it only from the attested local subscriber
- * that holds the binding and only for the binding's current generation, and
- * refuses anything else with a per-stream FATAL.
+ * `(registrationId, captureGeneration)`. The host admits it only from the
+ * attested local subscriber that holds the binding and only for the binding's
+ * current generation, and refuses anything else with a per-stream FATAL.
  *
  * Frames:
  *  - `frame` (client): one JPEG in the binary payload, at most
@@ -61,7 +60,6 @@ export const nativeCaptureOpenRequestSchema = lazySchema(() =>
       tabId: z.string(),
       registrationId: z.string(),
       captureGeneration: captureGenerationSchema,
-      captureToken: z.string().min(16).max(256),
     })
     .strict(),
 );
