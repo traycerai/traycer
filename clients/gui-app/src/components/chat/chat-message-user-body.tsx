@@ -63,8 +63,12 @@ import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
-import { CourierBubbleLine } from "@/components/courier/courier-bubble-actions";
-import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
+import {
+  CourierBubbleActions,
+  CourierBubbleLine,
+} from "@/components/courier/courier-bubble-actions";
+import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
+import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { SlackMark } from "@/components/icons/slack-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
@@ -552,8 +556,8 @@ function UserMessageDisplayView({
             under the user message rather than after a tall hover gap. The copy
             button is rendered independently of `actions` so it stays available
             on hover even while a turn is streaming (when edit/delete are gated
-            off and `actions` is null). A bot's conversation keeps them in the
-            line under the bubble instead, beside its time. */}
+            off and `actions` is null). A bot's conversation has its own, in the
+            line under the bubble. */}
         <UserMessageCornerActions
           confirmingDelete={confirmingDelete}
           actions={actions}
@@ -563,10 +567,8 @@ function UserMessageDisplayView({
       </div>
       <UserMessageCourierLine
         messageId={message.id}
-        confirmingDelete={confirmingDelete}
-        actions={actions}
+        at={message.sentAt ?? message.createdAt}
         copyText={copyText}
-        structuredContent={message.structuredContent}
       />
       <MessageDeliveryFooter actions={actions} />
       {profileProvenance !== null && tombstoneIdentity !== null ? (
@@ -611,28 +613,49 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
   );
 }
 
-/** In a bot's conversation, the line under the bubble: its time and its actions. */
-function UserMessageCourierLine(
-  props: UserMessageActionsInput & { readonly messageId: string },
-): ReactNode {
+/**
+ * In a bot's conversation, what follows the person's bubble: the thread opened
+ * from it, then the line with the same actions a bot's bubble has. The
+ * person's own messages show no time.
+ */
+function UserMessageCourierLine(props: {
+  readonly messageId: string;
+  readonly at: number;
+  readonly copyText: string;
+}): ReactNode {
   const courierSkin = useCourierSkin();
-  const marks = useCourierThreadMarks();
+  const scope = useCourierChatScope();
   if (!courierSkin) return null;
   return (
-    <CourierBubbleLine
-      side="person"
-      time={marks?.personBubbleTime.get(props.messageId) ?? null}
-      actions={
-        <UserMessageActions
-          confirmingDelete={props.confirmingDelete}
-          actions={props.actions}
-          copyText={props.copyText}
-          structuredContent={props.structuredContent}
-          size="icon-xs"
-        />
-      }
-      actionsShown={props.confirmingDelete}
-    />
+    <>
+      {scope === null ? null : (
+        <div className="mt-1 flex max-w-[86%] min-w-0 self-end">
+          <CourierThreadChip
+            scope={scope}
+            anchorId={props.messageId}
+            anchorText={props.copyText}
+          />
+        </div>
+      )}
+      <CourierBubbleLine
+        side="person"
+        time={null}
+        actions={
+          scope === null ? null : (
+            <CourierBubbleActions
+              scope={scope}
+              author="You"
+              anchor={{
+                messageId: props.messageId,
+                at: props.at,
+                text: props.copyText,
+              }}
+            />
+          )
+        }
+        actionsShown={false}
+      />
+    </>
   );
 }
 

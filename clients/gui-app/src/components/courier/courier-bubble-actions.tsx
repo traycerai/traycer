@@ -83,11 +83,13 @@ export function CourierBubbleLine(props: {
 }
 
 /**
- * The actions on a bot's bubble, for the line under it: reply with a quote,
- * start a thread from it or open the one it has, and copy its text.
+ * The actions on a bubble, the bot's or the person's, for the line under it:
+ * reply with a quote that names `author`, start a thread from it or open the
+ * one it has, and copy its text.
  */
 export function CourierBubbleActions(props: {
   readonly scope: CourierChatScope;
+  readonly author: string;
   readonly anchor: BotThreadAnchor;
 }): ReactNode {
   const { scope, anchor } = props;
@@ -107,7 +109,7 @@ export function CourierBubbleActions(props: {
         onClick={() => {
           setCourierReply(
             { hostId: scope.hostId, chatId: scope.chatId },
-            { author: scope.botName, text: anchor.text },
+            { author: props.author, text: anchor.text },
           );
           focusIntroComposer(scope.chatId);
         }}
