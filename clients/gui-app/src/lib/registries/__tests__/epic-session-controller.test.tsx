@@ -1078,16 +1078,20 @@ function snapshotCoverage(docGuid: string, doc: Y.Doc): ArtifactSeedCoverage {
 
 function paragraphBodyDoc(
   artifactId: string,
-  text: string,
+  text: string | readonly string[],
   clientId: number,
 ): Y.Doc {
   const doc = new Y.Doc();
   doc.clientID = clientId;
-  const paragraph = new Y.XmlElement("paragraph");
-  paragraph.insert(0, [new Y.XmlText(text)]);
+  const paragraphTexts = typeof text === "string" ? [text] : text;
+  const paragraphs = paragraphTexts.map((paragraphText) => {
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText(paragraphText)]);
+    return paragraph;
+  });
   doc
     .getXmlFragment(artifactBodyFragmentName(artifactId))
-    .insert(0, [paragraph]);
+    .insert(0, paragraphs);
   return doc;
 }
 
@@ -1095,6 +1099,36 @@ function appendArtifactParagraph(fragment: Y.XmlFragment, text: string): void {
   const paragraph = new Y.XmlElement("paragraph");
   paragraph.insert(0, [new Y.XmlText(text)]);
   fragment.insert(fragment.length, [paragraph]);
+}
+
+function replaceFirstArtifactParagraphText(
+  fragment: Y.XmlFragment,
+  text: string,
+): void {
+  const paragraph = fragment.get(0);
+  if (!(paragraph instanceof Y.XmlElement)) {
+    throw new Error("expected the body paragraph");
+  }
+  const paragraphText = paragraph.get(0);
+  if (!(paragraphText instanceof Y.XmlText)) {
+    throw new Error("expected the paragraph text");
+  }
+  paragraphText.delete(0, paragraphText.length);
+  paragraphText.insert(0, text);
+}
+
+function artifactParagraphTexts(fragment: Y.XmlFragment): string[] {
+  return Array.from({ length: fragment.length }, (_, index) => {
+    const paragraph = fragment.get(index);
+    if (!(paragraph instanceof Y.XmlElement)) {
+      throw new Error("expected a body paragraph");
+    }
+    const text = paragraph.get(0);
+    if (!(text instanceof Y.XmlText)) {
+      throw new Error("expected paragraph text");
+    }
+    return text.toString();
+  });
 }
 
 function retainsDirtyPoolBody(
@@ -5471,6 +5505,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceHostId: "host-a",
       successorHostId: POOL_HOST_ID,
       edit: "outage" as const,
+      sourceSeedParagraphs: ["published words"],
+      sourceEditedParagraphs: null,
+      successorSeedParagraphs: null,
+      expectedFinalParagraphs: null,
       sourceDocGuid: "computer-source-guid",
       successorDocGuid: "pool-successor-guid",
       sourceClientId: 311,
@@ -5483,6 +5521,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceHostId: POOL_HOST_ID,
       successorHostId: "host-b",
       edit: "outage" as const,
+      sourceSeedParagraphs: ["published words"],
+      sourceEditedParagraphs: null,
+      successorSeedParagraphs: null,
+      expectedFinalParagraphs: null,
       sourceDocGuid: "pool-source-guid",
       successorDocGuid: "computer-successor-guid",
       sourceClientId: 312,
@@ -5495,6 +5537,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceHostId: "host-a",
       successorHostId: POOL_HOST_ID,
       edit: "delete-only" as const,
+      sourceSeedParagraphs: ["published words"],
+      sourceEditedParagraphs: null,
+      successorSeedParagraphs: null,
+      expectedFinalParagraphs: null,
       sourceDocGuid: "delete-source-guid",
       successorDocGuid: "delete-successor-guid",
       sourceClientId: 313,
@@ -5507,6 +5553,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceHostId: "host-a",
       successorHostId: POOL_HOST_ID,
       edit: "none" as const,
+      sourceSeedParagraphs: ["published words"],
+      sourceEditedParagraphs: null,
+      successorSeedParagraphs: null,
+      expectedFinalParagraphs: null,
       sourceDocGuid: "clean-source-guid",
       successorDocGuid: "clean-successor-guid",
       sourceClientId: 314,
@@ -5519,6 +5569,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceHostId: "host-a",
       successorHostId: POOL_HOST_ID,
       edit: "outage" as const,
+      sourceSeedParagraphs: ["published words"],
+      sourceEditedParagraphs: null,
+      successorSeedParagraphs: null,
+      expectedFinalParagraphs: null,
       sourceDocGuid: "exact-source-guid",
       successorDocGuid: "exact-successor-guid",
       sourceClientId: 315,
@@ -5531,12 +5585,51 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceHostId: "host-a",
       successorHostId: POOL_HOST_ID,
       edit: "outage" as const,
+      sourceSeedParagraphs: ["published words"],
+      sourceEditedParagraphs: null,
+      successorSeedParagraphs: null,
+      expectedFinalParagraphs: null,
       sourceDocGuid: "reset-source-guid",
       successorDocGuid: "reset-successor-guid",
       sourceClientId: 316,
       successorClientId: 416,
       successorSeedIncludesEdit: false,
       resetBeforeAck: true,
+    },
+    {
+      caseName: "computer to pool changed first paragraph seed",
+      sourceHostId: "host-a",
+      successorHostId: POOL_HOST_ID,
+      edit: "replace" as const,
+      sourceSeedParagraphs: ["left center right"],
+      sourceEditedParagraphs: ["left myword1 center right"],
+      successorSeedParagraphs: ["left center right otherword1"],
+      expectedFinalParagraphs: [
+        "left center right otherword1",
+        "left myword1 center right",
+      ],
+      sourceDocGuid: "changed-source-guid-3",
+      successorDocGuid: "changed-successor-guid-3",
+      sourceClientId: 317,
+      successorClientId: 417,
+      successorSeedIncludesEdit: false,
+      resetBeforeAck: false,
+    },
+    {
+      caseName: "computer to pool changed seed paragraphs",
+      sourceHostId: "host-a",
+      successorHostId: POOL_HOST_ID,
+      edit: "replace" as const,
+      sourceSeedParagraphs: ["red cat"],
+      sourceEditedParagraphs: ["red fox"],
+      successorSeedParagraphs: ["rouge", "dog"],
+      expectedFinalParagraphs: ["rouge", "dog", "red fox"],
+      sourceDocGuid: "changed-source-guid-4",
+      successorDocGuid: "changed-successor-guid-4",
+      sourceClientId: 318,
+      successorClientId: 418,
+      successorSeedIncludesEdit: false,
+      resetBeforeAck: false,
     },
   ])(
     "handles schema-valid body edits across $caseName with matching coverage",
@@ -5545,6 +5638,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceHostId,
       successorHostId,
       edit,
+      sourceSeedParagraphs,
+      sourceEditedParagraphs,
+      successorSeedParagraphs,
+      expectedFinalParagraphs,
       sourceDocGuid,
       successorDocGuid,
       sourceClientId,
@@ -5601,7 +5698,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const sourceBodyLane = sourceBodyLaneCandidate;
       const sourceSeedDoc = paragraphBodyDoc(
         ARTIFACT_ID,
-        "published words",
+        sourceSeedParagraphs,
         sourceClientId,
       );
       const sourceSeedUpdate = Y.encodeStateAsUpdate(sourceSeedDoc);
@@ -5639,6 +5736,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
             throw new Error("expected the source paragraph text");
           }
           text.delete(0, text.length);
+        } else if (edit === "replace") {
+          const replacementText = sourceEditedParagraphs?.at(0);
+          if (replacementText === undefined) {
+            throw new Error("expected the changed source paragraph");
+          }
+          replaceFirstArtifactParagraphText(sourceFragment, replacementText);
         }
         const sourceWorker = spy.workers.at(0);
         assertTestFixture(sourceWorker, "expected the source runtime worker");
@@ -5730,7 +5833,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         if (!successorSeedIncludesEdit) {
           return paragraphBodyDoc(
             ARTIFACT_ID,
-            "published words",
+            successorSeedParagraphs ?? sourceSeedParagraphs,
             successorClientId,
           );
         }
@@ -5812,9 +5915,19 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         const carriedBody = carriedDoc.getXmlFragment(
           artifactBodyFragmentName(ARTIFACT_ID),
         );
+        const carriedParagraphs = artifactParagraphTexts(carriedBody);
+        expect(artifactParagraphTexts(successorFragment)).toEqual(
+          carriedParagraphs,
+        );
+        if (expectedFinalParagraphs !== null) {
+          expect(carriedParagraphs).toEqual(expectedFinalParagraphs);
+          expect(artifactParagraphTexts(successorFragment)).toEqual(
+            expectedFinalParagraphs,
+          );
+        }
         if (edit === "outage") {
           expect(carriedBody.toJSON()).toContain("outage word");
-        } else {
+        } else if (edit === "delete-only") {
           expect(carriedBody.toJSON()).not.toContain("published words");
           const paragraph = carriedBody.get(0);
           if (!(paragraph instanceof Y.XmlElement)) {
