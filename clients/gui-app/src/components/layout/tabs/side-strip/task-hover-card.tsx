@@ -27,7 +27,7 @@ import { PanelIconButton } from "@/components/task-bots/task-panel/task-panel-pa
 import { useMeetThreads } from "@/components/task-bots/task-panel/use-task-bots";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
 import { botStateWord } from "@/components/task-bots/task-panel/task-thread-state";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -361,16 +361,7 @@ function TaskCardView(props: {
           <Maximize2 />
         </PanelIconButton>
       </div>
-      {props.loading && bots.length === 0 ? (
-        <div className="flex px-3 py-1.5">
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant="typing"
-            tone="muted"
-          />
-        </div>
-      ) : null}
+      {props.loading && bots.length === 0 ? <CardBotRowSkeletons /> : null}
       {props.unavailable && bots.length === 0 ? (
         <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
           Unavailable right now
@@ -490,6 +481,24 @@ function CardBotRow(props: {
           </PanelIconButton>
         </span>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * Two bot rows' outlines while the bots load, so the card keeps the shape it
+ * will have rather than reading as a task with nothing in it.
+ */
+function CardBotRowSkeletons(): ReactNode {
+  return (
+    <div aria-hidden data-testid="task-hover-card-loading">
+      {[0, 1].map((index) => (
+        <div key={index} className="flex min-h-8 items-center gap-2 px-3">
+          <Skeleton className="size-4 shrink-0 rounded-full" />
+          <Skeleton className="h-3 w-2/3" />
+          <Skeleton className="ms-auto h-3 w-1/6" />
+        </div>
+      ))}
     </div>
   );
 }
