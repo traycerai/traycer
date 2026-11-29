@@ -77,7 +77,7 @@ function EmptyGroupCard(props: {
   readonly children: ReactNode;
 }): ReactNode {
   return (
-    <div className="mx-1.5 mt-0.5 mb-2.5 flex flex-col items-start gap-1 rounded-lg border border-border px-3 py-2.5 text-ui-xs text-muted-foreground">
+    <div className="mx-1.5 mt-0.5 mb-2.5 flex flex-col items-start gap-2 rounded-lg border border-border px-3 py-2.5 text-ui-xs text-muted-foreground">
       <p>
         <span className="font-semibold text-foreground">{props.lead}</span>{" "}
         {props.text}

@@ -243,13 +243,13 @@ export const PIP_FILL: Readonly<Record<MeterPip, string>> = {
 export const STRIP_AGENT_GROUP_CLASS =
   "flex flex-col ms-2 border-s border-foreground/15 dark:border-border/70";
 /**
- * An environment's rows under its heading in the task list: 20px in, with a
- * 1px guide down from the centre of the heading's mark to the last row, in the
- * agent tree's guide colours. The rows, their fills and the drop line sit
- * inside the indent, clear of the guide.
+ * An environment's rows under its heading in the task list: a 1px guide 14px
+ * in, from the heading down to the last row, in the agent tree's guide
+ * colours, and the rows 5px past it, 4px clear of the next heading. The rows,
+ * their fills and the drop line sit inside the indent, clear of the guide.
  */
 export const TASK_LIST_ENVIRONMENT_ROWS_CLASS =
-  "flex flex-col gap-0.5 ms-3 border-s border-foreground/15 ps-1.75 dark:border-border/70";
+  "mb-1 flex flex-col gap-0.5 ms-3.5 border-s border-foreground/15 ps-1.25 dark:border-border/70";
 /**
  * A task row is a container, so the selected row's state words can give way
  * to its title: under 12.5rem, where the title would keep fewer than about 12
