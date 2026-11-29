@@ -1,4 +1,5 @@
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
+import type { FileArtifactVersion } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { browserSessionTileId } from "./tile-schema/browser-tile";
 /**
  * Pure actions over `EpicCanvasState` (the N-ary split tree + decoupled tile
@@ -1911,6 +1912,23 @@ export function updateHtmlArtifactVersion(
     tilesByInstanceId: {
       ...state.tilesByInstanceId,
       [tileInstanceId]: { ...current, htmlVersion: htmlVersion ?? undefined },
+    },
+  };
+}
+
+export function updateFileArtifactVersion(
+  state: EpicCanvasState,
+  tileInstanceId: string,
+  fileVersion: FileArtifactVersion | null,
+): EpicCanvasState {
+  const current = state.tilesByInstanceId[tileInstanceId];
+  if (current?.type !== "file") return state;
+  if ((current.fileVersion ?? null) === fileVersion) return state;
+  return {
+    ...state,
+    tilesByInstanceId: {
+      ...state.tilesByInstanceId,
+      [tileInstanceId]: { ...current, fileVersion: fileVersion ?? undefined },
     },
   };
 }

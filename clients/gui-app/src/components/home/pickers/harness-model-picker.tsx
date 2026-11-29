@@ -22,6 +22,7 @@ import {
   serviceTierControlForModel,
   standardServiceTierLabel,
   findReasoningOptionsForModel,
+  modelDisplayLabel,
   type HarnessModelSelection,
   type HarnessOption,
   type ModelOption,
@@ -436,7 +437,10 @@ function useUltracodePickerControls(
             requested: ultracode,
             carried,
             offered,
-            modelLabel: selectedModel?.label ?? selection.modelSlug,
+            modelLabel:
+              selectedModel === null
+                ? selection.modelSlug
+                : modelDisplayLabel(selectedModel),
             onChange,
           }
         : null,
@@ -972,14 +976,18 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
           removedProfilesByHarnessId,
           resolvedActiveProviderId,
         ),
-        browsedProfileId: activeProfileId,
+        browsedProfileId:
+          activeProviderId === resolvedActiveProviderId
+            ? activeProfileId
+            : undefined,
         selectedProfileId:
           selection.harnessId === resolvedActiveProviderId
             ? selection.profileId
-            : null,
+            : undefined,
       }),
     [
       activeProfileId,
+      activeProviderId,
       profilesByHarnessId,
       removedProfilesByHarnessId,
       resolvedActiveProviderId,
@@ -1229,18 +1237,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       // provider's (a same-provider re-click / no-op), else the committed
       // selection's profile if this provider is already selected, else the
       // provider's first selectable profile.
-      const resolvedProfileId = resolveActiveProfileForHarness({
-        harnessId: providerId,
-        profiles: profilesByHarnessId.get(providerId) ?? [],
-        removedProfiles: removedProfilesForHarness(
-          removedProfilesByHarnessId,
-          providerId,
-        ),
-        browsedProfileId:
-          providerId === activeProviderId ? activeProfileId : null,
-        selectedProfileId:
-          providerId === selection.harnessId ? selection.profileId : null,
-      });
+      const browsedProfileId =
+        providerId === activeProviderId ? activeProfileId : undefined;
+      const profiles = profilesByHarnessId.get(providerId) ?? [];
       // Only an AVAILABLE, non-degraded entry commits a switch (restoring its
       // remembered model/effort/tier, or landing on an embedding's own
       // model). A degraded / unavailable entry just browses the rail - the
@@ -1255,20 +1254,35 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         entry !== undefined &&
         entry.harness.available &&
         !entry.degraded &&
-        !railEntryBrowseOnly(profilesByHarnessId.get(providerId) ?? []) &&
+        !railEntryBrowseOnly(profiles) &&
         !teamSandboxHarnessBlocked(
           entry.harness.sandboxCredentialMode,
           onTeamSandbox,
         )
       ) {
+        const resolvedProfileId = resolveActiveProfileForHarness({
+          harnessId: providerId,
+          profiles,
+          removedProfiles: removedProfilesForHarness(
+            removedProfilesByHarnessId,
+            providerId,
+          ),
+          browsedProfileId,
+          selectedProfileId:
+            providerId === selection.harnessId
+              ? selection.profileId
+              : undefined,
+        });
         commitSelection(
           store,
           providerId,
           providerSwitchSlug(embedding, providerId),
           resolvedProfileId,
         );
+        setActiveRailEntry(providerId, resolvedProfileId);
+        return;
       }
-      setActiveRailEntry(providerId, resolvedProfileId);
+      setActiveRailEntry(providerId, browsedProfileId);
     },
     [
       activeProfileId,
@@ -1628,7 +1642,7 @@ function useOpenHarnessModels(
   openOnOfferedAgents: (offeredAgents: ReadonlyArray<string>) => void,
   setActiveRailEntry: (
     providerId: ProviderId,
-    profileId: string | null,
+    profileId: string | null | undefined,
   ) => void,
 ): OpenForHarness {
   const open = useCallback(
@@ -1638,7 +1652,7 @@ function useOpenHarnessModels(
     ): void => {
       if (offeredAgents === null) handleOpenChange(true);
       else openOnOfferedAgents(offeredAgents);
-      setActiveRailEntry(harnessId, null);
+      setActiveRailEntry(harnessId, undefined);
     },
     [handleOpenChange, openOnOfferedAgents, setActiveRailEntry],
   );
@@ -1923,6 +1937,7 @@ function profileTooltipLabel(
     return null;
   const pin = resolveProfilePin(profiles, removedProfiles, selectedProfileId);
   if (pin.kind === "removed") return REMOVED_PROFILE_PIN_TEXT;
+  if (pin.kind === "terminal") return "Terminal account";
   const activeProfile = pin.kind === "row" ? pin.profile : profiles.at(0);
   if (activeProfile === undefined) return null;
   return profileDisplayLabel(activeProfile);

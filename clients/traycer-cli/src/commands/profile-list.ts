@@ -17,7 +17,7 @@ import type { CommandFn } from "../runner/runner";
 /** Printed in place of the raw sign-in word when the computer sets a notice. */
 const PERSON_NOTICE_WORDS: Record<ProviderProfilePersonNotice, string> = {
   "needs-sign-in": "Needs a sign-in",
-  waiting: "Waiting for Traycer",
+  waiting: "Not ready yet",
 };
 
 /** The CLI only reaches the host on its own computer, so it names no computer. */

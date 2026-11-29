@@ -444,6 +444,19 @@ export function reopenHostConnectionNow(hostId: string): void {
   records.get(hostId)?.reconnect.reopenNow();
 }
 
+/**
+ * A wake (the app back in the foreground, the network returned) reaches every
+ * host's reopen lanes at once, a lingering record's included. One physical
+ * wake fans out as several pulses, so each host reopens once per wake episode.
+ */
+export function reopenAllHostConnectionsOnWake(nowMs: number): void {
+  for (const record of [...records.values()]) {
+    if (record.reconnect.claimWakeEpisode(record, nowMs)) {
+      record.reconnect.reopenNow();
+    }
+  }
+}
+
 /** Test-only: live consumer references held for `hostId`. */
 export function hostConnectionRefCountForTest(hostId: string): number {
   return records.get(hostId)?.refCount ?? 0;

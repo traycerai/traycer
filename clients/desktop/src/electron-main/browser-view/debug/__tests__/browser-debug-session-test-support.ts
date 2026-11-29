@@ -134,6 +134,10 @@ export class FakeDebugger implements BrowserViewDebugger {
     this.attached = false;
     this.events.emit("detach", {}, reason);
   }
+
+  listenerCount(event: string): number {
+    return this.events.listenerCount(event);
+  }
 }
 
 class FakeCapturedImage implements BrowserViewCapturedImage {
@@ -178,6 +182,7 @@ export class FakeWebContents
   implements BrowserViewWebContents
 {
   readonly id = 1;
+  readonly focusedFrame = null;
   private readonly debuggerImpl = new FakeDebugger();
   /** Electron's native getter throws once the WebContents is destroyed. */
   get debugger(): FakeDebugger {

@@ -1279,6 +1279,7 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "epic.listFileArtifactVersions": { ...LATEST_SCHEDULING, poll: null },
   "epic.listHtmlArtifactVersions": { ...LATEST_SCHEDULING, poll: null },
   "epic.readArtifactObject": {
     ...LATEST_SCHEDULING,
@@ -1298,6 +1299,7 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "epic.deletedArtifacts.list": { ...LATEST_SCHEDULING, poll: null },
+  "epic.deletedArtifacts.read": { ...LATEST_SCHEDULING, poll: null },
   "epic.deletedArtifacts.revive": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -2202,15 +2204,6 @@ export const HOST_METHOD_POLL_TABLE = {
   // A name answer writes the account's label everywhere; an identical repeat
   // must not coalesce.
   "providers.answerProfileName": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // A preview is a read of who may move. Identical in-flight calls coalesce.
-  "providers.previewProfileMove": { ...LATEST_SCHEDULING, poll: null },
-  // A commit records an operation. An identical repeat must not coalesce,
-  // so a retry still receives the recorded results.
-  "providers.commitProfileMove": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

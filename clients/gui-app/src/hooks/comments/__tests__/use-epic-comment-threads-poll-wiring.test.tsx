@@ -16,10 +16,26 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useEpicCommentThreadsForClient } from "@/hooks/comments/use-epic-comment-threads";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const EPIC_ID = "epic-1";
 const ARTIFACT_ID = "artifact-1";
 const METHOD = "epic.listCommentThreads";
+const laneHandles: OpenedStoreForTest[] = [];
+
+const streamClientFactory: EpicStreamClientFactory = () => ({
+  applyUpdate: () => undefined,
+  awareness: () => undefined,
+  applyArtifactRoomUpdate: () => undefined,
+  artifactRoomAwareness: () => undefined,
+  retryMigration: () => undefined,
+  close: () => undefined,
+});
 
 /**
  * The comment poll's WIRE, through the public hook.
@@ -51,12 +67,13 @@ describe("useEpicCommentThreadsForClient poll wiring", () => {
   afterEach(() => {
     focusManager.setFocused(undefined);
     cleanup();
+    for (const handle of laneHandles.splice(0)) handle.dispose();
     vi.useRealTimers();
     useAuthStore.getState().setSignedOut();
   });
 
-  it("builds no refetch interval while the lane is UP", async () => {
-    const fixture = createCommentThreadsFixture();
+  it("builds no refetch interval while an open lane has answered for the artifact", async () => {
+    const fixture = createCommentThreadsFixture(true);
     renderHook(
       () =>
         useEpicCommentThreadsForClient({
@@ -75,8 +92,30 @@ describe("useEpicCommentThreadsForClient poll wiring", () => {
     expect(refetchIntervalFor(queryForMethod(fixture.queryClient))).toBe(false);
   });
 
+  it("keeps the table cadence for an unread room even while the records lane is open", async () => {
+    const fixture = createCommentThreadsFixture(false);
+    renderHook(
+      () =>
+        useEpicCommentThreadsForClient({
+          client: fixture.client,
+          epicId: EPIC_ID,
+          artifactType: "spec",
+          artifactId: ARTIFACT_ID,
+          options: { enabled: true, laneDroppedAt: null },
+        }),
+      { wrapper: fixture.Wrapper },
+    );
+
+    await waitFor(() => {
+      expect(fixture.requestCount.value).toBe(1);
+    });
+    expect(refetchIntervalFor(queryForMethod(fixture.queryClient))).toBe(
+      15_000,
+    );
+  });
+
   it("builds the table's 15s cadence once the lane has DROPPED", async () => {
-    const fixture = createCommentThreadsFixture();
+    const fixture = createCommentThreadsFixture(true);
     renderHook(
       () =>
         useEpicCommentThreadsForClient({
@@ -105,7 +144,7 @@ describe("useEpicCommentThreadsForClient poll wiring", () => {
   it("issues no further request while the lane is up, and does once it drops", async () => {
     vi.useFakeTimers();
     focusManager.setFocused(true);
-    const fixture = createCommentThreadsFixture();
+    const fixture = createCommentThreadsFixture(true);
     // Annotated, not inferred: a bare `{ laneDroppedAt: null }` narrows the
     // prop to `null` and the `rerender` below stops type-checking.
     const initialProps: { readonly laneDroppedAt: number | null } = {
@@ -147,7 +186,7 @@ describe("useEpicCommentThreadsForClient poll wiring", () => {
   it("stays silent on a DISABLED query even while the lane is down", async () => {
     vi.useFakeTimers();
     focusManager.setFocused(true);
-    const fixture = createCommentThreadsFixture();
+    const fixture = createCommentThreadsFixture(true);
     renderHook(
       () =>
         useEpicCommentThreadsForClient({
@@ -190,7 +229,7 @@ function refetchIntervalInBackgroundFor(query: Query): unknown {
   return Reflect.get(query.options, "refetchIntervalInBackground");
 }
 
-function createCommentThreadsFixture(): {
+function createCommentThreadsFixture(laneHasAnswer: boolean): {
   readonly client: HostClient<HostRpcRegistry>;
   readonly queryClient: QueryClient;
   readonly requestCount: { value: number };
@@ -221,9 +260,27 @@ function createCommentThreadsFixture(): {
     }),
   );
   const client = spine.createRequester(mockLocalHostEntry);
+  const handle = openStoreForTest({
+    epicId: EPIC_ID,
+    userId: "user-1",
+    factories: {
+      streamClientFactory,
+      laneSelection: null,
+    },
+    writeCommand: null,
+  });
+  handle.store.setState({
+    recordsTransportStatus: "open",
+    commentThreads: {
+      byArtifactId: laneHasAnswer ? { [ARTIFACT_ID]: [] } : {},
+    },
+  });
+  laneHandles.push(handle);
   const Wrapper = (props: { readonly children: ReactNode }): ReactNode => (
     <QueryClientProvider client={queryClient}>
-      {props.children}
+      <EpicSessionContext.Provider value={handle}>
+        {props.children}
+      </EpicSessionContext.Provider>
     </QueryClientProvider>
   );
   return { client, queryClient, requestCount, Wrapper };

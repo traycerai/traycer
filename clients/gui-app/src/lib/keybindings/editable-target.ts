@@ -4,9 +4,7 @@
  *
  * Only for shortcuts bound WIDER than the field - a window listener, or a
  * container that a text input lives inside. A shortcut whose surface holds no
- * editable node needs no guard, and a pointer-anchored overlay may
- * deliberately claim the key anyway (see `worktree-owner-metadata.tsx`, where
- * the open hover card - not the caret - owns `R`).
+ * editable node needs no guard.
  */
 export function isEditableEventTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;

@@ -464,7 +464,9 @@ function createBaseRunnerHost(): IRunnerHost {
     hostTray: null,
     hostLifecycle: null,
     zoom: null,
+    deliveredNotifications: null,
     pushPermission: null,
+    appIconBadge: null,
     systemBack: null,
     statusBarTap: null,
     deviceDictation: null,
@@ -560,6 +562,8 @@ function createDirtyEpicHandle(
     // Empty is this field's TRUE value on a legacy connection - the `@1` wire
     // carries no comment records at all - so the poll remains the source there.
     commentThreads: EMPTY_COMMENT_THREADS_SLICE,
+    acknowledgeCommentThreadDeletion: () => undefined,
+    filterAcknowledgedCommentThreads: (_artifactId, threads) => threads,
     // Keyed by ARTIFACT id since the cutover - a room hosts many bodies, and
     // `artifact.subscribe` has no rooms at all.
     artifactRooms: { stateByArtifactId: {}, bodySyncingByArtifactId: {} },

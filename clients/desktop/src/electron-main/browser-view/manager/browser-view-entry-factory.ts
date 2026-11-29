@@ -1,9 +1,20 @@
-import type { Event, Input, RenderProcessGoneDetails, Result } from "electron";
+import type {
+  Event,
+  Input,
+  InputEvent,
+  MouseInputEvent,
+  RenderProcessGoneDetails,
+  Result,
+} from "electron";
 import type { BrowserViewStatus } from "@traycer-clients/shared/platform/browser-view";
 import { log } from "../../app/logger";
 import { guestNavigationGuards } from "../browser-guest-navigation";
 import type { BrowserViewWebContents } from "../browser-view-port";
 import type { BrowserSessionProfile } from "../browser-session";
+import {
+  type BrowserViewAgentFocus,
+  READY_TO_COMMIT_EVENT,
+} from "./browser-view-agent-focus";
 import type { BrowserViewAnnotationHost } from "./browser-view-annotation-host";
 import type { BrowserViewChords } from "./browser-view-chords";
 import type {
@@ -46,6 +57,7 @@ interface BrowserViewEntryFactoryOptions {
   readonly emitStatus: (entry: BrowserViewEntry) => void;
   readonly requestZoom: (entry: BrowserViewEntry, factor: number) => void;
   readonly refreshViewport: (entry: BrowserViewEntry) => void;
+  readonly agentFocus: BrowserViewAgentFocus;
   readonly emitFocus: (entry: BrowserViewEntry) => void;
   readonly closeEntry: (entry: BrowserViewEntry) => void;
 }
@@ -78,6 +90,7 @@ export class BrowserViewEntryFactory {
     factor: number,
   ) => void;
   private readonly refreshViewport: (entry: BrowserViewEntry) => void;
+  private readonly agentFocus: BrowserViewAgentFocus;
   private readonly emitFocus: (entry: BrowserViewEntry) => void;
   private readonly closeEntry: (entry: BrowserViewEntry) => void;
 
@@ -92,6 +105,7 @@ export class BrowserViewEntryFactory {
     this.emitStatus = options.emitStatus;
     this.requestZoom = options.requestZoom;
     this.refreshViewport = options.refreshViewport;
+    this.agentFocus = options.agentFocus;
     this.emitFocus = options.emitFocus;
     this.closeEntry = options.closeEntry;
   }
@@ -113,8 +127,42 @@ export class BrowserViewEntryFactory {
         "before-input-event": (event: Event, input: Input): void => {
           this.handleBeforeInputEvent(entry, event, input);
         },
+        "before-mouse-event": (event: Event, mouse: MouseInputEvent): void => {
+          if (this.agentFocus.handleGuestMouse(entry, mouse)) {
+            event.preventDefault();
+          }
+        },
+        "input-event": (_event: Event, input: InputEvent): void => {
+          this.agentFocus.handleGuestInput(entry, input);
+        },
         "did-navigate": (_event: Event, url: string): void => {
           this.handleCommittedNavigation(entry, url);
+        },
+        "did-frame-navigate": (
+          _event: Event,
+          _url: string,
+          _httpResponseCode: number,
+          _httpStatusText: string,
+          _isMainFrame: boolean,
+          processId: number,
+          routingId: number,
+        ): void => {
+          this.agentFocus.frameCommitted(entry, { processId, routingId });
+        },
+        "did-stop-loading": (): void => {
+          this.agentFocus.loadingStopped(entry);
+        },
+        [READY_TO_COMMIT_EVENT]: (
+          _event: Event,
+          _url: string,
+          isSameDocument: boolean,
+          _isMainFrame: boolean,
+          processId: number,
+          routingId: number,
+        ): void => {
+          if (!isSameDocument) {
+            this.agentFocus.frameReadyToCommit(entry, { processId, routingId });
+          }
         },
         // The page-initiated half of the guest scheme gate (browser security
         // review, root cause C). `navigate` in the manager covers what this
@@ -131,14 +179,18 @@ export class BrowserViewEntryFactory {
         ): void => {
           this.handleViewStartNavigation(entry, isInPlace, isMainFrame);
         },
-        // Deliberately NOT `did-fail-load` - see `handleFailedLoad`.
+        // Deliberately NOT `did-fail-load` - see `handleFailedLoad`. Electron
+        // reports this only for an error page that committed.
         "did-fail-provisional-load": (
           _event: Event,
           errorCode: number,
           errorDescription: string,
           validatedUrl: string,
           isMainFrame: boolean,
+          processId: number,
+          routingId: number,
         ): void => {
+          this.agentFocus.frameCommitted(entry, { processId, routingId });
           this.handleFailedLoad(
             entry,
             errorCode,
@@ -360,6 +412,11 @@ export class BrowserViewEntryFactory {
     event: Event,
     input: Input,
   ): void {
+    // Ahead of the chords: a stray key is the person's, typed for the owner.
+    if (this.agentFocus.redirectStrayKey(entry, input)) {
+      event.preventDefault();
+      return;
+    }
     if (input.type !== "keyDown") return;
     // The guest seam runs BEFORE the macOS app-menu accelerator and is the
     // only place in the chain that knows a browser tile has focus, so the

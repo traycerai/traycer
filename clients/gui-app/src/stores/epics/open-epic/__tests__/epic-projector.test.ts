@@ -366,6 +366,7 @@ describe("epic-projector", () => {
       entry.set("createdAt", 1);
       entry.set("updatedAt", 2);
       entry.set("createdManually", true);
+      entry.set("relativePath", "docs/report");
       if (kind === "canvas") entry.set("artifactRoomId", "artifact-room-1");
       if (kind === "file") {
         entry.set("object", VALID_OBJECT);
@@ -377,7 +378,7 @@ describe("epic-projector", () => {
   }
 
   it.each(["html", "canvas", "file"] as const)(
-    "optimistic delete of a %s artifact tombstones with its own kind, not falling through to the markdown shape",
+    "optimistic delete of a %s artifact tombstones with its own kind, content pointer and placement, not falling through to the markdown shape",
     async (kind) => {
       const { handle } = newSession();
       const id = `artifact-${kind}`;
@@ -404,7 +405,13 @@ describe("epic-projector", () => {
         id,
         kind,
         title: "Report",
+        layout: kind === "file" ? "file" : "folder",
+        relativePath: "docs/report",
       });
+      expect(tombstone.toJSON()).toHaveProperty(
+        kind === "file" ? "object" : "head",
+        kind === "file" ? VALID_OBJECT : VALID_HEAD,
+      );
       handle.dispose();
     },
   );

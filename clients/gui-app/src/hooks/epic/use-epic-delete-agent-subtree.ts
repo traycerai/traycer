@@ -64,7 +64,7 @@ export function useEpicDeleteAgentSubtree() {
             `Deleted ${deletedCount} of ${targets.length} agents; stopped at “${target.name}”: ${reason}`,
           );
         }
-        const rollback = prepareAgentDelete(handle, target.id, target.kind);
+        const rollback = prepareAgentDelete(target.id, target.kind);
         const progress = `Deleted ${deletedCount} of ${targets.length} agents; stopped at “${target.name}”: `;
         // Results are dependent: never delete a parent after a child's refusal.
         const response = await (

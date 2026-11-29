@@ -41,6 +41,7 @@ vi.mock("@sentry/electron/main", () => ({
 
 import type { IpcMainInvokeEvent } from "electron";
 import { app } from "electron";
+import log from "electron-log";
 import { handleMeasureJsHeaps } from "../diagnostics";
 
 type MessageListener = (
@@ -80,10 +81,14 @@ interface FakeDebugger {
   readonly isAttached: Mock<() => boolean>;
   readonly attach: Mock<(protocolVersion: string) => void>;
   readonly detach: Mock<() => void>;
-  readonly on: Mock<(event: "message", listener: MessageListener) => void>;
+  readonly on: Mock<
+    (event: "message" | "detach", listener: MessageListener) => void
+  >;
   readonly removeListener: Mock<
     (event: "message", listener: MessageListener) => void
   >;
+  /** `on:detach`, `attach`, `on:message`, in the order they happened. */
+  readonly order: readonly string[];
   readonly sendCommand: Mock<
     (
       method: string,
@@ -136,6 +141,7 @@ function buildFakeDebugger(options: {
    * session that goes away only after the reads it enabled already landed.
    */
   readonly autoAttachFalseRejects: boolean;
+  readonly cleanupHangs: boolean;
 }): FakeDebugger {
   let attached = options.isAttachedInitially;
   let messageListener: MessageListener | null = null;
@@ -157,8 +163,10 @@ function buildFakeDebugger(options: {
     pendingHeapUsagePromises.set(worker.sessionId, promise);
   }
 
+  const order: string[] = [];
   const isAttached = vi.fn((): boolean => attached);
   const attach = vi.fn((protocolVersion: string): void => {
+    order.push("attach");
     void protocolVersion;
     if (options.attachThrows) {
       throw new Error("attach failed");
@@ -168,9 +176,12 @@ function buildFakeDebugger(options: {
   const detach = vi.fn((): void => {
     attached = false;
   });
-  const on = vi.fn((event: "message", listener: MessageListener): void => {
-    if (event === "message") messageListener = listener;
-  });
+  const on = vi.fn(
+    (event: "message" | "detach", listener: MessageListener): void => {
+      order.push(`on:${event}`);
+      if (event === "message") messageListener = listener;
+    },
+  );
   const removeListener = vi.fn(
     (event: "message", listener: MessageListener): void => {
       void event;
@@ -206,8 +217,19 @@ function buildFakeDebugger(options: {
           ? Promise.reject(new Error("worker heap read failed"))
           : Promise.resolve(worker.heapUsage);
       }
+      if (method === "Target.detachFromTarget") {
+        const sessionId = commandParams?.["sessionId"];
+        if (sessionId === "session-detach-fails") {
+          return Promise.reject(new Error("detach failed"));
+        }
+        if (options.cleanupHangs) return new Promise<unknown>(() => undefined);
+        return Promise.resolve({});
+      }
       if (method === "Target.setAutoAttach") {
         const autoAttach = commandParams?.["autoAttach"];
+        if (autoAttach === false && options.cleanupHangs) {
+          return new Promise<unknown>(() => undefined);
+        }
         if (autoAttach === false && options.autoAttachFalseRejects) {
           return Promise.reject(new Error("auto-attach cleanup failed"));
         }
@@ -250,6 +272,7 @@ function buildFakeDebugger(options: {
     removeListener,
     sendCommand,
     resolvePendingHeapUsage,
+    order,
   };
 }
 
@@ -333,6 +356,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: false,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event, sender } = buildFakeEvent({
       isDestroyed: false,
@@ -388,15 +412,22 @@ describe("handleMeasureJsHeaps", () => {
     expect(autoAttachCalls[1]?.[1]).toMatchObject({ autoAttach: false });
     expect(debuggerApi.detach).toHaveBeenCalledTimes(1);
     expect(debuggerApi.removeListener).toHaveBeenCalledTimes(1);
-    const [, removedListener] = debuggerApi.removeListener.mock.calls[0] ?? [
-      undefined,
-      undefined,
-    ];
-    const [, registeredListener] = debuggerApi.on.mock.calls[0] ?? [
-      undefined,
-      undefined,
-    ];
-    expect(removedListener).toBe(registeredListener);
+    expect(debuggerApi.order.slice(0, 3)).toEqual([
+      "on:detach",
+      "attach",
+      "on:message",
+    ]);
+    const messageRegistration = debuggerApi.on.mock.calls.find(
+      ([event]) => event === "message",
+    );
+    expect(messageRegistration).toBeDefined();
+    if (messageRegistration === undefined) {
+      throw new Error("message listener was not registered");
+    }
+    expect(debuggerApi.removeListener).toHaveBeenCalledWith(
+      "message",
+      messageRegistration[1],
+    );
     expect(sender.getOSProcessId).toHaveBeenCalled();
   });
 
@@ -427,6 +458,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: false,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event } = buildFakeEvent({
       isDestroyed: false,
@@ -470,6 +502,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: true,
       attachThrows: false,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event } = buildFakeEvent({
       isDestroyed: false,
@@ -485,7 +518,7 @@ describe("handleMeasureJsHeaps", () => {
     expect(debuggerApi.detach).not.toHaveBeenCalled();
   });
 
-  it("returns null and never touches the message listener when attach() throws", async () => {
+  it("returns null and registers only the detach listener when attach() throws", async () => {
     const debuggerApi = buildFakeDebugger({
       pageHeapUsage: {
         usedSize: 1,
@@ -497,6 +530,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: true,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event } = buildFakeEvent({
       isDestroyed: false,
@@ -509,7 +543,10 @@ describe("handleMeasureJsHeaps", () => {
 
     expect(result).toBeNull();
     expect(debuggerApi.attach).toHaveBeenCalledTimes(1);
-    expect(debuggerApi.on).not.toHaveBeenCalled();
+    expect(debuggerApi.order).toEqual(["on:detach", "attach"]);
+    expect(debuggerApi.on.mock.calls.map(([event]) => event)).toEqual([
+      "detach",
+    ]);
     expect(debuggerApi.detach).not.toHaveBeenCalled();
   });
 
@@ -520,6 +557,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: false,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event } = buildFakeEvent({
       isDestroyed: false,
@@ -548,6 +586,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: false,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event } = buildFakeEvent({
       isDestroyed: true,
@@ -564,11 +603,9 @@ describe("handleMeasureJsHeaps", () => {
   });
 
   it("keeps a timed-out measurement's late cleanup from switching off a later measurement's auto-attach", async () => {
-    // CDP commands cannot be cancelled: a timed-out `measureIsolates` keeps
-    // running behind `withTimeout`. Before the `cancellation` guard, its own
-    // stale cleanup (`Target.setAutoAttach` with `autoAttach:false`) would
-    // fire once its stuck worker read finally settled - this pins that it no
-    // longer does, and that a later, ordinary measurement is unaffected.
+    // The timeout wins while a worker read is still outstanding. That path's
+    // own cleanup sends `Target.setAutoAttach: false` once, and the straggler
+    // must not send a second one when its read later settles.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
     const workerSessionId = "session-stuck";
@@ -586,6 +623,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: false,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event } = buildFakeEvent({
       isDestroyed: false,
@@ -619,10 +657,13 @@ describe("handleMeasureJsHeaps", () => {
     const result = await resultPromise;
     expect(result).toBeNull();
     expect(debuggerApi.detach).toHaveBeenCalledTimes(1);
+    const autoAttachFalse = (): number =>
+      debuggerApi.sendCommand.mock.calls.filter(
+        ([method, params]) =>
+          method === "Target.setAutoAttach" && params?.["autoAttach"] === false,
+      ).length;
+    expect(autoAttachFalse()).toBe(1);
 
-    // The straggler's read finally answers. Nothing is awaiting its
-    // `measureIsolates` call anymore, but it keeps running behind the
-    // already-settled race - let it reach its own `finally`.
     debuggerApi.resolvePendingHeapUsage(workerSessionId, {
       usedSize: 3_000_000,
       totalSize: 4_000_000,
@@ -631,11 +672,7 @@ describe("handleMeasureJsHeaps", () => {
       setImmediate(resolve);
     });
 
-    const autoAttachFalseCalls = debuggerApi.sendCommand.mock.calls.filter(
-      ([method, params]) =>
-        method === "Target.setAutoAttach" && params?.["autoAttach"] === false,
-    );
-    expect(autoAttachFalseCalls).toHaveLength(0);
+    expect(autoAttachFalse()).toBe(1);
 
     vi.useRealTimers();
 
@@ -656,6 +693,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: false,
       autoAttachFalseRejects: false,
+      cleanupHangs: false,
     });
     const { event: freshEvent } = buildFakeEvent({
       isDestroyed: false,
@@ -693,6 +731,77 @@ describe("handleMeasureJsHeaps", () => {
     expect(freshAutoAttachFalseCalls).toHaveLength(1);
   });
 
+  it("resolves a timed-out measurement when its cleanup commands never answer, then measures again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    const workerSessionId = "session-cleanup-hangs";
+    const debuggerApi = buildFakeDebugger({
+      pageHeapUsage: { usedSize: 1_000_000, totalSize: 2_000_000 },
+      workers: [
+        {
+          sessionId: workerSessionId,
+          type: "worker",
+          url: "app://renderer/assets/worker-DMI2JaPh.js",
+          heapUsage: "pending",
+        },
+      ],
+      isAttachedInitially: false,
+      attachThrows: false,
+      autoAttachFalseRejects: false,
+      cleanupHangs: true,
+    });
+    const { event } = buildFakeEvent({
+      isDestroyed: false,
+      pageUrl: "app://renderer/index.html",
+      pid: 1,
+      debuggerApi,
+    });
+
+    const resultPromise = handleMeasureJsHeaps(event);
+    const reachedPendingRead = (): boolean =>
+      debuggerApi.sendCommand.mock.calls.some(
+        ([method, , sessionId]) =>
+          method === "Runtime.getHeapUsage" && sessionId === workerSessionId,
+      );
+    for (let tick = 0; tick < 10 && !reachedPendingRead(); tick += 1) {
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+    expect(reachedPendingRead()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(10_001);
+
+    await expect(resultPromise).resolves.toBeNull();
+    expect(debuggerApi.detach).toHaveBeenCalledTimes(1);
+    const cleanup = debuggerApi.sendCommand.mock.calls.filter(
+      ([method, params]) =>
+        method === "Target.detachFromTarget" ||
+        (method === "Target.setAutoAttach" && params?.["autoAttach"] === false),
+    );
+    expect(cleanup.map(([method]) => method)).toEqual([
+      "Target.detachFromTarget",
+      "Target.setAutoAttach",
+    ]);
+
+    vi.useRealTimers();
+
+    const again = handleMeasureJsHeaps(event);
+    debuggerApi.resolvePendingHeapUsage(workerSessionId, {
+      usedSize: 3_000_000,
+      totalSize: 4_000_000,
+    });
+    await expect(again).resolves.toMatchObject({
+      isolates: [
+        { kind: "page", usedBytes: 1_000_000, totalBytes: 2_000_000 },
+        { kind: "worker", usedBytes: 3_000_000, totalBytes: 4_000_000 },
+      ],
+    });
+    expect(log.warn).not.toHaveBeenCalledWith(
+      "[diagnostics] js heap measurement skipped: one is already running in this window",
+    );
+  });
+
   it("still returns the full breakdown, and still detaches, when the cleanup autoAttach:false command rejects", async () => {
     // CodeRabbit Minor: a `finally` block that throws replaces whatever the
     // `try` returned. This command can reject for reasons that say nothing
@@ -713,6 +822,7 @@ describe("handleMeasureJsHeaps", () => {
       isAttachedInitially: false,
       attachThrows: false,
       autoAttachFalseRejects: true,
+      cleanupHangs: false,
     });
     const { event } = buildFakeEvent({
       isDestroyed: false,
@@ -751,5 +861,139 @@ describe("handleMeasureJsHeaps", () => {
     expect(autoAttachCalls).toHaveLength(2);
     expect(autoAttachCalls[0]?.[1]).toMatchObject({ autoAttach: true });
     expect(autoAttachCalls[1]?.[1]).toMatchObject({ autoAttach: false });
+  });
+
+  it("refuses a second measurement in the same window while one is running, then runs the next", async () => {
+    const workerSessionId = "session-busy";
+    const debuggerApi = buildFakeDebugger({
+      pageHeapUsage: { usedSize: 4_000_000, totalSize: 5_000_000 },
+      workers: [
+        {
+          sessionId: workerSessionId,
+          type: "worker",
+          url: "app://renderer/assets/worker-DMI2JaPh.js",
+          heapUsage: "pending",
+        },
+      ],
+      isAttachedInitially: false,
+      attachThrows: false,
+      autoAttachFalseRejects: false,
+      cleanupHangs: false,
+    });
+    const { event } = buildFakeEvent({
+      isDestroyed: false,
+      pageUrl: "app://renderer/index.html",
+      pid: 1,
+      debuggerApi,
+    });
+
+    const first = handleMeasureJsHeaps(event);
+    const reachedPendingRead = (): boolean =>
+      debuggerApi.sendCommand.mock.calls.some(
+        ([method, , sessionId]) =>
+          method === "Runtime.getHeapUsage" && sessionId === workerSessionId,
+      );
+    for (let tick = 0; tick < 10 && !reachedPendingRead(); tick += 1) {
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+    expect(reachedPendingRead()).toBe(true);
+
+    const callsBefore = debuggerApi.sendCommand.mock.calls.length;
+    const attachesBefore = debuggerApi.attach.mock.calls.length;
+    const detachesBefore = debuggerApi.detach.mock.calls.length;
+    const listenersBefore = debuggerApi.on.mock.calls.length;
+    const second = await handleMeasureJsHeaps(event);
+
+    expect(second).toBeNull();
+    expect(log.warn).toHaveBeenCalledWith(
+      "[diagnostics] js heap measurement skipped: one is already running in this window",
+    );
+    expect(debuggerApi.sendCommand.mock.calls).toHaveLength(callsBefore);
+    expect(debuggerApi.attach.mock.calls).toHaveLength(attachesBefore);
+    expect(debuggerApi.detach.mock.calls).toHaveLength(detachesBefore);
+    expect(debuggerApi.on.mock.calls).toHaveLength(listenersBefore);
+
+    debuggerApi.resolvePendingHeapUsage(workerSessionId, {
+      usedSize: 6_000_000,
+      totalSize: 7_000_000,
+    });
+    await expect(first).resolves.toMatchObject({
+      isolates: [
+        { kind: "page", usedBytes: 4_000_000, totalBytes: 5_000_000 },
+        { kind: "worker", usedBytes: 6_000_000, totalBytes: 7_000_000 },
+      ],
+    });
+
+    const third = await handleMeasureJsHeaps(event);
+    expect(third).toMatchObject({
+      isolates: [
+        { kind: "page", usedBytes: 4_000_000, totalBytes: 5_000_000 },
+        { kind: "worker", usedBytes: 6_000_000, totalBytes: 7_000_000 },
+      ],
+    });
+  });
+
+  it("still detaches the other workers and turns auto-attach off when one detach fails", async () => {
+    const debuggerApi = buildFakeDebugger({
+      pageHeapUsage: { usedSize: 1_000_000, totalSize: 2_000_000 },
+      workers: [
+        {
+          sessionId: "session-detach-fails",
+          type: "worker",
+          url: "app://renderer/assets/worker-a.js",
+          heapUsage: { usedSize: 10, totalSize: 20 },
+        },
+        {
+          sessionId: "session-detach-ok",
+          type: "worker",
+          url: "app://renderer/assets/worker-b.js",
+          heapUsage: { usedSize: 30, totalSize: 40 },
+        },
+      ],
+      isAttachedInitially: false,
+      attachThrows: false,
+      autoAttachFalseRejects: false,
+      cleanupHangs: false,
+    });
+    const { event } = buildFakeEvent({
+      isDestroyed: false,
+      pageUrl: "app://renderer/index.html",
+      pid: 1,
+      debuggerApi,
+    });
+
+    const result = await handleMeasureJsHeaps(event);
+
+    expect(result).toMatchObject({
+      isolates: [
+        { kind: "page", usedBytes: 1_000_000 },
+        {
+          kind: "worker",
+          url: "app://renderer/assets/worker-a.js",
+          usedBytes: 10,
+        },
+        {
+          kind: "worker",
+          url: "app://renderer/assets/worker-b.js",
+          usedBytes: 30,
+        },
+      ],
+    });
+    const detachSessions = debuggerApi.sendCommand.mock.calls
+      .filter(([method]) => method === "Target.detachFromTarget")
+      .map(([, params]) => params?.["sessionId"]);
+    expect(detachSessions).toEqual(
+      expect.arrayContaining(["session-detach-fails", "session-detach-ok"]),
+    );
+    expect(detachSessions).toHaveLength(2);
+    expect(
+      debuggerApi.sendCommand.mock.calls.some(
+        ([method, params]) =>
+          method === "Target.setAutoAttach" && params?.["autoAttach"] === false,
+      ),
+    ).toBe(true);
+    expect(debuggerApi.detach).toHaveBeenCalledTimes(1);
   });
 });

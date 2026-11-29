@@ -1,4 +1,5 @@
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { hostNobodySignedIn } from "@/stores/host/host-door-state-store";
 import { hostRpcRegistry } from "@/lib/host";
 import { noteHostTokenRefusal } from "@/lib/host/host-door-observer";
 import { recordingRefusedHost } from "@/lib/host/refused-host";
@@ -28,7 +29,7 @@ import {
 import { createAuthAwareMessenger } from "@traycer-clients/shared/host-transport/auth-aware-messenger";
 import { createReleasedHostMemory } from "@traycer-clients/shared/host-transport/released-sign-on";
 import {
-  createRetryingMessenger,
+  createDoorAwareRetryingMessenger,
   DEFAULT_TRANSPORT_RETRY_POLICY,
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
@@ -198,9 +199,10 @@ export async function unaryDoorHarness(
   if (bearer === null) throw new Error("expected a host-only token bearer");
   const raw = scriptedDoorMessenger(options.refusals, sentBearers);
   const messenger = recordingRefusedHost(
-    createRetryingMessenger(
+    createDoorAwareRetryingMessenger(
       createAuthAwareMessenger(raw, auth, "always"),
       DEFAULT_TRANSPORT_RETRY_POLICY,
+      hostNobodySignedIn,
     ),
   );
   return {

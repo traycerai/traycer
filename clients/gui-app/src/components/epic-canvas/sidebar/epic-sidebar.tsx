@@ -100,6 +100,7 @@ import {
 } from "@/components/epic-canvas/add-node-options";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { ArtifactsPanelSkeleton } from "@/components/epic-canvas/skeletons/artifacts-panel-skeleton";
 import { ChatsPanelSkeleton } from "@/components/epic-canvas/skeletons/chats-panel-skeleton";
 import { CommentsPanelSkeleton } from "@/components/epic-canvas/skeletons/comments-panel-skeleton";
@@ -390,8 +391,9 @@ function useFileTreeWorkspaceSelection(
   );
   const { refetch: refetchWorkspaces } = workspacesQuery;
   const retry = useCallback(async (): Promise<void> => {
+    if (hostId !== null) redialHostForRetry(hostId);
     await refetchWorkspaces();
-  }, [refetchWorkspaces]);
+  }, [hostId, refetchWorkspaces]);
   return {
     hostId,
     selectedWorkspacePath,
@@ -1689,7 +1691,15 @@ function SidebarBulkDeleteController(props: {
         }
       }),
     )
-      .then((results) => {
+      .then((settled) => {
+        const results = settled.map((result) =>
+          result.status === "fulfilled" && !result.value.deleted
+            ? {
+                status: "rejected" as const,
+                reason: new Error("Deletion was refused."),
+              }
+            : result,
+        );
         // In selection order, not dispatch order: the notice lists refusal
         // advice in the order it first appears in the selection.
         const selectionPosition = (index: number): number =>

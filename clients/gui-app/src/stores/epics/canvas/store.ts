@@ -1,4 +1,5 @@
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
+import type { FileArtifactVersion } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { readTabStripLayout } from "@/stores/tabs/store";
 import { captureHeaderLocation } from "@/lib/tab-recovery/header-layout";
 import {
@@ -110,6 +111,7 @@ import {
   rebindPendingBrowserTile,
   updateBrowserTileViewportPreset,
   updateHtmlArtifactVersion,
+  updateFileArtifactVersion,
   updateCommGraphTileCamera,
   updateCommGraphTileOfficeCamera,
   updateCommGraphTileView,
@@ -645,6 +647,11 @@ export interface EpicCanvasStore {
     tabId: string,
     tileInstanceId: string,
     selection: HtmlArtifactVersionSelection | null,
+  ) => void;
+  updateFileArtifactVersionInTab: (
+    tabId: string,
+    tileInstanceId: string,
+    version: FileArtifactVersion | null,
   ) => void;
   updateBrowserTileViewportPresetInTab: (
     tabId: string,
@@ -2403,6 +2410,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           set((state) =>
             updateTabCanvas(state, tabId, (canvas) =>
               updateHtmlArtifactVersion(canvas, tileInstanceId, selection),
+            ),
+          );
+        },
+
+        updateFileArtifactVersionInTab: (tabId, tileInstanceId, version) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              updateFileArtifactVersion(canvas, tileInstanceId, version),
             ),
           );
         },

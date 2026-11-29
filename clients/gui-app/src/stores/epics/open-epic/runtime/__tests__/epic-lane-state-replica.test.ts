@@ -25,6 +25,7 @@ import type {
 import type { RecordChange } from "@traycer-clients/shared/replica-runtime";
 import {
   ARTIFACT_TOMBSTONE_REMOVE_REASON,
+  COMMENT_THREAD_REMOVE_REASON,
   EPIC_META_ROW_ID,
   EPIC_STATE_LANE_ID,
   ROLE_CLAIMS_ROW_ID,
@@ -456,14 +457,7 @@ describe("epic.state.subscribe read model - row rules", () => {
     expect(replica.slices().epicHeader).toEqual({ title: "", updatedAt: 0 });
   });
 
-  it("emits an AUTHORITATIVELY EMPTY thread list for a known artifact, so the selector never falls back to a stale poll", () => {
-    // `selectLaneCommentThreads` already draws the distinction: a missing key
-    // means "the lane has said nothing about this artifact" and sends the
-    // caller to the poll, an empty array means "the lane says there are none".
-    // Only the SELECTOR knew that - the producer emitted a key exclusively for
-    // artifacts that had threads, so a collaborator deleting an artifact's last
-    // thread took its key away, which read as lane silence and left the deleted
-    // thread rendered from the last poll until an unrelated refresh.
+  it("does not claim an empty list for an artifact whose room has not spoken", () => {
     const { replica } = newReplica();
     replica.apply(
       snapshotEvent({
@@ -478,19 +472,138 @@ describe("epic.state.subscribe read model - row rules", () => {
       }),
     );
 
-    // THE REDDENING ASSERTION. `hasOwn`, not truthiness: the whole point is
-    // that a present-and-empty entry is a different answer from an absent one,
-    // and every other way of asking collapses them.
     const { byArtifactId } = replica.slices().commentThreads;
-    expect(Object.hasOwn(byArtifactId, "a")).toBe(true);
-    expect(byArtifactId["a"]).toEqual([]);
-
-    // The PRODUCER's own output through the real selector, rather than a
-    // hand-built keyed empty in the selector's unit test. The selector has
-    // always understood this state; nothing produced it, and that gap is
-    // invisible to a test that constructs the input it wants.
-    expect(selectLaneCommentThreads(byArtifactId, "a")).toEqual([]);
+    expect(Object.hasOwn(byArtifactId, "a")).toBe(false);
+    expect(selectLaneCommentThreads(byArtifactId, "a")).toBeNull();
     expect(selectLaneCommentThreads(byArtifactId, "never-seen")).toBeNull();
+  });
+
+  it("keeps a comment-only room authoritative empty after its last removal until an artifact tombstone", () => {
+    const { replica } = newReplica();
+    const snapshot = parseSnapshotFrame({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      authorityEpoch: EPOCH,
+      basis: "cold",
+      position: 1,
+      reconciledWithCloud: true,
+      artifactRecords: [],
+      deletedArtifacts: [],
+      commentThreads: [
+        {
+          artifactId: "a",
+          threadId: "t-1",
+          resolved: false,
+          createdAt: 5,
+          comments: [],
+          data: { createdByUserId: "user-a" },
+          revision: 1,
+        },
+      ],
+      roleClaims: { revision: 1, claims: [] },
+      epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 10 } },
+    });
+    const thread = snapshot.commentThreads[0];
+    replica.apply(
+      snapshotEvent({
+        rows: [
+          {
+            rowId: commentThreadRowId(thread.artifactId, thread.threadId),
+            revision: thread.revision,
+            row: { kind: "comment-thread", record: thread },
+          },
+          ...metaRows({ title: "Epic", updatedAt: 10, revision: 1 }),
+        ],
+        position: 1,
+        epoch: EPOCH,
+        trust: "reconciled-with-cloud",
+        cause: "initial",
+      }),
+    );
+    expect(
+      selectLaneCommentThreads(
+        replica.slices().commentThreads.byArtifactId,
+        "a",
+      ),
+    ).toHaveLength(1);
+
+    const removalFrame = parseDeltaFrame({
+      kind: "delta",
+      hasBinaryPayload: false,
+      authorityEpoch: EPOCH,
+      seq: 2,
+      artifactUpserts: [],
+      artifactTombstones: [],
+      commentThreadUpserts: [],
+      commentThreadRemovals: [
+        { artifactId: "a", threadId: "t-1", revision: 2 },
+      ],
+      roleClaims: null,
+      epicMeta: null,
+    });
+    const removal = removalFrame.commentThreadRemovals[0];
+    replica.apply({
+      kind: "record-transaction",
+      cursor: cursorAt(2, EPOCH),
+      changes: [
+        {
+          kind: "remove",
+          rowId: commentThreadRowId(removal.artifactId, removal.threadId),
+          revision: removal.revision,
+          reason: COMMENT_THREAD_REMOVE_REASON,
+        },
+      ],
+      barrier: null,
+    });
+    const afterLastThread = replica.slices().commentThreads.byArtifactId;
+    expect(Object.hasOwn(afterLastThread, "a")).toBe(true);
+    expect(selectLaneCommentThreads(afterLastThread, "a")).toEqual([]);
+
+    const tombstoneFrame = parseDeltaFrame({
+      kind: "delta",
+      hasBinaryPayload: false,
+      authorityEpoch: EPOCH,
+      seq: 3,
+      artifactUpserts: [],
+      artifactTombstones: [
+        {
+          kind: "spec",
+          id: "a",
+          title: "Deleted artifact",
+          deletedAt: "2026-01-01T00:00:00.000Z",
+          revision: 3,
+        },
+      ],
+      commentThreadUpserts: [],
+      commentThreadRemovals: [],
+      roleClaims: null,
+      epicMeta: null,
+    });
+    const tombstone = tombstoneFrame.artifactTombstones[0];
+    replica.apply({
+      kind: "record-transaction",
+      cursor: cursorAt(3, EPOCH),
+      changes: [
+        {
+          kind: "remove",
+          rowId: artifactRowId("a"),
+          revision: tombstone.revision,
+          reason: ARTIFACT_TOMBSTONE_REMOVE_REASON,
+        },
+        {
+          kind: "upsert",
+          row: {
+            rowId: artifactTombstoneRowId("a"),
+            revision: tombstone.revision,
+            row: { kind: "artifact-tombstone", record: tombstone },
+          },
+        },
+      ],
+      barrier: null,
+    });
+    expect(
+      Object.hasOwn(replica.slices().commentThreads.byArtifactId, "a"),
+    ).toBe(false);
   });
 
   it("says nothing about an artifact the lane has never seen", () => {

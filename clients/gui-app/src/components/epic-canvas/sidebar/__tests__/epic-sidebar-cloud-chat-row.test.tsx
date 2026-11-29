@@ -38,11 +38,8 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import {
-  EpicSidebarCloudChatRow,
-  type CloudChatRowExpansion,
-} from "@/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row";
-import type { UnifiedCloudChatEntry } from "@/lib/chats/unified-chat-list";
+import { EpicSidebarCloudChatRow } from "@/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row";
+import { SingleCloudChatTree } from "@/components/epic-canvas/sidebar/__tests__/cloud-chat-tree";
 import {
   ChatTreeSurfaceContext,
   type ChatTreeSurface,
@@ -56,7 +53,7 @@ import { publishedChatTileId } from "@/stores/epics/canvas/tile-schema/published
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import { TaskHostsViewContext } from "@/hooks/sandboxes/use-chat-sandbox-row-line";
-import type { TreeRowExpansion } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+import { LEAF_ROW } from "./cloud-chat-tree-entries";
 
 /**
  * The row's HOST SCOPE, pinned.
@@ -72,6 +69,12 @@ import type { TreeRowExpansion } from "@/components/epic-canvas/sidebar/epic-sid
  * fails. Nothing here clicks anything - jsdom passes clicks on pointer-inert
  * elements, so the open path is verified in the live app instead.
  */
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
 
 // The serving boundary for a sandbox at rest: only a TEAM sandbox with a
 // serving witness is served. The plan carries a pool throughout, so a null
@@ -186,24 +189,6 @@ afterEach(() => {
   });
 });
 
-function staticExpansion(
-  expandedIds: ReadonlySet<string>,
-  toggleExpanded: (id: string) => void,
-): TreeRowExpansion {
-  return {
-    subscribe: () => () => undefined,
-    isExpanded: (id) => expandedIds.has(id),
-    toggleExpanded,
-  };
-}
-
-/** A leaf row: no subagents beneath it, so no expansion state to consult. */
-const NO_CHILDREN: readonly UnifiedCloudChatEntry[] = [];
-const LEAF_EXPANSION: CloudChatRowExpansion = staticExpansion(
-  new Set<string>(),
-  () => undefined,
-);
-
 const CHAT: CloudChatSummary = {
   identity: {
     taskId: "d60781ca-e0d3-4318-bf2a-e03d8ce4e3a7",
@@ -255,8 +240,7 @@ describe("EpicSidebarCloudChatRow", () => {
     render(
       <EpicSidebarCloudChatRow
         chat={CHAT}
-        childEntries={NO_CHILDREN}
-        expansion={LEAF_EXPANSION}
+        {...LEAF_ROW}
         tabId="tab-1"
         depth={0}
         selectionMode={false}
@@ -277,8 +261,7 @@ describe("EpicSidebarCloudChatRow", () => {
       <TaskHostsViewContext value={taskHosts(null)}>
         <EpicSidebarCloudChatRow
           chat={CHAT}
-          childEntries={NO_CHILDREN}
-          expansion={LEAF_EXPANSION}
+          {...LEAF_ROW}
           tabId="tab-1"
           depth={0}
           selectionMode={false}
@@ -308,8 +291,7 @@ describe("EpicSidebarCloudChatRow", () => {
       <TaskHostsViewContext value={view}>
         <EpicSidebarCloudChatRow
           chat={CHAT}
-          childEntries={NO_CHILDREN}
-          expansion={LEAF_EXPANSION}
+          {...LEAF_ROW}
           tabId="tab-1"
           depth={0}
           selectionMode={false}
@@ -330,8 +312,7 @@ describe("EpicSidebarCloudChatRow", () => {
     render(
       <EpicSidebarCloudChatRow
         chat={CHAT}
-        childEntries={NO_CHILDREN}
-        expansion={LEAF_EXPANSION}
+        {...LEAF_ROW}
         tabId="tab-1"
         depth={0}
         selectionMode={false}
@@ -349,8 +330,7 @@ describe("EpicSidebarCloudChatRow", () => {
     render(
       <EpicSidebarCloudChatRow
         chat={CHAT}
-        childEntries={NO_CHILDREN}
-        expansion={LEAF_EXPANSION}
+        {...LEAF_ROW}
         tabId="tab-1"
         depth={0}
         selectionMode={false}
@@ -365,8 +345,7 @@ describe("EpicSidebarCloudChatRow", () => {
     render(
       <EpicSidebarCloudChatRow
         chat={CHAT}
-        childEntries={NO_CHILDREN}
-        expansion={LEAF_EXPANSION}
+        {...LEAF_ROW}
         tabId="tab-1"
         depth={0}
         selectionMode={false}
@@ -382,8 +361,7 @@ describe("EpicSidebarCloudChatRow", () => {
       render(
         <EpicSidebarCloudChatRow
           chat={CHAT}
-          childEntries={NO_CHILDREN}
-          expansion={LEAF_EXPANSION}
+          {...LEAF_ROW}
           tabId="tab-1"
           depth={0}
           selectionMode={false}
@@ -420,8 +398,7 @@ describe("EpicSidebarCloudChatRow", () => {
       render(
         <EpicSidebarCloudChatRow
           chat={CHAT}
-          childEntries={NO_CHILDREN}
-          expansion={LEAF_EXPANSION}
+          {...LEAF_ROW}
           tabId="tab-1"
           depth={0}
           selectionMode
@@ -460,8 +437,7 @@ describe("EpicSidebarCloudChatRow", () => {
       render(
         <EpicSidebarCloudChatRow
           chat={CHAT}
-          childEntries={NO_CHILDREN}
-          expansion={LEAF_EXPANSION}
+          {...LEAF_ROW}
           tabId="tab-1"
           depth={0}
           selectionMode={false}
@@ -486,8 +462,7 @@ describe("EpicSidebarCloudChatRow", () => {
       render(
         <EpicSidebarCloudChatRow
           chat={CHAT}
-          childEntries={NO_CHILDREN}
-          expansion={LEAF_EXPANSION}
+          {...LEAF_ROW}
           tabId="tab-1"
           depth={0}
           selectionMode={false}
@@ -522,8 +497,7 @@ describe("EpicSidebarCloudChatRow", () => {
       render(
         <EpicSidebarCloudChatRow
           chat={CHAT}
-          childEntries={NO_CHILDREN}
-          expansion={LEAF_EXPANSION}
+          {...LEAF_ROW}
           tabId="tab-1"
           depth={0}
           selectionMode={false}
@@ -547,8 +521,7 @@ describe("EpicSidebarCloudChatRow", () => {
       render(
         <EpicSidebarCloudChatRow
           chat={CHAT}
-          childEntries={NO_CHILDREN}
-          expansion={LEAF_EXPANSION}
+          {...LEAF_ROW}
           tabId="tab-1"
           depth={0}
           selectionMode={false}
@@ -570,8 +543,7 @@ describe("EpicSidebarCloudChatRow", () => {
       render(
         <EpicSidebarCloudChatRow
           chat={CHAT}
-          childEntries={NO_CHILDREN}
-          expansion={LEAF_EXPANSION}
+          {...LEAF_ROW}
           tabId="tab-1"
           depth={0}
           selectionMode={false}
@@ -588,16 +560,7 @@ describe("EpicSidebarCloudChatRow", () => {
     // only the inactive styling arm, so the active chat's own sidebar row sat
     // unhighlighted while every tree row lit up via the same selectors.
     function renderRow(): void {
-      render(
-        <EpicSidebarCloudChatRow
-          chat={CHAT}
-          childEntries={NO_CHILDREN}
-          expansion={LEAF_EXPANSION}
-          tabId="tab-1"
-          depth={0}
-          selectionMode={false}
-        />,
-      );
+      render(<SingleCloudChatTree chat={CHAT} tabId="tab-1" />);
     }
 
     function rowButton(): HTMLElement {
@@ -667,8 +630,7 @@ describe("EpicSidebarCloudChatRow on a mounting surface", () => {
       >
         <EpicSidebarCloudChatRow
           chat={CHAT}
-          childEntries={NO_CHILDREN}
-          expansion={LEAF_EXPANSION}
+          {...LEAF_ROW}
           tabId="tab-1"
           depth={0}
           selectionMode={false}
@@ -689,8 +651,7 @@ describe("EpicSidebarCloudChatRow on a mounting surface", () => {
     render(
       <EpicSidebarCloudChatRow
         chat={CHAT}
-        childEntries={NO_CHILDREN}
-        expansion={LEAF_EXPANSION}
+        {...LEAF_ROW}
         tabId="tab-1"
         depth={0}
         selectionMode={false}
@@ -769,8 +730,7 @@ describe("EpicSidebarCloudChatRow for an owner sandbox at rest", () => {
       <ChatServingWitnessContext value={witness}>
         <EpicSidebarCloudChatRow
           chat={CHAT}
-          childEntries={NO_CHILDREN}
-          expansion={LEAF_EXPANSION}
+          {...LEAF_ROW}
           tabId="tab-1"
           depth={0}
           selectionMode={false}
@@ -947,8 +907,7 @@ describe("EpicSidebarCloudChatRow for a collaborator's chat", () => {
             <TaskHostsViewContext value={hosts}>
               <EpicSidebarCloudChatRow
                 chat={chat}
-                childEntries={NO_CHILDREN}
-                expansion={LEAF_EXPANSION}
+                {...LEAF_ROW}
                 tabId="tab-1"
                 depth={0}
                 selectionMode={false}
