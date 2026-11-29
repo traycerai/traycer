@@ -184,7 +184,8 @@ describe("the bridge vocabulary and its version", () => {
     // updates. The worker now reports retained task-row bytes separately, so
     // an older worker would leave that managed data invisible to main.
     // 16 since replacement write custody and GUID-scoped body traffic.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(16);
+    // 17 sends a pinned body cut and settles carried edits on the target.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(17);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -229,6 +230,8 @@ describe("the bridge vocabulary and its version", () => {
       // that the shared suite gets run.
       "body/release",
       "body/demote",
+      "body/accept-carry",
+      "body/read-carry",
       "body/update",
       "mutation/apply",
       "command/enqueue",
