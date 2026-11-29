@@ -71,10 +71,22 @@ export function taskSkillEntries(
   return entries.sort((left, right) => left.name.localeCompare(right.name));
 }
 
-/** Whether an artifact is one of the task's skills, a row in Skills. */
-export function isTaskSkill(artifacts: ArtifactsSlice, id: string): boolean {
+/**
+ * The row in Skills that stands for an artifact: a skill's SKILL.md is its
+ * own row, and anything else in that skill's folder shows as the skill.
+ * Null outside a skill's folder, or for a folder without a SKILL.md.
+ */
+export function taskSkillRowId(
+  artifacts: ArtifactsSlice,
+  id: string,
+): string | null {
+  if (!Object.hasOwn(artifacts.byId, id)) return null;
+  const path = artifactTreePath(artifacts, id);
+  if (path === null || !path.startsWith(SKILLS_PREFIX)) return null;
+  const folder = path.slice(SKILLS_PREFIX.length).split("/")[0];
   return (
-    Object.hasOwn(artifacts.byId, id) && skillNameOf(artifacts, id) !== null
+    taskSkillEntries(artifacts).find((skill) => skill.name === folder)?.artifact
+      .id ?? null
   );
 }
 

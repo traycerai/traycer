@@ -18,7 +18,7 @@ import {
   isThreadFollowed,
   useThreadReadStore,
 } from "@/stores/task-bots/thread-read-store";
-import { isTaskSkill } from "./task-artifacts-model";
+import { taskSkillRowId } from "./task-artifacts-model";
 
 /** The chat a tile shows, whose row a reveal lands on; null for any other tile. */
 export function revealedChatIdOf(tab: EpicCanvasTileRef): string | null {
@@ -68,16 +68,18 @@ export function revealChatInTaskPanel(
 }
 
 /**
- * Reveals a skill's row in Skills, which its old sidebar panel (Artifacts)
- * does not list. False for an artifact that is not one of the task's skills.
+ * Reveals the Skills row of an artifact in a skill's folder, which Artifacts
+ * does not list: the skill itself, or the skill a file in its folder belongs
+ * to. False for an artifact outside every skill.
  */
 export function revealSkillInTaskPanel(
   handle: OpenEpicStoreHandle,
   tabId: string,
   artifactId: string,
 ): boolean {
-  if (!isTaskSkill(handle.store.getState().artifacts, artifactId)) return false;
-  revealIn(tabId, "skills", artifactId);
+  const rowId = taskSkillRowId(handle.store.getState().artifacts, artifactId);
+  if (rowId === null) return false;
+  revealIn(tabId, "skills", rowId);
   return true;
 }
 
