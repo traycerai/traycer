@@ -12,7 +12,7 @@ import { registerLeaderScope } from "@/lib/keybindings/leader-scope";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import {
-  SCREENCAST_ARMED_INPUT_ATTRIBUTE,
+  screencastArmedInputAttributes,
   useScreencastArmedStore,
 } from "@/stores/screencast-armed-store";
 import type { TabStripItem } from "@/stores/tabs/layout";
@@ -64,6 +64,13 @@ function armWithReleaseSpy() {
   return { releasePageKeys };
 }
 
+function releaseArmedOwners(): void {
+  const ownerIds = [...useScreencastArmedStore.getState().owners.keys()];
+  for (const ownerId of ownerIds) {
+    useScreencastArmedStore.getState().release(ownerId);
+  }
+}
+
 function dispatchWindowKey(
   type: "keydown" | "keyup",
   init: KeyboardEventInit,
@@ -92,19 +99,17 @@ function dispatchTargetKey(
 }
 
 /** The attribute is the store's. A hand-written name would miss a rename. */
-function markArmedTile(tile: HTMLElement): void {
-  for (const [name, value] of Object.entries(
-    SCREENCAST_ARMED_INPUT_ATTRIBUTE,
-  )) {
+function markArmedTile(tile: HTMLElement, ownerId: string): void {
+  const entries = Object.entries(screencastArmedInputAttributes(ownerId));
+  if (entries.length === 0) throw new Error("expected armed tile attribute");
+  for (const [name, value] of entries) {
     tile.setAttribute(name, value);
-    return;
   }
-  throw new Error("expected armed tile attribute");
 }
 
-function armedTileElement(): HTMLDivElement {
+function armedTileElement(ownerId: string): HTMLDivElement {
   const tile = document.createElement("div");
-  markArmedTile(tile);
+  markArmedTile(tile, ownerId);
   document.body.append(tile);
   return tile;
 }
@@ -126,15 +131,13 @@ describe("KeybindingProvider screencast armed flag", () => {
     window.localStorage.clear();
     useKeybindingStore.setState({ bindings: getDefaultBindings() });
     useTabsStore.setState(INITIAL_TABS_LAYOUT);
-    const store = useScreencastArmedStore.getState();
-    if (store.ownerId !== null) store.release(store.ownerId);
+    releaseArmedOwners();
   });
 
   afterEach(() => {
     cleanup();
     document.body.innerHTML = "";
-    const store = useScreencastArmedStore.getState();
-    if (store.ownerId !== null) store.release(store.ownerId);
+    releaseArmedOwners();
     useTabsStore.setState(INITIAL_TABS_LAYOUT);
     setSystemTabModalApi(null);
     vi.restoreAllMocks();
@@ -155,7 +158,7 @@ describe("KeybindingProvider screencast armed flag", () => {
     };
 
     const { releasePageKeys } = armWithReleaseSpy();
-    const tile = armedTileElement();
+    const tile = armedTileElement("peek-owner");
     act(() => {
       dispatchTargetKey(tile, "keydown", chordInit);
     });
@@ -193,7 +196,7 @@ describe("KeybindingProvider screencast armed flag", () => {
     // Stands in for the armed tile's own listener, at the same phase and below
     // the window the provider listens on.
     const tile = document.createElement("div");
-    markArmedTile(tile);
+    markArmedTile(tile, "peek-owner");
     document.body.append(tile);
     const tileCaptureHits: string[] = [];
     tile.addEventListener(
@@ -256,7 +259,7 @@ describe("KeybindingProvider screencast armed flag", () => {
       ...platformModKeys(),
     };
     armWithReleaseSpy();
-    const tile = armedTileElement();
+    const tile = armedTileElement("peek-owner");
 
     act(() => {
       dispatchTargetKey(tile, "keydown", chordInit);
@@ -310,7 +313,7 @@ describe("KeybindingProvider screencast armed flag", () => {
 
     expect(getDefaultBindings()["tab.switch.byDigit"]).toBe("mod");
     const { releasePageKeys } = armWithReleaseSpy();
-    const tile = armedTileElement();
+    const tile = armedTileElement("peek-owner");
     act(() => {
       dispatchTargetKey(tile, "keydown", {
         code: "Digit2",
@@ -348,7 +351,7 @@ describe("KeybindingProvider screencast armed flag", () => {
     render(createElement(KeybindingProvider, { router, children: null }));
 
     const { releasePageKeys } = armWithReleaseSpy();
-    const tile = armedTileElement();
+    const tile = armedTileElement("peek-owner");
     let consumed = true;
     act(() => {
       consumed = dispatchTargetKey(tile, "keydown", {
@@ -383,7 +386,7 @@ describe("KeybindingProvider screencast armed flag", () => {
     render(createElement(KeybindingProvider, { router, children: null }));
 
     const { releasePageKeys } = armWithReleaseSpy();
-    const tile = armedTileElement();
+    const tile = armedTileElement("peek-owner");
     let consumed = true;
     act(() => {
       consumed = dispatchTargetKey(tile, "keydown", {
@@ -399,14 +402,114 @@ describe("KeybindingProvider screencast armed flag", () => {
     unregister();
   });
 
-  it("ignores a stale release from a superseded owner", () => {
+  it("keeps the other owner when one of two armed tiles releases", () => {
+    const releaseA = vi.fn();
+    const releaseB = vi.fn();
     const store = useScreencastArmedStore.getState();
-    store.claim("owner-a", () => undefined);
-    store.claim("owner-b", () => undefined);
+    store.claim("owner-a", releaseA);
+    store.claim("owner-b", releaseB);
+
+    const before = useScreencastArmedStore.getState().owners;
+    expect(before.has("owner-a")).toBe(true);
+    expect(before.has("owner-b")).toBe(true);
 
     store.release("owner-a");
 
-    expect(useScreencastArmedStore.getState().ownerId).toBe("owner-b");
+    const after = useScreencastArmedStore.getState().owners;
+    expect(after.has("owner-a")).toBe(false);
+    expect(after.has("owner-b")).toBe(true);
+    expect(after.get("owner-b")).toBe(releaseB);
+  });
+
+  it("releases the armed tile the chord was pressed in, not the one claimed last", () => {
+    const router = buildProviderRouterSource("/");
+    const openPalette = vi.fn();
+    const unregister = registerDynamicActionHandler(
+      "app.palette.open",
+      openPalette,
+    );
+    render(createElement(KeybindingProvider, { router, children: null }));
+
+    const releaseA = vi.fn();
+    const releaseB = vi.fn();
+    const store = useScreencastArmedStore.getState();
+    store.claim("owner-a", releaseA);
+    store.claim("owner-b", releaseB);
+    const tileA = armedTileElement("owner-a");
+    armedTileElement("owner-b");
+
+    act(() => {
+      dispatchTargetKey(tileA, "keydown", {
+        code: "KeyK",
+        key: "k",
+        ...platformModKeys(),
+      });
+    });
+
+    expect(releaseA).toHaveBeenCalledTimes(1);
+    expect(releaseB).not.toHaveBeenCalled();
+    expect(openPalette).toHaveBeenCalledTimes(1);
+    unregister();
+  });
+
+  it("keeps skipping app chords in a tile that stays armed after the other disarms", () => {
+    const router = buildProviderRouterSource("/");
+    const openHistory = vi.fn();
+    seedHistoryModal(openHistory);
+    render(createElement(KeybindingProvider, { router, children: null }));
+
+    const store = useScreencastArmedStore.getState();
+    store.claim("owner-a", () => undefined);
+    store.claim("owner-b", () => undefined);
+    const tileA = armedTileElement("owner-a");
+    const outside = document.createElement("button");
+    outside.type = "button";
+    document.body.append(outside);
+    store.release("owner-b");
+
+    const chordInit: KeyboardEventInit = {
+      code: "KeyY",
+      key: "y",
+      ...platformModKeys(),
+    };
+    act(() => {
+      dispatchTargetKey(tileA, "keydown", chordInit);
+    });
+    expect(openHistory).not.toHaveBeenCalled();
+
+    const owners = useScreencastArmedStore.getState().owners;
+    expect(owners.has("owner-a")).toBe(true);
+    expect(owners.has("owner-b")).toBe(false);
+
+    act(() => {
+      dispatchTargetKey(outside, "keydown", chordInit);
+    });
+    expect(openHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it("fires an app chord in an input whose owner has already released", () => {
+    const router = buildProviderRouterSource("/");
+    const openHistory = vi.fn();
+    seedHistoryModal(openHistory);
+    render(createElement(KeybindingProvider, { router, children: null }));
+
+    const store = useScreencastArmedStore.getState();
+    store.claim("owner-a", () => undefined);
+    const tile = armedTileElement("owner-a");
+    store.release("owner-a");
+    expect(useScreencastArmedStore.getState().owners.has("owner-a")).toBe(
+      false,
+    );
+
+    act(() => {
+      dispatchTargetKey(tile, "keydown", {
+        code: "KeyY",
+        key: "y",
+        ...platformModKeys(),
+      });
+    });
+
+    expect(openHistory).toHaveBeenCalledTimes(1);
   });
 
   it("lets a consumed app chord keyup reach its focused target", () => {
@@ -543,7 +646,7 @@ describe("KeybindingProvider screencast armed flag", () => {
 
       const { releasePageKeys } = armWithReleaseSpy();
       const tile = document.createElement("div");
-      markArmedTile(tile);
+      markArmedTile(tile, "peek-owner");
       document.body.append(tile);
       const pageKeyCodes: string[] = [];
       tile.addEventListener(
@@ -606,7 +709,7 @@ describe("KeybindingProvider screencast armed flag", () => {
         render(createElement(KeybindingProvider, { router, children: null }));
         const { releasePageKeys } = armWithReleaseSpy();
         const tile = document.createElement("div");
-        markArmedTile(tile);
+        markArmedTile(tile, "peek-owner");
         document.body.append(tile);
         const pageKeyCodes: string[] = [];
         tile.addEventListener(
@@ -684,7 +787,7 @@ describe("KeybindingProvider screencast armed flag", () => {
     expect(openHistory).toHaveBeenCalledTimes(1);
 
     act(() => {
-      dispatchTargetKey(armedTileElement(), "keydown", chordInit);
+      dispatchTargetKey(armedTileElement("peek-owner"), "keydown", chordInit);
     });
     expect(openHistory).toHaveBeenCalledTimes(1);
   });

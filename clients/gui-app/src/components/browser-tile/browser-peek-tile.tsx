@@ -4,6 +4,7 @@ import { BrowserViewportFrame } from "./browser-viewport-frame";
 import { useLayoutEffect, useMemo, useState, type ReactElement } from "react";
 import { AlertTriangle, Monitor, Pause, Radio, WifiOff } from "lucide-react";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
+import { BROWSER_DIALOG_MESSAGE_MAX_CHARS } from "@traycer/protocol/host/browser/contracts";
 import {
   BrowserTileToolbar,
   BrowserTileToolbarCompact,
@@ -47,7 +48,7 @@ import {
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import { cn } from "@/lib/utils";
 import {
-  SCREENCAST_ARMED_INPUT_ATTRIBUTE,
+  screencastArmedInputAttributes,
   useScreencastArmedStore,
 } from "@/stores/screencast-armed-store";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
@@ -328,6 +329,7 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
             session={session}
             overlay={status.overlay}
             showStartPage={showStartPage}
+            inputOwnerId={inputOwnerId}
           />
           {showStartPage || dialog === null ? null : (
             <BrowserDialogOverlay
@@ -348,8 +350,11 @@ function ScreencastPeekSurface(props: {
   readonly session: ScreencastSession;
   readonly overlay: string | null;
   readonly showStartPage: boolean;
+  /** The armed tile's owner id, `null` while unarmed. */
+  readonly inputOwnerId: string | null;
 }) {
   const session = props.session;
+  const inputOwnerId = props.inputOwnerId;
   const { overlayButtonRef, imeInputRef } = session.refs;
   const frameSize = session.frameSize;
   return (
@@ -378,9 +383,9 @@ function ScreencastPeekSurface(props: {
       <input
         ref={imeInputRef}
         aria-label="Browser IME input"
-        {...(session.armedEpoch === null
+        {...(inputOwnerId === null
           ? {}
-          : SCREENCAST_ARMED_INPUT_ATTRIBUTE)}
+          : screencastArmedInputAttributes(inputOwnerId))}
         autoComplete="off"
         disabled={props.showStartPage}
         className="pointer-events-none absolute left-0 top-0 size-px opacity-0"
@@ -462,7 +467,11 @@ function BrowserDialogOverlay(props: {
     promptText: string | null,
   ) => void;
 }) {
-  const [promptText, setPromptText] = useState(props.dialog.defaultValue);
+  // Held to the protocol's bound: the host refuses a longer answer, and the
+  // dialog then moves to the desktop unanswered.
+  const [promptText, setPromptText] = useState(() =>
+    props.dialog.defaultValue.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+  );
   const isAlert = props.dialog.type === "alert";
   const isPrompt = props.dialog.type === "prompt";
   let title = "Confirm";
@@ -484,7 +493,15 @@ function BrowserDialogOverlay(props: {
           className,
         )}
         value={promptText}
-        onChange={(event) => setPromptText(event.currentTarget.value)}
+        maxLength={BROWSER_DIALOG_MESSAGE_MAX_CHARS}
+        onChange={(event) =>
+          setPromptText(
+            event.currentTarget.value.slice(
+              0,
+              BROWSER_DIALOG_MESSAGE_MAX_CHARS,
+            ),
+          )
+        }
       />
     ) : null;
   const actions = (

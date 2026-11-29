@@ -34,7 +34,7 @@ import {
   isEditableEventTarget,
 } from "@/lib/keybindings/editable-target";
 import {
-  isInArmedScreencastInput,
+  armedScreencastInputOwner,
   useScreencastArmedStore,
 } from "@/stores/screencast-armed-store";
 import {
@@ -102,12 +102,6 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
 
   useEffect(() => {
     const adapter = routerAdapterFor(router);
-    const armedRef = {
-      current: useScreencastArmedStore.getState().ownerId !== null,
-    };
-    const unsubscribeArmed = useScreencastArmedStore.subscribe((state) => {
-      armedRef.current = state.ownerId !== null;
-    });
 
     /**
      * The chords a focused browser tile hands BACK to the app, as tokens.
@@ -376,9 +370,8 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
         event.stopPropagation();
         return true;
       }
-      if (!armedRef.current || !isInArmedScreencastInput(event.target)) {
-        return false;
-      }
+      const armedOwner = armedScreencastInputOwner(event.target);
+      if (armedOwner === null) return false;
       // The one exemption, and it is the streamed half of the reserved-chord
       // policy rather than a new rule: a native tile's app-forwarded chords
       // reach these handlers because main replays them into this renderer,
@@ -412,7 +405,7 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
           !isNativeOnlyBrowserAction(match.actionId) ||
           matchDigitAction(event) !== null
         ) {
-          useScreencastArmedStore.getState().releasePageKeys?.();
+          useScreencastArmedStore.getState().owners.get(armedOwner)?.();
           return false;
         }
       }
@@ -577,7 +570,6 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
     return () => {
       clearHintTimer();
       resetDigitSequence(digitSequenceRef, digitSequenceTimerRef);
-      unsubscribeArmed();
       unsubscribeHistory();
       unsubscribeScopes();
       unregisterBaseScope();

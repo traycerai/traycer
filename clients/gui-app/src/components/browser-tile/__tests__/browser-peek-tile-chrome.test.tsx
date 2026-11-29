@@ -22,7 +22,7 @@ import { isMac } from "@/lib/keybindings/platform";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import {
-  SCREENCAST_ARMED_INPUT_ATTRIBUTE,
+  screencastArmedInputAttributes,
   useScreencastArmedStore,
 } from "@/stores/screencast-armed-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
@@ -150,7 +150,9 @@ async function flushMacrotask(): Promise<void> {
 }
 
 function armedTileAttributeName(): string {
-  for (const name of Object.keys(SCREENCAST_ARMED_INPUT_ATTRIBUTE)) {
+  for (const name of Object.keys(
+    screencastArmedInputAttributes(PEEK_OWNER_ID),
+  )) {
     return name;
   }
   throw new Error("expected armed tile attribute");
@@ -237,7 +239,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
     armPeekTile(stream);
     await flushMacrotask();
 
-    expect(ime.hasAttribute(armedAttribute)).toBe(true);
+    expect(ime.getAttribute(armedAttribute)).toBe(PEEK_OWNER_ID);
     expect(tile.hasAttribute(armedAttribute)).toBe(false);
     expect(screen.getByText("Controlling")).not.toBeNull();
     const release = screen.getByRole("button", { name: "Release control" });
@@ -291,7 +293,9 @@ describe("BrowserPeekTile toolbar chrome", () => {
       const stream = liveStream();
       armPeekTile(stream);
       await flushMacrotask();
-      expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+      expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+        true,
+      );
       expect(getDefaultBindings()["app.settings.open"]).toBe("mod+,");
 
       const chord = settingsChord();
@@ -641,7 +645,9 @@ describe("BrowserPeekTile toolbar chrome", () => {
     const stream = liveStream();
     armPeekTile(stream);
     await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     fireEvent.focus(addressInput());
     fireEvent.blur(addressInput(), { relatedTarget: document.body });
@@ -649,7 +655,9 @@ describe("BrowserPeekTile toolbar chrome", () => {
 
     // Focus is not ownership: the badge follows the arm, so it
     // stays legible across a click into the address bar and out of the tile.
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
     expect(screen.getByText("Controlling")).not.toBeNull();
   });
 });

@@ -138,10 +138,12 @@ export function epicNestedFocusNavigationModule(): {
   };
 }
 
-/** Releases the screencast-armed store's held owner between tests. */
+/** Releases every screencast-armed owner between tests. */
 export function clearScreencastOwner(): void {
-  const store = useScreencastArmedStore.getState();
-  if (store.ownerId !== null) store.release(store.ownerId);
+  const ownerIds = [...useScreencastArmedStore.getState().owners.keys()];
+  for (const ownerId of ownerIds) {
+    useScreencastArmedStore.getState().release(ownerId);
+  }
 }
 
 /**

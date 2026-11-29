@@ -1,5 +1,6 @@
 import "../../../../__tests__/test-browser-apis";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { BROWSER_DIALOG_MESSAGE_MAX_CHARS } from "@traycer/protocol/host/browser/contracts";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -219,6 +220,23 @@ function framesOfKind(
   kind: string,
 ): Array<Record<string, unknown>> {
   return stream.sentFrames.filter((frame) => frame.kind === kind);
+}
+
+/** Prompt text from the latest dialog answer, or a throw when that frame is absent. */
+function latestPromptText(stream: FakeStreamSession): string {
+  const response = framesOfKind(stream, "dialogResponse").at(-1);
+  if (response === undefined) {
+    throw new Error("expected dialog response");
+  }
+  const promptText = response.promptText;
+  if (typeof promptText !== "string") {
+    throw new Error("expected prompt text");
+  }
+  return promptText;
+}
+
+function overLongPrompt(): string {
+  return "a".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS + 10);
 }
 
 /**
@@ -753,6 +771,70 @@ describe("BrowserPeekTile", () => {
       accept: true,
       promptText: "typed value",
     });
+  });
+
+  it("sends the first protocol-max characters of a longer prompt answer", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    act(() => {
+      stream.emit(
+        {
+          kind: "dialogOpened",
+          hasBinaryPayload: false,
+          generation: 12,
+          type: "prompt",
+          message: "Prompt message",
+          defaultValue: "initial value",
+        },
+        null,
+      );
+    });
+    const prompt = screen.getByRole("textbox", { name: "Prompt response" });
+    if (!(prompt instanceof HTMLInputElement)) {
+      throw new Error("expected prompt input");
+    }
+    const answer = overLongPrompt();
+    fireEvent.change(prompt, { target: { value: answer } });
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+
+    const promptText = latestPromptText(stream);
+    expect(promptText.length).toBe(BROWSER_DIALOG_MESSAGE_MAX_CHARS);
+    expect(promptText).toBe(answer.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS));
+    expect(prompt.getAttribute("maxlength")).toBe(
+      String(BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+    );
+    expect(stream.sentFrames).toContainEqual({
+      kind: "dialogResponse",
+      hasBinaryPayload: false,
+      armEpoch: 1,
+      generation: 12,
+      accept: true,
+      promptText,
+    });
+  });
+
+  it("sends the first protocol-max characters of an unchanged longer prompt default", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const answer = overLongPrompt();
+    act(() => {
+      stream.emit(
+        {
+          kind: "dialogOpened",
+          hasBinaryPayload: false,
+          generation: 13,
+          type: "prompt",
+          message: "Prompt message",
+          defaultValue: answer,
+        },
+        null,
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+
+    const promptText = latestPromptText(stream);
+    expect(promptText.length).toBe(BROWSER_DIALOG_MESSAGE_MAX_CHARS);
+    expect(promptText).toBe(answer.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS));
   });
 
   it("drops stale dialog generations before presenting or responding", () => {
