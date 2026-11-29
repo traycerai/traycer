@@ -211,6 +211,10 @@ const buttonVariants = cva(
         // one call site.
         "card-row":
           "h-auto min-w-0 justify-start gap-3 rounded-xl px-4 py-3 text-left",
+        // One lettered choice among the flat rows of a question card: no box
+        // of its own, as tall as its letter key needs, wrapping a long choice.
+        "option-row":
+          "h-auto min-h-10 min-w-0 justify-start gap-3 p-1.5 text-left text-ui font-normal whitespace-normal",
         // The route chip's box: `RouteChip`'s geometry (`ui/route-chip.tsx`),
         // so a trigger chip and a static one line up on the same route line.
         // It WRAPS rather than truncating - the part of a destination that

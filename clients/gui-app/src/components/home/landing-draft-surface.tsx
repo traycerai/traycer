@@ -342,16 +342,17 @@ function startPageLayout(
 /**
  * A new task's or factory's greeting takes every row above the composer, as
  * a conversation does, so its choices fit; the composer keeps its own height
- * at the bottom. Below md it is the Start Page's own split, except in short
- * landscape, where the greeting keeps its full height above the composer and
- * the page scrolls to its choices.
+ * at the bottom. The greeting starts at the top of its row, leaving the spare
+ * height below its choices. Below md it is the Start Page's own split, except
+ * in short landscape, where the greeting keeps its full height above the
+ * composer and the page scrolls to its choices.
  */
 const INTRO_DRAFT_LAYOUT: StartPageLayout = {
   rows: cn(
     "md:grid-rows-[auto_minmax(0,1fr)_auto]",
     "max-md:grid-rows-[auto_minmax(0,1fr)_minmax(min-content,1.4fr)] max-md:short-landscape:grid-rows-[auto_auto_auto]",
   ),
-  hero: "",
+  hero: "items-start pb-6",
   composer: "md:pb-6",
   placement: "top",
 };
