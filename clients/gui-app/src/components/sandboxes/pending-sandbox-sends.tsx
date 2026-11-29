@@ -29,6 +29,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { v5 as uuidv5 } from "uuid";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { isAnnotatedCreateFloorRefusal } from "@/lib/epic-create-admission";
+import { settleAcceptedWholeDraftHandoff } from "@/lib/drafts/save-unsent-whole-draft";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -116,10 +118,8 @@ import {
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
 import {
-  recordCancelledSandboxSend,
-  recordRecoveredSandboxSend,
-  recordSandboxStateSend,
-  recordStoppedSandboxSend,
+  recordReturnedSandboxSend,
+  type ReceiptOutcome,
 } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
@@ -138,6 +138,7 @@ import {
   planAttachmentsByHash,
 } from "@/lib/composer/attachments-by-hash";
 import { inlineHashOnlyImageBytes } from "@/lib/composer/image-atoms";
+import { appendAnnotationCropReferences } from "@/lib/composer/annotation-image-atoms";
 import { resolveSeededProfileId } from "@/lib/composer/resolve-seeded-profile-id";
 import {
   removedProfilesForProvider,
@@ -159,11 +160,13 @@ import {
   canWithdrawPendingSandboxSend,
   returnPendingSandboxSend,
   resumePendingSandboxMessageReturn,
+  returnStoppedSandboxMessage,
   returnPendingSandboxMessage,
   returnPendingSandboxSendToDraft,
   returnPendingSandboxSendToSandbox,
   returnPendingSandboxSendOnItsSandbox,
   pendingSandboxRecoveryDraftId,
+  pendingSandboxSendActionId,
   requestedAgentReadiness,
   type ReturnedPendingSandboxSend,
   type ReturnedSandboxPick,
@@ -217,6 +220,7 @@ import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
   type PendingSandboxSend,
+  type PendingSandboxReturnReceipt,
   type PendingSandboxSendDispatch,
   type PendingSandboxSendRequest,
   pendingSandboxSendFacts,
@@ -244,33 +248,29 @@ const STOP_FAILED_CODE = "stop";
 const stopsInFlight = new Map<string, { returned: boolean }>();
 interface StopAttention {
   readonly userId: string | null;
-  readonly giveBack: (rowState: HostSandboxState) => ReturnedPendingSandboxSend;
+  readonly giveBack: (
+    rowState: HostSandboxState,
+    receipt: PendingSandboxReturnReceipt | null,
+  ) => ReturnedPendingSandboxSend;
 }
 const stopAttention = new Map<string, StopAttention>();
 
-/**
- * "Stopped" is only for a Stop that happened. A send that a suspend reached
- * first is an ordinary rest: Stop may yet fail, and Start would not fit.
- */
-function recordStopReceipt(
-  send: PendingSandboxSend,
-  stage: StagedSandbox,
-  returned: ReturnedPendingSandboxSend,
-  rowState: HostSandboxState | null,
-): void {
-  if (rowState !== "suspended") {
-    recordStoppedSandboxSend(
-      send,
-      stage,
-      stage.target.name.length > 0
-        ? stage.target.name
-        : stagedSandboxFallbackName(send.text),
-      returned,
-    );
-    return;
-  }
-  if (send.request.kind === "chat")
-    recordSandboxStateSend(send, stage, returned, "rested");
+function sandboxStateReceipt(
+  stage: StagedSandbox | undefined,
+  kind: "rested" | "ended",
+): ReceiptOutcome | null {
+  if (
+    stage === undefined ||
+    stage.createdSandboxId === null ||
+    stage.createdHostId === null
+  )
+    return null;
+  return {
+    kind,
+    sandboxId: stage.createdSandboxId,
+    hostId: stage.createdHostId,
+    confirmedAt: Date.now(),
+  };
 }
 
 /** A suspend is an ordinary rest whoever is watching: the message stays on its sandbox. */
@@ -278,19 +278,48 @@ function giveBackStopped(
   send: PendingSandboxSend,
   stage: StagedSandbox | undefined,
   attention: StopAttention | undefined,
-  rowState: HostSandboxState | null,
+  result: {
+    readonly rowState: HostSandboxState | null;
+    readonly receipt: PendingSandboxReturnReceipt | null;
+  },
 ): ReturnedPendingSandboxSend {
+  const { rowState, receipt } = result;
   if (attention === undefined) {
     return rowState === "suspended" && stage !== undefined
       ? returnPendingSandboxSendToSandbox(
           send.id,
-          returnedSandboxPick(send, stage, rowState),
+          {
+            ...returnedSandboxPick(send, stage, rowState),
+            stopPlacement: true,
+          },
+          receipt,
         )
-      : returnPendingSandboxSendToDraft(send.id);
+      : returnPendingSandboxSendToDraft(send.id, receipt);
   }
   return attention.userId === (useAuthStore.getState().profile?.userId ?? null)
-    ? attention.giveBack(rowState === "suspended" ? "suspended" : "stopped")
-    : returnPendingSandboxSendToDraft(send.id);
+    ? attention.giveBack(
+        rowState === "suspended" ? "suspended" : "stopped",
+        receipt,
+      )
+    : returnPendingSandboxSendToDraft(send.id, receipt);
+}
+
+function stoppedReceipt(
+  send: PendingSandboxSend,
+  stage: StagedSandbox | undefined,
+  rowState: HostSandboxState | null,
+): ReceiptOutcome | null {
+  if (rowState === "suspended")
+    return send.request.kind === "chat"
+      ? sandboxStateReceipt(stage, "rested")
+      : null;
+  if (stage === undefined || stage.createdSandboxId === null) return null;
+  return {
+    kind: "stopped",
+    sandboxId: stage.createdSandboxId,
+    name: stage.target.name || stagedSandboxFallbackName(send.text),
+    confirmedAt: Date.now(),
+  };
 }
 
 /** Attention is local to the requesting mounted strip and never persisted. */
@@ -303,31 +332,36 @@ function returnStoppedPendingSend(
   if (!Object.hasOwn(sends, id)) return;
   const send = sends[id];
   const stage = readStagedSandbox(pendingSendSurfaceKey(id)) ?? send.stopStage;
+  const attempt = stopsInFlight.get(id);
+  const markReturnOwned = () => {
+    const { sends: current } = usePendingSandboxSendStore.getState();
+    if (
+      attempt !== undefined &&
+      (!Object.hasOwn(current, id) || current[id].returnRequested !== undefined)
+    )
+      attempt.returned = true;
+  };
+  const receipt = stoppedReceipt(send, stage, rowState);
   if (send.request.kind === "message") {
     const saveInDrafts =
       attention === undefined ||
       attention.userId !== (useAuthStore.getState().profile?.userId ?? null);
-    void returnPendingSandboxMessage(id, saveInDrafts, false)
-      .then((returned) => {
-        if (Object.hasOwn(usePendingSandboxSendStore.getState().sends, id))
-          return;
-        const attempt = stopsInFlight.get(id);
-        if (attempt !== undefined) attempt.returned = true;
-        if (stage !== undefined)
-          recordStopReceipt(send, stage, returned, rowState);
-      })
+    const boundReceipt =
+      rowState === "suspended" ? { kind: "cancelled" as const } : receipt;
+    void returnStoppedSandboxMessage(id, saveInDrafts, boundReceipt)
+      .then(markReturnOwned)
       .catch(() => undefined);
-    stopAttention.delete(id);
-    return;
+  } else {
+    const returned = giveBackStopped(send, stage, attention, {
+      rowState,
+      receipt,
+    });
+    if (returned.kind === "dispatching" && attempt !== undefined)
+      void resumePendingSandboxMessageReturn(id)
+        .then(markReturnOwned)
+        .catch(() => undefined);
   }
-  const returned = giveBackStopped(send, stage, attention, rowState);
-  if (!Object.hasOwn(usePendingSandboxSendStore.getState().sends, id)) {
-    const attempt = stopsInFlight.get(id);
-    if (attempt !== undefined) attempt.returned = true;
-    if (stage !== undefined) {
-      recordStopReceipt(send, stage, returned, rowState);
-    }
-  }
+  markReturnOwned();
   stopAttention.delete(id);
 }
 
@@ -410,7 +444,6 @@ function PendingMessageReturnDriver(props: {
   const { id, returnRequested } = props.send;
   useEffect(() => {
     if (returnRequested === undefined) return;
-    // As it was decided when it began, sandbox and all.
     void resumePendingSandboxMessageReturn(id).catch(() => undefined);
   }, [id, returnRequested]);
   return null;
@@ -512,16 +545,12 @@ function usePendingSendRecovery(
       plan.effects.includes("return-message") ||
       plan.effects.includes("remove")
     ) {
-      const returned = returnPendingSandboxSendOnItsSandbox(id);
-      // A send whose window went before its task was confirmed: nothing else
-      // is left to say where its message went. Stopped and rested sends have
-      // receipts of their own.
-      if (
-        !send.epicConfirmed &&
-        send.ended !== true &&
-        returned.kind === "landing-draft"
-      )
-        recordRecoveredSandboxSend(send, returned);
+      returnPendingSandboxSendOnItsSandbox(
+        id,
+        !send.epicConfirmed && send.ended !== true
+          ? { kind: "recovered" }
+          : null,
+      );
     }
     if (plan.effects.includes("rehydrate"))
       void usePendingSandboxSendStore.persist.rehydrate();
@@ -1302,22 +1331,22 @@ function returnWatchedSend(
     send.ended === true &&
     (rowState === "awake" || restingVerb(rowState) !== null)
   ) {
-    returnPendingSandboxSendOnItsSandbox(send.id);
+    returnPendingSandboxSendOnItsSandbox(send.id, null);
     return;
   }
   if (send.request.kind !== "chat" || stage === null) {
-    returnPendingSandboxSend(send.id);
+    returnPendingSandboxSend(send.id, undefined);
     return;
   }
   const resting = restingVerb(rowState) !== null;
-  const returned = resting
-    ? returnPendingSandboxSendToSandbox(
-        send.id,
-        returnedSandboxPick(send, stage, rowState),
-      )
-    : returnPendingSandboxSend(send.id);
-  if (!Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id))
-    recordSandboxStateSend(send, stage, returned, resting ? "rested" : "ended");
+  const receipt = sandboxStateReceipt(stage, resting ? "rested" : "ended");
+  if (resting)
+    returnPendingSandboxSendToSandbox(
+      send.id,
+      returnedSandboxPick(send, stage, rowState),
+      receipt,
+    );
+  else returnPendingSandboxSend(send.id, receipt);
 }
 
 /**
@@ -1449,8 +1478,14 @@ function prepareAndDeliverSend(input: {
   const { send, hostId, settings } = input;
   const surfaceKey = pendingSendSurfaceKey(send.id);
   if (deliveriesPreparing.has(send.id)) return;
+  const annotations =
+    send.request.kind === "chat" ? (send.request.browserAnnotations ?? []) : [];
   deliveriesPreparing.add(send.id);
-  void contentForHost(hostId, input.client, send.content)
+  void contentForHost(
+    hostId,
+    input.client,
+    appendAnnotationCropReferences(send.content, annotations),
+  )
     .then((prepared) => {
       if (!preparingSendCurrent(send)) return;
       if (prepared === null) {
@@ -1627,15 +1662,16 @@ function deliverPendingSend(input: {
               `pending-sandbox-send:${send.id}:message`,
               uuidv5.URL,
             ),
-            clientActionId: uuidv5(
-              `pending-sandbox-send:${send.id}:action`,
-              uuidv5.URL,
-            ),
+            clientActionId: pendingSandboxSendActionId(send.id),
             content: input.content,
             sender: { type: "user", userId: send.userId },
             settings,
             accountContext: useAccountContextStore.getState().accountContext,
             sentFromHostId: readLocalHostIdSnapshot(),
+            ...(send.request.kind === "chat" &&
+            send.request.browserAnnotations?.length
+              ? { browserAnnotations: [...send.request.browserAnnotations] }
+              : {}),
             ...(input.attachmentsByHash
               ? { attachmentsByHash: true as const }
               : {}),
@@ -2128,13 +2164,13 @@ function usePendingDispatchLifecycle(
           .getState()
           .endDispatch(send.id, dispatch, "terminal-row", environment)
       )
-        returnPendingSandboxSend(send.id);
+        returnPendingSandboxSend(send.id, undefined);
     }
     if (
       decision.effects.includes("return-message") ||
       decision.effects.includes("remove")
     )
-      returnPendingSandboxSend(send.id);
+      returnPendingSandboxSend(send.id, undefined);
     if (decision.state.blocker === "wake" || environment.host !== "resting")
       wakeRequested.current = false;
     if (!decision.effects.includes("wake") || wakeRequested.current) return;
@@ -2240,7 +2276,13 @@ async function runPendingDispatch(
     useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
     finishDispatchUi(send, dispatch, response, navigateNestedFocus);
   } catch (error: unknown) {
-    if (
+    if (isAnnotatedCreateFloorRefusal(error)) {
+      if (dispatch.status === "uncertain" || send.retryHandledId !== undefined)
+        usePendingSandboxSendStore
+          .getState()
+          .markDispatchUncertain(send.id, dispatch);
+      else refusePendingDispatch(send, dispatch);
+    } else if (
       error instanceof HostRpcError &&
       error.code === "E_FORK_BOUNDARY_NOT_PUBLISHED"
     ) {
@@ -2275,6 +2317,11 @@ function registerDispatchHandoff(
     epicId: send.epicId,
     chatId: dispatch.input.chatId,
     content: initialMessage.content,
+    sourceWholeDraftId: send.request.sourceWholeDraftId,
+    sourceWholeDraftWitness: send.request.sourceWholeDraftWitness,
+    ...(initialMessage.browserAnnotations?.length
+      ? { browserAnnotations: initialMessage.browserAnnotations }
+      : {}),
     settings: dispatch.input.settings,
     worktreeIntent: null,
     placement: send.request.placement,
@@ -2334,14 +2381,18 @@ function finishDispatchUi(
 ): void {
   if (send.request.kind === "chat") {
     if (response.initialTurnStarted === true) {
-      useInitialChatHandoffStore.getState().markInitialTurnStarted(
-        {
-          hostId: dispatch.input.hostId,
-          userId: send.userId,
-          epicId: send.epicId,
-        },
-        dispatch.input.chatId,
-      );
+      const scope = {
+        hostId: dispatch.input.hostId,
+        userId: send.userId,
+        epicId: send.epicId,
+      };
+      const chatId = dispatch.input.chatId;
+      if (
+        useInitialChatHandoffStore
+          .getState()
+          .markInitialTurnStarted(scope, chatId)
+      )
+        settleAcceptedWholeDraftHandoff(scope, chatId);
     }
     return;
   }
@@ -2749,7 +2800,6 @@ function PendingMessageReturnItem(props: {
   const { send } = props;
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  // As it was decided when it began, sandbox and all.
   const giveBack = useCallback(
     () => resumePendingSandboxMessageReturn(send.id),
     [send.id],
@@ -2938,12 +2988,13 @@ function observePendingStopResult(
         .getState()
         .drafts.some((draft) => draft.id === draftId)
     ) {
-      recordStopReceipt(
-        originalSend,
-        originalStage,
-        { kind: "landing-draft", draftId },
-        rowState,
-      );
+      const receipt = stoppedReceipt(originalSend, originalStage, rowState);
+      if (receipt)
+        recordReturnedSandboxSend(
+          originalSend,
+          { kind: "landing-draft", draftId },
+          receipt,
+        );
     }
   }
 }
@@ -3102,14 +3153,14 @@ function pendingMessageRemedies(
   if (request.kind !== "message") return otherwise;
   return {
     onChooseModel: () => {
-      void returnPendingSandboxMessage(send.id, false, true).catch(
+      void returnPendingSandboxMessage(send.id, false, true, undefined).catch(
         () => undefined,
       );
       openActiveModelPickerForHarness("traycer", null, offeredAgents);
     },
     onChooseAnotherHost: () => {
       // Another host is the person's choice: a draft keeps no sandbox.
-      void returnPendingSandboxMessage(send.id, false, false).then(
+      void returnPendingSandboxMessage(send.id, false, false, undefined).then(
         (returned) => {
           if (returned.kind === "chat") openChatClone(request.chatId);
         },
@@ -3276,6 +3327,7 @@ function PendingStagedSendItem(props: {
   const backToComposer = (
     restage: boolean,
     pick: ReturnedSandboxPick | null,
+    receipt: PendingSandboxReturnReceipt | null | undefined,
   ): ReturnedPendingSandboxSend => {
     return endSendBackToComposer({
       send,
@@ -3283,6 +3335,7 @@ function PendingStagedSendItem(props: {
       tabId: props.tabId,
       restage,
       pick,
+      receipt,
     });
   };
   const stop = (): void => {
@@ -3294,8 +3347,15 @@ function PendingStagedSendItem(props: {
           userId: send.userId,
           // Back in this task's composer, still on its sandbox: its send
           // wakes it again.
-          giveBack: (rowState) =>
-            backToComposer(false, returnedSandboxPick(send, stage, rowState)),
+          giveBack: (rowState, receipt) =>
+            backToComposer(
+              false,
+              {
+                ...returnedSandboxPick(send, stage, rowState),
+                stopPlacement: true,
+              },
+              receipt,
+            ),
         };
         stopAttention.set(send.id, attention.current);
       },
@@ -3316,7 +3376,7 @@ function PendingStagedSendItem(props: {
   });
   const lineRemedies = pendingMessageRemedies(send, facts.offeredAgents, {
     onChooseModel: chooseModel,
-    onChooseAnotherHost: () => backToComposer(false, null),
+    onChooseAnotherHost: () => backToComposer(false, null, undefined),
     chooseAnotherHostLabel: giveBackLabel,
   });
   return (
@@ -3346,29 +3406,26 @@ function PendingStagedSendItem(props: {
             onKeepWaiting: () => retrySend("keep-waiting"),
             onCancel: () => {
               if (send.request.kind === "message") {
-                void returnPendingSandboxMessage(send.id, false, true).catch(
-                  () => undefined,
-                );
+                void returnPendingSandboxMessage(
+                  send.id,
+                  false,
+                  true,
+                  undefined,
+                ).catch(() => undefined);
                 return;
               }
-              const returned = backToComposer(
+              backToComposer(
                 false,
                 returnedSandboxPick(send, stage, rowState),
+                { kind: "cancelled" },
               );
-              if (
-                !Object.hasOwn(
-                  usePendingSandboxSendStore.getState().sends,
-                  send.id,
-                )
-              )
-                recordCancelledSandboxSend(send, returned);
             },
             onChooseAnotherHost: lineRemedies.onChooseAnotherHost,
             chooseAnotherHostLabel: lineRemedies.chooseAnotherHostLabel,
             onRetryCreation: () => retrySend("retry-creation"),
             onRetry: () => retrySend("retry-stage"),
             onSendAgain: () => retrySend("send-again"),
-            onChangeShape: () => backToComposer(true, null),
+            onChangeShape: () => backToComposer(true, null, undefined),
             onRetryApplying: newHost.onRetryApplying,
             onRepairSetup: newHost.onRepairSetup,
             repairSetupPending: newHost.repairSetupPending,
@@ -3552,6 +3609,7 @@ function endSendBackToComposer(input: {
   readonly restage: boolean;
   readonly pick: ReturnedSandboxPick | null;
   readonly modelPickerHarnessId?: GuiHarnessId;
+  readonly receipt?: PendingSandboxReturnReceipt | null;
 }): ReturnedPendingSandboxSend {
   const { send } = input;
   if (
@@ -3563,8 +3621,8 @@ function endSendBackToComposer(input: {
     return { kind: "none" };
   const returned =
     input.pick === null
-      ? returnPendingSandboxSend(send.id)
-      : returnPendingSandboxSendToSandbox(send.id, input.pick);
+      ? returnPendingSandboxSend(send.id, input.receipt)
+      : returnPendingSandboxSendToSandbox(send.id, input.pick, input.receipt);
   if (Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id))
     return returned;
   // A task that never came to be: its start-task draft holds the message.

@@ -11,6 +11,7 @@ import { handLandingSandboxSend } from "@/components/home/hooks/landing-sandbox-
 import { useLandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   HostMethodVersionUnsatisfiedError,
   HostRequestAbortedError,
@@ -49,6 +50,7 @@ import {
 import { useEpicCreateTuiAgentForClient } from "@/hooks/epic/use-epic-tui-agent-mutations";
 import { agentMutationKeys, epicMutationKeys } from "@/lib/query-keys";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
+import { setMobileApp } from "@/lib/mobile-app";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   registerExtraImageRootSource,
@@ -74,13 +76,10 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import {
-  returnPendingSandboxSend,
-  returnPendingSandboxSendToSandbox,
+  pendingSandboxRecoveryDraftId,
+  returnPendingSandboxMessage,
 } from "@/lib/sandboxes/pending-sandbox-send";
-import {
-  recordCancelledSandboxSend,
-  useStoppedSandboxSendReceiptStore,
-} from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
+import { useStoppedSandboxSendReceiptStore } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
@@ -91,7 +90,7 @@ import {
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
-  MESSAGE_CONTENT,
+  MESSAGE_CONTENT as BASE_MESSAGE_CONTENT,
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
@@ -106,6 +105,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { resetCloudDraftImageRecoveryForTests } from "@/lib/drafts/cloud-draft-image-recovery";
+import { pngBytesOfSize } from "@/lib/composer/__tests__/image-fixtures";
 
 interface CapturedNavigation {
   readonly search?: (
@@ -336,6 +336,7 @@ const imageStoreMocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/composer/landing-image-store", () => ({
   onLandingImagesDeleted: vi.fn(),
+  putImage: () => Promise.resolve("b".repeat(64)),
   sha256Hex: async (bytes: ImageBytes): Promise<string> => {
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     return Array.from(new Uint8Array(digest), (byte) =>
@@ -359,9 +360,48 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
 const composerLiveImageRoots = new Set<string>();
 registerExtraImageRootSource({ hashes: () => [...composerLiveImageRoots] });
 
+const MESSAGE_CONTENT = {
+  ...BASE_MESSAGE_CONTENT,
+  content: [
+    ...(BASE_MESSAGE_CONTENT.content ?? []),
+    {
+      type: "paragraph",
+      content: [
+        {
+          type: "fileAttachment",
+          attrs: { id: "file-1", fileName: "plan.md" },
+        },
+      ],
+    },
+  ],
+};
+
 const SUBMITTED_PROMPT = "Plan the host chat bootstrap";
 const TEST_HOST_ID = "host-landing";
 const PLACEMENT_HOST_ID = "host-placement";
+const HELD_RETURN_IMAGE_HASH = "a".repeat(64);
+const HELD_RETURN_CONTENT: JsonContent = {
+  ...MESSAGE_CONTENT,
+  content: [
+    ...MESSAGE_CONTENT.content,
+    {
+      type: "paragraph",
+      content: [
+        {
+          type: "imageAttachment",
+          attrs: {
+            id: "held-return-image",
+            fileName: "held.png",
+            hash: HELD_RETURN_IMAGE_HASH,
+            b64content: null,
+            mimeType: "image/png",
+            size: 48,
+          },
+        },
+      ],
+    },
+  ],
+};
 let attachmentFixture: LandingAttachmentFixture;
 
 const ACME_OWNER = { teamId: "t1", slug: "acme" } as const;
@@ -478,6 +518,7 @@ function newQueryClient(): QueryClient {
 
 describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
   beforeEach(async () => {
+    setMobileApp(true);
     attachmentFixture = await createLandingAttachmentFixture({
       userId: "user-landing",
       token: "landing-token-a",
@@ -572,6 +613,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
   });
 
   afterEach(() => {
+    setMobileApp(false);
     setSystemTabModalApi(null);
     __resetTabNavigationControllerForTesting();
     draftRuntimeRegistry.resetForTesting();
@@ -644,10 +686,14 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
   };
 
   function hand(epicId: string) {
+    return handWithContent(epicId, MESSAGE_CONTENT);
+  }
+
+  function handWithContent(epicId: string, content: JsonContent) {
     return handLandingSandboxSend({
       fromSurfaceKey: SURFACE,
       epicId,
-      content: MESSAGE_CONTENT,
+      content,
       text: SUBMITTED_PROMPT,
       settings: PICKED_SETTINGS,
       now: Date.now(),
@@ -1303,6 +1349,16 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     readonly refuseAttach: (error: HostRpcError) => Promise<void>;
     readonly queryClient: QueryClient;
   }> {
+    return startSendWithHeldAttachUsingContent(MESSAGE_CONTENT);
+  }
+
+  async function startSendWithHeldAttachUsingContent(
+    content: JsonContent,
+  ): Promise<{
+    readonly epicId: string;
+    readonly refuseAttach: (error: HostRpcError) => Promise<void>;
+    readonly queryClient: QueryClient;
+  }> {
     useStagedSandboxStore.getState().stage(SURFACE, TEAM_TARGET);
     const attach = deferred<unknown>();
     landingMocks.request.mockImplementation((method: string) =>
@@ -1321,7 +1377,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
         owner: null,
         sandboxTeamId: "team-9",
         text: SUBMITTED_PROMPT,
-        hand,
+        hand: (epicId) => handWithContent(epicId, content),
       });
     });
     await waitFor(() => {
@@ -1746,22 +1802,20 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       }));
     }
     if (fate === "taken-back") {
-      returnPendingSandboxSend(onlyPendingSend().id);
+      await returnPendingSandboxMessage(
+        onlyPendingSend().id,
+        true,
+        false,
+        undefined,
+      );
     }
     if (fate === "cancelled") {
       // The setup line's Cancel: the message goes to Drafts on its sandbox
       // while the attachment is held, and the cancellation keeps its receipt.
       const send = onlyPendingSend();
-      const returned = returnPendingSandboxSendToSandbox(send.id, {
-        kind: "stage",
-        target: TEAM_TARGET,
-        clientRequestId: null,
+      await returnPendingSandboxMessage(send.id, true, true, {
+        kind: "cancelled",
       });
-      if (
-        !Object.hasOwn(usePendingSandboxSendStore.getState().sends, send.id)
-      ) {
-        recordCancelledSandboxSend(send, returned);
-      }
     }
     const shownBefore = toastLog.length;
     await refuseAttach(error);
@@ -2435,47 +2489,159 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     queryClient.clear();
   });
 
-  it("does not attach a task after its pending send is returned while create is in flight", async () => {
-    useStagedSandboxStore.getState().stage(SURFACE, TEAM_TARGET);
-    const created = deferred<unknown>();
-    landingMocks.request.mockImplementation((method: string) =>
-      method === "epic.create" ? created.promise : Promise.resolve({}),
-    );
-    const queryClient = newQueryClient();
-    const { result } = renderHook(
-      () => useLandingComposerActions(useTestPlacementTarget()),
-      { wrapper: queryClientWrapper(queryClient) },
-    );
-
-    act(() => {
-      result.current.startTaskOnStagedSandbox({
-        draftId: null,
-        owner: null,
-        sandboxTeamId: "team-9",
-        text: SUBMITTED_PROMPT,
-        hand,
+  it.each([
+    ["success", { roomInfo: null }],
+    [
+      "refusal",
+      {
+        roomInfo: null,
+        refusal: {
+          kind: "local-store-unavailable",
+          message: "Traycer can't open this device's local store.",
+          remedy: "Quit the other Traycer on this machine, then rebind.",
+        },
+      },
+    ],
+  ] as const)(
+    "ignores Create %s after Cancel records its return and while the write is held",
+    async (_outcome, response) => {
+      useStagedSandboxStore.getState().stage(SURFACE, TEAM_TARGET);
+      const created = deferred<unknown>();
+      const imageBytes = deferred<ImageBytes>();
+      landingMocks.request.mockImplementation((method: string) =>
+        method === "epic.create" ? created.promise : Promise.resolve({}),
+      );
+      imageStoreMocks.getImageBytes.mockImplementation((hash) =>
+        hash === HELD_RETURN_IMAGE_HASH
+          ? imageBytes.promise
+          : Promise.resolve(undefined),
+      );
+      const queryClient = newQueryClient();
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+      act(() => {
+        result.current.startTaskOnStagedSandbox({
+          draftId: null,
+          owner: null,
+          sandboxTeamId: "team-9",
+          text: SUBMITTED_PROMPT,
+          hand: (epicId) => handWithContent(epicId, HELD_RETURN_CONTENT),
+        });
       });
-    });
+      await waitFor(() => expect(hasEpicCreateRequest()).toBe(true));
+      const send = onlyPendingSend();
+      const cancelled = returnPendingSandboxMessage(send.id, true, true, {
+        kind: "cancelled",
+      });
+      try {
+        await waitFor(() => {
+          expect(
+            usePendingSandboxSendStore.getState().sends[send.id]
+              ?.returnRequested,
+          ).toMatchObject({
+            savedLocally: true,
+            receipt: { kind: "cancelled" },
+          });
+          expect(imageStoreMocks.getImageBytes).toHaveBeenCalledWith(
+            HELD_RETURN_IMAGE_HASH,
+          );
+        });
 
-    await waitFor(() => {
-      expect(hasEpicCreateRequest()).toBe(true);
-    });
+        await act(async () => {
+          created.resolve(response);
+          await created.promise;
+        });
+        await waitFor(() => expect(result.current.isPending).toBe(false));
+
+        expect(
+          landingMocks.request.mock.calls.some(
+            ([method]) => method === "epic.attachEnvironment",
+          ),
+        ).toBe(false);
+        expect(landingMocks.deleteRequest).not.toHaveBeenCalled();
+        expect(toastLog).toEqual([]);
+        expect(
+          usePendingSandboxSendStore.getState().sends[send.id],
+        ).toMatchObject({
+          epicConfirmed: false,
+          returnRequested: { receipt: { kind: "cancelled" } },
+        });
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      } finally {
+        created.resolve(response);
+        imageBytes.resolve(pngBytesOfSize(48));
+        await cancelled;
+        queryClient.clear();
+      }
+
+      expect(
+        landingMocks.request.mock.calls.some(
+          ([method]) => method === "epic.attachEnvironment",
+        ),
+      ).toBe(false);
+      expect(await cancelled).toEqual({
+        kind: "landing-draft",
+        draftId: pendingSandboxRecoveryDraftId(send.id),
+      });
+      expect(
+        usePendingSandboxSendStore.getState().sends[send.id],
+      ).toBeUndefined();
+      expect(useLandingDraftStore.getState().drafts).toMatchObject([
+        {
+          id: pendingSandboxRecoveryDraftId(send.id),
+          settings: PICKED_SETTINGS,
+        },
+      ]);
+    },
+  );
+
+  it("lets the setup failure own a held return while Cancel joins it", async () => {
+    const imageBytes = deferred<ImageBytes>();
+    imageStoreMocks.getImageBytes.mockImplementation((hash) =>
+      hash === HELD_RETURN_IMAGE_HASH
+        ? imageBytes.promise
+        : Promise.resolve(undefined),
+    );
+    const { refuseAttach, queryClient } =
+      await startSendWithHeldAttachUsingContent(HELD_RETURN_CONTENT);
     const send = onlyPendingSend();
-    expect(returnPendingSandboxSend(send.id).kind).toBe("landing-draft");
+
+    await refuseAttach(attachBusy());
+    await waitFor(() => {
+      expect(
+        usePendingSandboxSendStore.getState().sends[send.id]?.returnRequested,
+      ).toMatchObject({ saveInDrafts: true, savedLocally: true });
+      expect(imageStoreMocks.getImageBytes).toHaveBeenCalledWith(
+        HELD_RETURN_IMAGE_HASH,
+      );
+    });
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+
+    const cancel = returnPendingSandboxMessage(send.id, true, true, undefined);
+    expect(usePendingSandboxSendStore.getState().sends[send.id]).toBeDefined();
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
 
     await act(async () => {
-      created.resolve({ roomInfo: null });
-      await created.promise;
+      imageBytes.resolve(pngBytesOfSize(48));
+      await imageBytes.promise;
     });
+    const returned = await cancel;
+    expect(returned).toEqual({
+      kind: "landing-draft",
+      draftId: pendingSandboxRecoveryDraftId(send.id),
+    });
+    await refusalSettled(queryClient);
 
-    expect(
-      landingMocks.request.mock.calls.some(
-        ([method]) => method === "epic.attachEnvironment",
-      ),
-    ).toBe(false);
     expect(
       usePendingSandboxSendStore.getState().sends[send.id],
     ).toBeUndefined();
+    expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    expect(useLandingDraftStore.getState().drafts[0]).toMatchObject({
+      id: pendingSandboxRecoveryDraftId(send.id),
+      returnedSandbox: { target: TEAM_TARGET },
+    });
     queryClient.clear();
   });
 

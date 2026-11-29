@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  persistKey,
+  recordMapStorageKey,
+  STORE_KEYS,
+} from "@/lib/persist/keys";
 
 const { idb, idbStringKey, idbKeyvalMock } = await vi.hoisted(
   async () => import("./fake-idb-keyval"),
@@ -189,6 +194,124 @@ describe("landing-image-gc", () => {
     originalCreateObjectURLDescriptor = undefined;
     originalRevokeObjectURLDescriptor = undefined;
     Reflect.deleteProperty(globalThis, "runnerHost");
+  });
+
+  it("keeps a crop first observed on disk during the reclaim recheck", async () => {
+    const m = await loadModules({ desktop: false });
+    await m.gc.reconcile();
+    const bytes = bytesOf([8, 5, 3]);
+    const hash = await sha256Hex(bytes);
+    await m.idb.set(hash, bytes, m.store.imageStore());
+    const reachedRead = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    vi.mocked(m.idb.get).mockImplementation(async (key, store) => {
+      const value = idb.dataFor(store).get(idbStringKey(key));
+      if (key === hash) {
+        reachedRead.resolve();
+        await releaseRead.promise;
+      }
+      return value;
+    });
+    const sweep = m.gc.reconcile();
+    await reachedRead.promise;
+    localStorage.setItem(
+      persistKey(STORE_KEYS.newConversationDraft),
+      JSON.stringify({
+        state: {
+          draftPatchesByEpicId: {
+            other: {
+              browserAnnotations: [
+                {
+                  kind: "browser-annotation",
+                  annotationId: "card",
+                  source: {
+                    kind: "canvas",
+                    artifactId: "a",
+                    artifactTitle: "A",
+                    boardPath: "boards/home.html",
+                    canvasPage: null,
+                  },
+                  capturedAt: 1,
+                  comment: "",
+                  counts: { elements: 0, regions: 1, strokes: 0 },
+                  elements: [],
+                  imageFileName: "crop.png",
+                  imageHash: hash,
+                  droppedElementCount: 0,
+                },
+              ],
+            },
+          },
+        },
+        version: 0,
+      }),
+    );
+    releaseRead.resolve();
+    await sweep;
+    expect(await m.store.getImageBytes(hash)).toEqual(bytes);
+  });
+
+  it("reclaims unrelated bytes beside an abandoned unsealed return and keeps its staged hashes", async () => {
+    const m = await loadModules({ desktop: false });
+    const {
+      holdPendingIngestImageHash,
+      mintPendingIngestHolderId,
+      releasePendingIngestImageHashes,
+    } = await import("@/lib/composer/pending-ingest-image-roots");
+    const persistedBytes = bytesOf([4, 5, 6]);
+    const stagedBytes = bytesOf([5, 6, 7]);
+    const unrelatedBytes = bytesOf([6, 7, 8]);
+    const persistedHash = await sha256Hex(persistedBytes);
+    const stagedHash = await sha256Hex(stagedBytes);
+    const unrelatedHash = await sha256Hex(unrelatedBytes);
+    const holderId = mintPendingIngestHolderId("return staging");
+    holdPendingIngestImageHash(holderId, stagedHash);
+    try {
+      await m.idb.set(persistedHash, persistedBytes, m.store.imageStore());
+      await m.idb.set(stagedHash, stagedBytes, m.store.imageStore());
+      await m.idb.set(unrelatedHash, unrelatedBytes, m.store.imageStore());
+      localStorage.setItem(
+        recordMapStorageKey(
+          persistKey(STORE_KEYS.pendingSandboxSend),
+          "unsealed",
+        ),
+        JSON.stringify({
+          content: docWithImages(
+            imageNode(persistedHash, persistedBytes.byteLength),
+          ),
+          request: { kind: "message" },
+          returnRequested: { saveInDrafts: true, wholeDraft: true },
+          delivery: null,
+        }),
+      );
+      await m.gc.reconcile();
+      expect(await m.store.getImageBytes(unrelatedHash)).toBeUndefined();
+      expect(await m.store.getImageBytes(persistedHash)).toEqual(
+        persistedBytes,
+      );
+      expect(await m.store.getImageBytes(stagedHash)).toEqual(stagedBytes);
+    } finally {
+      releasePendingIngestImageHashes(holderId);
+    }
+  });
+
+  it("does not reclaim bytes when a card inside a valid JSON bucket cannot be decoded", async () => {
+    const m = await loadModules({ desktop: false });
+    const hash = "unknown-custody";
+    await m.idb.set(hash, bytesOf([1, 2, 3]), m.store.imageStore());
+    localStorage.setItem(
+      persistKey(STORE_KEYS.composerDraft),
+      JSON.stringify({
+        state: {
+          drafts: { chat: { browserAnnotations: [{ imageHash: hash }] } },
+        },
+        version: 0,
+      }),
+    );
+    await expect(m.gc.reconcile()).rejects.toThrow(
+      "The image roots could not be read.",
+    );
+    expect(await m.store.imageHashKeys()).toContain(hash);
   });
 
   it("[C1] does not delete stored bytes before the desktop draft set is known", async () => {

@@ -1,3 +1,10 @@
+import { v5 as uuidv5 } from "uuid";
+import { canonicalFoldJson } from "@traycer/protocol/persistence/chat-transcript/row-projection-fold-state";
+import {
+  readAcceptedWholeDraftHandoffs,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
+import type { LandingDraftTab } from "@/stores/home/landing-draft-store";
 import { z } from "zod";
 import { persistKey, scopedPersistKey, STORE_KEYS } from "@/lib/persist";
 import { appLogger, describeLogError } from "@/lib/logger";
@@ -11,6 +18,7 @@ const retirementSchema = z.object({
   // own (a foreign row deleted here), not a `drafts.delete`. Receipts
   // written before the field existed are deletes.
   retract: z.boolean().default(false),
+  wholeOwnerUserId: z.string().optional(),
 });
 
 interface LandingDraftRetirement {
@@ -18,6 +26,7 @@ interface LandingDraftRetirement {
   readonly pendingDelete: boolean;
   readonly ownerResolved: boolean;
   readonly retract: boolean;
+  readonly wholeOwnerUserId?: string;
 }
 
 // Desktop disables the landing store's localStorage persistence. Keep its
@@ -50,19 +59,255 @@ function readRetirement(draftId: string): LandingDraftRetirement | undefined {
 function writeRetirement(
   draftId: string,
   retirement: LandingDraftRetirement,
-): void {
+): boolean {
   try {
     window.localStorage.setItem(
       retirementKey(draftId),
       JSON.stringify(retirement),
     );
     volatileRetirements.delete(draftId);
+    return true;
   } catch (error: unknown) {
+    if (retirement.wholeOwnerUserId !== undefined) return false;
     // Storage failure must not reopen the submitted prompt in this renderer.
     volatileRetirements.set(draftId, retirement);
     appLogger.warn("[draft-retirement] could not persist deletion receipt", {
       error: describeLogError(error),
     });
+    return false;
+  }
+}
+
+export function wholeDraftSourceWitness(row: LandingDraftTab): string {
+  const { content, wholeDraftAnnotations, settings, composerMode, workspace } =
+    row;
+  return uuidv5(
+    `whole-draft-submission:${canonicalFoldJson({
+      content,
+      wholeDraftAnnotations,
+      settings,
+      composerMode,
+      workspace,
+    })}`,
+    uuidv5.URL,
+  );
+}
+
+const acceptancePrefix = `${prefix}accepted:`;
+const acceptedSourceSchema = z.object({
+  draftId: z.string(),
+  userId: z.string(),
+  witness: z.string(),
+  deleteState: z.enum(["pending", "deleted", "settled"]),
+});
+
+type AcceptedWholeDraft = z.infer<typeof acceptedSourceSchema>;
+
+export type AcceptedWholeDraftReceipt = Readonly<
+  AcceptedWholeDraft & { readonly key: string }
+>;
+
+function acceptanceSourcePrefix(draftId: string): string {
+  return `${acceptancePrefix}${encodeURIComponent(draftId)}:`;
+}
+
+function readAcceptance(key: string): AcceptedWholeDraft | null {
+  const raw = localStorage.getItem(key);
+  if (raw === null) return null;
+  return acceptedSourceSchema.parse(JSON.parse(raw));
+}
+
+function readAcceptances(
+  draftId: string | undefined,
+): AcceptedWholeDraftReceipt[] {
+  const startsWith =
+    draftId === undefined ? acceptancePrefix : acceptanceSourcePrefix(draftId);
+  const receipts: AcceptedWholeDraftReceipt[] = [];
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index);
+    if (key === null || !key.startsWith(startsWith)) continue;
+    const receipt = readAcceptance(key);
+    if (receipt !== null) receipts.push({ ...receipt, key });
+  }
+  return receipts;
+}
+
+export function submittedWholeDraftWitness(row: LandingDraftTab): string {
+  const fingerprint = wholeDraftSourceWitness(row);
+  const digest =
+    row.generation === row.syncedGeneration
+      ? row.wholeDraftHeadSha256
+      : undefined;
+  return digest === undefined ? fingerprint : `${fingerprint}:${digest}`;
+}
+
+export function acceptedWholeDraftHead(witness: string): string | undefined {
+  const digest = witness.split(":").at(1);
+  return digest !== undefined && /^[0-9a-f]{64}$/.test(digest)
+    ? digest
+    : undefined;
+}
+
+export function wholeDraftMatchesAcceptance(
+  draft: LandingDraftTab,
+  witness: string,
+): boolean {
+  const digest = acceptedWholeDraftHead(witness);
+  if (digest !== undefined && draft.generation === draft.syncedGeneration)
+    return digest === draft.wholeDraftHeadSha256;
+  return witness.split(":")[0] === wholeDraftSourceWitness(draft);
+}
+
+export function recordWholeDraftAcceptance(input: {
+  readonly draftId: string;
+  readonly actionId: string;
+  readonly userId: string;
+  readonly witness: string;
+  readonly localHeadDiffers?: boolean;
+}): boolean {
+  const { draftId, actionId, userId, witness } = input;
+  const key = `${acceptanceSourcePrefix(draftId)}${encodeURIComponent(actionId)}`;
+  try {
+    const saved = readAcceptance(key);
+    if (saved !== null) {
+      if (saved.userId !== userId || saved.witness !== witness) return false;
+      if (input.localHeadDiffers === true && saved.deleteState === "pending")
+        localStorage.setItem(
+          key,
+          JSON.stringify({ ...saved, deleteState: "settled" }),
+        );
+      return true;
+    }
+    const receipt: AcceptedWholeDraft = {
+      draftId,
+      userId,
+      witness,
+      deleteState:
+        input.localHeadDiffers === true ||
+        acceptedWholeDraftHead(witness) === undefined
+          ? "settled"
+          : "pending",
+    };
+    localStorage.setItem(key, JSON.stringify(receipt));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function pendingWholeDraftAcceptances(
+  userId: string,
+  draftId: string | undefined,
+): readonly AcceptedWholeDraftReceipt[] {
+  try {
+    return readAcceptances(draftId).filter(
+      (receipt) =>
+        receipt.userId === userId && receipt.deleteState === "pending",
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function settleWholeDraftAcceptance(
+  receipt: AcceptedWholeDraftReceipt,
+  deleteState: "deleted" | "settled",
+): void {
+  try {
+    const current = readAcceptance(receipt.key);
+    if (
+      current === null ||
+      current.userId !== receipt.userId ||
+      current.witness !== receipt.witness ||
+      current.deleteState !== "pending"
+    )
+      return;
+    localStorage.setItem(
+      receipt.key,
+      JSON.stringify({ ...current, deleteState }),
+    );
+  } catch {
+    // A later attempt reads the head again before issuing a delete.
+  }
+}
+
+export function wholeDraftWasDeleted(draftId: string, userId: string): boolean {
+  try {
+    return readAcceptances(draftId).some(
+      (receipt) =>
+        receipt.userId === userId && receipt.deleteState === "deleted",
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isAcceptedWholeDraftWitness(
+  draftId: string | undefined,
+  userId: string | null,
+  witness: string | undefined,
+): boolean {
+  if (draftId === undefined || userId === null || witness === undefined)
+    return false;
+  const matches = (other: string): boolean => {
+    const digest = acceptedWholeDraftHead(witness);
+    const otherDigest = acceptedWholeDraftHead(other);
+    if (digest !== undefined && otherDigest !== undefined)
+      return digest === otherDigest;
+    return witness.split(":")[0] === other.split(":")[0];
+  };
+  try {
+    return (
+      readAcceptances(draftId).some(
+        (receipt) => receipt.userId === userId && matches(receipt.witness),
+      ) ||
+      readAcceptedWholeDraftHandoffs(draftId, userId).some(
+        (proof) =>
+          proof.sourceWholeDraftWitness !== undefined &&
+          matches(proof.sourceWholeDraftWitness),
+      )
+    );
+  } catch {
+    return true;
+  }
+}
+
+/** A consumed submission suppresses just its own head, including stale projections. */
+export function admitWholeDraftProjection(
+  draft: LandingDraftTab,
+  userId: string,
+): boolean {
+  try {
+    let admitted = true;
+    for (const proof of readAcceptedWholeDraftHandoffs(draft.id, userId)) {
+      const { sourceWholeDraftWitness: witness, clientActionId: actionId } =
+        proof;
+      if (witness === undefined || typeof actionId !== "string") continue;
+      const localHeadDiffers = !wholeDraftMatchesAcceptance(draft, witness);
+      if (
+        recordWholeDraftAcceptance({
+          draftId: draft.id,
+          userId,
+          witness,
+          actionId,
+          localHeadDiffers,
+        })
+      ) {
+        useInitialChatHandoffStore.getState().finishAcceptedWholeDraft(proof);
+      }
+      if (!localHeadDiffers) admitted = false;
+    }
+    for (const receipt of readAcceptances(draft.id)) {
+      if (receipt.userId !== userId) continue;
+      if (wholeDraftMatchesAcceptance(draft, receipt.witness)) {
+        admitted = false;
+      } else if (receipt.deleteState === "pending") {
+        settleWholeDraftAcceptance(receipt, "settled");
+      }
+    }
+    return admitted;
+  } catch {
+    return false;
   }
 }
 
@@ -71,7 +316,7 @@ function retiredIds(): string[] {
   try {
     for (let index = 0; index < window.localStorage.length; index += 1) {
       const key = window.localStorage.key(index);
-      if (key?.startsWith(prefix)) {
+      if (key?.startsWith(prefix) && !key.startsWith(acceptancePrefix)) {
         ids.add(decodeURIComponent(key.slice(prefix.length)));
       }
     }
@@ -140,7 +385,9 @@ export function pendingLandingDraftDeleteHostId(
   draftId: string,
 ): string | null {
   const receipt = readRetirement(draftId);
-  return receipt?.pendingDelete ? receipt.hostId : null;
+  return receipt?.pendingDelete && receipt.wholeOwnerUserId === undefined
+    ? receipt.hostId
+    : null;
 }
 
 /** Every receipt still pending a request through `hostId`, with its kind. */
@@ -150,7 +397,9 @@ export function pendingLandingDraftDeletesForHost(
   const out: PendingHostDelete[] = [];
   for (const draftId of retiredIds()) {
     const receipt = readRetirement(draftId);
-    if (receipt?.pendingDelete !== true || receipt.hostId !== hostId) continue;
+    if (!receipt?.pendingDelete) continue;
+    if (receipt.wholeOwnerUserId !== undefined || receipt.hostId !== hostId)
+      continue;
     out.push({ draftId, retract: receipt.retract });
   }
   return out;
@@ -174,5 +423,7 @@ export function resetLandingDraftRetirementsForTests(): void {
   for (const draftId of retiredIds()) {
     window.localStorage.removeItem(retirementKey(draftId));
   }
+  for (const receipt of readAcceptances(undefined))
+    localStorage.removeItem(receipt.key);
   volatileRetirements.clear();
 }

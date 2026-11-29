@@ -1,3 +1,4 @@
+import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -123,6 +124,8 @@ import {
   type DraftMirrorSink,
 } from "./draft-mirror-session";
 import type { DraftMirrorTiming } from "./draft-mirror-timing";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { flushAcceptedWholeDraftDeletes } from "./save-unsent-whole-draft";
 import {
   completeLandingDraftDelete,
   landingDraftIsRetired,
@@ -1191,6 +1194,10 @@ function routeLocalDelete(draftId: string): void {
   });
 }
 
+function wholeDraftDeleteSessionHost(): string | null {
+  return sessions.has(POOL_HOST_ID) ? POOL_HOST_ID : landingAdoptionHostId;
+}
+
 /**
  * Retract a draft's cloud row on the user's authority through `hostId`,
  * for a row that host does not own (it would answer a `drafts.delete` with
@@ -1294,6 +1301,11 @@ export function acquireDraftMirrorSession(
       list: async () => {
         const listed = await args.client.request("drafts.list", {});
         setCloudScopeId(args.hostId, listed.scopeId ?? null);
+        if (args.hostId === wholeDraftDeleteSessionHost())
+          void flushAcceptedWholeDraftDeletes(
+            undefined,
+            args.hostId === POOL_HOST_ID ? (listed.scopeId ?? null) : undefined,
+          );
         return listed;
       },
       upsert: (draft) => args.client.request("drafts.upsert", { draft }),
@@ -2529,6 +2541,12 @@ registerExtraImageRootSource({
     for (const content of mirroredComposerContents()) {
       hashes.push(...blobHashesFromContent(content));
     }
+    for (const patch of Object.values(
+      useNewConversationModalStore.getState().draftPatchesByEpicId,
+    ))
+      hashes.push(
+        ...collectAnnotationImageHashes(patch?.browserAnnotations ?? []),
+      );
     return hashes;
   },
 });

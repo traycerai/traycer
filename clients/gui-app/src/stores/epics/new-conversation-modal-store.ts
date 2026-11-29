@@ -1,9 +1,17 @@
+import {
+  pendingSandboxSendStillStored,
+  type PendingReturnBoxWrite,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
+import {
+  parseBrowserAnnotationRecords,
+  type BrowserAnnotationRecord,
+} from "@/lib/browser-view/annotation/browser-annotation-record";
 import { chatRunSettingsSchemaPreUltracode } from "@traycer/protocol/persistence/epic/foundation";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { DraftDocument } from "@traycer/protocol/host";
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
 
 import {
   isComposerMode,
@@ -52,6 +60,8 @@ export interface NewConversationModalSeed {
 }
 
 export interface NewConversationModalDraftPatch {
+  readonly browserAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
+  readonly returnedSendId?: string;
   readonly content: JsonContent | null;
   // The editor caret, persisted alongside `content` so a focus round-trip that
   // unmounts + remounts the composer body restores the selection, not just the
@@ -108,6 +118,7 @@ export function isNewConversationDraftOccupied(
   return (
     draft !== undefined &&
     ((draft.content !== null && !isEmptyLandingDraftContent(draft.content)) ||
+      Boolean(draft.browserAnnotations?.length) ||
       draft.settings !== null ||
       draft.workspace !== null ||
       draft.composerMode !== null)
@@ -244,13 +255,13 @@ const mergePatch = (
   >,
   epicId: string,
   partial: Partial<NewConversationModalDraftPatch>,
-  bumpRevision: boolean,
+  change: boolean,
 ): {
   readonly next: Record<string, NewConversationModalDraftPatch | undefined>;
   readonly draftId: string;
 } => {
   const current = draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
-  const draftId = current.draftId ?? mintDraftId();
+  const draftId = partial.draftId ?? current.draftId ?? mintDraftId();
   return {
     draftId,
     next: {
@@ -261,11 +272,13 @@ const mergePatch = (
         draftId,
         lastTouchedAt: Date.now(),
         generation: current.generation + 1,
-        revision: bumpRevision ? current.revision + 1 : current.revision,
+        revision: change ? current.revision + 1 : current.revision,
       },
     },
   };
 };
+
+let applyingCommittedTaskCards = false;
 
 export const useNewConversationModalStore = create<NewConversationModalStore>()(
   persist(
@@ -413,6 +426,7 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
         );
       },
       clearDraft: (epicId) => {
+        if (taskBoxReturnStillPending(epicId)) return;
         const removed = get().draftPatchesByEpicId[epicId];
         // Notify BEFORE removing: the coordinator resolves this draft's host
         // through `findNewChatByDraftId`, which reads this store. Removing
@@ -455,6 +469,13 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
     }),
     {
       ...basePersistOptions(persistKey(STORE_KEYS.newConversationDraft)),
+      storage: createJSONStorage(() => ({
+        getItem: (key) => localStorage.getItem(key),
+        setItem: (key, value) => {
+          if (!applyingCommittedTaskCards) localStorage.setItem(key, value);
+        },
+        removeItem: (key) => localStorage.removeItem(key),
+      })),
       // Same serialization boundary as the landing store's: a paste's
       // still-pending base64 node never reaches localStorage, while a
       // hash-only node (whose bytes are durably stored) always survives.
@@ -507,38 +528,56 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
           NewConversationModalDraftPatch | undefined
         > = {};
         for (const [epicId, raw] of Object.entries(rawPatches)) {
-          if (!isRecord(raw)) continue;
-          // A patch with no restorable document is not a draft: it lists
-          // nothing and seeds nothing.
-          if (!isJsonContent(raw.content, 0)) continue;
-          const patch: NewConversationModalDraftPatch = {
-            content: raw.content,
-            selection: parseNewChatSelection(raw.selection),
-            settings: parseChatRunSettings(raw.settings),
-            composerMode: parsePersistedComposerMode(raw.composerMode),
-            workspace: parsePersistedWorkspace(raw.workspace),
-            revision: nonNegativeNumber(raw.revision),
-            draftId: parseNullableId(raw.draftId),
-            hostRevision: nonNegativeNumber(raw.hostRevision),
-            lastTouchedAt: nonNegativeNumber(raw.lastTouchedAt),
-            generation: nonNegativeNumber(raw.generation),
-            syncedGeneration: nonNegativeNumber(raw.syncedGeneration),
-            epicTitle: typeof raw.epicTitle === "string" ? raw.epicTitle : null,
-            ownerHostId: parseNullableId(raw.ownerHostId),
-          };
-          const returnedSandbox = parseReturnedSandbox(raw.returnedSandbox);
-          const withSandbox =
-            returnedSandbox === null ? patch : { ...patch, returnedSandbox };
-          draftPatchesByEpicId[epicId] =
-            raw.accountFollowsDefault === true
-              ? { ...withSandbox, accountFollowsDefault: true }
-              : withSandbox;
+          const patch = parseStoredTaskBox(raw);
+          if (
+            patch !== undefined &&
+            (patch.content !== null || patch.browserAnnotations?.length)
+          )
+            draftPatchesByEpicId[epicId] = patch;
         }
         return { ...currentState, draftPatchesByEpicId };
       },
     },
   ),
 );
+
+function parseStoredTaskBox(
+  raw: unknown,
+): NewConversationModalDraftPatch | undefined {
+  if (!isRecord(raw)) return undefined;
+  if (raw.content !== null && !isJsonContent(raw.content, 0)) return undefined;
+  const browserAnnotations = parseBrowserAnnotationRecords(
+    raw.browserAnnotations,
+  );
+  const patch: NewConversationModalDraftPatch = {
+    content: raw.content,
+    browserAnnotations,
+    selection: parseNewChatSelection(raw.selection),
+    settings: parseChatRunSettings(raw.settings),
+    composerMode: parsePersistedComposerMode(raw.composerMode),
+    workspace: parsePersistedWorkspace(raw.workspace),
+    revision: nonNegativeNumber(raw.revision),
+    draftId: parseNullableId(raw.draftId),
+    hostRevision: nonNegativeNumber(raw.hostRevision),
+    lastTouchedAt: nonNegativeNumber(raw.lastTouchedAt),
+    generation: nonNegativeNumber(raw.generation),
+    syncedGeneration: nonNegativeNumber(raw.syncedGeneration),
+    epicTitle: typeof raw.epicTitle === "string" ? raw.epicTitle : null,
+    ownerHostId: parseNullableId(raw.ownerHostId),
+  };
+  const withReturnIdentity =
+    typeof raw.returnedSendId === "string"
+      ? { ...patch, returnedSendId: raw.returnedSendId }
+      : patch;
+  const returnedSandbox = parseReturnedSandbox(raw.returnedSandbox);
+  const withSandbox =
+    returnedSandbox === null
+      ? withReturnIdentity
+      : { ...withReturnIdentity, returnedSandbox };
+  return raw.accountFollowsDefault === true
+    ? { ...withSandbox, accountFollowsDefault: true }
+    : withSandbox;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -598,7 +637,7 @@ function sameNewChatSelection(
 function applyNewChatLocalPatch(
   epicId: string,
   partial: Partial<NewConversationModalDraftPatch>,
-  bumpRevision: boolean,
+  change: boolean,
 ): string {
   let draftId = "";
   useNewConversationModalStore.setState((state) => {
@@ -606,12 +645,225 @@ function applyNewChatLocalPatch(
       state.draftPatchesByEpicId,
       epicId,
       partial,
-      bumpRevision,
+      change,
     );
     draftId = merged.draftId;
     return { draftPatchesByEpicId: merged.next };
   });
   return draftId;
+}
+
+type TaskBoxInstall = "applied" | "occupied" | "storage-failed";
+
+function writeTaskBoxPatch(
+  epicId: string,
+  patch: Partial<NewConversationModalDraftPatch>,
+): boolean {
+  const { draftPatchesByEpicId } = useNewConversationModalStore.getState();
+  try {
+    applyNewChatLocalPatch(epicId, patch, true);
+  } catch {
+    try {
+      useNewConversationModalStore.setState({ draftPatchesByEpicId });
+    } catch {
+      // The refused write did not replace the persisted patch.
+    }
+    return false;
+  }
+  return true;
+}
+
+export function updateTaskBoxAnnotations(
+  epicId: string,
+  update: (
+    current: ReadonlyArray<BrowserAnnotationRecord>,
+  ) => ReadonlyArray<BrowserAnnotationRecord> | null,
+): void {
+  const key = persistKey(STORE_KEYS.newConversationDraft);
+  const current =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  try {
+    const { snapshot, state, rows } = readStoredTaskBoxes();
+    const stored = rows[epicId];
+    const saved = parseStoredTaskBox(stored);
+    if (
+      (stored !== undefined && saved === undefined) ||
+      current?.draftId !== saved?.draftId ||
+      taskBoxReturnStillPending(epicId)
+    )
+      return;
+    const cards = update(saved?.browserAnnotations ?? []);
+    if (cards === null) return;
+    const base = current ?? { ...EMPTY_DRAFT_PATCH, draftId: mintDraftId() };
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        ...snapshot,
+        state: {
+          ...state,
+          draftPatchesByEpicId: {
+            ...rows,
+            [epicId]: {
+              ...(isRecord(stored) ? stored : base),
+              browserAnnotations: cards,
+            },
+          },
+        },
+      }),
+    );
+    applyingCommittedTaskCards = true;
+    useNewConversationModalStore.setState((state) => ({
+      draftPatchesByEpicId: {
+        ...state.draftPatchesByEpicId,
+        [epicId]: { ...base, browserAnnotations: cards },
+      },
+    }));
+  } catch {
+    // A refused write cannot install cards in the only live projection.
+  } finally {
+    applyingCommittedTaskCards = false;
+  }
+}
+
+export function taskBoxReturnStillPending(epicId: string): boolean {
+  const current =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+      ?.returnedSendId;
+  if (current !== undefined && pendingSandboxSendStillStored(current))
+    return true;
+  try {
+    const stored = readPersistedTaskBox(epicId)?.returnedSendId;
+    return stored !== undefined && pendingSandboxSendStillStored(stored);
+  } catch {
+    return current !== undefined;
+  }
+}
+
+function readStoredTaskBoxes() {
+  const raw: unknown = JSON.parse(
+    localStorage.getItem(persistKey(STORE_KEYS.newConversationDraft)) ?? "null",
+  );
+  const snapshot =
+    raw === null ? { state: { draftPatchesByEpicId: {} }, version: 0 } : raw;
+  if (
+    !isRecord(snapshot) ||
+    !isRecord(snapshot.state) ||
+    !isRecord(snapshot.state.draftPatchesByEpicId)
+  )
+    throw new Error("Invalid stored task drafts");
+  return {
+    snapshot,
+    state: snapshot.state,
+    rows: snapshot.state.draftPatchesByEpicId,
+  };
+}
+
+function readPersistedTaskBox(
+  epicId: string,
+): NewConversationModalDraftPatch | undefined {
+  const value = readStoredTaskBoxes().rows[epicId];
+  const patch = parseStoredTaskBox(value);
+  if (value !== undefined && patch === undefined)
+    throw new Error("Invalid stored task draft");
+  return patch;
+}
+
+type ReturnedTaskPatch = Pick<
+  NewConversationModalDraftPatch,
+  "draftId" | "content" | "settings" | "browserAnnotations" | "returnedSandbox"
+>;
+
+function hasReturnedTaskContent(
+  saved: NewConversationModalDraftPatch,
+  patch: ReturnedTaskPatch,
+): boolean {
+  const content =
+    patch.content === null
+      ? null
+      : stripBase64ImageNodesWithSelection(patch.content, null).content;
+  return (
+    JSON.stringify(saved.content) === JSON.stringify(content) &&
+    (patch.browserAnnotations ?? []).every(
+      (record) =>
+        saved.browserAnnotations?.some(
+          (stored) =>
+            stored.annotationId === record.annotationId &&
+            stored.imageHash === record.imageHash &&
+            stored.source.kind === record.source.kind,
+        ) === true,
+    )
+  );
+}
+
+export function installReturnedTaskBox(
+  epicId: string,
+  patch: ReturnedTaskPatch,
+  box: {
+    readonly returnStillPending: (id: string) => boolean;
+    readonly admitsBox: boolean;
+    readonly write: PendingReturnBoxWrite;
+  },
+): TaskBoxInstall {
+  let saved: NewConversationModalDraftPatch | undefined;
+  try {
+    saved = readPersistedTaskBox(epicId);
+    if (
+      saved?.returnedSendId !== undefined &&
+      saved.returnedSendId === patch.draftId
+    )
+      return "applied";
+    if (
+      saved !== undefined &&
+      saved.returnedSendId === undefined &&
+      saved.draftId === patch.draftId
+    )
+      return hasReturnedTaskContent(saved, patch)
+        ? "applied"
+        : "storage-failed";
+    if (box.write.replayOnly) return "storage-failed";
+    if (!box.admitsBox) return "occupied";
+    if (
+      saved?.returnedSendId !== undefined &&
+      box.returnStillPending(saved.returnedSendId)
+    )
+      return "storage-failed";
+    if (isNewConversationDraftOccupied(saved)) return "occupied";
+  } catch {
+    return "storage-failed";
+  }
+  if (
+    isNewConversationDraftOccupied(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId],
+    )
+  )
+    return "occupied";
+  return commitReturnedTaskBox(epicId, patch, saved, box.write);
+}
+
+function commitReturnedTaskBox(
+  epicId: string,
+  patch: ReturnedTaskPatch,
+  saved: NewConversationModalDraftPatch | undefined,
+  write: PendingReturnBoxWrite,
+): TaskBoxInstall {
+  if (!write.begin()) return "storage-failed";
+  const written = writeTaskBoxPatch(epicId, {
+    ...patch,
+    selection: null,
+    returnedSendId: patch.draftId ?? undefined,
+  });
+  try {
+    const committed = readPersistedTaskBox(epicId);
+    if (!written && JSON.stringify(committed) === JSON.stringify(saved))
+      write.refused();
+    return committed !== undefined &&
+      committed.returnedSendId === patch.draftId &&
+      hasReturnedTaskContent(committed, patch)
+      ? "applied"
+      : "storage-failed";
+  } catch {
+    return "storage-failed";
+  }
 }
 
 export function newChatDraftIsDirty(draftId: string): boolean {
@@ -687,6 +939,8 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
   // Read before the updater so it is this decision, not a later one.
   const contentLands =
     held === undefined || held.generation <= held.syncedGeneration;
+  if (!taskBoxAcceptsHostDocument(held, document, epicId, contentLands))
+    return false;
   useNewConversationModalStore.setState((state) => {
     const current = state.draftPatchesByEpicId[epicId] ?? EMPTY_DRAFT_PATCH;
     if (current.generation > current.syncedGeneration) {
@@ -707,7 +961,7 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
         ...state.draftPatchesByEpicId,
         [epicId]: {
           ...keptAccountProvenance(
-            dropReturnedSandboxOnNewLine(current, document.draftId),
+            dropLocalFieldsOnNewLine(current, document),
             document,
           ),
           content: document.portable.content,
@@ -730,6 +984,26 @@ export function applyNewChatHostDocument(document: DraftDocument): boolean {
     };
   });
   return contentLands;
+}
+
+function taskBoxAcceptsHostDocument(
+  held: NewConversationModalDraftPatch | undefined,
+  document: Extract<DraftDocument, { kind: "new-chat" }>,
+  epicId: string,
+  contentLands: boolean,
+): boolean {
+  const sameDraft =
+    held !== undefined &&
+    (held.draftId === document.draftId ||
+      (held.draftId !== null && held.draftId === document.supersedes));
+  if (taskBoxReturnStillPending(epicId))
+    return (
+      sameDraft &&
+      (!contentLands ||
+        JSON.stringify(held.content) ===
+          JSON.stringify(document.portable.content))
+    );
+  return contentLands || !held?.browserAnnotations?.length || sameDraft;
 }
 
 /** An acknowledgement older than the held revision means a newer write came first, so the provenance loses its proof. */
@@ -768,21 +1042,29 @@ function keptAccountProvenance(
   return rest;
 }
 
-/** Another draft line's text does not inherit this line's destination. */
-function dropReturnedSandboxOnNewLine(
+/** Another draft line's text does not inherit this line's destination or cards. */
+function dropLocalFieldsOnNewLine(
   current: NewConversationModalDraftPatch,
-  draftId: string,
+  document: DraftDocument,
 ): NewConversationModalDraftPatch {
-  if (current.draftId === draftId) return current;
-  const { returnedSandbox: _dropped, ...rest } = current;
-  return rest;
+  if (current.draftId === document.draftId) return current;
+  const {
+    returnedSandbox: _destination,
+    browserAnnotations,
+    returnedSendId,
+    ...rest
+  } = current;
+  return current.draftId !== null && current.draftId === document.supersedes
+    ? { ...rest, browserAnnotations, returnedSendId }
+    : rest;
 }
 
 export function applyNewChatHostDelete(draftId: string): void {
   // Retired whether or not a local entry still holds the id: the fence exists
   // for the documents already in flight, not for the row.
-  retireNewChatDraftId(draftId);
   const found = findNewChatByDraftId(draftId);
+  if (found !== null && taskBoxReturnStillPending(found.epicId)) return;
+  retireNewChatDraftId(draftId);
   if (found === null) return;
   useNewConversationModalStore.setState((state) => {
     const { [found.epicId]: _removed, ...draftPatchesByEpicId } =

@@ -31,9 +31,22 @@
  * draft-derived read below is empty/zero: safe and deterministic, never a
  * crash or a read against a partially-initialized store.
  */
+import { z } from "zod";
+import { sha256HexSchema } from "@traycer/protocol/persistence/chat-sync/version";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { isJsonContent } from "@/lib/editor/prosemirror-json";
 
-import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import {
+  collectAnnotationImageHashes,
+  parseBrowserAnnotationRecord,
+} from "@/lib/browser-view/annotation/browser-annotation-record";
+import { draftComposerHeadSchemaV11 } from "@traycer/protocol/persistence/draft/schemas";
+import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import { readDurablePendingSends } from "@/lib/sandboxes/pending-stage-storage";
+import {
+  collectImageAtoms,
+  hashOnlyImageHashes,
+} from "@/lib/composer/image-atoms";
 import { PREPARED_IMAGE_MAX_BYTES } from "@/lib/composer/composer-image-preparation-session";
 import {
   hasLandingImageBytes,
@@ -279,6 +292,10 @@ export function landingLiveImageRootHashes(): Set<string> {
   const roots = new Set<string>();
   for (const draft of currentDrafts()) {
     for (const hash of imageHashesOf(draft.content)) roots.add(hash);
+    for (const hash of collectAnnotationImageHashes(
+      draft.wholeDraftAnnotations ?? draft.localAnnotations ?? [],
+    ))
+      roots.add(hash);
   }
   for (const hash of draftRuntimeRegistry.liveImageRoots()) roots.add(hash);
   for (const source of extraRootSources) {
@@ -289,6 +306,79 @@ export function landingLiveImageRootHashes(): Set<string> {
       throw new LandingImageRootsUnreadableError(cause);
     }
     for (const hash of hashes) roots.add(hash);
+  }
+  return roots;
+}
+
+function storedRootRecord(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Error("Unreadable draft image roots");
+  return Object.fromEntries(Object.entries(value));
+}
+
+function addStoredCardRoots(roots: Set<string>, value: unknown): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) throw new Error("Unreadable stored annotations");
+  for (const entry of value) {
+    const card = parseBrowserAnnotationRecord(entry);
+    if (card === null) throw new Error("Unreadable stored annotation");
+    if (card.imageHash !== null) roots.add(card.imageHash);
+  }
+}
+
+const stagedImageHashesSchema = z.array(sha256HexSchema).optional();
+
+function addStoredSendRoots(roots: Set<string>, value: unknown): void {
+  const send = storedRootRecord(value);
+  if (send.delivery !== null && send.delivery !== undefined) return;
+  addStoredCardRoots(roots, storedRootRecord(send.request).browserAnnotations);
+  if (send.returnRequested === undefined) return;
+
+  const intent = storedRootRecord(send.returnRequested);
+  if (intent.save !== undefined) {
+    const save = storedRootRecord(intent.save);
+    const head = draftComposerHeadSchemaV11.parse(save.head);
+    for (const hash of head.portable.blobHashes) roots.add(hash);
+    return;
+  }
+  for (const hash of stagedImageHashesSchema
+    .optional()
+    .parse(intent.stagedImageHashes) ?? [])
+    roots.add(hash);
+  if (send.content === undefined) return;
+  if (!isJsonContent(send.content, 0))
+    throw new Error("Unreadable pending Send content");
+  for (const hash of hashOnlyImageHashes(send.content)) roots.add(hash);
+}
+
+/** These roots can be committed by a renderer this window has not observed. */
+export function landingReclaimImageRootHashes(): Set<string> {
+  const roots = landingLiveImageRootHashes();
+  try {
+    for (const [key, field, cards] of [
+      [STORE_KEYS.composerDraft, "drafts", "browserAnnotations"],
+      [
+        STORE_KEYS.newConversationDraft,
+        "draftPatchesByEpicId",
+        "browserAnnotations",
+      ],
+      [STORE_KEYS.landingDraft, "drafts", "localAnnotations"],
+    ] as const) {
+      const raw = localStorage.getItem(persistKey(key));
+      if (raw === null) continue;
+      const snapshot = storedRootRecord(JSON.parse(raw));
+      const rowsValue = storedRootRecord(snapshot.state)[field];
+      const rows =
+        key === STORE_KEYS.landingDraft && Array.isArray(rowsValue)
+          ? rowsValue
+          : Object.values(storedRootRecord(rowsValue));
+      for (const row of rows)
+        addStoredCardRoots(roots, storedRootRecord(row)[cards]);
+    }
+    for (const value of readDurablePendingSends())
+      addStoredSendRoots(roots, value);
+  } catch (cause) {
+    throw new LandingImageRootsUnreadableError(cause);
   }
   return roots;
 }
