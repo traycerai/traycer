@@ -1,5 +1,6 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import {
+  BookOpen,
   Bot,
   FolderTree,
   MessageSquareText,
@@ -7,13 +8,14 @@ import {
   Minimize2,
   MoreHorizontal,
   Share2,
-  Sparkles,
   type LucideIcon,
 } from "lucide-react";
 import { ArtifactReadLifecycleBridge } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { getLeftPanelDefinition } from "@/components/epic-canvas/sidebar/left-panel-registry";
+import { LEFT_PANEL_RAIL_TAB_UNDERLINE_CLASS } from "@/components/epic-canvas/sidebar/left-panel-rail-tile";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
+import { DropLine } from "@/components/ui/drop-line";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -67,7 +69,7 @@ const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
 const TAB_ICONS: Readonly<Record<TaskPanelTab, LucideIcon>> = {
   bots: Bot,
   artifacts: getLeftPanelDefinition("artifacts").icon,
-  skills: Sparkles,
+  skills: BookOpen,
   threads: MessagesSquare,
   changes: getLeftPanelDefinition("git-diff").icon,
   open: getLeftPanelDefinition("terminals").icon,
@@ -91,6 +93,8 @@ export function TaskPanel(props: {
   const handle = useOpenEpicHandle();
   const view = useTaskPanelView(tabId);
   const showView = useTaskPanelStore((state) => state.showView);
+  const tabList = useRef<HTMLDivElement>(null);
+  useFocusFollowsView(tabList, view);
   const bots = useOpenTaskBots(epicId);
   const frontBotId = useFrontBotChatId(tabId);
   useApplyPendingView(epicId, tabId);
@@ -107,7 +111,12 @@ export function TaskPanel(props: {
           }}
           className="min-h-0 flex-1 gap-0"
         >
-          <TabsList variant="line" size="icon" aria-label="In this task">
+          <TabsList
+            ref={tabList}
+            variant="line"
+            size="icon"
+            aria-label="In this task"
+          >
             {TASK_PANEL_TABS.map((tab) => {
               const Icon = TAB_ICONS[tab];
               return (
@@ -124,6 +133,14 @@ export function TaskPanel(props: {
                     data-testid={`task-panel-tab-${tab}`}
                   >
                     <Icon />
+                    {view === tab ? (
+                      <DropLine
+                        orientation="horizontal"
+                        glow={false}
+                        className={LEFT_PANEL_RAIL_TAB_UNDERLINE_CLASS}
+                        testId={undefined}
+                      />
+                    ) : null}
                   </TabsTrigger>
                 </TooltipWrapper>
               );
@@ -423,6 +440,25 @@ function footerText(view: TaskPanelView, myThreads: boolean): string | null {
     case "sharing":
       return null;
   }
+}
+
+/**
+ * The row's tabs show what they are focused on, so its focus is always on the
+ * shown tab. A view chosen from outside the row (a reveal, a menu, the
+ * palette) brings the row's focus along when the row holds it; otherwise the
+ * focus ring would mark one tab while another is shown.
+ */
+function useFocusFollowsView(
+  tabList: RefObject<HTMLDivElement | null>,
+  view: TaskPanelView,
+): void {
+  useEffect(() => {
+    const list = tabList.current;
+    if (list === null || !list.contains(document.activeElement)) return;
+    list
+      .querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?.focus();
+  }, [tabList, view]);
 }
 
 /**

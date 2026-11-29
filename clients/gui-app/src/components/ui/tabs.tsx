@@ -121,8 +121,10 @@ function TabsTrigger({
               // `text-ui-xs`, two of them with `px-2.5 py-0` beside it.
               "group-data-[size=sm]/tabs-list:px-2.5 group-data-[size=sm]/tabs-list:py-0 group-data-[size=sm]/tabs-list:text-ui-xs",
               "group-data-[variant=pill]/tabs-list:h-6 group-data-[variant=pill]/tabs-list:flex-none group-data-[variant=pill]/tabs-list:rounded-full group-data-[variant=pill]/tabs-list:border-border group-data-[variant=pill]/tabs-list:px-2.5 group-data-[variant=pill]/tabs-list:text-ui-xs group-data-[variant=pill]/tabs-list:font-normal group-data-[variant=pill]/tabs-list:text-foreground/75 group-data-[variant=pill]/tabs-list:hover:text-foreground group-data-[variant=pill]/tabs-list:data-[state=active]:border-transparent group-data-[variant=pill]/tabs-list:data-[state=active]:bg-foreground/10 group-data-[variant=pill]/tabs-list:data-[state=active]:text-foreground dark:group-data-[variant=pill]/tabs-list:data-[state=active]:border-transparent dark:group-data-[variant=pill]/tabs-list:data-[state=active]:bg-foreground/10",
-              // The rail's tile and its active underline, in the primary.
-              "group-data-[size=icon]/tabs-list:h-9 group-data-[size=icon]/tabs-list:min-w-6 group-data-[size=icon]/tabs-list:flex-[0_1_2.25rem] group-data-[size=icon]/tabs-list:p-0 group-data-[size=icon]/tabs-list:hover:bg-foreground/5 group-data-[size=icon]/tabs-list:after:mx-2 group-data-[size=icon]/tabs-list:after:rounded-t-full group-data-[size=icon]/tabs-list:after:bg-primary",
+              // The rail's tile: quiet until pointed at or chosen. A chosen
+              // tile takes no fill; its caller draws the rail's own underline
+              // inside it, in place of the line strip's.
+              "group-data-[size=icon]/tabs-list:h-9 group-data-[size=icon]/tabs-list:min-w-6 group-data-[size=icon]/tabs-list:flex-[0_1_2.25rem] group-data-[size=icon]/tabs-list:p-0 group-data-[size=icon]/tabs-list:text-muted-foreground group-data-[size=icon]/tabs-list:after:hidden group-data-[size=icon]/tabs-list:hover:bg-foreground/5 group-data-[size=icon]/tabs-list:hover:text-foreground group-data-[size=icon]/tabs-list:data-[state=active]:text-foreground group-data-[size=icon]/tabs-list:data-[state=active]:hover:bg-transparent",
             ),
         className,
       )}
