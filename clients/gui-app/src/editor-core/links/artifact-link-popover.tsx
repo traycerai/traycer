@@ -1,7 +1,9 @@
 import {
-  mountedEditorView,
-  observeMountedEditorView,
-} from "@/editor-core/observe-mounted-editor-view";
+  editorOverlayAttachment,
+  observeEditorOverlay,
+  readEditorOverlayAnchor,
+} from "@/editor-core/editor-overlay-scope";
+import { EditorOverlayPortal } from "@/editor-core/editor-overlay-portal";
 import { getMarkRange, type Editor, type Range } from "@tiptap/core";
 import type { Mark } from "@tiptap/pm/model";
 import { TextSelection, type Transaction } from "@tiptap/pm/state";
@@ -30,7 +32,6 @@ import {
   useState,
   type FocusEvent as ReactFocusEvent,
 } from "react";
-import { createPortal } from "react-dom";
 import type * as Y from "yjs";
 import { Button } from "@/components/ui/button";
 import { HOVER_PREVIEW_SURFACE_CLASS } from "@/components/ui/hover-preview-surface";
@@ -145,17 +146,21 @@ function linkAnchor(target: EventTarget | null): HTMLAnchorElement | null {
   return target.closest<HTMLAnchorElement>("a");
 }
 
-function anchorPosition(editor: Editor, anchor: HTMLAnchorElement): number {
-  return editor.view.posAtDOM(anchor.firstChild ?? anchor, 0);
+function anchorPosition(
+  editor: Editor,
+  anchor: HTMLAnchorElement,
+): number | null {
+  return readEditorOverlayAnchor(editor, (view) =>
+    view.posAtDOM(anchor.firstChild ?? anchor, 0),
+  );
 }
 
-function linkElementAtRange(editor: Editor, range: Range): HTMLElement {
-  const domAtPosition = editor.view.domAtPos(range.from);
-  const element =
-    domAtPosition.node instanceof HTMLElement
-      ? domAtPosition.node
-      : domAtPosition.node.parentElement;
-  return element?.closest<HTMLElement>("a[data-link-href]") ?? editor.view.dom;
+function linkElementAtRange(editor: Editor, range: Range): HTMLElement | null {
+  return readEditorOverlayAnchor(editor, (view) => {
+    const { node } = view.domAtPos(range.from);
+    const element = node instanceof HTMLElement ? node : node.parentElement;
+    return element?.closest<HTMLElement>("a[data-link-href]") ?? view.dom;
+  });
 }
 
 /**
@@ -172,10 +177,12 @@ function pointerDocPosition(
   event: PointerEvent,
   fallback: number,
 ): number {
-  const result = editor.view.posAtCoords({
-    left: event.clientX,
-    top: event.clientY,
-  });
+  const result = readEditorOverlayAnchor(editor, (view) =>
+    view.posAtCoords({
+      left: event.clientX,
+      top: event.clientY,
+    }),
+  );
   return result === null ? fallback : result.pos;
 }
 
@@ -216,22 +223,23 @@ function anchorSide(position: number, range: Range): number {
  */
 function rangeAnchor(
   editor: Editor,
-  contextElement: HTMLElement,
+  contextElement: HTMLElement | null,
   position: number,
   side: number,
 ): VirtualElement {
+  const attachment = editorOverlayAttachment(editor);
   return {
-    contextElement,
-    getBoundingClientRect: () => {
-      if (editor.isDestroyed) return new DOMRect();
-      const coords = editor.view.coordsAtPos(position, side);
-      return new DOMRect(
-        coords.left,
-        coords.top,
-        Math.max(coords.right - coords.left, 0),
-        coords.bottom - coords.top,
-      );
-    },
+    ...(contextElement === null ? {} : { contextElement }),
+    getBoundingClientRect: () =>
+      attachment?.read((view) => {
+        const coords = view.coordsAtPos(position, side);
+        return new DOMRect(
+          coords.left,
+          coords.top,
+          Math.max(coords.right - coords.left, 0),
+          coords.bottom - coords.top,
+        );
+      }) ?? new DOMRect(),
   };
 }
 
@@ -299,13 +307,14 @@ function resolveYBookmark(
 
 function linkTargetAtPosition(
   editor: Editor,
-  position: number,
+  position: number | null,
   options: {
     readonly trigger: "hover" | "caret";
     readonly contextElement: HTMLElement | null;
     readonly anchorDocPosition: number | null;
   },
 ): EditLinkTarget | null {
+  if (position === null) return null;
   const safePosition = Math.max(
     0,
     Math.min(position, editor.state.doc.content.size),
@@ -344,7 +353,11 @@ function linkTargetAtPosition(
   };
 }
 
-function linkHrefAtPosition(editor: Editor, position: number): string | null {
+function linkHrefAtPosition(
+  editor: Editor,
+  position: number | null,
+): string | null {
+  if (position === null) return null;
   const safePosition = Math.max(
     0,
     Math.min(position, editor.state.doc.content.size),
@@ -372,7 +385,7 @@ function refreshCreateTarget(
     anchorDocPosition: mappedAnchor,
     anchor: rangeAnchor(
       editor,
-      editor.view.dom,
+      readEditorOverlayAnchor(editor, (view) => view.dom),
       mappedAnchor,
       anchorSide(mappedAnchor, mappedRange),
     ),
@@ -505,7 +518,7 @@ function createTargetFromSelection(editor: Editor): LinkTarget | null {
     attrs: {},
     anchor: rangeAnchor(
       editor,
-      editor.view.dom,
+      readEditorOverlayAnchor(editor, (view) => view.dom),
       range.from,
       anchorSide(range.from, range),
     ),
@@ -717,6 +730,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
 
   const open = useCallback(
     (nextTarget: LinkTarget): void => {
+      if (editorOverlayAttachment(editor) === null) return;
       cancelShow();
       cancelHide();
       hrefDirtyRef.current = false;
@@ -732,7 +746,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
       setDisplayText(nextTarget.text);
       onOpenChange(true);
     },
-    [cancelHide, cancelShow, onOpenChange, setLiveTarget],
+    [cancelHide, cancelShow, editor, onOpenChange, setLiveTarget],
   );
 
   const scheduleHoverHide = useCallback((): void => {
@@ -817,6 +831,8 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
     if (anchor === null) return;
     cancelShow();
     const fallbackPosition = anchorPosition(editor, anchor);
+    const attachment = editorOverlayAttachment(editor);
+    if (fallbackPosition === null || attachment === null) return;
     // Captured at hover-entry so the card anchors to the character the
     // pointer actually entered through, even if the link itself spans
     // several visual lines (a wrapped link) by the time the show delay
@@ -829,7 +845,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
     );
     showTimerRef.current = window.setTimeout(() => {
       showTimerRef.current = null;
-      if (!anchor.isConnected || mountedEditorView(editor) === null) return;
+      if (attachment.read((view) => view.dom.contains(anchor)) !== true) return;
       if (!editor.state.selection.empty) return;
       const nextTarget = linkTargetAtPosition(editor, fallbackPosition, {
         trigger: "hover",
@@ -1009,7 +1025,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
   });
 
   const handleFocusOut = useEffectEvent((event: FocusEvent): void => {
-    const view = mountedEditorView(editor);
+    const view = readEditorOverlayAnchor(editor, (view) => view);
     if (targetRef.current === null || view === null) return;
     const next = event.relatedTarget;
     if (next instanceof Node && cardRef.current?.contains(next)) return;
@@ -1129,7 +1145,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
 
   const dismissAndFocusEditor = useCallback((): void => {
     close();
-    const view = mountedEditorView(editor);
+    const view = readEditorOverlayAnchor(editor, (view) => view);
     if (view === null) return;
     expectCaretPosition(view.state.selection.from);
     view.focus();
@@ -1152,89 +1168,74 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
 
   useLayoutEffect(
     () =>
-      observeMountedEditorView(editor, (view) => {
+      observeEditorOverlay(editor, (attachment) => {
         const syncLinkInteractionAttributes = (): void => {
-          view.dom
-            .querySelectorAll<HTMLAnchorElement>("a[data-link-href]")
-            .forEach((anchor) => {
-              const rawHref = anchor.dataset.linkHref ?? "";
-              const normalizedHref = rawHref.trim();
-              if (editable) {
-                anchor.removeAttribute("href");
-                anchor.removeAttribute("tabindex");
-                return;
-              }
-              anchor.tabIndex = 0;
-              if (normalizedHref.startsWith("#")) {
-                anchor.setAttribute("href", normalizedHref);
-              } else {
-                anchor.removeAttribute("href");
-              }
-            });
+          attachment.read((view) => {
+            view.dom
+              .querySelectorAll<HTMLAnchorElement>("a[data-link-href]")
+              .forEach((anchor) => {
+                const rawHref = anchor.dataset.linkHref ?? "";
+                const normalizedHref = rawHref.trim();
+                if (editable) {
+                  anchor.removeAttribute("href");
+                  anchor.removeAttribute("tabindex");
+                  return;
+                }
+                anchor.tabIndex = 0;
+                if (normalizedHref.startsWith("#")) {
+                  anchor.setAttribute("href", normalizedHref);
+                } else {
+                  anchor.removeAttribute("href");
+                }
+              });
+          });
         };
         syncLinkInteractionAttributes();
-        if (editor.isEditable === editable) return;
-        editor.on("transaction", syncLinkInteractionAttributes);
-        return () => {
-          editor.off("transaction", syncLinkInteractionAttributes);
-        };
+        return editor.isEditable === editable
+          ? () => {}
+          : attachment.on("transaction", syncLinkInteractionAttributes);
       }),
     [editable, editor],
   );
 
-  const hideDetachedCard = useEffectEvent(() => {
-    if (cardRef.current !== null) cardRef.current.style.visibility = "hidden";
-  });
-
-  useEffect(
-    () =>
-      observeMountedEditorView(editor, (view) => {
-        const root = view.dom;
-        root.addEventListener("pointerover", handlePointerOver);
-        root.addEventListener("pointerout", handlePointerOut);
-        root.addEventListener("mousedown", handleMouseDown, true);
-        root.addEventListener("click", handleClick);
-        root.addEventListener("auxclick", handleAuxClick);
-        root.addEventListener("keydown", handleKeyDown, true);
-        root.addEventListener("focusin", handleFocusIn);
-        root.addEventListener("focusout", handleFocusOut);
-        root.addEventListener(ARTIFACT_LINK_CREATE_EVENT, openFromSelection);
-        editor.on("selectionUpdate", syncSelection);
-        editor.on("transaction", syncTransaction);
-        const initialSyncTimer = window.setTimeout(
-          () => syncSelection({ transaction: null }),
-          0,
-        );
-        return () => {
-          root.removeEventListener("pointerover", handlePointerOver);
-          root.removeEventListener("pointerout", handlePointerOut);
-          root.removeEventListener("mousedown", handleMouseDown, true);
-          root.removeEventListener("click", handleClick);
-          root.removeEventListener("auxclick", handleAuxClick);
-          root.removeEventListener("keydown", handleKeyDown, true);
-          root.removeEventListener("focusin", handleFocusIn);
-          root.removeEventListener("focusout", handleFocusOut);
-          root.removeEventListener(
-            ARTIFACT_LINK_CREATE_EVENT,
-            openFromSelection,
-          );
-          editor.off("selectionUpdate", syncSelection);
-          editor.off("transaction", syncTransaction);
-          window.clearTimeout(initialSyncTimer);
-          cancelShow();
-          cancelHide();
-          hideDetachedCard();
-          setLiveTarget(null);
-          onOpenChange(false);
-        };
-      }),
-    [cancelHide, cancelShow, editor, onOpenChange, setLiveTarget],
-  );
+  useEffect(() => {
+    let initialize = true;
+    return observeEditorOverlay(editor, (attachment) => {
+      const unsubscribe = [
+        attachment.listen("pointerover", handlePointerOver, undefined),
+        attachment.listen("pointerout", handlePointerOut, undefined),
+        attachment.listen("mousedown", handleMouseDown, true),
+        attachment.listen("click", handleClick, undefined),
+        attachment.listen("auxclick", handleAuxClick, undefined),
+        attachment.listen("keydown", handleKeyDown, true),
+        attachment.listen("focusin", handleFocusIn, undefined),
+        attachment.listen("focusout", handleFocusOut, undefined),
+        attachment.listen(
+          ARTIFACT_LINK_CREATE_EVENT,
+          openFromSelection,
+          undefined,
+        ),
+        attachment.on("selectionUpdate", syncSelection),
+        attachment.on("transaction", syncTransaction),
+      ];
+      const initialSyncTimer = initialize
+        ? window.setTimeout(() => {
+            attachment.read(() => syncSelection({ transaction: null }));
+          }, 0)
+        : null;
+      initialize = false;
+      return () => {
+        for (const stop of unsubscribe) stop();
+        if (initialSyncTimer !== null) window.clearTimeout(initialSyncTimer);
+        close();
+      };
+    });
+  }, [close, editor]);
 
   useLayoutEffect(() => {
     const card = cardRef.current;
-    const view = mountedEditorView(editor);
-    if (target === null || card === null || view === null) return;
+    const attachment = editorOverlayAttachment(editor);
+    if (target === null || card === null || attachment === null) return;
     let active = true;
     const middleware =
       scrollContainer === null
@@ -1246,14 +1247,21 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
             hide({ boundary: scrollContainer, padding: 8 }),
           ];
     const reposition = (): void => {
-      if (!active || view.isDestroyed || targetRef.current !== target) return;
+      if (
+        !active ||
+        attachment.read(() => targetRef.current === target) !== true
+      )
+        return;
       void computePosition(target.anchor, card, {
         strategy: "fixed",
         placement: "top-start",
         middleware,
       })
         .then(({ x, y, middlewareData }) => {
-          if (!active || view.isDestroyed || targetRef.current !== target)
+          if (
+            !active ||
+            attachment.read(() => targetRef.current === target) !== true
+          )
             return;
           card.style.visibility = middlewareData.hide?.referenceHidden
             ? "hidden"
@@ -1304,7 +1312,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
 
   useLayoutEffect(() => {
     if (
-      mountedEditorView(editor) !== null &&
+      readEditorOverlayAnchor(editor, (view) => view) !== null &&
       (target?.mode === "create" || focusEditUrlRef.current)
     ) {
       focusEditUrlRef.current = false;
@@ -1314,7 +1322,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
 
   const commit = useCallback((): void => {
     const current = targetRef.current;
-    const view = mountedEditorView(editor);
+    const view = readEditorOverlayAnchor(editor, (view) => view);
     if (current === null || !editable || view === null) return;
     // Read-state edit targets must not commit: Escape revert restores
     // `editing: false` while the unmounting form can still emit blur with
@@ -1375,7 +1383,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
 
   const remove = useCallback((): void => {
     const current = targetRef.current;
-    const view = mountedEditorView(editor);
+    const view = readEditorOverlayAnchor(editor, (view) => view);
     if (current === null || !editable || view === null) return;
     setLiveTarget(null);
     onOpenChange(false);
@@ -1417,107 +1425,113 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
     close();
   };
 
-  return createPortal(
-    <div
-      ref={cardRef}
-      role="dialog"
-      aria-label={surfaceLabel}
-      data-slot="artifact-link-popover"
-      className={cn(
-        HOVER_PREVIEW_SURFACE_CLASS,
-        // Editor floating surfaces stay below modal overlay/content at z-50.
-        "fixed top-0 left-0 z-40",
-        compact
-          ? "flex max-w-[min(88vw,24rem)] items-center gap-0.5 rounded-lg border-border/55 px-1.5 py-1 shadow-md"
-          : "flex w-[min(92vw,20rem)] flex-col gap-2.5 rounded-lg border-border/60 p-2.5 shadow-md",
-      )}
-      onBlur={compact ? handlePreviewBlur : undefined}
+  return (
+    <EditorOverlayPortal
+      editor={editor}
+      container={paneContainer ?? document.body}
     >
-      {compact ? (
-        <LinkPreview
-          classifiedHref={classifiedDraftHref}
-          copied={copied}
-          editable={editable}
-          href={href}
-          onCopy={() => {
-            if (mountedEditorView(editor) !== null) copy(href.trim());
-          }}
-          onEdit={() => {
-            if (mountedEditorView(editor) !== null) beginEditing();
-          }}
-          onOpen={() => {
-            if (mountedEditorView(editor) !== null)
-              routeHref(href, PLAIN_ACTIVATION);
-          }}
-        />
-      ) : (
-        <form
-          aria-label={surfaceLabel}
-          onBlur={handleSurfaceBlur}
-          onSubmit={(event) => {
-            event.preventDefault();
-            commit();
-          }}
-          className="flex flex-col gap-2.5"
-        >
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor={urlFieldId}
-              className="text-ui-xs font-medium text-muted-foreground"
-            >
-              Page or URL
-            </label>
-            <Input
-              ref={urlInputRef}
-              id={urlFieldId}
-              aria-label="Link URL"
-              value={href}
-              onChange={(event) => {
-                hrefDirtyRef.current = true;
-                setHref(event.target.value);
-              }}
-            />
-          </div>
-          {unusualScheme ? (
-            <p role="status" className="text-ui-xs text-warning-foreground">
-              This scheme can be saved, but Traycer will not open it.
-            </p>
-          ) : null}
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor={displayFieldId}
-              className="text-ui-xs font-medium text-muted-foreground"
-            >
-              Link title
-            </label>
-            <Input
-              id={displayFieldId}
-              aria-label="Link display text"
-              value={displayText}
-              onChange={(event) => {
-                textDirtyRef.current = true;
-                setDisplayText(event.target.value);
-              }}
-            />
-          </div>
-          {target.mode === "edit" ? (
-            <div className="mt-0.5 border-t border-border/60 pt-1.5">
-              <Button
-                type="button"
-                size="sm"
-                variant="muted-destructive"
-                className="-ml-1.5"
-                onClick={remove}
+      <div
+        ref={cardRef}
+        role="dialog"
+        aria-label={surfaceLabel}
+        data-slot="artifact-link-popover"
+        className={cn(
+          HOVER_PREVIEW_SURFACE_CLASS,
+          // Editor floating surfaces stay below modal overlay/content at z-50.
+          "fixed top-0 left-0 z-40",
+          compact
+            ? "flex max-w-[min(88vw,24rem)] items-center gap-0.5 rounded-lg border-border/55 px-1.5 py-1 shadow-md"
+            : "flex w-[min(92vw,20rem)] flex-col gap-2.5 rounded-lg border-border/60 p-2.5 shadow-md",
+        )}
+        onBlur={compact ? handlePreviewBlur : undefined}
+      >
+        {compact ? (
+          <LinkPreview
+            classifiedHref={classifiedDraftHref}
+            copied={copied}
+            editable={editable}
+            href={href}
+            onCopy={() => {
+              if (readEditorOverlayAnchor(editor, (view) => view) !== null)
+                copy(href.trim());
+            }}
+            onEdit={() => {
+              if (readEditorOverlayAnchor(editor, (view) => view) !== null)
+                beginEditing();
+            }}
+            onOpen={() => {
+              if (readEditorOverlayAnchor(editor, (view) => view) !== null)
+                routeHref(href, PLAIN_ACTIVATION);
+            }}
+          />
+        ) : (
+          <form
+            aria-label={surfaceLabel}
+            onBlur={handleSurfaceBlur}
+            onSubmit={(event) => {
+              event.preventDefault();
+              commit();
+            }}
+            className="flex flex-col gap-2.5"
+          >
+            <div className="flex flex-col gap-1.5">
+              <label
+                htmlFor={urlFieldId}
+                className="text-ui-xs font-medium text-muted-foreground"
               >
-                <Link2Off aria-hidden="true" />
-                Remove link
-              </Button>
+                Page or URL
+              </label>
+              <Input
+                ref={urlInputRef}
+                id={urlFieldId}
+                aria-label="Link URL"
+                value={href}
+                onChange={(event) => {
+                  hrefDirtyRef.current = true;
+                  setHref(event.target.value);
+                }}
+              />
             </div>
-          ) : null}
-        </form>
-      )}
-    </div>,
-    paneContainer ?? document.body,
+            {unusualScheme ? (
+              <p role="status" className="text-ui-xs text-warning-foreground">
+                This scheme can be saved, but Traycer will not open it.
+              </p>
+            ) : null}
+            <div className="flex flex-col gap-1.5">
+              <label
+                htmlFor={displayFieldId}
+                className="text-ui-xs font-medium text-muted-foreground"
+              >
+                Link title
+              </label>
+              <Input
+                id={displayFieldId}
+                aria-label="Link display text"
+                value={displayText}
+                onChange={(event) => {
+                  textDirtyRef.current = true;
+                  setDisplayText(event.target.value);
+                }}
+              />
+            </div>
+            {target.mode === "edit" ? (
+              <div className="mt-0.5 border-t border-border/60 pt-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="muted-destructive"
+                  className="-ml-1.5"
+                  onClick={remove}
+                >
+                  <Link2Off aria-hidden="true" />
+                  Remove link
+                </Button>
+              </div>
+            ) : null}
+          </form>
+        )}
+      </div>
+    </EditorOverlayPortal>
   );
 }
 

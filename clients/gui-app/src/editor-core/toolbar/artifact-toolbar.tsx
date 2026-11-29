@@ -1,9 +1,11 @@
 import {
-  mountedEditorView,
-  observeMountedEditorView,
-} from "@/editor-core/observe-mounted-editor-view";
+  editorOverlayAttachment,
+  observeEditorOverlay,
+  readEditorOverlayAnchor,
+  useEditorOverlayState,
+} from "../editor-overlay-scope";
+import { EditorOverlayPortal } from "../editor-overlay-portal";
 import type { Editor } from "@tiptap/react";
-import { useEditorState } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import { NodeSelection } from "@tiptap/pm/state";
 import { CellSelection } from "@tiptap/pm/tables";
@@ -28,6 +30,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -176,7 +179,7 @@ const TOOLBAR_EDGE_INSET_PX = 16;
  *   narrow for everything, the formatting groups fold into one "Aa" overflow
  *   menu first.
  *
- * Active-state is driven by `useEditorState` so the subscription stays
+ * Active state is driven by the attachment-scoped selector so the subscription stays
  * selector-scoped; the host editor sets `shouldRerenderOnTransaction: false`
  * for view cost, which would otherwise prevent the bar from reflecting
  * toggle state without a full re-render.
@@ -194,20 +197,23 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
     suppressBubbleMenu,
   } = props;
 
-  const state = useEditorState<ToolbarState>({
-    editor,
-    selector: selectToolbarState,
-  });
+  const state = useEditorOverlayState(editor, selectToolbarState);
+
+  useLayoutEffect(
+    () => observeEditorOverlay(editor, () => () => hideArtifactToolbar(editor)),
+    [editor],
+  );
 
   const editable = editor.isEditable;
   const hasActions = commentAction !== null || quoteAction !== null;
-  const showFormatting = editable && !state.isCodeBlock;
+  const showFormatting = editable && state !== null && !state.isCodeBlock;
   const bubbleMenuOptions = useMemo(
     () => createArtifactToolbarOptions(scrollTarget),
     [scrollTarget],
   );
   const canShowToolbar = useCallback(
     (currentEditor: Editor, from: number, to: number): boolean => {
+      if (editorOverlayAttachment(currentEditor) === null) return false;
       // A viewer gets the bar only for what a viewer can do with it.
       if (!currentEditor.isEditable && !hasActions) return false;
       // Hide over atom blocks: text formatting does not apply to images, and
@@ -259,7 +265,7 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
     if (canShowToolbar(editor, from, to)) showArtifactToolbar(editor);
   }, [canShowToolbar, editor, suppressBubbleMenu]);
 
-  const { toolbarRef, compact } = useCompactToolbar(
+  const { toolbarRef, toolbar, compact } = useCompactToolbar(
     scrollTarget,
     showFormatting,
   );
@@ -267,20 +273,11 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
   // Focus the editor after a button click so the selection does not collapse
   // through the button's momentary focus steal (which would dismiss the menu).
   const run = (fn: () => void): void => {
-    const view = mountedEditorView(editor);
+    const view = readEditorOverlayAnchor(editor, (view) => view);
     if (view === null) return;
     fn();
     if (!view.isDestroyed) view.focus();
   };
-
-  const formatting = showFormatting ? (
-    <FormattingControls
-      editor={editor}
-      state={state}
-      compact={compact}
-      run={run}
-    />
-  ) : null;
 
   // `style` lands on BubbleMenu's positioned wrapper, not the inner toolbar.
   // Keep z-index 40 below the shared Dialog overlay/content at z-50, including
@@ -293,55 +290,73 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
       shouldShow={shouldShow}
       className="z-40"
     >
-      <div
-        ref={toolbarRef}
-        role="toolbar"
-        aria-label="Editor formatting"
-        data-compact={compact ? "true" : "false"}
-        className={className ?? "tc-editor-bubble-menu"}
-      >
-        {formatting}
-        {hasActions ? (
-          <>
-            {formatting !== null ? (
-              <div className="tc-editor-toolbar-separator" aria-hidden="true" />
-            ) : null}
-            <div className="tc-editor-toolbar-group" data-group="actions">
-              {commentAction !== null ? (
-                <ToolbarActionButton
-                  icon={
-                    <MessageSquarePlus className="size-4" aria-hidden="true" />
-                  }
-                  label="Comment"
-                  tooltip={commentToolbarTooltip()}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    if (mountedEditorView(editor) !== null)
-                      commentAction.onStart();
-                  }}
-                  className="tc-editor-toolbar-action"
+      {/* Keep the plugin registered; all of its actual controls are scoped. */}
+      <EditorOverlayPortal editor={editor}>
+        <div
+          ref={toolbarRef}
+          role="toolbar"
+          aria-label="Editor formatting"
+          data-compact={compact ? "true" : "false"}
+          className={className ?? "tc-editor-bubble-menu"}
+        >
+          {showFormatting ? (
+            <FormattingControls
+              editor={editor}
+              state={state}
+              compact={compact}
+              portalContainer={toolbar}
+              run={run}
+            />
+          ) : null}
+          {hasActions ? (
+            <>
+              {showFormatting ? (
+                <div
+                  className="tc-editor-toolbar-separator"
+                  aria-hidden="true"
                 />
               ) : null}
-              {quoteAction !== null ? (
-                <ToolbarActionButton
-                  icon={
-                    <MessageSquareShare className="size-4" aria-hidden="true" />
-                  }
-                  label="Send to chat"
-                  tooltip={null}
-                  aria-haspopup="menu"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    if (mountedEditorView(editor) !== null)
-                      quoteAction.onStart();
-                  }}
-                  className="tc-editor-toolbar-action"
-                />
-              ) : null}
-            </div>
-          </>
-        ) : null}
-      </div>
+              <div className="tc-editor-toolbar-group" data-group="actions">
+                {commentAction !== null ? (
+                  <ToolbarActionButton
+                    icon={
+                      <MessageSquarePlus
+                        className="size-4"
+                        aria-hidden="true"
+                      />
+                    }
+                    label="Comment"
+                    tooltip={commentToolbarTooltip()}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      readEditorOverlayAnchor(editor, commentAction.onStart);
+                    }}
+                    className="tc-editor-toolbar-action"
+                  />
+                ) : null}
+                {quoteAction !== null ? (
+                  <ToolbarActionButton
+                    icon={
+                      <MessageSquareShare
+                        className="size-4"
+                        aria-hidden="true"
+                      />
+                    }
+                    label="Send to chat"
+                    tooltip={null}
+                    aria-haspopup="menu"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      readEditorOverlayAnchor(editor, quoteAction.onStart);
+                    }}
+                    className="tc-editor-toolbar-action"
+                  />
+                ) : null}
+              </div>
+            </>
+          ) : null}
+        </div>
+      </EditorOverlayPortal>
     </BubbleMenu>
   );
 }
@@ -360,6 +375,7 @@ function useCompactToolbar(
   showFormatting: boolean,
 ): {
   readonly toolbarRef: (element: HTMLDivElement | null) => void;
+  readonly toolbar: HTMLDivElement | null;
   readonly compact: boolean;
 } {
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
@@ -389,13 +405,14 @@ function useCompactToolbar(
     return () => observer.disconnect();
   }, [compact, scrollTarget, showFormatting, toolbar]);
 
-  return { toolbarRef: setToolbar, compact };
+  return { toolbarRef: setToolbar, toolbar, compact };
 }
 
 interface FormattingControlsProps {
   readonly editor: Editor;
   readonly state: ToolbarState;
   readonly compact: boolean;
+  readonly portalContainer: HTMLElement | null;
   readonly run: (fn: () => void) => void;
 }
 
@@ -498,8 +515,10 @@ function formattingGroups(
           // The link popover owns focus from here; it listens on the editor
           // root for this event and positions itself over the selection.
           onSelect: () => {
-            mountedEditorView(editor)?.dom.dispatchEvent(
-              new CustomEvent(ARTIFACT_LINK_CREATE_EVENT),
+            readEditorOverlayAnchor(editor, (view) =>
+              view.dom.dispatchEvent(
+                new CustomEvent(ARTIFACT_LINK_CREATE_EVENT, { bubbles: true }),
+              ),
             );
           },
         },
@@ -575,22 +594,14 @@ function formattingGroups(
 /**
  * The formatting toggles, either laid out as groups or folded into one menu.
  *
- * The folded menu portals into the editor's own wrapper rather than `<body>`.
- * The bubble plugin hides the bar when editor focus moves to anything outside
- * the bar's parent, and a Radix menu focuses its content as it opens; keeping
- * that content inside the same parent is what lets the menu open without the
- * bar vanishing underneath it. Selecting an item refocuses the editor, which
- * is what re-shows the bar after the menu closes.
+ * The folded menu portals into the toolbar so focus can move into it while
+ * the selection bubble remains open. The toolbar owns this container:
+ * EditorContent can move nodes out of its own host during detachment.
  */
 function FormattingControls(props: FormattingControlsProps) {
-  const { editor, state, compact, run } = props;
+  const { editor, state, compact, portalContainer, run } = props;
   const groups = formattingGroups(editor, state, run);
   const [menuOpen, setMenuOpen] = useState(false);
-  useEffect(
-    () => observeMountedEditorView(editor, () => () => setMenuOpen(false)),
-    [editor],
-  );
-
   if (!compact) {
     return (
       <>
@@ -625,7 +636,7 @@ function FormattingControls(props: FormattingControlsProps) {
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
-        container={mountedEditorView(editor)?.dom.parentElement}
+        container={portalContainer}
         className="min-w-44"
       >
         {groups.map((group, index) => (
