@@ -202,6 +202,9 @@ class FakeDebugger implements BrowserViewDebugger {
   detached = false;
   deferCommands = false;
   readonly commandResolvers: Array<(value: unknown) => void> = [];
+  private deferredMethod: string | null = null;
+  private readonly deferredMethodResolvers: Array<(value: unknown) => void> =
+    [];
   readonly commands: Array<{
     readonly method: string;
     readonly params: Record<string, unknown>;
@@ -239,9 +242,10 @@ class FakeDebugger implements BrowserViewDebugger {
   ): Promise<unknown> {
     this.lifecycle.push(method);
     this.commands.push({ method, params: commandParams, sessionId });
-    if (this.deferCommands) {
+    if (this.deferCommands || this.deferredMethod === method) {
       return new Promise((resolve) => {
-        this.commandResolvers.push(resolve);
+        if (this.deferCommands) this.commandResolvers.push(resolve);
+        else this.deferredMethodResolvers.push(resolve);
       });
     }
     if (
@@ -276,6 +280,19 @@ class FakeDebugger implements BrowserViewDebugger {
       return Promise.resolve({});
     }
     return Promise.resolve(null);
+  }
+
+  deferMethod(method: string): void {
+    this.deferredMethod = method;
+  }
+
+  resolveDeferredMethod(method: string, value: unknown): void {
+    if (this.deferredMethod !== method) {
+      throw new Error(`no deferred debugger method: ${method}`);
+    }
+    this.deferredMethod = null;
+    for (const resolve of this.deferredMethodResolvers.splice(0))
+      resolve(value);
   }
 
   private evaluateRuntime(commandParams: Record<string, unknown>): {
@@ -1503,6 +1520,58 @@ describe("BrowserViewManager native tab lifecycle", () => {
     );
     expect(failures).toEqual([]);
     source.stop();
+  });
+
+  it("waits for the renewed full-lease enable before dispatching the next input", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const dispatch = (command: typeof REMOTE_POINTER_PRESS) =>
+      harness.manager.dispatchElectronTabCdp({
+        ...capability,
+        target: { kind: "root" },
+        command,
+      });
+    await expect(dispatch(REMOTE_POINTER_PRESS)).resolves.toMatchObject({
+      kind: "cdpDispatchPointerEvent",
+      ok: true,
+    });
+    const enableCount = (): number =>
+      view.debugger.commands.filter(({ method }) => method === "Page.enable")
+        .length;
+    expect(enableCount()).toBe(1);
+    view.debugger.deferMethod("Page.enable");
+
+    harness.manager.resetNativeTabInput(capability);
+    expect(enableCount()).toBe(2);
+    const nextDispatch = dispatch(REMOTE_POINTER_PRESS);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(
+      view.debugger.commands.filter(
+        ({ method, params }) =>
+          method === "Input.dispatchMouseEvent" &&
+          params.type === "mousePressed",
+      ),
+    ).toHaveLength(1);
+
+    view.debugger.resolveDeferredMethod("Page.enable", {});
+    await expect(nextDispatch).resolves.toMatchObject({
+      kind: "cdpDispatchPointerEvent",
+      ok: true,
+    });
+    expect(
+      view.debugger.commands.filter(
+        ({ method, params }) =>
+          method === "Input.dispatchMouseEvent" &&
+          params.type === "mousePressed",
+      ),
+    ).toHaveLength(2);
+    expect(enableCount()).toBe(2);
   });
 
   it("notifies the owning renderer when an attached native guest receives focus", async () => {

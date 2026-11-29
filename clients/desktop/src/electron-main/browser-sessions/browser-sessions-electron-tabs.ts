@@ -881,6 +881,13 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
             );
           }
           return;
+        case "resetNativeInput":
+          // Synchronous, so every `cdpRequest` handled after it waits for the
+          // renewed debugger. A stale registration resets nothing.
+          if (connected && !disposed && capturableBirth(frame) !== null) {
+            nativeCapture?.port.resetNativeTabInput(captureKeyFor(frame));
+          }
+          return;
         default:
           return;
       }

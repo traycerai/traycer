@@ -113,6 +113,7 @@ interface NativeCaptureHarness extends Harness {
   readonly starts: NativeCaptureStart[];
   readonly streamHandlers: NativeCaptureStreamHandlers[];
   readonly closes: number[];
+  readonly inputResets: BrowserViewNativeTabCapability[];
   readonly openCaptureStream: (index: number | undefined) => void;
   readonly emitDialog: (event: BrowserViewNativeDialogEvent) => void;
   readonly emitTakeover: (event: BrowserViewNativeTakeover) => void;
@@ -158,6 +159,7 @@ function setupWithNativeCapture(
   const starts: NativeCaptureStart[] = [];
   const streamHandlers: NativeCaptureStreamHandlers[] = [];
   const closes: number[] = [];
+  const inputResets: BrowserViewNativeTabCapability[] = [];
   const dialogListeners = new Set<
     (event: BrowserViewNativeDialogEvent) => void
   >();
@@ -187,7 +189,7 @@ function setupWithNativeCapture(
     },
     setNativeTabDialogOwner: () => undefined,
     answerNativeTabDialog: () => false,
-    resetNativeTabInput: () => undefined,
+    resetNativeTabInput: (capability) => inputResets.push(capability),
   };
   const electronTabs = createElectronTabs({
     hostId: "host-1",
@@ -227,6 +229,7 @@ function setupWithNativeCapture(
     starts,
     streamHandlers,
     closes,
+    inputResets,
     openCaptureStream: (index) => {
       streamHandlers[index ?? streamHandlers.length - 1]?.onOpened();
     },
@@ -380,6 +383,46 @@ describe("createElectronTabs", () => {
       }),
     );
     expect(h.closes).toEqual([2]);
+  });
+
+  it("ignores a resetNativeInput for a stale registration", async () => {
+    const recorder = createTabRecorder();
+    const h = setupWithNativeCapture(
+      recorder.port,
+      () => "connection-1",
+      () => true,
+      undefined,
+    );
+    h.electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() =>
+      expect(
+        h.sent.some((frame) => frame.kind === "nativeCaptureBindingCapability"),
+      ).toBe(true),
+    );
+    h.electronTabs.handleFrame(acceptedFrame("registration-1"));
+    const currentReset = {
+      kind: "resetNativeInput",
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+    } satisfies BrowserSessionsServerFrame;
+    const staleReset = {
+      ...currentReset,
+      registrationId: "stale-registration",
+    } satisfies BrowserSessionsServerFrame;
+
+    h.electronTabs.handleFrame(currentReset);
+    h.electronTabs.handleFrame(staleReset);
+
+    expect(h.inputResets).toEqual([
+      {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        registrationId: "registration-1",
+      },
+    ]);
   });
 
   it("opens each capture generation on a separate socket with its own token", async () => {

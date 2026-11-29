@@ -17,6 +17,7 @@ import type {
 } from "@traycer/protocol/host/browser/contracts";
 import type {
   BrowserSessionsStreamEventEnvelope,
+  BrowserViewNativeTabCapability,
   BrowserViewNativeTabStatusChange,
 } from "@traycer-clients/shared/platform/browser-view";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -28,6 +29,10 @@ import {
   BrowserSessionsRegistry,
   FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS,
 } from "../browser-sessions-owner";
+import type {
+  BrowserSessionsNativeCapturePort,
+  BrowserSessionsTabPort,
+} from "../browser-sessions-electron-tabs";
 import {
   createRegistryHarness,
   hostListResultForOwner,
@@ -258,6 +263,88 @@ describe("the browser.sessions jar plane lives in main", () => {
     // The renderer saw the snapshot and NOT the capture request, its answer,
     // or the storage state that answer carries.
     expect(renderedFrameKinds(harness.emitted)).toEqual(["snapshot"]);
+  });
+
+  it("routes resetNativeInput through the owner before the next CDP request", async () => {
+    registry.dispose();
+    const operations: string[] = [];
+    const resets: BrowserViewNativeTabCapability[] = [];
+    const tabs: BrowserSessionsTabPort = {
+      ...harness.tabs.port,
+      dispatchElectronTabCdp: (input) => {
+        operations.push("cdpRequest");
+        return harness.tabs.port.dispatchElectronTabCdp(input);
+      },
+    };
+    const nativeCapture: BrowserSessionsNativeCapturePort = {
+      createNativeCaptureSource: () => null,
+      onNativeTabDialog: () => () => undefined,
+      onNativeTabTakeover: () => () => undefined,
+      setNativeTabDialogOwner: () => undefined,
+      answerNativeTabDialog: () => false,
+      resetNativeTabInput: (capability) => {
+        operations.push("resetNativeInput");
+        resets.push(capability);
+      },
+    };
+    registry = new BrowserSessionsRegistry({
+      ...harness.deps,
+      tabs,
+      nativeCapture,
+    });
+    const session = await openLiveStream(harness, registry, "window-1");
+    session.negotiatedSchemaVersion = { major: 2, minor: 3 };
+    session.emit(createTabFrame(), null);
+    await vi.waitFor(() => {
+      expect(
+        session.framesOfKind("nativeCaptureBindingCapability"),
+      ).toHaveLength(1);
+    });
+    session.emit(
+      {
+        kind: "electronTabAccepted",
+        hasBinaryPayload: false,
+        requestId: "create-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        registrationId: "registration-1",
+      },
+      null,
+    );
+    await vi.waitFor(() => expect(harness.tabs.accepted).toHaveLength(1));
+
+    const resetFrame = {
+      kind: "resetNativeInput",
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+    } satisfies BrowserSessionsServerFrame;
+    const cdpFrame = {
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId: "cdp-after-reset",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      target: { kind: "root" },
+      command: { kind: "cdpGetFrameTree" },
+    } satisfies BrowserSessionsServerFrame;
+    session.emit(resetFrame, null);
+    session.emit(cdpFrame, null);
+
+    await vi.waitFor(() => {
+      expect(session.framesOfKind("cdpResult")).toHaveLength(1);
+    });
+    expect(resets).toEqual([
+      {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        registrationId: "registration-1",
+      },
+    ]);
+    expect(operations).toEqual(["resetNativeInput", "cdpRequest"]);
+    registry.dispose();
   });
 
   it("keeps a STANDING capture request instead of answering it", async () => {

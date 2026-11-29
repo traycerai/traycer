@@ -1300,6 +1300,7 @@ class BrowserSessionsStream {
       case "stopNativeCapture":
       case "electronDialogOwner":
       case "answerElectronDialog":
+      case "resetNativeInput":
         this.electronTabs?.handleFrame(frame);
         return;
       case "capturePrimaryProfile":
@@ -1332,6 +1333,9 @@ class BrowserSessionsStream {
       case "primaryProfileForgetLedgerAck":
         this.handleForgetLedgerAck(frame.revision);
         return;
+      default:
+        // A jar kind with no case here would be dropped without a trace.
+        frame satisfies never;
     }
   }
 
