@@ -2100,9 +2100,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     expect(landingDraftIsRetired(id)).toBe(true);
     expect(
-      pendingLandingDraftDeletesForHost(hostId, null).map(
-        (entry) => entry.draftId,
-      ),
+      pendingLandingDraftDeletesForHost(hostId).map((entry) => entry.draftId),
     ).toEqual([id]);
   });
 
@@ -2111,7 +2109,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     const id = "unknown-owner-retirement";
     const deletes: string[] = [];
     retireLandingDraft(id, null);
-    expect(pendingLandingDraftDeletesForHost(hostId, null)).toEqual([]);
+    expect(pendingLandingDraftDeletesForHost(hostId)).toEqual([]);
 
     const stream = controlledStream();
     acquireDraftMirrorSession({
@@ -2174,7 +2172,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     expect(landingDraftIsRetired(id)).toBe(true);
     await vi.waitFor(() => {
-      expect(pendingLandingDraftDeletesForHost(hostId, null)).toEqual([]);
+      expect(pendingLandingDraftDeletesForHost(hostId)).toEqual([]);
     });
   });
 
@@ -2252,15 +2250,13 @@ describe("landing draft host-mirror bookkeeping", () => {
     });
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     expect(
-      pendingLandingDraftDeletesForHost("host-a", null).map(
-        (entry) => entry.draftId,
-      ),
+      pendingLandingDraftDeletesForHost("host-a").map((entry) => entry.draftId),
     ).toEqual([id]);
-    expect(pendingLandingDraftDeletesForHost("host-b", null)).toEqual([]);
+    expect(pendingLandingDraftDeletesForHost("host-b")).toEqual([]);
 
     completeLandingDraftDelete(id);
     expect(landingDraftIsRetired(id)).toBe(true);
-    expect(pendingLandingDraftDeletesForHost("host-a", null)).toEqual([]);
+    expect(pendingLandingDraftDeletesForHost("host-a")).toEqual([]);
     await ingestCloudDraftSummary({
       hostId: "host-a",
       readOwner: null,
@@ -2276,9 +2272,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     const deletes: string[] = [];
     retireLandingDraft(id, hostId);
     expect(
-      pendingLandingDraftDeletesForHost(hostId, null).map(
-        (entry) => entry.draftId,
-      ),
+      pendingLandingDraftDeletesForHost(hostId).map((entry) => entry.draftId),
     ).toEqual([id]);
 
     acquireDraftMirrorSession({
@@ -2306,7 +2300,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     await vi.waitFor(() => {
       expect(deletes).toEqual([id]);
     });
-    expect(pendingLandingDraftDeletesForHost(hostId, null)).toEqual([]);
+    expect(pendingLandingDraftDeletesForHost(hostId)).toEqual([]);
     expect(landingDraftIsRetired(id)).toBe(true);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
   });
@@ -2906,7 +2900,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         expect(retracts).toEqual([id]);
       });
       expect(
-        pendingLandingDraftDeletesForHost(PLACEMENT, null).find(
+        pendingLandingDraftDeletesForHost(PLACEMENT).find(
           (entry) => entry.draftId === id,
         ),
       ).toEqual({ draftId: id, retract: true });

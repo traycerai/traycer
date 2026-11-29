@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   browserAnnotationRecordSchema,
@@ -331,6 +331,42 @@ describe("canvas annotations without a native window identity", () => {
       EDITED,
     );
     expect(annotationIds()).toEqual(["browser-ann"]);
+  });
+
+  it("does not acknowledge a desktop return when its Canvas write is refused", async () => {
+    runAsWindow("returning-window");
+    const sidecar = composerCanvasAnnotationsKey("returning-window");
+    const realSetItem = Storage.prototype.setItem.bind(window.localStorage);
+    const refused = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (key === sidecar) throw new Error("storage unavailable");
+        realSetItem(key, value);
+      });
+    try {
+      expect(
+        installReturnedComposerDraft(
+          CHAT_ID,
+          TYPED,
+          { id: "send-1", records: [CANVAS] },
+          () => true,
+        ),
+      ).toEqual({ kind: "storage-failed" });
+      expect(persistedDraftRow().returnedSendId).toBe("send-1");
+      expect(window.localStorage.getItem(sidecar)).toBeNull();
+    } finally {
+      refused.mockRestore();
+    }
+    await relaunchAs("returning-window");
+    expect(
+      installReturnedComposerDraft(
+        CHAT_ID,
+        TYPED,
+        { id: "send-1", records: [CANVAS] },
+        () => true,
+      ),
+    ).toEqual({ kind: "storage-failed" });
+    expect(annotationIds()).toEqual([]);
   });
 
   it("an ordinary web tab keeps its card in session storage only, so a new tab does not see it", async () => {

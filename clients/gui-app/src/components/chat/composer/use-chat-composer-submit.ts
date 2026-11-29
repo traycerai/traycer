@@ -13,7 +13,10 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 
 import { useChatStore } from "@/stores/composer/chat-store";
-import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
+import {
+  composerReturnStillPending,
+  readComposerDraftSnapshot,
+} from "@/stores/composer/composer-draft-store";
 import { toast } from "sonner";
 
 import { appLogger } from "@/lib/logger";
@@ -444,6 +447,7 @@ export function useChatComposerSubmit(
   // one path can never miss the other.
   const submitBlocked = useCallback(
     (): boolean =>
+      composerReturnStillPending(taskId) ||
       composerSendRefusal({
         activeTurnStatus,
         hasPendingApprovals,
@@ -458,6 +462,7 @@ export function useChatComposerSubmit(
       hasPendingApprovals,
       imagesUnsupported,
       sendDisabled,
+      taskId,
       workspaceBlocked,
     ],
   );

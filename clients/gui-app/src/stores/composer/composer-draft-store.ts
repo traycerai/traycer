@@ -25,6 +25,10 @@ import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
 import { isMobileApp } from "@/lib/mobile-app";
 import {
+  pendingSandboxSendStillStored,
+  type PendingReturnBoxWrite,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
+import {
   persistWindowCanvasAnnotations,
   readWindowCanvasAnnotations,
   persistedCanvasAnnotationImageHashes,
@@ -382,6 +386,17 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         });
       },
       removeBrowserAnnotation: (chatId, annotationId) => {
+        const records = get().drafts[chatId]?.browserAnnotations;
+        if (
+          !isMobileApp() &&
+          records?.some(
+            (record) =>
+              record.annotationId === annotationId &&
+              record.source.kind === "canvas",
+          ) &&
+          composerReturnStillPending(chatId)
+        )
+          return;
         set((state) => {
           const current = ensureDraft(state.drafts, chatId);
           const next = current.browserAnnotations.filter(
@@ -421,6 +436,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         });
       },
       clearDraft: (chatId) => {
+        if (composerReturnStillPending(chatId)) return;
         // Sidecar first, document second: `replaceDraft` is the broadcast
         // (resetEpoch bump + host notify), and the sidecar wipe must already
         // be in the state that broadcast is observed against.
@@ -780,33 +796,83 @@ function readPersistedComposerBox(chatId: string): DraftState | undefined {
   const raw: unknown = JSON.parse(
     localStorage.getItem(persistKey(STORE_KEYS.composerDraft)) ?? "null",
   );
-  const saved =
-    isRecord(raw) && hasDraftMap(raw.state)
-      ? parsePersistedComposerDraft(chatId, raw.state.drafts[chatId], true)
-      : undefined;
-  return saved;
+  if (raw !== null && (!isRecord(raw) || !hasDraftMap(raw.state)))
+    throw new Error("Invalid stored composer drafts");
+  const state = isRecord(raw) && hasDraftMap(raw.state) ? raw.state : null;
+  const stored = state?.drafts[chatId];
+  const saved = parsePersistedComposerDraft(chatId, stored, true);
+  if (stored !== undefined && saved === undefined)
+    throw new Error("Invalid stored composer draft");
+  const canvas = readWindowCanvasAnnotations(
+    state?.mobileCanvasInDraft === true,
+  )[chatId];
+  return canvas?.length
+    ? {
+        ...(saved ?? EMPTY_COMPOSER_DRAFT),
+        browserAnnotations: [...(saved?.browserAnnotations ?? []), ...canvas],
+      }
+    : saved;
+}
+
+export function composerReturnStillPending(chatId: string): boolean {
+  const current =
+    useComposerDraftStore.getState().drafts[chatId]?.returnedSendId;
+  if (current !== undefined && pendingSandboxSendStillStored(current))
+    return true;
+  try {
+    const stored = readPersistedComposerBox(chatId)?.returnedSendId;
+    return stored !== undefined && pendingSandboxSendStillStored(stored);
+  } catch {
+    return current !== undefined;
+  }
+}
+
+interface ReturnedComposerDraft {
+  readonly id: string;
+  readonly records: ReadonlyArray<BrowserAnnotationRecord>;
+  readonly admitsBox?: boolean;
+  readonly write?: PendingReturnBoxWrite;
+}
+
+type ComposerReturnInstall =
+  | { readonly kind: "applied"; readonly revision: number }
+  | { readonly kind: "occupied" }
+  | { readonly kind: "storage-failed" };
+
+function hasReturnedComposerCards(
+  saved: DraftState,
+  records: ReadonlyArray<BrowserAnnotationRecord>,
+): boolean {
+  return records.every((record) =>
+    saved.browserAnnotations.some(
+      (stored) =>
+        stored.annotationId === record.annotationId &&
+        stored.imageHash === record.imageHash &&
+        stored.source.kind === record.source.kind,
+    ),
+  );
 }
 
 /** The returned text, cards and receipt share the phone's composer write. */
 export function installReturnedComposerDraft(
   chatId: string,
   content: JsonContent,
-  returned: {
-    readonly id: string;
-    readonly records: ReadonlyArray<BrowserAnnotationRecord>;
-    readonly admitsBox?: boolean;
-  },
+  returned: ReturnedComposerDraft,
   returnStillPending: (id: string) => boolean,
-):
-  | { readonly kind: "applied"; readonly revision: number }
-  | { readonly kind: "occupied" }
-  | { readonly kind: "storage-failed" } {
-  const { drafts } = useComposerDraftStore.getState();
-  const current = ensureDraft(drafts, chatId);
+): ComposerReturnInstall {
+  let saved: DraftState | undefined;
   try {
-    const saved = readPersistedComposerBox(chatId);
-    if (saved?.returnedSendId === returned.id)
-      return { kind: "applied", revision: saved.revision };
+    saved = readPersistedComposerBox(chatId);
+    if (saved?.returnedSendId === returned.id) {
+      // On desktop a committed box does not prove its separate Canvas write.
+      const sidecar = isMobileApp()
+        ? []
+        : returned.records.filter((record) => record.source.kind === "canvas");
+      return hasReturnedComposerCards(saved, sidecar)
+        ? { kind: "applied", revision: saved.revision }
+        : { kind: "storage-failed" };
+    }
+    if (returned.write?.replayOnly) return { kind: "storage-failed" };
     if (returned.admitsBox === false) return { kind: "occupied" };
     if (
       saved?.returnedSendId !== undefined &&
@@ -817,7 +883,20 @@ export function installReturnedComposerDraft(
   } catch {
     return { kind: "storage-failed" };
   }
-  if (composerBoxOccupied(current)) return { kind: "occupied" };
+  if (composerBoxOccupied(useComposerDraftStore.getState().drafts[chatId]))
+    return { kind: "occupied" };
+  return commitReturnedComposerDraft(chatId, content, returned, saved);
+}
+
+function commitReturnedComposerDraft(
+  chatId: string,
+  content: JsonContent,
+  returned: ReturnedComposerDraft,
+  saved: DraftState | undefined,
+): ComposerReturnInstall {
+  if (returned.write?.begin() === false) return { kind: "storage-failed" };
+  const { drafts } = useComposerDraftStore.getState();
+  const current = ensureDraft(drafts, chatId);
   let draftId: string;
   try {
     draftId = touchLocalComposerDraft(chatId, {
@@ -835,14 +914,38 @@ export function installReturnedComposerDraft(
     });
   } catch {
     try {
-      useComposerDraftStore.setState({ drafts });
+      if (
+        JSON.stringify(readPersistedComposerBox(chatId)) ===
+        JSON.stringify(saved)
+      ) {
+        try {
+          useComposerDraftStore.setState({ drafts });
+        } catch {
+          // The storage refusal can also refuse the unchanged snapshot.
+        }
+        returned.write?.refused();
+      }
     } catch {
-      // The previous snapshot is still on disk.
+      // Keep the pending write evidence if either copy is uncertain.
     }
     return { kind: "storage-failed" };
   }
-  notifyDraftLocalEdit(draftId);
-  return { kind: "applied", revision: current.revision + 1 };
+  try {
+    const committed = readPersistedComposerBox(chatId);
+    if (
+      committed?.returnedSendId !== returned.id ||
+      JSON.stringify(committed.content) !==
+        JSON.stringify(
+          stripBase64ImageNodesWithSelection(content, null).content,
+        ) ||
+      !hasReturnedComposerCards(committed, returned.records)
+    )
+      return { kind: "storage-failed" };
+    notifyDraftLocalEdit(draftId);
+    return { kind: "applied", revision: committed.revision };
+  } catch {
+    return { kind: "storage-failed" };
+  }
 }
 
 function touchLocalComposerDraft(
@@ -1010,6 +1113,12 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
   // the id it replaces.
   const before = ensureDraft(useComposerDraftStore.getState().drafts, chatId);
   if (
+    before.generation <= before.syncedGeneration &&
+    composerReturnStillPending(chatId) &&
+    JSON.stringify(before.content) !== JSON.stringify(document.portable.content)
+  )
+    return false;
+  if (
     before.draftId !== null &&
     before.draftId !== document.draftId &&
     document.supersedes !== before.draftId
@@ -1083,7 +1192,7 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
 
 export function applyComposerHostDelete(draftId: string): void {
   const chatId = findComposerChatIdByDraftId(draftId);
-  if (chatId === null) return;
+  if (chatId === null || composerReturnStillPending(chatId)) return;
   useComposerDraftStore.setState((state) => {
     const current = ensureDraft(state.drafts, chatId);
     return {

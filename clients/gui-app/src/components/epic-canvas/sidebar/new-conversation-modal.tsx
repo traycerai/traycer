@@ -170,6 +170,8 @@ import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
 import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
 import {
   sessionAnnotationImageAtoms,
+  resolveAnnotationImageAtoms,
+  appendAnnotationCropReferences,
   type AnnotationImageAtom,
 } from "@/lib/composer/annotation-image-atoms";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
@@ -262,6 +264,7 @@ import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-
 import {
   createEmptyNewConversationContent,
   useNewConversationModalStore,
+  taskBoxReturnStillPending,
   type NewConversationModalSeed,
 } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -378,6 +381,7 @@ function hostCreatesChatWithAnnotations(hostId: string): boolean {
 function annotationSidecarForCreate(
   epicId: string,
   hostId: string,
+  atoms: ReadonlyArray<AnnotationImageAtom> | null,
 ):
   | {
       readonly kind: "ready";
@@ -391,7 +395,6 @@ function annotationSidecarForCreate(
       kind: "refused",
       message: "Update the host to start a chat with this capture.",
     };
-  const atoms = sessionAnnotationImageAtoms(browserAnnotations);
   if (atoms === null)
     return {
       kind: "refused",
@@ -1711,6 +1714,7 @@ function ComputerNewConversationModalBody(
        * unresolved, and the two look identical from inside this function.
        */
       attachmentsByHash: boolean,
+      cropAtoms: ReadonlyArray<AnnotationImageAtom>,
     ) => {
       if (!canSubmit) return;
       // The document arrives as an argument now, but a surface with no editor
@@ -1754,7 +1758,11 @@ function ComputerNewConversationModalBody(
       const activeHostId = placementVerdict.hostId;
       // Before any write, like the placement check above: a refusal leaves the
       // draft and its cards exactly as the user left them.
-      const sidecar = annotationSidecarForCreate(epicId, activeHostId);
+      const sidecar = annotationSidecarForCreate(
+        epicId,
+        activeHostId,
+        cropAtoms,
+      );
       if (sidecar.kind === "refused") {
         raiseHostNotice({
           kind: "refused",
@@ -2176,7 +2184,7 @@ function ComputerNewConversationModalBody(
     // the shortcut, unlike a disabled button). If the condition then cleared
     // before resolution finished, the live check passed and the chat was
     // created from a keystroke the user had every reason to read as a no-op.
-    if (!canSubmit) return;
+    if (!canSubmit || taskBoxReturnStillPending(epicId)) return;
     if (sandboxAgentRefusal !== null) {
       raiseSendRefusal();
       return;
@@ -2192,9 +2200,10 @@ function ComputerNewConversationModalBody(
     // which is the case the by-hash upload below declines, so a create with
     // cards stays on the inline path and the host never probes a crop's hash
     // in its staging tier.
+    const sessionCrops = sessionAnnotationImageAtoms(browserAnnotations);
     const captured = appendImageAttachmentAtoms(
       editorContent,
-      sessionAnnotationImageAtoms(browserAnnotations) ?? [],
+      sessionCrops ?? [],
     );
     // A staged sandbox takes the send: the
     // message waits in this task, behind the setup line, until the agent the
@@ -2259,13 +2268,13 @@ function ComputerNewConversationModalBody(
       if (live === null) return [];
       return draftImageInliningNeeded(live.getJSON(), liveHostHeld());
     };
-    if (pending.length === 0) {
-      submitPreparedDraft(editorContent, false);
-      return;
-    }
     // One preparation at a time. A second Enter during resolution would
     // otherwise start a second create for the same draft.
     if (draftImagePrepFlight.current) return;
+    if (pending.length === 0 && sessionCrops !== null) {
+      submitPreparedDraft(editorContent, false, sessionCrops);
+      return;
+    }
     draftImagePrepFlight.current = true;
     const incarnation = editor.getEditorIncarnation();
     const holderId = `new-conversation-submit:${epicId}`;
@@ -2279,8 +2288,31 @@ function ComputerNewConversationModalBody(
     // memoization.
     void withHeldComposerContentImageRoots(
       holderId,
-      captured,
+      appendAnnotationCropReferences(captured, browserAnnotations),
       async () => {
+        const cropAtoms =
+          sessionCrops ??
+          (await resolveAnnotationImageAtoms(browserAnnotations));
+        if (readNewConversationAnnotations(epicId) !== browserAnnotations)
+          return;
+        if (cropAtoms === null) {
+          const failure = annotationSidecarForCreate(
+            epicId,
+            flightHostId ?? "",
+            null,
+          );
+          if (
+            failure.kind === "refused" &&
+            generation.stillCurrent() &&
+            editorRef.current?.getEditorIncarnation() === incarnation
+          )
+            raiseHostNotice({
+              kind: "refused",
+              message: failure.message,
+              action: null,
+            });
+          return;
+        }
         // `epic.createChat@1.2` MATERIALIZES from the host's own draft-blob
         // tier, so a digest this host confirms need not be inlined at all.
         // Uploaded first, before `prepareDraftImageInlining`, because the
@@ -2302,7 +2334,9 @@ function ComputerNewConversationModalBody(
         // confirmations under one id while validating them under another is the
         // one way this arm could hand the host a digest it never received.
         const byHashHostId = flightHostId;
-        const plan = planAttachmentsByHash(captured);
+        const plan = planAttachmentsByHash(
+          appendImageAttachmentAtoms(editorContent, cropAtoms),
+        );
         // THE SAME FOUR CONDITIONS THE LANDING COMPOSER GATES ON, and they are
         // spelled out here rather than inherited because the two create
         // surfaces must not drift: any failure lands on the inline path below,
@@ -2364,7 +2398,12 @@ function ComputerNewConversationModalBody(
             const live = editorRef.current;
             // No editor at all: there is nothing to send and nothing to
             // re-enter for. The only plain abort here.
-            if (live === null) return;
+            if (
+              live === null ||
+              taskBoxReturnStillPending(epicId) ||
+              readNewConversationAnnotations(epicId) !== browserAnnotations
+            )
+              return;
             // THE DRAFT MOVED UNDER THIS FLIGHT, by either of its two carriers.
             //
             // A different editor incarnation is a different document, and so is
@@ -2439,7 +2478,11 @@ function ComputerNewConversationModalBody(
             // means "this request carries hash-only nodes the host must
             // resolve", and reading it off `inlined` makes it impossible to
             // claim that of a document a late paste left fully inline.
-            submitPreparedDraftRef.current(inlined, wireHashes.length > 0);
+            submitPreparedDraftRef.current(
+              inlined,
+              wireHashes.length > 0,
+              cropAtoms,
+            );
           },
         });
       },

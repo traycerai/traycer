@@ -107,9 +107,10 @@ import { appendAnnotationCropReferences } from "@/lib/composer/annotation-image-
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
   wholeLandingDraft,
-  wholeDraftSourceWitness,
+  wholeDraftSubmissionIsSuppressed,
   settleAcceptedWholeDraftHandoff,
 } from "@/lib/drafts/save-unsent-whole-draft";
+import { submittedWholeDraftWitness } from "@/lib/drafts/landing-draft-retirement";
 import { sessionImageBytes } from "@/lib/composer/landing-image-store";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
@@ -1377,6 +1378,7 @@ export function useLandingComposerActions(
           runtime.store.getState().selection,
         );
       }
+      if (wholeDraftSubmissionIsSuppressed(draftId)) return false;
       const attempt = runtime.startSubmission(
         captureSubmissionPlacement(draftId),
         args.settled,
@@ -1390,7 +1392,7 @@ export function useLandingComposerActions(
         wholeDraftWitness:
           wholeDraft === undefined
             ? undefined
-            : wholeDraftSourceWitness(wholeDraft),
+            : submittedWholeDraftWitness(wholeDraft),
       };
 
       // The live editor content is hash-only (landing pastes hashes, never

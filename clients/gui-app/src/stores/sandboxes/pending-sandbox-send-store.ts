@@ -125,10 +125,21 @@ export interface PendingSandboxReturnIntent {
   readonly requestedAt?: number;
   readonly receipt?: PendingSandboxReturnReceipt | null;
   readonly savedLocally?: true;
+  readonly boxWriteStarted?: true;
   readonly save?: {
     readonly draftId: string;
     readonly head: DraftComposerHeadV11;
   };
+}
+
+type PendingReturnUpdate =
+  | { readonly kind: "rekey"; readonly sourceDraftId: string }
+  | { readonly kind: "box"; readonly started: boolean };
+
+export interface PendingReturnBoxWrite {
+  readonly replayOnly: boolean;
+  readonly begin: () => boolean;
+  readonly refused: () => void;
 }
 
 /**
@@ -194,6 +205,7 @@ interface PendingSandboxSendStoreState {
   readonly beginReturn: (
     id: string,
     intent: PendingSandboxReturnIntent,
+    update: PendingReturnUpdate | undefined,
   ) => boolean;
   readonly holdObservation: (
     id: string,
@@ -319,17 +331,6 @@ function unobservedCreatedSandbox(
     stage.createdSandboxId !== null
     ? { sandboxId: stage.createdSandboxId, rowSeen: false }
     : undefined;
-}
-
-/** A stale progress writer cannot erase a read already proved for this identity. */
-function sandboxPresenceForWrite(
-  send: PendingSandboxSend,
-): PendingSandboxPresence | undefined {
-  const stored = storedSandboxPresence(storedSend(send.id));
-  if (send.createdSandbox === undefined) return stored;
-  return stored?.sandboxId === send.createdSandbox.sandboxId && stored.rowSeen
-    ? stored
-    : send.createdSandbox;
 }
 
 /** Presence is owner metadata; failed persistence never authorizes absence. */
@@ -492,6 +493,32 @@ export function markPendingSandboxStageRowSeen(
   return usePendingSandboxSendStore
     .getState()
     .markSandboxRowSeen(id, sandboxId, observation);
+}
+
+function mergePendingReturn(
+  previous: PendingSandboxReturnIntent | undefined,
+  requested: PendingSandboxReturnIntent,
+  update: PendingReturnUpdate | undefined,
+): PendingSandboxReturnIntent | null {
+  if (previous === undefined) return update === undefined ? requested : null;
+  let save = previous.save ?? requested.save;
+  let boxWriteStarted = previous.boxWriteStarted;
+  if (update?.kind === "box")
+    boxWriteStarted = update.started ? true : undefined;
+  if (update?.kind === "rekey") {
+    if (
+      previous.save?.draftId !== update.sourceDraftId ||
+      requested.save?.head !== previous.save.head
+    )
+      return null;
+    save = requested.save;
+  }
+  return {
+    ...previous,
+    save,
+    savedLocally: previous.savedLocally ?? requested.savedLocally,
+    boxWriteStarted,
+  };
 }
 
 function pendingDecision(
@@ -780,7 +807,7 @@ export const usePendingSandboxSendStore =
               sends: { ...state.sends, [id]: { ...send, epicConfirmed: true } },
             };
           }),
-        beginReturn: (id, requested) => {
+        beginReturn: (id, requested, update) => {
           const { sends } = get();
           if (!Object.hasOwn(sends, id)) return false;
           const send = sends[id];
@@ -793,23 +820,12 @@ export const usePendingSandboxSendStore =
           )
             return false;
           const previous = send.returnRequested;
-          const intent =
-            previous === undefined
-              ? requested
-              : {
-                  ...previous,
-                  save: previous.save ?? requested.save,
-                  savedLocally: previous.savedLocally ?? requested.savedLocally,
-                };
+          const intent = mergePendingReturn(previous, requested, update);
+          if (intent === null) return false;
           const serialized = JSON.stringify(intent);
           const storedIntentMatches = () =>
             JSON.stringify(storedSend(id)?.returnRequested) === serialized;
-          if (
-            previous !== undefined &&
-            previous.save === intent.save &&
-            previous.savedLocally === intent.savedLocally &&
-            storedIntentMatches()
-          )
+          if (JSON.stringify(previous) === serialized && storedIntentMatches())
             return true;
           try {
             set({
@@ -1146,7 +1162,6 @@ export const usePendingSandboxSendStore =
               id,
               {
                 ...send,
-                createdSandbox: sandboxPresenceForWrite(send),
                 content: stripBase64ImageNodes(send.content),
               },
             ]),
