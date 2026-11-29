@@ -169,9 +169,13 @@ export async function flushAcceptedWholeDraftDeletes(
   const { client } = viewer;
   let scopeId = listedScopeId;
   for (const proof of pendingWholeDraftAcceptances(userId, draftId)) {
+    if (!viewer.current()) return;
     const expectedHeadSha256 = acceptedWholeDraftHead(proof.witness);
     const acceptedScopeId = acceptedWholeDraftScope(proof.witness);
-    if (expectedHeadSha256 === undefined) continue;
+    if (expectedHeadSha256 === undefined || acceptedScopeId === undefined) {
+      settleWholeDraftAcceptance(proof, "settled");
+      continue;
+    }
     try {
       await queryClient
         .getMutationCache()
@@ -184,11 +188,7 @@ export async function flushAcceptedWholeDraftDeletes(
               const listed = await client.request("drafts.list", {});
               scopeId = listed.scopeId ?? null;
             }
-            if (
-              scopeId === null ||
-              (acceptedScopeId !== undefined && scopeId !== acceptedScopeId)
-            )
-              return;
+            if (scopeId !== acceptedScopeId) return;
             const digest = await readCloudWholeDraftDigest({
               identity: {
                 taskId: scopeId,

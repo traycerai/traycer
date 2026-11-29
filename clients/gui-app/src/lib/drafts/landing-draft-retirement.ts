@@ -166,12 +166,7 @@ function wholeDraftScopeDiffers(
   scope: string | null | undefined,
   witness: string,
 ): boolean {
-  const acceptedScope = acceptedWholeDraftScope(witness);
-  return (
-    typeof scope === "string" &&
-    acceptedScope !== undefined &&
-    scope !== acceptedScope
-  );
+  return (scope ?? undefined) !== acceptedWholeDraftScope(witness);
 }
 
 export function acceptedWholeDraftHead(witness: string): string | undefined {
@@ -218,6 +213,7 @@ export function recordWholeDraftAcceptance(input: {
       witness,
       deleteState:
         input.localHeadDiffers === true ||
+        acceptedWholeDraftScope(witness) === undefined ||
         acceptedWholeDraftHead(witness) === undefined
           ? "settled"
           : "pending",

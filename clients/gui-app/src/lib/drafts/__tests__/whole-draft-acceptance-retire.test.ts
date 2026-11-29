@@ -15,6 +15,7 @@ import {
 } from "@traycer/protocol/persistence/draft/schemas";
 import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
 import { drainPoolDraftEdits } from "@/lib/drafts/pool-drafts";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   pendingWholeDraftAcceptances,
   recordWholeDraftAcceptance,
@@ -26,6 +27,7 @@ import {
   retireSentWholeDraft,
   flushAcceptedWholeDraftDeletes,
   wholeLandingDraft,
+  wholeDraftSubmissionIsSuppressed,
 } from "@/lib/drafts/save-unsent-whole-draft";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -117,7 +119,7 @@ async function headDigest(head: DraftComposerHeadV11): Promise<string> {
 
 async function installSource(
   head: DraftComposerHeadV11,
-  scopeId: string,
+  scopeId: string | undefined,
 ): Promise<boolean> {
   return useLandingDraftStore.getState().installLandingDraft({
     id: SOURCE_ID,
@@ -244,6 +246,33 @@ describe("an accepted send's whole source draft", () => {
       replacementScope,
     );
   });
+
+  it.each(["pending", "deleted"] as const)(
+    "does not apply a legacy %s receipt to the same head in a verified scope",
+    async (deleteState) => {
+      await mockCloudHead(FIRST_HEAD, false);
+      expect(await installSource(FIRST_HEAD, undefined)).toBe(true);
+      const key = `${persistKey(STORE_KEYS.landingDraftRetirement)}:accepted:${SOURCE_ID}:${ACTION}`;
+      localStorage.setItem(
+        key,
+        JSON.stringify({
+          draftId: SOURCE_ID,
+          userId: USER,
+          witness: sourceWitness(),
+          deleteState,
+        }),
+      );
+      expect(wholeDraftSubmissionIsSuppressed(SOURCE_ID)).toBe(true);
+      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+
+      await flushAcceptedWholeDraftDeletes(SOURCE_ID, SCOPE);
+      expect(deleteRequests()).toEqual([]);
+      expect(pendingWholeDraftAcceptances(USER, SOURCE_ID)).toEqual([]);
+      expect(wholeDraftWasDeleted(SOURCE_ID, USER, SCOPE)).toBe(false);
+      expect(await installSource(FIRST_HEAD, SCOPE)).toBe(true);
+      expect(wholeDraftSubmissionIsSuppressed(SOURCE_ID)).toBe(false);
+    },
+  );
 
   it("keeps a different cloud head visible and suppresses the exact accepted head after the edit", async () => {
     await mockCloudHead(EDITED_HEAD, false);
