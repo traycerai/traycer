@@ -1,9 +1,17 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import { ChatComposer } from "../chat-composer";
+import type { ProviderReauthReason } from "../use-provider-reauth-gate";
 
 /**
  * The selected toolbar profile reaches the picker hooks THROUGH `ChatComposer`.
@@ -22,6 +30,10 @@ import { ChatComposer } from "../chat-composer";
  */
 
 const captured = vi.hoisted(() => ({
+  reason: null as ProviderReauthReason | null,
+  publishRouting: (_routing: "policy" | "hold" | null): void => undefined,
+  policyEnabled: null as boolean | null,
+  sent: vi.fn(),
   calls: [] as Array<{
     readonly harnessId: string;
     readonly profileId: string | null;
@@ -130,7 +142,7 @@ vi.mock("../use-chat-composer-draft", () => ({
     initialContent: null,
     initialSelection: null,
     draftContent: { type: "doc", content: [{ type: "paragraph" }] },
-    draftHasText: false,
+    draftHasText: captured.reason !== null,
     draftHasImages: false,
     handleDocumentChange: () => undefined,
     handleSelectionChange: () => undefined,
@@ -175,16 +187,42 @@ vi.mock("@/hooks/composer/use-composer-pending-image-ingest", () => ({
 vi.mock("../use-composer-reingest-on-replacement", () => ({
   useComposerReingestOnReplacement: () => undefined,
 }));
-vi.mock("../use-provider-reauth-gate", () => ({
+vi.mock("../use-provider-reauth-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../use-provider-reauth-gate")>()),
   useProviderReauthGate: () => ({
-    signedOut: false,
-    providerId: null,
-    reason: null,
+    signedOut: captured.reason !== null,
+    providerId: "claude-code",
+    reason: captured.reason,
     state: null,
-    profileId: null,
-    profileLabel: null,
+    profileId: "profile-a",
+    profileLabel: "Work",
   }),
 }));
+vi.mock("@/hooks/providers/use-fallback-policy-query", () => ({
+  useFallbackPolicyForClient: () => ({
+    data:
+      captured.policyEnabled === null
+        ? undefined
+        : { policy: { enabled: captured.policyEnabled } },
+  }),
+}));
+vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
+  const { createStore } = await import("zustand");
+  const store = createStore<{
+    accountWait: null;
+    chat: { routing: "policy" | "hold" } | null;
+  }>(() => ({ accountWait: null, chat: null }));
+  captured.publishRouting = (routing) => {
+    store.setState({ chat: routing === null ? null : { routing } });
+  };
+  const handle = { store };
+  return {
+    ...(await importOriginal<
+      typeof import("@/lib/registries/chat-session-registry")
+    >()),
+    useExistingChatSessionHandle: () => handle,
+  };
+});
 vi.mock("../use-profile-eligibility-gate", () => ({
   useProfileEligibilityGate: () => ({
     disabled: false,
@@ -222,8 +260,14 @@ vi.mock("../use-task-profile-rate-limit-switch", () => ({
   }),
 }));
 vi.mock("../use-chat-composer-submit", () => ({
-  useChatComposerSubmit: () => ({
-    submitDraft: () => undefined,
+  useChatComposerSubmit: ({
+    sendDisabled,
+  }: {
+    readonly sendDisabled: boolean;
+  }) => ({
+    submitDraft: () => {
+      if (!sendDisabled) captured.sent();
+    },
     steerConflict: {
       open: false,
       onOpenChange: () => undefined,
@@ -253,10 +297,14 @@ vi.mock("@/components/onboarding/first-task-guide", () => ({
   FirstTaskChatGuide: () => null,
 }));
 vi.mock("../composer-attachment-drop-zone", () => ({
-  ComposerAttachmentDropZone: () => null,
+  ComposerAttachmentDropZone: ({
+    children,
+  }: {
+    readonly children: ReactNode;
+  }) => children,
 }));
 vi.mock("@/components/home/composer/composer-shell", () => ({
-  ComposerShell: () => null,
+  ComposerShell: ({ toolbar }: { readonly toolbar: ReactNode }) => toolbar,
 }));
 vi.mock("@/components/home/composer/composer-workspace-mode-row", () => ({
   ComposerWorkspaceRow: () => null,
@@ -268,7 +316,17 @@ vi.mock("../chat-composer-editor-slot", () => ({
   ChatComposerEditorSlot: () => null,
 }));
 vi.mock("../chat-composer-toolbar-slot", () => ({
-  ChatComposerToolbarSlot: () => null,
+  ChatComposerToolbarSlot: ({
+    canSubmit,
+    onSubmit,
+  }: {
+    readonly canSubmit: boolean;
+    readonly onSubmit: () => void;
+  }) => (
+    <button type="button" onClick={onSubmit} disabled={!canSubmit}>
+      Send
+    </button>
+  ),
 }));
 vi.mock("@/components/chat/segments/steer-settings-conflict-dialog", () => ({
   SteerSettingsConflictDialog: () => null,
@@ -277,6 +335,10 @@ vi.mock("@/components/chat/segments/steer-settings-conflict-dialog", () => ({
 afterEach(() => {
   cleanup();
   captured.calls = [];
+  captured.reason = null;
+  captured.publishRouting(null);
+  captured.policyEnabled = null;
+  captured.sent.mockClear();
 });
 
 function mountComposer() {
@@ -349,5 +411,36 @@ describe("ChatComposer forwards the selected toolbar profile to useComposerPicke
       profileId: "profile-b",
       isActive: true,
     });
+  });
+});
+
+describe("ChatComposer signed-out send", () => {
+  it("dispatches a signed-out send with a cold policy cache", () => {
+    captured.reason = "profile_unauthenticated";
+    captured.publishRouting("policy");
+    mountComposer();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(captured.sent).toHaveBeenCalledTimes(1);
+  });
+
+  it("dispatches before and after a held chat's routing projection arrives", () => {
+    captured.reason = "profile_unauthenticated";
+    captured.policyEnabled = true;
+    mountComposer();
+    const send = screen.getByRole("button", { name: "Send" });
+    fireEvent.click(send);
+    expect(captured.sent).toHaveBeenCalledTimes(1);
+
+    act(() => captured.publishRouting("hold"));
+    fireEvent.click(send);
+    expect(captured.sent).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a missing profile from dispatching", () => {
+    captured.reason = "profile_missing";
+    mountComposer();
+    const send = screen.getByRole("button", { name: "Send" });
+    fireEvent.click(send);
+    expect(captured.sent).not.toHaveBeenCalled();
   });
 });

@@ -123,6 +123,13 @@ function settingsProfileSelection(
   selectedProfileId: string | null,
 ): { readonly pin: ProfilePinResolution; readonly profile: ProviderProfile } {
   const pin = resolveProfilePin(profiles, removedProfiles, selectedProfileId);
+  if (pin.kind === "terminal") {
+    const matched = profiles.find(
+      (profile) => profile.terminalOnThisComputer === true,
+    );
+    if (matched !== undefined)
+      return { pin: { kind: "row", profile: matched }, profile: matched };
+  }
   return pin.kind === "row"
     ? { pin, profile: pin.profile }
     : { pin: { kind: "unknown" }, profile: profiles[0] };

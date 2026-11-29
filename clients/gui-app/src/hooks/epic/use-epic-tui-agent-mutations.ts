@@ -139,6 +139,18 @@ function useEpicDeleteTuiAgentMutation(
         // stand-in's `applied` means authority had moved to it, and a
         // `requested` answer names the owner it filed for (`enactedOwnerHostId`).
         const ownerHostId = enactedOwnerHostId(data, ctx);
+        // Refresh both the routed and the visible lists, including a refusal
+        // when the cached row and the host disagree about the record.
+        for (const hostId of new Set([
+          ctx.hostId,
+          ownerHostId,
+          ctx.viewerHostId,
+          ctx.servingHostId,
+          getOpenEpicRegistry().peek(variables.epicId)?.hostId ?? null,
+        ])) {
+          invalidateEpicTuiAgentRecords(queryClient, hostId);
+        }
+        if (!data.deleted) return;
         // Hook callbacks survive the row unmounting before the response arrives.
         if (ownerHostId !== null) {
           useEpicCanvasStore
@@ -149,19 +161,6 @@ function useEpicDeleteTuiAgentMutation(
               ownerHostId,
               "terminal-agent",
             );
-        }
-        // The deletion is a registry fact on a migrated host; without this the
-        // row would linger in the tree until the next poll tick. The visible
-        // session may have been replaced while the write travelled, and its
-        // list fetched before the delete committed.
-        for (const hostId of new Set([
-          ctx.hostId,
-          ownerHostId,
-          ctx.viewerHostId,
-          ctx.servingHostId,
-          getOpenEpicRegistry().peek(variables.epicId)?.hostId ?? null,
-        ])) {
-          invalidateEpicTuiAgentRecords(queryClient, hostId);
         }
         // Only an applied delete stopped the agent: a requested one deleted
         // the cloud row, and the agent runs until its owner is back.

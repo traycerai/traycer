@@ -161,8 +161,7 @@ vi.mock("@/lib/epics/agent-subtree-delete", async (importOriginal) => {
 });
 
 vi.mock("@/lib/epics/prepare-agent-delete", () => ({
-  prepareAgentDelete: (_handle: unknown, id: string) =>
-    deletionRuntime.prepare(id),
+  prepareAgentDelete: (id: string) => deletionRuntime.prepare(id),
 }));
 
 const queryClient = new QueryClient({
