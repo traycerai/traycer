@@ -711,13 +711,20 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
       sandboxSetupProposal: sandboxSetupProposalStamp,
     });
 
+    // A peer that already holds the start completes that row by its blockId,
+    // so the projection may drop the stamp and nothing else.
+    const unstampedEvent = Object.fromEntries(
+      Object.entries(structuredClone(liveFrame.event)).filter(
+        ([key]) => key !== "sandboxSetupProposal",
+      ),
+    );
     const projected = projectChatServerFrameForVersion(liveFrame, CHAT_V147);
     expect(projected.kind).toBe("blockDelta");
     const projectedEvent = z
       .object({ event: z.record(z.string(), z.unknown()) })
       .passthrough()
       .parse(projected).event;
-    expect(Object.hasOwn(projectedEvent, "sandboxSetupProposal")).toBe(false);
+    expect(projectedEvent).toStrictEqual(unstampedEvent);
 
     const legacyFrame = chatSubscribeV147.serverFrameSchema.parse(projected);
     if (legacyFrame.kind !== "blockDelta") {
