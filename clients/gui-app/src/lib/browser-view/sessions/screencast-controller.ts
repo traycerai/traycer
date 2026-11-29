@@ -48,6 +48,23 @@ const WHEEL_LINE_HEIGHT_PX = 16;
  */
 const TOUCH_SCROLL_SLOP_PX = 8;
 
+/** Text held while control is requested; a grant that never comes drops it. */
+const PENDING_TEXT_LIMIT = 4096;
+
+/** Keys that change another key's meaning and type nothing by themselves. */
+const MODIFIER_KEYS: ReadonlySet<string> = new Set([
+  "Alt",
+  "AltGraph",
+  "CapsLock",
+  "Control",
+  "Fn",
+  "FnLock",
+  "Hyper",
+  "Meta",
+  "Shift",
+  "Super",
+]);
+
 export type ScreencastDialog = Extract<
   BrowserScreencastServerFrame,
   { readonly kind: "dialogOpened" }
@@ -357,6 +374,7 @@ export function createScreencastController(options: {
   let suppressPointerId: number | null = null;
   let pointerClickCount: PointerClickCount | null = null;
   let pendingNav: ScreencastNavInput[] = [];
+  let pendingText = "";
   const acceptedPointerDowns = new Map<
     ScreencastPointerInput["button"],
     ScreencastPointerInput
@@ -501,6 +519,7 @@ export function createScreencastController(options: {
     activeTouch = null;
     pendingTouchGestures = [];
     pendingNav = [];
+    pendingText = "";
     forwardedKeyDowns.clear();
     claimedLocalCodes.clear();
     suppressPointerId = null;
@@ -671,6 +690,26 @@ export function createScreencastController(options: {
     const pending = pendingNav;
     pendingNav = [];
     for (const frame of pending) sendInput(frame);
+    const text = pendingText;
+    pendingText = "";
+    if (text !== "") sendInput({ kind: "insertText", text });
+  };
+
+  /**
+   * Text the person committed into the IME input. Typing into the tab is
+   * reaching for it, as a press is, so a tile without control asks for it
+   * and holds the text until the grant: focus left here by another device
+   * taking control, or by the window handing it back, has nothing else to
+   * re-arm it. A refused or lost arm drops the held text with the rest of
+   * the transient input.
+   */
+  const commitText = (text: string): void => {
+    if (activeArmEpoch !== null) {
+      sendInput({ kind: "insertText", text });
+      return;
+    }
+    pendingText = (pendingText + text).slice(0, PENDING_TEXT_LIMIT);
+    armForGesture();
   };
 
   const requestNav = (frame: ScreencastNavInput): void => {
@@ -1087,10 +1126,14 @@ export function createScreencastController(options: {
     if (activeDialog !== null) return;
     if (event.nativeEvent.isComposing || composing) return;
     if (activeArmEpoch === null) {
-      // Typing into the tab is reaching for it, as a press is, so ask for
-      // control. Focus left here by another device taking control, or by the
-      // window handing it back, has nothing else to re-arm it. This key itself
-      // goes nowhere; the ones after the grant reach the page.
+      // A bare modifier, or a Ctrl or Cmd chord, is the start of an app
+      // shortcut rather than typing, and claims nothing. Any other key asks
+      // for control (see `commitText`). It is not cancelled, so a printable
+      // key's text arrives as `input` and is held until the grant; a key
+      // that types nothing, such as Enter, goes nowhere until then.
+      const altGraph = event.getModifierState("AltGraph");
+      if (MODIFIER_KEYS.has(event.key)) return;
+      if ((event.ctrlKey || event.metaKey) && !altGraph) return;
       armForGesture();
       return;
     }
@@ -1408,14 +1451,15 @@ export function createScreencastController(options: {
       onCompositionStart: () => {
         composing = true;
         listeners.onComposingChange(true);
+        // Composing is typing into the tab: ask for control now, so the grant
+        // is usually back before the text is committed.
+        if (activeArmEpoch === null) armForGesture();
       },
       onCompositionEnd: (event) => {
         composing = false;
         listeners.onComposingChange(false);
         event.currentTarget.value = "";
-        if (event.data !== "") {
-          sendInput({ kind: "insertText", text: event.data });
-        }
+        if (event.data !== "") commitText(event.data);
       },
       onInput: (event) => {
         if (composing) return;
@@ -1431,7 +1475,7 @@ export function createScreencastController(options: {
         if (!(native instanceof InputEvent)) return;
         if (native.inputType !== "insertText") return;
         if (native.data === null || native.data === "") return;
-        sendInput({ kind: "insertText", text: native.data });
+        commitText(native.data);
       },
     },
   };

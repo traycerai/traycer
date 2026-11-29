@@ -137,6 +137,64 @@ function armPeekTile(stream: FakeStreamSession): void {
   });
 }
 
+function renderStreamTile(): FakeStreamSession {
+  renderPeekTile(
+    <BrowserPeekTile
+      scope={{ kind: "epic", epicId: "epic-1" }}
+      visible={hookState.visible}
+      onConvertToPip={() => {}}
+      onRequestNewTab={null}
+      onRequestCloseTab={null}
+      node={PEEK_NODE}
+      completeMeans="ended"
+    />,
+  );
+  return liveStream();
+}
+
+function imeInput(): HTMLInputElement {
+  const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+  if (!(ime instanceof HTMLInputElement)) {
+    throw new Error("expected the browser IME input");
+  }
+  return ime;
+}
+
+function emitArmed(stream: FakeStreamSession, armEpoch: number): void {
+  act(() => {
+    stream.emit({ kind: "armed", hasBinaryPayload: false, armEpoch }, null);
+  });
+}
+
+function emitRevoked(
+  stream: FakeStreamSession,
+  armEpoch: number,
+  cause: "denied" | "stolen" | "disarmed",
+): void {
+  act(() => {
+    stream.emit(
+      { kind: "revoked", hasBinaryPayload: false, armEpoch, cause },
+      null,
+    );
+  });
+}
+
+/** Armed once, then revoked, so the IME keeps focus and nothing is in flight. */
+function focusedUnarmedIme(): {
+  readonly stream: FakeStreamSession;
+  readonly ime: HTMLInputElement;
+} {
+  const stream = renderStreamTile();
+  armPeekTile(stream);
+  const ime = imeInput();
+  emitRevoked(stream, 1, "stolen");
+  return { stream, ime };
+}
+
+function armFrame(armEpoch: number): Record<string, unknown> {
+  return { kind: "arm", hasBinaryPayload: false, armEpoch };
+}
+
 /** jsdom's `InputEvent` honors `inputType` and `data`. `fireEvent.input` does not: it builds a plain `Event`. */
 function imeInsertEvent(
   inputType: "insertText" | "insertReplacementText",
@@ -1101,61 +1159,137 @@ describe("BrowserPeekTile", () => {
     expect(insertTextFrames(stream)).toEqual([]);
   });
 
-  it("arms on the first key after a restore left the IME focused and unarmed, and drops that key", () => {
-    renderPeekTile(
-      <BrowserPeekTile
-        scope={{ kind: "epic", epicId: "epic-1" }}
-        visible={hookState.visible}
-        onConvertToPip={() => {}}
-        onRequestNewTab={null}
-        onRequestCloseTab={null}
-        node={PEEK_NODE}
-        completeMeans="ended"
-      />,
-    );
-    const stream = liveStream();
+  it("holds printable text typed before the grant and drops Enter", () => {
+    const stream = renderStreamTile();
     armPeekTile(stream);
-    const ime = screen.getByRole("textbox", { name: "Browser IME input" });
-    act(() => {
-      stream.emit(
-        {
-          kind: "revoked",
-          hasBinaryPayload: false,
-          armEpoch: 1,
-          cause: "stolen",
-        },
-        null,
-      );
-    });
+    const ime = imeInput();
+    emitRevoked(stream, 1, "stolen");
     recordWindowRestore(ime);
     fireEvent.focus(ime);
-    expect(framesOfKind(stream, "arm")).toEqual([
-      { kind: "arm", hasBinaryPayload: false, armEpoch: 1 },
-    ]);
+    expect(framesOfKind(stream, "arm")).toEqual([armFrame(1)]);
     expect(framesOfKind(stream, "keyboard")).toEqual([]);
 
     fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
-    expect(framesOfKind(stream, "arm")).toEqual([
-      { kind: "arm", hasBinaryPayload: false, armEpoch: 1 },
-      { kind: "arm", hasBinaryPayload: false, armEpoch: 2 },
+    fireEvent(ime, imeInsertEvent("insertText", "a"));
+    fireEvent.keyDown(ime, { key: "b", code: "KeyB" });
+    fireEvent(ime, imeInsertEvent("insertText", "b"));
+    fireEvent.keyDown(ime, { key: "Enter", code: "Enter" });
+
+    expect(framesOfKind(stream, "arm")).toEqual([armFrame(1), armFrame(2)]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+    expect(insertTextFrames(stream)).toEqual([]);
+
+    emitArmed(stream, 2);
+    expect(insertTextFrames(stream)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        hasBinaryPayload: false,
+        armEpoch: 2,
+        seq: 0,
+        text: "ab",
+      }),
     ]);
     expect(framesOfKind(stream, "keyboard")).toEqual([]);
 
-    fireEvent.keyDown(ime, { key: "b", code: "KeyB" });
-    expect(framesOfKind(stream, "arm")).toHaveLength(2);
-    expect(framesOfKind(stream, "keyboard")).toEqual([]);
-
-    act(() => {
-      stream.emit(
-        { kind: "armed", hasBinaryPayload: false, armEpoch: 2 },
-        null,
-      );
-    });
     fireEvent.keyDown(ime, { key: "c", code: "KeyC" });
     expect(framesOfKind(stream, "keyboard")).toEqual([
       expect.objectContaining({ type: "rawKeyDown", key: "c", code: "KeyC" }),
       expect.objectContaining({ type: "char", key: "c", code: "KeyC" }),
     ]);
+  });
+
+  it("arms on composition end and on soft-keyboard text, then delivers that text after the grant", () => {
+    const { stream, ime } = focusedUnarmedIme();
+    expect(document.activeElement).toBe(ime);
+
+    fireEvent.compositionEnd(ime, { data: "ok" });
+    expect(framesOfKind(stream, "arm")).toEqual([armFrame(1), armFrame(2)]);
+    expect(insertTextFrames(stream)).toEqual([]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+
+    emitArmed(stream, 2);
+    expect(insertTextFrames(stream)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        hasBinaryPayload: false,
+        armEpoch: 2,
+        seq: 0,
+        text: "ok",
+      }),
+    ]);
+
+    emitRevoked(stream, 2, "stolen");
+    fireEvent(ime, imeInsertEvent("insertText", " "));
+    expect(framesOfKind(stream, "arm")).toEqual([
+      armFrame(1),
+      armFrame(2),
+      armFrame(3),
+    ]);
+    expect(insertTextFrames(stream)).toEqual([
+      expect.objectContaining({ text: "ok" }),
+    ]);
+
+    emitArmed(stream, 3);
+    expect(insertTextFrames(stream)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        hasBinaryPayload: false,
+        armEpoch: 2,
+        text: "ok",
+      }),
+      expect.objectContaining({
+        kind: "insertText",
+        hasBinaryPayload: false,
+        armEpoch: 3,
+        seq: 0,
+        text: " ",
+      }),
+    ]);
+  });
+
+  it("does not arm an unarmed IME for a bare modifier or a mod chord", () => {
+    const { stream, ime } = focusedUnarmedIme();
+
+    fireEvent.keyDown(ime, { key: "Shift", code: "ShiftLeft" });
+    fireEvent.keyDown(ime, { key: "Meta", code: "MetaLeft" });
+    fireEvent.keyDown(ime, {
+      key: "k",
+      code: "KeyK",
+      metaKey: true,
+      ctrlKey: false,
+    });
+    fireEvent.keyDown(ime, {
+      key: "k",
+      code: "KeyK",
+      metaKey: false,
+      ctrlKey: true,
+    });
+
+    expect(framesOfKind(stream, "arm")).toEqual([armFrame(1)]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+  });
+
+  it("drops held text when the arm is revoked and sends none of it on a later arm", () => {
+    for (const cause of ["denied", "stolen"] as const) {
+      cleanup();
+      const { stream, ime } = focusedUnarmedIme();
+      fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+      fireEvent(ime, imeInsertEvent("insertText", "ab"));
+      expect(insertTextFrames(stream)).toEqual([]);
+
+      emitRevoked(stream, 2, cause);
+      expect(insertTextFrames(stream)).toEqual([]);
+      expect(framesOfKind(stream, "keyboard")).toEqual([]);
+
+      fireEvent.keyDown(ime, { key: "Enter", code: "Enter" });
+      expect(framesOfKind(stream, "arm")).toEqual([
+        armFrame(1),
+        armFrame(2),
+        armFrame(3),
+      ]);
+      emitArmed(stream, 3);
+      expect(insertTextFrames(stream)).toEqual([]);
+    }
   });
 
   it("does not keep a screencast subscription while the tile is hidden", () => {

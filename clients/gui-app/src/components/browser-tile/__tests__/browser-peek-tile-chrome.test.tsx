@@ -26,7 +26,6 @@ import {
   useScreencastArmedStore,
 } from "@/stores/screencast-armed-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
-import type { OpenSettingsModalOpts } from "@/stores/tabs/system-overlay-types";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 
 const toast = vi.hoisted(() => vi.fn());
@@ -150,9 +149,11 @@ function historyRouter(): KeybindingRouterSource {
   };
 }
 
-function historyChord(): KeyboardEventInit {
-  if (isMac()) return { code: "KeyY", key: "y", metaKey: true, ctrlKey: false };
-  return { code: "KeyY", key: "y", metaKey: false, ctrlKey: true };
+function settingsChord(): KeyboardEventInit {
+  if (isMac()) {
+    return { code: "Comma", key: ",", metaKey: true, ctrlKey: false };
+  }
+  return { code: "Comma", key: ",", metaKey: false, ctrlKey: true };
 }
 
 function dispatchChord(target: HTMLElement, init: KeyboardEventInit): void {
@@ -244,11 +245,11 @@ describe("BrowserPeekTile toolbar chrome", () => {
   it("fires a bound app chord from the address field and skips it from the armed IME", async () => {
     window.localStorage.clear();
     useKeybindingStore.setState({ bindings: getDefaultBindings() });
-    const openHistory = vi.fn();
+    const openSettings = vi.fn();
     setSystemTabModalApi({
       active: null,
-      openSettings: (_opts: OpenSettingsModalOpts) => undefined,
-      openHistory,
+      openSettings,
+      openHistory: () => undefined,
       close: () => undefined,
       setSection: (_section: SettingsSectionId) => undefined,
       promoteToTab: () => undefined,
@@ -272,17 +273,17 @@ describe("BrowserPeekTile toolbar chrome", () => {
       armPeekTile(stream);
       await flushMacrotask();
       expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
-      expect(getDefaultBindings()["app.history.open"]).toBe("mod+y");
+      expect(getDefaultBindings()["app.settings.open"]).toBe("mod+,");
 
-      const chord = historyChord();
+      const chord = settingsChord();
       dispatchChord(addressInput(), chord);
-      expect(openHistory).toHaveBeenCalledTimes(1);
+      expect(openSettings).toHaveBeenCalledTimes(1);
 
       dispatchChord(
         screen.getByRole("textbox", { name: "Browser IME input" }),
         chord,
       );
-      expect(openHistory).toHaveBeenCalledTimes(1);
+      expect(openSettings).toHaveBeenCalledTimes(1);
     } finally {
       setSystemTabModalApi(null);
     }
