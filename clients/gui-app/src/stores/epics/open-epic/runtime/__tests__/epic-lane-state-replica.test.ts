@@ -25,6 +25,7 @@ import type {
 import type { RecordChange } from "@traycer-clients/shared/replica-runtime";
 import {
   ARTIFACT_TOMBSTONE_REMOVE_REASON,
+  COMMENT_THREAD_REMOVE_REASON,
   EPIC_META_ROW_ID,
   EPIC_STATE_LANE_ID,
   ROLE_CLAIMS_ROW_ID,
@@ -475,6 +476,134 @@ describe("epic.state.subscribe read model - row rules", () => {
     expect(Object.hasOwn(byArtifactId, "a")).toBe(false);
     expect(selectLaneCommentThreads(byArtifactId, "a")).toBeNull();
     expect(selectLaneCommentThreads(byArtifactId, "never-seen")).toBeNull();
+  });
+
+  it("keeps a comment-only room authoritative empty after its last removal until an artifact tombstone", () => {
+    const { replica } = newReplica();
+    const snapshot = parseSnapshotFrame({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      authorityEpoch: EPOCH,
+      basis: "cold",
+      position: 1,
+      reconciledWithCloud: true,
+      artifactRecords: [],
+      deletedArtifacts: [],
+      commentThreads: [
+        {
+          artifactId: "a",
+          threadId: "t-1",
+          resolved: false,
+          createdAt: 5,
+          comments: [],
+          data: { createdByUserId: "user-a" },
+          revision: 1,
+        },
+      ],
+      roleClaims: { revision: 1, claims: [] },
+      epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 10 } },
+    });
+    const thread = snapshot.commentThreads[0];
+    replica.apply(
+      snapshotEvent({
+        rows: [
+          {
+            rowId: commentThreadRowId(thread.artifactId, thread.threadId),
+            revision: thread.revision,
+            row: { kind: "comment-thread", record: thread },
+          },
+          ...metaRows({ title: "Epic", updatedAt: 10, revision: 1 }),
+        ],
+        position: 1,
+        epoch: EPOCH,
+        trust: "reconciled-with-cloud",
+        cause: "initial",
+      }),
+    );
+    expect(
+      selectLaneCommentThreads(
+        replica.slices().commentThreads.byArtifactId,
+        "a",
+      ),
+    ).toHaveLength(1);
+
+    const removalFrame = parseDeltaFrame({
+      kind: "delta",
+      hasBinaryPayload: false,
+      authorityEpoch: EPOCH,
+      seq: 2,
+      artifactUpserts: [],
+      artifactTombstones: [],
+      commentThreadUpserts: [],
+      commentThreadRemovals: [
+        { artifactId: "a", threadId: "t-1", revision: 2 },
+      ],
+      roleClaims: null,
+      epicMeta: null,
+    });
+    const removal = removalFrame.commentThreadRemovals[0];
+    replica.apply({
+      kind: "record-transaction",
+      cursor: cursorAt(2, EPOCH),
+      changes: [
+        {
+          kind: "remove",
+          rowId: commentThreadRowId(removal.artifactId, removal.threadId),
+          revision: removal.revision,
+          reason: COMMENT_THREAD_REMOVE_REASON,
+        },
+      ],
+      barrier: null,
+    });
+    const afterLastThread = replica.slices().commentThreads.byArtifactId;
+    expect(Object.hasOwn(afterLastThread, "a")).toBe(true);
+    expect(selectLaneCommentThreads(afterLastThread, "a")).toEqual([]);
+
+    const tombstoneFrame = parseDeltaFrame({
+      kind: "delta",
+      hasBinaryPayload: false,
+      authorityEpoch: EPOCH,
+      seq: 3,
+      artifactUpserts: [],
+      artifactTombstones: [
+        {
+          kind: "spec",
+          id: "a",
+          title: "Deleted artifact",
+          deletedAt: "2026-01-01T00:00:00.000Z",
+          revision: 3,
+        },
+      ],
+      commentThreadUpserts: [],
+      commentThreadRemovals: [],
+      roleClaims: null,
+      epicMeta: null,
+    });
+    const tombstone = tombstoneFrame.artifactTombstones[0];
+    replica.apply({
+      kind: "record-transaction",
+      cursor: cursorAt(3, EPOCH),
+      changes: [
+        {
+          kind: "remove",
+          rowId: artifactRowId("a"),
+          revision: tombstone.revision,
+          reason: ARTIFACT_TOMBSTONE_REMOVE_REASON,
+        },
+        {
+          kind: "upsert",
+          row: {
+            rowId: artifactTombstoneRowId("a"),
+            revision: tombstone.revision,
+            row: { kind: "artifact-tombstone", record: tombstone },
+          },
+        },
+      ],
+      barrier: null,
+    });
+    expect(
+      Object.hasOwn(replica.slices().commentThreads.byArtifactId, "a"),
+    ).toBe(false);
   });
 
   it("says nothing about an artifact the lane has never seen", () => {

@@ -218,21 +218,21 @@ function applied(cursor: LaneCursor | null): ReplicaApplyOutcome {
 }
 
 /**
- * An artifact row alone does not say its comment room was read. A room that
- * has sent threads stays authoritative empty after its last thread is removed.
+ * Comment rooms can speak independently of the artifact projection. A room
+ * that has sent threads stays known until an artifact tombstone or reset.
  */
 function projectCommentThreads(
   threadsByArtifactId: Record<string, CommentThreadWire[]>,
-  artifactIds: readonly string[],
+  deletedArtifactIds: readonly string[],
   previous: CommentThreadsSlice,
 ): CommentThreadsSlice {
-  for (const artifactId of artifactIds) {
-    if (
-      Object.hasOwn(previous.byArtifactId, artifactId) &&
-      !Object.hasOwn(threadsByArtifactId, artifactId)
-    ) {
+  for (const artifactId of Object.keys(previous.byArtifactId)) {
+    if (!Object.hasOwn(threadsByArtifactId, artifactId)) {
       threadsByArtifactId[artifactId] = [];
     }
+  }
+  for (const artifactId of deletedArtifactIds) {
+    delete threadsByArtifactId[artifactId];
   }
   if (Object.keys(threadsByArtifactId).length === 0) {
     return EMPTY_COMMENT_THREADS_SLICE;
@@ -444,7 +444,7 @@ function buildLaneSlices(
     roleClaims,
     commentThreads: projectCommentThreads(
       threadsByArtifactId,
-      artifactIds,
+      deletedIds,
       previousThreads,
     ),
   };
@@ -476,6 +476,7 @@ export function createEpicLaneStateReplica(
   sources: EpicLaneStateReplicaSources,
 ): EpicLaneStateReplica {
   const { getCurrentUserId, isDisposed, onChanged } = sources;
+  let resetting = false;
 
   const table: RecordTable<HeldLaneRow, EpicLaneStateSlices> =
     createRecordTable(
@@ -515,7 +516,12 @@ export function createEpicLaneStateReplica(
          */
         recency: null,
         buildSlice: (visibleRows) =>
-          buildLaneSlices(visibleRows, table.current().commentThreads),
+          buildLaneSlices(
+            visibleRows,
+            resetting
+              ? EMPTY_COMMENT_THREADS_SLICE
+              : table.current().commentThreads,
+          ),
         slicesEq: laneSlicesEq,
         emptySlice: EMPTY_LANE_STATE_SLICES,
       },
@@ -712,7 +718,12 @@ export function createEpicLaneStateReplica(
       // filter, and here it is being handed the empty set anyway, but a later
       // reader must not have to know that to see this is right.
       if (replacesThePositionSpace(cause)) table.forgetRetractions();
-      table.applySnapshot([], table.ingestSeq());
+      resetting = true;
+      try {
+        table.applySnapshot([], table.ingestSeq());
+      } finally {
+        resetting = false;
+      }
       sources.onRetainedRowsChanged?.(table.retainedRowSize());
       onChanged();
     },

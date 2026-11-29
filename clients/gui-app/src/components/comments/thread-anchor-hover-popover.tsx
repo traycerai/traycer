@@ -139,20 +139,14 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
       laneDroppedAt,
       pollThreads:
         threadsQuery.data === undefined ? null : threadsQuery.data.threads,
-      pollUpdatedAt:
-        threadsQuery.dataUpdatedAt === 0 ? null : threadsQuery.dataUpdatedAt,
+      pollRequestedAt: threadsQuery.data?.requestedAt ?? null,
     });
     if (threads === null) return map;
     for (const thread of threads) {
       map.set(thread.threadId, thread);
     }
     return map;
-  }, [
-    laneDroppedAt,
-    laneThreads,
-    threadsQuery.data,
-    threadsQuery.dataUpdatedAt,
-  ]);
+  }, [laneDroppedAt, laneThreads, threadsQuery.data]);
 
   const cancelTimers = useCallback(() => {
     if (showTimerRef.current !== null) {

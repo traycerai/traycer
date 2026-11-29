@@ -220,9 +220,8 @@ export function useEpicLaneCommentThreadsDroppedAt(): number | null {
  * deleted thread came back - a resurrection produced by a transport event, on
  * a surface where nothing had changed.
  *
- * So a retained lane keeps precedence until the poll has answered SINCE the
- * drop - and the poll has to be able to answer, which is what this rule's
- * first version got wrong. It justified having no lane-triggered refetch by
+ * Retained rows keep precedence until a read issued after the drop has
+ * answered. The first version justified having no lane-triggered refetch by
  * saying the query "already refetches on window focus and after its stale
  * window". The second half was never true: `staleTime` marks data stale, it
  * does not SCHEDULE a request, and a lane-status transition invalidates
@@ -234,8 +233,7 @@ export function useEpicLaneCommentThreadsDroppedAt(): number | null {
  * The lane's liveness now reaches the query, which polls while the lane is
  * down - see `commentThreadsShouldPoll` in `use-epic-comment-threads.ts`.
  * Retention is unchanged and still deliberate: the rows on screen remain the
- * last thing the lane said, and they hold precedence until a poll genuinely
- * answers later. What changed is that "later" is now bounded.
+ * last thing the lane said until a post-drop read answers.
  *
  * Pure, and shared by every comment surface, so the sidebar, the hover preview
  * and the tile's decoration layer can never disagree about which threads exist
@@ -250,24 +248,25 @@ export function resolveArtifactCommentThreads(args: {
    */
   readonly laneDroppedAt: number | null;
   /**
-   * When the poll last answered - TanStack's `dataUpdatedAt` - or `null` when
-   * it never has. Compared against {@link laneDroppedAt}, so both must come
-   * from the same clock; both are `Date.now()` in this renderer.
+   * When the read that supplied this poll result was dispatched. A result
+   * without a dispatch timestamp cannot supersede retained records.
    */
-  readonly pollUpdatedAt: number | null;
+  readonly pollRequestedAt: number | null;
 }): ArtifactCommentThreads {
-  const { laneThreads, pollThreads, laneDroppedAt, pollUpdatedAt } = args;
+  const { laneThreads, pollThreads, laneDroppedAt, pollRequestedAt } = args;
   if (laneThreads !== null && laneDroppedAt === null) {
     return { threads: laneThreads, source: "state-lane" };
   }
-  // Strictly after, so a poll that answered in the same millisecond as the
-  // drop does not count: the lane's last frame is the later fact at that tie,
-  // and the retention default is the safe side of it.
-  const pollAnsweredAfterDrop =
-    pollUpdatedAt !== null &&
+  // A late answer can contain an older snapshot. Only a read dispatched
+  // strictly after the drop can supersede the retained lane.
+  const pollRequestedAfterDrop =
+    pollRequestedAt !== null &&
     laneDroppedAt !== null &&
-    pollUpdatedAt > laneDroppedAt;
-  if (pollThreads !== null && (laneThreads === null || pollAnsweredAfterDrop)) {
+    pollRequestedAt > laneDroppedAt;
+  if (
+    pollThreads !== null &&
+    (laneThreads === null || pollRequestedAfterDrop)
+  ) {
     return { threads: pollThreads, source: "poll" };
   }
   if (laneThreads !== null) {

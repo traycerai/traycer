@@ -7,7 +7,7 @@ import type {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import { cloudReadRefusedWithoutVerdict } from "@/lib/host/cloud-verdict-preflight";
 import { isLocalHomedEpicHandle } from "@/lib/epic-selectors";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -32,6 +32,10 @@ export function commentThreadsQueryKey(
   return ["host", hostId, "epic.listCommentThreads", params] as const;
 }
 
+export type CommentThreadsRead = ListCommentThreadsResponse & {
+  readonly requestedAt: number | null;
+};
+
 export interface UseEpicCommentThreadsOptions {
   /** Disables the query when the comments view is closed for an epic so
    *  the host RPC isn't fired needlessly. */
@@ -52,7 +56,7 @@ export interface UseEpicCommentThreadsOptions {
  * Whether the poll should run its table-owned cadence, given the lane's state.
  *
  * WHY THE QUERY HAS TO KNOW. `resolveArtifactCommentThreads` hands precedence
- * back to the poll once it has answered SINCE the lane dropped, and its doc
+ * back to the poll once a read started after the lane dropped answers, and its doc
  * used to justify having no lane-triggered refetch by saying the query
  * "already refetches on window focus and after its stale window". The second
  * half was never true: `staleTime` marks data stale, it does not SCHEDULE a
@@ -142,19 +146,24 @@ export function useEpicCommentThreadsForClient(args: {
   readonly artifactType: CommentArtifactKind;
   readonly artifactId: string;
   readonly options: UseEpicCommentThreadsOptions;
-}): UseQueryResult<ListCommentThreadsResponse, HostRpcError> {
+}): UseQueryResult<CommentThreadsRead, HostRpcError> {
   const { client, epicId, artifactType, artifactId, options } = args;
   const laneAnswered = useMaybeEpicStore(
     (state) => Object.hasOwn(state.commentThreads.byArtifactId, artifactId),
     false,
   );
   const sessionHandle = useMaybeOpenEpicHandle();
-  return useHostQuery({
+  return useHostQueryWithResponseMap({
     cacheKeyIdentity: undefined,
     client,
     method: "epic.listCommentThreads",
     params: { epicId, artifactType, artifactId },
     preflight: commentThreadReadPreflight(epicId, sessionHandle),
+    captureRequestContext: Date.now,
+    mapResponse: ({ response, requestContext }) => ({
+      ...response,
+      requestedAt: requestContext ?? null,
+    }),
     options: {
       enabled: options.enabled,
       staleTime: 15_000,

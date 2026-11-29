@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
@@ -198,6 +198,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   setMobileApp(false);
   useAuthStore.getState().setSignedOut();
   queryClient.clear();
@@ -302,61 +303,74 @@ async function settleLane(handle: OpenedStoreForTest): Promise<void> {
   await handle.flush();
 }
 
+function openCommentRecordsLane(): {
+  readonly handle: OpenedStoreForTest;
+  readonly statusCallbacks: EpicStatusStreamCallbacks;
+  readonly stateCallbacks: EpicStateStreamCallbacks;
+} {
+  const streams: {
+    status: EpicStatusStreamCallbacks | null;
+    state: EpicStateStreamCallbacks | null;
+  } = { status: null, state: null };
+  const laneSelection: EpicLaneSelectionSources = {
+    support: () => "supported",
+    subscribeSupport: () => () => undefined,
+    unaries: absentLaneUnaries(),
+    statusStreamClientFactory: (_epicId, callbacks) => {
+      streams.status = callbacks;
+      return { close: () => undefined };
+    },
+    stateStreamClientFactory: (_epicId, callbacks) => {
+      streams.state = callbacks;
+      return { close: () => undefined };
+    },
+    artifactStreamClientFactory: () => ({
+      applyUpdate: () => undefined,
+      awareness: () => undefined,
+      close: () => undefined,
+    }),
+  };
+  const handle = openStoreForTest({
+    epicId: EPIC_ID,
+    userId: "user-1",
+    factories: {
+      streamClientFactory: () => {
+        throw new Error("legacy stream opened for a records-lane test");
+      },
+      laneSelection,
+    },
+    writeCommand: null,
+  });
+  liveLaneHandle = handle;
+  const { status: statusCallbacks, state: stateCallbacks } = streams;
+  if (statusCallbacks === null || stateCallbacks === null) {
+    throw new Error("records lane factories were not invoked");
+  }
+  statusCallbacks.onConnectionStatus("open", null, null, null);
+  stateCallbacks.onConnectionStatus("open", null, null, null);
+  const status = epicStatusSubscribeServerFrameSchemaV11.parse({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    authorityEpoch: "comments-epoch",
+    securityEpoch: 1,
+    permissionRole: "editor",
+    cloudSyncStatus: "connected",
+    dirty: false,
+    migration: null,
+    deletion: { state: "none" },
+  });
+  if (status.kind !== "snapshot") throw new Error("expected status snapshot");
+  statusCallbacks.onSnapshot(status, true);
+  return { handle, statusCallbacks, stateCallbacks };
+}
+
 describe("a second window's rendered comment list", () => {
   it("uses unary rows for a cold unread room, then renders a new live thread and reply without refresh", async () => {
-    const streams: {
-      status: EpicStatusStreamCallbacks | null;
-      state: EpicStateStreamCallbacks | null;
-    } = { status: null, state: null };
-    const laneSelection: EpicLaneSelectionSources = {
-      support: () => "supported",
-      subscribeSupport: () => () => undefined,
-      unaries: absentLaneUnaries(),
-      statusStreamClientFactory: (_epicId, callbacks) => {
-        streams.status = callbacks;
-        return { close: () => undefined };
-      },
-      stateStreamClientFactory: (_epicId, callbacks) => {
-        streams.state = callbacks;
-        return { close: () => undefined };
-      },
-      artifactStreamClientFactory: () => ({
-        applyUpdate: () => undefined,
-        awareness: () => undefined,
-        close: () => undefined,
-      }),
-    };
-    const liveHandle = openStoreForTest({
-      epicId: EPIC_ID,
-      userId: "user-1",
-      factories: {
-        streamClientFactory: () => {
-          throw new Error("legacy stream opened for a records-lane test");
-        },
-        laneSelection,
-      },
-      writeCommand: null,
-    });
-    liveLaneHandle = liveHandle;
-    const { status: statusCallbacks, state: stateCallbacks } = streams;
-    if (statusCallbacks === null || stateCallbacks === null) {
-      throw new Error("records lane factories were not invoked");
-    }
-    statusCallbacks.onConnectionStatus("open", null, null, null);
-    stateCallbacks.onConnectionStatus("open", null, null, null);
-    const status = epicStatusSubscribeServerFrameSchemaV11.parse({
-      kind: "snapshot",
-      hasBinaryPayload: false,
-      authorityEpoch: "comments-epoch",
-      securityEpoch: 1,
-      permissionRole: "editor",
-      cloudSyncStatus: "connected",
-      dirty: false,
-      migration: null,
-      deletion: { state: "none" },
-    });
-    if (status.kind !== "snapshot") throw new Error("expected status snapshot");
-    statusCallbacks.onSnapshot(status, true);
+    const {
+      handle: liveHandle,
+      statusCallbacks,
+      stateCallbacks,
+    } = openCommentRecordsLane();
     const snapshot = epicStateSubscribeServerFrameSchemaV11.parse({
       kind: "snapshot",
       hasBinaryPayload: false,
@@ -612,6 +626,150 @@ describe("a second window's rendered comment list", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByText("Legacy fallback")).not.toBeNull();
+  });
+
+  it("does not resurrect the last deleted lane thread from a pre-drop poll that resolves late", async () => {
+    let clock = 1_000;
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const { handle, stateCallbacks } = openCommentRecordsLane();
+    const snapshot = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch",
+      basis: "cold",
+      position: 1,
+      reconciledWithCloud: true,
+      artifactRecords: [
+        {
+          kind: "spec",
+          id: ARTIFACT_ID,
+          folderName: "Artifact",
+          title: "Artifact",
+          createdAt: 1,
+          updatedAt: 1,
+          createdManually: true,
+          parentId: null,
+          revision: 1,
+        },
+      ],
+      deletedArtifacts: [],
+      commentThreads: [],
+      roleClaims: { revision: 1, claims: [] },
+      epicMeta: { revision: 1, meta: { title: "Epic", updatedAt: 1 } },
+    });
+    if (snapshot.kind !== "snapshot") {
+      throw new Error("expected state snapshot");
+    }
+    stateCallbacks.onSnapshot(snapshot);
+    await settleLane(handle);
+
+    const pending: ((response: ListCommentThreadsResponse) => void)[] = [];
+    const requestTimes: number[] = [];
+    respondToListThreads = () => {
+      requestTimes.push(Date.now());
+      return new Promise<ListCommentThreadsResponse>((resolve) => {
+        pending.push(resolve);
+      });
+    };
+    render(
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={handle}>
+          <StoreBackedSidebar artifactId={ARTIFACT_ID} />
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(requestTimes).toHaveLength(1));
+    expect(requestTimes[0]).toBe(1_000);
+
+    const laneUpdate = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "delta",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch",
+      seq: 2,
+      artifactUpserts: [],
+      artifactTombstones: [],
+      commentThreadUpserts: [
+        stateBackedThread("deleted-thread", "Deleted lane thread", 1),
+      ],
+      commentThreadRemovals: [],
+      roleClaims: null,
+      epicMeta: null,
+    });
+    if (laneUpdate.kind !== "delta") {
+      throw new Error("expected state delta");
+    }
+    act(() => stateCallbacks.onDelta(laneUpdate));
+    await settleLane(handle);
+    expect(await screen.findByText("Deleted lane thread")).not.toBeNull();
+
+    const laneRemoval = epicStateSubscribeServerFrameSchemaV11.parse({
+      kind: "delta",
+      hasBinaryPayload: false,
+      authorityEpoch: "comments-epoch",
+      seq: 3,
+      artifactUpserts: [],
+      artifactTombstones: [],
+      commentThreadUpserts: [],
+      commentThreadRemovals: [
+        { artifactId: ARTIFACT_ID, threadId: "deleted-thread", revision: 2 },
+      ],
+      roleClaims: null,
+      epicMeta: null,
+    });
+    if (laneRemoval.kind !== "delta") {
+      throw new Error("expected state delta");
+    }
+    act(() => stateCallbacks.onDelta(laneRemoval));
+    await settleLane(handle);
+    expect(emptyPanel()).not.toBeNull();
+
+    clock = 2_000;
+    const droppedAt = Date.now();
+    act(() => stateCallbacks.onConnectionStatus("closed", null, null, null));
+    clock = 3_000;
+    const oldPoll = {
+      threads: [threadFixtureWith("deleted-thread", "Old poll resurrection")],
+    };
+    await act(async () => {
+      pending[0](oldPoll);
+      await Promise.resolve();
+    });
+
+    const query = queryClient
+      .getQueryCache()
+      .getAll()
+      .find((entry) => entry.queryKey.includes("epic.listCommentThreads"));
+    if (query === undefined) {
+      throw new Error("comment-thread query was not cached");
+    }
+    await waitFor(() =>
+      expect(query.state.data).toMatchObject({
+        threads: oldPoll.threads,
+        requestedAt: requestTimes[0],
+      }),
+    );
+    expect(query.state.dataUpdatedAt).toBeGreaterThan(droppedAt);
+    expect(listCommentThreadsCalls).toBe(1);
+    expect(emptyPanel()).not.toBeNull();
+    expect(screen.queryByText("Old poll resurrection")).toBeNull();
+
+    clock = 4_000;
+    const refetch = queryClient.refetchQueries({
+      queryKey: query.queryKey,
+      type: "active",
+    });
+    await waitFor(() => expect(requestTimes).toHaveLength(2));
+    expect(requestTimes[1]).toBeGreaterThan(droppedAt);
+    const freshPoll = {
+      threads: [threadFixtureWith("new-poll", "New fallback poll")],
+    };
+    await act(async () => {
+      pending[1](freshPoll);
+      await refetch;
+    });
+    expect(await screen.findByText("New fallback poll")).not.toBeNull();
+    expect(emptyPanel()).toBeNull();
+    expect(listCommentThreadsCalls).toBe(2);
   });
 });
 

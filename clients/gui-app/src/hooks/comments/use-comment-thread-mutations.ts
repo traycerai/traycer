@@ -7,7 +7,6 @@ import type {
   DeleteCommentRequest,
   SetCommentThreadResolvedRequest,
   DeleteCommentThreadRequest,
-  ListCommentThreadsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { extractUserMentionIds } from "@traycer/protocol/notifications/comment-notification-utils";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -15,7 +14,10 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
-import { commentThreadsQueryKey } from "./use-epic-comment-threads";
+import {
+  commentThreadsQueryKey,
+  type CommentThreadsRead,
+} from "./use-epic-comment-threads";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { isLocalHomedEpicHandle } from "@/lib/epic-selectors";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -323,7 +325,7 @@ export function useDeleteCommentThreadForClient(
         if (hostId !== null) {
           // Clear the deleted thread from the cached list eagerly so the
           // sidebar drops it before the network round-trip.
-          queryClient.setQueryData<ListCommentThreadsResponse>(
+          queryClient.setQueryData<CommentThreadsRead>(
             commentThreadsQueryKey(hostId, {
               epicId: variables.epicId,
               artifactType: variables.artifactType,
@@ -333,6 +335,7 @@ export function useDeleteCommentThreadForClient(
               prior === undefined
                 ? prior
                 : {
+                    ...prior,
                     threads: prior.threads.filter(
                       (t) => t.threadId !== variables.threadId,
                     ),
