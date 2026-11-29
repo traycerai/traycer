@@ -28,7 +28,7 @@ function Avatar({
   style,
   ...props
 }: React.ComponentProps<typeof AvatarPrimitive.Root> & {
-  size?: "default" | "sm" | "lg" | "xs";
+  size?: "default" | "sm" | "lg" | "xl" | "xs";
   shape?: "circle" | "squircle";
 }) {
   const reactId = React.useId();
@@ -41,7 +41,7 @@ function Avatar({
       data-size={size}
       data-shape={shape}
       className={cn(
-        "group/avatar relative flex size-8 shrink-0 select-none data-[size=lg]:size-10 data-[size=sm]:size-6 data-[size=xs]:size-4",
+        "group/avatar relative flex size-8 shrink-0 select-none data-[size=lg]:size-10 data-[size=sm]:size-6 data-[size=xl]:size-16 data-[size=xs]:size-4",
         // A squircle has no radius to draw its edge or a group's ring
         // with: its ring is a plate of the page behind it, clipped to
         // the same shape a little larger.
