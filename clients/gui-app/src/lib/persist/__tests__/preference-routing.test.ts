@@ -1,0 +1,358 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { isRecord } from "@/lib/editor/prosemirror-json";
+import {
+  DEVICE_PREFERENCE_KEYS,
+  ROUTED_PREFERENCE_KEYS,
+} from "@/lib/persist/routed-preference-keys";
+import {
+  openDesktopPreferences,
+  type DesktopPreferenceBridge,
+  type PreferenceRecord,
+  type PreferenceRecordValue,
+  type PreferenceSnapshot,
+} from "@/lib/persist/preference-storage";
+
+const THEME_KEY = "traycer-gui-app:theme-library";
+const THEME_ID = "routed-theme";
+
+const storeLoaders = import.meta.glob<Record<string, unknown>>(
+  "../../../stores/**/*store.ts",
+);
+
+interface ProbeValue {
+  readonly state: { readonly preferenceRouteProbe: string };
+  readonly version: number;
+}
+
+interface PersistHandle {
+  readonly name: string;
+  readonly getItem: (name: string) => unknown;
+  readonly setItem: (name: string, value: ProbeValue) => unknown;
+}
+
+interface ProbeResult {
+  readonly name: string;
+  readonly error: string | null;
+  readonly readSentinel: boolean;
+}
+
+interface BridgeWrite {
+  readonly key: string;
+  readonly probe: string | null;
+}
+
+function deviceSet(): ReadonlySet<string> {
+  return new Set(DEVICE_PREFERENCE_KEYS);
+}
+
+function memberKeys(): ReadonlySet<string> {
+  return new Set(
+    ROUTED_PREFERENCE_KEYS.filter(
+      (entry) => entry.scope === "device" && entry.members !== null,
+    ).map((entry) => entry.key),
+  );
+}
+
+function themeLibraryRecord(): PreferenceRecordValue {
+  return {
+    version: 2,
+    themes: [
+      {
+        version: 1,
+        id: THEME_ID,
+        name: THEME_ID,
+        appearance: "dark",
+        base: "neutral",
+        colors: { primary: "#123456ff" },
+        syntax: null,
+      },
+    ],
+    selected: { light: null, dark: THEME_ID },
+    promptFontFamily: null,
+    promptFontSize: 14,
+    fontLigatures: true,
+    panelAnimations: true,
+    panelAnimationDuration: 100,
+    contrast: 100,
+  };
+}
+
+function routingSnapshot(): PreferenceSnapshot {
+  const records: Record<string, PreferenceRecord> = {};
+  for (const key of DEVICE_PREFERENCE_KEYS) {
+    records[key] = {
+      value: key === THEME_KEY ? themeLibraryRecord() : null,
+      revision: 1,
+    };
+  }
+  return {
+    requestId: "routing",
+    revision: 1,
+    records,
+    localStorageKeys: [],
+    retiredKeys: [],
+  };
+}
+
+class RecordingBridge implements DesktopPreferenceBridge {
+  readonly writes: BridgeWrite[] = [];
+
+  open: DesktopPreferenceBridge["open"] = () =>
+    Promise.resolve(routingSnapshot());
+
+  setItem: DesktopPreferenceBridge["setItem"] = (request) => {
+    this.writes.push({
+      key: request.id.key,
+      probe: probeName(request.value),
+    });
+    return Promise.resolve({
+      requestId: request.requestId,
+      record: { value: request.value, revision: 2 },
+    });
+  };
+
+  removeItem: DesktopPreferenceBridge["removeItem"] = (request) =>
+    Promise.resolve({
+      requestId: request.requestId,
+      record: { value: null, revision: 2 },
+      removeLocalStorage: true,
+    });
+
+  saveConfirmed: DesktopPreferenceBridge["saveConfirmed"] = (request) =>
+    Promise.resolve({
+      requestId: request.requestId,
+      saved: true,
+      record: { value: request.value, revision: 2 },
+    });
+
+  setClearTime: DesktopPreferenceBridge["setClearTime"] = (request) =>
+    Promise.resolve({
+      requestId: request.requestId,
+      record: { value: null, revision: 1 },
+    });
+
+  markSeen: DesktopPreferenceBridge["markSeen"] = (request) =>
+    Promise.resolve({
+      requestId: request.requestId,
+      record: { value: null, revision: 1 },
+    });
+
+  onChange: DesktopPreferenceBridge["onChange"] = () => ({
+    dispose: () => undefined,
+  });
+}
+
+function probeName(value: PreferenceRecordValue): string | null {
+  if (!isRecord(value.state)) return null;
+  const name = value.state.preferenceRouteProbe;
+  return typeof name === "string" ? name : null;
+}
+
+interface PersistApi {
+  getOptions(): unknown;
+}
+
+interface StorageApi {
+  getItem(name: string): unknown;
+  setItem(name: string, value: ProbeValue): unknown;
+}
+
+function isPersistApi(value: object): value is PersistApi {
+  return "getOptions" in value && typeof value.getOptions === "function";
+}
+
+function isStorageApi(value: object): value is StorageApi {
+  return (
+    "getItem" in value &&
+    typeof value.getItem === "function" &&
+    "setItem" in value &&
+    typeof value.setItem === "function"
+  );
+}
+
+function persistHandle(value: unknown): PersistHandle | null {
+  if (typeof value !== "function" && typeof value !== "object") return null;
+  if (value === null || !("persist" in value) || !isRecord(value.persist)) {
+    return null;
+  }
+  if (!isPersistApi(value.persist)) return null;
+  const options = value.persist.getOptions();
+  if (!isRecord(options) || typeof options.name !== "string") return null;
+  if (!isRecord(options.storage) || !isStorageApi(options.storage)) return null;
+  const storage = options.storage;
+  return {
+    name: options.name,
+    getItem: (name) => storage.getItem(name),
+    setItem: (name, probe) => storage.setItem(name, probe),
+  };
+}
+
+async function loadPersistStores(): Promise<{
+  readonly handles: readonly PersistHandle[];
+  readonly failures: readonly string[];
+}> {
+  const handles: PersistHandle[] = [];
+  const failures: string[] = [];
+  for (const [file, load] of Object.entries(storeLoaders)) {
+    try {
+      const loaded = await load();
+      for (const value of Object.values(loaded)) {
+        const handle = persistHandle(value);
+        if (handle !== null) handles.push(handle);
+      }
+    } catch (error) {
+      failures.push(
+        `${file}: ${error instanceof Error ? error.message : "import failed"}`,
+      );
+    }
+  }
+  return { handles, failures };
+}
+
+async function probeStore(handle: PersistHandle): Promise<ProbeResult> {
+  let error: string | null = null;
+  try {
+    await Promise.resolve(
+      handle.setItem(handle.name, {
+        state: { preferenceRouteProbe: handle.name },
+        version: 1,
+      }),
+    );
+  } catch (caught) {
+    error = caught instanceof Error ? caught.message : "probe failed";
+  }
+  let read: unknown;
+  try {
+    read = await Promise.resolve(handle.getItem(handle.name));
+  } catch (caught) {
+    read = caught instanceof Error ? caught.message : "read failed";
+  }
+  return {
+    name: handle.name,
+    error,
+    readSentinel: containsSentinel(read),
+  };
+}
+
+function containsSentinel(value: unknown): boolean {
+  if (value === undefined) return false;
+  return JSON.stringify(value).includes('"sentinel"');
+}
+
+function missingDeviceKeys(handles: readonly PersistHandle[]): string[] {
+  const names = new Set(handles.map((handle) => handle.name));
+  return DEVICE_PREFERENCE_KEYS.filter(
+    (key) => key !== THEME_KEY && !names.has(key),
+  );
+}
+
+function foreignKeys(writes: readonly BridgeWrite[]): string[] {
+  const device = deviceSet();
+  const foreign = new Set<string>();
+  for (const write of writes) {
+    if (!device.has(write.key)) foreign.add(write.key);
+  }
+  return [...foreign].sort();
+}
+
+function probeCounts(
+  writes: readonly BridgeWrite[],
+  from: number,
+): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  for (const write of writes.slice(from)) {
+    if (write.probe === null) continue;
+    counts.set(write.key, (counts.get(write.key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function unprobedDeviceKeys(counts: ReadonlyMap<string, number>): string[] {
+  const members = memberKeys();
+  return DEVICE_PREFERENCE_KEYS.filter(
+    (key) =>
+      key !== THEME_KEY && !members.has(key) && (counts.get(key) ?? 0) < 1,
+  );
+}
+
+function probedMemberKeys(counts: ReadonlyMap<string, number>): string[] {
+  return [...memberKeys()].filter((key) => (counts.get(key) ?? 0) > 0);
+}
+
+function misroutedStores(results: readonly ProbeResult[]): string[] {
+  const device = deviceSet();
+  return results
+    .filter(
+      (result) =>
+        !device.has(result.name) &&
+        result.error !== null &&
+        result.error.includes("not a routed preference key"),
+    )
+    .map((result) => result.name)
+    .sort();
+}
+
+function deviceProbeErrors(results: readonly ProbeResult[]): string[] {
+  const device = deviceSet();
+  return results
+    .filter((result) => device.has(result.name) && result.error !== null)
+    .map((result) => `${result.name}: ${result.error}`);
+}
+
+function memberSentinels(results: readonly ProbeResult[]): string[] {
+  const members = memberKeys();
+  return results
+    .filter((result) => members.has(result.name) && result.readSentinel)
+    .map((result) => result.name);
+}
+
+function localStorageDrift(): string[] {
+  const drifted: string[] = [];
+  for (const key of DEVICE_PREFERENCE_KEYS) {
+    const raw = window.localStorage.getItem(key);
+    const expected =
+      key === THEME_KEY ? "not-json" : JSON.stringify({ sentinel: key });
+    if (raw !== expected) drifted.push(key);
+  }
+  return drifted;
+}
+
+describe("desktop preference routing", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("gives each routed store the desktop storage and leaves every other store on local storage", async () => {
+    for (const key of DEVICE_PREFERENCE_KEYS) {
+      window.localStorage.setItem(key, JSON.stringify({ sentinel: key }));
+    }
+    window.localStorage.setItem(THEME_KEY, "not-json");
+    const bridge = new RecordingBridge();
+    await openDesktopPreferences(bridge);
+
+    const themes = await import("@/stores/settings/theme-library-store");
+    expect(themes.useThemeLibraryStore.getState().error).toBeNull();
+    expect(
+      themes.useThemeLibraryStore.getState().themes.map((theme) => theme.id),
+    ).toContain(THEME_ID);
+
+    const loaded = await loadPersistStores();
+    expect(loaded.failures).toEqual([]);
+    expect(missingDeviceKeys(loaded.handles)).toEqual([]);
+
+    const beforeProbe = bridge.writes.length;
+    const results: ProbeResult[] = [];
+    for (const handle of loaded.handles) {
+      results.push(await probeStore(handle));
+    }
+    const counts = probeCounts(bridge.writes, beforeProbe);
+
+    expect(foreignKeys(bridge.writes)).toEqual([]);
+    expect(unprobedDeviceKeys(counts)).toEqual([]);
+    expect(probedMemberKeys(counts)).toEqual([]);
+    expect(misroutedStores(results)).toEqual([]);
+    expect(deviceProbeErrors(results)).toEqual([]);
+    expect(memberSentinels(results)).toEqual([]);
+    expect(localStorageDrift()).toEqual([]);
+  });
+});

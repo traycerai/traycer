@@ -10,6 +10,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /** Matches the shell's previous fixed cap (`max-w-sm`), so nothing moves for
  * a user who never drags. */
@@ -70,7 +71,7 @@ export const useCommGraphPanelStore = create<CommGraphPanelStore>()(
     }),
     {
       ...basePersistOptions(PERSIST_KEY),
-      storage: createJSONStorage(() => window.localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
         panelWidthPx: state.panelWidthPx,
         directoryOpen: state.directoryOpen,

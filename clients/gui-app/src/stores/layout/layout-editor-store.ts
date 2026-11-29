@@ -19,6 +19,7 @@ import {
   getLayoutSnapshot,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * Everything that is true only while the editor is open, and nothing else
@@ -601,7 +602,7 @@ export const useLayoutEditorStore = create<LayoutEditorState>()(
     }),
     {
       ...basePersistOptions(persistKey(STORE_KEYS.layoutEditorDock)),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       // The dock is a preference about the instrument panel; everything else
       // in this store describes one session and dies with it.
       partialize: (state) => ({

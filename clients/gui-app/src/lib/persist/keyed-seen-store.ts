@@ -1,13 +1,20 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { basePersistOptions } from "@/lib/persist/persist-options";
+import {
+  basePersistOptions,
+  CURRENT_PERSIST_VERSION,
+} from "@/lib/persist/persist-options";
 import { installCrossWindowRehydrate } from "@/lib/persist/cross-window-rehydrate";
+import {
+  memberWrittenPreferenceStorage,
+  preferenceStorage,
+} from "@/lib/persist/preference-storage";
 
 /**
  * A once-per-person notice's memory: which (viewer, subject) pairs have seen
- * it, valued by when. Machine-local, capped (oldest out), joined with
- * storage before every write so another window's marks survive, and
- * following other windows' writes. The shape the mirror line's store has
+ * it, valued by when. Machine-local, capped (oldest out), written one mark
+ * at a time so another window's marks survive, and following other windows'
+ * writes. The shape the mirror line's store has
  * (`composer-mirror-line-seen-store.ts`), for the notices after it.
  */
 export type SeenRecord = Readonly<Record<string, number>>;
@@ -28,21 +35,6 @@ export function keyedSeen(
   subject: string,
 ): boolean {
   return Object.hasOwn(seen, seenKey(viewerUserId, subject));
-}
-
-function markInto(
-  seen: SeenRecord,
-  key: string,
-  at: number,
-  cap: number,
-): SeenRecord {
-  if (Object.hasOwn(seen, key)) return seen;
-  const entries = Object.entries(seen);
-  const kept =
-    entries.length < cap
-      ? entries
-      : entries.toSorted((a, b) => a[1] - b[1]).slice(entries.length - cap + 1);
-  return { ...Object.fromEntries(kept), [key]: at };
 }
 
 /** Only finite timestamps survive: a corrupt entry reads as unseen. */
@@ -82,25 +74,26 @@ function unionSeen(
 export function createKeyedSeenStore(storageKey: string, cap: number) {
   const store = create<KeyedSeenState>()(
     persist(
-      (set, get, api) => ({
+      (_set, get, api) => ({
         seen: {},
         markSeen: (viewerUserId, subject) => {
-          // A synchronous storage rehydrates inline: this write keeps what
-          // another window marked since this one hydrated.
-          void api.persist.rehydrate();
-          const current = get().seen;
-          const seen = markInto(
-            current,
-            seenKey(viewerUserId, subject),
-            Date.now(),
+          const markKey = seenKey(viewerUserId, subject);
+          if (Object.hasOwn(get().seen, markKey)) return;
+          preferenceStorage.markSeen({
+            key: storageKey,
+            version: CURRENT_PERSIST_VERSION,
+            markKey,
+            seenAt: Date.now(),
             cap,
-          );
-          if (seen !== current) set({ seen });
+          });
+          // A synchronous storage rehydrates inline, joining the new mark with
+          // whatever another window marked since this one hydrated.
+          void api.persist.rehydrate();
         },
       }),
       {
         ...basePersistOptions(storageKey),
-        storage: createJSONStorage(() => localStorage),
+        storage: createJSONStorage(() => memberWrittenPreferenceStorage),
         merge: (persistedState, currentState) => ({
           ...currentState,
           seen: unionSeen(

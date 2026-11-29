@@ -1,6 +1,16 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
-import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { createJSONStorage, persist } from "zustand/middleware";
+import {
+  basePersistOptions,
+  CURRENT_PERSIST_VERSION,
+  persistKey,
+  STORE_KEYS,
+} from "@/lib/persist";
+import { installCrossWindowRehydrate } from "@/lib/persist/cross-window-rehydrate";
+import {
+  memberWrittenPreferenceStorage,
+  preferenceStorage,
+} from "@/lib/persist/preference-storage";
 
 export const LOCAL_SNAPSHOT_CLEAR_PERSIST_KEY = persistKey(
   STORE_KEYS.localSnapshotClear,
@@ -18,30 +28,39 @@ type PersistedLocalSnapshotClearState = Pick<
 
 export const useLocalSnapshotClearStore = create<LocalSnapshotClearState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       clearedAtByScope: {},
       markCleared: (userId, hostId, clearedAt) => {
-        set((state) => {
-          const key = localSnapshotClearScopeKey(userId, hostId);
-          if ((state.clearedAtByScope[key] ?? null) === clearedAt) {
-            return state;
-          }
-          return {
-            clearedAtByScope: {
-              ...state.clearedAtByScope,
-              [key]: clearedAt,
-            },
-          };
+        const key = localSnapshotClearScopeKey(userId, hostId);
+        if ((get().clearedAtByScope[key] ?? null) === clearedAt) return;
+        // The marker is in memory before the write, so a write that throws
+        // (a full Local Storage) still hides the cleared snapshots here.
+        set((state) => ({
+          clearedAtByScope: { ...state.clearedAtByScope, [key]: clearedAt },
+        }));
+        // Only this scope's time is written, so another window's clear of
+        // another scope is never overwritten or brought back.
+        preferenceStorage.setClearTime({
+          key: LOCAL_SNAPSHOT_CLEAR_PERSIST_KEY,
+          version: CURRENT_PERSIST_VERSION,
+          scopeKey: key,
+          clearedAt,
         });
       },
     }),
     {
       ...basePersistOptions(LOCAL_SNAPSHOT_CLEAR_PERSIST_KEY),
+      storage: createJSONStorage(() => memberWrittenPreferenceStorage),
       partialize: (state): PersistedLocalSnapshotClearState => ({
         clearedAtByScope: state.clearedAtByScope,
       }),
     },
   ),
+);
+
+installCrossWindowRehydrate(
+  useLocalSnapshotClearStore,
+  LOCAL_SNAPSHOT_CLEAR_PERSIST_KEY,
 );
 
 export function localSnapshotClearScopeKey(

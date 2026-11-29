@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppearanceMotionRows } from "@/components/settings/themes/appearance-details";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
@@ -31,7 +37,7 @@ afterEach(() => {
 });
 
 describe("AppearanceMotionRows", () => {
-  it("keeps motion and contrast controls visible and gates duration on animations", () => {
+  it("keeps motion and contrast controls visible and gates duration on animations", async () => {
     render(<AppearanceMotionRows />);
 
     expect(
@@ -55,9 +61,13 @@ describe("AppearanceMotionRows", () => {
 
     fireEvent.click(animations);
 
-    const durationFieldset = duration.closest("fieldset");
-    expect(durationFieldset).not.toBeNull();
-    expect((durationFieldset as HTMLFieldSetElement).disabled).toBe(true);
-    expect(useThemeLibraryStore.getState().panelAnimations).toBe(false);
+    await waitFor(() => {
+      expect(useThemeLibraryStore.getState().panelAnimations).toBe(false);
+      const durationFieldset = screen
+        .getByLabelText("Animation duration")
+        .closest("fieldset");
+      expect(durationFieldset).not.toBeNull();
+      expect((durationFieldset as HTMLFieldSetElement).disabled).toBe(true);
+    });
   });
 });

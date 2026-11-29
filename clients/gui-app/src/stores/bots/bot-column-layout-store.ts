@@ -7,6 +7,7 @@ import {
   STORE_KEYS,
 } from "@/lib/persist";
 import type { HomeBotsModel } from "@/lib/home-bots/bots-model";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * How the person arranged the channel column (Tracy Bots, decision 151): the
@@ -147,7 +148,7 @@ export const useBotColumnLayoutStore = create<BotColumnLayoutState>()(
     }),
     {
       ...basePersistOptions(BOT_COLUMN_LAYOUT_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
         sectionOrder: state.sectionOrder,
         channelOrder: state.channelOrder,

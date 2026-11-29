@@ -55,9 +55,7 @@ function announceReducedMotion(next: boolean): void {
 
 function setPanelAnimations(enabled: boolean): void {
   act(() => {
-    useThemeLibraryStore
-      .getState()
-      .setAppearancePreference({ panelAnimations: enabled });
+    useThemeLibraryStore.setState({ panelAnimations: enabled });
   });
 }
 

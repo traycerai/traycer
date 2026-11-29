@@ -5,6 +5,8 @@
 // dead zone at the moment the carry ran. `keys.ts` imports nothing, so it
 // cannot form a cycle, and the key is still the one shared builder's.
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+// Imports only the leaf key list, so it cannot form that cycle either.
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * The two shipped records the layout carry reads, captured before any store
@@ -16,9 +18,8 @@ import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
  * `left-panel-store.ts` is evaluated, its record is rewritten through the
  * CURRENT `partialize` - which no longer carries the minimap side, the pinned
  * breakdown, the resource-monitor switch, the sidebar resource metrics, the
- * panel groups or the panel visibility overrides. A carry that reads
- * `localStorage` itself therefore
- * depends on which store module the entry path happened to import first, which
+ * panel groups or the panel visibility overrides. A carry that reads the
+ * storage itself therefore depends on which store module the entry path happened to import first, which
  * is not a thing any module states or a store suite can observe.
  *
  * So the raw bytes are read ONCE here, at this module's own load, and every
@@ -59,7 +60,7 @@ export function legacyRecordsPresent(): boolean {
 /** One persisted record's `state` object, or `null` if it is not readable. */
 function readPersistedState(name: string): Record<string, unknown> | null {
   try {
-    const raw = window.localStorage.getItem(name);
+    const raw = preferenceStorage.getItem(name);
     if (raw === null) return null;
     const parsed: unknown = JSON.parse(raw);
     if (!isRecord(parsed)) return null;

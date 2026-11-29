@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * Imported tasks the user has not opened yet, keyed by epic id with the source
@@ -98,7 +99,7 @@ export const useImportedUnseenStore = create<ImportedUnseenState>()(
     },
     {
       ...basePersistOptions(IMPORTED_UNSEEN_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({ unseen: state.unseen }),
     },
   ),

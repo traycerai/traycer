@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
   DEFAULT_ARRANGEMENT,
   type LayoutArrangement,
@@ -109,8 +110,9 @@ const LAYOUT_PERSIST_KEY = persistKey(STORE_KEYS.layout);
  * The versions a stored record can carry, each with exactly one translation
  * to this build's shape (`migrateLayoutPersistedState`).
  *
- * - 0: no layout record at all. Not a version anyone wrote: it is seeded
- *   (`seedMissingLayoutRecord`) so a fresh install and an install from before
+ * - 0: no layout record at all. Not a version anyone wrote: it is what the
+ *   storage reads for a missing record (`layoutStorage`), so a fresh install
+ *   and an install from before
  *   the layout store take the same migrate-and-write-back path as everyone
  *   else, rather than an implicit fallback. Which of the two it is, the
  *   legacy records tell (`legacyRecordsPresent`).
@@ -167,7 +169,57 @@ const EARLIER_INSTALL_ARRANGEMENT: Pick<
  */
 const EARLIER_INSTALL_OVERRIDES = { railFileTree: { shown: "shown" } };
 
-seedMissingLayoutRecord();
+/**
+ * A launch that finds no layout record at all reads version 0, so zustand's
+ * own `migrate` translates it and writes the result back: the same one-shot
+ * path every stored version takes, which is why no "carry done" flag exists.
+ *
+ * It is a read, never a write: a record that exists, whatever it holds, is
+ * left for `migrate` to read, and nothing written here can stand in for a
+ * record another window or an import is still delivering. It answers only
+ * the store's first read, at this launch's hydration: a record gone later
+ * (a reset, a delete) is gone, and rebuilding it from the legacy records
+ * this launch captured would bring back what was cleared.
+ *
+ * On the desktop the migrated result is not written back either: zustand
+ * writes it in the same task as the read, and that write would replace a
+ * record another window saved meanwhile. The first real edit writes.
+ */
+const MISSING_LAYOUT_RECORD = JSON.stringify({
+  state: {},
+  version: MISSING_LAYOUT_VERSION,
+});
+
+let layoutRecordRead = false;
+let migratedWriteDropped = false;
+
+const layoutStorage = {
+  getItem: (key: string): string | null => {
+    const record = preferenceStorage.getItem(key);
+    const first = !layoutRecordRead;
+    layoutRecordRead = true;
+    if (record !== null || !first) return record;
+    if (!preferenceStorage.servesFromLocalStorage(key)) {
+      // Hydration reads, migrates and writes synchronously; a write in a
+      // later task is an edit.
+      migratedWriteDropped = true;
+      queueMicrotask(() => {
+        migratedWriteDropped = false;
+      });
+    }
+    return MISSING_LAYOUT_RECORD;
+  },
+  setItem: (key: string, value: string): void => {
+    if (migratedWriteDropped) {
+      migratedWriteDropped = false;
+      return;
+    }
+    preferenceStorage.setItem(key, value);
+  },
+  removeItem: (key: string): void => {
+    preferenceStorage.removeItem(key);
+  },
+};
 
 export const useLayoutStore = create<LayoutStoreState>()(
   persist(
@@ -212,7 +264,7 @@ export const useLayoutStore = create<LayoutStoreState>()(
       ...basePersistOptions(LAYOUT_PERSIST_KEY),
       version: LAYOUT_PERSIST_VERSION,
       migrate: migrateLayoutPersistedState,
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => layoutStorage),
       // Field by field against the defaults, like every resolver in this app:
       // a corrupt arrangement cannot reach the values, and a value union this
       // build no longer has cannot reach a render path.
@@ -348,28 +400,6 @@ export function isThinkingShown(): boolean {
     (state.overrides.thinking?.shown ??
       PRESET_VALUES[state.basePreset].thinking.shown) === "shown"
   );
-}
-
-/**
- * A launch that finds no layout record at all is version 0, written down
- * before the store hydrates so zustand's own `migrate` translates it and
- * writes the result back: the same one-shot path every stored version takes,
- * which is why no "carry done" flag exists.
- *
- * It only ever fills an ABSENT key. A record that exists, whatever it holds,
- * is left for `migrate` to read.
- */
-function seedMissingLayoutRecord(): void {
-  try {
-    if (window.localStorage.getItem(LAYOUT_PERSIST_KEY) !== null) return;
-    window.localStorage.setItem(
-      LAYOUT_PERSIST_KEY,
-      JSON.stringify({ state: {}, version: MISSING_LAYOUT_VERSION }),
-    );
-  } catch {
-    // Unreadable or full storage: the store starts on the defaults, as it
-    // does for any record it cannot read.
-  }
 }
 
 /**

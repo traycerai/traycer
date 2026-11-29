@@ -49,7 +49,7 @@ import { readSyncBoolean, readSyncString } from "./sync-bootstrap";
 /**
  * Preload script exposing an `IRunnerHost`-shaped bridge through
  * `contextBridge.exposeInMainWorld('runnerHost', …)`. The renderer entry
- * (`src/renderer-shell/main.tsx`) wraps this bridge into a `DesktopRunnerHost`
+ * (`src/renderer-shell/renderer-app.tsx`) wraps this bridge into a `DesktopRunnerHost`
  * that implements the shared
  * `@traycer-clients/shared/platform/runner-host` interface.
  *

@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { installCrossWindowRehydrate } from "@/lib/persist/cross-window-rehydrate";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * The tasks whose mirror line each person has seen ("once per task"), keyed by
@@ -68,7 +69,7 @@ export const useComposerMirrorLineSeenStore =
       (set, get) => ({
         seen: {},
         markSeen: (viewerUserId, epicId) => {
-          // The record is localStorage, shared by every window, and each
+          // The record is shared by every window, and each
           // window's store is its own copy: re-read it first, so this write
           // keeps what another window marked since this one hydrated. A
           // synchronous storage rehydrates inline (the same reasoning as
@@ -85,7 +86,7 @@ export const useComposerMirrorLineSeenStore =
       }),
       {
         ...basePersistOptions(COMPOSER_MIRROR_LINE_SEEN_PERSIST_KEY),
-        storage: createJSONStorage(() => localStorage),
+        storage: createJSONStorage(() => preferenceStorage),
         merge: (persistedState, currentState) => ({
           ...currentState,
           seen: persistedSeen(persistedState),

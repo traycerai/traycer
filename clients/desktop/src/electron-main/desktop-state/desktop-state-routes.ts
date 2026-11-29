@@ -1,7 +1,121 @@
-import type { DesktopStateRoute } from "../../ipc-contracts/desktop-state-types";
+import type {
+  DesktopStateMembers,
+  DesktopStateRoute,
+} from "../../ipc-contracts/desktop-state-types";
+
+/** The cap every seen store built on `keyed-seen-store.ts` keeps. */
+const SEEN_CAP = 500;
+
+/** A zustand persist store's route: its record is `{ state, version }`. */
+function device(
+  key: string,
+  file: string,
+  members: DesktopStateMembers | null,
+): DesktopStateRoute {
+  return { key, file, scope: "device", record: "persist", members };
+}
+
+/**
+ * A store that writes its own record rather than through zustand's persist:
+ * any JSON object, exactly what it keeps in Local Storage today.
+ */
+function deviceObject(key: string, file: string): DesktopStateRoute {
+  return { key, file, scope: "device", record: "object", members: null };
+}
 
 /**
  * The stores whose records the main process keeps in files. A store not
- * listed here keeps its Local Storage.
+ * listed here keeps its Local Storage. The keys are the renderer's device-wide
+ * routed keys (`gui-app/src/lib/persist/routed-preference-keys.ts`); the
+ * account-scoped ones are not routed yet.
  */
-export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [];
+export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
+  device("traycer-gui-app:layout", "layout", null),
+  device("traycer-gui-app:settings", "settings", null),
+  // The theme library's record is the library itself (`theme-library-store.ts`).
+  deviceObject("traycer-gui-app:theme-library", "theme-library"),
+  device("traycer-gui-app:keybindings", "keybindings", null),
+  device("traycer-gui-app:side-tab-strip", "side-tab-strip", null),
+  device("traycer-gui-app:layout-editor-dock", "layout-editor-dock", null),
+  device("traycer-gui-app:watch-host", "watch-host", null),
+  device("traycer-gui-app:resource-monitor", "resource-monitor", null),
+  device("traycer-gui-app:left-panel", "left-panel", null),
+  device("traycer-gui-app:git-panel", "git-panel", null),
+  device("traycer-gui-app:pr-panel", "pr-panel", null),
+  device("traycer-gui-app:file-tree", "file-tree", null),
+  device("traycer-gui-app:browser-panel", "browser-panel", null),
+  device("traycer-gui-app:comm-graph-panel", "comm-graph-panel", null),
+  device(
+    "traycer-gui-app:artifact-version-history-panel",
+    "artifact-version-history-panel",
+    null,
+  ),
+  device("traycer-gui-app:bot-pane-widths", "bot-pane-widths", null),
+  device("traycer-gui-app:bot-column-layout", "bot-column-layout", null),
+  device("traycer-gui-app:bot-search-recents", "bot-search-recents", null),
+  device("traycer-gui-app:command-palette", "command-palette", null),
+  device("traycer-gui-app:history-search", "history-search", null),
+  device("traycer-gui-app:rate-limit-popover", "rate-limit-popover", null),
+  device("traycer-gui-app:notifications-filter", "notifications-filter", null),
+  device(
+    "traycer-gui-app:worktrees-settings-view",
+    "worktrees-settings-view",
+    null,
+  ),
+  device("traycer-gui-app:settings-section", "settings-section", null),
+  device(
+    "traycer-gui-app:folder-picker-preferences",
+    "folder-picker-preferences",
+    null,
+  ),
+  device("traycer-gui-app:workspace-folders", "workspace-folders", null),
+  device(
+    "traycer-gui-app:providers-workspace-selection",
+    "providers-workspace-selection",
+    null,
+  ),
+  device("traycer-gui-app:sandbox-shape-memory", "sandbox-shape-memory", null),
+  device("traycer-gui-app:account-context:v1", "account-context-v1", null),
+  device("traycer-gui-app:onboarding", "onboarding", null),
+  device(
+    "traycer-gui-app:feature-announcements",
+    "feature-announcements",
+    null,
+  ),
+  device("traycer-gui-app:share-on-x-nudge", "share-on-x-nudge", null),
+  device("traycer-gui-app:artifact-read-state", "artifact-read-state", null),
+  device(
+    "traycer-gui-app:team-host-disclosure-seen",
+    "team-host-disclosure-seen",
+    { kind: "seen", cap: SEEN_CAP },
+  ),
+  device(
+    "traycer-gui-app:team-continue-caution-seen",
+    "team-continue-caution-seen",
+    { kind: "seen", cap: SEEN_CAP },
+  ),
+  device("traycer-gui-app:claim-notices-told", "claim-notices-told", {
+    kind: "seen",
+    cap: SEEN_CAP,
+  }),
+  device(
+    "traycer-gui-app:composer-mirror-line-seen",
+    "composer-mirror-line-seen",
+    null,
+  ),
+  device(
+    "traycer-gui-app:session-import-unseen",
+    "session-import-unseen",
+    null,
+  ),
+  device("traycer-gui-app:host-access-prompts", "host-access-prompts", null),
+  device("traycer-gui-app:host-update-banner", "host-update-banner", null),
+  device(
+    "traycer-gui-app:terminal-account-mention",
+    "terminal-account-mention",
+    null,
+  ),
+  device("traycer-gui-app:local-snapshot-clears", "local-snapshot-clears", {
+    kind: "local-snapshot-clears",
+  }),
+];

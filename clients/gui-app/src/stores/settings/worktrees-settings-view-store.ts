@@ -5,6 +5,7 @@ import {
   type WorktreeTier,
 } from "@traycer-clients/shared/worktree/classify-worktree";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 export type WorktreeSortMode = "newest" | "oldest";
 
@@ -97,7 +98,7 @@ export const useWorktreesSettingsViewStore =
       }),
       {
         ...basePersistOptions(WORKTREES_SETTINGS_VIEW_PERSIST_KEY),
-        storage: createJSONStorage(() => localStorage),
+        storage: createJSONStorage(() => preferenceStorage),
         merge: (persistedState, currentState) => ({
           ...currentState,
           searchText: persistedSearchText(persistedState),

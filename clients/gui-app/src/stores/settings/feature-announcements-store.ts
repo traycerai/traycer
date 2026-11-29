@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * Features this install has been told about, once each.
@@ -93,25 +94,26 @@ export const useFeatureAnnouncementsStore = create<FeatureAnnouncementsState>()(
       },
       claim: (id) => {
         // The store is one per renderer and hydrates once, at module load;
-        // the install's record is localStorage, shared by every window. Two
+        // the install's record is shared by every window. Two
         // windows restored together each hydrate `consumed` empty, and each
         // would show the announcement on its own copy. So the claim re-reads
         // storage first: `rehydrate` applies synchronously for a synchronous
         // storage (zustand wraps `getItem` in a thenable that runs inline
         // when it is not a promise), so the state below is what the other
-        // window wrote, if it wrote. The `storage` listener at the bottom
+        // window wrote, if it wrote. The subscription at the bottom
         // keeps a window that did NOT claim in step afterwards; it is not
         // what makes this exclusive, since that event is asynchronous.
         //
-        // Not atomic across processes, and knowingly so: Chromium applies a
-        // `setItem` to the writing renderer's cache at once and replicates
-        // it to the others through the browser process, so two windows that
-        // reach this line within that replication (milliseconds) both claim.
-        // The cost is a second dismissible toast, once per install; the
-        // remedy would be a main-process claim behind a new desktop IPC for
-        // a notice the app shows once, which is not worth its surface. The
-        // once-per-window duplicate that DID happen - every restored window
-        // toasting - is what this closes.
+        // Not atomic across processes, and knowingly so: the re-read is this
+        // window's copy of the record (on the desktop, the main process's
+        // record as last heard; on the web, Local Storage), and another
+        // window's write reaches it only after a round trip, so two windows
+        // that reach this line within it (milliseconds) both claim. The
+        // cost is a second dismissible toast, once per install; the remedy
+        // would be a claim made by the main process for a notice the app
+        // shows once, which is not worth its surface. The once-per-window
+        // duplicate that DID happen - every restored window toasting - is
+        // what this closes.
         void useFeatureAnnouncementsStore.persist.rehydrate();
         if (Object.hasOwn(get().consumed, id)) return false;
         set({ consumed: consumeInto(get().consumed, id) });
@@ -120,7 +122,7 @@ export const useFeatureAnnouncementsStore = create<FeatureAnnouncementsState>()(
     }),
     {
       ...basePersistOptions(FEATURE_ANNOUNCEMENTS_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       merge: (persistedState, currentState) => ({
         ...currentState,
         consumed: persistedConsumed(persistedState),
@@ -132,16 +134,11 @@ export const useFeatureAnnouncementsStore = create<FeatureAnnouncementsState>()(
 
 // Another window consumed an announcement: follow it, so this window's
 // surfaces read the install's record rather than their own hydration. The
-// `storage` event only fires in OTHER same-origin windows, never the one that
-// wrote, so this cannot loop with `consume` / `claim`. `event.key === null`
-// covers an explicit `localStorage.clear()`.
-if (typeof window !== "undefined") {
-  window.addEventListener("storage", (event) => {
-    if (event.key === null || event.key === FEATURE_ANNOUNCEMENTS_PERSIST_KEY) {
-      void useFeatureAnnouncementsStore.persist.rehydrate();
-    }
-  });
-}
+// storage reports only OTHER windows' changes, never this window's own, so
+// this cannot loop with `consume` / `claim`.
+preferenceStorage.subscribe(FEATURE_ANNOUNCEMENTS_PERSIST_KEY, () => {
+  void useFeatureAnnouncementsStore.persist.rehydrate();
+});
 
 export function isFeatureAnnouncementConsumed(
   consumed: ConsumedAnnouncements,

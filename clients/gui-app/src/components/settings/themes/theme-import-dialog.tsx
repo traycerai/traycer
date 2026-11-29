@@ -166,6 +166,9 @@ function ThemeImportDialogBody({
   const [dragging, setDragging] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
   const [conflictError, setConflictError] = useState<string | null>(null);
+  // While a save is out the preview cannot change: every preview, save and
+  // cancel action is disabled, so the answer is always the shown preview's.
+  const [saving, setSaving] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const preview = useRef<HTMLDivElement>(null);
   const controllers = useRef(new Set<AbortController>());
@@ -203,8 +206,9 @@ function ThemeImportDialogBody({
         staged.replaceCollectionIds,
       ).length
     : 0;
+  const previewBusy = loadThemes.isPending || saving;
   function load(source: ImportSource) {
-    if (loadThemes.isPending) return;
+    if (previewBusy) return;
     setSuccess(null);
     setConflictError(null);
     loadThemes.mutate(source);
@@ -251,20 +255,22 @@ function ThemeImportDialogBody({
           };
         })
       : staged.themes;
-    if (
-      useThemeLibraryStore
-        .getState()
-        .installThemes(
-          imported,
-          copy ? [] : staged.replaceCollectionIds,
-          copy ? null : staged.baseline,
-        )
-    ) {
-      setSuccess(
-        `${imported.length} ${imported.length === 1 ? "theme" : "themes"} added to your library. Close this dialog and choose it under Light theme or Dark theme.`,
-      );
-      loadThemes.reset();
-    }
+    setSaving(true);
+    void useThemeLibraryStore
+      .getState()
+      .installThemes(
+        imported,
+        copy ? [] : staged.replaceCollectionIds,
+        copy ? null : staged.baseline,
+      )
+      .then((installed) => {
+        setSaving(false);
+        if (!installed) return;
+        setSuccess(
+          `${imported.length} ${imported.length === 1 ? "theme" : "themes"} added to your library. Close this dialog and choose it under Light theme or Dark theme.`,
+        );
+        loadThemes.reset();
+      });
   }
   function close(next: boolean) {
     if (!next) for (const controller of controllers.current) controller.abort();
@@ -431,7 +437,7 @@ function ThemeImportDialogBody({
                         loadThemes.variables.kind === "extension" &&
                         loadThemes.variables.extension.id === extension.id,
                       )}
-                      disabled={loadThemes.isPending}
+                      disabled={previewBusy}
                       onLoad={() => load({ kind: "extension", extension })}
                     />
                   ))}
@@ -500,7 +506,7 @@ function ThemeImportDialogBody({
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={loadThemes.isPending}
+                    disabled={previewBusy}
                     onClick={() => fileInput.current?.click()}
                   >
                     Choose files
@@ -529,7 +535,7 @@ function ThemeImportDialogBody({
                     <div className="flex justify-end">
                       <Button
                         variant="outline"
-                        disabled={!json.trim() || loadThemes.isPending}
+                        disabled={!json.trim() || previewBusy}
                         onClick={() => load({ kind: "json", text: json })}
                       >
                         Preview import
@@ -555,6 +561,7 @@ function ThemeImportDialogBody({
               staged={staged}
               replacing={replacing}
               saveFailed={storageError !== null || conflictError !== null}
+              saving={saving}
               previewRef={preview}
               onCancel={() => loadThemes.reset()}
               onSave={save}
@@ -660,6 +667,7 @@ function ThemeImportPreview({
   staged,
   replacing,
   saveFailed,
+  saving,
   previewRef,
   onCancel,
   onSave,
@@ -667,6 +675,7 @@ function ThemeImportPreview({
   staged: StagedImport | undefined;
   replacing: number;
   saveFailed: boolean;
+  saving: boolean;
   previewRef: RefObject<HTMLDivElement | null>;
   onCancel: () => void;
   onSave: (copy: boolean) => void;
@@ -728,17 +737,29 @@ function ThemeImportPreview({
         </p>
       ) : null}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="ghost" onClick={onCancel}>
+        <Button variant="ghost" disabled={saving} onClick={onCancel}>
           Cancel import
         </Button>
         {replacing > 0 || staged.baseline !== "[]" || saveFailed ? (
-          <Button variant="outline" onClick={() => onSave(true)}>
+          <Button
+            variant="outline"
+            disabled={saving}
+            onClick={() => onSave(true)}
+          >
             <Copy aria-hidden className="size-4" />
             Import as copies
           </Button>
         ) : null}
-        <Button onClick={() => onSave(false)}>
-          <Download aria-hidden className="size-4" />
+        <Button disabled={saving} onClick={() => onSave(false)}>
+          {saving ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : (
+            <Download aria-hidden className="size-4" />
+          )}
           {replacing > 0 ? "Update themes" : "Add to library"}
         </Button>
       </div>

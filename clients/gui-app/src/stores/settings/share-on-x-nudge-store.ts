@@ -6,6 +6,7 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 const HOUR_MS = 60 * 60 * 1_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -151,7 +152,7 @@ export const useShareOnXNudgeStore = create<ShareOnXNudgeState>()(
     }),
     {
       ...basePersistOptions(SHARE_ON_X_NUDGE_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       merge: (persistedState, currentState) => ({
         ...currentState,
         ...persistedRecord(persistedState),
