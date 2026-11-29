@@ -1195,7 +1195,7 @@ function useEpicDeleteChatMutation(
             variables.chatId,
             ownerHostId,
           );
-          // This mutation-level callback survives the optimistic sidebar row
+          // This mutation-level callback survives the sidebar row
           // unmounting. Per-call callbacks owned by that row do not, which can
           // otherwise leave a deleted chat tile visible indefinitely while the
           // cloud record query is unresolved.
@@ -1267,7 +1267,7 @@ function useEpicDeleteChatMutation(
         if (ctx !== undefined) {
           refreshChatDeletionLists(queryClient, variables.epicId, ctx, null);
         }
-        // The optimistic sidebar row may already be unmounted, so its
+        // The sidebar row may already be unmounted, so its
         // per-call error callback is not a reliable rollback owner either.
         useEpicCanvasStore
           .getState()

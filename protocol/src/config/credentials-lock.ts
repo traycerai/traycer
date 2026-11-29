@@ -211,17 +211,27 @@ export async function holderProvablyDead(
 
 async function tryLink(lockPath: string, serialized: string): Promise<boolean> {
   const tmp = `${lockPath}.${randomUUID()}.tmp`;
+  let published = false;
   try {
     await credentialsWrite(() =>
       writeFile(tmp, serialized, { encoding: "utf8", mode: 0o600 }),
     );
     await credentialsWrite(() => link(tmp, lockPath));
+    published = true;
     return true;
   } catch (err) {
     if (errorCode(err) === "EEXIST") return false;
     throw err;
   } finally {
-    await credentialsWrite(() => rm(tmp, { force: true }));
+    // Once the public name is linked the lock is this caller's, and the
+    // caller must get its handle: a fault removing the private source name
+    // leaves only that name behind, never a lock naming a live process with
+    // no handle to release it.
+    await credentialsWrite(() => rm(tmp, { force: true })).catch(
+      (err: unknown) => {
+        if (!published) throw err;
+      },
+    );
   }
 }
 

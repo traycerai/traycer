@@ -311,7 +311,7 @@ describe("Settings profile pin", () => {
       failAnswer: false,
       methods: [],
     });
-    const notices = await screen.findAllByText("Waiting for Traycer");
+    const notices = await screen.findAllByText("Not ready yet");
     expect(
       notices.some((node) => node.getAttribute("data-slot") === "badge"),
     ).toBe(true);

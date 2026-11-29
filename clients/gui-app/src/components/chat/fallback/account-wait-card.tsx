@@ -22,9 +22,13 @@ import { Button } from "@/components/ui/button";
 import { ProfileDropdownWithTrigger } from "@/components/providers/profile-dropdown";
 import { ProfileMoveDialog } from "@/components/providers/profile-move-dialog";
 import {
+  MOVE_ALL_PAUSED_AGENTS_TEXT,
+  PAUSED_ON_PROFILE_BODY_TEXT,
   PERSON_NOTICE_TEXT,
   REMOVED_PROFILE_PIN_TEXT,
   SIGN_IN_AGAIN_DIALOG_TITLE,
+  USE_ANOTHER_PROFILE_TEXT,
+  pausedOnProfileTitleText,
 } from "@/components/providers/profile-sync-copy";
 import {
   listOffersSignIns,
@@ -35,6 +39,7 @@ import {
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { useProfileMoveComputerNames } from "@/hooks/providers/use-profile-move-computer-names";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
@@ -112,12 +117,13 @@ function AccountWaitCard({
   };
   const canSignIn = wait.reason === "needs-sign-in" && profile !== null;
   const showRemovedLabel = wait.reason === "removed" && source !== null;
-  const label = ACCOUNT_WAIT_NOTICE[wait.reason];
+  const computerName = useProfileMoveComputerNames();
   return (
     <div className="flex w-full flex-col gap-2 rounded-lg border border-border bg-card p-3 text-ui-sm">
       <AccountWaitIdentity
         sourceLabel={sourceLabel}
-        notice={label}
+        reason={wait.reason}
+        computerName={computerName(hostId)}
         showRemovedLabel={showRemovedLabel}
       />
       <div className="flex flex-wrap items-center gap-2">
@@ -133,7 +139,7 @@ function AccountWaitCard({
               variant={canSignIn ? "outline" : "default"}
               disabled={!canAct}
             >
-              Choose another profile
+              {USE_ANOTHER_PROFILE_TEXT}
             </Button>
           }
           providerLabel={
@@ -177,7 +183,7 @@ function AccountWaitCard({
                 onMove({ client, source, sourceLabel, profiles });
             }}
           >
-            Move all waiting agents
+            {MOVE_ALL_PAUSED_AGENTS_TEXT}
           </Button>
         ) : null}
       </div>
@@ -336,27 +342,35 @@ function WaitingProfileMoveDialog({
   );
 }
 
-const ACCOUNT_WAIT_NOTICE: Readonly<Record<ChatAccountWait["reason"], string>> =
-  {
-    "needs-sign-in": PERSON_NOTICE_TEXT["needs-sign-in"],
-    removed: REMOVED_PROFILE_PIN_TEXT,
-    "waiting-for-traycer": PERSON_NOTICE_TEXT.waiting,
-  };
-
 function AccountWaitIdentity({
   sourceLabel,
-  notice,
+  reason,
+  computerName,
   showRemovedLabel,
 }: {
   readonly sourceLabel: string | null;
-  readonly notice: string;
+  readonly reason: ChatAccountWait["reason"];
+  readonly computerName: string;
   readonly showRemovedLabel: boolean;
 }) {
+  if (sourceLabel !== null && reason === "waiting-for-traycer")
+    return (
+      <>
+        <strong>{pausedOnProfileTitleText(sourceLabel, computerName)}</strong>
+        <div className="text-muted-foreground">
+          {PAUSED_ON_PROFILE_BODY_TEXT}
+        </div>
+      </>
+    );
   if (sourceLabel !== null)
     return (
       <>
         <strong>{sourceLabel}</strong>
-        <div className="text-muted-foreground">{notice}</div>
+        <div className="text-muted-foreground">
+          {reason === "removed"
+            ? REMOVED_PROFILE_PIN_TEXT
+            : PERSON_NOTICE_TEXT["needs-sign-in"]}
+        </div>
       </>
     );
   return showRemovedLabel ? (

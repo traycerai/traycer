@@ -13,3 +13,11 @@ export function leafCloudEntry(chat: CloudChatSummary): UnifiedCloudChatEntry {
     children: [],
   };
 }
+
+/** The expansion props of a row with nothing nested under it. */
+export const LEAF_ROW = {
+  hasChildren: false,
+  expanded: false,
+  expansionId: "leaf",
+  onToggleExpanded: () => undefined,
+} as const;
