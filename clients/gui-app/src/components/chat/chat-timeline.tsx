@@ -959,11 +959,12 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   );
 });
 
-function courierRowBottomPaddingClassName(
-  midTurn: boolean,
-  endsRun: boolean,
-): string {
-  if (midTurn) return "pb-0";
+/**
+ * The gap below a row of a bot's conversation: a run's end stands apart, and
+ * anything else, a split turn's inner boundary included, is the `gap-2` the
+ * turn has between items when it is drawn whole. A run never ends mid-turn.
+ */
+function courierRowBottomPaddingClassName(endsRun: boolean): string {
   return endsRun ? "pb-4.5" : "pb-2";
 }
 
@@ -1009,7 +1010,7 @@ function CourierTimelineRow({
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
         "mx-auto flex w-full flex-col rounded-lg px-6 transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
-        courierRowBottomPaddingClassName(midTurn, marks.runEnd.has(rowKey)),
+        courierRowBottomPaddingClassName(marks.runEnd.has(rowKey)),
         readingWidth.className,
         highlightRow && CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
         chatTimelineRowSizeHintClassName(message.role),
