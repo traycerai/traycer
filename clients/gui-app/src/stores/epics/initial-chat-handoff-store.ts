@@ -371,12 +371,7 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
           handoff.sourceWholeDraftWitness !== proof.sourceWholeDraftWitness
         )
           return;
-        const {
-          sourceWholeDraftId: _id,
-          sourceWholeDraftWitness: _witness,
-          ...rest
-        } = handoff;
-        updateHandoff(set, proof, () => ({ ...rest, status: "sending" }));
+        updateHandoff(set, proof, () => ({ ...handoff, status: "sending" }));
       },
       markFailed: (scope, reason) =>
         updateHandoff(set, scope, (handoff) =>
@@ -480,6 +475,26 @@ export function selectInitialChatHandoff(
 ): InitialChatHandoff | null {
   const key = initialChatHandoffKey(scope);
   return Object.hasOwn(state.handoffs, key) ? state.handoffs[key] : null;
+}
+
+/** Read acceptance from the shared handoff snapshot, including another window's proof. */
+export function readAcceptedWholeDraftHandoffs(
+  draftId: string,
+  userId: string,
+): readonly InitialChatHandoff[] {
+  const raw: unknown = JSON.parse(
+    localStorage.getItem(persistKey(STORE_KEYS.initialChatHandoff)) ?? "null",
+  );
+  if (!isRecord(raw) || !isRecord(raw.state) || !isRecord(raw.state.handoffs))
+    return [];
+  return Object.values(raw.state.handoffs).filter(
+    (handoff): handoff is InitialChatHandoff =>
+      isPersistedHandoff(handoff) &&
+      handoff.status === "accepted" &&
+      handoff.userId === userId &&
+      handoff.sourceWholeDraftId === draftId &&
+      typeof handoff.sourceWholeDraftWitness === "string",
+  );
 }
 
 /**

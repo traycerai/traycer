@@ -60,6 +60,7 @@ import {
   recordWholeDraftAcceptance,
   settleWholeDraftAcceptance,
   wholeDraftMatchesAcceptance,
+  type AcceptedWholeDraftReceipt,
 } from "./landing-draft-retirement";
 import {
   usePendingSandboxSendStore,
@@ -121,14 +122,21 @@ export function retireSentWholeDraft(
 ): boolean {
   if (draftId === undefined || witness === undefined || userId === null)
     return true;
+  if (actionId === null || currentDraftBlobOwnerId() !== userId) return false;
+  const row = wholeLandingDraft(draftId);
+  const localHeadDiffers =
+    row !== undefined && !wholeDraftMatchesAcceptance(row, witness);
   if (
-    actionId === null ||
-    currentDraftBlobOwnerId() !== userId ||
-    !recordWholeDraftAcceptance({ draftId, userId, actionId, witness })
+    !recordWholeDraftAcceptance({
+      draftId,
+      userId,
+      actionId,
+      witness,
+      localHeadDiffers,
+    })
   )
     return false;
-  const row = wholeLandingDraft(draftId);
-  if (row !== undefined && wholeDraftMatchesAcceptance(row, witness)) {
+  if (row !== undefined && !localHeadDiffers) {
     draftRuntimeRegistry.close(draftId);
     try {
       useLandingDraftStore.setState((state) => ({
@@ -140,16 +148,18 @@ export function retireSentWholeDraft(
       // Whole projections are volatile; their acceptance is already durable.
     }
   }
-  void flushAcceptedWholeDraftDeletes(draftId);
+  void flushAcceptedWholeDraftDeletes(draftId, undefined);
   return true;
 }
 
 export async function flushAcceptedWholeDraftDeletes(
   draftId: string | undefined,
+  listedScopeId: string | null | undefined,
 ): Promise<void> {
   const userId = currentDraftBlobOwnerId();
   const client = wholeDraftSaveClient();
   if (userId === null || client === null) return;
+  let scopeId = listedScopeId;
   for (const proof of pendingWholeDraftAcceptances(userId, draftId)) {
     const expectedHeadSha256 = acceptedWholeDraftHead(proof.witness);
     if (expectedHeadSha256 === undefined) continue;
@@ -161,14 +171,15 @@ export async function flushAcceptedWholeDraftDeletes(
           mutationFn: async () => {
             if (
               currentDraftBlobOwnerId() !== userId ||
-              !pendingWholeDraftAcceptances(userId, proof.draftId).some(
-                (pending) => pending.key === proof.key,
-              )
+              !mayRetireAcceptedHead(proof)
             )
               return;
-            if (!mayRetireAcceptedHead(proof.draftId, proof.witness)) return;
-            const { scopeId } = await client.request("drafts.list", {});
-            if (scopeId === null || scopeId === undefined) return;
+            if (scopeId === undefined) {
+              scopeId = null;
+              const listed = await client.request("drafts.list", {});
+              scopeId = listed.scopeId ?? null;
+            }
+            if (scopeId === null) return;
             const digest = await readCloudWholeDraftDigest({
               identity: {
                 taskId: scopeId,
@@ -184,9 +195,9 @@ export async function flushAcceptedWholeDraftDeletes(
               sha256Hex: webCryptoSha256Hex,
             });
             if (
-              digest === null ||
               currentDraftBlobOwnerId() !== userId ||
-              !mayRetireAcceptedHead(proof.draftId, proof.witness)
+              !mayRetireAcceptedHead(proof) ||
+              digest === null
             )
               return;
             if (digest !== expectedHeadSha256) {
@@ -208,12 +219,20 @@ export async function flushAcceptedWholeDraftDeletes(
   }
 }
 
-function mayRetireAcceptedHead(draftId: string, witness: string): boolean {
+function mayRetireAcceptedHead(proof: AcceptedWholeDraftReceipt): boolean {
+  const { draftId, witness } = proof;
   const current = wholeLandingDraft(draftId);
-  if (current !== undefined && !wholeDraftMatchesAcceptance(current, witness))
+  if (current !== undefined && !wholeDraftMatchesAcceptance(current, witness)) {
+    settleWholeDraftAcceptance(proof, "settled");
     return false;
-  return !Object.values(usePendingSandboxSendStore.getState().sends).some(
-    (send) => send.returnRequested?.save?.draftId === draftId,
+  }
+  return (
+    pendingWholeDraftAcceptances(proof.userId, draftId).some(
+      (pending) => pending.key === proof.key,
+    ) &&
+    !Object.values(usePendingSandboxSendStore.getState().sends).some(
+      (send) => send.returnRequested?.save?.draftId === draftId,
+    )
   );
 }
 
@@ -401,23 +420,37 @@ export async function prepareUnsentWholeDraft(
   send: PendingSandboxSend,
   source: DraftImageByteTarget,
   requestedAt: number,
-  stillCurrent: () => boolean,
+  staging: {
+    readonly stillCurrent: () => boolean;
+    readonly rootInlineImages: (hashes: readonly string[]) => boolean;
+  },
 ): Promise<DraftComposerHeadV11 | null> {
+  const { stillCurrent, rootInlineImages } = staging;
   const images = await materializeInlineImages(portableContent(send.content));
   if (!stillCurrent() || images.dropped > 0) return null;
   const binding = await confirmedProfileBinding(send, source.hostId);
   const head = wholeHeadForSend(send, images.content, binding, requestedAt);
-  if (head === null) return null;
-  for (const hash of head.portable.blobHashes) {
-    const bytes =
-      images.bytesByHash.get(hash)?.bytes ??
-      (await resolveDraftImageBytes(hash, source));
-    if (
-      bytes === null ||
-      !stillCurrent() ||
-      !(await putImageBytesAtHash(hash, bytes))
-    )
-      return null;
+  if (head === null || !stillCurrent()) return null;
+
+  // A second renderer can see these roots before it can see any new bytes.
+  const inlineHashes = head.portable.blobHashes.filter((hash) =>
+    images.bytesByHash.has(hash),
+  );
+  if (!rootInlineImages(inlineHashes)) return null;
+  try {
+    for (const hash of head.portable.blobHashes) {
+      const bytes =
+        images.bytesByHash.get(hash)?.bytes ??
+        (await resolveDraftImageBytes(hash, source));
+      if (
+        bytes === null ||
+        !stillCurrent() ||
+        !(await putImageBytesAtHash(hash, bytes))
+      )
+        return null;
+    }
+  } catch {
+    return null;
   }
   return stillCurrent() ? head : null;
 }

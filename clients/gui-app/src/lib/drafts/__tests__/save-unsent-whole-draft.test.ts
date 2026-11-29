@@ -182,7 +182,7 @@ async function save(send: PendingSandboxSend, stillCurrent: () => boolean) {
     send,
     NO_DRAFT_IMAGE_BYTE_TARGET,
     1_000,
-    stillCurrent,
+    { stillCurrent, rootInlineImages: always },
   );
   if (head === null) return null;
   return saveUnsentWholeDraft(

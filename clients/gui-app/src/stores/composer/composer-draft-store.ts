@@ -1,5 +1,5 @@
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
-import { create } from "zustand";
+import { create, type StateCreator, type StoreApi } from "zustand";
 import { persist } from "zustand/middleware";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { PendingHostDelete } from "@/lib/drafts/draft-mirror-session";
@@ -31,6 +31,7 @@ import {
 import {
   persistWindowCanvasAnnotations,
   readWindowCanvasAnnotations,
+  restoreReturnedCanvasAnnotations,
   persistedCanvasAnnotationImageHashes,
 } from "./composer-canvas-persistence";
 
@@ -315,7 +316,27 @@ function isDraftSelection(value: unknown): value is DraftSelection {
   );
 }
 
-export const useComposerDraftStore = create<ComposerDraftStore>()(
+let setComposerDraftMemory: StoreApi<ComposerDraftStore>["setState"];
+
+function createComposerDraftStore<Persisted>(
+  config: StateCreator<
+    ComposerDraftStore,
+    [],
+    [["zustand/persist", Persisted]]
+  >,
+) {
+  const initializer: StateCreator<
+    ComposerDraftStore,
+    [],
+    [["zustand/persist", Persisted]]
+  > = (set, get, api) => {
+    setComposerDraftMemory = set;
+    return config(set, get, api);
+  };
+  return create<ComposerDraftStore>()(initializer);
+}
+
+export const useComposerDraftStore = createComposerDraftStore(
   persist(
     (set, get) => ({
       drafts: {},
@@ -863,15 +884,8 @@ export function installReturnedComposerDraft(
   let saved: DraftState | undefined;
   try {
     saved = readPersistedComposerBox(chatId);
-    if (saved?.returnedSendId === returned.id) {
-      // On desktop a committed box does not prove its separate Canvas write.
-      const sidecar = isMobileApp()
-        ? []
-        : returned.records.filter((record) => record.source.kind === "canvas");
-      return hasReturnedComposerCards(saved, sidecar)
-        ? { kind: "applied", revision: saved.revision }
-        : { kind: "storage-failed" };
-    }
+    if (saved?.returnedSendId === returned.id)
+      return replayReturnedComposerDraft(chatId, saved, returned);
     if (returned.write?.replayOnly) return { kind: "storage-failed" };
     if (returned.admitsBox === false) return { kind: "occupied" };
     if (
@@ -886,6 +900,47 @@ export function installReturnedComposerDraft(
   if (composerBoxOccupied(useComposerDraftStore.getState().drafts[chatId]))
     return { kind: "occupied" };
   return commitReturnedComposerDraft(chatId, content, returned, saved);
+}
+
+function replayReturnedComposerDraft(
+  chatId: string,
+  saved: DraftState,
+  returned: ReturnedComposerDraft,
+): ComposerReturnInstall {
+  // The shared box commits independently of the desktop Canvas sidecar.
+  const missing = isMobileApp()
+    ? []
+    : returned.records.filter(
+        (record) =>
+          record.source.kind === "canvas" &&
+          !hasReturnedComposerCards(saved, [record]),
+      );
+  if (missing.length > 0) {
+    restoreReturnedCanvasAnnotations(chatId, missing);
+    const restored = readPersistedComposerBox(chatId);
+    if (
+      restored?.returnedSendId !== returned.id ||
+      !hasReturnedComposerCards(restored, missing)
+    )
+      return { kind: "storage-failed" };
+    setComposerDraftMemory((state) => {
+      const current = state.drafts[chatId];
+      if (current?.returnedSendId !== returned.id) return state;
+      const browserAnnotations = mergeBrowserAnnotationRecords(
+        current.browserAnnotations,
+        missing,
+      );
+      if (browserAnnotations === current.browserAnnotations) return state;
+      return {
+        drafts: {
+          ...state.drafts,
+          [chatId]: { ...current, browserAnnotations },
+        },
+      };
+    });
+    return { kind: "applied", revision: restored.revision };
+  }
+  return { kind: "applied", revision: saved.revision };
 }
 
 function commitReturnedComposerDraft(

@@ -826,7 +826,7 @@ describe("initial-chat-handoff driver: a whole source draft behind an accepted f
 
     blocked.mockRestore();
     act(() => {
-      handle.store.setState({ acceptedActions: { "cai-1": acceptedSend() } });
+      expect(projectSource(SOURCE_CONTENT)).toBe(false);
     });
 
     await waitFor(() =>

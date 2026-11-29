@@ -847,16 +847,16 @@ function newReturnIntent(
   const wholeSource =
     send.request.kind === "chat" &&
     send.request.sourceWholeDraftId !== undefined;
+  const browser = browserReturnGoesToDrafts();
   const keepsLiveSandbox =
+    !browser &&
     destination?.target.kind === "existing" &&
     (options.receipt === undefined || options.receipt?.kind === "cancelled");
   const wholeDraft =
-    (options.stopPlacement === true
-      ? wholeSource
-      : browserReturnGoesToDrafts() ||
-        (!keepsLiveSandbox &&
-          (wholeSource || !contentHasLocalDraftReference(send.content)))) &&
-    wholeDraftSaveClient() !== null;
+    !keepsLiveSandbox &&
+    (wholeSource ||
+      (options.stopPlacement !== true &&
+        (browser || !contentHasLocalDraftReference(send.content))));
   return {
     saveInDrafts,
     receipt:
@@ -956,8 +956,11 @@ function applyPendingReturn(
     if (restored.kind === "storage-failed") return { kind: "none" };
     if (restored.kind !== "occupied") return restored;
   }
-  if (intent.wholeDraft === true)
-    return restoreWholeSandboxMessage(send, intent);
+  if (intent.save !== undefined || intent.wholeDraft === true) {
+    return wholeDraftSaveClient() === null
+      ? { kind: "none" }
+      : restoreWholeSandboxMessage(send, intent);
+  }
   if (
     !usePendingSandboxSendStore
       .getState()
@@ -1032,7 +1035,13 @@ async function sealWholeSandboxMessage(
     send,
     draftImageByteTargetForHost(boundMessageHostId(send)),
     intent.requestedAt ?? send.createdAt,
-    stillCurrent,
+    {
+      stillCurrent,
+      rootInlineImages: (hashes) =>
+        usePendingSandboxSendStore
+          .getState()
+          .beginReturn(send.id, intent, { kind: "stage-images", hashes }),
+    },
   );
   if (head === null || !stillCurrent()) return null;
   const save = { draftId, head };
