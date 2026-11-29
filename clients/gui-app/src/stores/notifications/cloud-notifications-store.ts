@@ -13,7 +13,7 @@ import {
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   isDroppedNotification,
-  feedSummaryContribution,
+  notificationSummaryContribution,
 } from "@/lib/notifications/dropped-notification-kinds";
 import { isMarkedByEntityRead } from "@/lib/notifications/unread-count";
 import {
@@ -222,7 +222,7 @@ function rowKey(
 
 /** The relay summary's `attentionCount` predicate (the seam's `needsAttention`). */
 function isUnreadAttention(row: HostNotificationsCloudFeedRowV19): boolean {
-  return feedSummaryContribution(row.entry).attention === 1;
+  return notificationSummaryContribution(row.entry).attention === 1;
 }
 
 function isDroppedCloudRow(row: HostNotificationsCloudFeedRowV19): boolean {
@@ -245,7 +245,7 @@ function keptCloudFeed(input: {
       rows.push(row);
       continue;
     }
-    const counted = feedSummaryContribution(row.entry);
+    const counted = notificationSummaryContribution(row.entry);
     totalCount -= 1;
     unreadCount -= counted.unread;
     attentionCount -= counted.attention;

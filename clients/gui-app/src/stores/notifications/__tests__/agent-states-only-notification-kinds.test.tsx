@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import type { HostNotificationsCloudFeedRowV19 } from "@traycer/protocol/host/notifications/contracts";
+import {
+  isCountedHostNotification,
+  type HostNotificationsCloudFeedRowV19,
+  type HostNotificationsCloudFeedSummary,
+} from "@traycer/protocol/host/notifications/contracts";
 import type { NotificationShowOutcome } from "@traycer-clients/shared/platform/runner-host";
 import { projectNotificationFeedDisplay } from "@traycer-clients/shared/notifications/feed-delivery";
 import type { NotificationShowRequest } from "@/hooks/notifications/use-notifications";
@@ -643,6 +647,23 @@ function attentionCount(rows: readonly HostNotificationFeedEntry[]): number {
   ).length;
 }
 
+/**
+ * The summary the host relay sends for `rows`, by its rule (common
+ * `summarizeVisible`): uncounted kinds are left out of unread and attention.
+ */
+function relayedCloudSummary(
+  rows: readonly HostNotificationFeedEntry[],
+): HostNotificationsCloudFeedSummary {
+  const counted = rows.filter(
+    (row) => isCountedHostNotification(row) && row.readAt === null,
+  );
+  return {
+    totalCount: rows.length,
+    unreadCount: counted.length,
+    attentionCount: attentionCount(counted),
+  };
+}
+
 describe("the notification center carries agent states only", () => {
   beforeEach(resetStores);
 
@@ -775,11 +796,7 @@ describe("the notification center carries agent states only", () => {
   it("shows one row when a room invitation and its cloud task.invited row are both held, and the invitation adds nothing beside one agent failure", () => {
     const invited = taskInvitedEntry("invite-1");
     const failure = agentFailureEntry(AGENT_ID);
-    holdCloud([failure, invited], {
-      totalCount: 2,
-      unreadCount: 2,
-      attentionCount: attentionCount([failure, invited]),
-    });
+    holdCloud([failure, invited], relayedCloudSummary([failure, invited]));
     seedRoom([roomInvited("room-invite", "invite-1")]);
 
     expect(readCenter()).toEqual({
@@ -830,11 +847,7 @@ describe("the notification center carries agent states only", () => {
 
   it("shows a room invitation whose invitationId is null while a cloud task.invited row is held", () => {
     const invited = taskInvitedEntry("invite-1");
-    holdCloud([invited], {
-      totalCount: 1,
-      unreadCount: 1,
-      attentionCount: attentionCount([invited]),
-    });
+    holdCloud([invited], relayedCloudSummary([invited]));
     seedRoom([roomInvited("room-invite", null)]);
 
     expect(readCenter().sourceIds).toHaveLength(2);
@@ -850,11 +863,7 @@ describe("the notification center carries agent states only", () => {
   it("shows the room invitation in local mode while the cloud store holds the matching row", () => {
     notificationFeedMode.value = "local";
     const invited = taskInvitedEntry("invite-1");
-    holdCloud([invited], {
-      totalCount: 1,
-      unreadCount: 1,
-      attentionCount: attentionCount([invited]),
-    });
+    holdCloud([invited], relayedCloudSummary([invited]));
     seedRoom([roomInvited("room-invite", "invite-1")]);
 
     expect(readCenter().sourceIds).toEqual(["room-invite"]);
@@ -930,11 +939,7 @@ describe("live emission shows agent states only", () => {
     expect(isLiveAnnouncedNotification(invited, row.entryId)).toBe(false);
 
     const rows = [agentFailureEntry(AGENT_ID), invited];
-    holdCloud(rows, {
-      totalCount: rows.length,
-      unreadCount: rows.length,
-      attentionCount: attentionCount(rows),
-    });
+    holdCloud(rows, relayedCloudSummary(rows));
     expect(readCenter()).toEqual({
       sourceIds: [AGENT_ID, "task-invited"],
       bell: { kind: "attention", count: 1 },

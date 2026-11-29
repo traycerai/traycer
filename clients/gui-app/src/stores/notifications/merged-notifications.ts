@@ -95,6 +95,7 @@ import {
   formatHostNotificationPresentation,
   isBotConversationAttention,
   isBotThreadVerdictNotification,
+  isCountedHostNotification,
   parseKnownHostNotificationPayloadForKind,
   type HostNotificationChatStoppedPayload,
   type HostNotificationKnownPayload,
@@ -102,7 +103,6 @@ import {
   type HostNotificationSeverity,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
-  type HostNotificationKind,
   type HostNotificationsCloudFeedRowV19,
   type HostNotificationsCloudFeedSummary,
   type HostNotificationsCloudFeedEntryRequest,
@@ -120,9 +120,8 @@ import {
   type SecretsNotificationDetail,
 } from "@/lib/notifications/secrets-notification-detail";
 import {
-  feedSummaryContribution,
-  isDroppedNotification,
   notificationSummaryContribution,
+  isDroppedNotification,
 } from "@/lib/notifications/dropped-notification-kinds";
 
 export type MergedNotificationSource =
@@ -417,29 +416,6 @@ interface UnreadAttentionCounts {
   readonly attention: number;
 }
 
-interface SummaryCountedEntry {
-  readonly kind: HostNotificationKind;
-  readonly severity: HostNotificationSeverity;
-  readonly readAt: number | null;
-  readonly payload: unknown;
-}
-
-/** What `entries` add to their feed's summary that the count gate leaves out:
- * the summary's own contribution less the counted one. */
-function uncountedSummaryContribution(
-  entries: Iterable<SummaryCountedEntry>,
-): UnreadAttentionCounts {
-  let unread = 0;
-  let attention = 0;
-  for (const entry of entries) {
-    const summarized = feedSummaryContribution(entry);
-    const counted = notificationSummaryContribution(entry);
-    unread += summarized.unread - counted.unread;
-    attention += summarized.attention - counted.attention;
-  }
-  return { unread, attention };
-}
-
 interface SummaryCounts {
   readonly unreadCount: number;
   readonly attentionCount: number;
@@ -471,25 +447,6 @@ export function useListedGlobalUnreadCount(): number {
       ).length,
     [entries, feedMode, cloudRows],
   );
-}
-
-/** The cloud summary less what its rows add that the count gate leaves out.
- * The feed snapshot is complete, so every row the summary counts is held. */
-function useCountedCloudNotificationSummary(): HostNotificationsCloudFeedSummary | null {
-  const summary = useCloudNotificationsStore((state) => state.summary);
-  const rows = useCloudNotificationsStore((state) => state.rows);
-  return useMemo(() => {
-    if (summary === null) return null;
-    const entries = Object.values(rows)
-      .filter(
-        (row): row is HostNotificationsCloudFeedRowV19 => row !== undefined,
-      )
-      .map((row) => row.entry);
-    return {
-      ...summary,
-      ...summaryCountsLess(summary, uncountedSummaryContribution(entries)),
-    };
-  }, [summary, rows]);
 }
 
 export function mergedUnreadCount(input: {
@@ -794,7 +751,7 @@ function droppedHostSummaryContribution(
   let attention = 0;
   for (const entry of Object.values(hostById)) {
     if (!isDroppedNotification(entry, null)) continue;
-    const summarized = feedSummaryContribution(entry);
+    const summarized = notificationSummaryContribution(entry);
     unread += summarized.unread;
     attention += summarized.attention;
   }
@@ -880,30 +837,6 @@ function useShownHostNotificationSummary(): HostNotificationsSummary | null {
   );
 }
 
-/** The listed host summary less what its held rows add that the count gate
- * leaves out: the host summary behind the bell and the unread count. */
-function useCountedHostNotificationSummary(): HostNotificationsSummary | null {
-  const shownHostSummary = useShownHostNotificationSummary();
-  const hostById = useHostNotificationsStore((state) => state.byId);
-  return useMemo(
-    () =>
-      shownHostSummary === null
-        ? null
-        : {
-            ...shownHostSummary,
-            ...summaryCountsLess(
-              shownHostSummary,
-              uncountedSummaryContribution(
-                Object.values(hostById).filter(
-                  (entry) => !isDroppedNotification(entry, null),
-                ),
-              ),
-            ),
-          },
-    [shownHostSummary, hostById],
-  );
-}
-
 /** The host plane's unread rows as the merged list shows them, uncounted
  * ones included. */
 export function useShownHostNotificationUnreadCount(): number {
@@ -938,11 +871,32 @@ function combinedUnreadCount(input: {
 export function useMergedNotificationUnreadCount(): number {
   return combinedUnreadCount({
     feedMode: useNotificationFeedMode(),
-    hostSummary: useCountedHostNotificationSummary(),
-    cloudSummary: useCountedCloudNotificationSummary(),
+    hostSummary: useShownHostNotificationSummary(),
+    cloudSummary: useCloudNotificationsStore((state) => state.summary),
     appLocalUnread: useAppLocalNotificationUnreadCount(),
     globalUnread: useNotificationUnreadCount(),
   });
+}
+
+/**
+ * The cloud summary plus the held unread rows it leaves out as uncounted
+ * (`isCountedHostNotification`): every unread cloud row the list shows. The
+ * producer's summary already excludes them, and the feed snapshot is
+ * complete, so each one it left out is held.
+ */
+function useListedCloudNotificationSummary(): HostNotificationsCloudFeedSummary | null {
+  const summary = useCloudNotificationsStore((state) => state.summary);
+  const rows = useCloudNotificationsStore((state) => state.rows);
+  return useMemo(() => {
+    if (summary === null) return null;
+    const uncountedUnread = Object.values(rows).filter(
+      (row) =>
+        row !== undefined &&
+        row.entry.readAt === null &&
+        !isCountedHostNotification(row.entry),
+    ).length;
+    return { ...summary, unreadCount: summary.unreadCount + uncountedUnread };
+  }, [summary, rows]);
 }
 
 /** Every unread row the list shows, uncounted ones included: what the
@@ -951,7 +905,7 @@ export function useListedNotificationUnreadCount(): number {
   return combinedUnreadCount({
     feedMode: useNotificationFeedMode(),
     hostSummary: useShownHostNotificationSummary(),
-    cloudSummary: useCloudNotificationsStore((state) => state.summary),
+    cloudSummary: useListedCloudNotificationSummary(),
     appLocalUnread: useAppLocalNotificationUnreadCount(),
     globalUnread: useListedGlobalUnreadCount(),
   });
@@ -994,14 +948,14 @@ export type NotificationBellState =
  */
 export function useNotificationBellState(): NotificationBellState {
   const feedMode = useNotificationFeedMode();
-  const hostSummary = useCountedHostNotificationSummary();
+  const hostSummary = useShownHostNotificationSummary();
   // App-local rows are always severity "failure" (`rowFromAppLocalEntry`
   // hardcodes it), so the app-local unread count already IS its
   // unread-failure count - no extra filter needed to fold it into attention.
   const appLocalUnread = useAppLocalNotificationUnreadCount();
   const globalUnread = useNotificationUnreadCount();
   const globalAttention = useNotificationAttentionCount();
-  const cloudSummary = useCountedCloudNotificationSummary();
+  const cloudSummary = useCloudNotificationsStore((state) => state.summary);
   if (feedMode === "cloud") {
     if (hostSummary === null || cloudSummary === null) {
       return { kind: "unknown" };

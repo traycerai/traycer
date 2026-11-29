@@ -31,26 +31,16 @@ interface SummaryContribution {
 
 const NO_CONTRIBUTION: SummaryContribution = { unread: 0, attention: 0 };
 
-/** What a held row adds to a feed summary as the host and the server compute
- * it: the summaries' own predicates. */
-export function feedSummaryContribution(
-  entry: FeedSummaryEntry,
-): SummaryContribution {
-  if (entry.readAt !== null) return NO_CONTRIBUTION;
-  const attention =
-    entry.severity === "needs_action" ||
-    entry.severity === "failure" ||
-    isBotThreadVerdictNotification(entry) ||
-    isBotConversationAttention(entry);
-  return { unread: 1, attention: attention ? 1 : 0 };
-}
-
-/** What a held row adds to the counts this client shows: its feed-summary
- * contribution, when the count gate admits it. */
+/**
+ * What a held row adds to its feed's summary, as the host and the server count
+ * it (common `summarizeVisible`): nothing for a kind the count gate leaves
+ * out, else one unread, and one attention for what needs the person.
+ */
 export function notificationSummaryContribution(
   entry: FeedSummaryEntry,
 ): SummaryContribution {
   if (
+    entry.readAt !== null ||
     !notificationCountsTowardUnread({
       plane: "feed",
       kind: entry.kind,
@@ -59,5 +49,10 @@ export function notificationSummaryContribution(
   ) {
     return NO_CONTRIBUTION;
   }
-  return feedSummaryContribution(entry);
+  const attention =
+    entry.severity === "needs_action" ||
+    entry.severity === "failure" ||
+    isBotThreadVerdictNotification(entry) ||
+    isBotConversationAttention(entry);
+  return { unread: 1, attention: attention ? 1 : 0 };
 }
