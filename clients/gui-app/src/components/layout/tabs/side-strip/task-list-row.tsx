@@ -90,7 +90,7 @@ export function TaskListRow(props: {
   );
   const inDrawer = useTaskListInDrawer();
   const box = rowBox(inDrawer, props.selected);
-  const toggle = props.selected && !inDrawer ? props.onTogglePanel : null;
+  const toggle = props.selected ? props.onTogglePanel : null;
   const [cardOpen, setCardOpen] = useState(false);
   const markNode = props.selected ? (
     <SelectedRowState
@@ -166,7 +166,11 @@ export function TaskListRow(props: {
         />
       </div>
       {toggle === null ? null : (
-        <PanelToggle expanded={props.panelExpanded} onToggle={toggle} />
+        <PanelToggle
+          expanded={props.panelExpanded}
+          inDrawer={inDrawer}
+          onToggle={toggle}
+        />
       )}
       <SideTabDropIndicator side={props.dropIndicator} variant="expanded" />
     </div>
@@ -447,17 +451,21 @@ function SelectedRowState(props: {
 
 /**
  * Shows or hides what is in the selected task, beside its tab element: dim
- * while the panel is shut, lit on its own fill while it is open.
+ * while the panel is shut, lit on its own fill while it is open. In the phone's
+ * drawer it is the board's 30px button (`phone.css`), at the row's own edge.
  */
 function PanelToggle(props: {
   readonly expanded: boolean;
+  readonly inDrawer: boolean;
   readonly onToggle: () => void;
 }): ReactNode {
   const label = props.expanded
     ? "Hide what's in this task"
     : "Show what's in this task";
   return (
-    <span className="flex shrink-0 items-center pe-1.25">
+    <span
+      className={cn("flex shrink-0 items-center", !props.inDrawer && "pe-1.25")}
+    >
       <TooltipWrapper
         label={label}
         side="bottom"
@@ -470,8 +478,9 @@ function PanelToggle(props: {
           variant="muted"
           aria-label={label}
           aria-expanded={props.expanded}
+          data-testid="task-row-panel-toggle"
           onClick={props.onToggle}
-          className="size-5.5"
+          className={props.inDrawer ? "size-7.5" : "size-5.5"}
         >
           <LayoutList className="size-3.5" aria-hidden />
         </Button>

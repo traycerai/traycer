@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { SquareTerminal, X } from "lucide-react";
+import { LayoutList, SquareTerminal, X } from "lucide-react";
 import { MobileNewTerminalDialog } from "@/components/epic-canvas/mobile/mobile-new-terminal-dialog";
 import { MobileTileLabel } from "@/components/epic-canvas/mobile/mobile-tile-label";
 import {
@@ -36,6 +36,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { closeTaskTile } from "@/lib/bots-in-tasks/open-task-pane";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
@@ -44,7 +45,8 @@ import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 /**
  * The task's open tabs, listed from the name of the tab in front: the bots and
  * threads open in the task with their states, each with its close, then what
- * is open beside them and a new terminal. `trigger` is the name.
+ * is open beside them and a new terminal, then the task's panel. `trigger` is
+ * the name.
  */
 export function MobileOpenTabsMenu(props: {
   readonly epicId: string;
@@ -53,6 +55,7 @@ export function MobileOpenTabsMenu(props: {
 }): ReactNode {
   const { epicId, tabId } = props;
   const [terminalOpen, setTerminalOpen] = useState(false);
+  const [panelChosen, setPanelChosen] = useState(false);
   return (
     <>
       <DropdownMenu>
@@ -62,8 +65,10 @@ export function MobileOpenTabsMenu(props: {
           data-testid="mobile-open-tabs"
           className="w-[min(var(--container-sm),calc(var(--spacing-safe-dvw)-1rem))]"
           onCloseAutoFocus={(event) => {
-            // The terminal picker takes the focus the menu would hand back.
-            if (terminalOpen) event.preventDefault();
+            // The terminal picker or the panel takes the focus the menu would
+            // hand back.
+            if (terminalOpen || panelChosen) event.preventDefault();
+            setPanelChosen(false);
           }}
         >
           <OpenTabsList
@@ -71,6 +76,10 @@ export function MobileOpenTabsMenu(props: {
             tabId={tabId}
             onNewTerminal={() => {
               setTerminalOpen(true);
+            }}
+            onPanel={() => {
+              setPanelChosen(true);
+              useMobileTaskPanelStore.getState().setOpen(tabId, true);
             }}
           />
         </DropdownMenuContent>
@@ -91,6 +100,7 @@ function OpenTabsList(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly onNewTerminal: () => void;
+  readonly onPanel: () => void;
 }): ReactNode {
   const { epicId, tabId } = props;
   const { tiles, currentInstanceId, selectTile } = useMobileEpicTiles(tabId);
@@ -166,6 +176,11 @@ function OpenTabsList(props: {
       <DropdownMenuItem onSelect={props.onNewTerminal}>
         <SquareTerminal aria-hidden />
         New terminal
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem onSelect={props.onPanel}>
+        <LayoutList aria-hidden />
+        Everything in this task
       </DropdownMenuItem>
     </>
   );

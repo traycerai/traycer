@@ -87,6 +87,7 @@ import {
   type TaskListSection,
 } from "./task-list-grouping";
 import { FactoryExplainerDialog, TaskListEmptyCard } from "./task-list-empty";
+import { useTaskListInDrawer } from "./task-list-in-drawer";
 import { TaskListFoldMark } from "./task-list-row";
 import { TaskListTabItem } from "./task-list-tab-item";
 import {
@@ -249,15 +250,19 @@ export function TaskList(props: {
   }, [keys]);
   const activeTabId = useActiveTabId();
   const panelCollapsed = useMainPanelCollapsed(activeTabId ?? "");
+  // In the phone's drawer the panel is a drawer of its own, shut while the
+  // list is open, so the toggle there only opens it.
+  const inDrawer = useTaskListInDrawer();
+  const panelShown = !inDrawer && !panelCollapsed;
   // A task's panel opens on its bots, whichever view it showed last.
   const onTogglePanel = useCallback(() => {
     if (activeTabId === null) return;
-    if (panelCollapsed && activeEpicId !== null) {
+    if (!panelShown && activeEpicId !== null) {
       showTaskPanel(activeEpicId, "bots", null);
       return;
     }
     useLeftPanelStore.getState().toggleMainCollapsed(activeTabId);
-  }, [activeEpicId, activeTabId, panelCollapsed]);
+  }, [activeEpicId, activeTabId, panelShown]);
   const handlers = useSideStripHandlers(controller);
   const setScrollerNode = useStripScroller({
     axis: VERTICAL_STRIP_AXIS,
@@ -275,7 +280,7 @@ export function TaskList(props: {
     stoppedAtByEpic,
     memberOffsets: offsets,
     listHostId: facts.listHostId,
-    panelExpanded: activeTabId !== null && !panelCollapsed,
+    panelExpanded: activeTabId !== null && panelShown,
     onTogglePanel: activeTabId === null ? null : onTogglePanel,
     draggedItemId,
   };
@@ -405,12 +410,19 @@ function TaskListCategoryRows(props: {
   const newLabel = category.kind === "factory" ? "New factory" : "New task";
   const startNew = category.kind === "task" ? startNewTask : openNewFactory;
   const countId = useId();
+  const box = useTaskListInDrawer()
+    ? DRAWER_CATEGORY_HEADER_BOX
+    : STRIP_CATEGORY_HEADER_BOX;
   return (
     <>
-      <div className="flex items-center">
+      <div className={cn("flex items-center", box.row)}>
         <button
           type="button"
-          className={cn(SIDE_STRIP_SECTION_HEADER_CLASS, "w-auto min-w-0")}
+          className={cn(
+            SIDE_STRIP_SECTION_HEADER_CLASS,
+            "w-auto min-w-0",
+            box.name,
+          )}
           aria-expanded={!props.folded}
           aria-label={showLabel}
           aria-describedby={countId}
@@ -449,7 +461,8 @@ function TaskListCategoryRows(props: {
           <button
             type="button"
             className={cn(
-              "flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
+              "flex shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
+              box.add,
               !props.folded && "ms-auto",
             )}
             aria-label={newLabel}
@@ -479,6 +492,28 @@ function TaskListCategoryRows(props: {
     </>
   );
 }
+
+/** A category header's classes: on its row, on its name, and on its +. */
+interface CategoryHeaderBox {
+  readonly row: string;
+  readonly name: string;
+  readonly add: string;
+}
+
+const STRIP_CATEGORY_HEADER_BOX: CategoryHeaderBox = {
+  row: "",
+  name: "",
+  add: "size-6",
+};
+/**
+ * In the phone's drawer, the header its board draws (`phone.css`): a 34px row
+ * 6px below what is above it, its name and its + each 30px.
+ */
+const DRAWER_CATEGORY_HEADER_BOX: CategoryHeaderBox = {
+  row: "mt-1.5 h-8.5",
+  name: "h-7.5 py-0",
+  add: "size-7.5",
+};
 
 /** A run of rows in one tab group, or a row in none. */
 type SectionSegment =

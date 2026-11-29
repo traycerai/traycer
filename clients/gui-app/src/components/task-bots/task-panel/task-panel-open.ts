@@ -7,6 +7,7 @@ import {
   MANUAL_TILE_OPEN,
   commitWithoutNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
+import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { displayTitle } from "@/lib/display-title";
 import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import {
@@ -22,6 +23,7 @@ import {
 } from "@/stores/epics/canvas/types";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import {
   useTaskPanelStore,
   type TaskPanelView,
@@ -106,6 +108,10 @@ export function showTaskPanel(
   }
   useTaskPanelStore.getState().showView(tabId, view);
   useLeftPanelStore.getState().setMainCollapsed(tabId, false);
+  // A phone draws no column: the panel is a drawer over the task.
+  if (isMobileViewport()) {
+    useMobileTaskPanelStore.getState().setOpen(tabId, true);
+  }
 }
 
 function openInTask(

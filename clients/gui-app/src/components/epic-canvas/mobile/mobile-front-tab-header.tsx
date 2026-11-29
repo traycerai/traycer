@@ -1,8 +1,15 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, MoreHorizontal, Plus } from "lucide-react";
+import {
+  ChevronDown,
+  LayoutList,
+  Maximize2,
+  MoreHorizontal,
+  Plus,
+} from "lucide-react";
 import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip";
 import { MobileOpenTabsMenu } from "@/components/epic-canvas/mobile/mobile-open-tabs-menu";
+import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
 import { tileChatId } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
@@ -16,15 +23,17 @@ import {
 import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { useTabsStore } from "@/stores/tabs/store";
 
 /**
  * The tab in front, named in the phone's header in place of the task's name,
- * and the task's menu after the bell. Drawn from inside the task, so both read
- * its state, and placed through the header's two slots while this tab is the
- * surface on screen. A tap on the name opens the task's open tabs
- * ({@link MobileOpenTabsMenu}).
+ * and after the bell the button for the task's panel and the task's menu.
+ * Drawn from inside the task, so all three read its state, and placed through
+ * the header's two slots while this tab is the surface on screen. A tap on the
+ * name opens the task's open tabs ({@link MobileOpenTabsMenu}); the panel is
+ * a drawer ({@link MobileTaskPanelDrawer}).
  */
 export function MobileFrontTabInHeader(props: {
   readonly epicId: string;
@@ -72,14 +81,23 @@ export function MobileFrontTabInHeader(props: {
       {actionsSlot === null
         ? null
         : createPortal(
-            <TaskMoreMenu
-              epicId={epicId}
-              activeChat={
-                chatId === null ? null : { chatId, hostId: tile.hostId }
-              }
-            />,
+            <>
+              <TaskPanelButton tabId={tabId} />
+              <TaskMoreMenu
+                epicId={epicId}
+                tabId={tabId}
+                activeChat={
+                  chatId === null ? null : { chatId, hostId: tile.hostId }
+                }
+              />
+            </>,
             actionsSlot,
           )}
+      <MobileTaskPanelDrawer
+        epicId={epicId}
+        tabId={tabId}
+        frontInstanceId={tile.instanceId}
+      />
     </>
   );
 }
@@ -131,16 +149,47 @@ function FrontChatIcon(props: {
   return botOrThread ? <TaskChatTabMascot chatId={props.chatId} /> : props.icon;
 }
 
-/** The task's menu: the front chat's Detailed view, and adding a bot. */
+/** Opens the task's panel. */
+function TaskPanelButton(props: { readonly tabId: string }): ReactNode {
+  const setOpen = useMobileTaskPanelStore((state) => state.setOpen);
+  return (
+    <Button
+      type="button"
+      variant="muted"
+      size="icon-touch"
+      aria-label="Show what is in this task"
+      data-testid="mobile-task-panel-button"
+      className="shrink-0"
+      onClick={() => {
+        setOpen(props.tabId, true);
+      }}
+    >
+      <LayoutList className="size-4" />
+    </Button>
+  );
+}
+
+/**
+ * The task's menu: the front chat's Detailed view, adding a bot, and the
+ * task's panel.
+ */
 function TaskMoreMenu(props: {
   readonly epicId: string;
+  readonly tabId: string;
   readonly activeChat: {
     readonly chatId: string;
     readonly hostId: string;
   } | null;
 }): ReactNode {
+  const setPanelOpen = useMobileTaskPanelStore((state) => state.setOpen);
+  // The panel takes the focus the menu would give back to its button.
+  const panelChosen = useRef(false);
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) panelChosen.current = false;
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
@@ -153,7 +202,12 @@ function TaskMoreMenu(props: {
           <MoreHorizontal className="size-4" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent
+        align="end"
+        onCloseAutoFocus={(event) => {
+          if (panelChosen.current) event.preventDefault();
+        }}
+      >
         {props.activeChat === null ? null : (
           <DetailedViewMenuItem chat={props.activeChat} />
         )}
@@ -164,6 +218,15 @@ function TaskMoreMenu(props: {
         >
           <Plus aria-hidden />
           Add a bot
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => {
+            panelChosen.current = true;
+            setPanelOpen(props.tabId, true);
+          }}
+        >
+          <Maximize2 aria-hidden />
+          Everything in this task
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

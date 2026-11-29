@@ -9,10 +9,7 @@ import {
   SideStripHostStatus,
 } from "@/components/layout/tabs/side-strip/side-strip-foot";
 import { SideStripSkeleton } from "@/components/layout/tabs/side-strip/side-strip-skeleton";
-import {
-  SIDE_STRIP_FOOT_CLASS,
-  SIDE_STRIP_INSET_CLASS,
-} from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import { SIDE_STRIP_INSET_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { StripNeedsYouScope } from "@/components/layout/tabs/side-strip/strip-needs-you-scope";
 import { TaskList } from "@/components/layout/tabs/side-strip/task-list";
 import { TaskListEnvironmentSwitcher } from "@/components/layout/tabs/side-strip/task-list-environment-switcher";
@@ -107,8 +104,9 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
   // seen. A row's name opens its task, which may be the one already shown, so
   // the drawer closes on the press rather than waiting for a change of
   // surface; opening a task is also the answer the first-task guide's phone
-  // branch asks for. A card's controls open what they name over the task. The
-  // row's own controls (the mark that opens its card, a rename) keep it open.
+  // branch asks for. A card's controls, and the selected row's panel button,
+  // open what they name over the task. The row's own controls (the mark that
+  // opens its card, a rename) keep it open.
   const closeOnOpen = (event: MouseEvent<HTMLElement>) => {
     if (!(event.target instanceof Element)) return;
     const control = event.target.closest('input, button, [role="tab"]');
@@ -120,7 +118,11 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
       if (guide.status === "active") guide.dismiss();
       return;
     }
-    if (control.closest('[data-testid="task-row-hover-card"]') !== null)
+    if (
+      control.closest(
+        '[data-testid="task-row-hover-card"], [data-testid="task-row-panel-toggle"]',
+      ) !== null
+    )
       onClose();
   };
   return (
@@ -146,7 +148,9 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
               </TabStripIndicatorScope>
             </StripNeedsYouScope>
             <div aria-hidden className="min-h-0 flex-1" />
-            <div className={cn("flex flex-col", SIDE_STRIP_FOOT_CLASS)}>
+            {/* The board's foot (`phone.css`): the account row, 4px, the host
+                line, then the list's 10px bottom inset. */}
+            <div className="flex flex-col gap-1 px-2 pt-2 pb-2.5">
               <SideStripAccount variant="expanded" />
               <SideStripHostStatus />
             </div>
@@ -166,10 +170,12 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
 function MobileTaskListTop(props: { readonly onClose: () => void }) {
   const rowRef = useRef<HTMLDivElement | null>(null);
   return (
+    // The board's top row (`phone.css`): 34px under the list's 8px inset, then
+    // the list's own 8px, so the first header sits where the board puts it.
     <div
       ref={rowRef}
       className={cn(
-        "flex min-w-0 shrink-0 items-center gap-1 pt-2 pb-1",
+        "flex h-10.5 min-w-0 shrink-0 items-center gap-1 pt-2",
         SIDE_STRIP_INSET_CLASS,
       )}
       onClickCapture={(event) => {
