@@ -264,7 +264,7 @@ function openBotWhenReady(task: TaskCardTask, bot: TaskChatRow): void {
       openBotTab(task.id, taskChatRowOf(chat), handle.hostId);
     },
     {
-      message: `Couldn't open ${displayTitle(bot.title, "agent")}: the task took too long to load.`,
+      message: `Couldn't open ${displayTitle(bot.title, "bot")}: the task took too long to load.`,
       retry: () => {
         openBotWhenReady(task, bot);
       },
@@ -281,7 +281,7 @@ function startThreadWhenReady(task: TaskCardTask, bot: TaskChatRow): void {
       startFreshThread(task.id, bot.id);
     },
     {
-      message: `Couldn't start a thread with ${displayTitle(bot.title, "agent")}: the task took too long to load.`,
+      message: `Couldn't start a thread with ${displayTitle(bot.title, "bot")}: the task took too long to load.`,
       retry: () => {
         startThreadWhenReady(task, bot);
       },
@@ -490,7 +490,7 @@ function CardBotRow(props: {
         />
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           <span className="min-w-0 truncate text-ui-sm text-foreground">
-            {displayTitle(bot.chat.title, "agent")}
+            {displayTitle(bot.chat.title, "bot")}
           </span>
           {props.contact ? <FactoryPocMarker /> : null}
         </span>
