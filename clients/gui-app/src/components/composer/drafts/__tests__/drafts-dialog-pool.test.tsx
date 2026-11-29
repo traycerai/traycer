@@ -20,6 +20,7 @@ import {
 import { toast } from "sonner";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MIN_HOST_VERSION_FOR_ORDINARY_DRAFT_POOL_EDIT } from "@traycer/protocol/host/drafts/index";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
@@ -125,6 +126,12 @@ vi.mock("@tanstack/react-router", async (load) => ({
 vi.mock("@/lib/host/runtime", async (load) => ({
   ...(await load<typeof import("@/lib/host/runtime")>()),
   useHostBinding: () => ({}),
+  getHostBindingSnapshot: () => ({
+    directory: {
+      findById: (hostId: string) =>
+        hostId === OTHER_OWNER ? { ...mockLocalHostEntry, hostId } : null,
+    },
+  }),
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", async (load) => ({

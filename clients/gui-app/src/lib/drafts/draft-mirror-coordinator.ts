@@ -6,6 +6,7 @@ import {
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
+import { hasReadyRemoteSession } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -170,14 +171,17 @@ function draftInventoryAccount(state: AuthState): string | null {
     : null;
 }
 
-export function hasCurrentAccountDraftMirrorSession(hostId: string): boolean {
-  return (
-    sessions
-      .get(hostId)
-      ?.session.isLiveForAccount(
-        draftInventoryAccount(useAuthStore.getState()),
-      ) === true
-  );
+/** A held mirror keeps its buffers across disconnects. Drafts lists a computer's rows while that computer can serve them. */
+export function canOpenComputerDraft(hostId: string): boolean {
+  const session = sessions.get(hostId)?.session;
+  if (
+    !session?.isLiveForAccount(draftInventoryAccount(useAuthStore.getState()))
+  )
+    return false;
+  const entry = getHostBindingSnapshot()?.directory.findById(hostId);
+  return entry?.kind === "remote"
+    ? hasReadyRemoteSession(hostId)
+    : entry?.transportDialability === "dialable";
 }
 
 /** Read presence from the computer's existing list/stream state. */
@@ -186,8 +190,7 @@ export function computerListsOwnDraft(
   ownerHostId: string,
 ): boolean {
   return (
-    getHostBindingSnapshot()?.directory.findById(ownerHostId)
-      ?.transportDialability === "dialable" &&
+    canOpenComputerDraft(ownerHostId) &&
     sessions.get(ownerHostId)?.session.hasLiveDraftRow(draftId) === true
   );
 }

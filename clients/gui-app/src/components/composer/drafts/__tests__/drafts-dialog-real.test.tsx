@@ -11,6 +11,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
   POOL_HOST_ID,
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
@@ -88,6 +92,18 @@ const ownerDirectory = {
   dialable: false,
 };
 
+function findOwnerEntry(hostId: string): HostDirectoryEntry | null {
+  return hostId === OWNER_HOST
+    ? {
+        ...OWNER_ENTRY,
+        version: ownerDirectory.version,
+        transportDialability: ownerDirectory.dialable
+          ? "dialable"
+          : "not-dialable",
+      }
+    : null;
+}
+
 const owner = {
   rows: [] as DraftDocument[],
   routes: [] as string[],
@@ -107,17 +123,7 @@ vi.mock("@/lib/host/runtime", async (load) => ({
   ...(await load<typeof import("@/lib/host/runtime")>()),
   getAppHostClientSnapshot: () => owner.client,
   getHostBindingSnapshot: () => ({
-    directory: {
-      findById: (hostId: string) =>
-        hostId === OWNER_HOST
-          ? {
-              version: ownerDirectory.version,
-              transportDialability: ownerDirectory.dialable
-                ? "dialable"
-                : "not-dialable",
-            }
-          : null,
-    },
+    directory: { findById: findOwnerEntry },
   }),
 }));
 vi.mock("@/hooks/drafts/use-draft-mirror-for-host", () => ({
@@ -335,11 +341,50 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetHostConnectionRegistryForTest();
   resetDraftMirrorCoordinatorForTests();
   useAuthStore.getState().setSignedOut();
 });
 
 describe("avatar Drafts with a live owner computer", () => {
+  it("hides a retained owner mirror row when Drafts reopens without either connection", async () => {
+    const ownerText = "last text received from the owner";
+    const cloud = poolRow("last text received from the pool");
+    ownerDirectory.dialable = true;
+    owner.rows = [listedOwnRow(ownerText)];
+    setPoolRows([cloud]);
+    const queryClient = mountDrafts();
+    mountOwnerMirror(queryClient);
+    await screen.findByRole("option", { name: new RegExp(ownerText) });
+
+    const listeners = new Set<() => void>();
+    act(() => {
+      installHostConnectionRegistrySource({
+        directory: {
+          findById: findOwnerEntry,
+          onDirectoryChanged: (listener) => {
+            listeners.add(listener);
+            return { dispose: () => void listeners.delete(listener) };
+          },
+        },
+        leases: null,
+      });
+      ownerDirectory.dialable = false;
+      for (const listener of listeners) listener();
+    });
+    expect(screen.getByRole("option").textContent).toContain(cloud.row.preview);
+
+    act(() => setPoolRows([]));
+    expect(screen.queryByRole("option")).toBeNull();
+    cleanup();
+    mountDrafts();
+
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
+      typed(ownerText),
+    );
+  });
+
   it("keeps an opened pool detail pinned, then lists and deletes the verified owner row on Back", async () => {
     const poolText = "pool copy of the draft";
     const ownerText = "live owner draft text";

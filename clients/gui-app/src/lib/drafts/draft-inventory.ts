@@ -86,10 +86,8 @@ export interface DraftInventoryInput {
   /** Chat ids open as a tile anywhere in this window. */
   readonly openChatIds: ReadonlySet<string>;
   /**
-   * Hosts this window holds a draft mirror session with. Chat and
-   * new-chat rows for any other host are hidden rather than listed with a
-   * dead Open: their stores are persisted and never sweep a host that is
-   * simply gone.
+   * Reachable hosts with a draft mirror session in this window. Chat and
+   * new-chat buffers can outlast the connection that can open them.
    */
   readonly liveSessionHostIds: ReadonlySet<string>;
 }

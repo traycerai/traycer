@@ -5,6 +5,8 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
+import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { subscribeRemoteSessionReadiness } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 
 import {
   draftInventoryOwnerHostIds,
@@ -15,9 +17,9 @@ import {
   type DraftInventoryScope,
 } from "@/lib/drafts/draft-inventory";
 import {
+  canOpenComputerDraft,
   computerListsOwnDraft,
   computerRetiredDraft,
-  hasCurrentAccountDraftMirrorSession,
   subscribeDraftMirrorSessions,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
@@ -38,14 +40,26 @@ import {
 let sessionEpoch = 0;
 
 function subscribeSessionEpoch(onStoreChange: () => void): () => void {
-  return subscribeDraftMirrorSessions(() => {
+  const invalidate = () => {
     sessionEpoch += 1;
     onStoreChange();
-  });
+  };
+  const stopMirror = subscribeDraftMirrorSessions(invalidate);
+  const stopDirectory = subscribeAnyHostRowChanged(invalidate);
+  const stopTransport = subscribeRemoteSessionReadiness(invalidate);
+  return () => {
+    stopMirror();
+    stopDirectory();
+    stopTransport();
+  };
 }
 
 function readSessionEpoch(): number {
   return sessionEpoch;
+}
+
+function subscribeNoComputerRows(): () => void {
+  return () => undefined;
 }
 
 export function draftInventoryAccount(state: AuthState): string | null {
@@ -106,9 +120,7 @@ function localDraftSessionHosts(
   _epoch: number,
 ): ReadonlySet<string> {
   return new Set(
-    draftInventoryOwnerHostIds(composer, newChat).filter(
-      hasCurrentAccountDraftMirrorSession,
-    ),
+    draftInventoryOwnerHostIds(composer, newChat).filter(canOpenComputerDraft),
   );
 }
 
@@ -145,7 +157,7 @@ export function useDraftInventory(
   );
   const openChatIds = useOpenChatIds();
   const epoch = useSyncExternalStore(
-    subscribeSessionEpoch,
+    shown && filter === "all" ? subscribeSessionEpoch : subscribeNoComputerRows,
     readSessionEpoch,
     readSessionEpoch,
   );
