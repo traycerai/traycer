@@ -25,6 +25,8 @@ export interface TaskChatRow {
   readonly title: string;
   readonly parentId: string | null;
   readonly threadOf: string | null;
+  /** Whether it branched from a bot message. */
+  readonly anchored: boolean;
   readonly creatorIsAgent: boolean | null;
   readonly creatorOrigin: ChatCreatorOrigin | null;
   readonly appearance: ChatAppearance | undefined;
@@ -61,7 +63,7 @@ export interface TaskBotSummary {
   readonly state: TaskBotState;
   /** Newest first. */
   readonly threads: ReadonlyArray<TaskThreadSummary>;
-  /** The bot's threads that are archived, which Restore brings back. */
+  /** The bot's archived threads that were used, which Restore brings back. */
   readonly archivedThreadIds: ReadonlyArray<string>;
   /**
    * Whether the bot may be offered what only a bot has, a new thread
@@ -77,6 +79,7 @@ export function taskChatRowOf(chat: ChatProjection): TaskChatRow {
     title: chat.title,
     parentId: chat.parentId,
     threadOf: nonEmpty(chat.threadOf),
+    anchored: nonEmpty(chat.anchorMessageId) !== null,
     creatorIsAgent: chat.creatorIsAgent ?? null,
     creatorOrigin: chat.creatorOrigin ?? null,
     appearance: chat.appearance,
@@ -249,7 +252,17 @@ export interface ArchivedTaskBot {
   readonly threadIds: ReadonlyArray<string>;
 }
 
-/** The task's archived bots, most recently archived first. */
+/**
+ * Whether anyone wrote in an archived chat. A bot added to a task or a thread
+ * is made untitled and its first message titles it, so one with no title that
+ * did not branch from a message was never used: restoring it would bring back
+ * a chat the panel hides, so it is not offered.
+ */
+function restorable(chat: TaskChatRow): boolean {
+  return chat.title.length > 0 || chat.anchored;
+}
+
+/** The task's archived bots that were used, most recently archived first. */
 export function archivedTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   readonly terminalAgentIds: ReadonlyArray<string>;
@@ -264,7 +277,8 @@ export function archivedTaskBots(input: {
   const threadIdsByBot = archivedThreadIdsByBot(input.chats);
   const archived: { readonly chat: TaskChatRow; readonly at: number }[] = [];
   for (const chat of input.chats) {
-    if (chat.archivedAt === null || roleOf(chat, census) !== "bot") continue;
+    if (chat.archivedAt === null || !restorable(chat)) continue;
+    if (roleOf(chat, census) !== "bot") continue;
     archived.push({ chat, at: chat.archivedAt });
   }
   return archived
@@ -275,13 +289,14 @@ export function archivedTaskBots(input: {
     }));
 }
 
-/** Each bot's archived threads, by the bot's id. */
+/** Each bot's archived threads that were used, by the bot's id. */
 function archivedThreadIdsByBot(
   chats: ReadonlyArray<TaskChatRow>,
 ): ReadonlyMap<string, ReadonlyArray<string>> {
   const byBot = new Map<string, string[]>();
   for (const chat of chats) {
     if (chat.threadOf === null || chat.archivedAt === null) continue;
+    if (!restorable(chat)) continue;
     const list = byBot.get(chat.threadOf);
     if (list === undefined) byBot.set(chat.threadOf, [chat.id]);
     else list.push(chat.id);
