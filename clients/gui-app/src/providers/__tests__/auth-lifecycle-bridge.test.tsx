@@ -516,7 +516,11 @@ describe("<EpicSessionLifecycleBridge />", () => {
         messenger,
         invalidator: { invalidateHostScope: () => undefined },
         findHostById: (id) => (id === POOL_HOST_ID ? pool : null),
-        routing: { plan, selectedHostId: () => null },
+        routing: {
+          plan,
+          selectedHostId: () => null,
+          serving: () => poolRouting.NO_SERVING_PEER_DECISION,
+        },
       });
       client.setRequestContext(
         createRequestContextFixture({ origin: "renderer" }),

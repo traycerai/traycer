@@ -1,12 +1,12 @@
-import {
-  useLandingComposerActions,
-  type LandingPlacementRefusal,
-} from "@/components/home/hooks/use-landing-composer-actions";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
   browserAnnotationRecordSchema,
   canvasAnnotationRecordSchema,
 } from "@traycer/protocol/persistence/epic/schemas";
+import {
+  useLandingComposerActions,
+  type LandingPlacementRefusal,
+} from "@/components/home/hooks/use-landing-composer-actions";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 // Type-only, so it is erased before `vi.hoisted` runs and cannot re-enter the
 // module this file mocks.
@@ -33,7 +33,6 @@ import {
   selectHasActiveInitialChatHandoffForEpic,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
@@ -43,6 +42,7 @@ import {
   recordWholeDraftAcceptance,
   submittedWholeDraftWitness,
 } from "@/lib/drafts/landing-draft-retirement";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
