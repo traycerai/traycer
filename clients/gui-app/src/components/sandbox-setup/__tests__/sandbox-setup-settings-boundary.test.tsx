@@ -58,7 +58,12 @@ const state = vi.hoisted(() => ({
   buildListCalls: [] as string[],
   // "hung": the real list call over a transport that never answers, so the
   // call's own bound decides when the read fails.
-  buildsReply: "ok" as "ok" | "unavailable" | "route-missing" | "hung",
+  buildsReply: "ok" as
+    | "ok"
+    | "unavailable"
+    | "no-response"
+    | "route-missing"
+    | "hung",
   writeReply: "ok" as "ok" | "route-missing",
   rebuilds: [] as Array<{ readonly approvalNumber: number }>,
   logPages: new Map<string | null, SandboxSetupBuildLogPage>(),
@@ -2289,7 +2294,7 @@ describe("sandbox setup Settings through failed checks", () => {
           status: 500,
           body: { statusCode: 500 },
         });
-      else state.buildsReply = "unavailable";
+      else state.buildsReply = "no-response";
       await oneFailedPoll();
 
       const error = screen.getByText("Could not load setup.");
@@ -2467,6 +2472,85 @@ describe("sandbox setup Settings through failed checks", () => {
     expect(
       state.accountCalls.filter((call) => call.operation === "version"),
     ).toHaveLength(2);
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
+  it("stops polling a stamped proposal's ready version once a later read has a state this app does not know", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    const ready = contentProposal("ready");
+    state.accountResponses.set("version", { status: 200, body: ready });
+    const client = appClientOnFakeTime();
+    renderStampedProposal(client);
+    await settle();
+    const versionReads = () =>
+      state.accountCalls.filter((call) => call.operation === "version").length;
+    expect(versionReads()).toBe(1);
+
+    state.accountResponses.set("version", {
+      status: 200,
+      body: { ...ready, version: { ...ready.version, state: "merged" } },
+    });
+    // The poll that fails the parse, and its single retry.
+    await oneFailedPoll();
+    expect(versionReads()).toBe(3);
+
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(versionReads()).toBe(3);
+    client.clear();
+  });
+
+  it("stops polling Settings that said on once a later answer does not parse", async () => {
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    const linuxSettingsReads = () =>
+      state.accountCalls.filter(
+        (call) =>
+          call.operation === "settings" &&
+          JSON.stringify(call.body).includes('"os":"linux"'),
+      ).length;
+    const before = linuxSettingsReads();
+
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { setup: { enabled: "yes" } },
+    });
+    await oneFailedPoll();
+    expect(linuxSettingsReads()).toBe(before + 2);
+
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(linuxSettingsReads()).toBe(before + 2);
+    client.clear();
+  });
+
+  it("stops polling a held builds list once a later read fails in a way that cannot pass, and reads it again on focus", async () => {
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    const before = state.buildListCalls.length;
+
+    state.buildsReply = "unavailable";
+    await oneFailedPoll();
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    const afterFailure = state.buildListCalls.length;
+    expect(afterFailure).toBe(before + 2);
+
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    expect(state.buildListCalls).toHaveLength(afterFailure);
+
+    state.buildsReply = "ok";
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await settle();
+    expect(state.buildListCalls).toHaveLength(afterFailure + 1);
     expect(screen.queryByText("Could not load setup.")).toBeNull();
     client.clear();
   });

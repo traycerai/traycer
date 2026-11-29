@@ -4,6 +4,7 @@ import {
   sendEnvironmentRequestWithBearer,
   type EnvironmentCloud,
 } from "@traycer-clients/shared/environment/environment-cloud";
+import type { SandboxSetupServerResult } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 
 const osSchema = z.enum(["linux", "windows"]);
 export type SandboxSetupOs = z.infer<typeof osSchema>;
@@ -183,15 +184,36 @@ export class SandboxSetupAccountError extends Error {
   }
 }
 
+/** A builds list read that the server did not answer with a list. */
+export class SandboxSetupBuildsReadError extends Error {
+  constructor(
+    readonly failure: Exclude<
+      SandboxSetupServerResult<unknown>,
+      { readonly kind: "ok" } | { readonly kind: "route-missing" }
+    >,
+  ) {
+    super("Could not load setup builds.");
+  }
+}
+
+function statusCanPass(status: number): boolean {
+  return status >= 500 || status === 429;
+}
+
 /**
  * Whether a failed setup read can pass when sent again unchanged: no answer
  * came (a network failure or an abort), or the service answered a 5xx or 429.
  * Any other answer, or one the app cannot parse, would be the same again, so
- * a setup read does not poll it before its first answer.
+ * a setup read stops its interval on it (`sandboxSetupReadInterval`).
  */
 export function sandboxSetupReadFailureCanPass(error: unknown): boolean {
+  if (error instanceof SandboxSetupBuildsReadError) {
+    const { failure } = error;
+    if (failure.kind === "no-response") return true;
+    return failure.kind === "refused" && statusCanPass(failure.status);
+  }
   if (error instanceof SandboxSetupAccountError)
-    return error.status >= 500 || error.status === 429;
+    return statusCanPass(error.status);
   return !(error instanceof z.ZodError);
 }
 
