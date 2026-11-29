@@ -22,6 +22,14 @@ const SETUP_BUILD_CALL_TIMEOUT_MS = 60_000;
  * so it gives up sooner and a hung poll reports its failure sooner.
  */
 const SETUP_BUILD_LIST_TIMEOUT_MS = 30_000;
+/**
+ * How long a call waits for its proxy token. This bound is separate from the
+ * call's own bound, so a slow token never shortens it: a call may take this
+ * long plus its own bound. The desktop provider bounds a cold acquisition at
+ * 15 s and then answers `null`, and this bound is longer than that, so the
+ * provider's answer comes first.
+ */
+const PROXY_TOKEN_TIMEOUT_MS = 20_000;
 export const sandboxSetupApprovalSchema = z.object({
   os: z.enum(["linux", "windows"]),
   turnOnCount: sequenceSchema,
@@ -166,9 +174,17 @@ export function createSandboxSetupBuildCalls(
     ) {
       return { kind: "unavailable" };
     }
+    const tokenAbort = composeRequestAbort(null, PROXY_TOKEN_TIMEOUT_MS);
+    let proxyToken: string | null;
+    try {
+      proxyToken = await untilAborted(readProxyToken(), tokenAbort.signal);
+    } catch {
+      return { kind: "no-response" };
+    } finally {
+      tokenAbort.clear();
+    }
     const abort = composeRequestAbort(null, timeoutMs);
     try {
-      const proxyToken = await untilAborted(readProxyToken(), abort.signal);
       const headers: Record<string, string> = {
         Authorization: `Bearer ${bearer}`,
         Accept: "application/json",

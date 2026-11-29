@@ -1699,6 +1699,58 @@ describe("ChatTimeline setup transcript rows", () => {
     expect(virtualItem(cards[0])).toBe(virtualItem(rowOf("message-1")));
   });
 
+  it.each<[string, SandboxSetupTranscript | null]>([
+    ["only tools-updated rows remain", { ...transcript, cards: null }],
+    ["no setup rows remain", null],
+  ])(
+    "keeps the setup cards with a newer worktree row's placeholder after a commit where %s",
+    async (_, withoutCards) => {
+      const older = hydrated(worktreeMessage, 0);
+      const later = hydrated(laterMessage, 1);
+      const newer = hydrated(newerWorktreeMessage, 2);
+      const { rerender } = render(timeline([older, later, newer], transcript));
+      await settleLegendList();
+      expect(virtualItem(screen.getByTestId(SETUP_CARDS_TEST_ID))).toBe(
+        virtualItem(rowOf("message-3")),
+      );
+
+      act(() => {
+        rerender(timeline([older, later, newer], withoutCards));
+      });
+      await settleLegendList();
+      act(() => {
+        rerender(
+          timeline(
+            [older, later, placeholder(newerWorktreeMessage, 2)],
+            withoutCards,
+          ),
+        );
+      });
+      await settleLegendList();
+
+      // The cards return while the newer row is still a placeholder: they stay
+      // with it, unpainted, rather than showing under the older row.
+      act(() => {
+        rerender(
+          timeline(
+            [older, later, placeholder(newerWorktreeMessage, 2)],
+            transcript,
+          ),
+        );
+      });
+      await settleLegendList();
+      expect(screen.queryByTestId(SETUP_CARDS_TEST_ID)).toBeNull();
+
+      act(() => {
+        rerender(timeline([older, later, newer], transcript));
+      });
+      await settleLegendList();
+      const cards = screen.getAllByTestId(SETUP_CARDS_TEST_ID);
+      expect(cards).toHaveLength(1);
+      expect(virtualItem(cards[0])).toBe(virtualItem(rowOf("message-3")));
+    },
+  );
+
   it("paints setup cards that arrive after their worktree row has painted, and repaints them when they change", async () => {
     // The same row objects on every commit, as an unchanged transcript hands
     // them over: only the setup context moves.
