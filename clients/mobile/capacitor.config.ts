@@ -44,6 +44,14 @@ const config: CapacitorConfig = {
     CapacitorHttp: {
       enabled: true,
     },
+    // While the app is in front, iOS applies a push's `aps.badge` only when
+    // the presentation options include `badge`; with none set, the plugin's
+    // `willPresent` returns no options and the server's newest count is
+    // dropped until the app writes its own. Badge only: a push in the
+    // foreground still shows no banner, list entry or sound.
+    PushNotifications: {
+      presentationOptions: ["badge"],
+    },
     // Overlay mode, on purpose: iOS animates the keyboard over ~250ms, but a
     // resizing mode ("native"/"body") delivers the webview's new size as ONE
     // step, so the layout teleports while the keyboard glides - the abrupt
