@@ -17,6 +17,8 @@ final class HostPageProxy {
     static let headDeadline: DispatchTimeInterval = .seconds(15)
     /// Connections still sending their first head, before credentials are checked.
     static let maxAdmitting = 16
+    /// 407s one connection may get before it is closed.
+    static let maxChallenges = 2
 
     struct Target: Equatable {
         let host: String
@@ -56,10 +58,10 @@ final class HostPageProxy {
         password = try HostPageProxy.randomToken(32)
         realm = "traycer-" + (try HostPageProxy.randomToken(8))
         expectedAuthorization = "Basic " + Data("\(user):\(password)".utf8).base64EncodedString()
+        // IPv4 loopback only, where the web view's proxy settings point.
         let parameters = NWParameters.tcp
-        parameters.requiredInterfaceType = .loopback
-        parameters.acceptLocalOnly = true
-        listener = try NWListener(using: parameters, on: .any)
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
     }
 
     /// Starts listening; `ready` gets the port, or nil when the listener could not start.
@@ -141,56 +143,79 @@ final class HostPageProxy {
         admitting[key] = (nw, deadline)
         queue.asyncAfter(deadline: .now() + HostPageProxy.headDeadline, execute: deadline)
         nw.start(queue: queue)
-        readHead(nw, buffer: Data())
+        readHead(nw, buffer: Data(), challenges: 0)
     }
 
-    private func readHead(_ nw: NWConnection, buffer: Data) {
-        nw.receive(minimumIncompleteLength: 1, maximumLength: HostPageProxy.sliceBytes) { [weak self] data, _, isComplete, error in
-            let key = ObjectIdentifier(nw)
-            // The deadline or `close` already ended it.
-            guard let self, self.admitting[key] != nil else {
+    /// Reads `nw`'s first head (or the one after a 407) and admits it, answers
+    /// 407 and reads the next one on the same connection, or closes it.
+    /// WebKit sends the proxy credential only after a 407, and on the same
+    /// connection, so a 407 keeps it open.
+    private func readHead(_ nw: NWConnection, buffer: Data, challenges: Int) {
+        let key = ObjectIdentifier(nw)
+        // The deadline or `close` already ended it.
+        guard admitting[key] != nil else {
+            nw.cancel()
+            return
+        }
+        guard let headEnd = buffer.range(of: Data("\r\n\r\n".utf8)) else {
+            guard buffer.count <= HostPageProxy.maxHeadBytes else {
+                endAdmission(key)
                 nw.cancel()
                 return
             }
-            var buffer = buffer
-            if let data { buffer.append(data) }
-            guard let headEnd = buffer.range(of: Data("\r\n\r\n".utf8)) else {
-                if error != nil || isComplete || buffer.count > HostPageProxy.maxHeadBytes {
+            nw.receive(minimumIncompleteLength: 1, maximumLength: HostPageProxy.sliceBytes) { [weak self] data, _, isComplete, error in
+                guard let self else { return }
+                var buffer = buffer
+                if let data { buffer.append(data) }
+                if error != nil || (isComplete && buffer.range(of: Data("\r\n\r\n".utf8)) == nil) {
                     self.endAdmission(key)
                     nw.cancel()
-                } else {
-                    self.readHead(nw, buffer: buffer)
+                    return
                 }
-                return
+                self.readHead(nw, buffer: buffer, challenges: challenges)
             }
-            self.endAdmission(key)
-            guard let head = RequestHead(Data(buffer[buffer.startIndex..<headEnd.upperBound])) else {
-                nw.cancel()
-                return
-            }
-            guard self.isAuthorized(head.header("proxy-authorization")) else {
-                HostPageProxy.respondAndClose(
-                    nw,
-                    status: "407 Proxy Authentication Required",
-                    headers: "Proxy-Authenticate: Basic realm=\"\(self.realm)\"\r\n"
-                )
-                return
-            }
-            guard let target = head.target, target.isLoopback, !self.closed else {
-                HostPageProxy.respondAndClose(nw, status: "403 Forbidden", headers: "")
-                return
-            }
-            HostPageProxy.idLock.lock()
-            let id = HostPageProxy.nextId
-            HostPageProxy.nextId += 1
-            HostPageProxy.idLock.unlock()
-            // A CONNECT forwards what follows its head; a plain request is
-            // re-written from its own head on.
-            let forward = head.isConnect ? Data(buffer[headEnd.upperBound...]) : buffer
-            let connection = Connection(id: id, proxy: self, nw: nw, target: target, isConnect: head.isConnect, initial: forward)
-            self.connections[id] = connection
-            self.events.connection(connection)
+            return
         }
+        guard let head = RequestHead(Data(buffer[buffer.startIndex..<headEnd.upperBound])) else {
+            endAdmission(key)
+            nw.cancel()
+            return
+        }
+        let challenge = "Proxy-Authenticate: Basic realm=\"\(realm)\"\r\n"
+        guard isAuthorized(head.header("proxy-authorization")) else {
+            // Only a CONNECT, which has no body, can carry on; and only once more.
+            guard head.isConnect, challenges < HostPageProxy.maxChallenges else {
+                endAdmission(key)
+                HostPageProxy.respondAndClose(nw, status: "407 Proxy Authentication Required", headers: challenge)
+                return
+            }
+            let rest = Data(buffer[headEnd.upperBound...])
+            let reply = "HTTP/1.1 407 Proxy Authentication Required\r\n\(challenge)Content-Length: 0\r\n\r\n"
+            nw.send(content: Data(reply.utf8), completion: .contentProcessed { [weak self] error in
+                guard let self, error == nil else {
+                    self?.endAdmission(key)
+                    nw.cancel()
+                    return
+                }
+                self.readHead(nw, buffer: rest, challenges: challenges + 1)
+            })
+            return
+        }
+        endAdmission(key)
+        guard let target = head.target, target.isLoopback, !closed else {
+            HostPageProxy.respondAndClose(nw, status: "403 Forbidden", headers: "")
+            return
+        }
+        HostPageProxy.idLock.lock()
+        let id = HostPageProxy.nextId
+        HostPageProxy.nextId += 1
+        HostPageProxy.idLock.unlock()
+        // A CONNECT forwards what follows its head; a plain request is
+        // re-written from its own head on.
+        let forward = head.isConnect ? Data(buffer[headEnd.upperBound...]) : buffer
+        let connection = Connection(id: id, proxy: self, nw: nw, target: target, isConnect: head.isConnect, initial: forward)
+        connections[id] = connection
+        events.connection(connection)
     }
 
     static func respondAndClose(_ nw: NWConnection, status: String, headers: String) {
