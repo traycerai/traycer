@@ -125,6 +125,21 @@ describe.skipIf(SKIP)(
       expect(listTree(home)).toEqual([]);
     });
 
+    it("probes origin binding without changing the cooperative-stop contract or touching the home", async () => {
+      expect(
+        await runCli(home, [
+          "data",
+          "--probe-cooperative-stop",
+          "--require-origin-binding",
+        ]),
+      ).toEqual({
+        code: 0,
+        stdout: "cooperative-stop-origin-binding-v2\n",
+        stderr: "",
+      });
+      expect(listTree(home)).toEqual([]);
+    });
+
     it("data status --json on an empty home prints one ok result and creates nothing", async () => {
       const result = await runCli(home, ["data", "status", "--json"]);
 

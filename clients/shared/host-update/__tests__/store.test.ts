@@ -141,6 +141,10 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   return { promise, resolve };
 }
 
+function isJsonRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 afterEach(async () => {
   __setBeforeRecordOpenHookForTest(null);
   __setBeforeRecordRenameHookForTest(null);
@@ -324,6 +328,141 @@ describe("commitAttemptMutation - canonical binding", () => {
     expect(readB.kind).toBe("valid");
     if (readA.kind === "valid") expect(readA.value.attemptId).toBe("attempt-a");
     if (readB.kind === "valid") expect(readB.value.attemptId).toBe("attempt-b");
+  });
+});
+
+describe("advanceParkSequenceWithCapability", () => {
+  const claim: HostUpdateAttemptClaimBaseline = {
+    installedVersion: "1.0.0",
+    installGeneration: "install-1.0.0",
+    stageFingerprint: "stage-1.2.3",
+    allowDowngrade: false,
+    acceptStoreFormatLoss: false,
+  };
+  const installedIdentity = {
+    installedVersion: claim.installedVersion,
+    installGeneration: claim.installGeneration,
+  } as const;
+
+  async function parkedIdentity(
+    hostHomeDir: string,
+    phase: "waiting-for-work" | "waiting-to-activate",
+  ): Promise<HostUpdateAttemptIdentity> {
+    const handle = await acquireHandle(hostHomeDir, "park-sequence-fixture");
+    const created = await commitAttemptMutation({
+      handle,
+      intent: {
+        kind: "create",
+        request: baseCreateRequest({
+          targetVersion:
+            phase === "waiting-to-activate" ? claim.installedVersion : "1.2.3",
+          initialPhase:
+            phase === "waiting-for-work" ? "downloading" : "applying",
+          claim: phase === "waiting-to-activate" ? claim : null,
+        }),
+      },
+    });
+    if (created.kind !== "committed") {
+      throw new Error(`expected committed fixture create, got ${created.kind}`);
+    }
+    const parked = await commitAttemptMutation({
+      handle,
+      intent: {
+        kind: "advance",
+        held: created.identity,
+        advance: {
+          phase,
+          continuation:
+            phase === "waiting-for-work" ? "resume-apply" : "activate",
+          progress: null,
+          error: null,
+          claimRefresh: null,
+          verification: null,
+          nowIso: "2026-01-01T00:01:00.000Z",
+        },
+      },
+    });
+    if (parked.kind !== "committed") {
+      throw new Error(`expected committed fixture park, got ${parked.kind}`);
+    }
+    await handle.release();
+    handles.splice(handles.indexOf(handle), 1);
+    return parked.identity;
+  }
+
+  function teardownOptions(hostHomeDir: string) {
+    return {
+      hostHomeDir,
+      reason: "park-sequence-test",
+      waitMs: 0,
+      pollIntervalMs: 25,
+      readInstalledIdentity: async () => installedIdentity,
+    } as const;
+  }
+
+  it.each(["waiting-for-work", "waiting-to-activate"] as const)(
+    "%s advances sequence and preserves every other record field",
+    async (phase) => {
+      const dir = await freshDir();
+      const identity = await parkedIdentity(dir, phase);
+      const path = updateAttemptRecordPath(dir);
+      const canonical = await readUpdateAttemptRecord(dir);
+      if (canonical.kind !== "valid")
+        throw new Error("park fixture disappeared");
+      const withFutureField = {
+        ...canonical.value,
+        futureExtension: { retained: true },
+      };
+      await writeFile(path, `${JSON.stringify(withFutureField, null, 2)}\n`);
+      const beforeValue: unknown = JSON.parse(await readFile(path, "utf8"));
+      if (!isJsonRecord(beforeValue)) throw new Error("expected record object");
+
+      const entered = await barrel.withLifecycleTeardownContender(
+        teardownOptions(dir),
+        async (capability) =>
+          barrel.advanceParkSequenceWithCapability(capability, identity),
+      );
+
+      expect(entered.kind).toBe("ran");
+      if (entered.kind !== "ran") return;
+      expect(entered.result).toMatchObject({ kind: "advanced" });
+      const afterValue: unknown = JSON.parse(await readFile(path, "utf8"));
+      if (!isJsonRecord(afterValue)) throw new Error("expected record object");
+      expect(afterValue).toEqual({
+        ...beforeValue,
+        sequence: identity.sequence + 1,
+      });
+      expect(afterValue.futureExtension).toEqual({ retained: true });
+      if (entered.result.kind === "advanced") {
+        expect(entered.result.record).toEqual({
+          ...canonical.value,
+          sequence: identity.sequence + 1,
+        });
+      }
+    },
+  );
+
+  it("refuses a stale identity without changing the park", async () => {
+    const dir = await freshDir();
+    const identity = await parkedIdentity(dir, "waiting-for-work");
+    const before = await readFile(updateAttemptRecordPath(dir), "utf8");
+
+    const entered = await barrel.withLifecycleTeardownContender(
+      teardownOptions(dir),
+      async (capability) =>
+        barrel.advanceParkSequenceWithCapability(capability, {
+          ...identity,
+          sequence: identity.sequence + 1,
+        }),
+    );
+
+    expect(entered.kind).toBe("ran");
+    if (entered.kind !== "ran") return;
+    expect(entered.result).toEqual({
+      kind: "refused",
+      reason: "position-mismatch",
+    });
+    expect(await readFile(updateAttemptRecordPath(dir), "utf8")).toBe(before);
   });
 });
 

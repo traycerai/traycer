@@ -123,7 +123,12 @@ describe("an rc-era parser exits on --intent with nothing executed", () => {
     expect(action).not.toHaveBeenCalled();
   });
 
-  it.each(["--expect-generation", "--expect-sequence"])(
+  it.each([
+    "--expect-generation",
+    "--expect-sequence",
+    "--expect-origin-pid",
+    "--expect-origin-start-identity",
+  ])(
     "rejects `%s` the same way - this is the too-old exit the host relies on",
     async (flag) => {
       // The CLI half of the host's `boundIntentCliIsTooOld` contract (P1
@@ -257,6 +262,45 @@ describe("the shipped parser forwards the bound intent RAW to the command body",
       expectAttempt: "attempt-7",
       expectGeneration: "4",
       expectSequence: "9",
+    });
+  });
+
+  it("passes the origin PID and start identity through RAW", async () => {
+    const spy = vi
+      .spyOn(hostUpdateModule, "buildHostUpdateCommand")
+      .mockImplementation(() => async () => ({
+        data: { ok: true },
+        human: "ok",
+        exitCode: 0,
+      }));
+
+    await parseHostUpdate([
+      "host",
+      "update",
+      "--intent",
+      "continue",
+      "--expect-attempt",
+      "attempt-7",
+      "--expect-generation",
+      "4",
+      "--expect-sequence",
+      "9",
+      "--expect-origin-pid",
+      "4132",
+      "--expect-origin-start-identity",
+      "linux:fixture-boot 21",
+      "--json",
+    ]);
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][0]).toMatchObject({
+      expectAttempt: "attempt-7",
+      expectGeneration: "4",
+      expectSequence: "9",
+      originBindingArgs: {
+        pid: "4132",
+        startIdentity: "linux:fixture-boot 21",
+      },
     });
   });
 

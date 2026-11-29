@@ -193,6 +193,10 @@ const mocks = vi.hoisted(() => ({
   // this alone, no supervisor.json/supervisor-run.json pair). Absent by
   // default, so every pin outside the §46f block is unaffected.
   readHostPidMetadataEvidence: vi.fn(),
+  originRegistrationWait: vi.fn(),
+  linuxServiceStartable: vi.fn(),
+  macosServiceStartable: vi.fn(),
+  findForegroundHostRun: vi.fn(),
 }));
 
 // A PASS-THROUGH wrapper, not a stand-in: the real commit runs and the real
@@ -386,6 +390,31 @@ vi.mock("../pid-metadata", () => ({
   readHostPidMetadata: mocks.readHostPidMetadata,
   readHostPidMetadataEvidence: mocks.readHostPidMetadataEvidence,
 }));
+vi.mock("../foreground-host-run", () => ({
+  findForegroundHostRun: mocks.findForegroundHostRun,
+}));
+vi.mock("../../service/platforms/linux", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/platforms/linux")>();
+  return {
+    ...actual,
+    linuxServiceIsStartable: async () => {
+      await mocks.originRegistrationWait();
+      return mocks.linuxServiceStartable();
+    },
+  };
+});
+vi.mock("../../service/platforms/macos", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/platforms/macos")>();
+  return {
+    ...actual,
+    macosServiceIsStartable: async () => {
+      await mocks.originRegistrationWait();
+      return mocks.macosServiceStartable();
+    },
+  };
+});
 // Partial: this suite reaches `src/index.ts`, whose `host start` command
 // binds `isProcessAlive` into its default deps at module load, so the mock
 // must carry every export the module has and override only the verdict.
@@ -410,6 +439,7 @@ vi.mock("../../service/platforms/windows", async (importOriginal) => {
   return {
     ...actual,
     readWindowsServiceTaskOwnership: async () => {
+      await mocks.originRegistrationWait();
       const answer = await mocks.ownServiceDisabled();
       if (answer?.kind === "not-owned") {
         return {
@@ -540,6 +570,8 @@ import {
   acquireUpdateAttemptLock,
   advanceParkSequenceWithCapability,
   attemptIdentityOf,
+  commitAttemptMutation,
+  isUpdateAttemptLockHeldInProcess,
   readHostUpdateLastAttempt,
   readUpdateAttemptRecord,
   updateAttemptLockPath,
@@ -864,6 +896,10 @@ function fakeLogger(): ILogger {
 interface RunOverrides {
   readonly expectGeneration?: string | null;
   readonly expectSequence?: string | null;
+  readonly originBindingArgs?: {
+    readonly pid: string | null;
+    readonly startIdentity: string | null;
+  };
   readonly versionRequest?: string | null;
   readonly allowDowngrade?: boolean;
   readonly force?: boolean;
@@ -900,6 +936,9 @@ function runArgs(overrides: RunOverrides): HostUpdateRunArgs {
     expectAttempt: overrides.expectAttempt ?? null,
     expectGeneration: overrides.expectGeneration ?? null,
     expectSequence: overrides.expectSequence ?? null,
+    ...(overrides.originBindingArgs === undefined
+      ? {}
+      : { originBindingArgs: overrides.originBindingArgs }),
     registryClient:
       overrides.registryClient === undefined
         ? fakeRegistry()
@@ -1173,6 +1212,10 @@ function armWorld(): void {
   );
   mocks.identityVerdict.mockResolvedValue("current");
   mocks.ownServiceDisabled.mockResolvedValue({ kind: "not-disabled" });
+  mocks.originRegistrationWait.mockResolvedValue(undefined);
+  mocks.linuxServiceStartable.mockResolvedValue(true);
+  mocks.macosServiceStartable.mockResolvedValue(true);
+  mocks.findForegroundHostRun.mockResolvedValue(null);
   mocks.readHostPidMetadataEvidence.mockResolvedValue({ kind: "absent" });
   // A no-op by default: the seam exists, and nothing happens in it.
   mocks.beforeAttemptMutation.mockResolvedValue(undefined);
@@ -1583,6 +1626,320 @@ describe("runHostUpdate - bound intents", () => {
 
     expect(outcome.legacy.version).toBe("2.0.0");
     expect((await requireRecord()).phase).toBe("complete");
+  });
+
+  it("resumes an exact origin-bound park when the origin and service remain eligible", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const attemptId = await parkUpgrade("2.0.0");
+    const parked = await requireRecord();
+    const originStartIdentity = "linux:fixture-boot 21";
+    const originHost = {
+      ...pidMetadata("1.0.0"),
+      processStartIdentity: originStartIdentity,
+      processStartIdentityRead: "present" as const,
+    };
+    mocks.readHostPidMetadata.mockResolvedValue(originHost);
+    mocks.originRegistrationWait.mockClear();
+    mocks.findForegroundHostRun.mockClear();
+    mocks.ackWrites.length = 0;
+
+    const outcome = await runUpdate({
+      intent: "continue",
+      expectAttempt: attemptId,
+      expectGeneration: String(parked.generation),
+      expectSequence: String(parked.sequence),
+      ackNonce: "nonce-origin-exact",
+      originBindingArgs: {
+        pid: String(originHost.pid),
+        startIdentity: originStartIdentity,
+      },
+      versionRequest: "2.0.0",
+    });
+
+    expect(outcome.legacy.version).toBe("2.0.0");
+    expect(outcome.releasedReason).toBeNull();
+    expect(mocks.originRegistrationWait).toHaveBeenCalledTimes(1);
+    expect(mocks.findForegroundHostRun).toHaveBeenCalledTimes(1);
+    expect(mocks.ackWrites).toEqual(["claimed"]);
+    expect((await requireRecord()).phase).toBe("complete");
+  });
+
+  it("rechecks the published host after the service proof and refuses before claiming the park", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const attemptId = await parkUpgrade("2.0.0");
+    const parked = await requireRecord();
+    const originStartIdentity = "linux:fixture-boot 21";
+    const originalHost = {
+      ...pidMetadata("1.0.0"),
+      processStartIdentity: originStartIdentity,
+      processStartIdentityRead: "present" as const,
+    };
+    const replacementHost = {
+      ...originalHost,
+      pid: originalHost.pid + 1,
+      processStartIdentity: "linux:fixture-boot 22",
+    };
+    mocks.readHostPidMetadata.mockResolvedValue(originalHost);
+
+    let releaseRegistration: () => void = () => undefined;
+    let signalRegistrationEntered: () => void = () => undefined;
+    const registrationGate = new Promise<void>((resolve) => {
+      releaseRegistration = resolve;
+    });
+    const registrationEntered = new Promise<void>((resolve) => {
+      signalRegistrationEntered = resolve;
+    });
+    mocks.originRegistrationWait.mockImplementation(async () => {
+      signalRegistrationEntered();
+      await registrationGate;
+    });
+
+    const beforeLastAttempt = await readHostUpdateLastAttempt(
+      currentHome.value,
+    );
+    mocks.writes.length = 0;
+    mocks.ackWrites.length = 0;
+    mocks.applyHostWithAttempt.mockClear();
+    mocks.stopHostForRestartWithAttempt.mockClear();
+    const run = runUpdate({
+      intent: "continue",
+      expectAttempt: attemptId,
+      expectGeneration: String(parked.generation),
+      expectSequence: String(parked.sequence),
+      ackNonce: "nonce-origin-race",
+      originBindingArgs: {
+        pid: String(originalHost.pid),
+        startIdentity: originStartIdentity,
+      },
+      versionRequest: "2.0.0",
+    }).then(
+      () => ({ kind: "resolved" as const }),
+      (error: unknown) => ({ kind: "rejected" as const, error }),
+    );
+
+    try {
+      await registrationEntered;
+      expect(isUpdateAttemptLockHeldInProcess(currentHome.value)).toBe(true);
+      mocks.readHostPidMetadata.mockResolvedValue(replacementHost);
+    } finally {
+      releaseRegistration();
+    }
+
+    const result = await run;
+    expect(result.kind).toBe("rejected");
+    if (result.kind !== "rejected") return;
+    expect(result.error).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_NOT_RUNNING,
+      details: { reason: "refused-origin-changed" },
+    });
+    expect(await requireRecord()).toEqual(parked);
+    expect(mocks.writes).toEqual([]);
+    expect(mocks.ackWrites).toEqual(["refused-origin-changed"]);
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    expect(await readHostUpdateLastAttempt(currentHome.value)).toEqual(
+      beforeLastAttempt,
+    );
+  });
+
+  it("rejects partial or inapplicable origin bindings before service checks or attempt writes", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const attemptId = await parkUpgrade("2.0.0");
+    const parked = await requireRecord();
+    const beforeLastAttempt = await readHostUpdateLastAttempt(
+      currentHome.value,
+    );
+    const originStartIdentity = "linux:fixture-boot 21";
+    const exactPosition = {
+      expectAttempt: attemptId,
+      expectGeneration: String(parked.generation),
+      expectSequence: String(parked.sequence),
+    };
+    const fullOrigin = {
+      pid: "4242",
+      startIdentity: originStartIdentity,
+    };
+    mocks.originRegistrationWait.mockClear();
+    mocks.assertHostNotBusy.mockClear();
+    mocks.ackWrites.length = 0;
+
+    await expect(
+      runUpdate({
+        ...exactPosition,
+        intent: "continue",
+        ackNonce: "nonce-origin-partial",
+        originBindingArgs: { pid: "4242", startIdentity: null },
+        versionRequest: "2.0.0",
+      }),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.INVALID_ARGUMENT });
+    await expect(
+      runUpdate({
+        ackNonce: "nonce-origin-no-intent",
+        originBindingArgs: fullOrigin,
+        versionRequest: "2.0.0",
+      }),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.INVALID_ARGUMENT });
+    await expect(
+      runUpdate({
+        ...exactPosition,
+        intent: "continue",
+        ackNonce: "nonce-origin-forced",
+        originBindingArgs: fullOrigin,
+        force: true,
+        versionRequest: "2.0.0",
+      }),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.INVALID_ARGUMENT });
+
+    expect(await requireRecord()).toEqual(parked);
+    expect(mocks.writes).toEqual([]);
+    expect(mocks.ackWrites).toEqual([
+      "refused-e-invalid-argument",
+      "refused-e-invalid-argument",
+      "refused-e-invalid-argument",
+    ]);
+    expect(mocks.originRegistrationWait).not.toHaveBeenCalled();
+    expect(mocks.assertHostNotBusy).not.toHaveBeenCalled();
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    expect(await readHostUpdateLastAttempt(currentHome.value)).toEqual(
+      beforeLastAttempt,
+    );
+  });
+
+  it("refuses a surviving origin when its service registration is no longer startable", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const attemptId = await parkUpgrade("2.0.0");
+    const parked = await requireRecord();
+    const originStartIdentity = "linux:fixture-boot 21";
+    const host = {
+      ...pidMetadata("1.0.0"),
+      processStartIdentity: originStartIdentity,
+      processStartIdentityRead: "present" as const,
+    };
+    mocks.readHostPidMetadata.mockResolvedValue(host);
+    mocks.findForegroundHostRun.mockResolvedValue(null);
+    mocks.linuxServiceStartable.mockResolvedValue(false);
+    mocks.macosServiceStartable.mockResolvedValue(false);
+    mocks.ownServiceDisabled.mockResolvedValue({ kind: "disabled" });
+    const beforeLastAttempt = await readHostUpdateLastAttempt(
+      currentHome.value,
+    );
+    mocks.writes.length = 0;
+    mocks.ackWrites.length = 0;
+
+    await expect(
+      runUpdate({
+        intent: "continue",
+        expectAttempt: attemptId,
+        expectGeneration: String(parked.generation),
+        expectSequence: String(parked.sequence),
+        ackNonce: "nonce-origin-unstartable",
+        originBindingArgs: {
+          pid: String(host.pid),
+          startIdentity: originStartIdentity,
+        },
+        versionRequest: "2.0.0",
+      }),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_REGISTRATION_DISABLED,
+      details: { reason: "refused-origin-service-unstartable" },
+    });
+
+    expect(await requireRecord()).toEqual(parked);
+    expect(mocks.writes).toEqual([]);
+    expect(mocks.ackWrites).toEqual(["refused-origin-service-unstartable"]);
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    expect(await readHostUpdateLastAttempt(currentHome.value)).toEqual(
+      beforeLastAttempt,
+    );
+  });
+
+  it("refuses an exact origin-bound request when its exact attempt is active, leaving it and last-attempt untouched", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const attemptId = await parkUpgrade("2.0.0");
+    const parked = await requireRecord();
+    const lock = await acquireUpdateAttemptLock({
+      hostHomeDir: currentHome.value,
+      reason: "test-active-origin-binding",
+      waitMs: 0,
+      pollIntervalMs: 25,
+    });
+    if (lock.kind !== "acquired") {
+      throw new Error(`expected the fixture lock, got ${lock.kind}`);
+    }
+    if (parked.claim === undefined) {
+      throw new Error("park fixture did not carry a claim");
+    }
+    let active: HostUpdateAttemptRecord | null = null;
+    try {
+      const resumed = await commitAttemptMutation({
+        handle: lock.handle,
+        intent: {
+          kind: "resume",
+          request: {
+            targetVersion: parked.targetVersion,
+            trigger: parked.trigger,
+            action: "resume-apply",
+            expected: {
+              attemptId: parked.attemptId,
+              generation: parked.generation,
+              sequence: parked.sequence,
+            },
+            newAttemptId: parked.attemptId,
+            initialPhase: "preparing",
+            initialContinuation: null,
+            claim: parked.claim,
+            nowIso: "2026-01-01T00:02:00.000Z",
+          },
+        },
+      });
+      if (resumed.kind !== "committed") {
+        throw new Error(`expected active fixture, got ${resumed.kind}`);
+      }
+      active = resumed.record;
+    } finally {
+      await lock.handle.release();
+    }
+    if (active === null) throw new Error("active fixture was not created");
+    const beforeLastAttempt = await readHostUpdateLastAttempt(
+      currentHome.value,
+    );
+    mocks.writes.length = 0;
+    mocks.ackWrites.length = 0;
+    mocks.originRegistrationWait.mockClear();
+
+    await expect(
+      runUpdate({
+        intent: "continue",
+        expectAttempt: attemptId,
+        expectGeneration: String(active.generation),
+        expectSequence: String(active.sequence),
+        ackNonce: "nonce-origin-active",
+        originBindingArgs: {
+          pid: "4242",
+          startIdentity: "linux:fixture-boot 21",
+        },
+        versionRequest: "2.0.0",
+      }),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      details: { reason: "refused-attempt-moved" },
+    });
+
+    expect(await requireRecord()).toEqual(active);
+    expect(mocks.writes).toEqual([]);
+    expect(mocks.ackWrites).toEqual(["refused-attempt-moved"]);
+    expect(mocks.originRegistrationWait).not.toHaveBeenCalled();
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    expect(await readHostUpdateLastAttempt(currentHome.value)).toEqual(
+      beforeLastAttempt,
+    );
   });
 
   it("P1: a bound continue whose observed GENERATION has moved is refused", async () => {
