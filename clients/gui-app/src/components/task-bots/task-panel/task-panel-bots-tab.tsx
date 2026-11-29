@@ -330,7 +330,10 @@ function TaskBotBlock(props: {
             </span>
           )}
         </div>
-        <span className="absolute end-1.5 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 group-focus-within/bot:flex group-hover/bot:flex">
+        {/* Shown by opacity, never by display: the dialog the gear opens
+            gives focus back to the gear on close, which a hidden gear cannot
+            take. */}
+        <span className="absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100">
           <PanelIconButton
             label="Bot settings"
             onClick={() => {
