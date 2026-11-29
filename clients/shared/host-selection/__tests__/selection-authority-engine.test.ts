@@ -4605,10 +4605,7 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     try {
       const { engine } = authority;
       const incarnation = attachReporter(engine, "window");
-      const report = (
-        hostId: string,
-        transition: "established" | "lost",
-      ) =>
+      const report = (hostId: string, transition: "established" | "lost") =>
         engine.ingestEvidence(
           "window",
           incarnation,
@@ -4654,7 +4651,10 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
       initialFleet: {
         identityGeneration: 0,
         localHostId: null,
-        hosts: [fleetHost("incumbent", "remote"), fleetHost("reserve", "remote")],
+        hosts: [
+          fleetHost("incumbent", "remote"),
+          fleetHost("reserve", "remote"),
+        ],
       },
       initialIdentityKey: "acct-pool",
       clock,
@@ -4821,12 +4821,7 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
       engine.ingestEvidence(
         "window",
         incarnation,
-        sessionEvidence(
-          "incumbent",
-          "incumbent-session",
-          "lost",
-          clock.now(),
-        ),
+        sessionEvidence("incumbent", "incumbent-session", "lost", clock.now()),
       );
       clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
       expect(findLease(engine.snapshot().leases, "incumbent")?.status).toBe(
@@ -4963,9 +4958,9 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
       clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
       expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
 
-      expect(await engine.activate("window", incarnation, "computer-a")).toEqual(
-        { ok: true },
-      );
+      expect(
+        await engine.activate("window", incarnation, "computer-a"),
+      ).toEqual({ ok: true });
       expect(engine.snapshot().effectiveHostId).toBe("computer-a");
       expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
       report("computer-b", "computer-b-session", "established");
@@ -5003,9 +4998,9 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
       );
       expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
 
-      expect(await engine.activate("window", incarnation, "computer-b")).toEqual(
-        { ok: true },
-      );
+      expect(
+        await engine.activate("window", incarnation, "computer-b"),
+      ).toEqual({ ok: true });
       expect(engine.snapshot().effectiveHostId).toBe("computer-b");
       expect(findLease(engine.snapshot().leases, "computer-b")?.status).toBe(
         "connecting",
