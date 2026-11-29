@@ -16,6 +16,7 @@ import type {
   PlanStep,
   ToolInputDetail,
   TodoItem,
+  ToolCallQuotedPersonMessage,
   WorkflowActivityEntry,
   WorkflowMeta,
 } from "@traycer/protocol/persistence/epic/schemas";
@@ -219,6 +220,13 @@ export type FinalizedActionStatus = "completed" | "interrupted" | "superseded";
 // blocks (this accumulator, the host's `finishActiveTurn` belt, the GUI
 // materialization net) routes through here so they can never diverge: a clean
 // finish completes, a steer-restart supersedes, anything else interrupts.
+/** The block's `quotedPersonMessage` key: present only when there is one. */
+function withQuotedPersonMessage(
+  quote: ToolCallQuotedPersonMessage | undefined,
+): { quotedPersonMessage?: ToolCallQuotedPersonMessage } {
+  return quote === undefined ? {} : { quotedPersonMessage: quote };
+}
+
 export function resolveFinalizedActionStatus(
   terminalKind: "completed" | "stopped" | "interrupted",
   isSteerRestart: boolean,
@@ -1053,6 +1061,12 @@ export function accumulateEvent(
             event.imageResults.length > 0
               ? event.imageResults
               : existing.imageResults,
+          // The person's message a send to them answers: identity the
+          // completion established, kept by a re-completion without it, and
+          // absent from every other block.
+          ...withQuotedPersonMessage(
+            event.quotedPersonMessage ?? existing.quotedPersonMessage,
+          ),
         };
         return replaceBlock(blocks, event.blockId, updated);
       }
@@ -1084,6 +1098,7 @@ export function accumulateEvent(
           backgroundTask: event.backgroundTask ?? null,
           stopped: false,
           imageResults: event.imageResults,
+          ...withQuotedPersonMessage(event.quotedPersonMessage),
         },
       ];
     }
