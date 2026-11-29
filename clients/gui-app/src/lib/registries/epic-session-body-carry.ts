@@ -1,6 +1,5 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import * as Y from "yjs";
 import { appLogger } from "@/lib/logger";
 import { seedCoversOutgoingBody } from "@/stores/epics/open-epic/runtime/artifact-seed-coverage";
 import {
@@ -67,18 +66,24 @@ export function reserveEpicSessionBodyCarry(
     (outgoing.hostId === POOL_HOST_ID || successor.hostId === POOL_HOST_ID);
 
   const heldBodies: HeldArtifactBody[] = [];
-  if (crossesPool && outgoing.readBodySeedRequirements !== undefined) {
+  const mounted = crossesPool
+    ? (outgoing.mountedBodyIds?.() ?? []).filter((id) => !heldArtifactIds.has(id))
+    : [];
+  if (crossesPool && mounted.length > 0 && outgoing.readBodySeedRequirements !== undefined) {
     // The worker read is posted after the synchronous replacement detaches
     // the source. Its acknowledged and offered history can no longer move.
     const readRequirements = outgoing.readBodySeedRequirements;
-    const requirements = Promise.resolve().then(() => readRequirements()).catch(
-      (cause: unknown) => {
-        appLogger.error("[open-epic] could not capture outgoing body coverage", { epicId }, cause);
+    const requirements = Promise.resolve()
+      .then(() => readRequirements())
+      .catch((cause: unknown) => {
+        appLogger.error(
+          "[open-epic] could not capture outgoing body coverage",
+          { epicId },
+          cause,
+        );
         return undefined;
-      },
-    );
-    for (const artifactId of outgoing.mountedBodyIds?.() ?? []) {
-      if (heldArtifactIds.has(artifactId)) continue;
+      });
+    for (const artifactId of mounted) {
       const state = outgoing.store.getState();
       if (state.getArtifactFragment(artifactId) === null) continue;
       const sourceDocGuid = outgoing.mountedBodyDocGuid?.(artifactId) ?? null;
@@ -217,15 +222,7 @@ export function reserveEpicSessionBodyCarry(
       while (ownsSuccessor() && registry.heldArtifactBody(epicId, artifactId) === body) {
         const seed = await nextSeed;
         if (seed === null || !ownsSuccessor()) return;
-        const seedDoc = new Y.Doc();
-        let covered: boolean;
-        try {
-          Y.applyUpdate(seedDoc, seed.update);
-          covered = seedCoversOutgoingBody(requirement, seed.receipt, seedDoc);
-        } finally {
-          seedDoc.destroy();
-        }
-        if (covered) {
+        if (seedCoversOutgoingBody(requirement, seed.receipt, seed.update)) {
           const unseal = seal(artifactId);
           let installed = false;
           try {

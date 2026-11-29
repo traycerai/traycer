@@ -66,7 +66,7 @@ export type ArtifactSeedRequirement = NonNullable<
 export function seedCoversOutgoingBody(
   requirement: ArtifactSeedRequirement,
   receipt: ArtifactSeedCoverage | undefined,
-  seed: Y.Doc,
+  seedUpdate: Uint8Array,
 ): boolean {
   const verdict =
     requirement.receipt === null
@@ -79,8 +79,10 @@ export function seedCoversOutgoingBody(
   // rendered base and seed once for this takeover, across their different
   // Yjs identities, before accepting any local replay.
   const covered = new Y.Doc();
+  const seed = new Y.Doc();
   try {
     Y.applyUpdate(covered, requirement.coveredUpdate);
+    Y.applyUpdate(seed, seedUpdate);
     const name = artifactBodyFragmentName(requirement.artifactId);
     const { serialize } = artifactDocumentBundle.markdown;
     return (
@@ -91,5 +93,6 @@ export function seedCoversOutgoingBody(
     return false;
   } finally {
     covered.destroy();
+    seed.destroy();
   }
 }
