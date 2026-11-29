@@ -307,6 +307,7 @@ function createBaseRunnerHost(): IRunnerHost {
   return {
     browserView: null,
     sandboxArtifacts: null,
+    hostPageView: null,
     selectionAuthority: createInertSelectionAuthorityClient(),
     refreshHostFleet: () => Promise.resolve({ kind: "published" as const }),
     onRegisteredHostsChange: () => null,

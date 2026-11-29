@@ -262,6 +262,7 @@ export function createFakeRunnerHost(
   const base: IRunnerHost = {
     browserView: null,
     sandboxArtifacts: null,
+    hostPageView: null,
     signInUrl: "https://auth.example.invalid/sign-in",
     authnBaseUrl: "https://auth.example.invalid",
     environmentTransport: fetchEnvironmentTransport,
