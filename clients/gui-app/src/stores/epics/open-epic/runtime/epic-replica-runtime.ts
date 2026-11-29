@@ -90,7 +90,13 @@ import {
 } from "./epic-runtime-projection";
 import type { EpicRuntimeDelivery } from "./projection-delivery";
 import type { RuntimeWriteAdoptionRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import type { EpicWriteAdoptionBaseline } from "./epic-write-adoption-baseline";
+import type {
+  ConfirmedStructuralWrite,
+  DependentAdoptionProof,
+  EpicWriteAdoptionProof,
+  StructuralAdoptionBaseline,
+  StructuralWriteIntent,
+} from "./epic-write-adoption-baseline";
 import { readEpicWriteAdoptionPrefix } from "./epic-write-adoption-prefix";
 import { deliverInto } from "./projection-delivery";
 import {
@@ -826,8 +832,18 @@ export function createEpicReplicaRuntime(
   // Only the originating worker can prove that an admitted command has
   // never passed its send gate. A subsequent retry does not restore proof.
   const unsentPoolCommands = new Set<string>();
-  const writeAdoptionBaselines = new Map<string, EpicWriteAdoptionBaseline>();
+  const writeAdoptionBaselines = new Map<string, EpicWriteAdoptionProof>();
   const adoptedBeforeSend = new Set<string>();
+  let attemptedAdoptedId: string | null = null;
+  interface StructuralPredecessorSend {
+    readonly intent: StructuralWriteIntent;
+    readonly witness: StructuralAdoptionBaseline;
+    readonly recordsAuthority: string | null;
+    readonly revision: number | null;
+    confirmed: boolean;
+  }
+  const predecessorSends = new Map<string, StructuralPredecessorSend | null>();
+  let adoptedOrder: readonly string[] = [];
   let adoptionPrepared = false;
   let adoptionViewerId: string | null = null;
   let poolReplacementWriteEvidence:
@@ -840,7 +856,7 @@ export function createEpicReplicaRuntime(
       accept: () => !disposed && poolReplacementWriteEvidence === null,
       onEnqueued: (command) => {
         const baseline = onPool
-          ? records.captureWriteAdoptionBaseline(command.intent)
+          ? captureQueuedWriteProof(command.intent)
           : null;
         if (!records.stampWriteCommand(command)) return false;
         if (onPool) {
@@ -851,6 +867,7 @@ export function createEpicReplicaRuntime(
         return true;
       },
       onUnknownOutcome: (command) => {
+        abandonDependentsOf(command.commandId);
         records.overlay.markUnknownOutcome(command.commandId);
       },
       onResolved: (command) => {
@@ -863,6 +880,8 @@ export function createEpicReplicaRuntime(
         unsentPoolCommands.delete(command.commandId);
         writeAdoptionBaselines.delete(command.commandId);
         adoptedBeforeSend.delete(command.commandId);
+        if (attemptedAdoptedId === command.commandId) attemptedAdoptedId = null;
+        releaseSettledAdoptionProofs();
       },
       classifyFailure: classifyEpicWriteCommandFailure,
       send: async (command) => {
@@ -878,13 +897,9 @@ export function createEpicReplicaRuntime(
         if (hostId === null) {
           throw new EpicWriteCommandTransportUnavailableError();
         }
-        if (adoptedBeforeSend.has(command.commandId)) {
-          if (!stampAdoptedWriteForSend(command)) return { kind: "abandoned" };
-          adoptedBeforeSend.delete(command.commandId);
-        }
+        if (!prepareWriteSend(command)) return { kind: "abandoned" };
         attemptedHostByCommandId.set(command.commandId, hostId);
         unsentPoolCommands.delete(command.commandId);
-        writeAdoptionBaselines.delete(command.commandId);
         const { intent } = command;
         const sentTitle =
           intent.kind === "update-epic-title" ||
@@ -897,6 +912,10 @@ export function createEpicReplicaRuntime(
             command.commandId,
             command.intent,
           );
+          const predecessor = predecessorSends.get(command.commandId);
+          if (predecessor !== undefined && predecessor !== null) {
+            predecessor.confirmed = true;
+          }
           return {
             kind: "committed",
             hostId: result.hostId,
@@ -919,6 +938,126 @@ export function createEpicReplicaRuntime(
       },
     });
 
+  function prepareWriteSend(
+    command: CommandRecord<EpicWriteCommandIntent>,
+  ): boolean {
+    const { commandId } = command;
+    if (!adoptedBeforeSend.has(commandId) && attemptedAdoptedId !== commandId) {
+      writeAdoptionBaselines.delete(commandId);
+      return true;
+    }
+    if (!stampAdoptedWriteForSend(command)) return false;
+    notePredecessorSend(command);
+    adoptedBeforeSend.delete(commandId);
+    // A safe refusal can put this head back in the queue. Keep its proof
+    // until settlement, independently of the one-way fence evidence.
+    attemptedAdoptedId = commandId;
+    return true;
+  }
+
+  function captureQueuedWriteProof(
+    intent: EpicWriteCommandIntent,
+  ): EpicWriteAdoptionProof | null {
+    const independent = records.captureWriteAdoptionBaseline(intent);
+    if (
+      independent !== null ||
+      (intent.kind !== "reparent-artifact" && intent.kind !== "delete-artifact")
+    ) {
+      return independent;
+    }
+    const earlierIds = commandQueue
+      .pending()
+      .flatMap(({ commandId }) =>
+        unsentPoolCommands.has(commandId) &&
+        writeAdoptionBaselines.has(commandId)
+          ? [commandId]
+          : [],
+      );
+    return records.captureDependentWriteAdoption(intent, earlierIds);
+  }
+
+  function notePredecessorSend(
+    command: CommandRecord<EpicWriteCommandIntent>,
+  ): void {
+    if (!predecessorSends.has(command.commandId)) return;
+    const { intent } = command;
+    const proof = writeAdoptionBaselines.get(command.commandId);
+    const witness = proof?.kind === "dependent" ? proof.witness : proof;
+    if (
+      (intent.kind !== "reparent-artifact" &&
+        intent.kind !== "delete-artifact") ||
+      (witness?.kind !== "reparent-artifact" &&
+        witness?.kind !== "delete-artifact")
+    ) {
+      return;
+    }
+    predecessorSends.set(command.commandId, {
+      intent,
+      witness,
+      recordsAuthority: poolRecordsAuthority,
+      revision: laneArm?.artifactRevision(intent.artifactId) ?? null,
+      confirmed: false,
+    });
+  }
+
+  function abandonDependentsOf(predecessorId: string): void {
+    if (!predecessorSends.has(predecessorId)) return;
+    predecessorSends.set(predecessorId, null);
+    const refused = new Set([predecessorId]);
+    for (const { commandId } of commandQueue.pending()) {
+      const proof = writeAdoptionBaselines.get(commandId);
+      if (
+        adoptedBeforeSend.has(commandId) &&
+        proof?.kind === "dependent" &&
+        proof.predecessorIds.some((id) => refused.has(id))
+      ) {
+        refused.add(commandId);
+        commandQueue.resolve(commandId, { kind: "abandoned" });
+      }
+    }
+  }
+
+  function validateDependentHead(
+    command: CommandRecord<EpicWriteCommandIntent>,
+    proof: DependentAdoptionProof,
+  ): boolean {
+    const { commandId, intent } = command;
+    if (
+      intent.kind !== "reparent-artifact" &&
+      intent.kind !== "delete-artifact"
+    ) {
+      return false;
+    }
+    const confirmed = new Map<string, ConfirmedStructuralWrite>();
+    for (const id of proof.predecessorIds) {
+      const sent = predecessorSends.get(id);
+      if (sent?.confirmed !== true) continue;
+      confirmed.set(id, {
+        intent: sent.intent,
+        witness: sent.witness,
+        // A newer row can be a coalesced move away and back. Do not hide
+        // that authoritative parent with the predecessor's local stamp.
+        unchangedSinceSend:
+          sent.recordsAuthority === poolRecordsAuthority &&
+          sent.revision !== null &&
+          laneArm?.artifactRevision(sent.intent.artifactId) === sent.revision,
+      });
+    }
+    return records.stampDependentWriteAdoption({
+      commandId,
+      intent,
+      proof,
+      confirmed,
+      earlierIds: adoptedOrder.slice(0, adoptedOrder.indexOf(commandId)),
+    });
+  }
+
+  function releaseSettledAdoptionProofs(): void {
+    if (adoptedBeforeSend.size !== 0 || attemptedAdoptedId !== null) return;
+    predecessorSends.clear();
+    adoptedOrder = [];
+  }
+
   function stampAdoptedWriteForSend(
     command: CommandRecord<EpicWriteCommandIntent>,
   ): boolean {
@@ -930,6 +1069,12 @@ export function createEpicReplicaRuntime(
       throw new EpicWriteCommandTransportUnavailableError();
     }
     const baseline = writeAdoptionBaselines.get(command.commandId);
+    if (baseline?.kind === "dependent") {
+      return (
+        control.facts.isWritableRole() &&
+        validateDependentHead(command, baseline)
+      );
+    }
     if (
       baseline === undefined ||
       !control.facts.isWritableRole() ||
@@ -940,20 +1085,34 @@ export function createEpicReplicaRuntime(
     // Check any still-displayed dependencies without replacing the baseline.
     if (
       hasEarlierWriteOverlay(command.commandId) &&
-      records.captureWriteAdoptionBaseline(command.intent) === null
+      !records.validateEarlierWriteOverlays(command, baseline)
     )
       return false;
-    return records.stampWriteCommand(command);
+    return (
+      records.overlay.overlay().has(command.commandId) ||
+      records.stampWriteCommand(command)
+    );
   }
 
   function hasEarlierWriteOverlay(commandId: string): boolean {
-    const overlay = records.overlay.overlay();
-    if (overlay.size === 0) return false;
-    for (const earlier of commandQueue.list()) {
-      if (earlier.commandId === commandId) break;
-      if (overlay.has(earlier.commandId)) return true;
-    }
-    return false;
+    const pending = records.overlay.overlay();
+    return adoptedOrder
+      .slice(0, adoptedOrder.indexOf(commandId))
+      .some((id) => pending.has(id));
+  }
+
+  function hasCarriedWritesToSend(): boolean {
+    if (adoptedBeforeSend.size > 0) return true;
+    const attempted = attemptedAdoptedId;
+    return (
+      attempted !== null &&
+      commandQueue
+        .pending()
+        .some(
+          (command) =>
+            command.commandId === attempted && command.delivery === "queued",
+        )
+    );
   }
 
   function abandonUnsentAdoptions(): void {
@@ -982,8 +1141,13 @@ export function createEpicReplicaRuntime(
           unsentPoolCommands.add(command.commandId);
           writeAdoptionBaselines.set(command.commandId, baseline);
           adoptedBeforeSend.add(command.commandId);
+          if (baseline.kind === "dependent") {
+            for (const id of baseline.predecessorIds)
+              predecessorSends.set(id, null);
+          }
         }
         adoptionViewerId = viewerId;
+        adoptedOrder = prefix.map(({ command }) => command.commandId);
         adoptionPrepared = true;
         accepted = true;
       });
@@ -1148,20 +1312,20 @@ export function createEpicReplicaRuntime(
                       // A resume can be followed by replay deltas. If the
                       // subscribe was already in flight when an adoption was
                       // prepared, ask for a full records answer before sending.
-                      if (adoptedBeforeSend.size === 0) return;
+                      if (!hasCarriedWritesToSend()) return;
                       environment.scheduler.scheduleMicrotask(() => {
                         if (
                           !isDisposed() &&
                           !poolTaskFenced &&
                           !transportDetached &&
                           poolRecordsAuthority === null &&
-                          adoptedBeforeSend.size > 0
+                          hasCarriedWritesToSend()
                         )
                           laneArm?.reopenRecordsTransport();
                       });
                     },
                   },
-                  () => (adoptedBeforeSend.size === 0 ? resume() : null),
+                  () => (hasCarriedWritesToSend() ? null : resume()),
                 )
             : laneSelection.stateStreamClientFactory,
           statusStreamClientFactory: onPool
@@ -1172,7 +1336,7 @@ export function createEpicReplicaRuntime(
                     callbacks.onSnapshot(frame, durability);
                     poolStatusAuthority = frame.authorityEpoch;
                     notePoolTaskReady();
-                    if (adoptedBeforeSend.size > 0)
+                    if (hasCarriedWritesToSend())
                       drainWritePathsAfterReconnect();
                   },
                   onTransition: (frame, durability) => {
@@ -1206,7 +1370,7 @@ export function createEpicReplicaRuntime(
               if (onPool) {
                 poolRecordsAuthority = authorityEpoch;
                 notePoolTaskReady();
-                if (adoptedBeforeSend.size > 0) drainWritePathsAfterReconnect();
+                if (hasCarriedWritesToSend()) drainWritePathsAfterReconnect();
               }
             });
           },
@@ -2205,6 +2369,8 @@ export function createEpicReplicaRuntime(
       unsentPoolCommands.clear();
       writeAdoptionBaselines.clear();
       adoptedBeforeSend.clear();
+      attemptedAdoptedId = null;
+      releaseSettledAdoptionProofs();
       accounting.settleCommandOverlayBytes(0);
       records.dispose();
       control.dispose();

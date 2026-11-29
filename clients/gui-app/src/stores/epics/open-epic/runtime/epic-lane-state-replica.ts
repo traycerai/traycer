@@ -70,6 +70,7 @@ import type {
   EpicStateLaneEvent,
   EpicStateRow,
 } from "@traycer-clients/shared/epic-lanes";
+import { artifactRowId } from "@traycer-clients/shared/epic-lanes";
 import type {
   LaneCursor,
   RecordChange,
@@ -189,6 +190,7 @@ export interface EpicLaneStateReplica {
   apply(event: EpicStateLaneEvent): ReplicaApplyOutcome;
   /** The populations, as last recomputed. */
   slices(): EpicLaneStateSlices;
+  artifactRevision(artifactId: string): number | null;
   /**
    * The furthest point on this lane this replica has fully APPLIED, or `null`
    * when it holds nothing.
@@ -694,6 +696,8 @@ export function createEpicLaneStateReplica(
     },
 
     slices: () => table.current(),
+    artifactRevision: (artifactId) =>
+      table.retainedRow(artifactRowId(artifactId))?.revision ?? null,
     appliedCursor: () => cursor,
     authorityEpoch: () => epoch,
     trust: () => seedTrust,

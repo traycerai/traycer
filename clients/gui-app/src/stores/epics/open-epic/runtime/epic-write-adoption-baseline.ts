@@ -2,6 +2,11 @@ import { z } from "zod";
 import { commonRecordRegistry } from "@traycer/protocol/common/registry";
 import { getRecordSchema } from "@traycer/protocol/framework/versioned-record";
 import type { ArtifactProjection, ArtifactsSlice } from "../types";
+import {
+  applyPendingOverlayToArtifacts,
+  type PendingArtifactDelete,
+  type PendingReparent,
+} from "../pending-metadata-overlay";
 import type { EpicWriteCommandIntent } from "./epic-write-command";
 
 const taskIdSchema = z.string().min(1);
@@ -58,6 +63,36 @@ const baselineSchema = z.discriminatedUnion("kind", [
 ]);
 
 export type EpicWriteAdoptionBaseline = z.infer<typeof baselineSchema>;
+export type StructuralAdoptionBaseline = Extract<
+  EpicWriteAdoptionBaseline,
+  { kind: "reparent-artifact" | "delete-artifact" }
+>;
+export type DeleteAdoptionWitness = Extract<
+  StructuralAdoptionBaseline,
+  { kind: "delete-artifact" }
+>;
+export type StructuralWriteIntent = Extract<
+  EpicWriteCommandIntent,
+  { kind: StructuralAdoptionBaseline["kind"] }
+>;
+type StructuralOverlay = PendingArtifactDelete | PendingReparent;
+
+export interface DependentAdoptionProof {
+  readonly kind: "dependent";
+  readonly witness: StructuralAdoptionBaseline;
+  readonly predecessorIds: readonly string[];
+}
+
+export type EpicWriteAdoptionProof =
+  | EpicWriteAdoptionBaseline
+  | DependentAdoptionProof;
+
+export interface ConfirmedStructuralWrite {
+  readonly intent: StructuralWriteIntent;
+  readonly witness: StructuralAdoptionBaseline;
+  readonly unchangedSinceSend: boolean;
+}
+
 type ArtifactIdentity = z.infer<typeof artifactIdentitySchema>;
 type CascadeMember = z.infer<typeof cascadeMemberSchema>;
 
@@ -68,10 +103,86 @@ export function readEpicWriteAdoptionBaseline(
   return parsed.success ? parsed.data : null;
 }
 
+function isStructuralBaseline(
+  baseline: EpicWriteAdoptionBaseline | null,
+): baseline is StructuralAdoptionBaseline {
+  return (
+    baseline?.kind === "reparent-artifact" ||
+    baseline?.kind === "delete-artifact"
+  );
+}
+
+export function readEpicWriteAdoptionProof(
+  value: unknown,
+): EpicWriteAdoptionProof | null {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Reflect.get(value, "kind") !== "dependent"
+  ) {
+    return readEpicWriteAdoptionBaseline(value);
+  }
+  const witness = readEpicWriteAdoptionBaseline(Reflect.get(value, "witness"));
+  const predecessors = z
+    .array(z.string().min(1))
+    .min(1)
+    .safeParse(Reflect.get(value, "predecessorIds"));
+  if (!isStructuralBaseline(witness) || !predecessors.success) return null;
+  return new Set(predecessors.data).size === predecessors.data.length
+    ? { kind: "dependent", witness, predecessorIds: predecessors.data }
+    : null;
+}
+
 export interface EpicWriteAdoptionRawState {
   readonly taskId: string;
   readonly title: string;
   readonly artifacts: ArtifactsSlice;
+}
+
+export function applyStructuralAdoptionOverlay(
+  raw: EpicWriteAdoptionRawState,
+  overlay: StructuralOverlay,
+): EpicWriteAdoptionRawState {
+  return {
+    ...raw,
+    artifacts: applyPendingOverlayToArtifacts(
+      raw.artifacts,
+      new Map([[overlay.requestId, overlay]]),
+    ),
+  };
+}
+
+export function captureDependentAdoptionProof(
+  raw: EpicWriteAdoptionRawState,
+  displayed: EpicWriteAdoptionRawState,
+  intent: StructuralWriteIntent,
+  earlier: readonly StructuralOverlay[],
+): DependentAdoptionProof | null {
+  const witness = captureAdoptionBaseline(displayed, intent);
+  if (!isStructuralBaseline(witness) || earlier.length === 0) return null;
+  if (!matchesDeleteConfirmation(intent, witness)) return null;
+  const derivesWitness = (overlays: readonly StructuralOverlay[]) => {
+    const projected = overlays.reduce(applyStructuralAdoptionOverlay, raw);
+    const candidate = captureAdoptionBaseline(projected, intent);
+    return candidate !== null && matchesAdoptionBaseline(witness, candidate);
+  };
+  if (!derivesWitness(earlier)) return null;
+
+  // Remove an earlier write only when the remaining prefix still proves the
+  // whole witness. Comparing individual field effects loses moves that make a
+  // later destination eligible through a chain of earlier moves.
+  let required = [...earlier];
+  for (const predecessor of earlier) {
+    const remaining = required.filter((entry) => entry !== predecessor);
+    if (derivesWitness(remaining)) required = remaining;
+  }
+  return required.length === 0
+    ? null
+    : {
+        kind: "dependent",
+        witness,
+        predecessorIds: required.map(({ requestId }) => requestId),
+      };
 }
 
 type AdoptionArtifact = Pick<
@@ -223,6 +334,41 @@ export function captureAdoptionBaseline(
   return artifact === null
     ? null
     : artifactBaseline(raw, intent, row, artifact);
+}
+
+export function captureDeleteConfirmation({
+  taskId,
+  artifactId,
+  artifacts,
+}: {
+  readonly taskId: string;
+  readonly artifactId: string;
+  readonly artifacts: ArtifactsSlice | null;
+}): { readonly confirmedWitness?: DeleteAdoptionWitness | null } {
+  if (artifacts === null) return {};
+  const witness = captureAdoptionBaseline(
+    { taskId, title: "", artifacts },
+    { kind: "delete-artifact", artifactId },
+  );
+  return {
+    confirmedWitness: witness?.kind === "delete-artifact" ? witness : null,
+  };
+}
+
+export function matchesDeleteConfirmation(
+  intent: EpicWriteCommandIntent,
+  baseline: EpicWriteAdoptionBaseline,
+): boolean {
+  if (
+    intent.kind !== "delete-artifact" ||
+    intent.confirmedWitness === undefined
+  ) {
+    return true;
+  }
+  return (
+    intent.confirmedWitness !== null &&
+    matchesAdoptionBaseline(intent.confirmedWitness, baseline)
+  );
 }
 
 function sameArtifact(

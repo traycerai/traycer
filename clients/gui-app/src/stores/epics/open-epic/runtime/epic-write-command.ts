@@ -41,6 +41,10 @@ import {
   type TicketStatus,
 } from "@traycer/protocol/common/registry";
 import { getRecordSchema } from "@traycer/protocol/framework/versioned-record";
+import {
+  readEpicWriteAdoptionBaseline,
+  type DeleteAdoptionWitness,
+} from "./epic-write-adoption-baseline";
 
 export const UNCONFIRMED_WRITE_EXPIRY = "unconfirmed-write-expiry";
 
@@ -69,6 +73,7 @@ export type EpicWriteCommandIntent =
   | {
       readonly kind: "delete-artifact";
       readonly artifactId: string;
+      readonly confirmedWitness?: DeleteAdoptionWitness | null;
     }
   | {
       readonly kind: "reparent-artifact";
@@ -86,6 +91,20 @@ export type EpicWriteCommandIntent =
       readonly title: string;
       readonly updatedAt: number;
     };
+
+function readDeleteWriteIntent(
+  value: object,
+  artifactId: string,
+): EpicWriteCommandIntent | null {
+  const kind = "delete-artifact";
+  const supplied: unknown = Reflect.get(value, "confirmedWitness");
+  if (supplied === undefined) return { kind, artifactId };
+  if (supplied === null) return { kind, artifactId, confirmedWitness: null };
+  const witness = readEpicWriteAdoptionBaseline(supplied);
+  return witness?.kind === kind && witness.artifact.id === artifactId
+    ? { kind, artifactId, confirmedWitness: witness }
+    : null;
+}
 
 /**
  * The ARTIFACT-shaped intents: every one keyed by an `artifactId`.
@@ -108,7 +127,7 @@ function readArtifactIntent(
         ? { kind: "rename-artifact", artifactId, title }
         : null;
     case "delete-artifact":
-      return { kind: "delete-artifact", artifactId };
+      return readDeleteWriteIntent(value, artifactId);
     case "reparent-artifact": {
       const parentId: unknown = Reflect.get(value, "parentId");
       if (parentId !== null && typeof parentId !== "string") return null;

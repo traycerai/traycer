@@ -79,6 +79,10 @@ import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
 } from "../pending-chat-creations";
+import {
+  applyPendingOverlayToArtifacts,
+  applyPendingOverlayToEpicHeader,
+} from "../pending-metadata-overlay";
 import { createEpicProjector, type EpicProjector } from "./epic-projector";
 import type { EpicRootEvent, EpicOutboundRequest } from "./epic-runtime-events";
 import type { EpicRecordsProjection } from "./epic-runtime-projection";
@@ -116,10 +120,16 @@ import { isWritablePermissionRole } from "./session-facts";
 import { deriveClassFreshness } from "./plane-freshness";
 import type { EpicWriteCommandIntent } from "./epic-write-command";
 import {
+  applyStructuralAdoptionOverlay,
   captureAdoptionBaseline,
+  captureDependentAdoptionProof,
   matchesAdoptionBaseline,
+  matchesDeleteConfirmation,
+  type ConfirmedStructuralWrite,
+  type DependentAdoptionProof,
   type EpicWriteAdoptionBaseline,
   type EpicWriteAdoptionRawState,
+  type StructuralWriteIntent,
 } from "./epic-write-adoption-baseline";
 
 export const EPIC_RECORDS_PLANE_ID = "epic-records";
@@ -200,10 +210,19 @@ export interface EpicRecordsReplica extends Replica<
   captureWriteAdoptionBaseline(
     intent: EpicWriteCommandIntent,
   ): EpicWriteAdoptionBaseline | null;
+  captureDependentWriteAdoption(
+    intent: StructuralWriteIntent,
+    earlierIds: readonly string[],
+  ): DependentAdoptionProof | null;
   validateWriteAdoption(
     intent: EpicWriteCommandIntent,
     baseline: EpicWriteAdoptionBaseline,
   ): boolean;
+  validateEarlierWriteOverlays(
+    command: CommandRecord<EpicWriteCommandIntent>,
+    baseline: EpicWriteAdoptionBaseline,
+  ): boolean;
+  stampDependentWriteAdoption(input: DependentWriteAdoptionInput): boolean;
 
   // ── Snapshot sequencing (the runtime orders these against the other planes)
   /**
@@ -387,6 +406,14 @@ export interface EpicRecordsReplica extends Replica<
   start(): void;
   /** Logical count of root updates the transport has not carried yet. */
   unsyncedQueueSize(): number;
+}
+
+interface DependentWriteAdoptionInput {
+  readonly commandId: string;
+  readonly intent: StructuralWriteIntent;
+  readonly proof: DependentAdoptionProof;
+  readonly confirmed: ReadonlyMap<string, ConfirmedStructuralWrite>;
+  readonly earlierIds: readonly string[];
 }
 
 export function createEpicRecordsReplica(
@@ -1269,7 +1296,9 @@ export function createEpicRecordsReplica(
     const raw = readAdoptionRawState();
     if (raw === null) return null;
     const baseline = captureAdoptionBaseline(raw, intent);
-    if (baseline === null || overlay.overlay().size === 0) return baseline;
+    if (baseline === null || !matchesDeleteConfirmation(intent, baseline))
+      return null;
+    if (overlay.overlay().size === 0) return baseline;
     // A gesture may depend on an earlier optimistic move or delete. The
     // displayed metadata can veto that capture; its values cannot prove it.
     const displayed = sink.read();
@@ -1300,6 +1329,186 @@ export function createEpicRecordsReplica(
     if (raw === null) return false;
     const current = captureAdoptionBaseline(raw, intent);
     return current !== null && matchesAdoptionBaseline(baseline, current);
+  }
+
+  function validateEarlierWriteOverlays(
+    command: CommandRecord<EpicWriteCommandIntent>,
+    baseline: EpicWriteAdoptionBaseline,
+  ): boolean {
+    const raw = readAdoptionRawState();
+    if (raw === null) return false;
+    // A safe retry already has an optimistic stamp. Exclude its own effect
+    // while checking for the topology changes the earlier writes can hide.
+    const otherWrites = new Map(overlay.overlay());
+    otherWrites.delete(command.commandId);
+    const projected = captureAdoptionBaseline(
+      {
+        taskId: raw.taskId,
+        artifacts: applyPendingOverlayToArtifacts(raw.artifacts, otherWrites),
+        title: applyPendingOverlayToEpicHeader(
+          laneSlices.epicHeader,
+          otherWrites,
+        ).title,
+      },
+      command.intent,
+    );
+    return projected !== null && matchesAdoptionBaseline(baseline, projected);
+  }
+
+  function captureDependentWriteAdoption(
+    intent: StructuralWriteIntent,
+    earlierIds: readonly string[],
+  ): DependentAdoptionProof | null {
+    if (!isWritablePermissionRole(session.writeGateRole())) return null;
+    const raw = readAdoptionRawState();
+    if (raw === null) return null;
+    const displayed = sink.read();
+    const pending = overlay.overlay();
+    const earlier = earlierIds.flatMap((id) => {
+      const entry = pending.get(id);
+      return entry?.landed === false &&
+        (entry.kind === "reparent" || entry.kind === "delete")
+        ? [entry]
+        : [];
+    });
+    return captureDependentAdoptionProof(
+      raw,
+      {
+        taskId: raw.taskId,
+        title: displayed.epic.title,
+        artifacts: displayed.artifacts,
+      },
+      intent,
+      earlier,
+    );
+  }
+
+  function creditConfirmedPredecessors(
+    raw: EpicWriteAdoptionRawState,
+    proof: DependentAdoptionProof,
+    confirmed: ReadonlyMap<string, ConfirmedStructuralWrite>,
+  ): {
+    readonly current: EpicWriteAdoptionRawState;
+    readonly ids: ReadonlySet<string>;
+  } | null {
+    let current = raw;
+    const pending = overlay.overlay();
+    const credited = new Set<string>();
+    for (const id of proof.predecessorIds) {
+      const reply = confirmed.get(id);
+      if (reply === undefined) return null;
+      const entry = pending.get(id);
+      if (
+        !reply.unchangedSinceSend ||
+        entry?.landed !== true ||
+        (entry.kind !== "reparent" && entry.kind !== "delete")
+      ) {
+        continue;
+      }
+      // A landed delete may not hide a newly observed child which was not
+      // in the predecessor's own cascade at dispatch.
+      const baseline = captureAdoptionBaseline(current, reply.intent);
+      if (
+        baseline !== null &&
+        matchesAdoptionBaseline(reply.witness, baseline)
+      ) {
+        current = applyStructuralAdoptionOverlay(current, entry);
+        credited.add(id);
+      }
+    }
+    return { current, ids: credited };
+  }
+
+  function hasConflictingEarlierOverlay({
+    raw,
+    earlierIds,
+    confirmed,
+    creditedIds,
+    matchesWitness,
+  }: {
+    readonly raw: EpicWriteAdoptionRawState;
+    readonly earlierIds: readonly string[];
+    readonly confirmed: ReadonlyMap<string, ConfirmedStructuralWrite>;
+    readonly creditedIds: ReadonlySet<string>;
+    readonly matchesWitness: (state: EpicWriteAdoptionRawState) => boolean;
+  }): boolean {
+    // Earlier completed writes outside the named set cannot prove the
+    // witness. They can disprove it, for example by moving an unseen child in.
+    const pending = overlay.overlay();
+    let guarded = raw;
+    let otherOverlay = false;
+    for (const id of earlierIds) {
+      const isNamed = confirmed.has(id);
+      if (isNamed && !creditedIds.has(id)) continue;
+      const entry = pending.get(id);
+      if (
+        entry?.landed === true &&
+        (entry.kind === "reparent" || entry.kind === "delete")
+      ) {
+        guarded = applyStructuralAdoptionOverlay(guarded, entry);
+        if (!isNamed) otherOverlay = true;
+      }
+    }
+    return otherOverlay && !matchesWitness(guarded);
+  }
+
+  function stampDependentWriteAdoption({
+    commandId,
+    intent,
+    proof,
+    confirmed,
+    earlierIds,
+  }: DependentWriteAdoptionInput): boolean {
+    if (
+      !session.hasFreshRootSnapshotForOpenCycle() ||
+      !isWritablePermissionRole(session.permissionRole())
+    ) {
+      return false;
+    }
+    const raw = readAdoptionRawState();
+    if (raw === null) return false;
+    const credited = creditConfirmedPredecessors(raw, proof, confirmed);
+    if (credited === null) return false;
+    const matchesWitness = (state: EpicWriteAdoptionRawState): boolean => {
+      const candidate = captureAdoptionBaseline(state, intent);
+      return (
+        candidate !== null && matchesAdoptionBaseline(proof.witness, candidate)
+      );
+    };
+    if (!matchesWitness(credited.current)) return false;
+
+    if (
+      hasConflictingEarlierOverlay({
+        raw,
+        earlierIds,
+        confirmed,
+        creditedIds: credited.ids,
+        matchesWitness,
+      })
+    ) {
+      return false;
+    }
+
+    if (overlay.overlay().has(commandId)) return true;
+
+    // Stamp against the proven view. Display-only writes queued behind this
+    // command must not participate in its dispatch decision.
+    const stamp = {
+      requestId: commandId,
+      nodeId: intent.artifactId,
+      landed: false,
+    };
+    overlay.stamp(
+      intent.kind === "reparent-artifact"
+        ? {
+            ...stamp,
+            kind: "reparent",
+            parentId: intent.parentId,
+            baseline: proof.witness.parentId,
+          }
+        : { ...stamp, kind: "delete", baseline: true },
+    );
+    return true;
   }
 
   // ── Overlay stamping ──────────────────────────────────────────────────────
@@ -1547,7 +1756,10 @@ export function createEpicRecordsReplica(
     sink,
     overlay,
     captureWriteAdoptionBaseline,
+    captureDependentWriteAdoption,
     validateWriteAdoption,
+    validateEarlierWriteOverlays,
+    stampDependentWriteAdoption,
     get doc() {
       return doc;
     },

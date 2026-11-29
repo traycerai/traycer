@@ -211,6 +211,7 @@ export interface EpicLaneArm {
   appliedCursor(): LaneCursor | null;
   /** The records lane's populations, as last recomputed. */
   stateSlices(): EpicLaneStateSlices;
+  artifactRevision(artifactId: string): number | null;
   /**
    * The per-body lanes. Exposed rather than folded in, because the demand on
    * them is the UI's (a mounted tile's lease), not this arm's.
@@ -723,6 +724,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     observedAuthorityEpoch: () => statusAdapter.observedAuthorityEpoch(),
     appliedCursor: () => stateReplica.appliedCursor(),
     stateSlices: () => stateReplica.slices(),
+    artifactRevision: (artifactId) => stateReplica.artifactRevision(artifactId),
 
     reset(cause: ReplicaResetCause): void {
       stateReplica.reset(cause);

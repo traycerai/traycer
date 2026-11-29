@@ -4,13 +4,13 @@ import {
   type EpicWriteCommandIntent,
 } from "./epic-write-command";
 import {
-  readEpicWriteAdoptionBaseline,
-  type EpicWriteAdoptionBaseline,
+  readEpicWriteAdoptionProof,
+  type EpicWriteAdoptionProof,
 } from "./epic-write-adoption-baseline";
 
 export interface EpicWriteAdoptionCandidate {
   readonly command: AdoptedCommand<EpicWriteCommandIntent>;
-  readonly baseline: EpicWriteAdoptionBaseline;
+  readonly baseline: EpicWriteAdoptionProof;
 }
 
 function readAdoptedCommand(
@@ -44,26 +44,48 @@ function readAdoptedCommand(
     : { commandId, issuedAtMs, attempts, expectedEntityVersion, intent };
 }
 
+function precedeInPrefixOrder(
+  predecessorIds: readonly string[],
+  positions: ReadonlyMap<string, number>,
+): boolean {
+  let previous = -1;
+  for (const id of predecessorIds) {
+    const position = positions.get(id);
+    if (position === undefined || position <= previous) return false;
+    previous = position;
+  }
+  return true;
+}
+
 export function readEpicWriteAdoptionPrefix(
   value: unknown,
 ): EpicWriteAdoptionCandidate[] | null {
   if (!Array.isArray(value) || value.length === 0) return null;
   const prefix: EpicWriteAdoptionCandidate[] = [];
+  const structuralPredecessors = new Map<string, number>();
   const rows: readonly unknown[] = value;
   for (const row of rows) {
     if (typeof row !== "object" || row === null) return null;
     const command = readAdoptedCommand(Reflect.get(row, "command"));
-    const baseline = readEpicWriteAdoptionBaseline(
-      Reflect.get(row, "baseline"),
-    );
+    const baseline = readEpicWriteAdoptionProof(Reflect.get(row, "baseline"));
+    const witness =
+      baseline?.kind === "dependent" ? baseline.witness : baseline;
     if (
       command === null ||
       baseline === null ||
-      baseline.kind !== command.intent.kind
+      witness?.kind !== command.intent.kind ||
+      (baseline.kind === "dependent" &&
+        !precedeInPrefixOrder(baseline.predecessorIds, structuralPredecessors))
     ) {
       return null;
     }
     prefix.push({ command, baseline });
+    if (
+      command.intent.kind === "reparent-artifact" ||
+      command.intent.kind === "delete-artifact"
+    ) {
+      structuralPredecessors.set(command.commandId, prefix.length - 1);
+    }
   }
   return prefix;
 }
