@@ -84,6 +84,11 @@ class HeldBridge implements DesktopPreferenceBridge {
   markSeen: DesktopPreferenceBridge["markSeen"] = (request) =>
     Promise.resolve(answered(request.requestId, null, 1));
 
+  clear: DesktopPreferenceBridge["clear"] = (request) =>
+    Promise.reject(
+      new Error(`this bridge serves no clear: ${request.requestId}`),
+    );
+
   onChange: DesktopPreferenceBridge["onChange"] = () => ({
     dispose: () => undefined,
   });
