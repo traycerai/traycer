@@ -560,6 +560,10 @@ function getScrollableNodeOrNull(list: LegendListRef): HTMLElement | null {
   return list.getScrollableNode();
 }
 
+function isLaidOutScrollNode(node: HTMLElement | null): node is HTMLElement {
+  return node !== null && node.clientHeight > 0;
+}
+
 function measureFreeRestoreGeometry(
   list: LegendListRef | null,
   index: number | undefined,
@@ -3155,10 +3159,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       (isSavedTurnPart && pendingHydrationRestoreAnchorIdRef.current !== null)
     )
       return null;
+    const list = chatTimelineRef.current;
+    if (list === null) return null;
+    const scrollableNode = getScrollableNodeOrNull(list);
+    // A collapsed surface reports row zero, not the reader's position.
+    // Leave the last laid-out capture intact for every lifecycle writer.
+    if (!isLaidOutScrollNode(scrollableNode)) return null;
     const mode = resolvePersistedChatTabScrollMode(
       timelineScrollModeRef.current,
     );
-    const list = chatTimelineRef.current;
     // Confirmed regression:
     // `scrolledActiveUserMessageIdRef` is an rAF-throttled mirror
     // (`scheduleActiveViewportUpdate`) of "which row is at the reading
@@ -3176,8 +3185,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // pre-LegendList `chat-scroll-state-cache.ts` `saveChatScrollState`
     // documented ("captures any reading position the last animation-frame
     // update had not yet committed"). The rAF mirror is only a fallback
-    // for when the list itself is unmeasurable (never mounted a real
-    // LegendList instance, or genuinely reports nothing yet).
+    // when a laid-out list cannot resolve a reading row yet.
     //
     // `list.getState().scroll` is ITSELF a candidate for the same class
     // of lag (its own doc comment two blocks below: "LegendList's tracked
@@ -3186,17 +3194,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // (the RAW, always-current DOM value, same source the offset capture
     // below uses) so the anchor computation cannot reintroduce a mismatch
     // through LegendList's own internal state lagging instead of React's.
-    const liveViewportAnchorMessageId =
-      list === null
-        ? null
-        : viewportAnchorRowKey(
-            {
-              ...list.getState(),
-              scroll: list.getScrollableNode().scrollTop,
-              topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
-            },
-            listRowsRef.current,
-          );
+    const liveViewportAnchorMessageId = viewportAnchorRowKey(
+      {
+        ...list.getState(),
+        scroll: scrollableNode.scrollTop,
+        topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
+      },
+      listRowsRef.current,
+    );
     const resolvedAnchorMessageId =
       mode === "free-scrolling"
         ? (liveViewportAnchorMessageId ??
@@ -3222,21 +3227,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       anchorIndex === undefined ? null : listRowsRef.current[anchorIndex];
     // Narrow measurement source so capture can fold in the live header pad
     // (list.getState() does not expose headerSize; metrics keep it current).
-    const measurementSource =
-      list === null
-        ? null
-        : {
-            getState: () => ({
-              positionAtIndex: (index: number) =>
-                list.getState().positionAtIndex(index),
-              // LegendList's tracked scroll can lag the DOM while an
-              // animated navigation is still settling. Persist the pixels
-              // the reader can actually see right now; row positions still
-              // come from the library's measured state.
-              scroll: list.getScrollableNode().scrollTop,
-              topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
-            }),
-          };
+    const measurementSource = {
+      getState: () => ({
+        positionAtIndex: (index: number) =>
+          list.getState().positionAtIndex(index),
+        // LegendList's tracked scroll can lag the DOM while an
+        // animated navigation is still settling. Persist the pixels
+        // the reader can actually see right now; row positions still
+        // come from the library's measured state.
+        scroll: scrollableNode.scrollTop,
+        topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
+      }),
+    };
     return {
       mode,
       anchorMessageId,
@@ -3301,8 +3303,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const list = chatTimelineRef.current;
       const scrollableNode =
         list === null ? null : getScrollableNodeOrNull(list);
-      const isMeasurable =
-        scrollableNode !== null && scrollableNode.clientHeight !== 0;
+      const isMeasurable = isLaidOutScrollNode(scrollableNode);
       const snapshot = isMeasurable
         ? captureLiveChatTabScrollSnapshot()
         : lastVisibleScrollSnapshotRef.current;

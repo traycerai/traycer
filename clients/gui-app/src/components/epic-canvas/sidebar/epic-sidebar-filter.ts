@@ -235,28 +235,54 @@ export function useFilteredPanelChildIds(
   const comparator = useSidebarComparator();
   const clock = useSidebarSortClock();
   return useEpicStore(
-    useShallow((state: OpenEpicState): readonly string[] => {
-      // Same identity out as in, so a childless row - the common case, and
-      // every leaf - is shallow-equal to its previous answer by reference.
-      if (childIds.length === 0) return childIds;
-      const nodeById = state.tree.nodeById;
-      const filtered = childIds.filter((childId) => {
-        if (!Object.hasOwn(nodeById, childId)) return false;
-        if (!treeFilter(nodeById[childId].type)) return false;
-        if (visibleIds !== null && !visibleIds.has(childId)) return false;
-        return true;
-      });
-      // `childIds` arrive in projector (default) order; re-sort only when the
-      // panel has a non-default mode (`comparator !== null`) or the clock
-      // corrects one of these siblings' stamps.
-      //
-      // A recency comparator reads `updatedAt`, so under one a stamp CAN
-      // legitimately reorder siblings and the rows that moved do re-render.
-      // That is the sort doing its job, not churn, and it is why the pin for
-      // this asserts under the default order.
-      return sortNodeIdsWithClock(filtered, nodeById, comparator, clock);
-    }),
+    useShallow((state: OpenEpicState): readonly string[] =>
+      filterPanelChildIds(childIds, state.tree.nodeById, {
+        treeFilter,
+        visibleIds,
+        comparator,
+        clock,
+      }),
+    ),
   );
+}
+
+/** What a panel draws its rows' children by. */
+interface PanelChildFilter {
+  readonly treeFilter: PanelTreeFilter;
+  /** The panel's combined visibility; `null` when nothing narrows the tree. */
+  readonly visibleIds: ReadonlySet<string> | null;
+  readonly comparator: NodeComparator | null;
+  readonly clock: NodeSortClock | null;
+}
+
+/**
+ * The children of one panel row that the panel draws, in its order: those
+ * the tree holds whose kind it draws and that its visibility keeps, sorted by
+ * its comparator and clock.
+ */
+export function filterPanelChildIds(
+  childIds: readonly string[],
+  nodeById: Readonly<Record<string, TreeNode>>,
+  { treeFilter, visibleIds, comparator, clock }: PanelChildFilter,
+): readonly string[] {
+  // Same identity out as in, so a childless row - the common case, and
+  // every leaf - is shallow-equal to its previous answer by reference.
+  if (childIds.length === 0) return childIds;
+  const filtered = childIds.filter((childId) => {
+    if (!Object.hasOwn(nodeById, childId)) return false;
+    if (!treeFilter(nodeById[childId].type)) return false;
+    if (visibleIds !== null && !visibleIds.has(childId)) return false;
+    return true;
+  });
+  // `childIds` arrive in projector (default) order; re-sort only when the
+  // panel has a non-default mode (`comparator !== null`) or the clock
+  // corrects one of these siblings' stamps.
+  //
+  // A recency comparator reads `updatedAt`, so under one a stamp CAN
+  // legitimately reorder siblings and the rows that moved do re-render.
+  // That is the sort doing its job, not churn, and it is why the pin for
+  // this asserts under the default order.
+  return sortNodeIdsWithClock(filtered, nodeById, comparator, clock);
 }
 
 /**
