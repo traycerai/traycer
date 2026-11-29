@@ -23,6 +23,7 @@ const electronState = vi.hoisted(() => ({
   }>,
   // The webContents' background-throttling state; Electron's default is on.
   throttlingAllowed: true,
+  setBadge: vi.fn(),
 }));
 
 const perfTelemetryState = vi.hoisted(() => ({
@@ -61,6 +62,7 @@ vi.mock("electron", () => ({
     getAppPath: (): string => electronState.appPath,
     getPath: (): string => "/tmp/traycer-user-data",
     on: vi.fn(),
+    dock: { setBadge: electronState.setBadge },
   },
   BrowserWindow: class {
     maximizeCalls = 0;
@@ -172,6 +174,8 @@ vi.mock("../../../config", async (importActual) => {
   };
 });
 
+import { installAppIconBadgeOutput } from "../../app/app-icon-badge";
+import { appIconBadgeWindows } from "../app-icon-badge-windows";
 import {
   createMainWindow,
   loadMainWindow,
@@ -609,6 +613,30 @@ describe("loadMainWindow", () => {
     electronState.browserWindows[0].readyToShow();
 
     expect(electronState.browserWindows[0].maximizeCalls).toBe(1);
+  });
+
+  it("draws the Dock badge for a window the app shows at ready-to-show, with no show or focus event", () => {
+    // The fake window emits neither: macOS emits `show` only when the window
+    // stops being covered, and neither while the screen is locked.
+    Object.defineProperty(process, "platform", {
+      configurable: true,
+      value: "darwin",
+    });
+    installAppIconBadgeOutput(appIconBadgeWindows, () => null);
+    createMainWindowForTest({
+      preloadPath: "/preload.js",
+      windowId: "badge-window",
+      initialRoute: "/",
+      zoomFactor: 1,
+      placement: createFirstLaunchWindowPlacement(),
+    });
+    appIconBadgeWindows.setCount("badge-window", 2);
+    expect(electronState.setBadge).not.toHaveBeenCalled();
+
+    electronState.browserWindows[0].readyToShow();
+
+    expect(electronState.setBadge.mock.calls).toEqual([["2"]]);
+    appIconBadgeWindows.forget("badge-window");
   });
 
   it("can load the built renderer in a dev build for resolution screenshots", async () => {
