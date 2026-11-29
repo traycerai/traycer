@@ -109,9 +109,11 @@ function captureMarkerFrame(
   { anchor, selection }: AnchoredCommentDraft,
   capture: ((path: string) => () => boolean) | undefined,
 ): (() => boolean) | undefined {
-  if (anchor.kind === "artifact" || anchor.kind === "canvas-point") return;
-  if (anchor.elementId === null && selection !== null)
-    return capture?.(selection.boardPath);
+  if (anchor.kind === "artifact" || anchor.kind === "canvas-point")
+    return undefined;
+  return anchor.elementId === null && selection !== null
+    ? capture?.(selection.boardPath)
+    : undefined;
 }
 
 function isFrameCommentPending(
