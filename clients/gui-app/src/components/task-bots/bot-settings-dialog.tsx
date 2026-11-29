@@ -134,7 +134,7 @@ function BotSettingsDialog(props: {
     >
       <DialogContent
         layout="padded"
-        className="sm:max-w-lg"
+        className="sm:max-w-130"
         aria-describedby={undefined}
       >
         {/* Every read and write here goes to the host that owns the chat. */}
