@@ -790,6 +790,14 @@ describe("sandbox setup task transcript projection", () => {
       state.chatTarget = target;
       state.streamSupport = support;
       const queryClient = makeQueryClient();
+      const readWindowMs = 60_000;
+      const routerStepMs = 10;
+      // The clock is fake before mount, and the whole window runs after the
+      // transcript mounts: the reads' longest wait is their 60 s backoff cap.
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
 
       render(
         transcriptTreeOf(
@@ -799,12 +807,14 @@ describe("sandbox setup task transcript projection", () => {
           <div data-testid="routed-transcript" />,
         ),
       );
-      await screen.findByTestId("routed-transcript");
-      vi.useFakeTimers();
-      onTestFinished(() => {
-        vi.useRealTimers();
-      });
-      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      let elapsedMs = 0;
+      while (screen.queryByTestId("routed-transcript") === null) {
+        if (elapsedMs >= readWindowMs)
+          throw new Error("expected the router to mount the transcript");
+        await act(() => vi.advanceTimersByTimeAsync(routerStepMs));
+        elapsedMs += routerStepMs;
+      }
+      await act(() => vi.advanceTimersByTimeAsync(readWindowMs));
 
       expect(state.openRequests).toEqual([]);
       expect(state.setupAccountReads).toEqual([]);
