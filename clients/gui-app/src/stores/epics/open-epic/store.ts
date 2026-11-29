@@ -1,3 +1,7 @@
+import {
+  stageArtifactBodyReplayPlan,
+  type ArtifactBodyReplayPlan,
+} from "./runtime/worker/stage-artifact-body-replay";
 import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * The zustand adapter over the epic replica runtime.
@@ -111,10 +115,7 @@ import { createHotBodyBudgetAdapter } from "./runtime/worker/hot-body-budget-ada
 import { createMainThreadBodyDocStore } from "./runtime/worker/main-thread-body-docs";
 import type { RuntimeProjectionHandlers } from "@traycer-clients/shared/replica-runtime/worker/runtime-projection-subscription";
 import { BridgeDisposedError } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
-import {
-  inertMutationResult,
-  type ArtifactBodyReplayPlan,
-} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import { inertMutationResult } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { EpicRuntimeBodyReturnTarget } from "./runtime/worker/spawn-epic-runtime-worker";
 import {
   NO_TRANSFER,
@@ -2080,9 +2081,31 @@ export function createOpenEpicStore(
   }
 
   const bodyDocs = createMainThreadBodyDocStore({
-    prepareReplay: (docKey, plan) => () => {
-      pendingBodyReplays.set(docKey, plan);
-      dispatchBodyUpdate(docKey, plan.update ?? new Uint8Array(), plan);
+    prepareReplay: ({
+      docKey,
+      targetDocGuid,
+      freshDoc,
+      source,
+      tail,
+      throughLocalSequence,
+    }) => {
+      const staged = stageArtifactBodyReplayPlan({
+        artifactId: docKey,
+        targetDocGuid,
+        target: freshDoc,
+        source,
+        tail,
+        throughLocalSequence,
+        previous: pendingBodyReplays.get(docKey),
+      });
+      if (staged.kind === "unplaced") {
+        throw new Error("Could not place the previous artifact body's edits");
+      }
+      const { plan } = staged;
+      return () => {
+        pendingBodyReplays.set(docKey, plan);
+        dispatchBodyUpdate(docKey, plan.update ?? new Uint8Array(), plan);
+      };
     },
     onResidencyChange: (docKey) => {
       // Residency is a MAIN-THREAD fact and nothing else publishes it.
@@ -2120,7 +2143,6 @@ export function createOpenEpicStore(
   const bodyLeases = createArtifactBodyLeaseBridge({
     bridge: runtime.port,
     docs: bodyDocs,
-    readPendingReplay: (docKey) => pendingBodyReplays.get(docKey),
     budget: createHotBodyBudgetAdapter(options.accounting),
     // The renderer's own clock. Constructed here rather than taken as an
     // option because the linger is an internal fact about the lifetime of

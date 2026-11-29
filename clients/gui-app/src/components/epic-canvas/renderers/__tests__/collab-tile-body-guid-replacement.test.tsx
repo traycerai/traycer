@@ -670,14 +670,6 @@ function holdZeroByteReplay(
   };
 }
 
-function plannedReplaySources(
-  answer: RuntimeWorkerCallResponse<"body/materialize">,
-): readonly string[] {
-  return answer.plannedReplay?.kind === "placed"
-    ? answer.plannedReplay.plan.inputs.map(({ sourceDocGuid }) => sourceDocGuid)
-    : [];
-}
-
 function retainedReplaySources(
   answer: RuntimeWorkerCallResponse<"body/materialize">,
 ): readonly string[] {
@@ -1006,15 +998,8 @@ describe("two body replacements racing a replay completion", () => {
       const editorB = currentEditor();
       await rig.seed(authorityWithoutEdit, "guid-3");
       const cMaterialize = await held.replacementMaterialize;
+      expect(cMaterialize.replay?.retainedSourceDocGuids).toContain("guid-1");
       expect(retainedReplaySources(cMaterialize)).toContain("guid-1");
-      expect(cMaterialize.plannedReplay?.kind).toBe("placed");
-      expect(plannedReplaySources(cMaterialize)).toContain("guid-1");
-      if (cMaterialize.plannedReplay?.kind !== "placed") {
-        throw new Error("expected the worker to plan the retained A replay");
-      }
-      expect(
-        cMaterialize.plannedReplay.plan.update?.byteLength,
-      ).toBeGreaterThan(0);
       await waitFor(() => {
         expect(currentEditor()).not.toBe(editorB);
         expect(currentEditor().getText()).toBe("base A-only");
@@ -1115,7 +1100,6 @@ describe("two body replacements racing a replay completion", () => {
       // accepted B's zero-byte completion, so it cannot retain guid-1 as an
       // uncovered source for C. A clean guid-2 completion is allowed below.
       expect(retainedReplaySources(cMaterialize)).not.toContain("guid-1");
-      expect(plannedReplaySources(cMaterialize)).not.toContain("guid-1");
       expect(
         rig.handle.runtime.readArtifactBodyReplaySource(
           ARTIFACT,
@@ -1127,13 +1111,8 @@ describe("two body replacements racing a replay completion", () => {
         expect(currentEditor()).not.toBe(editorB);
         expect(currentEditor().getText()).toBe("base");
       });
-      if (cMaterialize.plannedReplay !== undefined) {
-        if (cMaterialize.plannedReplay.kind !== "placed") {
-          throw new Error("expected the worker to plan the clean guid-2 cut");
-        }
-        expect(cMaterialize.plannedReplay.plan.update).toBeNull();
-        const cleanSource =
-          cMaterialize.plannedReplay.plan.completion.sourceDocGuid;
+      if (cMaterialize.replay !== undefined) {
+        const cleanSource = cMaterialize.replay.sourceDocGuid;
         await waitFor(() => {
           const cleanCompletion = held
             .attempts()
@@ -1148,6 +1127,12 @@ describe("two body replacements racing a replay completion", () => {
         });
       }
 
+      expect(
+        held
+          .attempts()
+          .filter(({ request }) => request.docGuid === "guid-3")
+          .every(({ request }) => !completionCoversSource(request, "guid-1")),
+      ).toBe(true);
       expect(guid3Writes(rig)).toEqual([]);
       held.release();
       expect(guid3Writes(rig)).toEqual([]);
@@ -1340,12 +1325,16 @@ describe("refused old-GUID body updates across a refresh", () => {
 
     await waitFor(() => {
       expect(currentEditor()).not.toBe(editorBeforeReplacement);
-      expect(currentEditor().getText()).toBe("server base refused accepted");
+      expect(currentEditor().getText()).toBe(
+        "server base\n\nbase refused accepted",
+      );
       expect(rig.writes().slice(writeCountBeforeSeed)).toHaveLength(1);
     });
     expect(currentEditor()).not.toBe(editor);
     const replayedWrites = rig.writes().slice(writeCountBeforeSeed);
     expect(replayedWrites[0]?.docGuid).toBe("guid-2");
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    expect(rig.handle.isClean()).toBe(false);
     const beforeAck = JSON.stringify(
       replacementAuthority
         .getXmlFragment(artifactBodyFragmentName(ARTIFACT))
@@ -1362,9 +1351,17 @@ describe("refused old-GUID body updates across a refresh", () => {
     );
     expect(afterAck.match(/refused/g)).toHaveLength(1);
     expect(afterAck.match(/accepted/g)).toHaveLength(1);
-    await waitFor(() =>
-      expect(currentEditor().getText()).toBe("server base refused accepted"),
+    expect(afterAck.match(/server base/g)).toHaveLength(1);
+    expect(afterAck.indexOf("server base")).toBeLessThan(
+      afterAck.indexOf("base refused accepted"),
     );
+    await waitFor(() => {
+      expect(currentEditor().getText()).toBe(
+        "server base\n\nbase refused accepted",
+      );
+      expect(rig.handle.store.getState().isDirty).toBe(false);
+      expect(rig.handle.isClean()).toBe(true);
+    });
   });
 });
 

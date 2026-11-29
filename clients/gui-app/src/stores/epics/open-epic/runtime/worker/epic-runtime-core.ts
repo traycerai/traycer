@@ -31,10 +31,10 @@
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
 import {
   inertMutationResult,
-  type ArtifactBodyReplayCompletion,
   type EpicMutation,
   type EpicMutationResult,
   type RuntimeCommand,
+  type RuntimeWorkerCallRequest,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   ArtifactBodyMaterialization,
@@ -169,13 +169,9 @@ export interface EpicRuntimeCorePorts {
       docGuid: string | null,
     ): void;
     /** Hand a local edit to the body lane. The lane's verdict is the answer. */
-    sendUpdate(input: {
-      readonly docKey: string;
-      readonly docGuid: string | null;
-      readonly localSequence: number;
-      readonly update: Uint8Array;
-      readonly replay?: ArtifactBodyReplayCompletion;
-    }): Promise<SendOutcome>;
+    sendUpdate(
+      input: RuntimeWorkerCallRequest<"body/update">,
+    ): Promise<SendOutcome>;
   };
   /**
    * The replica's metadata mutations and its optimistic overlay.

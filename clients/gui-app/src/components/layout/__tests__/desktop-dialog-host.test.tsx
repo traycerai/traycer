@@ -701,6 +701,8 @@ function createDirtyEpicHandle(
     getArtifactFragment: () => null,
     getArtifactBodyAwareness: () => null,
     getArtifactBodyAvailability: () => "unavailable",
+    isArtifactBodyReconnecting: () => false,
+    retryArtifactBody: () => undefined,
     getArtifactBodyDocKey: () => null,
     acquireArtifactBodyLease: () => () => {},
     acquireResidentArtifactBodyLease: () => ({

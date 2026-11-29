@@ -36,6 +36,7 @@ import {
   type EpicMutation,
   type EpicMutationResult,
   type RuntimeCommand,
+  type RuntimeWorkerCallRequest,
   type RuntimeWorkerCallResponse,
   type MainToWorkerEvent,
   type RuntimeWorkerBootstrap,
@@ -49,7 +50,6 @@ import {
   createWorkerStreamClient,
   type WorkerStreamClientHandle,
 } from "@traycer-clients/shared/replica-runtime/worker/worker-stream-client";
-import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
 import type { RuntimeEnvironment } from "@traycer-clients/shared/replica-runtime/runtime-environment";
 import { createWorkerRuntimeEnvironment } from "../worker-runtime-environment";
 import { createWorkerAccountingPort } from "./worker-accounting-port";
@@ -111,10 +111,9 @@ export interface EpicRuntimeWorkerCore {
    * Answers the lane's own `SendOutcome` unchanged - `queued` is not a failure
    * and must not be retried; only `dropped` is loss.
    */
-  updateBody(input: {
-    readonly docKey: string;
-    readonly update: Uint8Array;
-  }): Promise<{ readonly outcome: SendOutcome }>;
+  updateBody(
+    input: RuntimeWorkerCallRequest<"body/update">,
+  ): Promise<RuntimeWorkerCallResponse<"body/update">>;
   /**
    * One metadata mutation against the replica and its optimistic overlay.
    *
@@ -416,20 +415,6 @@ export function startEpicRuntimeWorkerHost(
           transfer: NO_TRANSFER,
         };
       }
-      const plannedReplay =
-        held.replay === undefined || held.docGuid === null
-          ? undefined
-          : (
-              await import("./stage-artifact-body-replay")
-            ).planArtifactBodyReplay(
-              {
-                artifactId: request.artifactId,
-                targetDocGuid: held.docGuid,
-                seed: held.update,
-                source: held.replay,
-              },
-              request.replayContext,
-            );
       const prepared = takeBytesForTransfer(held.update);
       return {
         value: {
@@ -440,7 +425,6 @@ export function startEpicRuntimeWorkerHost(
           hostStateVector: held.hostStateVector,
           awarenessFrames: held.awarenessFrames,
           ...(held.replay === undefined ? {} : { replay: held.replay }),
-          ...(plannedReplay === undefined ? {} : { plannedReplay }),
         },
         transfer: prepared.transfer,
       };

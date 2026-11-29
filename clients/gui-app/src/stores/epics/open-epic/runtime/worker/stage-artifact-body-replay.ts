@@ -19,9 +19,8 @@ import {
 } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
 import type {
-  ArtifactBodyReplayContext,
-  ArtifactBodyReplayInput,
-  ArtifactBodyReplayPlanResult,
+  ArtifactBodyReplayCompletion,
+  ArtifactBodyReplayCut,
   ArtifactBodyReplaySource,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 
@@ -29,93 +28,88 @@ type ArtifactBodyReplayPlacement =
   | { readonly kind: "placed"; readonly update: Uint8Array | null }
   | { readonly kind: "unplaced" };
 
-/**
- * Plan a replacement in the replica worker from the exact materialize cut.
- * It does not send the edits or discharge any source. The renderer can
- * discard a superseded plan and ask for the same work on the next seed.
- */
-export function planArtifactBodyReplay(
-  input: {
-    readonly artifactId: string;
-    readonly targetDocGuid: string;
-    readonly seed: Uint8Array;
-    readonly source: ArtifactBodyReplaySource;
-  },
-  context: ArtifactBodyReplayContext | undefined,
-): ArtifactBodyReplayPlanResult {
-  const { artifactId, targetDocGuid, seed, source } = input;
-  const inputs = collectReplayInputs(source, context);
-  const current = inputs.at(-1);
-  if (current === undefined) return { kind: "unplaced" };
-  const target = new Y.Doc();
-  try {
-    Y.applyUpdate(target, seed);
-    if (context?.requestedTargetDocGuid === targetDocGuid) {
-      for (const update of context.peerUpdates) Y.applyUpdate(target, update);
-    }
-    const placed = stageArtifactBodyReplayChain(artifactId, target, inputs);
-    if (placed.kind === "unplaced") return placed;
-    return {
-      kind: "placed",
-      plan: {
-        targetDocGuid,
-        inputs,
-        update: placed.update,
-        completion: {
-          sourceDocGuid: current.sourceDocGuid,
-          throughLocalSequence: current.throughLocalSequence,
-          ancestorCuts: inputs
-            .slice(0, -1)
-            .map(({ sourceDocGuid, throughLocalSequence }) => ({
-              sourceDocGuid,
-              throughLocalSequence,
-            })),
-        },
-      },
-    };
-  } finally {
-    target.destroy();
-  }
+interface ArtifactBodyReplayInput extends ArtifactBodyReplayCut {
+  readonly source: ArtifactBodyReplaySource;
+  readonly tail: readonly Uint8Array[];
 }
 
-function collectReplayInputs(
-  source: ArtifactBodyReplaySource,
-  context: ArtifactBodyReplayContext | undefined,
-): readonly [...ArtifactBodyReplayInput[], ArtifactBodyReplayInput] {
-  const previous = context?.previous;
+export interface ArtifactBodyReplayPlan {
+  readonly targetDocGuid: string;
+  readonly inputs: readonly ArtifactBodyReplayInput[];
+  readonly update: Uint8Array | null;
+  readonly completion: ArtifactBodyReplayCompletion;
+}
+
+type ArtifactBodyReplayPlanResult =
+  | { readonly kind: "placed"; readonly plan: ArtifactBodyReplayPlan }
+  | { readonly kind: "unplaced" };
+
+/**
+ * Place all uncovered cuts against the fresh renderer document before
+ * exposing it. Seed and buffered peer updates have already been applied.
+ */
+export function stageArtifactBodyReplayPlan(input: {
+  readonly artifactId: string;
+  readonly targetDocGuid: string;
+  readonly target: Y.Doc;
+  readonly source: ArtifactBodyReplaySource;
+  readonly tail: readonly Uint8Array[];
+  readonly throughLocalSequence: number;
+  readonly previous: ArtifactBodyReplayPlan | undefined;
+}): ArtifactBodyReplayPlanResult {
+  const {
+    artifactId,
+    targetDocGuid,
+    target,
+    source,
+    tail,
+    throughLocalSequence,
+    previous,
+  } = input;
   const preceding =
     previous?.targetDocGuid === source.sourceDocGuid ? previous : undefined;
-  // A preceding completion can be accepted while its reply is still held.
-  // The materialize cut, rather than reply arrival order, says what is owed.
+  // The worker can accept a completion while its reply is still held.
+  // The materialize cut says which source archives are still owed.
   const retained = new Set(source.retainedSourceDocGuids);
   const ancestors =
-    preceding?.inputs.filter((input) => retained.has(input.sourceDocGuid)) ??
-    [];
+    preceding?.inputs.filter((cut) => retained.has(cut.sourceDocGuid)) ?? [];
   const priorPlacement = preceding?.update ?? null;
-  const localEdits =
-    context?.localEdits.filter(
-      (edit) => !edit.confirmed || edit.sequence > source.includedLocalSequence,
-    ) ?? [];
-  const throughLocalSequence = Math.max(
-    source.includedLocalSequence,
-    localEdits.at(-1)?.sequence ?? 0,
-  );
   const current: ArtifactBodyReplayInput = {
     sourceDocGuid: source.sourceDocGuid,
+    throughLocalSequence,
+    tail,
     source:
       priorPlacement === null
         ? source
         : {
             ...source,
-            // Later user edits were authored against the displayed placement.
-            // Keep that placement in their base as well as their final body.
+            // Subsequent edits used the placement as their base. Place only that
+            // later intent here; earlier uncovered cuts are staged separately.
             baseUpdate: Y.mergeUpdates([source.baseUpdate, priorPlacement]),
             localUpdate: Y.mergeUpdates([source.localUpdate, priorPlacement]),
           },
-    tail: localEdits.map((edit) => edit.update),
-    throughLocalSequence,
   };
-  return [...ancestors, current];
+  const inputs = [...ancestors, current];
+  const placed = stageArtifactBodyReplayChain(artifactId, target, inputs);
+  if (placed.kind === "unplaced") return placed;
+  return {
+    kind: "placed",
+    plan: {
+      targetDocGuid,
+      inputs,
+      update: placed.update,
+      completion: {
+        sourceDocGuid: source.sourceDocGuid,
+        throughLocalSequence,
+        ancestorCuts: ancestors.map(
+          ({ sourceDocGuid, throughLocalSequence }) => ({
+            sourceDocGuid,
+            throughLocalSequence,
+          }),
+        ),
+      },
+    },
+  };
 }
 
 /** Apply each original source in order onto one staged fresh body. */

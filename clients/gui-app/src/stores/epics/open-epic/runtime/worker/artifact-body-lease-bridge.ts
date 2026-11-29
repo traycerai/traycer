@@ -26,10 +26,7 @@ import {
   takeBytesForTransfer,
 } from "@traycer-clients/shared/replica-runtime/worker/transferable-bytes";
 import type {
-  ArtifactBodyReplayPlan,
-  ArtifactBodyReplayPlanResult,
-  RuntimeWorkerCallRequest,
-  RuntimeWorkerCallResponse,
+  ArtifactBodyReplaySource,
   ArtifactBodySeedMode,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
@@ -61,7 +58,11 @@ export interface MainThreadBodyDocs {
     readonly seedMode: ArtifactBodySeedMode;
     readonly hostStateVector: string | null;
     readonly remoteUpdates?: readonly Uint8Array[];
-    readonly replay?: ArtifactBodyReplayPlanResult;
+    readonly replay?: {
+      readonly source: ArtifactBodyReplaySource;
+      readonly tail: readonly Uint8Array[];
+      readonly throughLocalSequence: number;
+    };
   }): void;
   /** The doc's current state, for handing back to the worker. */
   encode(docKey: string): Uint8Array;
@@ -428,9 +429,6 @@ function worthAskingAgain(error: unknown): boolean {
 export function createArtifactBodyLeaseBridge(options: {
   readonly bridge: RuntimeWorkerPort;
   readonly docs: MainThreadBodyDocs;
-  readonly readPendingReplay?: (
-    docKey: string,
-  ) => ArtifactBodyReplayPlan | undefined;
   readonly budget: HotBodyBudget;
   /**
    * Where the linger's timer comes from. INJECTED rather than `setTimeout`, so
@@ -858,11 +856,7 @@ export function createArtifactBodyLeaseBridge(options: {
     const answer = await options.bridge
       .call(
         "body/materialize",
-        materializeRequest(artifactId, null, {
-          targetDocGuid: null,
-          localTail: [],
-          peerUpdates: [],
-        }),
+        { artifactId, sourceDocGuid: null },
         NO_TRANSFER,
       )
       .catch((error: unknown) => {
@@ -961,9 +955,7 @@ export function createArtifactBodyLeaseBridge(options: {
         seedMode: answer.seedMode,
         hostStateVector: answer.hostStateVector,
         awarenessFrames: answer.awarenessFrames,
-        ...(answer.plannedReplay === undefined
-          ? {}
-          : { replay: answer.plannedReplay }),
+        ...(answer.replay === undefined ? {} : { replay: answer.replay }),
       },
       holders,
     );
@@ -1027,45 +1019,11 @@ export function createArtifactBodyLeaseBridge(options: {
     };
   }
 
-  function materializeRequest(
-    artifactId: string,
-    sourceDocGuid: string | null,
-    input: {
-      readonly targetDocGuid: string | null;
-      readonly localTail: readonly BodyLocalEdit[];
-      readonly peerUpdates: readonly Uint8Array[];
-    },
-  ): RuntimeWorkerCallRequest<"body/materialize"> {
-    const { targetDocGuid, localTail, peerUpdates } = input;
-    const previous = options.readPendingReplay?.(artifactId);
-    const request = { artifactId, sourceDocGuid };
-    if (
-      previous === undefined &&
-      localTail.length === 0 &&
-      peerUpdates.length === 0
-    ) {
-      return request;
-    }
-    return {
-      ...request,
-      replayContext: {
-        previous,
-        requestedTargetDocGuid: targetDocGuid,
-        peerUpdates,
-        localEdits: localTail.map(({ sequence, update, accepted }) => ({
-          sequence,
-          update,
-          confirmed: accepted,
-        })),
-      },
-    };
-  }
-
   function replayForRefresh(
-    answer: RuntimeWorkerCallResponse<"body/materialize">,
+    source: ArtifactBodyReplaySource | undefined,
     refresh: BodyRefresh,
-  ): ArtifactBodyReplayPlanResult | undefined {
-    if (answer.replay === undefined) {
+  ): Parameters<MainThreadBodyDocs["install"]>[0]["replay"] {
+    if (source === undefined) {
       if (refresh.localTail.length > 0) {
         throw new Error(
           "Replacement has no base for the renderer's local edits",
@@ -1073,13 +1031,23 @@ export function createArtifactBodyLeaseBridge(options: {
       }
       return undefined;
     }
-    if (answer.replay.sourceDocGuid !== refresh.sourceDocGuid) {
+    if (source.sourceDocGuid !== refresh.sourceDocGuid) {
       throw new Error("Body replay source does not match the retired body");
     }
-    if (answer.plannedReplay === undefined) {
-      throw new Error("The worker did not plan the replacement replay");
-    }
-    return answer.plannedReplay;
+    // The worker's high sequence can cross a refused dispatch. Its cut
+    // excludes only rows whose exact dispatch it also accepted.
+    const tail = refresh.localTail.filter(
+      ({ accepted, sequence }) =>
+        !accepted || sequence > source.includedLocalSequence,
+    );
+    return {
+      source,
+      tail: tail.map(({ update }) => update),
+      throughLocalSequence: Math.max(
+        tail.at(-1)?.sequence ?? 0,
+        source.includedLocalSequence,
+      ),
+    };
   }
 
   function refreshBody(
@@ -1110,7 +1078,7 @@ export function createArtifactBodyLeaseBridge(options: {
     };
     refreshing.set(artifactId, refresh);
 
-    function finish(): void {
+    const finish = (): void => {
       if (refreshing.get(artifactId) !== refresh) return;
       refreshing.delete(artifactId);
       if (entries.get(artifactId) !== entry) return;
@@ -1120,84 +1088,60 @@ export function createArtifactBodyLeaseBridge(options: {
       if (entry.leases === 0 && entry.lingerTimer === null) {
         postLifecycleEnd(artifactId, entry);
       }
-    }
+    };
 
-    function trafficForTarget() {
-      return refresh.traffic.filter(
-        (frame) => frame.docGuid === requestedDocGuid,
-      );
-    }
-
-    function updatesForTarget() {
-      return trafficForTarget()
-        .filter((frame) => frame.kind === "update")
-        .map((frame) => frame.bytes);
-    }
-
-    async function installCurrentTarget(): Promise<void> {
-      const localCount = refresh.localTail.length;
-      const peerUpdates = updatesForTarget();
-      const answer = await options.bridge.call(
+    void options.bridge
+      .call(
         "body/materialize",
-        materializeRequest(artifactId, refresh.sourceDocGuid, {
-          targetDocGuid: requestedDocGuid,
-          localTail: refresh.localTail,
-          peerUpdates,
-        }),
+        { artifactId, sourceDocGuid: refresh.sourceDocGuid },
         NO_TRANSFER,
-      );
-      if (
-        refreshing.get(artifactId) !== refresh ||
-        entries.get(artifactId) !== entry ||
-        answer.docKey !== artifactId ||
-        answer.update === null ||
-        answer.docGuid !== requestedDocGuid ||
-        readDocGuid(artifactId) !== requestedDocGuid
-      ) {
-        return;
-      }
-
-      const currentPeerUpdates = updatesForTarget();
-      if (
-        answer.replay !== undefined &&
-        (refresh.localTail.length !== localCount ||
-          currentPeerUpdates.length !== peerUpdates.length)
-      ) {
-        // Let the new writes and peer bytes join the worker's next cut. No
-        // placement is sent, covered, or installed until its inputs match.
-        return installCurrentTarget();
-      }
-      const replay = replayForRefresh(answer, refresh);
-      options.docs.install({
-        docKey: artifactId,
-        docGuid: answer.docGuid,
-        update: answer.update,
-        seedMode: answer.seedMode,
-        hostStateVector: answer.hostStateVector,
-        remoteUpdates: currentPeerUpdates,
-        ...(replay === undefined ? {} : { replay }),
-      });
-      entry.docGuid = answer.docGuid;
-      for (const frame of answer.awarenessFrames) {
-        options.docs.applyRemoteAwareness(artifactId, frame);
-      }
-      for (const frame of trafficForTarget()) {
-        if (frame.kind === "awareness") {
-          options.docs.applyRemoteAwareness(artifactId, frame.bytes);
+      )
+      .then((answer) => {
+        if (refreshing.get(artifactId) !== refresh) return;
+        if (
+          entries.get(artifactId) === entry &&
+          answer.docKey === artifactId &&
+          answer.update !== null &&
+          answer.docGuid !== null &&
+          answer.docGuid === readDocGuid(artifactId)
+        ) {
+          const replay = replayForRefresh(answer.replay, refresh);
+          const traffic = refresh.traffic.filter(
+            (frame) => frame.docGuid === answer.docGuid,
+          );
+          options.docs.install({
+            docKey: artifactId,
+            docGuid: answer.docGuid,
+            update: answer.update,
+            seedMode: answer.seedMode,
+            hostStateVector: answer.hostStateVector,
+            remoteUpdates: traffic
+              .filter((frame) => frame.kind === "update")
+              .map((frame) => frame.bytes),
+            ...(replay === undefined ? {} : { replay }),
+          });
+          entry.docGuid = answer.docGuid;
+          for (const frame of answer.awarenessFrames) {
+            options.docs.applyRemoteAwareness(artifactId, frame);
+          }
+          for (const frame of traffic) {
+            if (frame.kind === "awareness") {
+              options.docs.applyRemoteAwareness(artifactId, frame.bytes);
+            }
+          }
+          options.budget.chargeHot(artifactId, answer.update.byteLength);
         }
-      }
-      options.budget.chargeHot(artifactId, answer.update.byteLength);
-    }
-
-    void installCurrentTarget().then(finish, (cause: unknown) => {
-      if (refreshing.get(artifactId) !== refresh) return;
-      if (!worthAskingAgain(cause)) {
-        refreshing.delete(artifactId);
-        return;
-      }
-      options.reportAwaitingStalled(artifactId, artifactId);
-      finish();
-    });
+        finish();
+      })
+      .catch((cause: unknown) => {
+        if (refreshing.get(artifactId) !== refresh) return;
+        if (!worthAskingAgain(cause)) {
+          refreshing.delete(artifactId);
+          return;
+        }
+        options.reportAwaitingStalled(artifactId, artifactId);
+        finish();
+      });
   }
 
   return {
@@ -1577,9 +1521,7 @@ export function createArtifactBodyLeaseBridge(options: {
             seedMode: answer.seedMode,
             hostStateVector: answer.hostStateVector,
             awarenessFrames: answer.awarenessFrames,
-            ...(answer.plannedReplay === undefined
-              ? {}
-              : { replay: answer.plannedReplay }),
+            ...(answer.replay === undefined ? {} : { replay: answer.replay }),
             leases: activeAwaiting.leases,
           });
           if (!installed) {
@@ -1664,7 +1606,7 @@ export function createArtifactBodyLeaseBridge(options: {
     readonly seedMode: ArtifactBodySeedMode;
     readonly hostStateVector: string | null;
     readonly awarenessFrames: readonly Uint8Array[];
-    readonly replay?: ArtifactBodyReplayPlanResult;
+    readonly replay?: ArtifactBodyReplaySource;
     readonly leases: number;
   }): boolean {
     const previous = entries.get(input.docKey);
@@ -1685,7 +1627,15 @@ export function createArtifactBodyLeaseBridge(options: {
         docGuid: input.docGuid,
         seedMode: input.seedMode,
         hostStateVector: input.hostStateVector,
-        ...(input.replay === undefined ? {} : { replay: input.replay }),
+        ...(input.replay === undefined
+          ? {}
+          : {
+              replay: {
+                source: input.replay,
+                tail: [],
+                throughLocalSequence: input.replay.includedLocalSequence,
+              },
+            }),
       });
     } catch {
       if (entries.get(input.docKey) === entry) {

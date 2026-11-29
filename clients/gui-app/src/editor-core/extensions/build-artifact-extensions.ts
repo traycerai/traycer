@@ -173,8 +173,7 @@ export function buildArtifactExtensions(
     if (extension.name === "markdown") {
       return [createArtifactMarkdownExtension(), ...editorOnlyExtensions];
     }
-    // Keep interactive node views on the editor. The runtime worker also
-    // uses the shared schema to place local edits on replacement bodies.
+    // Keep React node views out of the schema used for body reconciliation.
     const addNodeView = artifactNodeViews.get(extension.name);
     return [
       addNodeView === undefined ? extension : extension.extend({ addNodeView }),
