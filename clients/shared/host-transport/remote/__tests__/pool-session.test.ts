@@ -473,6 +473,7 @@ class RecordingPoolEvidence implements RemoteSessionEvidence<"pool-direct"> {
     hostId: string,
     sessionId: string,
     _transportKind: "pool-direct",
+    _hostInstanceId: string | undefined,
   ): void {
     this.log.push("established");
     this.presence.sessionEstablished(hostId, sessionId);
@@ -491,6 +492,7 @@ class RecordingPoolEvidence implements RemoteSessionEvidence<"pool-direct"> {
     hostId: string,
     _attemptId: string,
     _transportKind: "pool-direct",
+    _hostInstanceId: string | undefined,
   ): void {
     this.log.push("dialSuccess");
     this.presence.reportDialSuccess(hostId);
@@ -522,6 +524,8 @@ class RecordingPoolEvidence implements RemoteSessionEvidence<"pool-direct"> {
     this.log.push(`restartIntent:${tombstoneId}`);
     this.presence.reportRestartIntent(hostId, tombstoneId, expiresAt);
   }
+
+  reportFinalStop(_hostId: string, _hostInstanceId: string): void {}
 }
 
 type HostSession = RemoteSession<

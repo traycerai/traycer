@@ -47,9 +47,11 @@ import {
   clockSkewStreamReason,
   type ServerClockSkewSignal,
 } from "@traycer-clients/shared/clock/server-time-offset-tracker";
-import type {
-  ConnectionManifest,
-  FatalErrorDetails,
+import {
+  CLIENT_CAPABILITY_FINAL_STOP,
+  isFinalStopForHostInstance,
+  type ConnectionManifest,
+  type FatalErrorDetails,
 } from "@traycer/protocol/framework/ws-protocol";
 import {
   toClientHandshakeIdentity,
@@ -2060,6 +2062,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    * the one mistake this path must not make.
    */
   private openFrameHostId: string | null = null;
+  private acknowledgedHostInstanceId: string | undefined;
   /**
    * The owner of this socket's answers: the process instance of
    * `openFrameHostId` current when its open frame was written. Every mark,
@@ -2758,6 +2761,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.socketOwner = this.config.hosts.currentInstance(selected.hostId);
     if (this.usesSessionGrant) this.openFrameToken = token;
     this.openAcknowledged = false;
+    this.acknowledgedHostInstanceId = undefined;
     this.openFrameHostId = selected.hostId;
     this.phase = "dialing";
     this.pendingBinaryEnvelope = null;
@@ -2872,6 +2876,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       kind: "open",
       token,
       manifest,
+      capabilities: [CLIENT_CAPABILITY_FINAL_STOP],
       clientIdentity: this.config.clientIdentity,
       // READ AT DIAL TIME, per redial, not captured at construction: a session
       // that reconnects after a demotion must assert the verdict it holds NOW,
@@ -3079,6 +3084,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       return;
     }
     this.openAcknowledged = true;
+    this.acknowledgedHostInstanceId = ackParse.data.hostInstanceId;
     this.answerInvitedSignIn();
     // `handleMessage` passed this ack only from the instance now observed.
     const owner = this.socketOwner;
@@ -3378,7 +3384,12 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     streamSessionSeq += 1;
     const sessionId = `local-stream:s${streamSessionSeq}`;
     this.announcedSession = { hostId, sessionId };
-    this.config.evidence.sessionEstablished(hostId, sessionId, "local-ws");
+    this.config.evidence.sessionEstablished(
+      hostId,
+      sessionId,
+      "local-ws",
+      this.acknowledgedHostInstanceId ?? null,
+    );
   }
 
   /**
@@ -3570,6 +3581,12 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // provider may already point somewhere else, and a tombstone filed
     // against the wrong host would hold the wrong lease.
     this.reportRestartIntentIfPresent(details);
+    const hostId = this.openFrameHostId;
+    const hostInstanceId = this.acknowledgedHostInstanceId;
+    const finalStop = isFinalStopForHostInstance(details, hostInstanceId);
+    if (hostId !== null && finalStop) {
+      this.config.evidence.reportFinalStop(hostId, hostInstanceId);
+    }
     // `retryable` marks a transient host-side rejection. The stable subscribe-
     // timeout code is checked too because hosts through 1.1.9 emitted it without
     // the additive flag; a new client must still recover when paired with one of
@@ -3695,7 +3712,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         console.warn(retryableClose.line);
       }
       this.teardownSocket(1000, "host-retryable");
-      this.dropAndReconnect(details);
+      this.dropAndReconnect(finalStop ? null : details);
       return;
     }
     if (releasedWay) {

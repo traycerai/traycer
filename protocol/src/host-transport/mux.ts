@@ -6,6 +6,7 @@ import type {
 import {
   connectionManifestSchema,
   fatalErrorDetailsSchema,
+  hostInstanceIdWireFieldSchema,
   schemaVersionSchema,
 } from "../framework/ws-protocol";
 import type { SchemaVersion } from "../framework/versioned-rpc-types";
@@ -341,6 +342,7 @@ export interface SessionManifests {
 export interface SessionOpenAckPayload {
   readonly manifest: SessionManifests;
   readonly capabilities: readonly string[];
+  readonly hostInstanceId?: string;
 }
 
 /** Host-standing evidence payload (REAUTH_NOTICE, R4-D2). */
@@ -489,6 +491,7 @@ export const sessionOpenAckPayloadSchema: z.ZodType<SessionOpenAckPayload> =
     z.object({
       manifest: sessionManifestsSchema,
       capabilities: z.array(z.string()),
+      hostInstanceId: hostInstanceIdWireFieldSchema,
     }),
   );
 

@@ -2494,7 +2494,7 @@ class LocalHostLiveness {
     // client instance that ever reports into this renderer's kernel.
     const sessionId = `local-ws:s${localRpcSessionSeq}`;
     this.announcedByHost.set(hostId, sessionId);
-    this.evidence.sessionEstablished(hostId, sessionId, "local-ws");
+    this.evidence.sessionEstablished(hostId, sessionId, "local-ws", undefined);
   }
 
   socketClosed(hostId: string): void {
@@ -2620,7 +2620,7 @@ function openSession(options: SessionOptions): Session {
     dialOutcomeReported = true;
     if (!isCurrent(owner)) return;
     if (outcome === "success") {
-      evidence.reportDialSuccess(hostId, requestId, "local-ws");
+      evidence.reportDialSuccess(hostId, requestId, "local-ws", undefined);
       return;
     }
     if (outcome === "timeout") {

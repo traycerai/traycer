@@ -148,7 +148,7 @@ describe("SelectionEvidenceKernel - start choreography", () => {
       log: silentAuthorityLog,
     });
 
-    kernel.sessionEstablished("H", "s1", "local-ws");
+    kernel.sessionEstablished("H", "s1", "local-ws", undefined);
     await kernel.start();
 
     expect(client.attachCalls[0]?.liveSessions).toEqual([
@@ -168,7 +168,7 @@ describe("SelectionEvidenceKernel - session evidence", () => {
     });
     await kernel.start();
 
-    kernel.sessionEstablished("H", "s1", "local-ws");
+    kernel.sessionEstablished("H", "s1", "local-ws", undefined);
     expect(
       client.reportEvidenceCalls[client.reportEvidenceCalls.length - 1],
     ).toEqual({
@@ -208,7 +208,7 @@ describe("SelectionEvidenceKernel - dial evidence shapes", () => {
     await kernel.start();
     client.reportEvidenceCalls.length = 0;
 
-    kernel.reportDialSuccess("H", "a1", "local-ws");
+    kernel.reportDialSuccess("H", "a1", "local-ws", undefined);
     kernel.reportDialTimeout("H", "a2", "local-ws");
     kernel.reportDialIndeterminate("H", "a3", "local-ws");
     kernel.reportDialRefusal("H", "a4", "local-ws");
@@ -319,7 +319,7 @@ describe("SelectionEvidenceKernel - reattach", () => {
     });
     await kernel.start();
 
-    kernel.sessionEstablished("H", "s1", "local-ws");
+    kernel.sessionEstablished("H", "s1", "local-ws", undefined);
     const attachCallsBefore = client.attachCalls.length;
 
     client.emitReattach({ revision: 1 });

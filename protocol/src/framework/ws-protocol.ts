@@ -16,6 +16,7 @@ import {
   type EnvironmentStaleWrite,
 } from "./environment-stale-write";
 import { doorReasonWireFieldSchema } from "./door-reason";
+import { lazySchema } from "./lazy-schema";
 
 /**
  * Wire-level frame types for the local WebSocket RPC protocol.
@@ -171,6 +172,18 @@ export const SOCKET_KEEPALIVE_PONG = "relay-pong";
  */
 export const HOST_RESTARTING_FATAL_CODE = "HOST_RESTARTING";
 
+/** A client OPEN advertises that it can interpret a final-stop notice. */
+export const CLIENT_CAPABILITY_FINAL_STOP = "host.finalStop/1";
+/** Retryable close carrying evidence of this process's final clean stop. */
+export const HOST_STOPPING_FATAL_CODE = "HOST_STOPPING";
+
+const hostInstanceIdSchema = lazySchema(() => z.string().min(1).max(64));
+
+/** Opaque ID of one host process, sent on the session's successful OPEN_ACK. */
+export const hostInstanceIdWireFieldSchema = lazySchema(() =>
+  hostInstanceIdSchema.optional().catch(undefined),
+);
+
 /**
  * The restart tombstone a host publishes to every client attached to it, at
  * the moment it latches restart intent and before any teardown step runs.
@@ -248,6 +261,8 @@ export type FatalErrorDetails = {
    * retryable fatal it already understands.
    */
   readonly restartIntent?: HostRestartIntent;
+  /** Present when an opted-in connection's acknowledged host is stopping. */
+  readonly finalStop?: { readonly hostInstanceId: string };
   /**
    * Present exactly when this connection was refused by the host's CLIENT
    * COMPATIBILITY EPOCH gate - see {@link ClientCompatibilityRequirement}.
@@ -506,6 +521,10 @@ export const fatalErrorDetailsSchema = z.object({
   // Additive/optional, same rule as `retryable`: absent from every host that
   // predates the restart tombstone, and stripped by every client that does.
   restartIntent: hostRestartIntentSchema.optional(),
+  finalStop: z
+    .object({ hostInstanceId: hostInstanceIdSchema })
+    .optional()
+    .catch(undefined),
   // Additive/optional, same rule again: absent from every host that predates
   // the compatibility-epoch gate, and stripped by every client that does -
   // which is exactly the population this rejection is aimed at, so the
@@ -553,6 +572,19 @@ export const clientCancelFrameSchema = z.object({
   kind: z.literal("cancel"),
   requestId: z.string().min(1),
 });
+
+/** A final-stop notice must name the process that authenticated this session. */
+export function isFinalStopForHostInstance(
+  details: FatalErrorDetails,
+  hostInstanceId: string | undefined,
+): hostInstanceId is string {
+  return (
+    hostInstanceId !== undefined &&
+    details.code === HOST_STOPPING_FATAL_CODE &&
+    details.retryable === true &&
+    details.finalStop?.hostInstanceId === hostInstanceId
+  );
+}
 
 /** Canonical schema for the client `fatalError` frame. */
 export const clientFatalErrorFrameSchema = z.object({
