@@ -26,12 +26,21 @@ import {
 } from "./side-tab-row";
 
 /**
- * One open tab in the task list, as paint only: the tab's behaviour (activate,
- * drag, middle-click close, long-press menu) arrives through `frame`. The
- * selected row adds its summary line, whose chevron opens the task panel.
+ * One open tab in the task list, as paint only. The row holds the tab element,
+ * its title line, whose behaviour (activate, drag, middle-click close,
+ * long-press menu) arrives through `frame`; the selected row adds its summary
+ * line beside it, a control of its own whose chevron opens the task panel. A
+ * press on the summary line reaches none of the tab's handlers, so it neither
+ * activates nor drags the tab.
  */
 export function TaskListRow(props: {
+  /** The tab element's own props: role, aria, handlers, drag listeners. */
   readonly frame: SideRowFrame;
+  /**
+   * The whole row's: the ref that measures it as the drag's source and
+   * target and anchors the panel join, and the join's attributes.
+   */
+  readonly shell: SideRowFrame;
   readonly row: TaskListGroupInput;
   /** The tab's name, or its rename input while it is being renamed. */
   readonly title: ReactNode;
@@ -71,18 +80,23 @@ export function TaskListRow(props: {
   );
   const body = (
     <div
-      {...frame}
+      {...props.shell}
       data-task-list-row={props.row.id}
       data-selected={props.selected ? true : undefined}
       className={cn(
-        "group/side-tab relative flex flex-col rounded-lg outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50",
+        "group/side-tab relative flex flex-col rounded-lg select-none",
         props.selected ? SIDE_TAB_ACTIVE_CLASS : SIDE_TAB_HOVER_CLASS,
         props.dragSource && "opacity-0",
-        frame.className,
       )}
     >
       <SideTabAccent variant="expanded" color={props.accentColor} />
-      <div className="flex h-8 min-w-0 items-center gap-2 px-2 text-start">
+      <div
+        {...frame}
+        className={cn(
+          "flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+          frame.className,
+        )}
+      >
         {props.row.kind === "factory" ? (
           <FactoryBadge color={props.row.badgeColor} className={undefined} />
         ) : null}
@@ -111,10 +125,9 @@ export function TaskListRow(props: {
       {props.selected ? (
         <button
           type="button"
-          className="flex min-w-0 items-center gap-1.5 px-2 pb-1.5 text-start text-ui-xs text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 pb-1.5 text-start text-ui-xs text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           aria-expanded={props.panelExpanded}
-          onClick={(event) => {
-            event.stopPropagation();
+          onClick={() => {
             props.onTogglePanel?.();
           }}
         >

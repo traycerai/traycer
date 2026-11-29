@@ -126,10 +126,9 @@ export function TaskListTabItem(props: {
             frame={{
               ...item.dragListeners,
               ...item.rootProps,
-              ...joinedAttribute(joined),
-              ref: bindRow,
               className: "cursor-pointer [-webkit-app-region:no-drag]",
             }}
+            shell={{ ...joinedAttribute(joined), ref: bindRow }}
             row={row}
             title={
               item.rename.isEditing ? (
