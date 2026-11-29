@@ -143,19 +143,8 @@ function revokeArm(stream: FakeStreamSession): void {
   });
 }
 
-/**
- * Vitest binds jsdom's `dispatchEvent` onto the global, so a blur dispatched
- * on `window` arrives with a jsdom `Window` as `target`. That object is not
- * the global `window` the restore listener compares against. A real browser
- * blur's target is `window`; pin the same identity here.
- */
 function blurWindow(): void {
-  const event = new FocusEvent("blur");
-  Object.defineProperty(event, "target", {
-    configurable: true,
-    get: () => window,
-  });
-  window.dispatchEvent(event);
+  window.dispatchEvent(new FocusEvent("blur"));
 }
 
 function endRestoreWindow(): void {

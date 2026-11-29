@@ -16,7 +16,7 @@ let focusedAtWindowBlur: EventTarget | null = null;
 if (typeof window !== "undefined") {
   window.addEventListener("blur", (event) => {
     // A blur bubbling from an element is not the window losing focus.
-    if (event.target !== window) return;
+    if (event.target !== event.currentTarget) return;
     focusedAtWindowBlur = document.activeElement;
   });
   const endRestoreWindow = (): void => {
