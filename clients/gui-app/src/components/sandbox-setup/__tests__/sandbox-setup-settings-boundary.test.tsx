@@ -2902,6 +2902,59 @@ describe("sandbox setup Settings through failed checks", () => {
     client.clear();
   });
 
+  it("backs Settings off from 5 s, not sooner, after a reset while Settings was closed, whatever the failures before it", async () => {
+    const client = appClientOnFakeTime();
+    const view = renderSettings(client);
+    await settle();
+    const linuxSettings = sandboxSetupQueryKeys.settings(
+      state.auth,
+      "setup-user",
+      { environmentId, os: "linux" },
+    );
+
+    // Two failed fetches and a recovery record the streak's base at 2.
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    expect(
+      await requestSeconds(linuxSettingsRequests, linuxSettingsRequests(), 13),
+    ).toEqual([5, 6, 11, 12]);
+    state.accountResponses.delete("settings");
+    const beforeRecovery = linuxSettingsRequests();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(linuxSettingsRequests()).toBe(beforeRecovery + 1);
+
+    // With Settings closed, a reset restarts the query's error count at 0,
+    // then an answer and one failed fetch leave the count at 1, under the
+    // base recorded before the reset.
+    const answer = client.getQueryData(linuxSettings);
+    view.unmount();
+    await act(() => client.resetQueries({ queryKey: linuxSettings }));
+    client.setQueryData(linuxSettings, answer);
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    const failedWhileClosed = client.refetchQueries({
+      queryKey: linuxSettings,
+      type: "inactive",
+    });
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    await failedWhileClosed;
+
+    // Reopened: its first fetch fails at 0, the second since the reset, so
+    // the next waits 10 s, to 11. A streak counted from the old base would
+    // come back about 2.5 s after the failure.
+    const seen = linuxSettingsRequests();
+    renderSettings(client);
+    expect(await requestSeconds(linuxSettingsRequests, seen, 13)).toEqual([
+      0, 1, 11, 12,
+    ]);
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    client.clear();
+  });
+
   it("backs a failed decline read off, recovers on its own, then reads it again only on focus", async () => {
     state.fixOpenerAvailable = true;
     state.accountResponses.set("read-decline", {
