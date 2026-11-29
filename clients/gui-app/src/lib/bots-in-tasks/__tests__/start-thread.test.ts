@@ -432,3 +432,22 @@ describe("the thread plus", () => {
     expect(app.chatTabIds()).toEqual([threadId]);
   });
 });
+
+describe("Add a bot", () => {
+  it("after a reload, Add a bot while the restored unused bot is loading makes no second bot", async () => {
+    const app = await boot("answer");
+    app.recordBotGreeting(BOT_ID);
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.openChatTab(BOT_ID);
+    const session = app.acquireSession(BOT_ID);
+    expect(app.chatTabIds()).toEqual([BOT_ID]);
+
+    app.createTaskBot();
+    await settle();
+
+    expect(app.createChatRequests).toEqual([]);
+    session.loadEmpty();
+    await settle();
+    expect(app.chatTabIds()).toEqual([BOT_ID]);
+  });
+});

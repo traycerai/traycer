@@ -25,7 +25,6 @@ import { toastFromHostErrorWithDetail } from "@/lib/host-error-toast";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { queryClient } from "@/lib/query-client";
 import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
-import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -50,7 +49,7 @@ import {
   openThread,
   taskChatTileRef,
 } from "./open-task-pane";
-import { isUnwritten, readChatUse, whenChatUseKnown } from "./unused-chat";
+import { readChatUse, whenChatUseKnown } from "./unused-chat";
 
 /** The bot message a thread is branched from. */
 export interface BotThreadAnchor {
@@ -225,9 +224,8 @@ export function createBotThread(
 }
 
 /**
- * New bots this window added, by chat id. Its composer mounts with its
- * conversation, so until that loads here nothing can have been written in one
- * from this window.
+ * New bots this window added, by chat id: their greeting is drawn while their
+ * conversation loads. Never read to decide whether a bot is unused.
  */
 const freshBots = new Set<string>();
 
@@ -240,8 +238,8 @@ export function isFreshBot(chatId: string): boolean {
  * Add a bot to `taskId`: an untitled top-level chat on the task's own
  * computer, opened as a tab in its bots pane. Its empty chat greets the
  * person, and its first message titles it. A new bot of this device's whose
- * tab is open with nothing written in it, or one this window added that is
- * still loading, is focused instead of making another.
+ * tab is open and unused is focused instead of making another, and one whose
+ * conversation is still loading is focused and waited on.
  *
  * Not a hook, as {@link createBotThread}. Does nothing when the task has no
  * live session.
@@ -249,13 +247,20 @@ export function isFreshBot(chatId: string): boolean {
 export function createTaskBot(taskId: string): void {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return;
-  const reusable = openUnwrittenNewBot(handle, taskId);
-  if (reusable !== null) {
-    openInBotsPane(taskId, reusable);
-    return;
-  }
   const key = creationKey(taskId, null, null);
   if (creating.has(key)) return;
+  const reused = reuseNewChat({
+    taskId,
+    key,
+    matches: (chatId) => readChatGreeting(chatId)?.script === "bot",
+    open: (ref) => {
+      openInBotsPane(taskId, ref);
+    },
+    retry: () => {
+      createTaskBot(taskId);
+    },
+  });
+  if (reused) return;
   const hostId = handle.hostId;
   const greetedAt = Date.now();
   sendTaskChatCreate({
@@ -508,37 +513,4 @@ function isViewersThread(
     chat.ownedByViewer &&
     chat.archivedAt === null
   );
-}
-
-/**
- * The open tab of a new bot this device added to the task with nothing
- * written in it: its conversation loaded and empty, or added from this window
- * and not loaded yet. `null` when there is none.
- */
-function openUnwrittenNewBot(
-  handle: OpenEpicStoreHandle,
-  taskId: string,
-): EpicCanvasTileRef | null {
-  const canvasStore = useEpicCanvasStore.getState();
-  const tabId = canvasStore.resolveTabIdForEpic(taskId);
-  if (tabId === null) return null;
-  const canvas = canvasStore.canvasByTabId[tabId];
-  if (canvas === undefined) return null;
-  const chats = handle.store.getState().chats.byId;
-  const sessions = getChatSessionRegistry();
-  for (const ref of Object.values(canvas.tilesByInstanceId)) {
-    if (ref?.type !== "chat" || !Object.hasOwn(chats, ref.id)) continue;
-    const chat = chats[ref.id];
-    if (!chat.ownedByViewer || chat.archivedAt !== null) continue;
-    if (readChatGreeting(ref.id)?.script !== "bot") continue;
-    const session = sessions.peek(taskId, ref.id, ref.hostId);
-    const conversation = session === null ? null : session.store.getState();
-    if (conversation === null || !conversation.snapshotLoaded) {
-      if (freshBots.has(ref.id)) return ref;
-      continue;
-    }
-    if (isUnwritten(conversation)) return ref;
-    freshBots.delete(ref.id);
-  }
-  return null;
 }
