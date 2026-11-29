@@ -5441,6 +5441,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       successorDocGuid: "pool-successor-guid",
       sourceClientId: 311,
       successorClientId: 411,
+      successorSeedIncludesEdit: false,
+      resetBeforeAck: false,
     },
     {
       caseName: "pool to computer outage paragraph",
@@ -5451,6 +5453,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       successorDocGuid: "computer-successor-guid",
       sourceClientId: 312,
       successorClientId: 412,
+      successorSeedIncludesEdit: false,
+      resetBeforeAck: false,
     },
     {
       caseName: "computer to pool delete only",
@@ -5461,6 +5465,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       successorDocGuid: "delete-successor-guid",
       sourceClientId: 313,
       successorClientId: 413,
+      successorSeedIncludesEdit: false,
+      resetBeforeAck: false,
     },
     {
       caseName: "clean computer to pool control",
@@ -5471,9 +5477,35 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       successorDocGuid: "clean-successor-guid",
       sourceClientId: 314,
       successorClientId: 414,
+      successorSeedIncludesEdit: false,
+      resetBeforeAck: false,
+    },
+    {
+      caseName: "computer to pool exact successor seed",
+      sourceHostId: "host-a",
+      successorHostId: POOL_HOST_ID,
+      edit: "outage" as const,
+      sourceDocGuid: "exact-source-guid",
+      successorDocGuid: "exact-successor-guid",
+      sourceClientId: 315,
+      successorClientId: 415,
+      successorSeedIncludesEdit: true,
+      resetBeforeAck: false,
+    },
+    {
+      caseName: "computer to pool same-GUID attachment reset before ACK",
+      sourceHostId: "host-a",
+      successorHostId: POOL_HOST_ID,
+      edit: "outage" as const,
+      sourceDocGuid: "reset-source-guid",
+      successorDocGuid: "reset-successor-guid",
+      sourceClientId: 316,
+      successorClientId: 416,
+      successorSeedIncludesEdit: false,
+      resetBeforeAck: true,
     },
   ])(
-    "carries a schema-valid body across $caseName and retires it only after docAck",
+    "handles schema-valid body edits across $caseName with matching coverage",
     async ({
       caseName,
       sourceHostId,
@@ -5483,6 +5515,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       successorDocGuid,
       sourceClientId,
       successorClientId,
+      successorSeedIncludesEdit,
+      resetBeforeAck,
     }) => {
       const EPIC_ID = `epic-body-carry-${caseName.replaceAll(" ", "-")}`;
       const TAB_ID = `tab-body-carry-${caseName.replaceAll(" ", "-")}`;
@@ -5622,7 +5656,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const successorHandle = registry.peek(EPIC_ID);
       assertTestFixture(successorHandle, "expected the successor handle");
       const releaseSuccessorBody =
-        edit === "none"
+        edit === "none" || successorSeedIncludesEdit
           ? successorHandle.store
               .getState()
               .acquireArtifactBodyLease(ARTIFACT_ID)
@@ -5632,11 +5666,19 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       );
       const successorBodyLane = successorSession.bodyLanes.at(0);
       assertTestFixture(successorBodyLane, "expected the successor body lane");
-      const successorSeedDoc = paragraphBodyDoc(
-        ARTIFACT_ID,
-        "published words",
-        successorClientId,
-      );
+      const successorSeedDoc = successorSeedIncludesEdit
+        ? new Y.Doc()
+        : paragraphBodyDoc(
+            ARTIFACT_ID,
+            "published words",
+            successorClientId,
+          );
+      if (successorSeedIncludesEdit) {
+        const sourceUpdate = sourceBodyLane.updates.at(0);
+        assertTestFixture(sourceUpdate, "expected the retained source update");
+        Y.applyUpdate(successorSeedDoc, sourceSeedUpdate);
+        Y.applyUpdate(successorSeedDoc, sourceUpdate.update);
+      }
       const successorSeedUpdate = Y.encodeStateAsUpdate(successorSeedDoc);
       const successorSeedStateVector = encodeDocStateVectorBase64(
         successorSeedDoc,
@@ -5661,7 +5703,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         .getState()
         .getArtifactFragment(ARTIFACT_ID);
       assertTestFixture(successorFragment, "expected the successor body");
-      const dirty = edit !== "none";
+      if (successorSeedIncludesEdit) {
+        await waitFor(() =>
+          expect(registry.retainedCountForTests(EPIC_ID)).toBe(0),
+        );
+      }
+      const dirty = edit !== "none" && !successorSeedIncludesEdit;
       expect(registry.retainedCountForTests(EPIC_ID)).toBe(dirty ? 1 : 0);
       expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(dirty);
       expect(successorHandle.store.getState().isDirty).toBe(dirty);
@@ -5732,15 +5779,72 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         expect(registry.retainedCountForTests(EPIC_ID)).toBe(1);
         expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
         expect(result.current).toBe("syncing");
-        await act(async () => {
-          deliverArtifactDocAck(
-            updateLane,
+        if (resetBeforeAck) {
+          reportBodyMoved(updateLane, SUCCESSOR_EPOCH);
+          await waitFor(() =>
+            expect(successorSession.bodyLanes).toHaveLength(2),
+          );
+          const resetLane = successorSession.bodyLanes.at(1);
+          assertTestFixture(resetLane, "expected the reset same-GUID lane");
+          const resetSeedDoc = new Y.Doc();
+          Y.applyUpdate(resetSeedDoc, successorSeedUpdate);
+          Y.applyUpdate(resetSeedDoc, successorUpdate.update);
+          deliverArtifactDoc(
+            resetLane,
             SUCCESSOR_EPOCH,
             successorDocGuid,
-            coverageStateVectorBase64,
+            resetSeedDoc,
           );
           await successorWorker.flush();
-        });
+          resetSeedDoc.destroy();
+          await waitFor(() => {
+            expect(
+              successorHandle.store
+                .getState()
+                .getArtifactBodyAvailability(ARTIFACT_ID),
+            ).toBe("ready");
+          });
+          expect(resetLane.updates).toHaveLength(0);
+          expect(
+            successorSession.bodyLanes.flatMap((lane) => lane.updates),
+          ).toHaveLength(1);
+          const resetFragment = successorHandle.store
+            .getState()
+            .getArtifactFragment(ARTIFACT_ID);
+          assertTestFixture(resetFragment, "expected the reset body");
+          expect(resetFragment.toString().match(/outage word/g)).toHaveLength(1);
+          await act(async () => {
+            deliverArtifactDocAck(
+              updateLane,
+              SUCCESSOR_EPOCH,
+              successorDocGuid,
+              coverageStateVectorBase64,
+            );
+            await successorWorker.flush();
+          });
+          expect(registry.retainedCountForTests(EPIC_ID)).toBe(1);
+          expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+          expect(result.current).toBe("syncing");
+          await act(async () => {
+            deliverArtifactDocAck(
+              resetLane,
+              SUCCESSOR_EPOCH,
+              successorDocGuid,
+              coverageStateVectorBase64,
+            );
+            await successorWorker.flush();
+          });
+        } else {
+          await act(async () => {
+            deliverArtifactDocAck(
+              updateLane,
+              SUCCESSOR_EPOCH,
+              successorDocGuid,
+              coverageStateVectorBase64,
+            );
+            await successorWorker.flush();
+          });
+        }
         coveredDoc.destroy();
         await waitFor(() => {
           expect(registry.retainedCountForTests(EPIC_ID)).toBe(0);
@@ -5749,8 +5853,15 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         });
         await waitFor(() => expect(result.current).toBe("synced"));
       } else {
-        expect(successorBodyLane.updates).toHaveLength(0);
+        expect(
+          successorSession.bodyLanes.flatMap((lane) => lane.updates),
+        ).toHaveLength(0);
         expect(successorFragment.toString()).toContain("published words");
+        if (successorSeedIncludesEdit) {
+          expect(successorFragment.toString().match(/outage word/g)).toHaveLength(
+            1,
+          );
+        }
       }
 
       sourceSeedDoc.destroy();
