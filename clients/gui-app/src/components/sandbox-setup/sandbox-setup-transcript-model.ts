@@ -17,7 +17,7 @@ interface SetupTranscriptRows {
     readonly rowKey: string;
     readonly content: ReactNode;
   } | null;
-  /** The hydrated row the cards follow, for the next call's `lastWorktreeKey`. */
+  /** The row the cards follow, for the next call's `lastWorktreeKey`. */
   readonly worktreeKey: string | null;
   readonly beforeRows: ReadonlyMap<string, readonly SandboxSetupToolSwitch[]>;
   readonly footer: readonly SandboxSetupToolSwitch[];
@@ -36,7 +36,7 @@ export interface SetupTranscriptLayout {
     | { readonly kind: "row"; readonly rowKey: string }
     | null;
   readonly failedRepositories: ReadonlySet<string>;
-  /** The hydrated row the cards follow, for the next call's `lastWorktreeKey`. */
+  /** The row the cards follow, for the next call's `lastWorktreeKey`. */
   readonly worktreeKey: string | null;
   readonly beforeRows: ReadonlyMap<string, readonly SandboxSetupToolSwitch[]>;
   readonly footer: readonly SandboxSetupToolSwitch[];
@@ -47,7 +47,9 @@ export interface SetupTranscriptLayout {
  * placeholder after every hydrated worktree row, the cards stay with it,
  * unpainted, instead of moving to the header or to an older worktree row: its
  * reserved height already holds them. Once that placeholder is gone, or is
- * hydrated again, the cards go to the newest hydrated worktree row.
+ * hydrated again, the cards go to the newest hydrated worktree row. The row is
+ * followed while there are no cards too, so cards that return while it is a
+ * placeholder stay with it.
  */
 export function setupTranscriptLayout(
   rows: readonly TranscriptListRow[],
@@ -55,24 +57,11 @@ export function setupTranscriptLayout(
   lastWorktreeKey: string | null,
 ): SetupTranscriptLayout {
   const { cards, toolSwitches, binding } = setup;
-  if (cards === null && toolSwitches.length === 0) {
-    return {
-      setup,
-      cardsAt: null,
-      failedRepositories: new Set(),
-      worktreeKey: null,
-      beforeRows: new Map(),
-      footer: [],
-    };
-  }
-  const worktreeIndex =
-    cards === null
-      ? -1
-      : rows.findLastIndex(
-          (row) =>
-            row.kind === "hydrated" &&
-            row.model.segments.some((segment) => segment.kind === "setup-card"),
-        );
+  const worktreeIndex = rows.findLastIndex(
+    (row) =>
+      row.kind === "hydrated" &&
+      row.model.segments.some((segment) => segment.kind === "setup-card"),
+  );
   const coldIndex =
     lastWorktreeKey === null
       ? -1
@@ -85,7 +74,8 @@ export function setupTranscriptLayout(
   return {
     setup,
     cardsAt: cards === null || coldWorktree ? null : cardsPlace(worktree),
-    failedRepositories: failedSetupRepositories(worktree, binding),
+    failedRepositories:
+      cards === null ? new Set() : failedSetupRepositories(worktree, binding),
     worktreeKey: coldWorktree ? lastWorktreeKey : (worktree?.key ?? null),
     ...placeToolSwitches(rows, toolSwitches),
   };
