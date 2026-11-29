@@ -67,6 +67,7 @@ import { assertHostNotBusy } from "./busy-check";
 import { readHostPidMetadata } from "./pid-metadata";
 import { refuseUpdateOverUnstartableService } from "./update-service-unstartable";
 import {
+  capturePublishedUpdateOrigin,
   checkUpdateOrigin,
   type UpdateResumeOrigin,
 } from "./update-origin-binding";
@@ -506,6 +507,10 @@ export async function runHostUpdate(
     (originArgs.pid !== null || originArgs.startIdentity !== null);
   const home = hostHomeDir(environment);
   const trigger = triggerFromEnvironment(env);
+  const capturesReleasedChannelOrigin =
+    args.intent === null && trigger !== "manual" && !requestsOriginBinding;
+  const preservesUnclaimedDiagnostic =
+    requestsOriginBinding || capturesReleasedChannelOrigin;
   const attempt: RunAttemptFacts = {
     home,
     initiator: trigger,
@@ -522,7 +527,7 @@ export async function runHostUpdate(
   try {
     ack = installDispatchAckStamper(home, args.ackNonce);
   } catch (err) {
-    if (args.desktopActivation === undefined && !requestsOriginBinding) {
+    if (args.desktopActivation === undefined && !preservesUnclaimedDiagnostic) {
       await writeHostUpdateLastAttempt(
         home,
         { ...attemptFields(attempt), outcome: "refused", ...errorFacts(err) },
@@ -582,6 +587,7 @@ export async function runHostUpdate(
     // authority, and both must be refused before anything is read or written.
     const expectedIdentity = parseBoundExpectedIdentity(args, intent);
     const originBinding = parseOriginBinding(args, expectedIdentity, trigger);
+    const expectedPark = originBinding?.expected ?? null;
     if (
       args.requireCooperativeStop === true &&
       (args.force ||
@@ -598,13 +604,22 @@ export async function runHostUpdate(
       });
     }
 
+    // Released dispatchers carry the trigger but have no origin argv.
+    // Capture once, before planning or waiting can expose a successor.
+    const origin = capturesReleasedChannelOrigin
+      ? await capturePublishedUpdateOrigin(environment)
+      : (originBinding?.origin ?? null);
+    if (capturesReleasedChannelOrigin && origin === null) {
+      await refuseUpdateOrigin(args, "origin-changed", settlement);
+    }
+
     // Ahead of the service read and the plan, which can take a slow machine
     // minutes: a person whose update cannot start hears why before any of it.
     await waitOutUpdateLock(args);
-    // The legacy service check updates deferred markers. A child with origin
-    // binding proves eligibility in its first selector with a read-only check.
+    // The legacy service check updates deferred markers. An origin-guarded
+    // child proves eligibility in its first selector with a read-only check.
     const preSwapWarning =
-      originBinding === null
+      origin === null
         ? await refuseUpdateOverUnstartableService(
             environment,
             logger,
@@ -618,7 +633,7 @@ export async function runHostUpdate(
     if (plan.kind === "resolved") {
       attempt.targetVersion =
         planTargetVersion(plan.value) ?? attempt.targetVersion;
-    } else if (originBinding === null) {
+    } else if (origin === null) {
       throw plan.error;
     }
     // A continuation that needs a transfer can wait on the registry. Check
@@ -630,20 +645,19 @@ export async function runHostUpdate(
         platform: currentInstallPlatform(),
         contender: executorContenderOptions(environment),
         request: async (current) => {
-          if (originBinding !== null) {
-            if (originBinding.expected !== null) {
-              await assertOriginBoundPark(
-                args.versionRequest,
-                originBinding.expected,
-                current,
-                settlement,
-              );
-            }
-            await assertUpdateOriginCurrent(
-              args,
-              originBinding.origin,
+          if (expectedPark !== null) {
+            await assertOriginBoundPark(
+              args.versionRequest,
+              expectedPark,
+              current,
               settlement,
             );
+          }
+          if (origin !== null) {
+            const eligibility = await checkUpdateOrigin(environment, origin);
+            if (eligibility !== "eligible") {
+              await refuseUpdateOrigin(args, eligibility, settlement);
+            }
           }
           if (plan.kind === "failed") throw plan.error;
           return selectClaim({
@@ -698,14 +712,14 @@ export async function runHostUpdate(
       selection,
       segment,
     });
-    if (!requestsOriginBinding || attempt.claimedAttemptId !== null) {
+    if (!preservesUnclaimedDiagnostic || attempt.claimedAttemptId !== null) {
       await recordReturnedAttempt(args, attempt, outcome);
     }
     return outcome;
   } catch (err) {
     await settlement.refused(refusedAckReason(err));
     if (
-      (requestsOriginBinding || args.requireCooperativeStop === true) &&
+      (preservesUnclaimedDiagnostic || args.requireCooperativeStop === true) &&
       attempt.claimedAttemptId === null
     ) {
       throw err;
@@ -1733,13 +1747,11 @@ async function assertOriginBoundPark(
   }
 }
 
-async function assertUpdateOriginCurrent(
+async function refuseUpdateOrigin(
   args: HostUpdateRunArgs,
-  origin: UpdateResumeOrigin,
+  eligibility: "origin-changed" | "service-unstartable",
   settlement: DispatchSettlement,
-): Promise<void> {
-  const eligibility = await checkUpdateOrigin(args.environment, origin);
-  if (eligibility === "eligible") return;
+): Promise<never> {
   const originChanged = eligibility === "origin-changed";
   const reason = originChanged
     ? "refused-origin-changed"

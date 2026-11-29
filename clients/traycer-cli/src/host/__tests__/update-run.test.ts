@@ -11,6 +11,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from "vitest";
 import { HOST_STORE_FORMAT_REFUSAL_MESSAGE } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
@@ -723,6 +724,30 @@ function pidMetadata(version: string): HostPidMetadata {
     layer0: null,
     layer0Slot: null,
   };
+}
+
+const RELEASED_ORIGIN_STAMP = "linux:fixture-boot 21";
+
+function publishReleasedChannelOrigin(startIdentity: string): void {
+  mocks.readHostPidMetadata.mockImplementation(async () =>
+    world.runningVersion === null
+      ? null
+      : {
+          ...pidMetadata(world.runningVersion),
+          processStartIdentity: startIdentity,
+          processStartIdentityRead: "present",
+        },
+  );
+}
+
+function allowReleasedChannelOrigin(): void {
+  publishReleasedChannelOrigin(RELEASED_ORIGIN_STAMP);
+  const check = vi
+    .spyOn(updateOriginBinding, "checkUpdateOrigin")
+    .mockResolvedValueOnce("eligible");
+  onTestFinished(() => {
+    check.mockRestore();
+  });
 }
 
 /** The evidence both the recovery arm and the verification loop read. */
@@ -2248,6 +2273,7 @@ describe("runHostUpdate - bound intents", () => {
     world.runningVersion = installedVersion;
     world.latest = "2.0.0";
     mocks.applyHostWithAttempt.mockRejectedValueOnce(busyError());
+    allowReleasedChannelOrigin();
     await expect(
       runUpdate({ env: { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" } }),
     ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
@@ -2818,7 +2844,7 @@ describe("runHostUpdate - bound intents", () => {
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     await parkUpgrade("2.0.0");
-    world.runningVersion = null;
+    allowReleasedChannelOrigin();
     const path = updateAttemptRecordPath(currentHome.value);
     const before = await readFile(path, "utf8");
 
@@ -2837,6 +2863,59 @@ describe("runHostUpdate - bound intents", () => {
     expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
     expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
   });
+
+  it.each(["live", "stopped", "moved"] as const)(
+    "checks the released channel origin after planning when it is %s",
+    async (state) => {
+      await seedInstalled("1.0.0");
+      world.runningVersion = "1.0.0";
+      if (state === "live") allowReleasedChannelOrigin();
+      else publishReleasedChannelOrigin(RELEASED_ORIGIN_STAMP);
+      const registry = fakeRegistry();
+      const last = await readHostUpdateLastAttempt(currentHome.value);
+      const detached = runUpdate({
+        ackNonce: "nonce-released-channel",
+        versionRequest: "2.0.0",
+        env: { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" },
+        registryClient: {
+          ...registry,
+          fetchManifest: async () => {
+            if (state === "stopped") world.runningVersion = null;
+            if (state === "moved")
+              publishReleasedChannelOrigin("linux:fixture-boot 22");
+            return registry.fetchManifest();
+          },
+        },
+      });
+
+      if (state === "live") {
+        await expect(detached).resolves.toMatchObject({
+          legacy: { version: "2.0.0" },
+        });
+        const record = await requireRecord();
+        expect(record.phase).toBe("complete");
+        expect(await readAck("nonce-released-channel")).toMatchObject({
+          kind: "claimed",
+          attemptId: record.attemptId,
+        });
+      } else {
+        await expect(detached).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_NOT_RUNNING,
+          exitCode: 75,
+        });
+        await expectAck("nonce-released-channel", {
+          kind: "no-attempt",
+          reason: "refused-origin-changed",
+        });
+        expect(await readRecord()).toBeNull();
+        expect(await readHostUpdateLastAttempt(currentHome.value)).toEqual(
+          last,
+        );
+        expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+        expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+      }
+    },
+  );
 });
 
 describe("runHostUpdate - the writer's own contract", () => {
@@ -3033,6 +3112,7 @@ describe("runHostUpdate - the dispatch ACK and the trigger", () => {
     world.runningVersion = "1.0.0";
     mocks.applyHostWithAttempt.mockRejectedValue(busyError());
 
+    allowReleasedChannelOrigin();
     await expect(
       runUpdate({ env: { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" } }),
     ).rejects.toThrow();
@@ -9489,6 +9569,7 @@ describe("runHostUpdate - every exit records the attempt", () => {
   it("an update that finished names its attempt, target and initiator", async () => {
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
+    allowReleasedChannelOrigin();
     await runUpdate({ env: { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" } });
     expect(await last()).toEqual({
       command: "host update",

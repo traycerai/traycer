@@ -16,6 +16,19 @@ export interface UpdateResumeOrigin {
   readonly startIdentity: ProcessStartIdentity;
 }
 
+/** The process already serving this slot when a released channel child enters. */
+export async function capturePublishedUpdateOrigin(
+  environment: Environment,
+): Promise<UpdateResumeOrigin | null> {
+  const host = await readHostPidMetadata(environment);
+  if (host === null || host.processStartIdentity === null) return null;
+  const { pid, processStartIdentity: startIdentity } = host;
+  return (await getPublishedProcessIdentityVerdict(pid, startIdentity)) ===
+    "current"
+    ? { pid, startIdentity }
+    : null;
+}
+
 /** Called under the executor lock before a host-dispatched update claims an attempt. */
 export async function checkUpdateOrigin(
   environment: Environment,
