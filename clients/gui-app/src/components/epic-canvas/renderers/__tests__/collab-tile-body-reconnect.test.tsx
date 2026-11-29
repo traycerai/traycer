@@ -1379,6 +1379,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     await rig.seedDoc(NODE_A.id, "guid-1", false);
     expect(screen.getByTestId("editor-content").dataset.editable).toBe("true");
     expect(rig.outboundWrites).toHaveLength(writesBeforeWritableSeed + 1);
+    const visibleEditor = screen.getByTestId("editor-content");
+    expect(visibleEditor.textContent).toContain("local edit");
+    expect(visibleEditor.textContent).toContain("queued edit");
     const reconciledBody = rig.replayOutboundWrites(
       NODE_A.id,
       writesBeforeWritableSeed,
