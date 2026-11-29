@@ -155,6 +155,7 @@ function setup(options: {
         ? options.pageZoom()
         : (options.pageZoom ?? 1),
     dialogsUnrelayed: options.dialogsUnrelayed ?? (() => false),
+    monotonicMs: () => performance.now(),
   });
   const sink: NativeCaptureSourceSink = {
     frame: (frame) => {
@@ -308,7 +309,7 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
-  it("drops an out-of-order frame even without a draw block", async () => {
+  it("drops an out-of-order frame when the floor is not ahead of the clock", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(100_000));
     const h = setup({});
@@ -318,10 +319,17 @@ describe("CdpScreencastSource", () => {
     h.frame(99.9);
 
     expect(h.frames).toEqual([{ dpr: 2, width: 800, height: 600 }]);
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) =>
+          command.method === "Page.stopScreencast" ||
+          command.method === "Page.startScreencast",
+      ),
+    ).toEqual([expect.objectContaining({ method: "Page.startScreencast" })]);
     h.source.stop();
   });
 
-  it("drops a quantization-sized backward stamp without restarting", async () => {
+  it("restarts after a quantization-sized floor gap once the clock passes it", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(10_000));
     const h = setup({});
@@ -341,6 +349,20 @@ describe("CdpScreencastSource", () => {
             command.method === "Page.startScreencast",
         ),
     ).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2);
+    await h.debuggerPort.waitForStarts(2);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeOlderFrame)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    h.frame(Date.now() / 1_000);
+    expect(h.frames).toHaveLength(2);
     h.source.stop();
   });
 
@@ -350,6 +372,7 @@ describe("CdpScreencastSource", () => {
     const h = setup({});
     await h.debuggerPort.waitForStarts(1);
     h.frameWithData(100, "QQ==");
+    await vi.advanceTimersByTimeAsync(10);
     vi.setSystemTime(new Date(99_750));
     const commandCountBeforeStep = h.debuggerPort.commands.length;
     vi.setSystemTime(new Date(99_850));
@@ -373,7 +396,7 @@ describe("CdpScreencastSource", () => {
     h.frameWithData(99.9, "Qg==");
     expect(h.payloads).toEqual(["A", "D", "B"]);
 
-    await vi.advanceTimersByTimeAsync(153);
+    await vi.advanceTimersByTimeAsync(170);
     await h.debuggerPort.waitForStarts(3);
     expect(
       h.debuggerPort.commands
@@ -390,11 +413,199 @@ describe("CdpScreencastSource", () => {
       "Page.stopScreencast",
       "Page.startScreencast",
     ]);
-    h.frameWithData(99.95, "WA==");
-    vi.setSystemTime(new Date(100_002));
-    h.frameWithData(100.002, "RQ==");
+    h.frameWithData(100.003, "WA==");
     h.frameWithData(99.95, "Rg==");
+    h.frameWithData(Date.now() / 1_000, "RQ==");
     expect(h.payloads).toEqual(["A", "D", "B", "E"]);
+    h.source.stop();
+  });
+
+  it("keeps the pre-step restart when an unseen encode arrives before it", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.frameWithData(100, "QQ==");
+    await vi.advanceTimersByTimeAsync(10);
+    vi.setSystemTime(new Date(99_750));
+    vi.setSystemTime(new Date(99_850));
+    h.frameWithData(99.8, "Qw==");
+    await h.debuggerPort.waitForStarts(2);
+
+    vi.setSystemTime(new Date(100_005));
+    h.frameWithData(100.003, "WA==");
+    expect(h.payloads).toEqual(["A", "X"]);
+    await vi.advanceTimersByTimeAsync(170);
+    await h.debuggerPort.waitForStarts(3);
+    expect(
+      h.debuggerPort.commands
+        .filter(
+          (command) =>
+            command.method === "Page.stopScreencast" ||
+            command.method === "Page.startScreencast",
+        )
+        .map((command) => command.method),
+    ).toEqual([
+      "Page.startScreencast",
+      "Page.stopScreencast",
+      "Page.startScreencast",
+      "Page.stopScreencast",
+      "Page.startScreencast",
+    ]);
+    h.frameWithData(Date.now() / 1_000, "RQ==");
+    h.frameWithData(100.003, "Rg==");
+    expect(h.payloads).toEqual(["A", "X", "E"]);
+    h.source.stop();
+  });
+
+  it("rearms a large pre-step wait at the capped interval", async () => {
+    vi.useFakeTimers();
+    const initialWallMs = 1_800_000_000_000;
+    const monthMs = 30 * 24 * 60 * 60 * 1_000;
+    vi.setSystemTime(new Date(initialWallMs));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.frame(initialWallMs / 1_000);
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    vi.setSystemTime(new Date(initialWallMs - monthMs));
+    const stepStamp = Date.now() / 1_000;
+    const commandCountBeforeStep = h.debuggerPort.commands.length;
+    h.frame(stepStamp);
+    const delaysAfterStep = setTimeoutSpy.mock.calls.map(
+      ([, delay]) => delay ?? 0,
+    );
+    expect(delaysAfterStep).toEqual([60_000, 1_000]);
+    await h.debuggerPort.waitForStarts(2);
+    h.frame(stepStamp);
+    setTimeoutSpy.mockClear();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeStep)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    expect(setTimeoutSpy.mock.calls.map(([, delay]) => delay ?? 0)).toEqual([
+      60_000,
+    ]);
+    expect(vi.getTimerCount()).toBe(1);
+    const callsAfterFirstRearm = setTimeoutSpy.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(setTimeoutSpy.mock.calls).toHaveLength(callsAfterFirstRearm);
+
+    await vi.advanceTimersByTimeAsync(239_999);
+    const scheduledDelays = setTimeoutSpy.mock.calls.map(
+      ([, delay]) => delay ?? 0,
+    );
+    expect(scheduledDelays).toEqual([60_000, 60_000, 60_000, 60_000, 60_000]);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeStep)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    h.source.stop();
+  });
+
+  it("marks a precision-window floor for a restart after the clock passes it", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.frame(100);
+    vi.setSystemTime(new Date(99_994));
+    vi.setSystemTime(new Date(99_996));
+    const commandCountBeforeOlderFrame = h.debuggerPort.commands.length;
+    h.frame(99.995);
+    expect(h.frames).toHaveLength(1);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeOlderFrame)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(6);
+    await h.debuggerPort.waitForStarts(2);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeOlderFrame)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    h.frame(Date.now() / 1_000);
+    expect(h.frames).toHaveLength(2);
+    h.source.stop();
+  });
+
+  it("refreshes the wall-ahead baseline when a pre-step restart fires", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.frame(100);
+    await vi.advanceTimersByTimeAsync(10);
+    vi.setSystemTime(new Date(99_750));
+    vi.setSystemTime(new Date(99_850));
+    h.frame(99.8);
+    await h.debuggerPort.waitForStarts(2);
+
+    vi.setSystemTime(new Date(99_860));
+    h.frame(99.86);
+    vi.setSystemTime(new Date(99_950));
+    h.frame(99.9);
+    await vi.advanceTimersByTimeAsync(170);
+    await h.debuggerPort.waitForStarts(3);
+
+    vi.setSystemTime(new Date(99_900));
+    const commandCountBeforeSecondStep = h.debuggerPort.commands.length;
+    h.frame(99.9);
+    await h.debuggerPort.waitForStarts(4);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeSecondStep)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+
+    await vi.advanceTimersByTimeAsync(230);
+    await h.debuggerPort.waitForStarts(5);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeSecondStep)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual([
+      "Page.stopScreencast",
+      "Page.startScreencast",
+      "Page.stopScreencast",
+      "Page.startScreencast",
+    ]);
     h.source.stop();
   });
 

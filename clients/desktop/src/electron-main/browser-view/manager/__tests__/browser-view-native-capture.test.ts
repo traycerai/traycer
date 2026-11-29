@@ -269,7 +269,7 @@ describe("BrowserViewNativeCapture logical viewport", () => {
           deviceHeight: 500,
           scrollOffsetX: 0,
           scrollOffsetY: 0,
-          timestamp: Date.now() / 1_000 + 0.1,
+          timestamp: Date.now() / 1_000,
         },
       },
       undefined,

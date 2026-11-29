@@ -152,6 +152,7 @@ export class BrowserViewNativeCapture {
       pageZoom: () =>
         entry.webContents.isDestroyed() ? 1 : entry.webContents.getZoomFactor(),
       dialogsUnrelayed: () => this.relays.get(entry)?.isEngaged !== true,
+      monotonicMs: () => performance.now(),
     });
     let started = false;
     let stopped = false;
