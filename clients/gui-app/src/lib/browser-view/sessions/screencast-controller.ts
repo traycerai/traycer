@@ -216,7 +216,9 @@ export interface ScreencastController {
   readonly handleTileKeyDown: (event: KeyboardEvent) => void;
   readonly handleTileKeyUp: (event: KeyboardEvent) => void;
   /** The native `beforeinput`, which React's `onBeforeInput` never sees. */
-  readonly handleTileBeforeInput: (event: InputEvent) => void;
+  readonly handleBeforeInput: (event: InputEvent) => void;
+  /** The host's report of the tab's page, from every `navState` frame. */
+  readonly noteNavState: (url: string, loading: boolean) => void;
   readonly clearClaimedLocalCodes: () => void;
   readonly handleWheel: (event: WheelEvent, surface: HTMLElement) => void;
   readonly overlayHandlers: ScreencastOverlayHandlers;
@@ -415,6 +417,9 @@ export function createScreencastController(options: {
     readonly text: string;
     readonly frames: readonly ScreencastInputFrame[];
   } | null = null;
+  /** The page the host last reported, to tell a new page from a repeat. */
+  let navUrl: string | null = null;
+  let navLoading = false;
   let suppressPointerId: number | null = null;
   let pointerClickCount: PointerClickCount | null = null;
   const acceptedPointerDowns = new Map<
@@ -1534,7 +1539,7 @@ export function createScreencastController(options: {
       event.preventDefault();
       event.stopPropagation();
     },
-    handleTileBeforeInput: (event) => {
+    handleBeforeInput: (event) => {
       // The held key is about to become composed text, which reaches the page
       // when the composition ends.
       if (
@@ -1543,6 +1548,13 @@ export function createScreencastController(options: {
       ) {
         pendingKey = null;
       }
+    },
+    noteNavState: (url, loading) => {
+      // A page the host moved to, by a redirect or an agent, is not the field
+      // the held key was pressed for.
+      if (url !== navUrl || (loading && !navLoading)) pendingKey = null;
+      navUrl = url;
+      navLoading = loading;
     },
     clearClaimedLocalCodes: () => {
       claimedLocalCodes.clear();

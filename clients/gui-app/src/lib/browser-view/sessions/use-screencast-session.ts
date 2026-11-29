@@ -736,6 +736,7 @@ export function useScreencastSession(
       videoPlane.handleServerFrame(frame);
       handleScreencastFrame(frame, binaryPayload, patchStreamState);
       if (frame.kind === "navState") {
+        controller.noteNavState(frame.url, frame.loading);
         patchStreamState({
           navState: {
             url: frame.url,
@@ -999,23 +1000,31 @@ export function useScreencastSession(
     const onKeyUp = (event: KeyboardEvent): void => {
       controller.handleTileKeyUp(event);
     };
-    const onBeforeInput = (event: InputEvent): void => {
-      controller.handleTileBeforeInput(event);
-    };
     const onWindowBlur = (): void => {
       controller.clearClaimedLocalCodes();
     };
     tile.addEventListener("keydown", onKeyDown, true);
     tile.addEventListener("keyup", onKeyUp, true);
-    tile.addEventListener("beforeinput", onBeforeInput, true);
     window.addEventListener("blur", onWindowBlur);
     return () => {
       tile.removeEventListener("keydown", onKeyDown, true);
       tile.removeEventListener("keyup", onKeyUp, true);
-      tile.removeEventListener("beforeinput", onBeforeInput, true);
       window.removeEventListener("blur", onWindowBlur);
     };
   }, [armedEpoch, controller]);
+
+  // For the controller's whole life, not only while the render shows it
+  // armed: a granted pre-arm, or a grant whose render has not yet committed,
+  // already holds keys. The controller acts only on its own IME input.
+  useEffect(() => {
+    const onBeforeInput = (event: InputEvent): void => {
+      controller.handleBeforeInput(event);
+    };
+    document.addEventListener("beforeinput", onBeforeInput, true);
+    return () => {
+      document.removeEventListener("beforeinput", onBeforeInput, true);
+    };
+  }, [controller]);
 
   useEffect(() => {
     const button = overlayButtonRef.current;

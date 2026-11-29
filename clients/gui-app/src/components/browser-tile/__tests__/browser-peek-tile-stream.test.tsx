@@ -429,6 +429,41 @@ function dispatchReloadChord(target: HTMLElement): void {
   );
 }
 
+/** A host `navState` frame, the same route the socket delivers. */
+function emitNavState(
+  stream: FakeStreamSession,
+  url: string,
+  loading: boolean,
+): void {
+  act(() => {
+    stream.emit(
+      {
+        kind: "navState",
+        hasBinaryPayload: false,
+        url,
+        canGoBack: false,
+        canGoForward: false,
+        loading,
+      },
+      null,
+    );
+  });
+}
+
+/** Hover, then the host grants it. Control stays unpublished. */
+function grantHoverPreArm(stream: FakeStreamSession): void {
+  fireEvent.pointerEnter(
+    screen.getByRole("button", { name: "Browser screencast controls" }),
+  );
+  const armEpoch = framesOfKind(stream, "preArm").at(-1)?.armEpoch;
+  if (typeof armEpoch !== "number") {
+    throw new Error("expected a hover pre-arm");
+  }
+  act(() => {
+    stream.emit({ kind: "armed", hasBinaryPayload: false, armEpoch }, null);
+  });
+}
+
 function framesOfKind(
   stream: FakeStreamSession,
   kind: string,
@@ -1807,6 +1842,81 @@ describe("BrowserPeekTile", () => {
         type: "keyUp",
         key: "k",
         code: "KeyK",
+        seq: 2,
+      }),
+    ]);
+  });
+
+  it("drops a held key when a beforeinput arrives during a granted hover pre-arm", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitRevoked(stream, 1, "stolen");
+    grantHoverPreArm(stream);
+    expect(document.activeElement).toBe(ime);
+    expect(screen.queryByText("Controlling")).toBeNull();
+
+    fireEvent.keyDown(ime, { key: "k", code: "KeyK" });
+    const mark = stream.sentFrames.length;
+    ime.dispatchEvent(compositionBeforeInput());
+    fireEvent.keyUp(ime, { key: "k", code: "KeyK" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+  });
+
+  it("drops a held key when the host reports a new page", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitNavState(stream, "http://localhost:3000", false);
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    emitNavState(stream, "http://localhost:3000/b", false);
+    expect(document.activeElement).toBe(ime);
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+  });
+
+  it("drops a held key when the host reports a load starting", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitNavState(stream, "http://localhost:3000", false);
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    emitNavState(stream, "http://localhost:3000", true);
+    expect(document.activeElement).toBe(ime);
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+  });
+
+  it("sends a held key when a navState repeats the same page", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitNavState(stream, "http://localhost:3000", false);
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    emitNavState(stream, "http://localhost:3000", false);
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "a",
+        code: "KeyA",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "a", code: "KeyA", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "a",
+        code: "KeyA",
         seq: 2,
       }),
     ]);
