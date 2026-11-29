@@ -1088,7 +1088,7 @@ export function createArtifactBodyLeaseBridge(options: {
     };
     refreshing.set(artifactId, refresh);
 
-    function finish(): void {
+    const finish = (): void => {
       if (refreshing.get(artifactId) !== refresh) return;
       refreshing.delete(artifactId);
       if (entries.get(artifactId) !== entry) return;
@@ -1098,7 +1098,7 @@ export function createArtifactBodyLeaseBridge(options: {
       if (entry.leases === 0 && entry.lingerTimer === null) {
         postLifecycleEnd(artifactId, entry);
       }
-    }
+    };
 
     void requestBody(artifactId, refresh.sourceDocGuid)
       .then((answer) => {
