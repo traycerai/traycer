@@ -1,3 +1,7 @@
+import {
+  mountedEditorView,
+  observeMountedEditorView,
+} from "@/editor-core/observe-mounted-editor-view";
 import type { Editor } from "@tiptap/react";
 import { useEditorState } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
@@ -263,8 +267,10 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
   // Focus the editor after a button click so the selection does not collapse
   // through the button's momentary focus steal (which would dismiss the menu).
   const run = (fn: () => void): void => {
+    const view = mountedEditorView(editor);
+    if (view === null) return;
     fn();
-    editor.view.focus();
+    if (!view.isDestroyed) view.focus();
   };
 
   const formatting = showFormatting ? (
@@ -309,7 +315,10 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
                   label="Comment"
                   tooltip={commentToolbarTooltip()}
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => commentAction.onStart()}
+                  onClick={() => {
+                    if (mountedEditorView(editor) !== null)
+                      commentAction.onStart();
+                  }}
                   className="tc-editor-toolbar-action"
                 />
               ) : null}
@@ -322,7 +331,10 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
                   tooltip={null}
                   aria-haspopup="menu"
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => quoteAction.onStart()}
+                  onClick={() => {
+                    if (mountedEditorView(editor) !== null)
+                      quoteAction.onStart();
+                  }}
                   className="tc-editor-toolbar-action"
                 />
               ) : null}
@@ -412,7 +424,7 @@ function formattingGroups(
   state: ToolbarState,
   run: (fn: () => void) => void,
 ): ReadonlyArray<FormattingGroup> {
-  const chain = () => editor.chain().focus();
+  const chain = () => editor.chain();
   return [
     {
       id: "heading",
@@ -486,7 +498,7 @@ function formattingGroups(
           // The link popover owns focus from here; it listens on the editor
           // root for this event and positions itself over the selection.
           onSelect: () => {
-            editor.view.dom.dispatchEvent(
+            mountedEditorView(editor)?.dom.dispatchEvent(
               new CustomEvent(ARTIFACT_LINK_CREATE_EVENT),
             );
           },
@@ -574,6 +586,10 @@ function FormattingControls(props: FormattingControlsProps) {
   const { editor, state, compact, run } = props;
   const groups = formattingGroups(editor, state, run);
   const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(
+    () => observeMountedEditorView(editor, () => () => setMenuOpen(false)),
+    [editor],
+  );
 
   if (!compact) {
     return (
@@ -609,9 +625,7 @@ function FormattingControls(props: FormattingControlsProps) {
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
-        container={
-          editor.isDestroyed ? undefined : editor.view.dom.parentElement
-        }
+        container={mountedEditorView(editor)?.dom.parentElement}
         className="min-w-44"
       >
         {groups.map((group, index) => (

@@ -172,6 +172,9 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
 
   const clearHover = useCallback(() => {
     hoverRef.current = null;
+    if (floatingRef.current !== null) {
+      floatingRef.current.style.visibility = "hidden";
+    }
     setHover(null);
     if (hoverOwners.get(epicId) === hoverOwner) {
       hoverOwners.delete(epicId);
@@ -275,6 +278,7 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
       })
         .then(({ x, y }) => {
           if (!active || hoverRef.current !== hover) return;
+          floating.style.visibility = "visible";
           floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
         })
         .catch(() => undefined);

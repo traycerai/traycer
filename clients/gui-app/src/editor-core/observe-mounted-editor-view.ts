@@ -1,6 +1,10 @@
 import type { Editor } from "@tiptap/core";
 import type { EditorView } from "@tiptap/pm/view";
 
+export function mountedEditorView(editor: Editor): EditorView | null {
+  return editor.isDestroyed ? null : editor.view;
+}
+
 /** Keep view-specific effects attached through Tiptap mount and unmount. */
 export function observeMountedEditorView(
   editor: Editor,
@@ -13,7 +17,8 @@ export function observeMountedEditorView(
   };
   const mount = () => {
     unmount();
-    if (!editor.isDestroyed) detach = attach(editor.view) ?? undefined;
+    const view = mountedEditorView(editor);
+    if (view !== null) detach = attach(view) ?? undefined;
   };
   editor.on("mount", mount);
   editor.on("unmount", unmount);

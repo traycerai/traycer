@@ -1,4 +1,7 @@
-import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
+import {
+  mountedEditorView,
+  observeMountedEditorView,
+} from "@/editor-core/observe-mounted-editor-view";
 import { getMarkRange, type Editor, type Range } from "@tiptap/core";
 import type { Mark } from "@tiptap/pm/model";
 import { TextSelection, type Transaction } from "@tiptap/pm/state";
@@ -870,7 +873,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
     );
     showTimerRef.current = window.setTimeout(() => {
       showTimerRef.current = null;
-      if (!anchor.isConnected) return;
+      if (!anchor.isConnected || mountedEditorView(editor) === null) return;
       if (!editor.state.selection.empty) return;
       const nextTarget = linkTargetAtPosition(editor, fallbackPosition, {
         trigger: "hover",
@@ -1050,11 +1053,12 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
   });
 
   const handleFocusOut = useEffectEvent((event: FocusEvent): void => {
-    if (targetRef.current === null) return;
+    const view = mountedEditorView(editor);
+    if (targetRef.current === null || view === null) return;
     const next = event.relatedTarget;
     if (next instanceof Node && cardRef.current?.contains(next)) return;
     const nextAnchor = linkAnchor(next);
-    if (nextAnchor !== null && editor.view.dom.contains(nextAnchor)) return;
+    if (nextAnchor !== null && view.dom.contains(nextAnchor)) return;
     if (editable && editor.state.selection.empty) {
       const nextTarget = linkTargetAtPosition(
         editor,
@@ -1169,8 +1173,10 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
 
   const dismissAndFocusEditor = useCallback((): void => {
     close();
-    expectCaretPosition(editor.state.selection.from);
-    editor.view.focus();
+    const view = mountedEditorView(editor);
+    if (view === null) return;
+    expectCaretPosition(view.state.selection.from);
+    view.focus();
   }, [close, editor, expectCaretPosition]);
 
   const handleCardKeyDown = useEffectEvent((event: KeyboardEvent): void => {
@@ -1220,6 +1226,10 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
     [editable, editor],
   );
 
+  const hideDetachedCard = useEffectEvent(() => {
+    if (cardRef.current !== null) cardRef.current.style.visibility = "hidden";
+  });
+
   useEffect(
     () =>
       observeMountedEditorView(editor, (view) => {
@@ -1257,6 +1267,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
           window.clearTimeout(initialSyncTimer);
           cancelShow();
           cancelHide();
+          hideDetachedCard();
           setLiveTarget(null);
           onOpenChange(false);
         };
@@ -1334,15 +1345,19 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
   }, [cancelHide, scheduleHoverHide, target, paneContainer]);
 
   useLayoutEffect(() => {
-    if (target?.mode === "create" || focusEditUrlRef.current) {
+    if (
+      mountedEditorView(editor) !== null &&
+      (target?.mode === "create" || focusEditUrlRef.current)
+    ) {
       focusEditUrlRef.current = false;
       urlInputRef.current?.focus();
     }
-  }, [target]);
+  }, [editor, target]);
 
   const commit = useCallback((): void => {
     const current = targetRef.current;
-    if (current === null || !editable) return;
+    const view = mountedEditorView(editor);
+    if (current === null || !editable || view === null) return;
     // Read-state edit targets must not commit: Escape revert restores
     // `editing: false` while the unmounting form can still emit blur with
     // stale draft values from the pre-revert render.
@@ -1382,9 +1397,9 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
     transaction.setSelection(
       TextSelection.create(transaction.doc, current.range.from + text.length),
     );
-    editor.view.dispatch(transaction);
+    view.dispatch(transaction);
     expectCaretPosition(current.range.from + text.length);
-    editor.view.focus();
+    if (!view.isDestroyed) view.focus();
   }, [
     dismissAndFocusEditor,
     displayText,
@@ -1402,11 +1417,12 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
 
   const remove = useCallback((): void => {
     const current = targetRef.current;
-    if (current === null || !editable) return;
+    const view = mountedEditorView(editor);
+    if (current === null || !editable || view === null) return;
     setLiveTarget(null);
     onOpenChange(false);
     if (current.mode === "edit") {
-      editor.view.dispatch(
+      view.dispatch(
         editor.state.tr.removeMark(
           current.range.from,
           current.range.to,
@@ -1414,7 +1430,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
         ),
       );
     }
-    editor.view.focus();
+    if (!view.isDestroyed) view.focus();
   }, [editable, editor, onOpenChange, setLiveTarget]);
 
   if (target === null || typeof document === "undefined") return null;
@@ -1465,9 +1481,16 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
           copied={copied}
           editable={editable}
           href={href}
-          onCopy={() => copy(href.trim())}
-          onEdit={beginEditing}
-          onOpen={() => routeHref(href, PLAIN_ACTIVATION)}
+          onCopy={() => {
+            if (mountedEditorView(editor) !== null) copy(href.trim());
+          }}
+          onEdit={() => {
+            if (mountedEditorView(editor) !== null) beginEditing();
+          }}
+          onOpen={() => {
+            if (mountedEditorView(editor) !== null)
+              routeHref(href, PLAIN_ACTIVATION);
+          }}
         />
       ) : (
         <form

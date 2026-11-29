@@ -92,44 +92,48 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
     };
   }, [editor, onDone, range]);
 
-  useLayoutEffect(
-    () =>
-      observeMountedEditorView(editor, (view) => {
-        const floating = floatingRef.current;
-        if (floating === null) return;
-        const virtualReference = {
-          getBoundingClientRect: () =>
-            coordsRectFor(view, range.from, range.to),
-        };
-        let active = true;
-        const reposition = () => {
-          if (!active) return;
-          void computePosition(virtualReference, floating, {
-            placement: "bottom-start",
-            middleware: [offset(4), flip(), shift({ padding: 8 })],
+  useLayoutEffect(() => {
+    const floating = floatingRef.current;
+    if (floating === null) return;
+    const hide = () => {
+      floating.style.visibility = "hidden";
+    };
+    if (editor.isDestroyed) hide();
+    return observeMountedEditorView(editor, () => hide);
+  }, [editor, paneContainer]);
+
+  useLayoutEffect(() => {
+    const floating = floatingRef.current;
+    return observeMountedEditorView(editor, (view) => {
+      if (floating === null) return;
+      const virtualReference = {
+        getBoundingClientRect: () => coordsRectFor(view, range.from, range.to),
+      };
+      let active = true;
+      const reposition = () => {
+        if (!active) return;
+        void computePosition(virtualReference, floating, {
+          placement: "bottom-start",
+          middleware: [offset(4), flip(), shift({ padding: 8 })],
+        })
+          .then(({ x, y }) => {
+            if (!active) return;
+            floating.style.visibility = "visible";
+            floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
           })
-            .then(({ x, y }) => {
-              if (!active) return;
-              floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
-            })
-            .catch(() => undefined);
-        };
-        reposition();
-        const stopAutoUpdate = autoUpdate(
-          virtualReference,
-          floating,
-          reposition,
-        );
-        return () => {
-          active = false;
-          stopAutoUpdate();
-        };
-        // `paneContainer` is a dependency for the same reason as in the comment
-        // draft: when the portal host settles, createPortal remounts the floating
-        // node and `autoUpdate` has to bind to the live one.
-      }),
-    [editor, range, paneContainer],
-  );
+          .catch(() => undefined);
+      };
+      reposition();
+      const stopAutoUpdate = autoUpdate(virtualReference, floating, reposition);
+      return () => {
+        active = false;
+        stopAutoUpdate();
+      };
+      // `paneContainer` is a dependency for the same reason as in the comment
+      // draft: when the portal host settles, createPortal remounts the floating
+      // node and `autoUpdate` has to bind to the live one.
+    });
+  }, [editor, range, paneContainer]);
 
   const onOpenChange = useCallback(
     (open: boolean) => {

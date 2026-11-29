@@ -166,60 +166,65 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
 
   // Pin the popover to the saved doc range using the editor's coordsAtPos.
   // Floating UI's autoUpdate handles re-flow on edits, scroll, and resize.
-  useLayoutEffect(
-    () =>
-      observeMountedEditorView(editor, (view) => {
-        const floating = floatingRef.current;
-        if (floating === null || ownedDraft === null) return;
-        const virtualReference = {
-          getBoundingClientRect: () =>
-            coordsRectFor(view, ownedDraft.from, ownedDraft.to),
-        };
-        let active = true;
-        const reposition = () => {
-          if (!active) return;
-          void computePosition(virtualReference, floating, {
-            placement: "bottom-start",
-            // A selection taller than the pane has room neither below nor above
-            // it, so the box moves over the selection rather than out of view,
-            // clear of the device insets.
-            middleware: [
-              offset(8),
-              flip(),
-              shift({
-                crossAxis: true,
-                padding: {
-                  top: insets.top + 8,
-                  right: insets.right + 8,
-                  bottom: insets.bottom + 8,
-                  left: insets.left + 8,
-                },
-              }),
-            ],
+  useLayoutEffect(() => {
+    const floating = floatingRef.current;
+    if (floating === null) return;
+    const hide = () => {
+      floating.style.visibility = "hidden";
+    };
+    if (editor.isDestroyed) hide();
+    return observeMountedEditorView(editor, () => hide);
+  }, [editor, paneContainer, draftActive]);
+
+  useLayoutEffect(() => {
+    const floating = floatingRef.current;
+    return observeMountedEditorView(editor, (view) => {
+      if (floating === null || ownedDraft === null) return;
+      const virtualReference = {
+        getBoundingClientRect: () =>
+          coordsRectFor(view, ownedDraft.from, ownedDraft.to),
+      };
+      let active = true;
+      const reposition = () => {
+        if (!active) return;
+        void computePosition(virtualReference, floating, {
+          placement: "bottom-start",
+          // A selection taller than the pane has room neither below nor above
+          // it, so the box moves over the selection rather than out of view,
+          // clear of the device insets.
+          middleware: [
+            offset(8),
+            flip(),
+            shift({
+              crossAxis: true,
+              padding: {
+                top: insets.top + 8,
+                right: insets.right + 8,
+                bottom: insets.bottom + 8,
+                left: insets.left + 8,
+              },
+            }),
+          ],
+        })
+          .then(({ x, y }) => {
+            if (!active) return;
+            floating.style.visibility = "visible";
+            floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
           })
-            .then(({ x, y }) => {
-              if (!active) return;
-              floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
-            })
-            .catch(() => undefined);
-        };
-        reposition();
-        const stopAutoUpdate = autoUpdate(
-          virtualReference,
-          floating,
-          reposition,
-        );
-        return () => {
-          active = false;
-          stopAutoUpdate();
-        };
-        // `paneContainer` is a dependency: when the portal host settles (initially
-        // null → the pane container), createPortal remounts the floating node, so
-        // the positioning effect must re-run to bind `autoUpdate` to the live node
-        // instead of the detached first-mount node.
-      }),
-    [editor, ownedDraft, paneContainer, insets],
-  );
+          .catch(() => undefined);
+      };
+      reposition();
+      const stopAutoUpdate = autoUpdate(virtualReference, floating, reposition);
+      return () => {
+        active = false;
+        stopAutoUpdate();
+      };
+      // `paneContainer` is a dependency: when the portal host settles (initially
+      // null → the pane container), createPortal remounts the floating node, so
+      // the positioning effect must re-run to bind `autoUpdate` to the live node
+      // instead of the detached first-mount node.
+    });
+  }, [editor, ownedDraft, paneContainer, insets]);
 
   // Esc cancels (with dirty-confirm) at the document level so the editor
   // doesn't have to forward keystrokes. The Tiptap editor's own Escape
