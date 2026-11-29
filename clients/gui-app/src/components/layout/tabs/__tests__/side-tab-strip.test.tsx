@@ -2999,6 +2999,15 @@ describe("<SideTabStrip />", () => {
             .map((agent) => agent.getAttribute("data-status")),
         ).toEqual(["waiting", "failed", "turn"]);
       });
+
+      it("keeps a collapsed group's members in their sections", async () => {
+        openGroupWithTabAndSplit();
+        useTabsStore.getState().setGroupCollapsed("g", true);
+        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
+
+        expect(screen.getAllByRole("tab")).toHaveLength(4);
+        expect(screen.queryByTestId("side-tab-group-header-g")).toBeNull();
+      });
     });
 
     /** A task's second line, or `null` when it has none. */
@@ -3033,15 +3042,6 @@ describe("<SideTabStrip />", () => {
       expect(within(four).getByTestId("side-tab-accent")).toBeDefined();
     });
 
-    it("keeps a collapsed group's members in their sections", async () => {
-      openGroupWithTabAndSplit();
-      useTabsStore.getState().setGroupCollapsed("g", true);
-      await renderStrip("/elsewhere", LEFT_STRIP);
-
-      expect(screen.getAllByRole("tab")).toHaveLength(4);
-      expect(screen.queryByTestId("side-tab-group-header-g")).toBeNull();
-    });
-
     /** What a nested agent row says after its glyph and name. */
     function trailingOf(agentId: string): ReadonlyArray<string | null> {
       return Array.from(screen.getByTestId(`strip-agent-${agentId}`).children)
@@ -3054,44 +3054,46 @@ describe("<SideTabStrip />", () => {
         useSideTabStripStore.setState({ collapsed: true });
       });
 
-      it("runs the tiles in the sections, a hairline before each run and Needs you's beaded, and in the tab order in the Layered view", async () => {
-        openSectionedTasks();
-        await renderStrip("/elsewhere", LEFT_STRIP);
+      describe("in the phone shell's rail", () => {
+        it("runs the tiles in the sections, a hairline before each run and Needs you's beaded, and in the tab order in the Layered view", async () => {
+          openSectionedTasks();
+          await renderStrip("/elsewhere", PHONE_RAIL_STRIP);
 
-        expect(listed()).toEqual([
-          "side-strip-rail-section-separator",
-          "tab-epic-e-gamma",
-          "side-strip-rail-section-separator",
-          "tab-epic-e-delta",
-          "tab-epic-e-epsilon",
-          "side-strip-rail-section-separator",
-          "tab-epic-e-beta",
-          "side-strip-rail-section-separator",
-          "tab-epic-e-alpha",
-          "tab-epic-e-zeta",
-        ]);
-        // Needs you's mark sits on its own run's hairline, as every run's
-        // does; that first hairline divides the tiles from New Task.
-        const [first] = screen.getAllByTestId(
-          "side-strip-rail-section-separator",
-        );
-        expect(
-          within(first).getByTestId("side-strip-rail-needs-you-dot"),
-        ).toBeTruthy();
-        expect(screen.queryByTestId("side-strip-rail-divider")).toBeNull();
+          expect(listed()).toEqual([
+            "side-strip-rail-section-separator",
+            "tab-epic-e-gamma",
+            "side-strip-rail-section-separator",
+            "tab-epic-e-delta",
+            "tab-epic-e-epsilon",
+            "side-strip-rail-section-separator",
+            "tab-epic-e-beta",
+            "side-strip-rail-section-separator",
+            "tab-epic-e-alpha",
+            "tab-epic-e-zeta",
+          ]);
+          // Needs you's mark sits on its own run's hairline, as every run's
+          // does; that first hairline divides the tiles from New Task.
+          const [first] = screen.getAllByTestId(
+            "side-strip-rail-section-separator",
+          );
+          expect(
+            within(first).getByTestId("side-strip-rail-needs-you-dot"),
+          ).toBeTruthy();
+          expect(screen.queryByTestId("side-strip-rail-divider")).toBeNull();
 
-        act(() => {
-          setSideStripView("layered");
+          act(() => {
+            setSideStripView("layered");
+          });
+
+          expect(listed()).toEqual([
+            "tab-epic-e-alpha",
+            "tab-epic-e-beta",
+            "tab-epic-e-gamma",
+            "tab-epic-e-delta",
+            "tab-epic-e-epsilon",
+            "tab-epic-e-zeta",
+          ]);
         });
-
-        expect(listed()).toEqual([
-          "tab-epic-e-alpha",
-          "tab-epic-e-beta",
-          "tab-epic-e-gamma",
-          "tab-epic-e-delta",
-          "tab-epic-e-epsilon",
-          "tab-epic-e-zeta",
-        ]);
       });
 
       it("has the digit shortcut and next-tab follow the order the rail draws", async () => {
