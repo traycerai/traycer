@@ -31,6 +31,8 @@ import {
 import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
 import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
+import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 
 // The notifications row is not exported. The drawer's task list asks a host
 // runtime this file does not mount, so those reads are stubbed. The row's mark
@@ -118,6 +120,9 @@ function resetPlanes(): void {
   __resetAppLocalNotificationsStoreForTests();
   useCloudNotificationsStore.getState().reset();
   useNeedsYouTaskCountStore.setState({ count: 0 });
+  useSettingsStore.setState({
+    notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+  });
   useNotificationsPopoverStore.getState().setOpen(false);
   useMobileNavStore.setState({ open: false });
   window.localStorage.clear();
@@ -262,6 +267,9 @@ function expectNoRowNumber(): void {
 describe("useAppIconBadge", () => {
   beforeEach(() => {
     resetPlanes();
+    useSettingsStore.setState({
+      notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+    });
     signIn();
   });
 
@@ -331,6 +339,30 @@ describe("useAppIconBadge", () => {
     expectNoBellNumber();
     expect(screen.queryByTestId("notifications-quiet-dot")).toBeNull();
     expect(screen.queryByTestId("notifications-unknown-indicator")).toBeNull();
+    await expectPublished(counts, 0);
+  });
+
+  it("publishes zero for Needs-you tasks while Needs action is switched off", async () => {
+    const counts: number[] = [];
+    useSettingsStore.setState({
+      notificationNotify: {
+        ...DEFAULT_NOTIFICATION_NOTIFY,
+        needs_action: false,
+      },
+    });
+    await renderPublisher({
+      countSource: "bell",
+      drawer: false,
+      setCount: (count) => {
+        counts.push(count);
+        return Promise.resolve();
+      },
+    });
+    act(() => {
+      applyHostSummary(0, 0);
+      useNeedsYouTaskCountStore.setState({ count: NEEDS_YOU });
+    });
+    expect(screen.queryByTestId("notifications-needs-you-badge")).toBeNull();
     await expectPublished(counts, 0);
   });
 

@@ -4,7 +4,7 @@ import * as Y from "yjs";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
-  HostNotificationsSummary,
+  HostNotificationsSummaryV19,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   type NotificationEntry,
@@ -52,6 +52,8 @@ import {
   type NotificationBellState,
 } from "@/stores/notifications/merged-notifications";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
+import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   __resetNotificationsStoreForTests,
   openNotificationsStream,
@@ -442,7 +444,7 @@ function seedGlobal(entries: ReadonlyArray<NotificationEntry>): void {
 
 function applyHostSnapshot(
   entries: ReadonlyArray<HostNotificationEntry | HostNotificationFeedEntry>,
-  summary: HostNotificationsSummary,
+  summary: HostNotificationsSummaryV19,
 ): void {
   useHostNotificationsStore.getState().applySnapshot({
     attention: {
@@ -456,6 +458,23 @@ function applyHostSnapshot(
     recent: { entries, nextCursor: null },
     summary,
   });
+}
+
+function severitySummary(
+  input: HostNotificationsSummaryV19["bySeverity"],
+): HostNotificationsSummaryV19 {
+  if (input === undefined) throw new Error("severity summary is required");
+  return {
+    unreadCount: Object.values(input).reduce(
+      (sum, bucket) => sum + bucket.unread,
+      0,
+    ),
+    attentionCount: Object.values(input).reduce(
+      (sum, bucket) => sum + bucket.attention,
+      0,
+    ),
+    bySeverity: input,
+  };
 }
 
 function seedAppLocal(entries: ReadonlyArray<AppLocalNotificationEntry>): void {
@@ -501,6 +520,9 @@ describe("merged notification projection (Attention / Recent)", () => {
         hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
     };
     window.localStorage.clear();
+    useSettingsStore.setState({
+      notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+    });
   });
 
   afterEach(() => {
@@ -841,6 +863,9 @@ describe("cloud feed projection authority", () => {
     __resetAppLocalNotificationsStoreForTests();
     __resetNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();
+    useSettingsStore.setState({
+      notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+    });
     notificationFeedModeRef.value = "cloud";
     activeHostIdRef.value = mockLocalHostEntry.hostId;
     directoryRef.value = {
@@ -929,6 +954,32 @@ describe("cloud feed projection authority", () => {
     expect(result.current.unreadCount).toBe(3);
     expect(result.current.bell).toEqual({ kind: "quietDot" });
     expect(result.current.hostState.isPartial).toBe(false);
+  });
+
+  it("subtracts muted cloud rows and skips muted host rows from the cloud bell", () => {
+    deliverCloud([fromServingHost(cloudFailure("cloud-failure", 90, null))], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+    applyHostSnapshot([hostFailure("local-failure", 100, null)], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, failure: false },
+    });
+
+    const { result } = renderHook(() => ({
+      bell: useNotificationBellState(),
+      unread: useMergedNotificationUnreadCount(),
+      ids: useMergedNotificationIds(),
+    }));
+    expect(result.current.bell).toEqual({ kind: "clear" });
+    expect(result.current.unread).toBe(2);
+    expect(result.current.ids).toContain(
+      cloudNotificationFeedId("cloud-failure"),
+    );
+    expect(result.current.ids).toContain(hostFeedId("local-failure"));
   });
 
   it("keeps the cloud count through a brief reconnect while the host serves a row the cloud no longer holds", () => {
@@ -1408,6 +1459,9 @@ describe("useNotificationBellState", () => {
     __resetAppLocalNotificationsStoreForTests();
     __resetNotificationsStoreForTests();
     window.localStorage.clear();
+    useSettingsStore.setState({
+      notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+    });
   });
 
   afterEach(() => {
@@ -1449,8 +1503,8 @@ describe("useNotificationBellState", () => {
     act(() => {
       useNotificationsStore.getState().markAsRead("invite");
     });
-    // The comment is still unread: activity, not attention.
-    expect(result.current).toEqual({ kind: "quietDot" });
+    // Info is off on a computer by default, so the remaining comment lights nothing.
+    expect(result.current).toEqual({ kind: "clear" });
   });
 
   it("adds an unread task invitation to the cloud's attention in cloud mode", () => {
@@ -1495,6 +1549,106 @@ describe("useNotificationBellState", () => {
 
     const { result } = renderHook(() => useNotificationBellState());
     expect(result.current).toEqual({ kind: "quietDot" });
+  });
+
+  it("counts only enabled host severities without changing the listed unread count", () => {
+    applyHostSnapshot(
+      [hostFailure("failure", 10, null)],
+      severitySummary({
+        info: { unread: 0, attention: 0 },
+        needs_action: { unread: 0, attention: 0 },
+        failure: { unread: 1, attention: 1 },
+        done: { unread: 0, attention: 0 },
+      }),
+    );
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, failure: false },
+    });
+
+    const { result } = renderHook(() => ({
+      bell: useNotificationBellState(),
+      unread: useMergedNotificationUnreadCount(),
+      ids: useMergedNotificationIds(),
+    }));
+    expect(result.current.bell).toEqual({ kind: "clear" });
+    expect(result.current.ids).toContain(hostFeedId("failure"));
+    expect(useHostNotificationsStore.getState().byId.failure.readAt).toBeNull();
+    expect(result.current.unread).toBe(1);
+
+    act(() => {
+      useSettingsStore.setState({
+        notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+      });
+    });
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("uses aggregate host totals when the host summary has no severity breakdown", () => {
+    applyHostSnapshot([hostFailure("legacy-failure", 10, null)], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, failure: false },
+    });
+    const { result } = renderHook(() => useNotificationBellState());
+    expect(result.current).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("does not light an info-only unread feed until Info is enabled", () => {
+    applyHostSnapshot(
+      [{ ...hostDone("info", 10, null), severity: "info" }],
+      severitySummary({
+        info: { unread: 1, attention: 0 },
+        needs_action: { unread: 0, attention: 0 },
+        failure: { unread: 0, attention: 0 },
+        done: { unread: 0, attention: 0 },
+      }),
+    );
+    const { result } = renderHook(() => useNotificationBellState());
+    expect(result.current).toEqual({ kind: "clear" });
+    act(() => {
+      useSettingsStore.setState({
+        notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+      });
+    });
+    expect(result.current).toEqual({ kind: "quietDot" });
+  });
+
+  it("suppresses a bot answer's red count when Done is off", () => {
+    applyHostSnapshot(
+      [hostBotAnswer("answer-done", 10, null)],
+      severitySummary({
+        info: { unread: 0, attention: 0 },
+        needs_action: { unread: 0, attention: 0 },
+        failure: { unread: 0, attention: 0 },
+        done: { unread: 1, attention: 1 },
+      }),
+    );
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, done: false },
+    });
+    const { result } = renderHook(() => useNotificationBellState());
+    expect(result.current).toEqual({ kind: "clear" });
+  });
+
+  it("filters global invitation attention and informational dots by their severities", () => {
+    applyHostSnapshot([], { unreadCount: 0, attentionCount: 0 });
+    seedGlobal([invitedEntry("muted-invite", 20, null)]);
+    useSettingsStore.setState({
+      notificationNotify: {
+        ...DEFAULT_NOTIFICATION_NOTIFY,
+        needs_action: false,
+      },
+    });
+    const inviteBell = renderHook(() => useNotificationBellState());
+    expect(inviteBell.result.current).toEqual({ kind: "clear" });
+    inviteBell.unmount();
+
+    __resetNotificationsStoreForTests();
+    seedGlobal([globalEntry("muted-info", 21, null)]);
+    const infoBell = renderHook(() => useNotificationBellState());
+    expect(infoBell.result.current).toEqual({ kind: "clear" });
   });
 
   it("returns clear when host summary is exact and every source is fully read", () => {

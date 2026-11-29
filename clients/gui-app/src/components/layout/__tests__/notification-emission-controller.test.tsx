@@ -13,6 +13,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -22,7 +23,10 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { NotificationEmissionController } from "@/components/layout/bridges/notification-emission-controller";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
-import { doubleFor } from "@/components/settings/panels/__tests__/push-permission-double";
+import {
+  doubleFor,
+  type PushPermissionDouble,
+} from "@/components/settings/panels/__tests__/push-permission-double";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -37,6 +41,7 @@ import {
 } from "@/stores/notifications/app-local-notifications-store";
 import type { HostNotificationEntry } from "@traycer/protocol/host/notifications/contracts";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
+import { useNotificationBellState } from "@/stores/notifications/merged-notifications";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { appLocalNotificationsKey } from "@/lib/persist";
 import {
@@ -1227,6 +1232,8 @@ describe("NotificationEmissionController", () => {
     interface PhoneRig {
       readonly show: Mock<IRunnerHost["notifications"]["show"]>;
       readonly queryClient: QueryClient;
+      readonly runnerHost: IRunnerHost;
+      readonly push: PushPermissionDouble;
     }
 
     async function renderPhone(options: {
@@ -1266,7 +1273,7 @@ describe("NotificationEmissionController", () => {
           ).not.toBeUndefined();
         });
       }
-      return { show, queryClient };
+      return { show, queryClient, runnerHost, push };
     }
 
     function arrive(id: string): void {
@@ -1330,6 +1337,53 @@ describe("NotificationEmissionController", () => {
 
       expect(show).toHaveBeenCalledOnce();
       expect(toastCalls).toHaveLength(1);
+    });
+
+    it("counts every kind until the phone's real Push mute read lands", async () => {
+      const { queryClient, runnerHost, push } = await renderPhone({
+        permission: "granted",
+        muted: ["failure"],
+        readsHeld: true,
+      });
+      act(() => {
+        useHostNotificationsStore.getState().applySnapshot({
+          attention: { entries: [], nextCursor: null },
+          recent: { entries: [], nextCursor: null },
+          summary: {
+            unreadCount: 1,
+            attentionCount: 1,
+            bySeverity: {
+              info: { unread: 0, attention: 0 },
+              needs_action: { unread: 0, attention: 0 },
+              failure: { unread: 1, attention: 1 },
+              done: { unread: 0, attention: 0 },
+            },
+          },
+        });
+      });
+      const wrapper = ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={runnerHost}>
+            {children}
+          </RunnerHostProvider>
+        </QueryClientProvider>
+      );
+      const { result } = renderHook(() => useNotificationBellState(), {
+        wrapper,
+      });
+      expect(result.current).toEqual({ kind: "attention", count: 1 });
+
+      await act(async () => {
+        push.releaseReads();
+        await waitFor(() => {
+          expect(
+            queryClient.getQueryData(
+              runnerQueryKeys.pushMutedSeverities("user-1"),
+            ),
+          ).toEqual(["failure"]);
+        });
+      });
+      expect(result.current).toEqual({ kind: "clear" });
     });
   });
 });
