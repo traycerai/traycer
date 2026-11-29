@@ -11,7 +11,6 @@ import {
   streamAuthRevalidatorModule,
   tabHostIdModule,
   runnerOpenExternalLinkModule,
-  tileRoleRunnerHostModule,
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
@@ -20,8 +19,6 @@ const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
   visible: true,
 }));
-
-vi.mock("@/providers/use-runner-host", () => tileRoleRunnerHostModule());
 
 vi.mock("@/hooks/runner/use-open-external-link-mutation", () =>
   runnerOpenExternalLinkModule(),

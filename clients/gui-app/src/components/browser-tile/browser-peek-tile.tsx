@@ -173,14 +173,14 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
   const sessionProfile =
     browserSessions?.items.find((item) => item.sessionId === node.sessionId)
       ?.profile ?? "primary";
-  const { image, navState, armedEpoch, dialog, readOnly } = session;
+  const { image, navState, armedEpoch, dialog } = session;
   const viewport = useBrowserViewport({
     hostId: node.hostId,
     sessionId: node.sessionId,
     tabId: node.tabId,
     instanceId: node.instanceId,
     visible,
-    disabled: client === null || readOnly,
+    disabled: client === null,
     pageZoom: 1,
     native: false,
     registrationId: null,
@@ -229,10 +229,7 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
     profile: sessionProfile,
     navState,
     initialUrl: node.initialUrl,
-    // A `viewer` subscription is refused every nav frame too (H07's
-    // `viewer-passive` list is the whole client-frame set), so the toolbar
-    // reads as the read-only chrome it is instead of silently dropping clicks.
-    disabled: readOnly || client === null,
+    disabled: client === null,
     onNavigateUrl: (url) => {
       // A sandbox's browser is not sent a URL carrying a sign-in.
       const refusal = credentialedUrlRefusal(hostEntry, url);
@@ -265,11 +262,9 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
       chrome.onAddressFocusChange(focused);
     },
   };
-  // The start page is a launcher - pure navigation, which a viewer cannot do.
-  const showStartPage =
-    !readOnly && chrome.controller.url === DEFAULT_BROWSER_TILE_URL;
+  const showStartPage = chrome.controller.url === DEFAULT_BROWSER_TILE_URL;
   useBrowserAddressShortcut({
-    enabled: visible && !readOnly && !chrome.controller.disabled,
+    enabled: visible && !chrome.controller.disabled,
     tileRef,
     focusAddress: chrome.controller.focusAddress,
   });
@@ -287,7 +282,6 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
         <BrowserTileToolbarCompact
           controller={controller}
           loading={navState.loading}
-          readOnly={readOnly}
         />
       ) : (
         <ScreencastPeekChromeBar
@@ -301,7 +295,6 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
           }}
           loading={navState.loading}
           armed={armedEpoch !== null}
-          readOnly={readOnly}
           status={status}
           onRelease={session.disarm}
         />
@@ -343,12 +336,7 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
   );
 }
 
-/**
- * The pixels and everything that reaches them. A `viewer` subscription gets
- * the pixels alone (H12): the host refuses its every claim and input frame,
- * so an overlay button and an IME input here would be controls that start a
- * gesture nothing finishes - which is what reads as a broken tab.
- */
+/** The pixels and everything that reaches them. */
 function ScreencastPeekSurface(props: {
   readonly session: ScreencastSession;
   readonly overlay: string | null;
@@ -357,37 +345,6 @@ function ScreencastPeekSurface(props: {
   const session = props.session;
   const { overlayButtonRef, imeInputRef } = session.refs;
   const frameSize = session.frameSize;
-  const pixels = (
-    <>
-      <ScreencastSurface session={session} />
-      {props.overlay === null ? null : (
-        <div className="pointer-events-none absolute inset-x-3 bottom-3 rounded border border-border bg-popover/95 px-3 py-2 text-ui-sm text-popover-foreground shadow-sm">
-          {props.overlay}
-        </div>
-      )}
-      {import.meta.env.DEV && frameSize !== null ? (
-        <div className="pointer-events-none absolute left-3 top-3 rounded-sm bg-background/80 px-2 py-1 font-mono text-ui-xs text-muted-foreground">
-          {frameSize.width} x {frameSize.height}
-        </div>
-      ) : null}
-    </>
-  );
-
-  if (session.readOnly) {
-    return (
-      // `role="img"`: the `<img alt>` underneath is hidden while the video
-      // plane paints, so the surface itself has to carry the label.
-      <div
-        role="img"
-        aria-label="Browser screencast, view only"
-        data-testid="browser-screencast-view"
-        data-history-gesture-owner=""
-        className={SCREENCAST_SURFACE_CLASS}
-      >
-        {pixels}
-      </div>
-    );
-  }
   return (
     <>
       <button
@@ -399,7 +356,17 @@ function ScreencastPeekSurface(props: {
         data-history-gesture-owner=""
         {...session.overlayHandlers}
       >
-        {pixels}
+        <ScreencastSurface session={session} />
+        {props.overlay === null ? null : (
+          <div className="pointer-events-none absolute inset-x-3 bottom-3 rounded border border-border bg-popover/95 px-3 py-2 text-ui-sm text-popover-foreground shadow-sm">
+            {props.overlay}
+          </div>
+        )}
+        {import.meta.env.DEV && frameSize !== null ? (
+          <div className="pointer-events-none absolute left-3 top-3 rounded-sm bg-background/80 px-2 py-1 font-mono text-ui-xs text-muted-foreground">
+            {frameSize.width} x {frameSize.height}
+          </div>
+        ) : null}
       </button>
       <input
         ref={imeInputRef}
@@ -426,7 +393,6 @@ function ScreencastPeekChromeBar(props: {
   readonly pictureInPicture: BrowserPictureInPictureControl;
   readonly loading: boolean;
   readonly armed: boolean;
-  readonly readOnly: boolean;
   readonly status: BrowserPeekStatus;
   readonly onRelease: () => void;
 }) {
@@ -441,7 +407,6 @@ function ScreencastPeekChromeBar(props: {
           />
         </div>
         <div className="flex shrink-0 items-center gap-2 pr-2">
-          {props.readOnly ? <Badge variant="outline">View only</Badge> : null}
           {props.armed ? (
             <div className="flex shrink-0 items-center gap-1">
               <Badge variant="outline">Controlling</Badge>

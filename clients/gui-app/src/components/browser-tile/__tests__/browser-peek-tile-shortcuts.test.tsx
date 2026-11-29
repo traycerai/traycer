@@ -22,7 +22,6 @@ import {
   streamAuthRevalidatorModule,
   tabHostIdModule,
   runnerOpenExternalLinkModule,
-  tileRoleRunnerHostModule,
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import {
@@ -32,14 +31,6 @@ import {
 import { isMac } from "@/lib/keybindings/platform";
 import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
-// Imported after the fixture above, not just textually but in evaluation
-// order: `KeybindingProvider`'s module graph reaches the real
-// `@/providers/use-runner-host` (through `host-runtime-provider.tsx`), which
-// this file's `vi.mock` intercepts with a factory that calls
-// `tileRoleRunnerHostModule()`. That factory only runs the first time
-// something actually imports the mocked specifier - if this import ran
-// earlier than the fixture import above, it would trigger the factory before
-// `tileRoleRunnerHostModule` was initialized and crash with a TDZ error.
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import type { KeybindingRouterSource } from "@/lib/keybindings/router-adapter";
 
@@ -78,8 +69,6 @@ const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
   visible: true,
 }));
-
-vi.mock("@/providers/use-runner-host", () => tileRoleRunnerHostModule());
 
 vi.mock("@/hooks/runner/use-open-external-link-mutation", () =>
   runnerOpenExternalLinkModule(),

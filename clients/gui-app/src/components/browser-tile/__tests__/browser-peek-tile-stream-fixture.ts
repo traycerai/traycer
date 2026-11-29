@@ -99,23 +99,9 @@ export function hostStreamClientForModule(hookState: PeekHookState): {
 }
 
 /**
- * The `tile` control tier. `screencastRoleForShell` reads `browserView` off
- * the runner host and a bare test tree has no `RunnerHostProvider` at all, so
- * without this a peek suite renders the read-only `viewer` presentation (H12)
- * and there is no arm affordance left to drive.
- */
-export function tileRoleRunnerHostModule(): {
-  useRunnerHostOrNull: () => { browserView: object };
-} {
-  return { useRunnerHostOrNull: () => ({ browserView: {} }) };
-}
-
-/**
- * The runner bridge behind the toolbar's "open in default browser" affordance,
- * which only renders once a runner host exists - so it is exactly the suites
- * that declare the `tile` role above that need it. Stubbed rather than
- * provided, because the real hook is a react-query mutation and these trees
- * carry no `QueryClientProvider`.
+ * Stub for `useRunnerOpenExternalLink`. The real hook is a react-query
+ * mutation, and a peek tree that reaches it has no host wiring for that
+ * mutation.
  */
 export function runnerOpenExternalLinkModule(): {
   useRunnerOpenExternalLink: () => {
