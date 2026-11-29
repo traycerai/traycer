@@ -17,7 +17,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { useContext, type ReactNode } from "react";
+import { useContext, useEffect, type ReactNode } from "react";
 import {
   defaultScheduler,
   notifyManager,
@@ -27,6 +27,20 @@ import {
 } from "@tanstack/react-query";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import { ChatFindHighlighter } from "@/components/chat/chat-find-highlighter";
+import { ChatTimeline } from "@/components/chat/chat-timeline";
+import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import {
+  installLegendListTestClock,
+  installLegendListViewportMetrics,
+  restoreLegendListTestClock,
+  settleLegendList,
+} from "@/components/chat/__tests__/legend-list-test-environment";
+import {
+  transcriptListRows,
+  type TranscriptListRow,
+} from "@/stores/chats/transcript-list-rows";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
@@ -118,6 +132,9 @@ const state = vi.hoisted(() => ({
     readonly environmentId: string;
     readonly os: "linux";
   } | null,
+  // Non-null: `useChatSandboxTarget` is the real hook reading this list.
+  listedSandboxes: null as SandboxSummary[] | null,
+  offerRenders: 0,
   sandboxState: "none" as "none" | "released",
   versionRead: null as SandboxSetupProposalRead | null,
   originClient: {},
@@ -282,10 +299,29 @@ vi.mock(
       >();
     return {
       ...actual,
-      useChatSandboxTarget: () => state.chatTarget,
+      useChatSandboxTarget: (
+        ...args: Parameters<typeof actual.useChatSandboxTarget>
+      ) =>
+        state.listedSandboxes === null
+          ? state.chatTarget
+          : actual.useChatSandboxTarget(...args),
     };
   },
 );
+
+vi.mock("../sandbox-setup-offer", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../sandbox-setup-offer")>();
+  function CountedSandboxSetupOffer(
+    props: Parameters<typeof actual.SandboxSetupOffer>[0],
+  ) {
+    useEffect(() => {
+      state.offerRenders += 1;
+    });
+    return <actual.SandboxSetupOffer {...props} />;
+  }
+  return { ...actual, SandboxSetupOffer: CountedSandboxSetupOffer };
+});
 
 vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-actions", () => ({
   useDeclineSandboxSetup: () => ({
@@ -415,6 +451,11 @@ function makeSetupAuth() {
   };
   return {
     environmentCloud: () => cloud,
+    listSandboxes: () =>
+      Promise.resolve({
+        kind: "ok" as const,
+        response: { sandboxes: state.listedSandboxes ?? [] },
+      }),
     listSandboxSetupBuilds: (_environmentId: string) => {
       state.buildListReads.push(_environmentId);
       return Promise.resolve({
@@ -458,6 +499,15 @@ function transcriptTree(
   chatId: string,
   queryClient: QueryClient,
 ) {
+  return transcriptTreeOf(canAct, chatId, queryClient, <TranscriptCards />);
+}
+
+function transcriptTreeOf(
+  canAct: boolean,
+  chatId: string,
+  queryClient: QueryClient,
+  children: ReactNode,
+) {
   return (
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>
@@ -470,7 +520,7 @@ function transcriptTree(
             canAct={canAct}
             worktreeBinding={null}
           >
-            <TranscriptCards />
+            {children}
           </SandboxSetupTaskTranscript>
         </TabHostContext.Provider>
       </QueryClientProvider>
@@ -525,6 +575,8 @@ beforeEach(() => {
     });
   }
   state.recordMutations.length = 0;
+  state.listedSandboxes = null;
+  state.offerRenders = 0;
   state.streamSupport = "supported";
   state.chatTarget = {
     environmentId: sandboxSetupEnvironmentId,
@@ -1005,6 +1057,90 @@ describe("sandbox setup task transcript projection", () => {
     expect(screen.queryByText("Could not load setup.")).toBeNull();
     expect(screen.getByRole("button", { name: "Set up" })).toBeTruthy();
     client.clear();
+  });
+
+  it("leaves the cards and every unchanged timeline row unrendered when the tile re-renders for a streamed delta", async () => {
+    // The list's fake clock would hold the query observers' timer-scheduled
+    // notifications back; run them inline.
+    notifyManager.setScheduler((callback) => callback());
+    onTestFinished(() => {
+      notifyManager.setScheduler(defaultScheduler);
+    });
+    installLegendListViewportMetrics();
+    installLegendListTestClock();
+    onTestFinished(restoreLegendListTestClock);
+    state.listedSandboxes = [
+      sandboxSummaryFixture({
+        hostId: "task-host",
+        environmentId: sandboxSetupEnvironmentId,
+        os: "linux",
+      }),
+    ];
+    const queryClient = makeQueryClient();
+    const rowRenders = new Map<string, number>();
+    const messageAt = (index: number, text: string) => ({
+      ...makeMessageAt(index, "user", index * 10),
+      content: text,
+    });
+    const rowsOf = (streamingText: string) =>
+      transcriptListRows({
+        window: null,
+        rendered: [
+          messageAt(1, "First row"),
+          messageAt(2, "Second row"),
+          messageAt(3, streamingText),
+        ],
+        splitLongTurns: true,
+      });
+    const backgroundToolBlockIds = new Set<string>();
+    const listRef = { current: null };
+    const getMessageActions = (message: { readonly id: string }) => {
+      rowRenders.set(message.id, (rowRenders.get(message.id) ?? 0) + 1);
+      return null;
+    };
+    // The tile hands the timeline a new element and a rebuilt row list per
+    // delta; the rows before the streaming one keep their objects.
+    const tile = (rows: readonly TranscriptListRow[]) =>
+      transcriptTreeOf(
+        true,
+        "creator-chat",
+        queryClient,
+        <div style={{ height: 700, width: 800 }}>
+          <ChatTimeline
+            rows={rows}
+            taskTitle="Test transcript"
+            backgroundToolBlockIds={backgroundToolBlockIds}
+            getMessageActions={getMessageActions}
+            nextStepActions={null}
+            listRef={listRef}
+            isTranscriptWindowInvalidated={false}
+            className="h-full"
+          />
+        </div>,
+      );
+    const before = rowsOf("Streaming");
+    const sessionReady = nextSession();
+    const view = render(tile(before));
+    const session = await sessionReady;
+    act(() => session.emit(sandboxSetupTaskFrames.offer));
+    expect(await screen.findByRole("button", { name: "Set up" })).toBeTruthy();
+    await settleLegendList();
+    const cardsRendered = state.offerRenders;
+    const rowsRendered = new Map(rowRenders);
+    expect(cardsRendered).toBeGreaterThan(0);
+    expect(rowsRendered.size).toBe(3);
+
+    const after = [...before.slice(0, 2), ...rowsOf("Streaming more").slice(2)];
+    act(() => {
+      view.rerender(tile(after));
+    });
+    await settleLegendList();
+
+    expect(screen.getByText("Streaming more")).toBeTruthy();
+    expect(state.offerRenders).toBe(cardsRendered);
+    expect(rowRenders.get("message-1")).toBe(rowsRendered.get("message-1"));
+    expect(rowRenders.get("message-2")).toBe(rowsRendered.get("message-2"));
+    queryClient.clear();
   });
 });
 

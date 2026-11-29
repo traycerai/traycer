@@ -79,16 +79,18 @@ export function setupTranscriptLayout(
     );
   return {
     setup,
-    cardsAt:
-      cards === null || coldWorktree
-        ? null
-        : worktree === undefined
-          ? { kind: "header" }
-          : { kind: "row", rowKey: worktree.key },
+    cardsAt: cards === null || coldWorktree ? null : cardsPlace(worktree),
     failedRepositories: failedSetupRepositories(worktree, binding),
     worktreeKey: worktree?.key ?? (coldWorktree ? lastWorktreeKey : null),
     ...placeToolSwitches(rows, toolSwitches),
   };
+}
+
+function cardsPlace(
+  worktree: TranscriptListRow | undefined,
+): NonNullable<SetupTranscriptLayout["cardsAt"]> {
+  if (worktree === undefined) return { kind: "header" };
+  return { kind: "row", rowKey: worktree.key };
 }
 
 /**
@@ -103,18 +105,37 @@ export function sameSetupTranscriptLayout(
   return (
     held.setup === next.setup &&
     held.worktreeKey === next.worktreeKey &&
-    held.cardsAt?.kind === next.cardsAt?.kind &&
-    (held.cardsAt?.kind !== "row" ||
-      next.cardsAt?.kind !== "row" ||
-      held.cardsAt.rowKey === next.cardsAt.rowKey) &&
-    held.failedRepositories.size === next.failedRepositories.size &&
-    [...held.failedRepositories].every((repo) =>
-      next.failedRepositories.has(repo),
-    ) &&
+    sameCardsPlace(held.cardsAt, next.cardsAt) &&
+    sameRepositories(held.failedRepositories, next.failedRepositories) &&
     sameSwitches(held.footer, next.footer) &&
-    held.beforeRows.size === next.beforeRows.size &&
-    [...held.beforeRows].every(([rowKey, switches]) => {
-      const other = next.beforeRows.get(rowKey);
+    sameBeforeRows(held.beforeRows, next.beforeRows)
+  );
+}
+
+function sameCardsPlace(
+  a: SetupTranscriptLayout["cardsAt"],
+  b: SetupTranscriptLayout["cardsAt"],
+): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.kind === "header" || b.kind === "header") return a.kind === b.kind;
+  return a.rowKey === b.rowKey;
+}
+
+function sameRepositories(
+  a: ReadonlySet<string>,
+  b: ReadonlySet<string>,
+): boolean {
+  return a.size === b.size && [...a].every((repo) => b.has(repo));
+}
+
+function sameBeforeRows(
+  a: SetupTranscriptLayout["beforeRows"],
+  b: SetupTranscriptLayout["beforeRows"],
+): boolean {
+  return (
+    a.size === b.size &&
+    [...a].every(([rowKey, switches]) => {
+      const other = b.get(rowKey);
       return other !== undefined && sameSwitches(switches, other);
     })
   );

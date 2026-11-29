@@ -31,41 +31,48 @@ const SANDBOX_SETUP_POLL_MS = 5_000;
 const SANDBOX_SETUP_BACKOFF_CAP_MS = 60_000;
 
 /**
+ * Each setup query's `errorUpdateCount` as of its last good fetch, so the
+ * interval can tell how many fetches have failed since. The query's state
+ * keeps no such count, and every mount shares the one Query object.
+ */
+const errorCountAtLastAnswer = new WeakMap<object, number>();
+
+/**
  * The interval of every setup read that polls, from the query's state alone.
  * A held answer that says setup is not there for this read (`notThere`): no
  * interval, whatever the last fetch did. A failed last fetch, whatever the
- * failure: a delay that doubles from 5 s up to 60 s for as long as it keeps
- * failing, so every failure recovers on its own within a minute of the
- * service answering again; with no answer ever the streak is the error
- * count, and with a held answer it is half the time since that answer, so
- * the gaps grow about ×1.5 when it began failing while polling, and the
- * first is the full 60 s after a long quiet answer. A success resets it.
- * Otherwise every 5 s while `stillWantsReading` says so. Mount and window
- * focus read again in every case. The reads take no query retry: the
- * backoff is their retry, so one fetch is one request.
+ * failure, and whether or not an answer is held: 5 s, doubling for each
+ * further failed fetch in the streak up to 60 s, so every failure recovers
+ * on its own within a minute of the service answering again. A good fetch
+ * ends the streak. Otherwise every 5 s while `stillWantsReading` says so.
+ * Mount and window focus read again in every case. A fetch is a request and
+ * the app's one query retry, so the error shows only after both failed.
  */
 function sandboxSetupReadInterval<Answer>(
   query: {
     readonly state: {
       readonly data: Answer | undefined;
-      readonly dataUpdatedAt: number;
       readonly error: unknown;
       readonly errorUpdateCount: number;
-      readonly errorUpdatedAt: number;
     };
   },
   notThere: (answer: Answer) => boolean,
   stillWantsReading: (answer: Answer) => boolean,
 ): number | false {
-  const { data, error } = query.state;
+  const { data, error, errorUpdateCount } = query.state;
+  // An observer reads its interval on every update of the query, so a good
+  // fetch is recorded before the next one can fail. Only a held answer marks
+  // one: with none, a refetch clears `error` before it has answered, and no
+  // fetch has been good since the query was made or reset.
+  if (data !== undefined && error === null)
+    errorCountAtLastAnswer.set(query, errorUpdateCount);
   if (data !== undefined && notThere(data)) return false;
   if (error !== null) {
-    const delay =
-      data === undefined
-        ? SANDBOX_SETUP_POLL_MS * 2 ** (query.state.errorUpdateCount - 1)
-        : (query.state.errorUpdatedAt - query.state.dataUpdatedAt) / 2;
+    const answeredAt =
+      data === undefined ? 0 : (errorCountAtLastAnswer.get(query) ?? 0);
+    const streak = errorUpdateCount - answeredAt;
     return Math.min(
-      Math.max(delay, SANDBOX_SETUP_POLL_MS),
+      SANDBOX_SETUP_POLL_MS * 2 ** (streak - 1),
       SANDBOX_SETUP_BACKOFF_CAP_MS,
     );
   }
@@ -107,7 +114,6 @@ export function useSandboxSetupSettings(target: SandboxSetupTarget | null) {
           isSandboxSetupOn,
         ),
       refetchOnWindowFocus: true,
-      retry: false,
     }),
   );
 }
@@ -143,7 +149,6 @@ export function useSandboxSetupBuilds(
           () => enabled,
         ),
       refetchOnWindowFocus: true,
-      retry: false,
     }),
   );
 }
@@ -233,7 +238,6 @@ export function useSandboxSetupVersion(
             (read.version.state === "ready" || read.version.state === "sent"),
         ),
       refetchOnWindowFocus: true,
-      retry: false,
     }),
   );
 }
@@ -275,7 +279,6 @@ export function useSandboxSetupDecline(
           () => false,
         ),
       refetchOnWindowFocus: true,
-      retry: false,
     }),
   );
 }
@@ -288,8 +291,16 @@ export function useChatSandboxTarget(
   const list = useQuery(
     sandboxListQueryOptions(auth, userId, reads && visible),
   );
-  if (!visible) return null;
-  const sandbox = list.data?.sandboxes.find((row) => row.hostId === hostId);
-  if (sandbox === undefined || sandbox.environmentId === null) return null;
-  return { environmentId: sandbox.environmentId, os: sandbox.os };
+  const sandbox = visible
+    ? list.data?.sandboxes.find((row) => row.hostId === hostId)
+    : undefined;
+  const environmentId = sandbox?.environmentId ?? null;
+  const os = sandbox?.os ?? null;
+  // The tile re-renders on every streamed delta; the target keeps its
+  // identity so the setup answer, and the transcript built from it, do too.
+  return useMemo(
+    () =>
+      environmentId === null || os === null ? null : { environmentId, os },
+    [environmentId, os],
+  );
 }

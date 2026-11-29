@@ -2473,7 +2473,7 @@ function setupBuild(input: {
 }
 
 describe("sandbox setup Settings through failed checks", () => {
-  /** Runs the app's real query defaults (60 s stale) on fake time; the setup reads take no retry. */
+  /** Runs the app's real query defaults (one retry, 60 s stale) on fake time. */
   function appClientOnFakeTime(): QueryClient {
     vi.useFakeTimers();
     onTestFinished(() => {
@@ -2489,9 +2489,10 @@ describe("sandbox setup Settings through failed checks", () => {
       await act(() => vi.advanceTimersByTimeAsync(10));
   }
 
-  /** One 5 s poll, which fails. */
-  async function oneFailedPoll(): Promise<void> {
+  /** One 5 s poll and its retry, both failing. */
+  async function failedPollAndRetry(): Promise<void> {
     await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
   }
 
   /** Every Settings request for the Linux target, the poll's own reads. */
@@ -2506,6 +2507,8 @@ describe("sandbox setup Settings through failed checks", () => {
    * The whole second, counted from now on the fake clock, at which each
    * request past the first `seen` that `count` reports is sent, over a window
    * of `seconds`. A render sends its first read at second 0, before this runs.
+   * A fetch is a request plus the app's one query retry about a second later,
+   * so a failing fetch shows as two requests 1 s apart.
    */
   async function requestSeconds(
     count: () => number,
@@ -2535,7 +2538,7 @@ describe("sandbox setup Settings through failed checks", () => {
   }
 
   it.each(["settings", "builds"] as const)(
-    "keeps the section and an open script editor's unsaved text through two failed %s polls",
+    "keeps the section and an open script editor's unsaved text through one failed %s poll and its retry",
     async (failing) => {
       editableSettings();
       const client = appClientOnFakeTime();
@@ -2553,7 +2556,7 @@ describe("sandbox setup Settings through failed checks", () => {
           body: { statusCode: 500 },
         });
       else state.buildsReply = "no-response";
-      await oneFailedPoll();
+      await failedPollAndRetry();
 
       const error = screen.getByText("Could not load setup.");
       // The open dialog hides the page behind it from the accessibility tree.
@@ -2574,7 +2577,7 @@ describe("sandbox setup Settings through failed checks", () => {
     },
   );
 
-  it("keeps an open review through two failed Settings polls", async () => {
+  it("keeps an open review through one failed Settings poll and its retry", async () => {
     state.accountResponses.set("version", {
       status: 200,
       body: contentProposal("sent"),
@@ -2590,7 +2593,7 @@ describe("sandbox setup Settings through failed checks", () => {
       status: 500,
       body: { statusCode: 500 },
     });
-    await oneFailedPoll();
+    await failedPollAndRetry();
 
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(
@@ -2615,19 +2618,21 @@ describe("sandbox setup Settings through failed checks", () => {
       { environmentId, os: "linux" },
     );
 
-    // One fetch is one request. With no answer ever, the gaps are
-    // 5 * 2 ** (errors - 1) s capped at 60 s: requests at 0, 5, 15 (5 + 10),
-    // 35 (15 + 20), 75 (35 + 40) and 135 (75 + 60, the capped gap).
-    expect(await requestSeconds(linuxSettingsRequests, 0, 135)).toEqual([
-      0, 5, 15, 35, 75, 135,
+    // The app's client retries once, a second after a failure, so a fetch is
+    // two requests 1 s apart and its gap counts from the retry's end. With no
+    // answer ever, the gaps are 5 * 2 ** (errors - 1) s capped at 60 s: the
+    // fetches start at 0, 6 (1 + 5), 17 (7 + 10), 38 (18 + 20), 79 (39 + 40)
+    // and 140 (80 + 60), so 120 s hold five fetches, ten requests.
+    expect(await requestSeconds(linuxSettingsRequests, 0, 120)).toEqual([
+      0, 1, 6, 7, 17, 18, 38, 39, 79, 80,
     ]);
-    expect(client.getQueryState(linuxSettings)?.errorUpdateCount).toBe(6);
+    expect(client.getQueryState(linuxSettings)?.errorUpdateCount).toBe(5);
     expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
     expect(screen.queryByText("Could not load setup.")).toBeNull();
 
-    // The service answers again before the next fetch, due at 195.
+    // The service answers again before the next fetch, which is not yet due.
     state.accountResponses.delete("settings");
-    await act(() => vi.advanceTimersByTimeAsync(59_000));
+    await act(() => vi.advanceTimersByTimeAsync(19_000));
     expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(2_000));
     await settle();
@@ -2676,7 +2681,8 @@ describe("sandbox setup Settings through failed checks", () => {
     });
     const client = appClientOnFakeTime();
     renderOffer(client, 4);
-    await act(() => vi.advanceTimersByTimeAsync(0));
+    // The first read and its single retry.
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
     expect(screen.getByText("Could not load setup.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
 
@@ -2712,8 +2718,8 @@ describe("sandbox setup Settings through failed checks", () => {
       else renderStampedProposal(client);
 
       // A coded 404 is a failure with no answer held, so it backs off like
-      // any other: requests at 0, 5 and 15, where a 5 s poll would also send
-      // at 10 and 20 within 20 s.
+      // any other: fetches at 0, 6 and 17 (two requests each, 1 s apart),
+      // where a 5 s poll would also send at 12, 13, 18 and 19 within 20 s.
       expect(
         await requestSeconds(
           operation === "settings"
@@ -2725,7 +2731,7 @@ describe("sandbox setup Settings through failed checks", () => {
           0,
           20,
         ),
-      ).toEqual([0, 5, 15]);
+      ).toEqual([0, 1, 6, 7, 17, 18]);
       expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
       expect(screen.queryByText("Could not load setup.")).toBeNull();
       client.clear();
@@ -2751,11 +2757,11 @@ describe("sandbox setup Settings through failed checks", () => {
       focusManager.setFocused(false);
       focusManager.setFocused(true);
     });
-    await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(linuxSettingsRequests()).toBe(2);
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(linuxSettingsRequests()).toBe(3);
 
     // The held answer says off, so the failed read does not start an interval.
-    expect(await requestSeconds(linuxSettingsRequests, 2, 300)).toEqual([]);
+    expect(await requestSeconds(linuxSettingsRequests, 3, 300)).toEqual([]);
     expect(screen.queryByText("Could not load setup.")).toBeNull();
     client.clear();
   });
@@ -2778,16 +2784,18 @@ describe("sandbox setup Settings through failed checks", () => {
       status: 200,
       body: { ...ready, version: { ...ready.version, state: "merged" } },
     });
-    // The answer was held at 0 and a poll fails from 5 s. With an answer
-    // held, the gap is half the time since it: 2.5 s raised to 5 s, so 10;
-    // then 5 s, so 15; then 7.5 s, so 22.5 (second 23). The gaps grow about
-    // x1.5, an approximation of the doubling a failure with no answer gets.
-    expect(await requestSeconds(versionReads, 1, 30)).toEqual([5, 10, 15, 23]);
+    // The answer was held at 0, and the same rule holds with it as without:
+    // a poll fails at 5 (retry at 6), then the gaps from each failed fetch
+    // double, 5 s (fetch at 11), 10 s (22) and 20 s (43).
+    expect(await requestSeconds(versionReads, 1, 45)).toEqual([
+      5, 6, 11, 12, 22, 23, 43, 44,
+    ]);
     expect(stampedDrawing()).toBe("card");
     expect(screen.getAllByText("Could not load setup.")).toHaveLength(1);
 
+    // The next fetch is due at 84 (44 + 40).
     state.accountResponses.set("version", { status: 200, body: ready });
-    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    await act(() => vi.advanceTimersByTimeAsync(40_000));
     expect(screen.queryByText("Could not load setup.")).toBeNull();
     expect(stampedDrawing()).toBe("card");
     client.clear();
@@ -2803,16 +2811,14 @@ describe("sandbox setup Settings through failed checks", () => {
       status: 200,
       body: { setup: { enabled: "yes" } },
     });
-    // Held at 0, failing from 5 s: gaps of half the answer's age, 5 s at
-    // least, so 5, 10, 15 and 22.5 (second 23), growing about x1.5.
     expect(
-      await requestSeconds(linuxSettingsRequests, linuxSettingsRequests(), 30),
-    ).toEqual([5, 10, 15, 23]);
+      await requestSeconds(linuxSettingsRequests, linuxSettingsRequests(), 45),
+    ).toEqual([5, 6, 11, 12, 22, 23, 43, 44]);
     expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
     expect(screen.getByText("Could not load setup.")).toBeTruthy();
 
     state.accountResponses.delete("settings");
-    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    await act(() => vi.advanceTimersByTimeAsync(40_000));
     expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
     expect(screen.queryByText("Could not load setup.")).toBeNull();
     client.clear();
@@ -2828,7 +2834,7 @@ describe("sandbox setup Settings through failed checks", () => {
       status: 403,
       body: { statusCode: 403, code: "setup_person_required" },
     });
-    await oneFailedPoll();
+    await failedPollAndRetry();
     expect(screen.getByText("Could not load setup.")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
 
@@ -2848,14 +2854,14 @@ describe("sandbox setup Settings through failed checks", () => {
     const builds = () => state.buildListCalls.length;
 
     state.buildsReply = "unavailable";
-    // Held at 0, failing from 5 s: the held-answer gaps grow about x1.5, so
-    // the requests are at 5, 10, 15 and 22.5 (second 23).
-    expect(await requestSeconds(builds, builds(), 30)).toEqual([5, 10, 15, 23]);
+    expect(await requestSeconds(builds, builds(), 45)).toEqual([
+      5, 6, 11, 12, 22, 23, 43, 44,
+    ]);
     expect(screen.getByText("Could not load setup.")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
 
     state.buildsReply = "ok";
-    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    await act(() => vi.advanceTimersByTimeAsync(40_000));
     expect(screen.queryByText("Could not load setup.")).toBeNull();
     client.clear();
   });
@@ -2871,15 +2877,15 @@ describe("sandbox setup Settings through failed checks", () => {
     const declineReads = () =>
       state.accountCalls.filter((call) => call.operation === "read-decline")
         .length;
-    // No answer ever, whatever the refusal: requests at 0 and 5.
-    expect(await requestSeconds(declineReads, 0, 10)).toEqual([0, 5]);
+    // No answer ever, whatever the refusal: fetches at 0 and 6.
+    expect(await requestSeconds(declineReads, 0, 10)).toEqual([0, 1, 6, 7]);
     expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
 
-    // The next fetch is at 15; it answers.
+    // The next fetch is at 17; it answers.
     state.accountResponses.set("read-decline", offerReply(4, false));
     await act(() => vi.advanceTimersByTimeAsync(7_000));
     await settle();
-    expect(declineReads()).toBe(3);
+    expect(declineReads()).toBe(5);
     expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
 
     // An answered decline read is never polled; focus reads it once stale.
@@ -2889,11 +2895,11 @@ describe("sandbox setup Settings through failed checks", () => {
       focusManager.setFocused(true);
     });
     await settle();
-    expect(declineReads()).toBe(4);
+    expect(declineReads()).toBe(6);
     client.clear();
   });
 
-  it("reads a decline read that fails after a long quiet answer 60 s later, and recovers within a minute of the service answering, with no focus", async () => {
+  it("reads a failed decline read 5 s after its failure, not after the answer's age, when it fails on focus after a long quiet answer, then recovers with no focus", async () => {
     state.fixOpenerAvailable = true;
     state.accountResponses.set("read-decline", offerReply(4, false));
     const client = appClientOnFakeTime();
@@ -2905,9 +2911,7 @@ describe("sandbox setup Settings through failed checks", () => {
     expect(declineReads()).toBe(1);
     expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
 
-    // An answered decline read does not poll, so 30 quiet minutes send
-    // nothing; the failed read on focus after them comes half an hour after
-    // the answer, so the held-answer gap is the 60 s cap, not 5 s.
+    // An answered decline read is not polled, so half an hour sends nothing.
     expect(await requestSeconds(declineReads, 1, 1_800)).toEqual([]);
     state.accountResponses.set("read-decline", {
       status: 500,
@@ -2918,19 +2922,23 @@ describe("sandbox setup Settings through failed checks", () => {
       focusManager.setFocused(true);
     });
     await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(declineReads()).toBe(2);
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(declineReads()).toBe(3);
+    await settle();
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
 
-    expect(await requestSeconds(declineReads, 2, 59)).toEqual([]);
+    // The next fetch is 5 s after that failure, whatever the answer's age.
+    expect(await requestSeconds(declineReads, 3, 4)).toEqual([]);
     state.accountResponses.set("read-decline", offerReply(4, false));
     await act(() => vi.advanceTimersByTimeAsync(1_000));
     await settle();
-    expect(declineReads()).toBe(3);
+    expect(declineReads()).toBe(4);
     expect(screen.queryByText("Could not load setup.")).toBeNull();
     expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
     client.clear();
   });
 
-  it("shows the error beside the kept section once a hung builds poll passes its 30 s bound", async () => {
+  it("shows the error beside the kept section about a minute into a hung builds poll", async () => {
     const client = appClientOnFakeTime();
     renderSettings(client);
     await settle();
@@ -2939,12 +2947,10 @@ describe("sandbox setup Settings through failed checks", () => {
       .closest("section");
 
     state.buildsReply = "hung";
-    // The poll that hangs starts here, and fails once it waits out its 30 s
-    // bound.
+    // The poll that hangs starts here; it waits out its 30 s bound twice
+    // (the first try and its single retry, a second apart).
     await act(() => vi.advanceTimersByTimeAsync(5_000));
-    await act(() => vi.advanceTimersByTimeAsync(29_000));
-    expect(screen.queryByText("Could not load setup.")).toBeNull();
-    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    await act(() => vi.advanceTimersByTimeAsync(62_000));
 
     expect(screen.getByText("Could not load setup.").closest("section")).toBe(
       section,
