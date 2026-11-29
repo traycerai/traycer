@@ -18,14 +18,16 @@ export const EVERY_SEVERITY_COUNTED: CountedNotificationSeverities = {
 };
 
 /**
- * The phone's Push switches, as `usePushSeveritySwitches` draws them. The
- * push hooks reach the runner host, so the phone's own reader publishes them
- * here (`NotificationEmissionController`). `null` until it has, and on every
- * shell without push.
+ * The phone's Push switches, as `usePushSeveritySwitches` draws them, for the
+ * account `userId` they were read for. The push hooks reach the runner host,
+ * so the phone's own reader publishes them here
+ * (`NotificationEmissionController`). `null` until it has, and on every shell
+ * without push.
  */
 export const usePushCountedSeveritiesStore = create<{
   readonly delivers: CountedNotificationSeverities | null;
-}>(() => ({ delivers: null }));
+  readonly userId: string | null;
+}>(() => ({ delivers: null, userId: null }));
 
 /**
  * Which kinds of notification light a dot or a number on this device: the

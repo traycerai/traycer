@@ -1243,19 +1243,36 @@ describe("NotificationEmissionController", () => {
       readonly readsHeld: boolean;
       /** Preloads an old account answer before the controller mounts. */
       readonly cachedMuted: ReadonlyArray<"failure" | "info"> | null;
+      /** Rejects the second native muted-set read after the first succeeds. */
+      readonly rejectReread: boolean;
     }): Promise<PhoneRig> {
       const push = doubleFor(options.permission);
       push.setStoredMuted(options.muted);
       if (options.readsHeld) push.holdReads();
+      let mutedReads = 0;
+      const pushPermission = options.rejectReread
+        ? {
+            ...push.host,
+            getMutedSeverities: () => {
+              mutedReads += 1;
+              return mutedReads === 1
+                ? Promise.resolve(options.muted)
+                : Promise.reject(new Error("Push mute reread failed"));
+            },
+          }
+        : push.host;
       const base = createFakeRunnerHost({});
       const show = vi.fn<IRunnerHost["notifications"]["show"]>(() =>
         Promise.resolve("presented"),
       );
       const runnerHost = createFakeRunnerHost({
-        pushPermission: push.host,
+        pushPermission,
         notifications: { ...base.notifications, show },
       });
       const queryClient = new QueryClient();
+      queryClient.setDefaultOptions({
+        queries: { retry: false },
+      });
       if (options.cachedMuted !== null) {
         queryClient.setQueryData(
           runnerQueryKeys.pushMutedSeverities("user-1"),
@@ -1301,6 +1318,7 @@ describe("NotificationEmissionController", () => {
         muted: ["failure"],
         readsHeld: false,
         cachedMuted: null,
+        rejectReread: false,
       });
 
       arrive("muted");
@@ -1322,6 +1340,7 @@ describe("NotificationEmissionController", () => {
         muted: ["failure"],
         readsHeld: false,
         cachedMuted: null,
+        rejectReread: false,
       });
 
       arrive("denied");
@@ -1339,6 +1358,7 @@ describe("NotificationEmissionController", () => {
         muted: ["failure"],
         readsHeld: true,
         cachedMuted: null,
+        rejectReread: false,
       });
 
       arrive("unread-set");
@@ -1367,6 +1387,7 @@ describe("NotificationEmissionController", () => {
           muted: freshMuted,
           readsHeld: true,
           cachedMuted: ["failure"],
+          rejectReread: false,
         });
         act(() => {
           useHostNotificationsStore.getState().applySnapshot({
@@ -1409,5 +1430,55 @@ describe("NotificationEmissionController", () => {
         expect(result.current).toEqual(expected);
       },
     );
+
+    it("keeps the last successful mute set when its same-account reread fails", async () => {
+      const { queryClient, runnerHost, push } = await renderPhone({
+        permission: "granted",
+        muted: ["failure"],
+        readsHeld: false,
+        cachedMuted: null,
+        rejectReread: true,
+      });
+      act(() => {
+        useHostNotificationsStore.getState().applySnapshot({
+          attention: { entries: [], nextCursor: null },
+          recent: { entries: [], nextCursor: null },
+          summary: {
+            unreadCount: 1,
+            attentionCount: 1,
+            bySeverity: {
+              info: { unread: 0, attention: 0 },
+              needs_action: { unread: 0, attention: 0 },
+              failure: { unread: 1, attention: 1 },
+              done: { unread: 0, attention: 0 },
+            },
+          },
+        });
+      });
+      const mutedKey = runnerQueryKeys.pushMutedSeverities("user-1");
+      // Mounting this second observer should not initiate another read; the
+      // phone's onChange below is the event that starts the failing reread.
+      queryClient.setQueryDefaults(mutedKey, { refetchOnMount: false });
+      const wrapper = ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={runnerHost}>
+            {children}
+          </RunnerHostProvider>
+        </QueryClientProvider>
+      );
+      const { result } = renderHook(() => useNotificationBellState(), {
+        wrapper,
+      });
+      await waitFor(() => {
+        expect(result.current).toEqual({ kind: "clear" });
+      });
+
+      act(() => push.fireChange());
+      await waitFor(() => {
+        expect(queryClient.getQueryState(mutedKey)?.status).toBe("error");
+      });
+      expect(queryClient.getQueryData(mutedKey)).toEqual(["failure"]);
+      expect(result.current).toEqual({ kind: "clear" });
+    });
   });
 });

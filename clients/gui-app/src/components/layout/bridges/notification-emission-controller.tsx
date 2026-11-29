@@ -9,6 +9,7 @@ import { useNotificationNotifies } from "@/hooks/notifications/use-notification-
 import { usePushSeveritySwitches } from "@/hooks/runner/use-push-severity-switches";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { usePushCountedSeveritiesStore } from "@/stores/notifications/counted-notification-severities-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   APP_LOCAL_NOTIFICATION_SEVERITY,
   useMergedNotificationsActions,
@@ -190,23 +191,31 @@ export function NotificationEmissionController(): ReactNode {
  */
 function PushMuteReads(): null {
   const push = usePushSeveritySwitches();
-  // A set cached before this read, for this account or across a sign-in, is
-  // not yet known: every kind counts until the read lands.
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const known = push.known;
   const needsAction = push.delivers("needs_action");
   const failure = push.delivers("failure");
   const done = push.delivers("done");
   const info = push.delivers("info");
   useEffect(() => {
-    usePushCountedSeveritiesStore.setState({
-      delivers: known
-        ? { needs_action: needsAction, failure, done, info }
-        : null,
-    });
-  }, [known, needsAction, failure, done, info]);
+    if (known) {
+      usePushCountedSeveritiesStore.setState({
+        delivers: { needs_action: needsAction, failure, done, info },
+        userId,
+      });
+      return;
+    }
+    // Not read yet for this account: a set cached before this read (this
+    // account's from an earlier session, or another account's) is not its
+    // answer, so every kind counts. A failed re-read keeps the account's
+    // last read set.
+    if (usePushCountedSeveritiesStore.getState().userId !== userId) {
+      usePushCountedSeveritiesStore.setState({ delivers: null, userId: null });
+    }
+  }, [known, userId, needsAction, failure, done, info]);
   useEffect(
     () => () => {
-      usePushCountedSeveritiesStore.setState({ delivers: null });
+      usePushCountedSeveritiesStore.setState({ delivers: null, userId: null });
     },
     [],
   );
