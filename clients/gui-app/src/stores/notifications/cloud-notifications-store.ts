@@ -45,6 +45,15 @@ export interface CloudNotificationsState {
   /** The cloud's per-user change sequence, as of the last snapshot. This is
    * what a bulk mutation names as the feed the user was looking at. */
   readonly version: number | null;
+  /**
+   * The feed version of the copy these rows are, whatever painted them: a
+   * live snapshot's `version`, or the `sourceGeneration` a replica seed was
+   * stored with. `null` while no copy is shown or its version is unknown.
+   * The host's local feed hears it (`cloudLanePresence.copyVersion`) so that,
+   * while this lane does not serve, it sends only what may differ from this
+   * copy (`copyDelta`). Unlike `version` it is never what a bulk mutation names.
+   */
+  readonly copyVersion: number | null;
   /** A cloud feed is authoritative only after this session has received a
    * complete snapshot. Until then an in-progress retry must not masquerade as
    * a usable feed. */
@@ -86,15 +95,18 @@ export interface CloudNotificationsState {
    * snapshot. A no-op once a snapshot landed. It leaves `hasSnapshot` false
    * and `version` null, so the seeded rows are never authoritative: no bulk
    * mutation names them, they raise no arrival, and the first snapshot
-   * replaces them wholesale.
+   * replaces them wholesale. `sourceGeneration` is the feed version the page
+   * was stored with, and becomes `copyVersion`.
    */
   seedFromReplica(input: {
     readonly accountId: string;
     readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV18>;
     readonly summary: HostNotificationsCloudFeedSummary;
+    readonly sourceGeneration: number | null;
   }): void;
-  /** The replica no longer admits its page: drop the rows it seeded. A live
-   * snapshot, once held, is the feed's own and stays. */
+  /** The replica no longer admits its page: drop the rows it seeded, and the
+   * copy version with them. A live snapshot, once held, is the feed's own
+   * and stays. */
   revokeReplicaSeed(): void;
   /** Optimistic set-once marker application. A later authoritative snapshot
    * reconciles the row, but the common successful mutation never waits on a
@@ -273,6 +285,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     rows: {},
     summary: null,
     version: null,
+    copyVersion: null,
     connectionState: "unavailable",
     hasSnapshot: false,
     sessionEpoch: 0,
@@ -301,6 +314,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           rows,
           summary: kept.summary,
           version: input.version,
+          copyVersion: input.version,
           connectionState: "connected",
           hasSnapshot: true,
         };
@@ -322,15 +336,18 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           accountId: input.accountId,
           rows,
           summary: kept.summary,
+          copyVersion: input.sourceGeneration,
         };
       });
     },
     revokeReplicaSeed: () => {
       set((state) =>
         state.hasSnapshot ||
-        (state.summary === null && Object.keys(state.rows).length === 0)
+        (state.summary === null &&
+          state.copyVersion === null &&
+          Object.keys(state.rows).length === 0)
           ? state
-          : { rows: {}, summary: null },
+          : { rows: {}, summary: null, copyVersion: null },
       );
     },
     markReadLocally: (entryId, readAt) =>
@@ -447,6 +464,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         rows: {},
         summary: null,
         version: null,
+        copyVersion: null,
         connectionState: "unavailable",
         hasSnapshot: false,
         sessionEpoch: state.sessionEpoch + 1,

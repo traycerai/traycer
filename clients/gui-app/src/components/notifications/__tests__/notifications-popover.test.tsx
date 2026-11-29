@@ -3209,11 +3209,19 @@ describe("NotificationsPopover", () => {
       version: 9,
     });
     useCloudNotificationsStore.getState().setConnectionState("reconnecting");
-    // Older than the cloud copy's newest row from this host: retention's
-    // leftover, which the list does not show.
+    // Retention's leftover in the host's opening projection. The copy's
+    // version is reported, and the delta for it carries no host row, so the
+    // list does not show it.
     applyHostSnapshot([hostDone("stale-host", 100, null)], {
       unreadCount: 1,
       attentionCount: 0,
+    });
+    useHostNotificationsStore.setState({ copyReport: 9 });
+    useHostNotificationsStore.getState().applyCopyDelta({
+      rows: [],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 9,
     });
     const captured: TargetCapture = {
       epicId: null,

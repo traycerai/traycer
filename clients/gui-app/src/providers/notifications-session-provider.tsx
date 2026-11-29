@@ -119,7 +119,10 @@ import { NotificationConsumptionContext } from "@/components/notifications/notif
 import { installNotificationChimeAudioWarmup } from "@/lib/notifications/notification-chime";
 import { usePoolTierStreamClient } from "@/hooks/host/use-pool-tier";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { useViewReplicaPaint } from "@/lib/view-replica/view-replica-store";
+import {
+  useViewReplicaPaintWithGeneration,
+  type ViewReplicaPaint,
+} from "@/lib/view-replica/view-replica-store";
 import {
   notificationFeedReplicaAddress,
   notificationFeedReplicaService,
@@ -133,18 +136,29 @@ function cloudFeedHostId(servingHostId: string): string {
 }
 
 /**
- * The cloud lane a build with a server pool reads from the pool, as the
- * serving host's local feed hears of it: delivering once the pool feed's
- * snapshot has landed and while it stays connected. Without a pool the host
- * serves that lane itself and observes it, so nothing is reported. Read when
- * the stream opens: the tier plan settles before any surface renders.
+ * The cloud lane as the serving host's local feed hears of it. A build with a
+ * server pool reads that lane from the pool, so it reports whether it
+ * delivers: once the pool feed's snapshot has landed and while it stays
+ * connected. Without a pool the host serves the lane itself and observes it,
+ * so `serving` is `null`, the host's own answer. Either way the copy's feed
+ * version goes with it. Read when the stream opens: the tier plan settles
+ * before any surface renders.
  */
-function poolCloudLane(): HostNotificationsCloudLane | null {
-  return readProcessHostRpcTierPlan().pool === null ? null : POOL_CLOUD_LANE;
+function notificationCloudLane(): HostNotificationsCloudLane {
+  return readProcessHostRpcTierPlan().pool === null
+    ? HOST_OBSERVED_CLOUD_LANE
+    : POOL_CLOUD_LANE;
 }
 
 const POOL_CLOUD_LANE: HostNotificationsCloudLane = {
   serving: () => selectCloudLaneServing(useCloudNotificationsStore.getState()),
+  copyVersion: () => useCloudNotificationsStore.getState().copyVersion,
+  subscribe: (listener) => useCloudNotificationsStore.subscribe(listener),
+};
+
+const HOST_OBSERVED_CLOUD_LANE: HostNotificationsCloudLane = {
+  serving: () => null,
+  copyVersion: () => useCloudNotificationsStore.getState().copyVersion,
   subscribe: (listener) => useCloudNotificationsStore.subscribe(listener),
 };
 
@@ -299,7 +313,7 @@ export function NotificationsSessionProvider(
   const replicaAccountId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? null,
   );
-  const replicaFeed = useViewReplicaPaint(
+  const replicaFeed = useViewReplicaPaintWithGeneration(
     notificationFeedReplicaService,
     replicaAccountId === null || !admitsLocalPlane(replicaStatus)
       ? null
@@ -308,7 +322,7 @@ export function NotificationsSessionProvider(
           servingHostEntry?.hostId ?? null,
         ),
   );
-  const cachedCloudFeedVersion = replicaFeed?.cloudFeedVersion ?? null;
+  const cachedCloudFeedVersion = replicaFeed?.page.cloudFeedVersion ?? null;
   const negotiatedFeedMode = useNotificationFeedModeFor(
     servingStreamClient,
     cloudFeedStreamClient,
@@ -375,8 +389,9 @@ interface NotificationsSessionBodyProps extends NotificationsSessionProviderProp
   /** See `useNotificationFeedModeFor`'s `cloudFeedClient`. */
   readonly cloudFeedStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null;
   readonly notificationFeedMode: NotificationFeedMode;
-  /** The replica tier's feed for this account, painted until a snapshot. */
-  readonly replicaFeed: NotificationFeedReplicaPage | null;
+  /** The replica tier's feed for this account, painted until a snapshot,
+   * with the feed version it was stored with. */
+  readonly replicaFeed: ViewReplicaPaint<NotificationFeedReplicaPage> | null;
 }
 
 function NotificationsSessionBody(
@@ -438,7 +453,13 @@ function NotificationsSessionBody(
   useEffect(() => {
     const store = useCloudNotificationsStore.getState();
     if (replicaFeed === null || userId === null) store.revokeReplicaSeed();
-    else store.seedFromReplica({ ...replicaFeed, accountId: userId });
+    else {
+      store.seedFromReplica({
+        ...replicaFeed.page,
+        accountId: userId,
+        sourceGeneration: replicaFeed.sourceGeneration,
+      });
+    }
   }, [replicaFeed, cloudSessionEpoch, userId]);
   const disposerRef = useRef<(() => void) | null>(null);
   const activityDisposerRef = useRef<(() => void) | null>(null);
@@ -665,6 +686,22 @@ function NotificationsSessionBody(
               semanticId: entry.id,
             }),
           ),
+        );
+        return;
+      }
+      // A copy delta replaces the host's rows whole, as a snapshot does.
+      if (frame.kind === "copyDelta") {
+        invalidateNotificationIndicators(
+          queryClient,
+          hostId,
+          servingHostClient,
+        );
+        recordCompletions(
+          frame.rows.map((entry) => ({
+            entry,
+            originHostId: hostId,
+            semanticId: entry.id,
+          })),
         );
         return;
       }
@@ -1415,7 +1452,7 @@ function NotificationsSessionBody(
             onPresenceChanged: (frame) =>
               onPresenceChanged(frame, streamHostId),
             onStreamOpened: onHostStreamOpened,
-            cloudLane: poolCloudLane(),
+            cloudLane: notificationCloudLane(),
           },
         );
       }

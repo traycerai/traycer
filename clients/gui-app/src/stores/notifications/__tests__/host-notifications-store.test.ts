@@ -2191,6 +2191,7 @@ describe("openHostNotificationsStream cloud lane presence", () => {
     return {
       lane: {
         serving: () => serving,
+        copyVersion: () => null,
         subscribe: (listener: () => void) => {
           listeners.add(listener);
           return () => {

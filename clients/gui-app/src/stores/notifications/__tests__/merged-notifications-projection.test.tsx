@@ -894,6 +894,23 @@ describe("cloud feed projection authority", () => {
     useCloudNotificationsStore.getState().setConnectionState("reconnecting");
   }
 
+  /** What the feed stream reports to a host on `feed.subscribe@1.9`. */
+  function reportCopyVersion(copyVersion: number): void {
+    useHostNotificationsStore.setState({ copyReport: copyVersion });
+  }
+
+  function deliverCopyDelta(
+    rows: ReadonlyArray<HostNotificationEntry>,
+    copyVersion: number,
+  ): void {
+    useHostNotificationsStore.getState().applyCopyDelta({
+      rows: [...rows],
+      patches: [],
+      hiddenIds: [],
+      copyVersion,
+    });
+  }
+
   function renderCenter() {
     return renderHook(() => ({
       ids: useMergedNotificationIds(),
@@ -904,13 +921,14 @@ describe("cloud feed projection authority", () => {
     }));
   }
 
-  it("lists the host rows newer than the cloud copy beside the cloud, app-local and collaboration rows, newest first", () => {
+  it("lists an older host's rows the cloud copy does not hold beside the cloud, app-local and collaboration rows, newest first", () => {
     deliverCloud([fromServingHost(cloudDone("entry-cloud", 95, null))], {
       unreadCount: 1,
       attentionCount: 0,
     });
+    // No copy version reported: the host serves its projection as released.
     applyHostSnapshot(
-      [hostDone("local-host", 100, null), hostDone("stale-host", 50, null)],
+      [hostDone("local-host", 100, null), hostDone("older-host", 50, null)],
       { unreadCount: 2, attentionCount: 0 },
     );
     seedAppLocal([appLocalEntry("local-app", 90, null)]);
@@ -923,26 +941,28 @@ describe("cloud feed projection authority", () => {
       cloudNotificationFeedId("entry-cloud"),
       appLocalFeedId("local-app"),
       globalFeedId("local-global"),
+      hostFeedId("older-host"),
     ]);
-    // The cloud row, the new host row and the comment; the app-local row is
+    // The cloud row, both host rows and the comment; the app-local row is
     // listed but not counted.
-    expect(result.current.unreadCount).toBe(3);
+    expect(result.current.unreadCount).toBe(4);
     expect(result.current.bell).toEqual({ kind: "quietDot" });
     expect(result.current.hostState.isPartial).toBe(false);
   });
 
-  it("keeps the cloud count through a brief reconnect while the host serves a row the cloud no longer holds", () => {
-    // The cloud copy holds nothing from this host, so its newest row from
-    // any origin bounds what the host adds; the stale prompt predates it.
+  it("keeps the cloud count through a brief reconnect while the host's opening snapshot holds a row the cloud let go of", () => {
     deliverCloud([cloudDone("entry-cloud", 1_000, 1_001)], {
       unreadCount: 0,
       attentionCount: 0,
     });
     cloudLaneReconnects();
+    // The stream opens on the complete projection; the copy's version is
+    // reported, and the delta for it is not here yet.
     applyHostSnapshot([hostPrompt("stale-prompt", 100, null)], {
       unreadCount: 1,
       attentionCount: 1,
     });
+    reportCopyVersion(7);
 
     const { result } = renderCenter();
 
@@ -952,12 +972,22 @@ describe("cloud feed projection authority", () => {
     expect(result.current.attention).toEqual([]);
     expect(result.current.unreadCount).toBe(0);
     expect(result.current.bell).toEqual({ kind: "clear" });
+
+    // The delta for the copy: the cloud let the prompt go, so it is not sent.
+    act(() => {
+      deliverCopyDelta([], 7);
+    });
+
+    expect(result.current.ids).toEqual([
+      cloudNotificationFeedId("entry-cloud"),
+    ]);
+    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.bell).toEqual({ kind: "clear" });
   });
 
-  it("counts and lists a host prompt made after the cloud lane stopped, bounded on that host's clock whatever this client's reads", () => {
-    // Every time here is far behind this client's clock. Another host's row
-    // (5_000) is newer still, but only the same-host row (1_000) shares the
-    // prompts' clock, so it alone tells the new prompt from the stale one.
+  it("counts and lists a host prompt made after the cloud lane stopped from the delta for the copy, whatever any clock reads", () => {
+    // The stale prompt is newer than the copy's row from another host, and
+    // the new one older: no clock decides, the delta does.
     deliverCloud(
       [
         fromServingHost(cloudDone("entry-cloud", 1_000, 1_001)),
@@ -968,11 +998,13 @@ describe("cloud feed projection authority", () => {
     cloudLaneReconnects();
     applyHostSnapshot(
       [
-        hostPrompt("new-prompt", 2_000, null),
-        hostPrompt("stale-prompt", 500, null),
+        hostPrompt("new-prompt", 500, null),
+        hostPrompt("stale-prompt", 6_000, null),
       ],
       { unreadCount: 2, attentionCount: 2 },
     );
+    reportCopyVersion(7);
+    deliverCopyDelta([hostPrompt("new-prompt", 500, null)], 7);
 
     const { result } = renderCenter();
 
@@ -982,9 +1014,10 @@ describe("cloud feed projection authority", () => {
     expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
   });
 
-  it("counts a host prompt the cloud copy cannot hold while this client's lane delivers", () => {
-    // This client's lane is up; the host's own lane is not, so it serves its
-    // complete projection beside it.
+  it("counts every host prompt the cloud copy does not hold from a host older than copy deltas", () => {
+    // This client's lane is up; an older host's own lane is not, so it
+    // serves its complete projection beside it: released behaviour, which
+    // no clock can make exact.
     deliverCloud([fromServingHost(cloudDone("entry-cloud", 1_000, 1_001))], {
       unreadCount: 0,
       attentionCount: 0,
@@ -992,16 +1025,19 @@ describe("cloud feed projection authority", () => {
     applyHostSnapshot(
       [
         hostPrompt("new-prompt", 2_000, null),
-        hostPrompt("stale-prompt", 500, null),
+        hostPrompt("older-prompt", 500, null),
       ],
       { unreadCount: 2, attentionCount: 2 },
     );
 
     const { result } = renderCenter();
 
-    expect(result.current.attention).toEqual([hostFeedId("new-prompt")]);
-    expect(result.current.unreadCount).toBe(1);
-    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+    expect(result.current.attention).toEqual([
+      hostFeedId("new-prompt"),
+      hostFeedId("older-prompt"),
+    ]);
+    expect(result.current.unreadCount).toBe(2);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 2 });
   });
 
   it("never counts a host row the cloud copy already holds", () => {
@@ -1025,12 +1061,14 @@ describe("cloud feed projection authority", () => {
     expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
   });
 
-  it("bounds a cold start's host rows by the replica page's rows when none is from this host", () => {
+  it("counts a cold start's host rows from the delta for the replica page's version", () => {
     useCloudNotificationsStore.getState().seedFromReplica({
+      sourceGeneration: 5,
       accountId: "user-test",
       rows: [cloudDone("entry-cloud", 5_000, 5_001)],
       summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
     });
+    expect(useCloudNotificationsStore.getState().copyVersion).toBe(5);
     applyHostSnapshot(
       [
         hostPrompt("new-prompt", 6_000, null),
@@ -1038,6 +1076,8 @@ describe("cloud feed projection authority", () => {
       ],
       { unreadCount: 2, attentionCount: 2 },
     );
+    reportCopyVersion(5);
+    deliverCopyDelta([hostPrompt("new-prompt", 6_000, null)], 5);
 
     const { result } = renderCenter();
 

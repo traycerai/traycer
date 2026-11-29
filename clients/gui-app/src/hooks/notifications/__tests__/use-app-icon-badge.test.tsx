@@ -456,18 +456,22 @@ describe("useAppIconBadge", () => {
         version: 1,
       });
       useCloudNotificationsStore.getState().setConnectionState("reconnecting");
-      // The host's complete projection still holds a prompt older than the
-      // cloud copy, which the cloud has since let go.
+      // The host's opening projection still holds a prompt the cloud has
+      // since let go; the copy's version is reported, and its delta is not
+      // here yet.
       applyHostEntries([hostPrompt("stale-prompt", 1_000)]);
+      useHostNotificationsStore.setState({ copyReport: 1 });
     });
     await expectPublished(counts, 0);
     expect(counts.includes(1)).toBe(false);
 
     act(() => {
-      applyHostEntries([
-        hostPrompt("stale-prompt", 1_000),
-        hostPrompt("new-prompt", 3_000),
-      ]);
+      useHostNotificationsStore.getState().applyCopyDelta({
+        rows: [hostPrompt("new-prompt", 3_000)],
+        patches: [],
+        hiddenIds: [],
+        copyVersion: 1,
+      });
     });
     expect(renderedInteger("notifications-attention-count")).toBe(1);
     await expectPublished(counts, 1);

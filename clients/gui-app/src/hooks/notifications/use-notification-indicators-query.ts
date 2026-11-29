@@ -9,6 +9,7 @@ import {
 } from "@/hooks/notifications/use-host-notification-indicators-query";
 import { useNotificationsServingHostId } from "@/hooks/host/use-notifications-serving-host-entry";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { useCloudIndicatorRows } from "@/stores/notifications/host-copy-delta";
 import {
   cloudFeedLiveElsewhere,
   EMPTY_INDICATOR_STATE_RESPONSE,
@@ -37,6 +38,13 @@ import {
  * `pendingFork` comes from the host in both modes, as one flag of its answer:
  * fork truth lives on the connected host's notice board, which is part of
  * that host's local plane.
+ *
+ * While the notification host serves this client a copy delta
+ * (`host-copy-delta.ts`), the cloud rows here are the merged set - the copy
+ * under the delta plus the delta's own rows - and that host's answer gives
+ * `pendingFork` alone, whether or not the cloud feed is live: its whole
+ * origin would light rows the copy let go of. Other hosts keep the fold
+ * above.
  *
  * The cloud store keeps owning optimistic cloud-row reads, so its visible row
  * and its contribution to the indicator stay coherent while a mark-read
@@ -135,7 +143,7 @@ function useNotificationIndicatorsBase(
   // second hook is what makes the two unable to disagree.
   const readHostId = hostIndicators.hostId;
   const servingHostId = useNotificationsServingHostId();
-  const cloudRows = useCloudNotificationsStore((state) => state.rows);
+  const { rows: cloudRows, hostAnswersForkOnly } = useCloudIndicatorRows();
   const cloudFresh = useCloudNotificationsStore(
     (state) => state.hasSnapshot && state.connectionState === "connected",
   );
@@ -152,7 +160,13 @@ function useNotificationIndicatorsBase(
     };
   }, [isMixed, args.enabled, cloudRows, args.epicIds, args.chatIds]);
   const hostForkOnly =
-    isMixed && cloudFeedLiveElsewhere(cloudFresh, servingHostId, readHostId);
+    isMixed &&
+    answerGivesForkOnly({
+      cloudFresh,
+      servingHostId,
+      readHostId,
+      hostAnswersForkOnly,
+    });
   const mixedIndicators = hostForkOnly
     ? mergeHostPendingForkIntoCloudIndicators(
         cloudIndicators,
@@ -191,6 +205,34 @@ function useNotificationIndicatorsBase(
     positiveFresh,
     hostId: readHostId,
   };
+}
+
+/**
+ * Whether the answering host's `indicatorState` gives `pendingFork` alone:
+ * the cloud feed is live through another host (`cloudFeedLiveElsewhere`), or
+ * the answering host is the notification host while it serves this client a
+ * copy delta, whose rows the cloud indicators already hold.
+ */
+function answerGivesForkOnly(input: {
+  readonly cloudFresh: boolean;
+  readonly servingHostId: string | null;
+  readonly readHostId: string | null;
+  readonly hostAnswersForkOnly: boolean;
+}): boolean {
+  if (
+    cloudFeedLiveElsewhere(
+      input.cloudFresh,
+      input.servingHostId,
+      input.readHostId,
+    )
+  ) {
+    return true;
+  }
+  return (
+    input.hostAnswersForkOnly &&
+    input.readHostId !== null &&
+    input.readHostId === input.servingHostId
+  );
 }
 
 /** Positive facts contribute independently from each attested source. */
