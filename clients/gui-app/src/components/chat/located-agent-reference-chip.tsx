@@ -14,7 +14,10 @@ import {
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
-import { setChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import {
+  hasOpenChatTileAt,
+  setChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
 import type { HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
@@ -26,6 +29,7 @@ import { titleOrUntitled } from "@/markdown/components/agent-chip-label";
 import { TraycerReferenceChip } from "@/markdown/components/traycer-reference-chip";
 import { useTraycerReferenceOpenHandler } from "@/markdown/components/use-traycer-reference-open";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   AGENT_NOT_CHECKED_NOTICE,
   AGENT_NOT_IDENTIFIED_NOTICE,
@@ -61,11 +65,8 @@ export function LocatedAgentReferenceChip(props: {
   }
   const { agent } = result;
   const label = titleOrUntitled(agent.title);
-  const tooltip = `${label}\n${agent.publicId ?? props.publicId}`;
   if (agent.tenantKind === "tui-agent") {
-    return (
-      <TerminalAgentButton agent={agent} label={label} tooltip={tooltip} />
-    );
+    return <TerminalAgentButton agent={agent} label={label} />;
   }
   return (
     <ChatAgentButton
@@ -73,7 +74,6 @@ export function LocatedAgentReferenceChip(props: {
       askedText={props.publicId}
       hostClient={props.hostClient}
       label={label}
-      tooltip={tooltip}
     />
   );
 }
@@ -81,7 +81,6 @@ export function LocatedAgentReferenceChip(props: {
 function TerminalAgentButton(props: {
   readonly agent: ReferencedAgent;
   readonly label: string;
-  readonly tooltip: string;
 }): ReactNode {
   const { onOpen, sameEpicNodeRef } = useTraycerReferenceOpenHandler({
     epicId: props.agent.identity.taskId,
@@ -91,7 +90,7 @@ function TerminalAgentButton(props: {
   return (
     <TraycerReferenceChip
       icon={<MessageSquare className="size-3.5" aria-hidden />}
-      title={props.tooltip}
+      title={props.label}
       refKind="chat"
       onOpen={onOpen}
       sameEpicNodeRef={sameEpicNodeRef}
@@ -107,7 +106,6 @@ function ChatAgentButton(props: {
   readonly askedText: string;
   readonly hostClient: HostClient<HostRpcRegistry>;
   readonly label: string;
-  readonly tooltip: string;
 }): ReactNode {
   const { agent, askedText, hostClient, label } = props;
   const handle = useMaybeOpenEpicHandle();
@@ -151,6 +149,12 @@ function ChatAgentButton(props: {
                       chatId,
                       canvasHostId,
                     ),
+                  hasOpenChatTile: (chatId, hostId) =>
+                    hasOpenChatTileAt(useEpicCanvasStore.getState(), {
+                      epicId: handle.epicId,
+                      chatId,
+                      hostId,
+                    }),
                 };
           const verdict = decideLocatedAgentClick({
             shown: agent,
@@ -170,15 +174,17 @@ function ChatAgentButton(props: {
               return;
             case "open-here": {
               const { identity, ownerHostId } = verdict.agent;
-              setChatOpenExpectation(
-                {
-                  epicId: identity.taskId,
-                  chatId: identity.chatId,
-                  hostId: ownerHostId,
-                },
-                verdict.expected,
-                askedText,
-              );
+              if (verdict.expected !== null) {
+                setChatOpenExpectation(
+                  {
+                    epicId: identity.taskId,
+                    chatId: identity.chatId,
+                    hostId: ownerHostId,
+                  },
+                  verdict.expected,
+                  askedText,
+                );
+              }
               openTile(
                 {
                   node: {
@@ -200,8 +206,8 @@ function ChatAgentButton(props: {
               return;
             }
             case "open-elsewhere":
-              // The request names the public id and never the address: the
-              // task it lands on asks again and opens by what it is told.
+              // The request names the proved public id and never the address:
+              // the task it lands on asks again and opens by what it is told.
               navigateToTabIntent(
                 navigate,
                 fromTracyTranscript(
@@ -210,7 +216,7 @@ function ChatAgentButton(props: {
                     focus: {
                       focusedAt: Date.now(),
                       focusArtifactId: undefined,
-                      focusAgentPublicId: askedText,
+                      focusAgentPublicId: verdict.publicId,
                       focusThreadId: undefined,
                       migrationSource: undefined,
                     },
@@ -242,7 +248,7 @@ function ChatAgentButton(props: {
   return (
     <TraycerReferenceChip
       icon={<MessageSquare className="size-3.5" aria-hidden />}
-      title={props.tooltip}
+      title={props.label}
       refKind="chat"
       onOpen={onOpen}
       sameEpicNodeRef={null}

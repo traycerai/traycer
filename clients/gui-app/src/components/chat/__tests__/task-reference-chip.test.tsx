@@ -69,6 +69,8 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { toast } from "sonner";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import {
@@ -1401,6 +1403,18 @@ describe("a bare agent public id in a message", () => {
       expect(askedTexts()).toEqual([AGENT_ID]);
     });
 
+    it("shows no public id: its tooltip is its label and the page names none", async () => {
+      answerReference(referencedAgent({}), {});
+      renderMarkdown(`Ask ${AGENT_ID} now.`);
+
+      const chip = await screen.findByRole("button", { name: "Fix the build" });
+
+      expect(chip.closest("[data-tooltip]")?.getAttribute("data-tooltip")).toBe(
+        "Fix the build",
+      );
+      expect(document.body.innerHTML).not.toContain(STORED_PUBLIC_ID);
+    });
+
     it("stays as written, and the host is never asked, when the host has not advertised the method", async () => {
       recordNegotiatedHostMethods(HOST_ID, []);
       answerReference(referencedAgent({}), {});
@@ -1529,6 +1543,24 @@ describe("a bare agent public id in a message", () => {
       expect(sent).not.toContain(STORAGE_CHAT_ID);
       expect(sent).not.toContain(OWNER_KEY);
       expect(mocks.openTile).not.toHaveBeenCalled();
+    });
+
+    it("names the public id as the cloud stored it, never the text as typed", async () => {
+      const stored = AGENT_ID.toUpperCase();
+      answerReference(referencedAgent({ publicId: stored }), {});
+      renderMarkdown(`Ask ${AGENT_ID} now.`);
+      const chip = await screen.findByRole("button", { name: "Fix the build" });
+
+      fireEvent.click(chip);
+
+      await waitFor(() => {
+        expect(mocks.navigateToTabIntent).toHaveBeenCalledTimes(1);
+      });
+      const [, intent] = mocks.navigateToTabIntent.mock.calls[0] ?? [];
+      expect(intent).toMatchObject({ focus: { focusAgentPublicId: stored } });
+      expect(
+        JSON.stringify(mocks.navigateToTabIntent.mock.calls),
+      ).not.toContain(AGENT_ID);
     });
 
     it("opens nothing, and says the agent could not be identified, when the re-ask names another agent", async () => {
@@ -1744,6 +1776,45 @@ describe("a bare agent public id in a message", () => {
         expect(mocks.openTile).not.toHaveBeenCalled();
       },
     );
+
+    it("says it could not check a confirmed answer that carries no public id, and opens nothing", async () => {
+      answerReference(
+        referencedAgent({ taskId: OPEN_TASK_ID, publicId: null }),
+        {},
+      );
+      renderInEpic(openEpicListing({ chats: [], tuiAgents: [] }));
+
+      await clickChip();
+
+      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      expectNoticesNameNoOwner();
+      expect(mocks.openTile).not.toHaveBeenCalled();
+    });
+
+    it("focuses an agent the task lists with its tile already open as it is: nothing is filed", async () => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
+      useEpicCanvasStore.getState().openTileInTab(
+        "tab-open",
+        makeOpenableNodeRef({
+          id: STORAGE_CHAT_ID,
+          instanceId: "inst-open",
+          type: "chat",
+          name: "Fix the build",
+          hostId: HOST_ID,
+        }),
+      );
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [LISTED_CHAT], tuiAgents: [] }));
+
+      await clickChip();
+
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
 
     it("opens a not-confirmed answer for an agent the task lists at the same whole address, stating the owner alone", async () => {
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});

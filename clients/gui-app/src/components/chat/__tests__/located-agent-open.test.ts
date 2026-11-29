@@ -36,9 +36,20 @@ function agent(overrides: Partial<ReferencedAgent>): ReferencedAgent {
   };
 }
 
-function openTask(listed: ListedAgentRecord): OpenTaskView {
-  return { epicId: TASK, listedFor: () => listed };
+/** The open task listing `listed`, with `tileOpen` as whether its chat tile is open. */
+function openTask(listed: ListedAgentRecord, tileOpen: boolean): OpenTaskView {
+  return {
+    epicId: TASK,
+    listedFor: () => listed,
+    hasOpenChatTile: () => tileOpen,
+  };
 }
+
+const LISTED_SAME: ListedAgentRecord = {
+  kind: "chat",
+  userId: "owner-1",
+  hostId: HOST,
+};
 
 describe("sameAgentAddress", () => {
   it("ignores the title", () => {
@@ -70,9 +81,10 @@ describe("sameAgentAddress", () => {
 
 describe("decideAgentOpen in another task", () => {
   it("opens elsewhere only for a confirmed answer that carries its public id", () => {
-    const elsewhere = {
+    const elsewhere: OpenTaskView = {
       epicId: "another-task",
-      listedFor: () => ({ kind: "absent" as const }),
+      listedFor: () => ({ kind: "absent" }),
+      hasOpenChatTile: () => false,
     };
 
     expect(
@@ -99,11 +111,94 @@ describe("decideAgentOpen in another task", () => {
   });
 });
 
+describe("decideAgentOpen for an agent of the open task", () => {
+  it("names the public id the cloud proved when it opens elsewhere, never anything else", () => {
+    const verdict = decideAgentOpen({
+      agent: agent({ publicId: "Agt-Stored-Spelling" }),
+      openTask: null,
+      servingChatSubscribeVersion: null,
+    });
+
+    expect(verdict).toMatchObject({
+      kind: "open-elsewhere",
+      publicId: "Agt-Stored-Spelling",
+    });
+  });
+
+  it("is not checked for a confirmed answer that carries no public id, listed or not", () => {
+    for (const listed of [{ kind: "absent" } as const, LISTED_SAME]) {
+      expect(
+        decideAgentOpen({
+          agent: agent({ publicId: null }),
+          openTask: openTask(listed, false),
+          servingChatSubscribeVersion: null,
+        }),
+      ).toEqual({ kind: "not-checked" });
+    }
+  });
+
+  it("opens an agent the task lists with its tile already open as it is, stating no expectation", () => {
+    expect(
+      decideAgentOpen({
+        agent: agent({}),
+        openTask: openTask(LISTED_SAME, true),
+        servingChatSubscribeVersion: null,
+      }),
+    ).toMatchObject({ kind: "open-here", expected: null });
+  });
+
+  it("states the owner and the proved public id when the listed agent's tile is not open", () => {
+    expect(
+      decideAgentOpen({
+        agent: agent({}),
+        openTask: openTask(LISTED_SAME, false),
+        servingChatSubscribeVersion: null,
+      }),
+    ).toMatchObject({
+      kind: "open-here",
+      expected: { ownerUserId: "owner-1", publicId: "agt-public-1" },
+    });
+  });
+
+  it("still states an expectation for an agent the task does not list, though a tile is open", () => {
+    expect(
+      decideAgentOpen({
+        agent: agent({}),
+        openTask: openTask({ kind: "absent" }, true),
+        servingChatSubscribeVersion: null,
+      }),
+    ).toMatchObject({
+      kind: "open-here",
+      expected: { ownerUserId: "owner-1", publicId: "agt-public-1" },
+    });
+  });
+
+  it("asks the task about the chat id and the host the answer names", () => {
+    const asked: Array<readonly [string, string]> = [];
+    const task: OpenTaskView = {
+      epicId: TASK,
+      listedFor: () => LISTED_SAME,
+      hasOpenChatTile: (chatId, hostId) => {
+        asked.push([chatId, hostId]);
+        return false;
+      },
+    };
+
+    decideAgentOpen({
+      agent: agent({}),
+      openTask: task,
+      servingChatSubscribeVersion: null,
+    });
+
+    expect(asked).toEqual([["chat-1", HOST]]);
+  });
+});
+
 describe("decideLocatedAgentClick", () => {
   it("is not checked when the re-ask could not be asked, and not identified when it answers none", () => {
     const base = {
       shown: agent({}),
-      openTask: openTask({ kind: "absent" }),
+      openTask: openTask({ kind: "absent" }, false),
       servingChatSubscribeVersion: null,
     };
 
@@ -119,7 +214,7 @@ describe("decideLocatedAgentClick", () => {
   });
 
   it("opens here with the owner alone for an unconfirmed agent the task lists at the whole address", () => {
-    const listed = openTask({ kind: "chat", userId: "owner-1", hostId: HOST });
+    const listed = openTask(LISTED_SAME, false);
 
     expect(
       decideLocatedAgentClick({

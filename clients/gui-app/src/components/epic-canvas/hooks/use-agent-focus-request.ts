@@ -25,12 +25,16 @@ import {
   useHostMethodSchemaVersion,
   useHostMethodSupport,
 } from "@/hooks/host/use-host-supports-method";
-import { setChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import {
+  hasOpenChatTileAt,
+  setChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
 import type { HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { titleOrUntitled } from "@/markdown/components/agent-chip-label";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 const METHOD = "agent.resolveReference";
@@ -55,7 +59,11 @@ export type AgentFocusRequest =
   | {
       readonly kind: "open";
       readonly target: AgentFocusTarget;
-      /** What the chat tile tells the serving host; `null` for a terminal agent. */
+      /**
+       * What the chat tile tells the serving host. `null` for a terminal agent,
+       * and for a listed agent whose tile is already open, which is focused as
+       * it is.
+       */
       readonly expected: ChatOpenExpectation | null;
     }
   /** Answered, and it opens nothing here; the person has been told why. */
@@ -264,8 +272,18 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         : listedAgentRecord(state, answeredChatId, sessionHostId),
     ),
   );
+  const answeredHostId = agent?.ownerHostId ?? null;
+  const answeredTileOpen = useEpicCanvasStore((state) =>
+    answeredChatId === null || answeredHostId === null
+      ? false
+      : hasOpenChatTileAt(state, {
+          epicId,
+          chatId: answeredChatId,
+          hostId: answeredHostId,
+        }),
+  );
   const servingVersion = useHostMethodSchemaVersion(
-    agent?.ownerHostId ?? null,
+    answeredHostId,
     "chat.subscribe",
   );
 
@@ -299,7 +317,11 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     }
     const decided = decideAgentOpen({
       agent,
-      openTask: { epicId, listedFor: () => listed },
+      openTask: {
+        epicId,
+        listedFor: () => listed,
+        hasOpenChatTile: () => answeredTileOpen,
+      },
       servingChatSubscribeVersion: servingVersion,
     });
     switch (decided.kind) {
@@ -315,7 +337,16 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       case "not-checked":
         return { kind: "refused", notice: AGENT_NOT_CHECKED_NOTICE };
     }
-  }, [answer.error, result, agent, askable, epicId, listed, servingVersion]);
+  }, [
+    answer.error,
+    result,
+    agent,
+    askable,
+    epicId,
+    listed,
+    answeredTileOpen,
+    servingVersion,
+  ]);
 
   const key = keyOf({ epicId, tabId, publicId, focusedAt });
 

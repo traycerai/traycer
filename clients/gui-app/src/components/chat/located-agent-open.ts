@@ -77,6 +77,8 @@ export function listedAgentRecord(
 export interface OpenTaskView {
   readonly epicId: string;
   readonly listedFor: (chatId: string) => ListedAgentRecord;
+  /** Whether a chat tile at this chat id and bound host is open in the task. */
+  readonly hasOpenChatTile: (chatId: string, hostId: string) => boolean;
 }
 
 export type AgentOpenVerdict =
@@ -84,12 +86,23 @@ export type AgentOpenVerdict =
       /** Open the chat in the open task, stating the expectation. */
       readonly kind: "open-here";
       readonly agent: ReferencedAgent;
-      readonly expected: ChatOpenExpectation;
+      /**
+       * `null` when the task lists this very agent and its tile is already
+       * open: that tile is focused as it is. Filing an expectation would
+       * re-key its session and resubscribe a tile that is working.
+       */
+      readonly expected: ChatOpenExpectation | null;
     }
   | {
       /** The agent is in another task: open it there, where it is asked again. */
       readonly kind: "open-elsewhere";
       readonly agent: ReferencedAgent;
+      /**
+       * The public id the cloud proved, which the destination asks about. Never
+       * the typed text: that may have named the agent by an id only this
+       * computer's lookup resolves, which elsewhere can be someone else's.
+       */
+      readonly publicId: string;
     }
   | { readonly kind: "not-identified" }
   | { readonly kind: "not-checked" };
@@ -103,10 +116,13 @@ export type AgentOpenVerdict =
  * - A not-confirmed answer opens only when the open task's own list holds the
  *   same agent at the whole address (task, owner, chat id, host). Internal ids
  *   are copied between tasks, so chat id and host alone are not enough. Any
- *   other not-confirmed answer is not checked.
+ *   other not-confirmed answer is not checked, and so is a confirmed answer
+ *   without a public id.
  * - The collision rule: tiles and sessions are keyed by the bare chat id, so a
  *   record of the open task with that id under another owner or host, or of
  *   another kind, refuses (not identified).
+ * - The task's own list holds this very agent and its tile is open: the tile
+ *   is focused as it is, with no expectation (see `open-here`).
  * - A serving host whose `chat.subscribe` line is known and older than the
  *   expectation's is not checked. Unknown is decided where the tile sends.
  */
@@ -115,24 +131,41 @@ export function decideAgentOpen(input: {
   readonly openTask: OpenTaskView | null;
   readonly servingChatSubscribeVersion: SchemaVersion | null;
 }): AgentOpenVerdict {
-  const { agent } = input;
-  const here =
-    input.openTask !== null && input.openTask.epicId === agent.identity.taskId
-      ? input.openTask
-      : null;
-  if (here === null) {
+  const { agent, openTask } = input;
+  if (openTask === null || openTask.epicId !== agent.identity.taskId) {
     // Asked again where it opens, against that task's list. An agent with no
     // proved public id cannot be asked there.
     return agent.cloudConfirmed && agent.publicId !== null
-      ? { kind: "open-elsewhere", agent }
+      ? { kind: "open-elsewhere", agent, publicId: agent.publicId }
       : { kind: "not-checked" };
   }
+  return decideOpenHere(agent, openTask, input.servingChatSubscribeVersion);
+}
+
+/** {@link decideAgentOpen} for an agent of the open task. */
+function decideOpenHere(
+  agent: ReferencedAgent,
+  here: OpenTaskView,
+  servingChatSubscribeVersion: SchemaVersion | null,
+): AgentOpenVerdict {
   const listed = listedAgentMatch(here.listedFor(agent.identity.chatId), agent);
   if (listed === "collides") return { kind: "not-identified" };
   if (!agent.cloudConfirmed && listed !== "same") {
     return { kind: "not-checked" };
   }
-  if (lineBelowExpectation(input.servingChatSubscribeVersion)) {
+  // Owner-only is the app's guarantee, not the host's: only a not-confirmed
+  // answer listed at the whole address opens without a public id. A confirmed
+  // answer that carries none cannot be stated whole.
+  if (agent.cloudConfirmed && agent.publicId === null) {
+    return { kind: "not-checked" };
+  }
+  if (
+    listed === "same" &&
+    here.hasOpenChatTile(agent.identity.chatId, agent.ownerHostId)
+  ) {
+    return { kind: "open-here", agent, expected: null };
+  }
+  if (lineBelowExpectation(servingChatSubscribeVersion)) {
     return { kind: "not-checked" };
   }
   return {

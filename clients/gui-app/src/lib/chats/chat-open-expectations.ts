@@ -1,5 +1,9 @@
 import { useSyncExternalStore } from "react";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  useEpicCanvasStore,
+  type EpicCanvasStore,
+} from "@/stores/epics/canvas/store";
 
 /**
  * What an open by address expects a chat to be, held in memory only.
@@ -20,6 +24,10 @@ import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subsc
  * the click that filed it had the agent confirmed by the cloud, or found it in
  * the task's own list, so a same-host tile with no record of its own is not
  * read as deleted and may subscribe.
+ *
+ * An entry lasts while a tile at its address is open: when the last one closes
+ * it is dropped, so a later ordinary open of that address states nothing. A
+ * tab switch keeps the tile on its canvas and drops nothing.
  */
 export interface ChatOpenExpectationEntry {
   readonly expected: ChatOpenExpectation;
@@ -71,7 +79,63 @@ export function setChatOpenExpectation(
     askedText,
     token: `expectation-${nextToken}`,
   });
+  watchTileClosesOnce();
   notify();
+}
+
+type CanvasTiles = Pick<EpicCanvasStore, "tabsById" | "canvasByTabId">;
+
+/** The address keys of every chat tile on every open canvas. */
+function openChatTileKeys(state: CanvasTiles): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const [tabId, canvas] of Object.entries(state.canvasByTabId)) {
+    const epicId = state.tabsById[tabId]?.epicId;
+    if (canvas === undefined || epicId === undefined) continue;
+    for (const tile of Object.values(canvas.tilesByInstanceId)) {
+      if (tile?.type !== "chat") continue;
+      keys.add(keyOf({ epicId, chatId: tile.id, hostId: tile.hostId }));
+    }
+  }
+  return keys;
+}
+
+/** Whether a chat tile at `address` (task, chat id and bound host) is open. */
+export function hasOpenChatTileAt(
+  state: CanvasTiles,
+  address: ChatOpenAddress,
+): boolean {
+  return openChatTileKeys(state).has(keyOf(address));
+}
+
+let watchingTileCloses = false;
+
+/**
+ * Drops an entry when the canvas loses its last tile at the entry's address. Only
+ * a tile that was open and is now gone drops one: an entry filed for a tile not
+ * opened yet waits for it.
+ */
+function watchTileClosesOnce(): void {
+  if (watchingTileCloses) return;
+  watchingTileCloses = true;
+  useEpicCanvasStore.subscribe((state, previous) => {
+    if (
+      entries.size === 0 ||
+      (state.canvasByTabId === previous.canvasByTabId &&
+        state.tabsById === previous.tabsById)
+    ) {
+      return;
+    }
+    const before = openChatTileKeys(previous);
+    const after = openChatTileKeys(state);
+    let dropped = false;
+    for (const key of [...entries.keys()]) {
+      if (before.has(key) && !after.has(key)) {
+        entries.delete(key);
+        dropped = true;
+      }
+    }
+    if (dropped) notify();
+  });
 }
 
 /**

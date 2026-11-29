@@ -20,8 +20,13 @@ import {
 } from "@/lib/chats/chat-open-expectations";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  makeOpenableNodeRef,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 /**
@@ -172,6 +177,14 @@ let queryClient: QueryClient;
 const toastError = vi.spyOn(toast, "error");
 
 function mount(props: RouteProps): void {
+  mountWith(props, () => undefined);
+}
+
+/** `prepare` sets up the open task's store before the route mounts. */
+function mountWith(
+  props: RouteProps,
+  prepare: (handle: OpenEpicStoreHandle) => void,
+): void {
   const handle = openStoreForTest({
     epicId: TASK_ID,
     userId: null,
@@ -181,6 +194,7 @@ function mount(props: RouteProps): void {
     },
     writeCommand: null,
   });
+  prepare(handle);
   render(
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext value={handle}>
@@ -268,6 +282,67 @@ describe("a route that names an agent by its public id", () => {
       askedText: PUBLIC_ID,
     });
     expect(mocks.request).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens an agent the task lists, whose tile is already open, as it is: no expectation is filed", async () => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId("tab-open", TASK_ID, "Task");
+    useEpicCanvasStore.getState().openTileInTab(
+      "tab-open",
+      makeOpenableNodeRef({
+        id: CHAT_ID,
+        instanceId: "inst-open",
+        type: "chat",
+        name: "Fix the build",
+        hostId: HOST_ID,
+      }),
+    );
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+
+    mountWith(
+      {
+        focusArtifactId: undefined,
+        focusAgentPublicId: PUBLIC_ID,
+        active: null,
+      },
+      (handle) => {
+        handle.store.setState({
+          chats: {
+            allIds: [CHAT_ID],
+            byId: {
+              [CHAT_ID]: {
+                id: CHAT_ID,
+                title: "Fix the build",
+                parentId: null,
+                createdAt: 0,
+                updatedAt: 0,
+                userId: OWNER_KEY,
+                ownedByViewer: true,
+                hostId: HOST_ID,
+                isTitleEditedByUser: false,
+                docResident: false,
+                archivedAt: null,
+                settings: null,
+              },
+            },
+          },
+        });
+      },
+    );
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(
+      readChatOpenExpectation({
+        epicId: TASK_ID,
+        chatId: CHAT_ID,
+        hostId: HOST_ID,
+      }),
+    ).toBeNull();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
 
   it("refuses an answer that names another task, with a notice, and stops waiting", async () => {
