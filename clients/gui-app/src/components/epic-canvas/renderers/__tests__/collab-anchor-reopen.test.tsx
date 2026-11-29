@@ -14,29 +14,30 @@ import { sortThreadsByDocumentOrder } from "@traycer/protocol/comments/comment-t
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
+import type { AnchorPositionMap } from "@/lib/comments/comment-filter-utils";
 import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
 import { useCollabTileEditor } from "../use-collab-tile-editor";
 
 vi.mock("@/hooks/comments/use-comment-thread-mutations", () => ({
   useDeleteCommentForClient: () => ({
     isPending: false,
-    mutateAsync: async () => undefined,
+    mutateAsync: vi.fn(() => Promise.resolve(undefined)),
   }),
   useDeleteCommentThreadForClient: () => ({
     isPending: false,
-    mutateAsync: async () => undefined,
+    mutateAsync: vi.fn(() => Promise.resolve(undefined)),
   }),
   useEditCommentForClient: () => ({
     isPending: false,
-    mutateAsync: async () => undefined,
+    mutateAsync: vi.fn(() => Promise.resolve(undefined)),
   }),
   useReplyToCommentThreadForClient: () => ({
     isPending: false,
-    mutateAsync: async () => undefined,
+    mutateAsync: vi.fn(() => Promise.resolve(undefined)),
   }),
   useSetCommentThreadResolvedForClient: () => ({
     isPending: false,
-    mutateAsync: async () => undefined,
+    mutateAsync: vi.fn(() => Promise.resolve(undefined)),
   }),
 }));
 
@@ -84,10 +85,10 @@ function makeDocument(threadIds: ReadonlyArray<string>): CollabDocument {
   return { doc, awareness };
 }
 
-function anchorMap() {
-  return useAnchorPositionsStore.getState().mapByKey[
-    `${EPIC_ID}::${ARTIFACT_ID}`
-  ];
+function anchorMap(): AnchorPositionMap | undefined {
+  const mapByKey = useAnchorPositionsStore.getState().mapByKey;
+  const key = `${EPIC_ID}::${ARTIFACT_ID}`;
+  return Object.hasOwn(mapByKey, key) ? mapByKey[key] : undefined;
 }
 
 function missingAnchorThread(): CommentThreadWire {
