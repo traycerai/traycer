@@ -1753,7 +1753,7 @@ describe("NotificationsPopover", () => {
 
   it("says the cloud rows a reconnect kept survive Clear all until a snapshot arrives", async () => {
     // Without a snapshot the cloud leg has no version to name and sends
-    // nothing, whatever the connection says.
+    // nothing, whatever the connection says, and nothing queues it for later.
     notificationFeedMode.value = "cloud";
     bindHostClient();
     useCloudNotificationsStore.getState().applySnapshot({
@@ -1779,7 +1779,9 @@ describe("NotificationsPopover", () => {
     fireEvent.click(await screen.findByTestId("notifications-clear-all"));
 
     expect(
-      screen.getByText(/except the cloud ones/, { exact: false }),
+      screen.getByText(
+        "This permanently clears every notification except the cloud ones, which stay in the list. Clear all again once the cloud feed has loaded to remove them.",
+      ),
     ).toBeDefined();
   });
 

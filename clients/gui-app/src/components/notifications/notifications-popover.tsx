@@ -229,8 +229,9 @@ function clearAllConfirmDescription(input: {
   }
   if (cloudRowsStayBehind) {
     return (
-      "This permanently clears every notification except the cloud ones. " +
-      "Those stay in the list until the cloud feed reconnects."
+      "This permanently clears every notification except the cloud ones, " +
+      "which stay in the list. Clear all again once the cloud feed has " +
+      "loaded to remove them."
     );
   }
   if (input.hasRetainedHostRows) {
