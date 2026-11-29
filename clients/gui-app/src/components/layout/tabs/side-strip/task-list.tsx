@@ -360,31 +360,43 @@ function TaskListCategoryRows(props: {
     ? `Show ${name.toLowerCase()}`
     : `Hide ${name.toLowerCase()}`;
   const newLabel = category.kind === "factory" ? "New factory" : "New task";
+  const startNew = category.kind === "task" ? startNewTask : openNewFactory;
   return (
     <>
       <div className="flex items-center">
         <button
           type="button"
-          className={cn(SIDE_STRIP_SECTION_HEADER_CLASS, "min-w-0 flex-1")}
+          className={cn(SIDE_STRIP_SECTION_HEADER_CLASS, "w-auto min-w-0")}
           aria-expanded={!props.folded}
           aria-label={showLabel}
           onClick={props.onToggleFold}
         >
+          <span className="truncate">
+            {name} {String(category.count)}
+          </span>
           {props.folded ? (
             <ChevronRight className="size-3 shrink-0" aria-hidden />
           ) : (
             <ChevronDown className="size-3 shrink-0" aria-hidden />
           )}
-          <span className="truncate">
-            {name} {String(category.count)}
-          </span>
-          <TaskListFoldMark needsYou={needsYou} working={working} />
         </button>
+        {/* Unfolded, the rows carry their own marks; folded, this one stands for the rows it hides. */}
+        {props.folded ? (
+          <span className="ms-auto flex shrink-0 items-center px-1.5">
+            <TaskListFoldMark needsYou={needsYou} working={working} />
+          </span>
+        ) : null}
         <button
           type="button"
-          className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          className={cn(
+            "flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-foreground/6 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
+            !props.folded && "ms-auto",
+          )}
           aria-label={newLabel}
-          onClick={category.kind === "task" ? startNewTask : openNewFactory}
+          onClick={() => {
+            if (props.folded) props.onToggleFold();
+            startNew();
+          }}
         >
           <Plus className="size-3.5" aria-hidden />
         </button>
