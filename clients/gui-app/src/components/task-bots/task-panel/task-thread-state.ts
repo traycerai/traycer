@@ -50,7 +50,7 @@ export function unreadFirst(
  */
 const NEEDS_YOU_ASK = {
   approval: "approve an action",
-  reply: "answer a question",
+  reply: "a question",
   secret: "approve a secret",
 } as const;
 
