@@ -4,6 +4,7 @@ import {
   type CountedNotificationSeverities,
 } from "@/lib/notifications/notification-count-gate";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 /**
@@ -28,6 +29,13 @@ export function useCountedNotificationSeverities(): CountedNotificationSeveritie
   const hasPush = (useRunnerHostOrNull()?.pushPermission ?? null) !== null;
   const notify = useSettingsStore((state) => state.notificationNotify);
   const pushDelivers = usePushCountedSeveritiesStore((state) => state.delivers);
+  const pushUserId = usePushCountedSeveritiesStore((state) => state.userId);
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   if (!hasPush) return notify;
-  return pushDelivers ?? EVERY_SEVERITY_COUNTED;
+  // Another account's set is not this account's answer, even in the commit
+  // before the reader clears it.
+  if (pushDelivers === null || pushUserId !== userId) {
+    return EVERY_SEVERITY_COUNTED;
+  }
+  return pushDelivers;
 }

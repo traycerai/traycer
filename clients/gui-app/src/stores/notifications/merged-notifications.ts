@@ -95,10 +95,7 @@ import {
   useNotificationUnreadCount,
   useNotificationsStore,
 } from "@/stores/notifications/notifications-store";
-import {
-  isUnreadGlobalAttention,
-  severityForGlobalEvent,
-} from "@/lib/notifications/global-notification-severity";
+import { severityForGlobalEvent } from "@/lib/notifications/global-notification-severity";
 import {
   EVERY_SEVERITY_COUNTED,
   notificationCountsTowardUnread,
@@ -754,14 +751,14 @@ function narrowsSeverities(counted: CountedNotificationSeverities): boolean {
 }
 
 /** The Notifications room's unread entries the count gate admits among the
- * kinds `counted` admits, and the attention-grade ones among them. */
+ * kinds `counted` admits. Only an invitation is attention-grade, and the gate
+ * never admits one, so the room lights a quiet dot at most. */
 function useCountedRoomContribution(
   counted: CountedNotificationSeverities,
 ): NotificationContribution {
   const entries = useNotificationEntries();
   return useMemo(() => {
     let unread = 0;
-    let attention = 0;
     for (const entry of entries) {
       if (entry.readAt !== null) continue;
       if (
@@ -773,9 +770,8 @@ function useCountedRoomContribution(
         continue;
       }
       unread += 1;
-      if (isUnreadGlobalAttention(entry)) attention += 1;
     }
-    return { unread, attention };
+    return { unread, attention: 0 };
   }, [entries, counted]);
 }
 

@@ -16,6 +16,8 @@ import type {
 import type { AppIconBadgeCountSource } from "@traycer-clients/shared/platform/runner-host";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { TestRouterProvider } from "../../../__tests__/with-test-router";
+import { NotificationEmissionController } from "@/components/layout/bridges/notification-emission-controller";
+import { createPhoneNotificationRig } from "@/components/layout/__tests__/phone-notification-test-rig";
 import { NotificationsBell } from "@/components/notifications/notifications-bell";
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -34,6 +36,7 @@ import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifi
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { usePushCountedSeveritiesStore } from "@/stores/notifications/counted-notification-severities-store";
 
 // The notifications row is not exported. The drawer's task list asks a host
 // runtime this file does not mount, so those reads are stubbed. The row's mark
@@ -80,6 +83,7 @@ vi.mock("@/hooks/notifications/use-notification-indicators-query", () => ({
 const notificationFeedModeRef = vi.hoisted(() => ({
   value: "local" as "local" | "cloud",
 }));
+const markAsRead = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
   const actual =
@@ -90,6 +94,32 @@ vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
     ...actual,
     useNotificationFeedMode: () => notificationFeedModeRef.value,
     useNotificationFeedModeSettling: () => false,
+  };
+});
+
+vi.mock("@/stores/notifications/merged-notifications", async (importActual) => {
+  const actual =
+    await importActual<
+      typeof import("@/stores/notifications/merged-notifications")
+    >();
+  return {
+    ...actual,
+    useMergedNotificationsActions: () => ({
+      markAsRead,
+      markAllAsRead: vi.fn(),
+      loadMoreHost: vi.fn(),
+      canLoadMoreHost: false,
+      isLoadingMoreHost: false,
+      hasHostLoadError: false,
+      loadMoreAttention: vi.fn(),
+      canLoadMoreAttention: false,
+      isLoadingMoreAttention: false,
+      hasAttentionLoadError: false,
+      loadMoreUnreadRecent: vi.fn(),
+      canLoadMoreUnreadRecent: false,
+      isLoadingMoreUnreadRecent: false,
+      hasUnreadRecentLoadError: false,
+    }),
   };
 });
 
@@ -452,6 +482,67 @@ describe("useAppIconBadge", () => {
       await expectPublished(counts, 1);
     },
   );
+
+  it("publishes phone Push mute changes to the drawer app-icon count", async () => {
+    const counts: number[] = [];
+    const phone = createPhoneNotificationRig({
+      userId: SIGNED_IN_PROFILE.userId,
+      permission: "granted",
+      muted: [],
+      readsHeld: false,
+      cachedMuted: null,
+      rejectReread: false,
+      appIconBadge: {
+        countSource: "attention",
+        setCount: (count) => {
+          counts.push(count);
+          return Promise.resolve();
+        },
+      },
+    });
+    useMobileNavStore.setState({ open: true });
+    render(
+      <QueryClientProvider client={phone.queryClient}>
+        <RunnerHostProvider runnerHost={phone.runnerHost}>
+          <TooltipProvider>
+            <TestRouterProvider>
+              <NotificationEmissionController />
+              <Publisher />
+              <NotificationsBell />
+              <MobileNavDrawer />
+            </TestRouterProvider>
+          </TooltipProvider>
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+    await screen.findByTestId("notifications-bell");
+    await waitFor(() => {
+      expect(usePushCountedSeveritiesStore.getState()).toMatchObject({
+        userId: SIGNED_IN_PROFILE.userId,
+        delivers: { failure: true },
+      });
+    });
+
+    act(() => applyFailureFeed());
+    expect(renderedInteger("mobile-nav-notifications-attention-count")).toBe(1);
+    await expectPublished(counts, 1);
+
+    act(() => {
+      phone.push.setStoredMuted(["failure"]);
+      phone.push.fireChange();
+    });
+    await waitFor(() => {
+      expect(usePushCountedSeveritiesStore.getState()).toMatchObject({
+        userId: SIGNED_IN_PROFILE.userId,
+        delivers: { failure: false },
+      });
+    });
+    expectNoRowNumber();
+    expect(
+      useHostNotificationsStore.getState().byId["failure-for-badge"]?.readAt,
+    ).toBeNull();
+    await expectPublished(counts, 0);
+  });
 
   it("publishes the phone row's attention count and ignores needs-you", async () => {
     const counts: number[] = [];
