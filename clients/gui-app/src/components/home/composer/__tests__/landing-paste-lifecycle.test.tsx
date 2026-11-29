@@ -56,7 +56,11 @@ import {
   releaseDraftMirrorSession,
   sweepAbsentCloudDraftMirrors,
 } from "@/lib/drafts/draft-mirror-coordinator";
-import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import {
+  controllableDraftStreamClient,
+  type ControllableDraftTestStream,
+} from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -872,7 +876,7 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     });
     const userId = "draft-owner";
     const scopeId = "scp_realdrafts000000000001";
-    await startDraftTestPool(userId, scopeId);
+    const stream = await startDraftTestPool(userId, scopeId);
     const draftId = "whole-draft-removed";
     await ingestCloudWholeDraftSummary({
       summary: testPublishedDraft(draftId, POOL_HOST_ID, userId, scopeId),
@@ -936,9 +940,28 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     expect(screen.getByTestId("composer-editor").textContent).toBe(
       "unsent offline text",
     );
-    expect(useLandingDraftStore.getState().drafts[0]?.wholeDraftDeleted).toBe(
-      true,
+    expect(
+      useLandingDraftStore.getState().drafts[0]?.wholeDraftDeleted,
+    ).toBeUndefined();
+
+    const receiptKey = `${persistKey(STORE_KEYS.landingDraftRetirement)}:accepted:${encodeURIComponent(draftId)}:test-action`;
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+      localStorage.setItem(receiptKey, "{ unreadable");
+      signInDraftTestAccount(userId);
+    });
+    expect(
+      useLandingDraftStore.getState().drafts.some(({ id }) => id === draftId),
+    ).toBe(false);
+    expect(
+      useLandingDraftStore
+        .getState()
+        .parkedWholeDraftEdits.find(({ id }) => id === draftId)?.content,
+    ).toEqual(expect.objectContaining({ type: "doc" }));
+    expect(localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toContain(
+      "unsent offline text",
     );
+    localStorage.removeItem(receiptKey);
     view.unmount();
     const snapshot = localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
     if (snapshot === null)
@@ -946,10 +969,21 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
     localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, snapshot);
     await useLandingDraftStore.persist.rehydrate();
+    useLandingDraftStore.getState().openDraft(draftId);
 
     render(<KeyedLandingComposerHarness />);
     await waitForEditorReady();
     const editor = screen.getByTestId("composer-editor");
+    expect(editor.textContent).toBe("unsent offline text");
+    act(() => {
+      stream.emit({
+        kind: "delete",
+        hasBinaryPayload: false,
+        draftId,
+        revision: 2,
+        storeSeq: 2,
+      });
+    });
     expect(editor.textContent).toBe("unsent offline text");
     await userEvent.type(editor, " still editable");
     const restored = useLandingDraftStore.getState().drafts[0];
@@ -2038,7 +2072,7 @@ function signInDraftTestAccount(userId: string): void {
 async function startDraftTestPool(
   userId: string,
   scopeId: string,
-): Promise<void> {
+): Promise<ControllableDraftTestStream> {
   signInDraftTestAccount(userId);
   const pool = poolHostDirectoryEntry("wss://pool.test/rpc");
   if (pool === null) throw new Error("pool endpoint was not created");
@@ -2065,14 +2099,16 @@ async function startDraftTestPool(
       origin: "renderer",
     }),
   );
+  const stream = controllableDraftStreamClient();
   acquireDraftMirrorSession({
     hostId: POOL_HOST_ID,
     client: spine.createRequester(pool),
-    streamClient: fakeDraftStreamClient(),
+    streamClient: stream.client,
     timing: undefined,
   });
   onTestFinished(() => releaseDraftMirrorSession(POOL_HOST_ID));
   await waitFor(() => expect(draftsCloudScopeId(POOL_HOST_ID)).toBe(scopeId));
+  return stream;
 }
 
 function testPublishedDraft(
