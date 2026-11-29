@@ -865,6 +865,8 @@ export interface DesktopServiceBridge {
 }
 
 export interface DesktopMenuBridge {
+  setWindowReloadDirty?(dirty: boolean): void;
+  setWindowReloadDialogAvailable?(available: boolean): void;
   getSnapshot(): Promise<DesktopMenuSnapshot>;
   onChange(handler: () => void): {
     dispose: () => void;

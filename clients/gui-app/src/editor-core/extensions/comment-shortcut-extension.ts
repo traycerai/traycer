@@ -1,4 +1,5 @@
 import { Extension, type Editor } from "@tiptap/core";
+import { readEditorOverlayAnchor } from "../editor-overlay-scope";
 
 export interface CommentShortcutExtensionOptions {
   /**
@@ -33,7 +34,10 @@ export const CommentShortcutExtension =
         "Mod-Alt-m": () => {
           const handler = this.options.onTrigger;
           if (handler === null) return false;
-          return handler(this.editor);
+          return (
+            readEditorOverlayAnchor(this.editor, () => handler(this.editor)) ??
+            false
+          );
         },
       };
     },

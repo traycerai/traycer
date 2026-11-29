@@ -1,3 +1,4 @@
+import { reloadRendererWindow } from "@/lib/windows/browser-unload-protection";
 import { useState, type ReactNode } from "react";
 import { useRouter, type ErrorComponentProps } from "@tanstack/react-router";
 import { AppErrorScreen } from "@/components/errors/app-error-screen";
@@ -61,7 +62,7 @@ export function RouteErrorComponent(
     <AppErrorScreen
       error={props.error}
       capture={capture}
-      onRefresh={() => window.location.reload()}
+      onRefresh={reloadRendererWindow}
       onReturnHome={() => {
         void router.navigate({ to: "/" });
       }}
