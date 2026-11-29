@@ -31,6 +31,7 @@ import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/tr
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import type { DialPriority } from "../dial-priority";
 import {
+  HostCapabilityMissingError,
   HostMethodVersionUnsatisfiedError,
   HostRequestAbortedError,
   HostRpcError,
@@ -41,6 +42,10 @@ import {
   type HostTransportEndpoint,
 } from "../host-messenger";
 import { createAuthAwareMessenger } from "../auth-aware-messenger";
+import {
+  createRetryingMessenger,
+  NO_RETRY_TRANSPORT_POLICY,
+} from "../retrying-messenger";
 import {
   LocalUnarySession,
   LocalUnarySessionDirectory,
@@ -794,6 +799,116 @@ async function openDiscoveringSocket(
   await opened;
   return discovering;
 }
+
+describe("local host capability requirement", () => {
+  const capability = "hostUpdateDispatchesGuarded";
+
+  function guardedOptions(): HostRequestOptions {
+    return {
+      ...optionsFor(
+        new MutableBearerLease("token-a", USER_A),
+        new AbortController().signal,
+        null,
+        false,
+        null,
+      ),
+      requiredLocalHostCapability: capability,
+    };
+  }
+
+  it.each([
+    ["one-shot", legacyAck()],
+    ["persistent", sessionAck(false)],
+  ] as const)(
+    "leaves a %s connection with no request when its openAck omits the capability",
+    async (_mode, ack) => {
+      const { factory, sockets } = makeFactory();
+      const client = makeClient(factory, 0);
+      const refused = captureRejection(
+        client.request("host.echo", { message: "guarded" }, guardedOptions()),
+      );
+      const connection = await openDiscoveringSocket(sockets);
+      expect(requestFrames(connection)).toEqual([]);
+      connection.socket.fireMessage(ack);
+
+      const error = await refused;
+      expect(error).toBeInstanceOf(HostCapabilityMissingError);
+      expect(error).toMatchObject({ capability });
+      expect(requestFrames(connection)).toEqual([]);
+      client.releaseIdleLocalSessions();
+    },
+  );
+
+  it("sends after a guarded openAck and requires the retrying connection to advertise the flag again", async () => {
+    const { factory, sockets, nextSocket } = makeFactory();
+    const client = makeClient(factory, 0);
+    const retrying = createRetryingMessenger<typeof testRegistry>(client, {
+      ...NO_RETRY_TRANSPORT_POLICY,
+      maxRetries: 1,
+      sleep: async () => undefined,
+    });
+    const refused = captureRejection(
+      retrying.request("host.echo", { message: "guarded" }, guardedOptions()),
+    );
+    const first = await openDiscoveringSocket(sockets);
+    expect(requestFrames(first)).toEqual([]);
+    const sent = first.socket.nextSend();
+    const ack = sessionAck(true);
+    first.socket.fireMessage({
+      ...ack,
+      capabilities: [...(ack.capabilities ?? []), capability],
+    });
+    await sent;
+    expect(requestFrames(first)).toHaveLength(1);
+    const replacementDialed = nextSocket();
+    first.socket.fireMessage({
+      kind: "fatalError",
+      details: {
+        code: RPC_REQUEST_TIMEOUT_FATAL_CODE,
+        reason: "Timed out waiting for 'request' frame after openAck (30ms)",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+      },
+    });
+    await Promise.race([replacementDialed, refused]);
+    const replacement = sockets[1];
+    if (replacement === undefined) throw new Error("expected the retry socket");
+    const opened = replacement.socket.nextSend();
+    replacement.socket.fireOpen();
+    await opened;
+    replacement.socket.fireMessage(legacyAck());
+
+    expect(await refused).toBeInstanceOf(HostCapabilityMissingError);
+    expect(requestFrames(replacement)).toEqual([]);
+    client.releaseIdleLocalSessions();
+  });
+
+  it.each(["present", "missing", "closed"] as const)(
+    "uses only the authenticated open for a %s handshake-only capability check",
+    async (outcome) => {
+      const { factory, sockets } = makeFactory();
+      const client = makeClient(factory, 0);
+      const checked = captureRejection(
+        client.requireHostCapability(guardedOptions().authority, capability),
+      );
+      const connection = await openDiscoveringSocket(sockets);
+      const ack = legacyAck();
+      if (outcome === "closed") connection.socket.closeOnAck = true;
+      connection.socket.fireMessage({
+        ...ack,
+        capabilities: outcome === "missing" ? [] : [capability],
+      });
+
+      const error = await checked;
+      if (outcome === "present") expect(error).toBeNull();
+      else if (outcome === "missing")
+        expect(error).toBeInstanceOf(HostCapabilityMissingError);
+      else expect(error).toBeInstanceOf(HostTransportFailureError);
+      expect(connection.sent.map((frame) => frame.kind)).toEqual(["open"]);
+    },
+  );
+});
 
 async function releaseOutstandingHandshake(
   client: WsRpcClient<typeof testRegistry>,

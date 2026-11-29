@@ -48,6 +48,7 @@ import { hostSignInKey } from "../auth/host-token-source";
 import type { OpenFrameBearerSource } from "@traycer-clients/shared/auth/bearer-source";
 import type { TransportEvidenceReporter } from "@traycer-clients/shared/host-selection/transport-evidence";
 import {
+  HostCapabilityMissingError,
   HostMethodVersionUnsatisfiedError,
   HostRequestAbortedError,
   HostRpcError,
@@ -374,6 +375,20 @@ const lostToReplacedProcess = new WeakSet<HostRpcError>();
  */
 class SignInWithdrawnError extends Error {}
 
+interface FreshSocketRequest<
+  Registry extends VersionedRpcRegistry,
+  Method extends keyof Registry & string,
+> {
+  readonly kind: "request";
+  readonly method: Method;
+  readonly params: RequestOfMethod<Registry, Method>;
+}
+
+interface FreshSocketCapabilityCheck {
+  readonly kind: "capability-check";
+  readonly capability: string;
+}
+
 /**
  * Concrete `IHostMessenger` that runs a single unary RPC over a freshly
  * dialed WebSocket connection per call.
@@ -558,6 +573,26 @@ export class WsRpcClient<
   releaseIdleLocalSessions(): void {
     this.localReleases += 1;
     this.sessions.releaseIdle();
+  }
+
+  /** Require the capability on a fresh authenticated open, without sending a request. */
+  async requireHostCapability(
+    authority: HostRequestAuthority,
+    capability: string,
+  ): Promise<void> {
+    await this.requestOnFreshSocket(
+      { kind: "capability-check", capability },
+      this.frameTimeoutMs,
+      {
+        authority,
+        idempotencyKey: null,
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion: null,
+      },
+      this.requestIdProvider(),
+      null,
+      "",
+    );
   }
 
   async request<Method extends keyof Registry & string>(
@@ -1168,8 +1203,7 @@ export class WsRpcClient<
     // that dispatched call's error for the host's answer to the probe.
     if (this.probeAuthorities.has(options.authority))
       return this.requestOnFreshSocket(
-        method,
-        params,
+        { kind: "request", method, params },
         responseTimeoutMs,
         options,
         requestId,
@@ -1197,8 +1231,7 @@ export class WsRpcClient<
       }
       if (admission.kind === "legacy") {
         return this.requestOnFreshSocket(
-          method,
-          params,
+          { kind: "request", method, params },
           responseTimeoutMs,
           options,
           requestId,
@@ -1238,8 +1271,7 @@ export class WsRpcClient<
           }
           if (settled.kind === "legacy") {
             return await this.requestOnFreshSocket(
-              method,
-              params,
+              { kind: "request", method, params },
               responseTimeoutMs,
               options,
               requestId,
@@ -1262,8 +1294,7 @@ export class WsRpcClient<
       // A release since this call's previous claim found no slot to arm.
       if (releasedBeforeClaim) this.sessions.armReleaseBeforeReady(sessionKey);
       return this.requestOnFreshSocket(
-        method,
-        params,
+        { kind: "request", method, params },
         responseTimeoutMs,
         options,
         requestId,
@@ -1273,15 +1304,33 @@ export class WsRpcClient<
     }
   }
 
-  private async requestOnFreshSocket<Method extends keyof Registry & string>(
-    method: Method,
-    params: RequestOfMethod<Registry, Method>,
+  private requestOnFreshSocket<Method extends keyof Registry & string>(
+    operation: FreshSocketRequest<Registry, Method>,
     responseTimeoutMs: number,
     options: HostRequestOptions,
     requestId: string,
     publish: SessionPublisher<Registry> | null,
     sessionKey: string,
-  ): Promise<ResponseOfMethod<Registry, Method>> {
+  ): Promise<ResponseOfMethod<Registry, Method>>;
+  private requestOnFreshSocket(
+    operation: FreshSocketCapabilityCheck,
+    responseTimeoutMs: number,
+    options: HostRequestOptions,
+    requestId: string,
+    publish: null,
+    sessionKey: string,
+  ): Promise<void>;
+  private async requestOnFreshSocket<Method extends keyof Registry & string>(
+    operation:
+      | FreshSocketRequest<Registry, Method>
+      | FreshSocketCapabilityCheck,
+    responseTimeoutMs: number,
+    options: HostRequestOptions,
+    requestId: string,
+    publish: SessionPublisher<Registry> | null,
+    sessionKey: string,
+  ): Promise<ResponseOfMethod<Registry, Method> | void> {
+    const method = operation.kind === "request" ? operation.method : "open";
     const { idempotencyKey, authority } = options;
     const selected = authority.endpoint;
     const admissionRevision =
@@ -1606,6 +1655,25 @@ export class WsRpcClient<
       if (release !== undefined) session.whenEnded(release);
       if (usesSessionGrant)
         this.localOpenAuth?.noteAdmitted(selected.hostId, authority.bearer);
+      const capabilities = ackFrame.capabilities ?? [];
+      const capability = options.requiredLocalHostCapability;
+      if (operation.kind === "capability-check") {
+        throwIfAuthorityAborted(authority, requestId, method);
+        const failure = session.recordedFailure();
+        if (failure !== null) throw failure;
+        if (session.isClosed() || !this.releasedHosts.isCurrent(instance)) {
+          throw closedBeforeAdopt(requestId, method);
+        }
+        if (!capabilities.includes(operation.capability)) {
+          throw new HostCapabilityMissingError(
+            operation.capability,
+            requestId,
+            method,
+          );
+        }
+        return;
+      }
+      const { params } = operation;
       const mergedClientManifest = mergeConnectionManifests(
         clientManifest.manifest,
         clientManifest.optionalManifest,
@@ -1672,8 +1740,7 @@ export class WsRpcClient<
           mergedClientManifest,
           mergedHostManifest,
           usesSessionGrant,
-          ackFrame.capabilities?.includes(UNARY_CAPABILITY_IDEMPOTENCY_KEY) ===
-            true,
+          capabilities,
         );
         if (local.isRetired) {
           const fatal = local.admissionFatalFrame;
@@ -1705,7 +1772,7 @@ export class WsRpcClient<
         }
         return this.callOnSession(local, sessionKey, instance, {
           requestId,
-          method,
+          method: operation.method,
           params,
           responseTimeoutMs,
           options,
@@ -1721,6 +1788,9 @@ export class WsRpcClient<
       // lands and before anything is written: the point of carrying the
       // requirement on the request is that no frame goes out to a host that
       // does not meet it.
+      if (capability !== undefined && !capabilities.includes(capability)) {
+        throw new HostCapabilityMissingError(capability, requestId, method);
+      }
       const requirement = options.requiredHostMethodVersion;
       if (
         requirement !== null &&
@@ -1874,7 +1944,7 @@ export class WsRpcClient<
     clientManifest: ConnectionManifest,
     hostManifest: ConnectionManifest,
     usesSessionGrant: boolean,
-    idempotency: boolean,
+    capabilities: readonly string[],
   ): LocalUnarySession<Registry> {
     const local = new LocalUnarySession<Registry>({
       key: sessionKey,
@@ -1893,7 +1963,8 @@ export class WsRpcClient<
       },
       clientManifest,
       hostManifest,
-      idempotency,
+      capabilities,
+      idempotency: capabilities.includes(UNARY_CAPABILITY_IDEMPOTENCY_KEY),
       usesSessionGrant,
     };
     local.attach(attached);

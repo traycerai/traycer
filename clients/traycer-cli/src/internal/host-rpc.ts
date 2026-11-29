@@ -69,6 +69,7 @@ import {
 } from "../../../shared/host-transport/retrying-messenger";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "../../../shared/host-transport/transport-config";
 import {
+  HostCapabilityMissingError,
   HostRequestAbortedError,
   HostRpcError,
   HostTransportFailureError,
@@ -105,6 +106,8 @@ import {
   effectiveUpgradeGuidance,
 } from "../host/compat-recovery";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
+
+export { HostCapabilityMissingError };
 
 /**
  * How long a call waits for its response frame. Exported so a one-shot stream
@@ -237,6 +240,7 @@ export interface HostRpcDispatch {
    * host".
    */
   readonly requiredHostMethodVersion: RequiredHostMethodVersion | null;
+  readonly requiredLocalHostCapability?: string;
   /** Aborts the call (Ctrl+C during a long-poll), or null to let it run. */
   readonly signal: AbortSignal | null;
   /**
@@ -452,6 +456,72 @@ export async function callHostRpcAtEndpoint<
   params: RequestOfMethod<HostRpcRegistry, Method>,
   endpoint: HostTransportEndpoint,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+  return callHostRpcAtExplicitEndpoint(
+    method,
+    params,
+    endpoint,
+    PLAIN_DISPATCH,
+  );
+}
+
+/** Send only on a connection whose own openAck advertises capability. */
+export async function callHostRpcAtEndpointRequiringCapability<
+  Method extends keyof HostRpcRegistry & string,
+>(
+  method: Method,
+  params: RequestOfMethod<HostRpcRegistry, Method>,
+  endpoint: HostTransportEndpoint,
+  capability: string,
+): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+  return callHostRpcAtExplicitEndpoint(method, params, endpoint, {
+    ...PLAIN_DISPATCH,
+    reauthenticate: "before-request",
+    requiredLocalHostCapability: capability,
+  });
+}
+
+/** Authenticate a fresh open on the captured endpoint without sending an RPC. */
+export async function requireHostRpcCapabilityAtEndpoint(
+  endpoint: HostTransportEndpoint,
+  capability: string,
+): Promise<void> {
+  if (isManagedCliAuth()) throw managedSignInRefusal();
+  if (
+    endpoint.websocketUrl === null ||
+    !isValidLocalHostWebsocketUrl(endpoint.websocketUrl)
+  ) {
+    throw hostNotRunningCliError();
+  }
+  const auth = await resolveHostAuth("required");
+  if (auth === null) throw signedOutCliError();
+
+  const session = await requireCliHostSession(auth, endpoint.hostId, null);
+  try {
+    await verdictBeforeCaller(
+      session.tokens.mintBeforeWork(endpoint.hostId).catch(() => null),
+      null,
+      FRAME_TIMEOUT_MS,
+    );
+    const bearer = await session.tokens.hostBearerFor(endpoint.hostId, false);
+    if (bearer === null) throw signedOutCliError();
+    const client = createLocalRpcClient(null, NO_RETRY_TRANSPORT_POLICY);
+    await client.requireHostCapability(
+      { endpoint, bearer, abortSignal: new AbortController().signal },
+      capability,
+    );
+  } finally {
+    session.dispose();
+  }
+}
+
+async function callHostRpcAtExplicitEndpoint<
+  Method extends keyof HostRpcRegistry & string,
+>(
+  method: Method,
+  params: RequestOfMethod<HostRpcRegistry, Method>,
+  endpoint: HostTransportEndpoint,
+  dispatch: HostRpcDispatch,
+): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
   const logger = createCliLogger(config.environment);
   logger.debug("Host RPC requested at explicit endpoint", {
     environment: config.environment,
@@ -460,7 +530,7 @@ export async function callHostRpcAtEndpoint<
     hostId: endpoint.hostId,
   });
   if (isManagedCliAuth()) {
-    return requestWithManagedHostAuth(method, params, endpoint, PLAIN_DISPATCH);
+    return requestWithManagedHostAuth(method, params, endpoint, dispatch);
   }
   const auth = await resolveHostAuth("required");
   if (auth === null) {
@@ -496,7 +566,7 @@ export async function callHostRpcAtEndpoint<
     endpoint,
     auth,
     DEFAULT_TRANSPORT_RETRY_POLICY,
-    PLAIN_DISPATCH,
+    dispatch,
   );
 }
 
@@ -731,6 +801,9 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
       // A caller that has given up gets its own ending at once: no verdict
       // read starts after its deadline, and one under way replaces nothing.
       if (dispatch.signal?.aborted === true) throw err;
+      if (!requestWritten && err instanceof HostCapabilityMissingError) {
+        throw markWroteNoRequest(err);
+      }
       // A request frame of this call was written: the host may have carried
       // it out. The call's error leaves as the client's own object, with only
       // the gate's sign-in judgement added to it; the gate's refusal ends a
@@ -875,20 +948,11 @@ async function requestWithManagedHostAuth<
   }
 }
 
-async function requestWithHostToken<
-  Method extends keyof HostRpcRegistry & string,
->(
-  method: Method,
-  params: RequestOfMethod<HostRpcRegistry, Method>,
-  endpoint: HostTransportEndpoint,
-  bearer: OpenFrameBearerSource,
-  recovery: RefusalAwareAuthRevalidator,
+function createLocalRpcClient(
   localDoor: LocalHostDoor | null,
   retryPolicy: TransportRetryPolicy,
-  dispatch: HostRpcDispatch,
-): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
-  const logger = createCliLogger(config.environment);
-  const client = new WsRpcClient<HostRpcRegistry>({
+): WsRpcClient<HostRpcRegistry> {
+  return new WsRpcClient<HostRpcRegistry>({
     ...(localDoor === null
       ? {}
       : {
@@ -945,6 +1009,22 @@ async function requestWithHostToken<
     evidence: NO_TRANSPORT_EVIDENCE,
     clientIdentity: CLI_CLIENT_IDENTITY,
   });
+}
+
+async function requestWithHostToken<
+  Method extends keyof HostRpcRegistry & string,
+>(
+  method: Method,
+  params: RequestOfMethod<HostRpcRegistry, Method>,
+  endpoint: HostTransportEndpoint,
+  bearer: OpenFrameBearerSource,
+  recovery: RefusalAwareAuthRevalidator,
+  localDoor: LocalHostDoor | null,
+  retryPolicy: TransportRetryPolicy,
+  dispatch: HostRpcDispatch,
+): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+  const logger = createCliLogger(config.environment);
+  const client = createLocalRpcClient(localDoor, retryPolicy);
   const messenger = createRetryingMessenger<HostRpcRegistry>(
     createAuthAwareMessenger<HostRpcRegistry>(
       client,
@@ -974,6 +1054,9 @@ async function requestWithHostToken<
     // Null for every call but the ones that name a floor: those dispatch
     // whatever the handshake negotiates, as the CLI always has.
     requiredHostMethodVersion: dispatch.requiredHostMethodVersion,
+    ...(dispatch.requiredLocalHostCapability === undefined
+      ? {}
+      : { requiredLocalHostCapability: dispatch.requiredLocalHostCapability }),
   };
   try {
     const response =

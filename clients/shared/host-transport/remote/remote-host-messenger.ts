@@ -6,6 +6,7 @@ import type {
   RequestOfMethod,
   ResponseOfMethod,
 } from "../host-messenger";
+import { HostCapabilityMissingError } from "../host-messenger";
 import type { IRemoteSession } from "./remote-session";
 
 /**
@@ -76,7 +77,16 @@ export class RemoteHostMessenger<
     responseTimeoutMs: number | undefined,
     options: HostRequestOptions,
   ): Promise<ResponseOfMethod<RpcRegistry, Method>> {
-    const { callerContract, requiredHostMethodVersion } = options;
+    const {
+      callerContract,
+      requiredHostMethodVersion,
+      requiredLocalHostCapability,
+    } = options;
+    if (requiredLocalHostCapability !== undefined) {
+      return Promise.reject(
+        new HostCapabilityMissingError(requiredLocalHostCapability, "", method),
+      );
+    }
     return this.session.sendUnary(
       method,
       params,
