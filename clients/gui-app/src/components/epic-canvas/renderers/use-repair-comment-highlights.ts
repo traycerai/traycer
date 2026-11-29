@@ -1,10 +1,12 @@
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { Editor } from "@tiptap/core";
 import type { MarkType, Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { Transaction } from "@tiptap/pm/state";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import type { XmlFragment } from "yjs";
 import { scanThreadAnchorsFromDoc } from "@/lib/comments/comment-filter-utils";
+import { ARTIFACT_TITLE_SEED_META } from "./artifact-editor-seed";
 
 const MIN_QUOTE_LENGTH = 16;
 
@@ -72,7 +74,17 @@ function repairMissingHighlights(
       break;
     }
   }
-  if (tr.docChanged) editor.view.dispatch(tr);
+  if (tr.docChanged) editor.view.dispatch(tr.setMeta("addToHistory", false));
+}
+
+function isOwnDocumentEdit(transaction: Transaction): boolean {
+  return (
+    transaction.docChanged &&
+    !transaction.before.eq(transaction.doc) &&
+    transaction.getMeta(ySyncPluginKey) === undefined &&
+    transaction.getMeta("addToHistory") !== false &&
+    transaction.getMeta(ARTIFACT_TITLE_SEED_META) !== true
+  );
 }
 
 export function useRepairCommentHighlights({
@@ -87,7 +99,7 @@ export function useRepairCommentHighlights({
   readonly editable: boolean;
 }): void {
   const checkedFragment = useRef<XmlFragment | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (
       editor === null ||
       editor.isDestroyed ||
@@ -109,7 +121,16 @@ export function useRepairCommentHighlights({
     ) {
       return;
     }
-    checkedFragment.current = fragment;
-    repairMissingHighlights(editor, threads);
+    const onTransaction = ({ transaction }: { transaction: Transaction }) => {
+      if (editor.isDestroyed || !editor.isEditable) return;
+      if (!isOwnDocumentEdit(transaction)) return;
+      editor.off("transaction", onTransaction);
+      checkedFragment.current = fragment;
+      repairMissingHighlights(editor, threads);
+    };
+    editor.on("transaction", onTransaction);
+    return () => {
+      editor.off("transaction", onTransaction);
+    };
   }, [editor, fragment, threads, editable]);
 }

@@ -1,5 +1,7 @@
 import type { Editor } from "@tiptap/core";
 
+export const ARTIFACT_TITLE_SEED_META = "artifact-title-seed";
+
 /**
  * Notion-style title line: seed a fresh hand-created artifact's body with an
  * empty level-1 heading (the title) followed by an empty paragraph (the
@@ -18,9 +20,16 @@ import type { Editor } from "@tiptap/core";
  */
 export function seedArtifactTitleHeading(editor: Editor): boolean {
   if (!editor.isEmpty) return false;
-  editor.commands.setContent({
-    type: "doc",
-    content: [{ type: "heading", attrs: { level: 1 } }, { type: "paragraph" }],
-  });
+  editor
+    .chain()
+    .setContent({
+      type: "doc",
+      content: [
+        { type: "heading", attrs: { level: 1 } },
+        { type: "paragraph" },
+      ],
+    })
+    .setMeta(ARTIFACT_TITLE_SEED_META, true)
+    .run();
   return true;
 }
