@@ -191,53 +191,9 @@ export function useEpicLaneCommentThreadsDroppedAt(): number | null {
 }
 
 /**
- * Picks the source that has actually spoken about this artifact.
- *
- * Lane first WHILE IT IS LIVE: it is pushed, so it is the fresher of the two
- * by construction - but only while the transport pushing it is up. Otherwise
- * the poll's last successful snapshot, which is what every host can serve and
- * what a legacy connection has always used. Unknown only when NEITHER has an
- * answer - a lane silence beside a loaded poll is not unknown, and a poll
- * error beside lane rows is not unknown either.
- *
- * The drop is an ORDERING input, not a clearing one, and the distinction is
- * the whole point. Retaining lane rows across a flaky connection is a
- * documented goal (`state-subscribe.ts`), so a dropped lane still answers when
- * it is the only source with rows - the third arm below. What changes is that
- * a poll answer with a strictly newer view no longer loses to rows whose
- * pusher is gone. The two transports are separate (`/rpc` and `/stream`), and
- * mutations invalidate only the poll cache, so the window where the poll is
- * ahead is reachable rather than theoretical.
- *
- * NEWER MEANS TIMED, NOT MERELY PRESENT. The poll's arm used to fire on
- * `pollThreads !== null` alone, which reads a cache of ANY age as fresher than
- * the lane simply because it exists - and the writer that makes those two
- * disagree is a REMOTE one. Another client deleting a thread reaches this
- * surface over the lane and invalidates nothing here, because this surface did
- * not mutate; the poll cache keeps its pre-deletion snapshot for as long as
- * TanStack's stale window and focus rule allow. While the lane was up the
- * ordering hid that. The moment it dropped, the old cache was selected and the
- * deleted thread came back - a resurrection produced by a transport event, on
- * a surface where nothing had changed.
- *
- * Retained rows keep precedence until a read issued after the drop has
- * answered. The first version justified having no lane-triggered refetch by
- * saying the query "already refetches on window focus and after its stale
- * window". The second half was never true: `staleTime` marks data stale, it
- * does not SCHEDULE a request, and a lane-status transition invalidates
- * nothing. On a continuously focused window with a permanently dead lane the
- * poll therefore never ran again, and this rule waited on an event that could
- * not arrive - freezing remote additions, deletions and status changes behind
- * retained rows, which is the resurrection above arriving by the other road.
- *
- * The lane's liveness now reaches the query, which polls while the lane is
- * down - see `commentThreadsShouldPoll` in `use-epic-comment-threads.ts`.
- * Retention is unchanged and still deliberate: the rows on screen remain the
- * last thing the lane said until a post-drop read answers.
- *
- * Pure, and shared by every comment surface, so the sidebar, the hover preview
- * and the tile's decoration layer can never disagree about which threads exist
- * for the artifact they are all rendering.
+ * Use the lane's answer while connected, including an authoritative empty
+ * list. After a disconnect, retain that answer until a post-drop read
+ * completes. The unary answer can serve an artifact the lane has never read.
  */
 export function resolveArtifactCommentThreads(args: {
   readonly laneThreads: readonly CommentThreadWire[] | null;
