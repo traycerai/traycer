@@ -19,6 +19,8 @@ import {
 import { splitPromptIntoComposerSegments } from "@/lib/composer/segments";
 import type { Attachment, MentionAttachment } from "@/lib/composer/types";
 import { basenameOfPath } from "@/lib/path";
+import { cn } from "@/lib/utils";
+import { COURIER_PERSON_FILL } from "@/components/courier/courier-cards";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
   EpicArtifactIcon,
@@ -221,7 +223,12 @@ export function UserMessageBubble({
   const courierSkin = useCourierSkin();
   if (courierSkin) {
     return (
-      <div className="rounded-2xl bg-foreground/8 px-3.75 py-2.5 text-ui leading-7 text-foreground [overflow-wrap:anywhere]">
+      <div
+        className={cn(
+          "rounded-2xl px-3.75 py-2.5 text-ui leading-7 text-foreground [overflow-wrap:anywhere]",
+          COURIER_PERSON_FILL,
+        )}
+      >
         {children}
       </div>
     );
