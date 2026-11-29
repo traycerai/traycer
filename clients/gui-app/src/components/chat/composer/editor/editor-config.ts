@@ -38,6 +38,7 @@ export interface BuildComposerExtensionsArgs {
   readonly getPlaceholder: () => string;
   readonly onSubmit: {
     readonly current: (source: ChatComposerSubmitSource) => void;
+    readonly isAvailable?: () => boolean;
   };
   /** `null` for a box with no slash commands: `/` is then a character. */
   readonly slashProviderId: GuiHarnessId | null;

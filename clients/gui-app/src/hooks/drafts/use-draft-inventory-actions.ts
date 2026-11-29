@@ -10,7 +10,6 @@ import {
   type AnalyticsDraftKind,
   type AnalyticsDraftSurface,
 } from "@/lib/analytics";
-import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
@@ -22,6 +21,8 @@ import {
   openNewChatDraftRow,
   type DraftRowDeleteOutcome,
 } from "@/lib/drafts/draft-inventory-actions";
+import { cloudDraftServingHostId } from "@/lib/drafts/draft-mirror-coordinator";
+import { deleteWholeLandingDraft } from "@/lib/drafts/whole-landing-draft-mirror";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
@@ -47,26 +48,13 @@ export interface DraftInventoryActions {
   ) => void;
 }
 
-/**
- * Binds the drafts-list row actions to their React-only halves: navigation,
- * the clipboard, toasts, and - the one that matters - a client for the host
- * that OWNS each row.
- *
- * `hostId` is the SURFACE's host (the control's own), which is what a landing
- * row is deleted or retracted through, exactly as History did it. Chat and
- * new-agent rows are routed through their own `ownerHostId` instead, resolved
- * per row from the runtime binding: `useHostClientForHostId` cannot answer for
- * a host id that only exists once a row is clicked, and `resolveNamedHostClient`
- * is the sanctioned seam for an explicitly named host (it is what that hook
- * calls underneath).
- */
+/** Resolves the named peer of a row at the moment its action is taken. */
 export function useDraftInventoryActions(
   hostId: string | null,
   surface: AnalyticsDraftSurface,
 ): DraftInventoryActions {
   const navigate = useNavigate();
   const binding = useHostBinding();
-  const surfaceClient = useHostClientForHostId(hostId);
   const { copyWith } = useClipboardCopy({
     resetMs: 1500,
     onSuccess: () => toast.success("Copied"),
@@ -82,14 +70,7 @@ export function useDraftInventoryActions(
       input: AnalyticsDraftInput,
       usedSearch: boolean,
     ) => {
-      Analytics.getInstance().track(AnalyticsEvent.DraftOpened, {
-        surface,
-        draft_kind: draftKind(row),
-        input,
-        already_open: row.open,
-        draft_age: draftAge(row.lastTouchedAt),
-        used_search: usedSearch,
-      });
+      recordDraftOpened(row, input, surface, usedSearch);
       if (row.kind === "landing") {
         openLandingDraft(navigate, row.id);
         return;
@@ -126,14 +107,36 @@ export function useDraftInventoryActions(
 
   const deleteRow = useCallback(
     (row: DraftInventoryRow, input: AnalyticsDraftInput) => {
-      const outcome = deleteDraftRow(row, {
-        surfaceHostId: hostId,
-        surfaceClient,
-        ownerClient:
-          row.kind === "landing"
-            ? surfaceClient
-            : resolveNamedHostClient(binding, row.ownerHostId),
-      });
+      const landing =
+        row.kind === "landing"
+          ? useLandingDraftStore
+              .getState()
+              .drafts.find((draft) => draft.id === row.id)
+          : undefined;
+      if (landing?.wholeDraftAnnotations !== undefined) {
+        void deleteWholeLandingDraft(row.id).then((deleted) => {
+          if (!deleted) return;
+          Analytics.getInstance().track(AnalyticsEvent.DraftDeleted, {
+            surface,
+            draft_kind: "start_page",
+            input,
+            undo_offered: false,
+            draft_age: draftAge(row.lastTouchedAt),
+          });
+          toast("Deleted");
+        });
+        return;
+      }
+      const ownerHostId = landing?.ownerHostId ?? row.ownerHostId;
+      const servingHostId =
+        (row.foreign ? cloudDraftServingHostId(row.id, ownerHostId) : null) ??
+        ownerHostId ??
+        hostId;
+      const client =
+        servingHostId === null
+          ? null
+          : resolveNamedHostClient(binding, servingHostId);
+      const outcome = deleteDraftRow(row, servingHostId, client);
       if (!outcome.deleted) return;
       const undo = outcome.undo;
       const draft_kind = draftKind(row);
@@ -165,13 +168,29 @@ export function useDraftInventoryActions(
         },
       });
     },
-    [binding, hostId, surfaceClient, surface],
+    [binding, hostId, surface],
   );
 
   return useMemo(
     () => ({ openRow, copyRow, deleteRow }),
     [openRow, copyRow, deleteRow],
   );
+}
+
+export function recordDraftOpened(
+  row: DraftInventoryRow,
+  input: AnalyticsDraftInput,
+  surface: AnalyticsDraftSurface,
+  usedSearch: boolean,
+): void {
+  Analytics.getInstance().track(AnalyticsEvent.DraftOpened, {
+    surface,
+    draft_kind: draftKind(row),
+    input,
+    already_open: row.open,
+    draft_age: draftAge(row.lastTouchedAt),
+    used_search: usedSearch,
+  });
 }
 
 function draftKind(row: DraftInventoryRow): AnalyticsDraftKind {
@@ -188,13 +207,9 @@ function draftAge(lastTouchedAt: number): AnalyticsDraftAge {
 
 function deleteDraftRow(
   row: DraftInventoryRow,
-  context: {
-    readonly surfaceHostId: string | null;
-    readonly surfaceClient: HostClient<HostRpcRegistry> | null;
-    readonly ownerClient: HostClient<HostRpcRegistry> | null;
-  },
+  servingHostId: string | null,
+  client: HostClient<HostRpcRegistry> | null,
 ): DraftRowDeleteOutcome {
-  const { surfaceHostId, surfaceClient, ownerClient } = context;
   if (row.kind === "landing") {
     // Re-read the row: the list is a memoised projection, and the routing
     // below turns on ownership fields that must be the store's current ones.
@@ -202,7 +217,7 @@ function deleteDraftRow(
       .getState()
       .drafts.find((entry) => entry.id === row.id);
     if (draft === undefined) return { deleted: false };
-    return deleteLandingDraftRow(draft, surfaceHostId, surfaceClient);
+    return deleteLandingDraftRow(draft, servingHostId, client);
   }
   if (row.kind === "chat") {
     return deleteComposerDraftRow(
@@ -211,12 +226,13 @@ function deleteDraftRow(
         draftId: row.id,
         ownerHostId: row.ownerHostId,
         foreign: row.foreign,
+        servingHostId,
       },
-      ownerClient,
+      client,
     );
   }
   return deleteNewChatDraftRow(
     { epicId: row.epicId, draftId: row.id, ownerHostId: row.ownerHostId },
-    ownerClient,
+    client,
   );
 }

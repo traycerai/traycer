@@ -19,7 +19,8 @@
  *
  * ## The route
  *
- * `epic.readCloudChatPayload`, NOT `epic.readCloudChatPart`. The part reader
+ * The pool serves draft image hashes through `drafts.readBlob`. A computer
+ * pipes them through `epic.readCloudChatPayload`. The part reader
  * fetches `api/chats/part` and serves shards only; the payload reader fetches
  * `api/chats/blob` by `(blobKind, sha256)`, and `image-attachment` is one of the
  * three kinds it serves. Same byte-pipe posture as every other cloud read: the
@@ -55,6 +56,7 @@
  * {@link sha256Hex} verifies it before handing it to the waiting caller. A
  * digest mismatch is stored nowhere and returned to nobody.
  */
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
@@ -819,6 +821,27 @@ async function verifyAndMaybeStoreCloudImage(
   }
 }
 
+async function readDraftCloudImage(
+  hash: string,
+  source: CloudDraftImageSource,
+): Promise<ImageBytes | null> {
+  if (source.hostId === POOL_HOST_ID) {
+    const response = await source.client.request("drafts.readBlob", {
+      sha256: hash,
+    });
+    if (!response.ok || response.bytesBase64.length > MAX_ENCODED_PAYLOAD_CHARS)
+      return null;
+    return base64ToBytes(response.bytesBase64);
+  }
+  const { outcome } = await source.client.request("epic.readCloudChatPayload", {
+    ...source.identity,
+    ref: { kind: "image-attachment", sha256: hash },
+  });
+  return outcome.status === "ok"
+    ? decodeBoundedCloudImage(outcome.byteLength, outcome.bytesBase64)
+    : null;
+}
+
 async function readAndStoreCloudDraftImage(
   hash: string,
   source: CloudDraftImageSource,
@@ -835,23 +858,7 @@ async function readAndStoreCloudDraftImage(
   // credential. Same rule `createHostCloudChatReadPort` applies per call.
   if (!authorizesCloudCapability(useAuthStore.getState().status)) return null;
   try {
-    const response = await source.client.request("epic.readCloudChatPayload", {
-      ...source.identity,
-      ref: { kind: "image-attachment", sha256: hash },
-    });
-    const { outcome } = response;
-    // `unavailable` (never published, or swept) and `ambiguous-identity` are
-    // both ordinary answers here, not faults: the node stays hash-only and the
-    // host's guard is the authority on whether the send may proceed.
-    if (outcome.status !== "ok") return null;
-    // Bounded BEFORE the decode, and the encoded body is bounded first: the
-    // declared length is a claim by the same party that supplied the bytes, so
-    // `atob` would expand an unbounded body before the length check could
-    // disagree. Same two ceilings the transcript payload path applies.
-    const bytes = decodeBoundedCloudImage(
-      outcome.byteLength,
-      outcome.bytesBase64,
-    );
+    const bytes = await readDraftCloudImage(hash, source);
     if (bytes === null) return null;
     // Re-checked immediately before the write, against the identity captured
     // at dispatch. Both halves matter: a signed-out window must not write at

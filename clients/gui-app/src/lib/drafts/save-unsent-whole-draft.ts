@@ -47,7 +47,10 @@ import { readProviderProfiles } from "@/lib/commands/actions/resolve-cloned-chat
 import { queryClient } from "@/lib/query-client";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  emptyLandingDraftWorkspaceSnapshot,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   authorizesCloudCapability,
@@ -455,20 +458,63 @@ export async function prepareUnsentWholeDraft(
   return stillCurrent() ? head : null;
 }
 
+export function installAcknowledgedWholeDraft(
+  draftId: string,
+  head: DraftComposerHeadV11,
+  sha256: string,
+  settings: ChatRunSettings | null,
+): boolean {
+  const landing = useLandingDraftStore.getState();
+  const current = landing.drafts.find((draft) => draft.id === draftId);
+  // The acknowledged revision can refresh an older projection, never a local edit.
+  if (
+    current !== undefined &&
+    (current.wholeDraftAnnotations === undefined ||
+      current.generation > current.syncedGeneration ||
+      current.lastTouchedAt > head.lastTouchedAt ||
+      (current.lastTouchedAt === head.lastTouchedAt &&
+        current.wholeDraftHeadSha256 !== undefined &&
+        current.wholeDraftHeadSha256 >= sha256))
+  )
+    return true;
+  return landing.installLandingDraft({
+    id: draftId,
+    replaceWholeDraft: current,
+    wholeDraftAnnotations: head.portable.annotations,
+    wholeDraftHeadSha256: sha256,
+    content: head.portable.content,
+    selection: null,
+    lastTouchedAt: head.lastTouchedAt,
+    settings,
+    composerMode: head.portable.composerMode,
+    workspace: emptyLandingDraftWorkspaceSnapshot(),
+    closed: true,
+    returnedSandbox: null,
+    namedHostId: null,
+    durability: "saved",
+  });
+}
+
 export interface WholeDraftSaveResult {
   readonly outcome: "written" | "replayed" | "kept";
   readonly head: DraftComposerHeadV11;
 }
 
 export async function saveUnsentWholeDraft(
-  save: { readonly draftId: string; readonly head: DraftComposerHeadV11 },
+  save: {
+    readonly draftId: string;
+    readonly head: DraftComposerHeadV11;
+    readonly publishedHashes?: ReadonlySet<string>;
+  },
   userId: string | null,
   stillCurrent: () => boolean,
 ): Promise<WholeDraftSaveResult | null> {
   const client = wholeDraftSaveClient();
   if (client === null || userId === null || !stillCurrent()) return null;
   const { draftId, head } = save;
-  const hashes = head.portable.blobHashes;
+  const hashes = head.portable.blobHashes.filter(
+    (hash) => save.publishedHashes?.has(hash) !== true,
+  );
   return queryClient
     .getMutationCache()
     .build(queryClient, {

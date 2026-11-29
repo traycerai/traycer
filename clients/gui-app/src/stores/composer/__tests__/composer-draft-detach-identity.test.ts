@@ -285,14 +285,14 @@ describe("composer draft store: setSelection on a replica row", () => {
     expect(afterSelection?.generation).toBe(generationBefore);
     expect(notified).toEqual([]);
 
-    const dirtyBeforeFork = collectComposerDirtyWrites().map(
+    const dirtyBeforeFork = collectComposerDirtyWrites(undefined).map(
       (entry) => entry.chatId,
     );
     expect(dirtyBeforeFork).not.toContain(chatId);
 
     useComposerDraftStore.getState().detachDraftIdentity(chatId);
 
-    const dirtyAfterFork = collectComposerDirtyWrites().map(
+    const dirtyAfterFork = collectComposerDirtyWrites(undefined).map(
       (entry) => entry.chatId,
     );
     expect(dirtyAfterFork).toContain(chatId);
@@ -349,7 +349,7 @@ describe("composer draft store: setSelection on an own row adopted by another ho
     expect(after.generation).toBe(before.generation);
     expect(notified).toEqual([]);
     expect(
-      collectComposerDirtyWrites().map((entry) => entry.chatId),
+      collectComposerDirtyWrites(undefined).map((entry) => entry.chatId),
     ).not.toContain(chatId);
     expect(after.draftId).toBe(draftIdBefore);
   });
@@ -369,9 +369,9 @@ describe("composer draft store: setSelection on an own row adopted by another ho
     if (after === undefined) throw new Error("expected the row to remain");
     expect(after.selection).toEqual({ from: 2, to: 4 });
     expect(after.generation).toBe(before.generation + 1);
-    expect(collectComposerDirtyWrites().map((entry) => entry.chatId)).toContain(
-      chatId,
-    );
+    expect(
+      collectComposerDirtyWrites(undefined).map((entry) => entry.chatId),
+    ).toContain(chatId);
   });
 });
 

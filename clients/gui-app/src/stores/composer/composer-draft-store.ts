@@ -1268,7 +1268,9 @@ export function applyComposerHostDelete(draftId: string): void {
   });
 }
 
-export function collectComposerDirtyWrites(): ReadonlyArray<{
+export function collectComposerDirtyWrites(
+  writesReplica: ((draft: DraftState) => boolean) | undefined,
+): ReadonlyArray<{
   readonly chatId: string;
   readonly draft: DraftState;
 }> {
@@ -1279,10 +1281,9 @@ export function collectComposerDirtyWrites(): ReadonlyArray<{
     if (draft === undefined) continue;
     if (draft.generation <= draft.syncedGeneration) continue;
     if (draft.draftId === null) continue;
-    // A replica is never upserted under the owner's identity: an edit
-    // re-keys it first (`detachDraftIdentity`), so a dirty replica is a row
-    // whose content the fresh id already carries.
-    if (draft.origin === "replica") continue;
+    // Chat tiles fork replica edits. An explicit edit in Drafts can update
+    // the same row through the pool, which checks the bound computer's floor.
+    if (draft.origin === "replica" && writesReplica?.(draft) !== true) continue;
     if (isNeverTypedEmptyComposerDraft(draft)) continue;
     // A pending inline image node means its hash rewrite has not landed yet.
     // Publishing NOW would put the whole base64 snapshot on the wire - the
