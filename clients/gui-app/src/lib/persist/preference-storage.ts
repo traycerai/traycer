@@ -223,8 +223,6 @@ const localStorageBackend: PreferenceBackend = {
 let backend: PreferenceBackend = localStorageBackend;
 const listeners = new Map<string, Set<(notice: PreferenceNotice) => void>>();
 let storageEventsHeard = false;
-/** Another window's removal is being heard: writes made now are dropped. */
-let hearingRemoval = false;
 
 function notify(key: string, notice: PreferenceNotice): void {
   const keyListeners = listeners.get(key);
@@ -238,22 +236,9 @@ function hearStorageEvents(): void {
   window.addEventListener("storage", (event) => {
     // A `null` key is `localStorage.clear()`, which is every key at once.
     const keys = event.key === null ? DEVICE_PREFERENCE_KEYS : [event.key];
-    // A removed record puts its store back on its defaults, and the store's
-    // own write of them is dropped, as for any reset: a rehydrate would keep
-    // what this window holds, and its next write would bring the record back.
     for (const key of keys) {
-      if (!DEVICE_KEYS.has(key) || !backend.servesFromLocalStorage(key)) {
-        continue;
-      }
-      if (backend.getItem(key) !== null) {
+      if (DEVICE_KEYS.has(key) && backend.servesFromLocalStorage(key)) {
         notify(key, "changed");
-        continue;
-      }
-      hearingRemoval = true;
-      try {
-        notify(key, "reset");
-      } finally {
-        hearingRemoval = false;
       }
     }
   });
@@ -266,29 +251,24 @@ export const preferenceStorage: PreferenceStorage = {
   },
   setItem: (key, value) => {
     requireRouted(key);
-    if (hearingRemoval) return;
     backend.setItem(key, value);
   },
   removeItem: (key) => {
     requireRouted(key);
-    if (hearingRemoval) return;
     backend.removeItem(key);
   },
   keys: () =>
     DEVICE_PREFERENCE_KEYS.filter((key) => backend.getItem(key) !== null),
   markSeen: (mark) => {
     requireRouted(mark.key);
-    if (hearingRemoval) return;
     backend.markSeen(mark);
   },
   setClearTime: (time) => {
     requireRouted(time.key);
-    if (hearingRemoval) return;
     backend.setClearTime(time);
   },
   saveConfirmed: (key, value) => {
     requireRouted(key);
-    if (hearingRemoval) return Promise.resolve(false);
     return backend.saveConfirmed(key, value);
   },
   subscribe: (key, listener) => {
