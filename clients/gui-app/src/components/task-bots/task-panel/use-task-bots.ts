@@ -17,8 +17,8 @@ import {
   type EpicCanvasState,
   type MobileSecondaryTile,
 } from "@/stores/epics/canvas/types";
-import { useMergedNotificationRows } from "@/stores/notifications/merged-notifications";
-import { useNeedsYouItems } from "@/stores/notifications/needs-you-items";
+import { useTurnOutcomeRows } from "@/stores/notifications/merged-notifications";
+import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   archivedTaskBots,
@@ -57,7 +57,7 @@ export function useMeetThreads(bots: ReadonlyArray<TaskBotSummary>): void {
 
 /** {@link stoppedAtByChat} of a task, from the notifications this window holds. */
 export function useTaskStoppedAt(taskId: string): ReadonlyMap<string, number> {
-  const rows = useMergedNotificationRows();
+  const rows = useTurnOutcomeRows();
   return useMemo(() => stoppedAtByChat(rows, taskId), [rows, taskId]);
 }
 
@@ -69,7 +69,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const activity = useEpicAgentActivity(epicId);
-  const needsYouItems = useNeedsYouItems();
+  const needsYouPrompts = useNeedsYouPrompts();
   const stoppedAt = useTaskStoppedAt(epicId);
   const bots = useMemo(() => {
     const links: TaskAgentLink[] = [];
@@ -90,7 +90,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
       terminalAgents: links,
       artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
       activity,
-      needsYou: needsYouByChat(needsYouItems, epicId),
+      needsYou: needsYouByChat(needsYouPrompts, epicId),
       stoppedAt,
     });
     return writtenThreadsOnly(summaries, anchoredIds);
@@ -100,7 +100,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
     chats,
     deletedArtifacts,
     epicId,
-    needsYouItems,
+    needsYouPrompts,
     rows,
     stoppedAt,
     terminalAgents,

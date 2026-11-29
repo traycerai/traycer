@@ -316,6 +316,21 @@ export function mergedUnreadCount(input: {
  * failures - the shared base the id/Attention/Recent projections all derive
  * from without recomputing their own source subscriptions. */
 export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow> {
+  return useMergedRows(false);
+}
+
+/**
+ * {@link useMergedNotificationRows} with the automatic recoveries the list
+ * leaves out. Each is how a turn the agent ran on its own ended, so whoever
+ * reads a chat's last turn needs it.
+ */
+export function useTurnOutcomeRows(): ReadonlyArray<MergedNotificationRow> {
+  return useMergedRows(true);
+}
+
+function useMergedRows(
+  keepsRecoveries: boolean,
+): ReadonlyArray<MergedNotificationRow> {
   const feedMode = useNotificationFeedMode();
   // The host that SERVED these rows, not whichever host is app-wide active -
   // `originHostId` routes activation and names the machine in the row, so the
@@ -346,7 +361,7 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
       // the `home: local` partition rows (empty while the cloud lane serves).
       const rows: MergedNotificationRow[] = [
         ...hostIds
-          .filter((id) => isShownHostEntry(hostById[id]))
+          .filter((id) => isHeldHostEntry(hostById[id], keepsRecoveries))
           .map((id) =>
             rowFromHostEntryForOrigin(hostById[id], notificationHostId),
           ),
@@ -356,7 +371,9 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
           .filter(
             (row): row is HostNotificationsCloudFeedRowV18 => row !== undefined,
           )
-          .filter((row) => !isAutomaticAgentRecovery(row.entry))
+          .filter(
+            (row) => keepsRecoveries || !isAutomaticAgentRecovery(row.entry),
+          )
           .map(rowFromCloudFeedRow),
       ];
       rows.sort(compareMergedRows);
@@ -365,7 +382,7 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
     if (feedMode === "upgrade-required") return [];
     const rows: MergedNotificationRow[] = [
       ...hostIds
-        .filter((id) => isShownHostEntry(hostById[id]))
+        .filter((id) => isHeldHostEntry(hostById[id], keepsRecoveries))
         .map((id) =>
           rowFromHostEntryForOrigin(hostById[id], notificationHostId),
         ),
@@ -384,6 +401,7 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
     globalIds,
     globalEntries,
     notificationHostId,
+    keepsRecoveries,
   ]);
 }
 
@@ -556,7 +574,8 @@ function rowFromLocalFeedId(input: {
   if (input.feedMode === "upgrade-required") return null;
   switch (input.parsed.source) {
     case "host":
-      return input.hostEntry === null || !isShownHostEntry(input.hostEntry)
+      return input.hostEntry === null ||
+        !isHeldHostEntry(input.hostEntry, false)
         ? null
         : rowFromHostEntryForOrigin(input.hostEntry, input.hostOriginId);
     case "app-local":
@@ -585,12 +604,14 @@ function rowFromCloudFeedId(input: {
   return rowFromCloudFeedRow(input.cloudRow);
 }
 
-/** A host row the merged list shows: neither an automatic recovery nor a
- * kind the center no longer carries. */
-function isShownHostEntry(entry: HostNotificationFeedEntry): boolean {
-  return (
-    !isAutomaticAgentRecovery(entry) && !isDroppedNotification(entry, null)
-  );
+/** A host row of a kind the center still carries; an automatic recovery only
+ * when `keepsRecoveries`, since the merged list shows none. */
+function isHeldHostEntry(
+  entry: HostNotificationFeedEntry,
+  keepsRecoveries: boolean,
+): boolean {
+  if (isDroppedNotification(entry, null)) return false;
+  return keepsRecoveries || !isAutomaticAgentRecovery(entry);
 }
 
 /**
