@@ -15,11 +15,13 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type {
   SandboxCatalogueFetchResult,
   SandboxListFetchResult,
+  SandboxCreateFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
   SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
+  SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
 } from "@traycer/protocol/host/sandbox-control";
 import { SANDBOX_RATE_LIMIT_FIXTURE } from "@traycer/protocol/host/__tests__/sandbox-rate-limit-fixture";
 import {
@@ -29,12 +31,17 @@ import {
   STAGED_CREATE_BUDGET_MS,
   type StagedSandboxRunDeps,
 } from "@/lib/sandboxes/staged-sandbox-run";
-import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import {
+  composerSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   holdHandoffOwner,
   ownerGoneOnUnmount,
   readStagedSandbox,
+  retireStagedCreatesBeforeSignOut,
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
@@ -114,7 +121,7 @@ function stageOf() {
 
 beforeEach(() => {
   surfaceCount += 1;
-  surfaceKey = `landing:test-${surfaceCount}`;
+  surfaceKey = composerSurfaceKey(`test-${surfaceCount}`);
   useStagedSandboxStore.setState({ bySurface: {} });
   useSurfaceHostSelectionStore.setState({ selections: {} });
   useLandingPanelStore.getState().resetForTests();
@@ -122,6 +129,439 @@ beforeEach(() => {
 
 afterEach(() => {
   while (directories.length > 0) directories.pop()?.dispose();
+});
+
+describe("replacing a composer sandbox choice", () => {
+  it("deletes the create that answers after a different pick", async () => {
+    const store = useStagedSandboxStore.getState();
+    const dispatched = Promise.withResolvers<void>();
+    const discarded = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<SandboxCreateFetchResult>();
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          discarded.resolve(store.pick(surfaceKey, RESTING, RESTING.hostId));
+          dispatched.resolve();
+          return response.promise;
+        },
+      },
+      true,
+    );
+    const destroy = vi
+      .spyOn(auth, "destroySandbox")
+      .mockResolvedValue({ kind: "ok", settled: false });
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const running = run(false, deps);
+    await dispatched.promise;
+
+    response.resolve(created);
+    await Promise.all([running, discarded.promise]);
+
+    expect(destroy).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID, false);
+    expect(stageOf().target).toEqual(RESTING);
+  });
+
+  it("drops a key that never sent a create when a computer is picked", async () => {
+    const preflight = Promise.withResolvers<void>();
+    const { auth, deps } = harness({}, true);
+    const destroy = vi.spyOn(auth, "destroySandbox");
+    const catalogue = Promise.withResolvers<SandboxCatalogueFetchResult>();
+    vi.spyOn(auth, "getSandboxCatalogue").mockImplementation(() => {
+      preflight.resolve();
+      return catalogue.promise;
+    });
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const running = run(false, deps);
+    await preflight.promise;
+    expect(stageOf().clientRequestId).not.toBeNull();
+
+    await store.pick(surfaceKey, null, "computer");
+    catalogue.resolve({ kind: "ok", catalogue: { providers: [] } });
+    await running;
+
+    expect(auth.requests).toEqual([]);
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it("keeps the listed sandbox when its wake is replaced", async () => {
+    const waking = Promise.withResolvers<void>();
+    const awake = Promise.withResolvers<boolean>();
+    const { auth, deps, wake } = harness({}, true);
+    wake.mockImplementation(() => {
+      waking.resolve();
+      return awake.promise;
+    });
+    const destroy = vi.spyOn(auth, "destroySandbox");
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, RESTING);
+    const running = run(false, deps);
+    await waking.promise;
+
+    const discarded = store.pick(surfaceKey, PERSONAL_NEW, null);
+    awake.resolve(true);
+    await Promise.all([running, discarded]);
+
+    expect(destroy).not.toHaveBeenCalled();
+    expect(stageOf().target).toEqual(PERSONAL_NEW);
+  });
+
+  it("keeps an in-flight create once a pending Send adopts it", async () => {
+    const dispatched = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<SandboxCreateFetchResult>();
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          dispatched.resolve();
+          return response.promise;
+        },
+      },
+      true,
+    );
+    const destroy = vi.spyOn(auth, "destroySandbox");
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const running = run(false, deps);
+    await dispatched.promise;
+    const key = pendingSendSurfaceKey("adopted");
+
+    store.adopt(surfaceKey, key);
+    await store.pick(surfaceKey, RESTING, RESTING.hostId);
+    response.resolve(created);
+    await running;
+
+    expect(destroy).not.toHaveBeenCalled();
+    expect(readStagedSandbox(key)?.clientRequestId).toBe(
+      auth.requests[0]?.clientRequestId,
+    );
+  });
+
+  it("deletes the identified row when a failed create is replaced", async () => {
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => ({
+          ...refusal(502, "provider_failed"),
+          createdSandbox: {
+            sandboxId: "sbx_failed-create",
+            hostId: "host-failed-create",
+            wakeBudgetMs: undefined,
+          },
+        }),
+      },
+      true,
+    );
+    const destroy = vi
+      .spyOn(auth, "destroySandbox")
+      .mockResolvedValue({ kind: "ok", settled: false });
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+
+    await run(false, deps);
+    expect(stageOf().failure).toMatchObject({ kind: "refused" });
+    await useStagedSandboxStore.getState().pick(surfaceKey, RESTING, null);
+
+    expect(destroy).toHaveBeenCalledExactlyOnceWith("sbx_failed-create", false);
+    expect(stageOf().target).toEqual(RESTING);
+  });
+
+  it("deletes a create that answers after Cancel alone and then a different pick", async () => {
+    const dispatched = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<SandboxCreateFetchResult>();
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          dispatched.resolve();
+          return response.promise;
+        },
+      },
+      true,
+    );
+    const destroy = vi
+      .spyOn(auth, "destroySandbox")
+      .mockResolvedValue({ kind: "ok", settled: false });
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const running = run(false, deps);
+    await dispatched.promise;
+
+    store.cancel(surfaceKey);
+    const discarded = store.pick(surfaceKey, RESTING, null);
+    response.resolve(created);
+    await Promise.all([running, discarded]);
+
+    expect(destroy).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID, false);
+    expect(stageOf().target).toEqual(RESTING);
+  });
+
+  it("retires a late create id only if it was known when sign-out began", async () => {
+    const dispatched = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<SandboxCreateFetchResult>();
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          dispatched.resolve();
+          return response.promise;
+        },
+      },
+      true,
+    );
+    const destroy = vi.spyOn(auth, "destroySandbox");
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const running = run(false, deps);
+    await dispatched.promise;
+
+    retireStagedCreatesBeforeSignOut();
+    response.resolve(created);
+    await running;
+
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it("closing a landing draft deletes its late create and returns its shape with a fresh key", async () => {
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    onTestFinished(() => useLandingDraftStore.getState().deleteDraft(draftId));
+    useLandingDraftStore.getState().setDraftContent(
+      draftId,
+      {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "keep me" }],
+          },
+        ],
+      },
+      null,
+    );
+    const dispatched = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<SandboxCreateFetchResult>();
+    const deleted = Promise.withResolvers<void>();
+    let createCalls = 0;
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          createCalls += 1;
+          if (createCalls === 1) {
+            dispatched.resolve();
+            return response.promise;
+          }
+          return created;
+        },
+      },
+      true,
+    );
+    const firstDestroy = vi
+      .spyOn(auth, "destroySandbox")
+      .mockImplementation(() => {
+        deleted.resolve();
+        return Promise.resolve({ kind: "ok", settled: false });
+      });
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    useStagedSandboxStore.getState().report(surfaceKey, { ownerId: draftId });
+    const running = run(false, deps);
+    await dispatched.promise;
+    const firstRequestId = stageOf().clientRequestId;
+    const retainedTarget = stageOf().target;
+
+    useLandingDraftStore.getState().closeDraft(draftId);
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    const retained = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId)?.returnedSandbox;
+    expect(retained).toMatchObject({
+      target: retainedTarget,
+      clientRequestId: null,
+    });
+
+    response.resolve(created);
+    await Promise.all([running, deleted.promise]);
+    expect(firstDestroy).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID, false);
+
+    useLandingDraftStore.getState().openDraft(draftId);
+    if (retained === null || retained === undefined)
+      throw new Error("expected the draft to retain its sandbox shape");
+    useStagedSandboxStore.getState().stage(surfaceKey, retained.target);
+    useStagedSandboxStore.getState().report(surfaceKey, { ownerId: draftId });
+    await run(false, deps);
+
+    expect(auth.requests).toHaveLength(2);
+    expect(auth.requests[1]?.clientRequestId).not.toBe(firstRequestId);
+  });
+
+  it("does not delete a replaced create after the signed-in account changes", async () => {
+    useAuthStore.getState().setSignedIn(
+      {
+        userId: "user-before",
+        userName: "Before",
+        email: "before@example.com",
+      },
+      { userId: "user-before", username: "Before" },
+      [],
+    );
+    onTestFinished(() => useAuthStore.getState().setSignedOut());
+    const dispatched = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<SandboxCreateFetchResult>();
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          dispatched.resolve();
+          return response.promise;
+        },
+      },
+      true,
+    );
+    const destroy = vi.spyOn(auth, "destroySandbox");
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const running = run(false, deps);
+    await dispatched.promise;
+
+    const discarded = store.pick(surfaceKey, RESTING, null);
+    useAuthStore.getState().setSignedIn(
+      {
+        userId: "user-after",
+        userName: "After",
+        email: "after@example.com",
+      },
+      { userId: "user-after", username: "After" },
+      [],
+    );
+    response.resolve(created);
+    await Promise.all([running, discarded]);
+
+    expect(destroy).not.toHaveBeenCalled();
+    expect(stageOf().target).toEqual(RESTING);
+  });
+
+  it("deletes a known accepted create when it is replaced during the wait", async () => {
+    const waiting = Promise.withResolvers<void>();
+    const releaseWait = Promise.withResolvers<void>();
+    const { auth, deps } = harness(
+      { lists: [listOf(row({ state: "creating" }))] },
+      true,
+    );
+    const destroy = vi
+      .spyOn(auth, "destroySandbox")
+      .mockResolvedValue({ kind: "ok", settled: false });
+    const waitingDeps: StagedSandboxRunDeps = {
+      ...deps,
+      sleep: () => {
+        waiting.resolve();
+        return releaseWait.promise;
+      },
+    };
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const running = run(false, waitingDeps);
+    await waiting.promise;
+    expect(stageOf().createdSandboxId).toBe(SANDBOX_ID);
+
+    const discarded = store.pick(surfaceKey, RESTING, null);
+    releaseWait.resolve();
+    await Promise.all([running, discarded]);
+
+    expect(destroy).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID, false);
+    expect(stageOf().target).toEqual(RESTING);
+  });
+
+  it("does not retire a stage tagged with a kept request key when replaced", async () => {
+    const dispatched = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<SandboxCreateFetchResult>();
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          dispatched.resolve();
+          return response.promise;
+        },
+      },
+      true,
+    );
+    const destroy = vi.spyOn(auth, "destroySandbox");
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    store.report(surfaceKey, {
+      clientRequestId: "returned-create-key",
+      keptCreateRequestId: "returned-create-key",
+    });
+    const running = run(false, deps);
+    await dispatched.promise;
+
+    const discarded = store.pick(surfaceKey, RESTING, null);
+    response.resolve(created);
+    await Promise.all([running, discarded]);
+
+    expect(auth.requests[0]?.clientRequestId).toBe("returned-create-key");
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it("keeps a replaced create when the new choice is its listed host", async () => {
+    const sameHost: StagedSandboxTarget = {
+      ...RESTING,
+      hostId: NEW_HOST_ID,
+    };
+    const dispatched = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<SandboxCreateFetchResult>();
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          dispatched.resolve();
+          return response.promise;
+        },
+      },
+      true,
+    );
+    const destroy = vi.spyOn(auth, "destroySandbox");
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const running = run(false, deps);
+    await dispatched.promise;
+
+    const discarded = store.pick(surfaceKey, sameHost, NEW_HOST_ID);
+    response.resolve(created);
+    await Promise.all([running, discarded]);
+
+    expect(destroy).not.toHaveBeenCalled();
+    expect(stageOf().target).toEqual(sameHost);
+  });
+
+  it("retries a transitional delete only through the create's wake budget", async () => {
+    const failedCreate: SandboxCreateFetchResult = {
+      ...refusal(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
+      createdSandbox: {
+        sandboxId: "sbx_transitional",
+        hostId: "host-transitional",
+        wakeBudgetMs: 2_500,
+      },
+    };
+    const { auth, deps, clock } = harness(
+      { createSandbox: () => failedCreate },
+      true,
+    );
+    const destroy = vi
+      .spyOn(auth, "destroySandbox")
+      .mockResolvedValue(
+        refusal(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
+      );
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+
+    await run(false, deps);
+    await useStagedSandboxStore.getState().pick(surfaceKey, RESTING, null);
+
+    expect(destroy).toHaveBeenCalledTimes(3);
+    expect(clock.now).toBe(1_002_500);
+  });
+
+  it("does not delete a create after its stage reaches handoff", async () => {
+    const { auth, deps } = harness({}, true);
+    const destroy = vi.spyOn(auth, "destroySandbox");
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+
+    await run(false, deps);
+    expect(stageOf().phase).toBe("handoff");
+    await useStagedSandboxStore.getState().pick(surfaceKey, RESTING, null);
+
+    expect(destroy).not.toHaveBeenCalled();
+    expect(stageOf().target).toEqual(RESTING);
+  });
 });
 
 describe("runStagedSandbox creating", () => {

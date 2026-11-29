@@ -1021,6 +1021,45 @@ describe("the other sandbox routes parse or fail the same way", () => {
       reason: "cpus-out-of-range",
     });
   });
+
+  it("create: retains the row identity and wake budget on a failed provider create", async () => {
+    stubFetch(async () =>
+      jsonResponse(502, {
+        code: "provider_failed",
+        sandboxId: "01jbz8k3m4n5p6q7r8s9t0vwxy",
+        hostId: "host-created",
+        sandbox: { wakeBudgetMs: 45_000 },
+      }),
+    );
+
+    const result = await createSandboxViaHttp(BASE, BEARER, null, {
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+      diskMb: null,
+      region: "us-east",
+      displayName: "build-box",
+      idleMinutes: 30,
+      burst: false,
+      createdByHostId: null,
+      createdByAgentId: null,
+      environmentId: null,
+      destroyAfterRestingMinutes: 4_320,
+      createdByTaskId: null,
+      clientRequestId: "request-1",
+    });
+
+    expect(result).toMatchObject({
+      kind: "refused",
+      status: 502,
+      code: "provider_failed",
+      createdSandbox: {
+        sandboxId: "01jbz8k3m4n5p6q7r8s9t0vwxy",
+        hostId: "host-created",
+        wakeBudgetMs: 45_000,
+      },
+    });
+  });
 });
 
 describe("getSandboxAutomationViaHttp", () => {

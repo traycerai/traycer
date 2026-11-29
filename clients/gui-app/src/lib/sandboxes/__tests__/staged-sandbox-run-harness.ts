@@ -68,7 +68,7 @@ export const DIALABLE: HostDirectoryEntry = {
 export interface Script {
   readonly createSandbox: (
     request: SandboxCreateRequest,
-  ) => SandboxCreateFetchResult;
+  ) => SandboxCreateFetchResult | Promise<SandboxCreateFetchResult>;
   readonly teamEnvironment: TeamEnvironmentFetchResult;
   /** One list answer per read; the last repeats. */
   readonly lists: SandboxListFetchResult[];
@@ -76,7 +76,7 @@ export interface Script {
   readonly entries: Array<HostDirectoryEntry | null>;
 }
 
-export const created: SandboxCreateFetchResult = {
+export const created: Extract<SandboxCreateFetchResult, { kind: "ok" }> = {
   kind: "ok",
   accepted: {
     sandboxId: SANDBOX_ID,
@@ -180,6 +180,11 @@ export interface RunHarness {
   readonly clock: { now: number; sleeps: number };
 }
 
+export interface DeferredCreateRunHarness extends RunHarness {
+  readonly createDispatched: Promise<void>;
+  readonly resolveCreate: (answer: SandboxCreateFetchResult) => void;
+}
+
 /**
  * The real `AuthService` and `HostDirectoryService`, scripted, plus a fake
  * clock the run's own `sleep` advances synchronously. `startNow` seeds the
@@ -218,4 +223,29 @@ export function harness(
     },
   };
   return { auth, directory, wake, deps, clock };
+}
+
+/** A real run whose accepted create answer stays under the caller's control. */
+export function deferredCreateHarness(
+  startNow: number,
+  listedState: SandboxSummary["state"],
+): DeferredCreateRunHarness {
+  const createAnswer = Promise.withResolvers<SandboxCreateFetchResult>();
+  const createDispatched = Promise.withResolvers<void>();
+  const base = harness(
+    {
+      createSandbox: () => {
+        createDispatched.resolve();
+        return createAnswer.promise;
+      },
+      lists: [listOf(row({ state: listedState, guestConfigured: true }))],
+    },
+    true,
+    startNow,
+  );
+  return {
+    ...base,
+    createDispatched: createDispatched.promise,
+    resolveCreate: createAnswer.resolve,
+  };
 }

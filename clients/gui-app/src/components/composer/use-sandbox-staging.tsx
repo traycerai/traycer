@@ -385,7 +385,9 @@ export function useSandboxStaging(input: {
       const namedTarget = { ...target, name: stagedSandboxName(target.name) };
       if (forkOnNew === null) {
         supersedeReturnedSandbox(surfaceKey);
-        useStagedSandboxStore.getState().stage(surfaceKey, namedTarget);
+        void useStagedSandboxStore
+          .getState()
+          .pick(surfaceKey, namedTarget, null);
       } else {
         forkOnNew(namedTarget);
       }
@@ -549,12 +551,9 @@ export function useSandboxStaging(input: {
         }
         // The person's pick: a message's returned sandbox no longer applies.
         supersedeReturnedSandbox(surfaceKey);
-        const target = restingTargetFor(host);
-        if (target === null) {
-          useStagedSandboxStore.getState().clear(surfaceKey);
-          return;
-        }
-        useStagedSandboxStore.getState().stage(surfaceKey, target);
+        void useStagedSandboxStore
+          .getState()
+          .pick(surfaceKey, restingTargetFor(host), host.hostId);
       },
       onPickNew: (configurationKey) => {
         const facts = rows.find(
@@ -662,7 +661,9 @@ export function useSandboxStaging(input: {
     sheet,
     chooseAnotherHost: () => {
       supersedeReturnedSandbox(surfaceKey);
-      useStagedSandboxStore.getState().clear(surfaceKey);
+      void useStagedSandboxStore
+        .getState()
+        .pick(surfaceKey, null, memoryHostId);
     },
     chooseAnotherHostLabel,
   };

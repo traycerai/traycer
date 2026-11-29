@@ -1,4 +1,9 @@
 import {
+  useStagedSandboxStore,
+  type StagedSandboxTarget,
+} from "@/stores/composer/staged-sandbox-store";
+import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import {
   chatRunSettingsSchemaPreUltracode,
   type ChatRunSettingsPreUltracode,
 } from "@traycer/protocol/persistence/epic/foundation";
@@ -278,7 +283,7 @@ interface LandingDraftStoreState {
    * `activeDraftId`; strip-neighbor navigation in the close-flow handles
    * where the user lands.
    */
-  closeDraft: (id: string) => void;
+  closeDraft: (request: string | { readonly detachedDraftId: string }) => void;
   /**
    * Explicit destroy — local row plus host delete when adopted.
    * Submit/replace-with-epic also uses it. Close does not.
@@ -626,6 +631,16 @@ export function landingRowIsForeign(draft: {
   );
 }
 
+function retireLandingDraftStage(id: string): StagedSandboxTarget | null {
+  const stages = useStagedSandboxStore.getState();
+  for (const key of Object.keys(stages.bySurface)) {
+    if (!isWindowComposerSurfaceKey(key)) continue;
+    const shape = stages.close(key, id);
+    if (shape !== null) return shape;
+  }
+  return null;
+}
+
 function destroyLandingDraft(
   get: () => LandingDraftStoreState,
   set: (partial: Partial<LandingDraftStoreState>) => void,
@@ -893,13 +908,19 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         return true;
       },
 
-      closeDraft: (id) => {
+      closeDraft: (request) => {
+        const id =
+          typeof request === "string" ? request : request.detachedDraftId;
         if (!get().drafts.some((d) => d.id === id)) return;
         // Flush pending runtime writes first so emptiness is judged on the
         // canonical document, not a still-debounced keystroke.
         draftRuntimeRegistry.close(id);
         const closing = get().drafts.find((d) => d.id === id);
         if (closing === undefined) return;
+        const shape =
+          typeof request === "string" && !closing.closed
+            ? retireLandingDraftStage(id)
+            : null;
         if (isEmptyLandingDraftContent(closing.content)) {
           // An empty foreign row is dropped locally only: the owner's row
           // is the owner's to keep, and nothing here was edited (an edit
@@ -921,6 +942,13 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               ? {
                   ...d,
                   closed: true,
+                  returnedSandbox:
+                    shape === null
+                      ? d.returnedSandbox
+                      : storeReturnedSandbox({
+                          target: shape,
+                          clientRequestId: null,
+                        }),
                   generation: local ? d.generation : d.generation + 1,
                 }
               : d,

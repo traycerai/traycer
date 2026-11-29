@@ -23,6 +23,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  created,
+  deferredCreateHarness,
+  SANDBOX_ID,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import type { ComposerHostNoticeState } from "@/components/home/composer/composer-host-notice";
@@ -2097,6 +2102,7 @@ describe("new-conversation modal host while a staged sandbox boots a terminal ag
     // The tab goes to the background: its modal closes, its send does not.
     view.rerender(host(false));
     expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+    expect(readStagedSandbox(SURFACE)).not.toBeNull();
     expect(testState.bodyMounts).toBe(1);
     view.rerender(host(true));
     setOpen(true, null);
@@ -2204,6 +2210,61 @@ describe("new-conversation modal host while a staged sandbox boots a terminal ag
     if (overlay === null) throw new Error("expected the dialog overlay");
     await clickAt(overlay);
     expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+  });
+
+  it("returns the staged shape with a fresh key when an overlay click dismisses its request", async () => {
+    renderHost();
+    setOpen(true, null);
+    const pending = deferredCreateHarness(Date.now(), "creating");
+    const destroy = vi
+      .spyOn(pending.auth, "destroySandbox")
+      .mockResolvedValue({ kind: "ok", settled: false });
+    act(() => {
+      const store = useStagedSandboxStore.getState();
+      store.stage(SURFACE, NEW_SANDBOX);
+      store.report(SURFACE, { ownerId: "tab-1" });
+    });
+    const { runStagedSandbox: runActual } = await vi.importActual<
+      typeof import("@/lib/sandboxes/staged-sandbox-run")
+    >("@/lib/sandboxes/staged-sandbox-run");
+    const running = runActual(
+      SURFACE,
+      false,
+      { taskId: null, resume: false },
+      pending.deps,
+    );
+    await pending.createDispatched;
+    const retainedTarget = readStagedSandbox(SURFACE)?.target;
+    if (retainedTarget === undefined)
+      throw new Error("expected the running stage");
+    const overlay = document.querySelector('[data-slot="dialog-overlay"]');
+    if (overlay === null) throw new Error("expected the dialog overlay");
+
+    const flushTimers = () =>
+      act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    await flushTimers();
+    fireEvent.pointerDown(overlay, {
+      pointerType: "mouse",
+      button: 0,
+      bubbles: true,
+    });
+    fireEvent.click(overlay, { bubbles: true });
+    await flushTimers();
+
+    pending.resolveCreate(created);
+    await running;
+    await vi.waitFor(() => {
+      expect(destroy).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID, false);
+    });
+
+    expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.returnedSandbox,
+    ).toMatchObject({ target: retainedTarget, clientRequestId: null });
   });
 
   it("holds a request filed while the Start is handed off, and keeps it open after the launch", () => {

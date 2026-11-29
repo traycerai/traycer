@@ -1,3 +1,7 @@
+import {
+  prepareLandingDraftSandboxMove,
+  type LandingDraftSandboxMove,
+} from "@/lib/sandboxes/staged-sandbox-close";
 import { withoutTabRecovery } from "@/lib/tab-recovery/history";
 import { useCallback, useMemo } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
@@ -100,6 +104,7 @@ export function useDraftOpenInNewWindowFlow(
       // now" - a throw AFTER the move (the local close, a navigation) must not
       // delete a handoff the new window has not adopted yet.
       let moveConfirmed = false;
+      let sandboxMove: LandingDraftSandboxMove | null = null;
       void (async () => {
         // Step 1: drain the live editor's debounced writer so the content the
         // projection carries includes the last keystrokes.
@@ -127,6 +132,12 @@ export function useDraftOpenInNewWindowFlow(
         if (draft === undefined) return;
         // Stage bytes BEFORE the IPC: the destination adopts on its first
         // projection, which can run the moment the window exists.
+        const preparation = prepareLandingDraftSandboxMove(
+          bridge.windowId,
+          draftId,
+        );
+        if (preparation === "already-moving") return;
+        sandboxMove = preparation;
         const hashes = draftImageHashes(draft.content);
         await stageDraftImageHandoff(draftId, hashes);
         const projected = await flushActiveDesktopPerWindowProjection().then(
@@ -144,6 +155,7 @@ export function useDraftOpenInNewWindowFlow(
           .drafts.some((candidate) => candidate.id === draftId);
         if (
           !live ||
+          (sandboxMove !== null && !sandboxMove.current()) ||
           isTabStructurallyLocked(ref) ||
           isRefGroupedInLayout(ref)
         ) {
@@ -157,6 +169,7 @@ export function useDraftOpenInNewWindowFlow(
           return;
         }
         moveConfirmed = true;
+        sandboxMove?.finish(true);
         // Step 7: remove the local copy. The coordinator routes the removal
         // through the same source mutation an ordinary close uses (layout
         // entry + draft record + runtime teardown + image GC), with its echo
@@ -167,29 +180,33 @@ export function useDraftOpenInNewWindowFlow(
         const wasActive =
           router.state.location.pathname === draftPathname(draftId);
         withoutTabRecovery(() =>
-          tabCommandCoordinator.closeRefAfterConfirmed(ref),
+          tabCommandCoordinator.removeMovedDraftAfterConfirmed(draftId),
         );
         if (wasActive) {
           void navigate(LANDING_ROUTE);
         }
-      })().catch((error: unknown) => {
-        appLogger.warn("[windows] open draft in new window failed", {
-          draftId,
-          error: describeLogError(error),
+      })()
+        .finally(() => {
+          if (!moveConfirmed) sandboxMove?.finish(false);
+        })
+        .catch((error: unknown) => {
+          appLogger.warn("[windows] open draft in new window failed", {
+            draftId,
+            error: describeLogError(error),
+          });
+          // The refusal returns above each clean up their own staging; a THROW
+          // is the one path that would otherwise strand the staged bytes in a
+          // handoff DB no window will ever adopt or delete.
+          if (moveConfirmed) return;
+          void discardDraftImageHandoff(draftId).catch(
+            (cleanupError: unknown) => {
+              appLogger.warn("[windows] draft-move handoff cleanup failed", {
+                draftId,
+                error: describeLogError(cleanupError),
+              });
+            },
+          );
         });
-        // The refusal returns above each clean up their own staging; a THROW
-        // is the one path that would otherwise strand the staged bytes in a
-        // handoff DB no window will ever adopt or delete.
-        if (moveConfirmed) return;
-        void discardDraftImageHandoff(draftId).catch(
-          (cleanupError: unknown) => {
-            appLogger.warn("[windows] draft-move handoff cleanup failed", {
-              draftId,
-              error: describeLogError(cleanupError),
-            });
-          },
-        );
-      });
     },
     [bridge, navigate, router],
   );

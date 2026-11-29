@@ -1,3 +1,4 @@
+import { closeNewConversationSandboxStage } from "@/lib/sandboxes/staged-sandbox-close";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
@@ -568,13 +569,18 @@ export function NewConversationModalAction(
   return trigger;
 }
 
-function closeRequestOwnedBy(epicId: string, tabId: string): void {
+function closeRequestOwnedBy(
+  epicId: string,
+  tabId: string,
+  dismiss: boolean,
+): void {
   const current = useNewConversationModalOpenStore.getState().request;
   if (
     current !== null &&
     current.epicId === epicId &&
     current.tabId === tabId
   ) {
+    if (dismiss) closeNewConversationSandboxStage(epicId, tabId);
     useNewConversationModalOpenStore.getState().close();
   }
 }
@@ -633,9 +639,12 @@ export function NewConversationModalHost(props: {
   useEffect(() => {
     const wasActive = wasActiveRef.current;
     wasActiveRef.current = active;
-    if (wasActive && !active) closeRequestOwnedBy(epicId, tabId);
+    if (wasActive && !active) closeRequestOwnedBy(epicId, tabId, false);
   }, [active, epicId, tabId]);
-  useEffect(() => () => closeRequestOwnedBy(epicId, tabId), [epicId, tabId]);
+  useEffect(
+    () => () => closeRequestOwnedBy(epicId, tabId, false),
+    [epicId, tabId],
+  );
   const handingOff = useStagedSandboxStore((state) =>
     modalHandoffPending(
       state.bySurface[newConversationSurfaceKey(epicId)],
@@ -711,7 +720,7 @@ export function NewConversationModalHost(props: {
       <NewConversationModalDialog
         open={isOpen}
         onOpenChange={(next) => {
-          if (!next) closeRequestOwnedBy(epicId, tabId);
+          if (!next) closeRequestOwnedBy(epicId, tabId, true);
         }}
         dismissPickerRef={dismissPickerRef}
         bodyPointerDownRef={bodyPointerDownRef}
@@ -1385,7 +1394,9 @@ export function NewConversationModalBody(props: {
     stagedSurfaceKey: stagingSurfaceKey(sandboxStaging),
     onOpenTerminalInstead: openTerminalInstead,
     onChooseAnotherHost: () => {
-      useStagedSandboxStore.getState().clear(newConversationSurfaceKey(epicId));
+      void useStagedSandboxStore
+        .getState()
+        .pick(newConversationSurfaceKey(epicId), null, resolvedHostId);
       dismissHostNotice();
     },
   });

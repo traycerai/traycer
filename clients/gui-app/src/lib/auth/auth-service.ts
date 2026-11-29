@@ -1,3 +1,4 @@
+import { retireStagedCreatesBeforeSignOut } from "@/stores/composer/staged-sandbox-store";
 import {
   recordSignInRequestViaHttp,
   type SignInRequestRecordAnswer,
@@ -5898,6 +5899,16 @@ export class AuthService
     bearer: string | null,
     profile: AuthProfile | null,
   ): void {
+    if (
+      !this.disposed &&
+      this.currentBearer !== null &&
+      this.currentProfile !== null &&
+      profile?.userId !== this.currentProfile.userId &&
+      useAuthStore.getState().contextMetadata?.userId ===
+        this.currentProfile.userId
+    ) {
+      retireStagedCreatesBeforeSignOut();
+    }
     this.currentBearer = bearer;
     this.currentProfile = profile;
   }

@@ -9,6 +9,7 @@ import type {
   SandboxControlFailure,
   SandboxWakeOutcome,
   SandboxCreateFetchResult,
+  SandboxVerbFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
@@ -17,6 +18,7 @@ import {
   SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
   SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
+  SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   type SandboxCreateRequest,
   type SandboxSummary,
   type SandboxVerbGesture,
@@ -36,7 +38,7 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environment-query";
 import { sandboxCatalogueQueryOptions } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
-import type { AuthService } from "@/lib/auth/auth-service";
+import type { AuthService, ChosenSignIn } from "@/lib/auth/auth-service";
 import type { HostDirectoryService } from "@/lib/host";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import {
@@ -54,10 +56,16 @@ import {
   sandboxSettingsSteps,
 } from "@traycer/protocol/host/sandbox-settings";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
-import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import {
+  isWindowComposerSurfaceKey,
+  surfaceHostKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
   handoffOwnerLive,
+  markStagedSandboxInUse,
+  trackStagedCreate,
   readStagedSandbox,
   useStagedSandboxStore,
   type StagedSandbox,
@@ -75,6 +83,8 @@ export const STAGED_CREATE_BUDGET_MS = 360_000;
 /** Past this the line reads "taking longer than usual". */
 export const STAGED_TAKING_LONGER_MS = 90_000;
 const POLL_INTERVAL_MS = 2_000;
+/** Covers the longest start attempt when an older server omits wakeBudgetMs. */
+const LEGACY_REPLACED_CREATE_DELETE_BUDGET_MS = 20 * 60_000;
 /** An optional quote must not hold up the create if its shared read stalls. */
 const CATALOGUE_PREFLIGHT_BUDGET_MS = 2_000;
 
@@ -515,7 +525,7 @@ async function startTarget(
     clientRequestId,
   };
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
-  const result = await createSandbox(request, deps);
+  const result = await createSandbox(run, request, deps);
   if (!stillCurrent(surfaceKey, clientRequestId)) return null;
   if (result.kind !== "ok") {
     fail(
@@ -574,16 +584,43 @@ async function environmentIdFor(
  * could not be confirmed, so the line stops instead of waiting forever.
  */
 function createSandbox(
+  run: StagedRun,
   request: SandboxCreateRequest,
   deps: StagedSandboxRunDeps,
 ): Promise<SandboxCreateFetchResult> {
   const { auth, directory, queryClient } = deps;
-  const context = { userId: signedInUserId() };
+  const context = { userId: signedInUserId(), chosenBy: auth.chosenSignIn() };
   const observer = new QueryMutationObserver<SandboxCreateFetchResult>(
     queryClient,
     {
       mutationKey: sandboxMutationKeys.create(deps.userId),
-      mutationFn: () => auth.createSandbox(request),
+      mutationFn: () => {
+        if (
+          !stillCurrent(run.surfaceKey, run.clientRequestId) ||
+          !settledForStartingAccount(context) ||
+          !sameCreateSignIn(auth, context.chosenBy, false)
+        ) {
+          return Promise.resolve({
+            kind: "network-error",
+            detail: "stage superseded",
+          });
+        }
+        if (
+          !isComposerPickSurface(run.surfaceKey) ||
+          readStagedSandbox(run.surfaceKey)?.keptCreateRequestId ===
+            run.clientRequestId
+        ) {
+          return auth.createSandbox(request);
+        }
+        const reply = Promise.withResolvers<SandboxCreateFetchResult>();
+        retainCreateForCleanup(run, reply.promise, context, deps);
+        try {
+          reply.resolve(auth.createSandbox(request));
+        } catch (error) {
+          reply.reject(error);
+        }
+        return reply.promise;
+      },
       onSettled: (result) => {
         if (!settledForStartingAccount(context)) return;
         void directory.refresh();
@@ -612,6 +649,134 @@ function createSandbox(
       detail: error instanceof Error ? error.message : String(error),
     }))
     .finally(unsubscribe);
+}
+
+interface AttributableCreate {
+  readonly sandboxId: string;
+  readonly hostId: string;
+  readonly wakeBudgetMs: number | undefined;
+}
+
+/**
+ * Holds the dispatch's own reply independently of the setup loop. A pick or
+ * close can retire it before acceptance, or long after the run stopped polling.
+ */
+function retainCreateForCleanup(
+  { surfaceKey, clientRequestId }: StagedRun,
+  response: Promise<SandboxCreateFetchResult>,
+  context: { readonly userId: string | null; readonly chosenBy: ChosenSignIn },
+  deps: StagedSandboxRunDeps,
+): void {
+  let created: AttributableCreate | null = null;
+  const observed = response.then(
+    (answer) => {
+      created =
+        answer.kind === "ok"
+          ? {
+              sandboxId: answer.accepted.sandboxId,
+              hostId: answer.accepted.hostId,
+              wakeBudgetMs: answer.accepted.sandbox.wakeBudgetMs,
+            }
+          : (answer.createdSandbox ?? null);
+    },
+    () => undefined,
+  );
+  trackStagedCreate(surfaceKey, clientRequestId, async (reason, deleting) => {
+    const signingOut = reason.kind === "sign-out";
+    if (!signingOut) await observed;
+    if (
+      created === null ||
+      (reason.kind === "pick" && reason.pickedHostId === created.hostId) ||
+      deleting.has(created.sandboxId)
+    )
+      return;
+    deleting.add(created.sandboxId);
+    await deleteReplacedCreate(
+      created,
+      () =>
+        settledForStartingAccount(context) &&
+        sameCreateSignIn(deps.auth, context.chosenBy, signingOut),
+      !signingOut,
+      deps,
+    );
+  });
+}
+
+function sameCreateSignIn(
+  auth: AuthService,
+  startingSignIn: ChosenSignIn,
+  signingOut: boolean,
+): boolean {
+  const current = auth.chosenSignIn();
+  // Explicit sign-out invalidates the generation before it drops the bearer.
+  return (
+    current.userId === startingSignIn.userId &&
+    (signingOut ||
+      current.identityGeneration === startingSignIn.identityGeneration)
+  );
+}
+
+function isComposerPickSurface(surfaceKey: string): boolean {
+  return (
+    isWindowComposerSurfaceKey(surfaceKey) ||
+    surfaceKey.startsWith(surfaceHostKey("new-conversation", "")) ||
+    surfaceKey.startsWith(surfaceHostKey("new-terminal", ""))
+  );
+}
+
+/** A transient conflict leaves the row with its current lifecycle verb. */
+async function deleteReplacedCreate(
+  { sandboxId, hostId, wakeBudgetMs }: AttributableCreate,
+  accountStillCurrent: () => boolean,
+  allowRetry: boolean,
+  deps: StagedSandboxRunDeps,
+): Promise<void> {
+  const { auth, directory, queryClient, now, sleep } = deps;
+  const deadline =
+    now() + (wakeBudgetMs ?? LEGACY_REPLACED_CREATE_DELETE_BUDGET_MS);
+  while (accountStillCurrent() && !sandboxPickedForUse(sandboxId, hostId)) {
+    const answer = await auth
+      .destroySandbox(sandboxId, false)
+      .catch(() => null);
+    if (!allowRetry || !accountStillCurrent()) return;
+    if (
+      answer?.kind === "ok" ||
+      (answer?.kind === "refused" && answer.status === 404)
+    ) {
+      void directory.refresh();
+      void queryClient.invalidateQueries({
+        queryKey: authQueryKeys.registeredHostsAll(),
+      });
+      return;
+    }
+    const remaining = deadline - now();
+    if (!deleteNeedsRetry(answer) || remaining <= 0) return;
+    await sleep(Math.min(POLL_INTERVAL_MS, remaining));
+  }
+}
+
+function deleteNeedsRetry(answer: SandboxVerbFetchResult | null): boolean {
+  return (
+    answer === null ||
+    answer.kind === "network-error" ||
+    (answer.kind === "refused" &&
+      (answer.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT ||
+        answer.status >= 500))
+  );
+}
+
+/** A listed row can be picked while this cleanup is waiting on a conflict. */
+function sandboxPickedForUse(sandboxId: string, hostId: string): boolean {
+  return (
+    Object.values(useSurfaceHostSelectionStore.getState().selections).includes(
+      hostId,
+    ) ||
+    Object.values(useStagedSandboxStore.getState().bySurface).some(
+      (stage) =>
+        stage?.target.kind === "existing" &&
+        stage.target.sandboxId === sandboxId,
+    )
+  );
 }
 
 /** A create failure's line and the verdict to persist with it. */
@@ -896,6 +1061,7 @@ export function settleVerdict(
  * with no other send claiming it since.
  */
 function handOff(surfaceKey: string, hostId: string): void {
+  markStagedSandboxInUse(surfaceKey, hostId);
   useSurfaceHostSelectionStore.getState().setSelection(surfaceKey, hostId);
   const stage = readStagedSandbox(surfaceKey);
   if (

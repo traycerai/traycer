@@ -141,6 +141,8 @@ export interface StagedSandbox {
    * server answers with the same row. `null` before the first send.
    */
   readonly clientRequestId: string | null;
+  /** A returned or moved draft keeps the earlier sandbox create. */
+  readonly keptCreateRequestId?: string;
   /**
    * The draft whose send started the action, where a surface holds several
    * (the landing composer's drafts share one window pin): only its composer
@@ -253,8 +255,19 @@ interface StagedSandboxStoreState {
   readonly teardowns: number;
   /** Stages a pick, replacing whatever the surface had staged. */
   readonly stage: (surfaceKey: string, target: StagedSandboxTarget) => void;
-  /** Drops the stage: another pick, or the handoff completed. */
+  /** Drops the stage after an action or teardown. */
   readonly clear: (surfaceKey: string) => void;
+  /** Applies a different choice immediately and deletes its unused creates. */
+  readonly pick: (
+    surfaceKey: string,
+    target: StagedSandboxTarget | null,
+    pickedHostId: string | null,
+  ) => Promise<void>;
+  /** Ends a departing owner's attempt and returns the shape to retain with its draft. */
+  readonly close: (
+    surfaceKey: string,
+    ownerId: string | null,
+  ) => StagedSandboxTarget | null;
   /**
    * Moves a surface's stage, as it stands, to another key: a send handed to
    * its task takes the composer's stage (its key included, so a create the
@@ -288,6 +301,7 @@ interface StagedSandboxStoreState {
         StagedSandbox,
         | "phase"
         | "clientRequestId"
+        | "keptCreateRequestId"
         | "ownerId"
         | "createdSandboxId"
         | "createdHostId"
@@ -319,6 +333,42 @@ interface StagedSandboxStoreState {
   readonly clearAll: () => void;
 }
 
+type StageCreateRetirement =
+  | { readonly kind: "pick"; readonly pickedHostId: string | null }
+  | { readonly kind: "close" }
+  | { readonly kind: "sign-out" };
+
+type StageCreateCleanup = (
+  reason: StageCreateRetirement,
+  deleting: Set<string>,
+) => Promise<void>;
+
+interface TrackedStageCreates {
+  ownerId: string | null;
+  readonly cleanups: StageCreateCleanup[];
+  move?: Promise<boolean>;
+}
+
+const stageCreates = new WeakMap<StagedSandbox, TrackedStageCreates>();
+
+async function retireStageCreates(
+  stage: StagedSandbox | undefined,
+  reason: StageCreateRetirement,
+): Promise<void> {
+  if (stage === undefined) return;
+  const creates = stageCreates.get(stage);
+  if (creates === undefined) return;
+  stageCreates.delete(stage);
+  // Once another window has the draft's key it owns the same create.
+  if (creates.move !== undefined) {
+    if (reason.kind === "sign-out" || (await creates.move)) return;
+  }
+  const deleting = new Set<string>();
+  await Promise.all(
+    creates.cleanups.map((cleanup) => cleanup(reason, deleting)),
+  );
+}
+
 function withStage(
   bySurface: StagedSandboxStoreState["bySurface"],
   surfaceKey: string,
@@ -326,7 +376,13 @@ function withStage(
 ): StagedSandboxStoreState["bySurface"] {
   const stage = bySurface[surfaceKey];
   if (stage === undefined) return bySurface;
-  return { ...bySurface, [surfaceKey]: update(stage) };
+  const next = update(stage);
+  const creates = stageCreates.get(stage);
+  if (creates !== undefined && next.phase !== "handoff") {
+    if (next.ownerId !== null) creates.ownerId = next.ownerId;
+    stageCreates.set(next, creates);
+  }
+  return { ...bySurface, [surfaceKey]: next };
 }
 
 function freshStage(target: StagedSandboxTarget): StagedSandbox {
@@ -380,10 +436,34 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           delete next[surfaceKey];
           return { bySurface: next };
         }),
+      pick: (surfaceKey, target, pickedHostId) => {
+        const stage = get().bySurface[surfaceKey];
+        if (target === null) get().clear(surfaceKey);
+        else get().stage(surfaceKey, target);
+        return retireStageCreates(stage, { kind: "pick", pickedHostId });
+      },
+      close: (surfaceKey, ownerId) => {
+        const stage = get().bySurface[surfaceKey];
+        if (
+          stage === undefined ||
+          (stage.ownerId ?? stageCreates.get(stage)?.ownerId ?? null) !==
+            ownerId ||
+          stage.target.kind !== "new" ||
+          stage.phase === "handoff" ||
+          stage.keptCreateRequestId === stage.clientRequestId ||
+          (stage.clientRequestId === null && !stageCreates.has(stage))
+        )
+          return null;
+        get().clear(surfaceKey);
+        void retireStageCreates(stage, { kind: "close" });
+        return stage.target;
+      },
       adopt: (fromSurfaceKey, toSurfaceKey) =>
         set((state) => {
           const stage = state.bySurface[fromSurfaceKey];
           if (stage === undefined) return state;
+          // A pending send takes ownership even if its draft is later returned.
+          stageCreates.delete(stage);
           const next = { ...state.bySurface, [toSurfaceKey]: stage };
           delete next[fromSurfaceKey];
           return { bySurface: next };
@@ -509,6 +589,85 @@ installCrossWindowRehydrate(
   useStagedSandboxStore,
   persistKey(STORE_KEYS.stagedSandboxSend),
 );
+
+/**
+ * Called while the outgoing bearer is still live. Each cleanup can use an
+ * id it already knows in this call stack. The identity change waits for none.
+ */
+export function retireStagedCreatesBeforeSignOut(): void {
+  for (const stage of Object.values(
+    useStagedSandboxStore.getState().bySurface,
+  )) {
+    void retireStageCreates(stage, { kind: "sign-out" });
+  }
+}
+
+/** Attach cleanup at dispatch, while this request belongs to this stage. */
+export function trackStagedCreate(
+  surfaceKey: string,
+  clientRequestId: string,
+  cleanup: StageCreateCleanup,
+): void {
+  const stage = readStagedSandbox(surfaceKey);
+  if (stage?.clientRequestId !== clientRequestId) return;
+  const creates: TrackedStageCreates = stageCreates.get(stage) ?? {
+    ownerId: stage.ownerId,
+    cleanups: [],
+  };
+  creates.cleanups.push(cleanup);
+  stageCreates.set(stage, creates);
+}
+
+interface StagedSandboxMove {
+  readonly current: () => boolean;
+  readonly finish: (moved: boolean) => void;
+}
+
+/** Holds ownership until the destination's copy of the draft is confirmed. */
+export function holdStagedSandboxMove(
+  surfaceKey: string,
+  stage: StagedSandbox,
+): StagedSandboxMove | null {
+  const creates: TrackedStageCreates = stageCreates.get(stage) ?? {
+    ownerId: stage.ownerId,
+    cleanups: [],
+  };
+  if (creates.move !== undefined) return null;
+  const moved = Promise.withResolvers<boolean>();
+  creates.move = moved.promise;
+  stageCreates.set(stage, creates);
+  const attached = (): boolean => {
+    const active = readStagedSandbox(surfaceKey);
+    return active !== null && stageCreates.get(active) === creates;
+  };
+  return {
+    current: () =>
+      attached() &&
+      readStagedSandbox(surfaceKey)?.clientRequestId === stage.clientRequestId,
+    finish: (transferred) => {
+      delete creates.move;
+      moved.resolve(transferred);
+      const active = readStagedSandbox(surfaceKey);
+      if (
+        transferred &&
+        active !== null &&
+        stageCreates.get(active) === creates
+      ) {
+        stageCreates.delete(active);
+        useStagedSandboxStore.getState().clear(surfaceKey);
+      }
+    },
+  };
+}
+
+/** A terminal can open directly while the stage is still waiting on setup. */
+export function markStagedSandboxInUse(
+  surfaceKey: string,
+  hostId: string,
+): void {
+  const stage = readStagedSandbox(surfaceKey);
+  if (stage?.createdHostId === hostId) stageCreates.delete(stage);
+}
 
 /**
  * Says when a draft that owns a handoff is gone for good, once its phase 2 is

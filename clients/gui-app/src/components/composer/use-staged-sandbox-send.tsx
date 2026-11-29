@@ -1,3 +1,4 @@
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { StagedStopFailure } from "@/components/composer/staged-sandbox-stop-failure";
 import {
@@ -65,6 +66,7 @@ import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selecti
 import {
   handoffOwnerLive,
   holdHandoffOwner,
+  markStagedSandboxInUse,
   readStagedSandbox,
   stagedCreateNeedsFreshKey,
   stagedSandboxRested,
@@ -237,6 +239,16 @@ export function openLandingStagedTerminal(
   surfaceKey: string,
   runner: StagedSandboxRunner,
 ): StagedTerminalAsk {
+  const draftId = useLandingDraftStore.getState().activeDraftId;
+  const stage = readStagedSandbox(surfaceKey);
+  if (
+    draftId !== null &&
+    stage?.ownerId === null &&
+    stage.phase !== "handoff" &&
+    stage.target.kind === "new"
+  ) {
+    useStagedSandboxStore.getState().report(surfaceKey, { ownerId: draftId });
+  }
   const ask = startStagedTerminal(surfaceKey, (fresh) =>
     runner(surfaceKey, fresh, {
       taskId: null,
@@ -244,6 +256,7 @@ export function openLandingStagedTerminal(
     }),
   );
   if (ask.kind === "awake") {
+    markStagedSandboxInUse(surfaceKey, ask.hostId);
     useSurfaceHostSelectionStore
       .getState()
       .setSelection(surfaceKey, ask.hostId);
@@ -424,8 +437,11 @@ export function useStagedSandboxSend(input: {
           actions={{
             onKeepWaiting: () => runFromLine(false),
             onCancel: () => useStagedSandboxStore.getState().cancel(surfaceKey),
-            onChooseAnotherHost: () =>
-              useStagedSandboxStore.getState().clear(surfaceKey),
+            onChooseAnotherHost: () => {
+              void useStagedSandboxStore
+                .getState()
+                .pick(surfaceKey, null, null);
+            },
             chooseAnotherHostLabel,
             onRetryCreation: () => runFromLine(true),
             onRetry: () => runFromLine(stagedCreateNeedsFreshKey(stage)),
@@ -876,6 +892,11 @@ export function useNewHostActions(
     onOpenTerminal:
       terminal === null || terminalTarget === null
         ? null
-        : (provenance) => terminal.open(terminalTarget, provenance),
+        : (provenance) => {
+            if (surfaceKey !== null && createdHostId !== null) {
+              markStagedSandboxInUse(surfaceKey, createdHostId);
+            }
+            terminal.open(terminalTarget, provenance);
+          },
   };
 }
