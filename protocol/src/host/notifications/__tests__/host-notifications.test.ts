@@ -39,7 +39,12 @@ import {
   hostNotificationsCloudFeedClear,
   hostNotificationsCloudFeedClearAll,
   hostNotificationsSubscribeClientFrameSchema,
+  hostNotificationsSubscribeClientFrameSchemaV15,
+  hostNotificationsSubscribeClientFrameSchemaV19,
   hostNotificationsSubscribeServerFrameSchema,
+  hostNotificationsSubscribeServerFrameSchemaV18,
+  hostNotificationsSubscribeServerFrameSchemaV19,
+  hostNotificationsCopyDeltaFrameSchemaV19,
   hostNotificationsSubscribeServerFrameSchemaV10,
   hostNotificationsSubscribeOpenRequestSchema,
   hostNotificationsSubscribeOpenRequestSchemaV10,
@@ -866,6 +871,109 @@ describe("host.notifications.feed.subscribe@1.0 successor stream", () => {
         hasBinaryPayload: false,
       }).kind,
     ).toBe("pong");
+  });
+});
+
+describe("host.notifications.feed.subscribe@1.9 copy delta", () => {
+  const clientFrame = {
+    kind: "cloudLanePresence",
+    hasBinaryPayload: false,
+    serving: true,
+    copyVersion: null,
+  } as const;
+  const copyDelta = {
+    kind: "copyDelta",
+    hasBinaryPayload: false,
+    rows: [APPROVAL_ENTRY],
+    patches: [{ entryId: "copy-entry-1", readAt: null, resolvedAt: null }],
+    hiddenIds: ["copy-entry-hidden"],
+    copyVersion: 1,
+  } as const;
+
+  it("accepts a null or integer copyVersion on the V19 client frame", () => {
+    expect(
+      hostNotificationsSubscribeClientFrameSchemaV19.safeParse(clientFrame)
+        .success,
+    ).toBe(true);
+    expect(
+      hostNotificationsSubscribeClientFrameSchemaV19.safeParse({
+        ...clientFrame,
+        copyVersion: 2,
+      }).success,
+    ).toBe(true);
+  });
+
+  it("requires a nonnegative safe integer copyVersion on the V19 client frame", () => {
+    for (const copyVersion of [
+      undefined,
+      -1,
+      1.5,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
+      const frame = { ...clientFrame, copyVersion };
+      expect(
+        hostNotificationsSubscribeClientFrameSchemaV19.safeParse(frame).success,
+      ).toBe(false);
+    }
+  });
+
+  it("keeps the V15 client frame shape accepted", () => {
+    const { copyVersion: _copyVersion, ...v15Frame } = clientFrame;
+    expect(
+      hostNotificationsSubscribeClientFrameSchemaV15.safeParse(v15Frame)
+        .success,
+    ).toBe(true);
+  });
+
+  it("accepts empty rows, patches, and hiddenIds", () => {
+    expect(
+      hostNotificationsCopyDeltaFrameSchemaV19.safeParse({
+        ...copyDelta,
+        rows: [],
+        patches: [],
+        hiddenIds: [],
+      }).success,
+    ).toBe(true);
+  });
+
+  it("requires patches and integer nonnegative patch markers", () => {
+    const { patches: _patches, ...withoutPatches } = copyDelta;
+    expect(
+      hostNotificationsCopyDeltaFrameSchemaV19.safeParse(withoutPatches)
+        .success,
+    ).toBe(false);
+    expect(
+      hostNotificationsCopyDeltaFrameSchemaV19.safeParse({
+        ...copyDelta,
+        patches: [{ entryId: "copy-entry-1", readAt: 1.5, resolvedAt: null }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects null copyVersion and duplicate hiddenIds", () => {
+    expect(
+      hostNotificationsCopyDeltaFrameSchemaV19.safeParse({
+        ...copyDelta,
+        copyVersion: null,
+      }).success,
+    ).toBe(false);
+    expect(
+      hostNotificationsCopyDeltaFrameSchemaV19.safeParse({
+        ...copyDelta,
+        hiddenIds: ["same-id", "same-id"],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("keeps copyDelta off the V18 server union", () => {
+    expect(
+      hostNotificationsSubscribeServerFrameSchemaV18.safeParse(copyDelta)
+        .success,
+    ).toBe(false);
+    expect(
+      hostNotificationsSubscribeServerFrameSchemaV19.safeParse(copyDelta)
+        .success,
+    ).toBe(true);
   });
 });
 

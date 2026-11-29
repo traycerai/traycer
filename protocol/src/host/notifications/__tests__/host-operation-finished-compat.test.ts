@@ -35,6 +35,8 @@ import {
   hostNotificationsFeedSubscribeV16,
   hostNotificationsFeedSubscribeV17,
   hostNotificationsFeedSubscribeV18,
+  hostNotificationsFeedSubscribeV19,
+  HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR,
   hostNotificationsSubscribeServerFrameSchemaV12,
   hostNotificationsSubscribeServerFrameSchemaV13,
   HOST_NOTIFICATIONS_FEED_PARTITION_SNAPSHOT_MINOR,
@@ -303,9 +305,10 @@ describe("registry wiring", () => {
     );
   });
 
-  it("advertises feed @1.8 with @1.0-@1.7 still installed for older peers", () => {
+  it("advertises feed @1.9 with @1.0-@1.8 still installed for older peers", () => {
     const line = hostStreamRpcRegistry["host.notifications.feed.subscribe"][1];
-    expect(line.latestMinor).toBe(8);
+    expect(line.latestMinor).toBe(9);
+    expect(line.versions[9].contract).toBe(hostNotificationsFeedSubscribeV19);
     expect(line.versions[8].contract).toBe(hostNotificationsFeedSubscribeV18);
     expect(line.versions[7].contract).toBe(hostNotificationsFeedSubscribeV17);
     expect(line.versions[6].contract).toBe(hostNotificationsFeedSubscribeV16);
@@ -324,6 +327,47 @@ describe("registry wiring", () => {
     expect(line.latestMinor).toBeGreaterThanOrEqual(
       HOST_NOTIFICATIONS_FEED_PARTITION_SNAPSHOT_MINOR,
     );
+  });
+
+  it("gates copyDelta on an installed minor that includes it", () => {
+    const line = hostStreamRpcRegistry["host.notifications.feed.subscribe"][1];
+    const copyDelta = {
+      kind: "copyDelta",
+      hasBinaryPayload: false,
+      rows: [AGENT_STOPPED_ENTRY],
+      patches: [{ entryId: "copy-entry-1", readAt: null, resolvedAt: null }],
+      hiddenIds: ["copy-entry-hidden"],
+      copyVersion: 0,
+    };
+
+    expect(HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR).toBe(9);
+    expect(
+      line.versions[
+        HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR
+      ]!.contract.serverFrameSchema.safeParse(copyDelta).success,
+    ).toBe(true);
+    expect(
+      line.versions[8]!.contract.serverFrameSchema.safeParse(copyDelta).success,
+    ).toBe(false);
+  });
+
+  it("allows serving null only on the copy-delta feed minor", () => {
+    const line = hostStreamRpcRegistry["host.notifications.feed.subscribe"][1];
+    const frame = {
+      kind: "cloudLanePresence",
+      hasBinaryPayload: false,
+      serving: null,
+      copyVersion: 0,
+    };
+
+    expect(
+      line.versions[
+        HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR
+      ]!.contract.clientFrameSchema.safeParse(frame).success,
+    ).toBe(true);
+    expect(
+      line.versions[8]!.contract.clientFrameSchema.safeParse(frame).success,
+    ).toBe(false);
   });
 
   /**
