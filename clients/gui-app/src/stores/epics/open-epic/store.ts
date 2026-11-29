@@ -1200,6 +1200,11 @@ export interface OpenEpicState {
   readArtifactTitle: (artifactId: string) => string | null;
 }
 
+/** Whether resetting this handle would discard edits held by its own replica. */
+export function liveHandleHasUnsyncedEdits(state: OpenEpicState): boolean {
+  return state.retainedUnsyncedEdits?.liveIsDirty ?? state.isDirty;
+}
+
 interface PendingPoolReplacementAdoption {
   readonly command: AdoptedCommand<EpicWriteCommandIntent>;
   readonly fieldKey: string | null;
@@ -1387,18 +1392,13 @@ export function createOpenEpicStore(
    */
   const bodyDocGenerationByDocKey = new Map<string, symbol>();
 
-  function liveHandleIsDirty(): boolean {
-    return (
-      workerReplicaIsDirty ||
-      refusedBodyUpdateDocKeys.size > 0 ||
-      pendingBodyUpdateCallCountByGeneration.size > 0
-    );
-  }
-
   function projectDirtyState(
     state: OpenEpicState,
   ): Pick<OpenEpicState, "isDirty" | "retainedUnsyncedEdits"> {
-    const liveIsDirty = liveHandleIsDirty();
+    const liveIsDirty =
+      workerReplicaIsDirty ||
+      refusedBodyUpdateDocKeys.size > 0 ||
+      pendingBodyUpdateCallCountByGeneration.size > 0;
     const retained = state.retainedUnsyncedEdits;
     return {
       isDirty: liveIsDirty || retained !== null,

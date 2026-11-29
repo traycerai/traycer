@@ -33,7 +33,10 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import {
+  liveHandleHasUnsyncedEdits,
+  type OpenEpicState,
+} from "@/stores/epics/open-epic/store";
 
 /**
  * App-level coordinator that force-closes an epic tab when the user loses
@@ -515,13 +518,12 @@ function deadEpicReason(state: OpenEpicState): DeadEpicReason | null {
 /**
  * Whether the replica holds local work that has not reached the host -
  * offline-buffered ops (`unsyncedQueueSize`) or an un-flushed dirty signal
- * over the root doc or any artifact room (`isDirty`). Both are exactly what
- * `requestFreshSnapshot` throws away, so the create-race grace refuses to run
- * while either is set. `null` (no live handle) holds nothing by definition.
+ * over the root doc or any artifact room. A fresh snapshot replaces only
+ * the live handle's replica, so detached predecessors stay in the registry.
  */
 function holdsUnsyncedWork(state: OpenEpicState | null): boolean {
   if (state === null) return false;
-  return state.isDirty || state.unsyncedQueueSize > 0;
+  return liveHandleHasUnsyncedEdits(state) || state.unsyncedQueueSize > 0;
 }
 
 const CHAT_RECORDS_METHOD = "epic.listChatRecords";
