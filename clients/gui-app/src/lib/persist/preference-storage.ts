@@ -153,8 +153,19 @@ export interface PreferenceStorage {
    * window's write, or the main process's answer to a confirmed save.
    * Answers the unsubscribe.
    */
-  subscribe(key: string, listener: () => void): () => void;
+  subscribe(
+    key: string,
+    listener: (notice: PreferenceNotice) => void,
+  ): () => void;
 }
+
+/**
+ * `changed`: the record holds a new value. `reset`: the record is gone (a
+ * delete, or Settings' reset), and the store goes back to its defaults; any
+ * write made while a reset is heard is dropped, so a store resetting itself
+ * can never write a record back.
+ */
+export type PreferenceNotice = "changed" | "reset";
 
 interface PreferenceBackend {
   readonly getItem: (key: string) => string | null;
@@ -205,13 +216,13 @@ const localStorageBackend: PreferenceBackend = {
 };
 
 let backend: PreferenceBackend = localStorageBackend;
-const listeners = new Map<string, Set<() => void>>();
+const listeners = new Map<string, Set<(notice: PreferenceNotice) => void>>();
 let storageEventsHeard = false;
 
-function notify(key: string): void {
+function notify(key: string, notice: PreferenceNotice): void {
   const keyListeners = listeners.get(key);
   if (keyListeners === undefined) return;
-  for (const listener of [...keyListeners]) listener();
+  for (const listener of [...keyListeners]) listener(notice);
 }
 
 function hearStorageEvents(): void {
@@ -222,7 +233,7 @@ function hearStorageEvents(): void {
     const keys = event.key === null ? DEVICE_PREFERENCE_KEYS : [event.key];
     for (const key of keys) {
       if (DEVICE_KEYS.has(key) && backend.servesFromLocalStorage(key)) {
-        notify(key);
+        notify(key, "changed");
       }
     }
   });
@@ -310,6 +321,8 @@ class DesktopPreferences implements PreferenceBackend {
   private readonly copies = new Map<string, PreferenceCopy>();
   /** Keys no complete scan has imported yet: read and written in Local Storage. */
   private readonly localKeys = new Set<string>();
+  /** A reset is being heard: writes made now are a store resetting itself. */
+  private resetting = false;
 
   constructor(bridge: DesktopPreferenceBridge, snapshot: PreferenceSnapshot) {
     this.bridge = bridge;
@@ -332,6 +345,7 @@ class DesktopPreferences implements PreferenceBackend {
   };
 
   setItem = (key: string, value: string): void => {
+    if (this.resetting) return;
     if (this.localKeys.has(key)) {
       window.localStorage.setItem(key, value);
       return;
@@ -350,21 +364,23 @@ class DesktopPreferences implements PreferenceBackend {
   };
 
   removeItem = (key: string): void => {
-    // A key still served from Local Storage is retired by the delete too.
+    if (this.resetting) return;
+    // The delete retires the key wherever it lives, so its Local Storage copy
+    // goes now, whatever the main process answers: a refused answer means
+    // the delete has not finished, never that it was undone.
     this.localKeys.delete(key);
+    removeFromLocalStorage(key);
     const copy = this.copyOf(key);
     copy.value = null;
     this.send(key, copy, (requestId) =>
       this.bridge
         .removeItem({ requestId, id: deviceId(key) })
-        .then((result) => {
-          removeFromLocalStorage(key);
-          return result.record;
-        }),
+        .then((result) => result.record),
     );
   };
 
   markSeen = (mark: PreferenceSeenMark): void => {
+    if (this.resetting) return;
     if (this.localKeys.has(mark.key)) {
       localStorageBackend.markSeen(mark);
       return;
@@ -387,6 +403,7 @@ class DesktopPreferences implements PreferenceBackend {
   };
 
   setClearTime = (time: PreferenceClearTime): void => {
+    if (this.resetting) return;
     if (this.localKeys.has(time.key)) {
       localStorageBackend.setClearTime(time);
       return;
@@ -409,6 +426,7 @@ class DesktopPreferences implements PreferenceBackend {
   };
 
   saveConfirmed = (key: string, value: string): Promise<boolean> => {
+    if (this.resetting) return Promise.resolve(false);
     if (this.localKeys.has(key))
       return localStorageBackend.saveConfirmed(key, value);
     const parsed = parseRecordValue(value);
@@ -426,7 +444,10 @@ class DesktopPreferences implements PreferenceBackend {
       .then(
         (result) => {
           this.settle(key, requestId, result.record);
-          return result.saved;
+          // A save a later record superseded (another window's write, or a
+          // reset) is not what the record holds: answer as not saved.
+          const latest = Math.max(copy.revision, copy.held?.revision ?? 0);
+          return result.saved && result.record.revision >= latest;
         },
         (error: unknown) => {
           console.warn("[preferences] a confirmed save failed", { key, error });
@@ -439,39 +460,81 @@ class DesktopPreferences implements PreferenceBackend {
   servesFromLocalStorage = (key: string): boolean => this.localKeys.has(key);
 
   receive(change: PreferenceChange): void {
-    if (change.kind === "retired") {
-      // A key this window still reads from Local Storage keeps its copy there.
-      for (const key of change.keys) {
-        if (DEVICE_KEYS.has(key) && !this.localKeys.has(key)) {
-          removeFromLocalStorage(key);
+    switch (change.kind) {
+      case "retired":
+        // A key this window still reads from Local Storage keeps its copy there.
+        for (const key of change.keys) {
+          if (DEVICE_KEYS.has(key) && !this.localKeys.has(key)) {
+            removeFromLocalStorage(key);
+          }
         }
+        return;
+      case "cleared":
+        this.receiveCleared(change.revision);
+        return;
+      case "record":
+        this.receiveRecord(change.id, change.record);
+        return;
+      default: {
+        const unknownChange: never = change;
+        throw new Error(
+          `unknown preference change: ${JSON.stringify(unknownChange)}`,
+        );
       }
-      return;
     }
-    const revision =
-      change.kind === "cleared" ? change.revision : change.record.revision;
+  }
+
+  /**
+   * The clearing window hears its clear twice, from the answer and from the
+   * broadcast, so a write applied or held between the two is newer than the
+   * clear and stays; a repeated clear changes nothing.
+   */
+  private receiveCleared(revision: number): void {
     if (revision <= this.snapshotRevision) return;
-    if (change.kind === "cleared") {
-      for (const key of DEVICE_PREFERENCE_KEYS) {
-        this.localKeys.delete(key);
-        const copy = this.copyOf(key);
+    const advanced: string[] = [];
+    for (const key of DEVICE_PREFERENCE_KEYS) {
+      this.localKeys.delete(key);
+      const copy = this.copyOf(key);
+      if (copy.held !== null && copy.held.revision <= revision) {
         copy.held = null;
-        this.apply(key, copy, { value: null, revision: change.revision });
       }
-      return;
+      if (revision > copy.revision) {
+        copy.revision = revision;
+        copy.value = null;
+        advanced.push(key);
+      }
     }
-    const key = change.id.key;
-    if (change.id.accountId !== null || !DEVICE_KEYS.has(key)) return;
+    this.heardReset(advanced);
+  }
+
+  private receiveRecord(
+    id: PreferenceRecordId,
+    record: PreferenceRecord,
+  ): void {
+    if (record.revision <= this.snapshotRevision) return;
+    const key = id.key;
+    if (id.accountId !== null || !DEVICE_KEYS.has(key)) return;
     // A key the snapshot left in Local Storage stays there for this window's
     // life: the main process may refuse its writes, and a later complete scan
     // imports what it holds.
     if (this.localKeys.has(key)) return;
     const copy = this.copyOf(key);
     if (copy.inFlight.size > 0) {
-      hold(copy, change.record);
+      hold(copy, record);
       return;
     }
-    this.applyIfNewer(key, copy, change.record);
+    this.applyIfNewer(key, copy, record);
+  }
+
+  /** Every store of `keys` resets; nothing it writes meanwhile is kept. */
+  private heardReset(keys: readonly string[]): void {
+    const outer = this.resetting;
+    this.resetting = true;
+    try {
+      for (const key of keys) notify(key, "reset");
+    } finally {
+      this.resetting = outer;
+    }
   }
 
   private send(
@@ -526,7 +589,11 @@ class DesktopPreferences implements PreferenceBackend {
     const value = serialize(record.value);
     if (value === copy.value) return;
     copy.value = value;
-    notify(key);
+    if (value === null) {
+      this.heardReset([key]);
+    } else {
+      notify(key, "changed");
+    }
   }
 
   private copyOf(key: string): PreferenceCopy {
