@@ -155,7 +155,7 @@ export interface ArtifactRoomReplicaEntry {
   coveredDoc: Y.Doc | null;
   lastLocalSequence: number;
   readonly replayedSources: Map<string, number>;
-  readonly carryWaiters: Set<(covered: boolean) => void>;
+  readonly carryWaiters: Map<(covered: boolean) => void, Uint8Array>;
   /** What this renderer saw after placement, before it typed its own tail. */
   carryBaseline: Y.Doc | null;
   carryStartSequence: number;
@@ -836,12 +836,20 @@ export function createArtifactRoomTier(
     entry.coveredDoc = null;
   }
 
-  function settleCarryWaiters(
-    entry: ArtifactRoomReplicaEntry,
-    covered: boolean,
-  ): void {
-    for (const resolve of entry.carryWaiters) resolve(covered);
+  function cancelCarryWaiters(entry: ArtifactRoomReplicaEntry): void {
+    for (const resolve of entry.carryWaiters.keys()) resolve(false);
     entry.carryWaiters.clear();
+  }
+
+  function coverAcknowledgedCarries(entry: ArtifactRoomReplicaEntry): void {
+    if (entry.carryWaiters.size === 0 || entry.coveredDoc === null) return;
+    const coverage = Y.snapshot(entry.coveredDoc);
+    for (const [resolve, update] of entry.carryWaiters) {
+      if (!Y.snapshotContainsUpdate(coverage, update)) continue;
+      entry.carryWaiters.delete(resolve);
+      resolve(true);
+    }
+    if (entry.carryWaiters.size === 0) releaseCarryBaseline(entry);
   }
 
   function writableReplayTarget(
@@ -1221,7 +1229,7 @@ export function createArtifactRoomTier(
       coveredDoc: null,
       lastLocalSequence: 0,
       replayedSources: new Map(),
-      carryWaiters: new Set(),
+      carryWaiters: new Map(),
       carryBaseline: null,
       carryStartSequence: 0,
       dirtyWatermarkStateVectorBase64: null,
@@ -1238,7 +1246,7 @@ export function createArtifactRoomTier(
   ): void {
     const entry = replicas.get(artifactRoomId);
     if (entry === undefined) return;
-    settleCarryWaiters(entry, false);
+    cancelCarryWaiters(entry);
     entry.doc.off("update", entry.docUpdateHandler);
     entry.doc.off("beforeTransaction", entry.beforeTransaction);
     entry.awareness.off("update", entry.awarenessUpdateHandler);
@@ -1811,7 +1819,7 @@ export function createArtifactRoomTier(
     },
 
     cancelCarryWaiters() {
-      for (const entry of replicas.values()) settleCarryWaiters(entry, false);
+      for (const entry of replicas.values()) cancelCarryWaiters(entry);
     },
 
     readCarryManifest() {
@@ -1848,7 +1856,7 @@ export function createArtifactRoomTier(
         );
       }
       return new Promise((resolve, reject) => {
-        target.carryWaiters.add(resolve);
+        target.carryWaiters.set(resolve, update);
         try {
           Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
           if (target.carryBaseline === null) {
@@ -2123,6 +2131,7 @@ export function createArtifactRoomTier(
         }
         if (entry.coveredDoc !== null) Y.applyUpdate(entry.coveredDoc, batch);
         entry.inFlightUpdate = null;
+        coverAcknowledgedCarries(entry);
       }
       entry.latestHostStateVectorBase64 = coverageStateVectorBase64;
       if (
@@ -2139,8 +2148,6 @@ export function createArtifactRoomTier(
           retireReplaySource(artifactRoomId, sourceDocGuid, through);
         }
         entry.replayedSources.clear();
-        settleCarryWaiters(entry, true);
-        releaseCarryBaseline(entry);
       }
       flushPending(artifactRoomId);
       onDivergenceChanged();
@@ -2333,7 +2340,7 @@ export function createArtifactRoomTier(
      */
     clearAllPending(): void {
       for (const [artifactRoomId, entry] of replicas) {
-        settleCarryWaiters(entry, false);
+        cancelCarryWaiters(entry);
         releaseCarryBaseline(entry);
         clearPendingRoomUpdates(entry);
         entry.pendingReconcileUpdate = null;
