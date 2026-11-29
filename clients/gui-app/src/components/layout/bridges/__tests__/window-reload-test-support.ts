@@ -5,41 +5,65 @@ import { vi, type MockInstance } from "vitest";
 
 export interface FakeReloadMenu {
   handler: ((payload: DesktopMenuCommandPayload) => void) | null;
-  readonly reloadWindow: MockInstance<(ignoreCache: boolean) => Promise<void>>;
+  readonly requestWindowReload: MockInstance<
+    (ignoreCache: boolean) => Promise<void>
+  >;
+  readonly respondToWindowReload: MockInstance<
+    (requestId: string, decision: "confirm" | "cancel") => Promise<void>
+  >;
   readonly operationOrder: string[];
+  readonly availabilityChanges: boolean[];
   onCommand(handler: (payload: DesktopMenuCommandPayload) => void): {
     dispose(): void;
   };
-  setWindowReloadHandlerReady(ready: boolean): void;
-  emit(command: DesktopMenuCommandPayload["command"]): void;
+  onWindowReloadCommand(
+    handler: (payload: DesktopMenuCommandPayload) => void,
+  ): {
+    dispose(): void;
+  };
+  setWindowReloadDialogAvailable(available: boolean): void;
+  emit(
+    command: DesktopMenuCommandPayload["command"],
+    reloadRequestId: string | undefined,
+  ): void;
 }
 
 export function createReloadMenu(): FakeReloadMenu {
   return {
     handler: null,
-    reloadWindow: vi.fn(() => Promise.resolve()),
+    requestWindowReload: vi.fn(() => Promise.resolve()),
+    respondToWindowReload: vi.fn(() => Promise.resolve()),
     operationOrder: [],
-    onCommand(handler) {
+    availabilityChanges: [],
+    onCommand(_handler) {
+      return { dispose: () => undefined };
+    },
+    onWindowReloadCommand(handler) {
       this.operationOrder.push("subscribe");
       this.handler = handler;
       return {
         dispose: () => {
           this.operationOrder.push("unsubscribe");
-          this.handler = null;
+          if (this.handler === handler) this.handler = null;
         },
       };
     },
-    setWindowReloadHandlerReady(ready) {
-      this.operationOrder.push(ready ? "ready" : "withdrawn");
+    setWindowReloadDialogAvailable(available) {
+      this.operationOrder.push(available ? "available" : "unavailable");
+      this.availabilityChanges.push(available);
     },
-    emit(command) {
-      this.handler?.({ command, windowId: "window-1" });
+    emit(command, reloadRequestId) {
+      this.handler?.({
+        command,
+        windowId: "window-1",
+        ...(reloadRequestId === undefined ? {} : { reloadRequestId }),
+      });
     },
   };
 }
 
 export function buildDirtyHandle(epicId: string): OpenEpicStoreHandle {
-  const state = {
+  const state: DirtyHandleState = {
     isDirty: true,
     unsyncedQueueSize: 1,
     writeCommands: [],
@@ -47,10 +71,54 @@ export function buildDirtyHandle(epicId: string): OpenEpicStoreHandle {
     snapshotMeta: null,
     discardUnsyncedEdits: () => undefined,
   };
+  return buildHandle(epicId, state, () => () => undefined);
+}
+
+export function buildMutableDirtyHandle(epicId: string): {
+  readonly handle: OpenEpicStoreHandle;
+  readonly setDirty: (dirty: boolean) => void;
+} {
+  const state: DirtyHandleState = {
+    isDirty: false,
+    unsyncedQueueSize: 0,
+    writeCommands: [],
+    hostTransportStatus: "open",
+    snapshotMeta: null,
+    discardUnsyncedEdits: () => undefined,
+  };
+  const listeners = new Set<() => void>();
+  const handle = buildHandle(epicId, state, (listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  });
+  return {
+    handle,
+    setDirty: (dirty) => {
+      state.isDirty = dirty;
+      state.unsyncedQueueSize = dirty ? 1 : 0;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+interface DirtyHandleState {
+  isDirty: boolean;
+  unsyncedQueueSize: number;
+  readonly writeCommands: unknown[];
+  readonly hostTransportStatus: "open";
+  readonly snapshotMeta: null;
+  readonly discardUnsyncedEdits: () => undefined;
+}
+
+function buildHandle(
+  epicId: string,
+  state: DirtyHandleState,
+  subscribe: (listener: () => void) => () => void,
+): OpenEpicStoreHandle {
   const storeCallable = (_selector: unknown): unknown => state;
   const storeBase: unknown = Object.assign(storeCallable, {
     getState: () => state as never,
-    subscribe: () => () => undefined,
+    subscribe,
   });
   return {
     epicId,

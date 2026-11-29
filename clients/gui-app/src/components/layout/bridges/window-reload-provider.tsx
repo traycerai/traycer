@@ -1,11 +1,15 @@
-import { WindowReloadContext } from "./window-reload-context";
-import { protectUnsyncedBrowserUnload } from "@/lib/windows/browser-unload-protection";
-import { isMobileApp } from "@/lib/mobile-app";
-import { type ReactNode, useEffect, useLayoutEffect } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect } from "react";
 import { toast } from "sonner";
 import { useUnsyncedWindowReload } from "@/components/layout/dialogs/use-unsynced-window-reload";
+import { isMobileApp } from "@/lib/mobile-app";
+import { protectUnsyncedBrowserUnload } from "@/lib/windows/browser-unload-protection";
 import { resolveDesktopMenuBridge } from "@/lib/windows/desktop-capabilities";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import { WindowReloadContext } from "./window-reload-context";
+
+function reportReloadFailure(): void {
+  toast.error("Couldn't reload this window.");
+}
 
 export function WindowReloadProvider({
   children,
@@ -17,32 +21,66 @@ export function WindowReloadProvider({
     if (isMobileApp() || resolveDesktopMenuBridge(runnerHost) !== null) return;
     return protectUnsyncedBrowserUnload();
   }, [runnerHost]);
-  const { requestReload, reloadDialog } = useUnsyncedWindowReload();
+  const menu = resolveDesktopMenuBridge(runnerHost);
+
+  const { requestReload, promptReload, dismissReload, reloadDialog } =
+    useUnsyncedWindowReload();
+
+  const requestFromScreen = useCallback(
+    (reload: () => void) => {
+      if (typeof menu?.requestWindowReload === "function") {
+        void menu.requestWindowReload(false).catch(reportReloadFailure);
+        return;
+      }
+      requestReload(reload);
+    },
+    [menu, requestReload],
+  );
+
   useLayoutEffect(() => {
-    const menu = resolveDesktopMenuBridge(runnerHost);
     if (
       menu === null ||
-      typeof menu.reloadWindow !== "function" ||
-      typeof menu.setWindowReloadHandlerReady !== "function"
+      typeof menu.onWindowReloadCommand !== "function" ||
+      typeof menu.respondToWindowReload !== "function" ||
+      typeof menu.setWindowReloadDialogAvailable !== "function"
     )
       return;
-    const subscription = menu.onCommand(({ command }) => {
-      if (command !== "view.reload" && command !== "view.forceReload") return;
-      requestReload(() => {
-        void menu.reloadWindow?.(command === "view.forceReload").catch(() => {
-          toast.error("Couldn't reload this window.");
+
+    let presentedRequestId: string | null = null;
+    const subscription = menu.onWindowReloadCommand(
+      ({ command, reloadRequestId }) => {
+        if (reloadRequestId === undefined) return;
+        if (command === "view.cancelReload") {
+          if (presentedRequestId === reloadRequestId) {
+            presentedRequestId = null;
+            dismissReload();
+          }
+          return;
+        }
+        if (command !== "view.reload" && command !== "view.forceReload") return;
+        presentedRequestId = reloadRequestId;
+        const respond = (decision: "confirm" | "cancel") => {
+          if (presentedRequestId !== reloadRequestId) return;
+          presentedRequestId = null;
+          void menu
+            .respondToWindowReload?.(reloadRequestId, decision)
+            .catch(reportReloadFailure);
+        };
+        promptReload({
+          onConfirm: () => respond("confirm"),
+          onCancel: () => respond("cancel"),
         });
-      });
-    });
-    menu.setWindowReloadHandlerReady(true);
+      },
+    );
+    menu.setWindowReloadDialogAvailable(true);
     return () => {
-      menu.setWindowReloadHandlerReady?.(false);
+      menu.setWindowReloadDialogAvailable?.(false);
       subscription.dispose();
     };
-  }, [requestReload, runnerHost]);
+  }, [dismissReload, menu, promptReload]);
 
   return (
-    <WindowReloadContext.Provider value={requestReload}>
+    <WindowReloadContext.Provider value={requestFromScreen}>
       {children}
       {reloadDialog}
     </WindowReloadContext.Provider>

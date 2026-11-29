@@ -25,7 +25,7 @@ function beforeUnloadEvent(): Event {
 }
 
 function hasBeforeUnloadListener(
-  calls: ReadonlyArray<readonly [string, unknown?]>,
+  calls: ReadonlyArray<readonly [string, ...unknown[]]>,
 ): boolean {
   return calls.some(([type]) => type === "beforeunload");
 }

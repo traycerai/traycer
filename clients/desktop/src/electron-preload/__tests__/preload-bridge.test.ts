@@ -223,11 +223,19 @@ interface PreloadBridge {
   menu: {
     readonly platform: "darwin" | "win32" | "linux";
     onCommand(handler: (payload: unknown) => void): { dispose: () => void };
+    onWindowReloadCommand(handler: (payload: unknown) => void): {
+      dispose: () => void;
+    };
     onChange(handler: () => void): { dispose: () => void };
     getSnapshot(): Promise<DesktopMenuSnapshot>;
     executeItem(revision: number, itemId: string): Promise<void>;
-    reloadWindow(ignoreCache: boolean): Promise<void>;
-    setWindowReloadHandlerReady(ready: boolean): void;
+    requestWindowReload(ignoreCache: boolean): Promise<void>;
+    setWindowReloadDirty(dirty: boolean): void;
+    setWindowReloadDialogAvailable(available: boolean): void;
+    respondToWindowReload(
+      requestId: string,
+      decision: "confirm" | "cancel" | "unavailable",
+    ): Promise<void>;
     openTopLevel(
       menuId: "file" | "edit" | "view" | "window" | "help",
       anchorX: number,
@@ -824,9 +832,13 @@ describe("preload new-capability wiring", () => {
     });
 
     const commands: unknown[] = [];
+    const reloadCommands: unknown[] = [];
     const changes: number[] = [];
     const subscription = bridge.menu.onCommand((payload) => {
       commands.push(payload);
+    });
+    const reloadSubscription = bridge.menu.onWindowReloadCommand((payload) => {
+      reloadCommands.push(payload);
     });
     const changeSubscription = bridge.menu.onChange(() => {
       changes.push(changes.length + 1);
@@ -836,8 +848,9 @@ describe("preload new-capability wiring", () => {
       menus: [],
     });
     await bridge.menu.executeItem(8, "file/0");
-    bridge.menu.setWindowReloadHandlerReady(true);
-    bridge.menu.setWindowReloadHandlerReady(false);
+    bridge.menu.setWindowReloadDirty(true);
+    bridge.menu.setWindowReloadDialogAvailable(true);
+    await bridge.menu.requestWindowReload(false);
     expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.menuGetSnapshot);
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.menuExecuteItem,
@@ -848,15 +861,36 @@ describe("preload new-capability wiring", () => {
       command: "app.openLogs",
       windowId: "preload-window",
     });
+    fakeElectron.emit(RunnerHostEvent.menuCommand, {
+      command: "view.forceReload",
+      windowId: "preload-window",
+      reloadRequestId: "healthy-request",
+    });
     fakeElectron.emit(RunnerHostEvent.menuChanged, undefined);
     expect(changes).toEqual([1]);
     changeSubscription.dispose();
     fakeElectron.emit(RunnerHostEvent.menuChanged, undefined);
-    subscription.dispose();
+    expect(reloadCommands).toEqual([
+      {
+        command: "view.forceReload",
+        windowId: "preload-window",
+        reloadRequestId: "healthy-request",
+      },
+    ]);
+    await bridge.menu.respondToWindowReload("healthy-request", "confirm");
+    reloadSubscription.dispose();
+    bridge.menu.setWindowReloadDialogAvailable(false);
     fakeElectron.emit(RunnerHostEvent.menuCommand, {
-      command: "view.forceReload",
+      command: "view.reload",
       windowId: "preload-window",
+      reloadRequestId: "missing-subscriber-request",
     });
+    fakeElectron.emit(RunnerHostEvent.menuCommand, {
+      command: "view.cancelReload",
+      windowId: "preload-window",
+      reloadRequestId: "missing-subscriber-request",
+    });
+    subscription.dispose();
     fakeElectron.emit(RunnerHostEvent.menuCommand, {
       command: "app.aboutDetails",
       windowId: "preload-window",
@@ -884,18 +918,37 @@ describe("preload new-capability wiring", () => {
       logs: [{ hostId: "other-mac", version: "1.0.0", lines: ["ready"] }],
     };
     await bridge.support.freezeOtherHostLogs(otherHostLogs);
-    expect(commands).toEqual([
-      { command: "app.openLogs", windowId: "preload-window" },
-    ]);
+    expect(commands).toContainEqual({
+      command: "app.openLogs",
+      windowId: "preload-window",
+    });
     expect(
       fakeElectron.syncCalls
         .filter((call) => call.channel === RunnerHostInvoke.menuExecuteItem)
         .map((call) => call.args),
-    ).toEqual([[true], [false]]);
+    ).toEqual([
+      [{ kind: "windowReloadDirty", dirty: true }],
+      [{ kind: "windowReloadDialogAvailable", available: true }],
+      [{ kind: "windowReloadDialogAvailable", available: false }],
+    ]);
     expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.menuExecuteItem, {
-      kind: "reloadWindow",
-      ignoreCache: true,
+      kind: "requestWindowReload",
+      ignoreCache: false,
     });
+    expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.menuExecuteItem, {
+      kind: "windowReloadDecision",
+      requestId: "healthy-request",
+      decision: "confirm",
+    });
+    expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.menuExecuteItem, {
+      kind: "windowReloadDecision",
+      requestId: "missing-subscriber-request",
+      decision: "unavailable",
+    });
+    expect(invokeFn).not.toHaveBeenCalledWith(
+      RunnerHostInvoke.menuExecuteItem,
+      expect.objectContaining({ kind: "reloadWindow" }),
+    );
     expect(invokeFn).toHaveBeenCalledWith(RunnerHostInvoke.supportSnapshotGet);
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.supportRevealLog,

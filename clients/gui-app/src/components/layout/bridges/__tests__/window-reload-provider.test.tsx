@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -6,20 +6,27 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import type { ReactNode } from "react";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { AppErrorScreen } from "@/components/errors/app-error-screen";
+import {
+  getOpenEpicRegistry,
+  __getOpenEpicRegistryForTests,
+} from "@/lib/registries/epic-session-registry";
+import { installWindowReloadDirtyPublisher } from "@/lib/windows/window-reload-dirty-publisher";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 import {
   buildDirtyHandle,
+  buildMutableDirtyHandle,
   createReloadMenu,
 } from "./window-reload-test-support";
 import { WindowReloadProvider } from "../window-reload-provider";
 
-function renderProvider(runnerHost: IRunnerHost) {
+function renderProvider(runnerHost: IRunnerHost, children: ReactNode) {
   return render(
     <RunnerHostProvider runnerHost={runnerHost}>
-      <WindowReloadProvider>{null}</WindowReloadProvider>
+      <WindowReloadProvider>{children}</WindowReloadProvider>
     </RunnerHostProvider>,
   );
 }
@@ -31,24 +38,27 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   __getOpenEpicRegistryForTests().disposeAll();
+  vi.restoreAllMocks();
 });
 
 describe("WindowReloadProvider", () => {
-  it("registers only after subscribing and withdraws before unsubscribing", () => {
+  it("subscribes before advertising dialog availability and withdraws before unsubscribing", () => {
     const menu = createReloadMenu();
     const runnerHost = Object.assign(createFakeRunnerHost({}), { menu });
-    const view = renderProvider(runnerHost);
+    const view = renderProvider(runnerHost, null);
 
-    expect(menu.operationOrder).toEqual(["subscribe", "ready"]);
+    expect(menu.operationOrder).toEqual(["subscribe", "available"]);
+    expect(menu.availabilityChanges).toEqual([true]);
 
     view.unmount();
 
     expect(menu.operationOrder).toEqual([
       "subscribe",
-      "ready",
-      "withdrawn",
+      "available",
+      "unavailable",
       "unsubscribe",
     ]);
+    expect(menu.availabilityChanges).toEqual([true, false]);
   });
 
   it("prompts before reloading a dirty window and keeps the work on Keep open", async () => {
@@ -57,9 +67,9 @@ describe("WindowReloadProvider", () => {
     );
     const menu = createReloadMenu();
     const runnerHost = Object.assign(createFakeRunnerHost({}), { menu });
-    renderProvider(runnerHost);
+    renderProvider(runnerHost, null);
 
-    act(() => menu.emit("view.reload"));
+    act(() => menu.emit("view.reload", "reload-request-a"));
 
     expect(
       await screen.findByText("You have unsynced changes."),
@@ -74,32 +84,117 @@ describe("WindowReloadProvider", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Keep open" }));
 
-    expect(menu.reloadWindow).not.toHaveBeenCalled();
+    expect(menu.respondToWindowReload).toHaveBeenCalledExactlyOnceWith(
+      "reload-request-a",
+      "cancel",
+    );
     expect(__getOpenEpicRegistryForTests().getUnsyncedEdits()).not.toHaveLength(
       0,
     );
     expect(screen.queryByText("You have unsynced changes.")).toBeNull();
   });
 
-  it("reloads with the selected cache mode after confirmation and reloads a clean window immediately", async () => {
+  it.each(["view.reload", "view.forceReload"] as const)(
+    "confirms the renderer reload request for $command",
+    async (command) => {
+      __getOpenEpicRegistryForTests().acquire("epic-reload", () =>
+        buildDirtyHandle("epic-reload"),
+      );
+      const menu = createReloadMenu();
+      const runnerHost = Object.assign(createFakeRunnerHost({}), { menu });
+      renderProvider(runnerHost, null);
+
+      act(() => menu.emit(command, "reload-request-b"));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Reload anyway" }),
+      );
+
+      expect(menu.respondToWindowReload).toHaveBeenCalledExactlyOnceWith(
+        "reload-request-b",
+        "confirm",
+      );
+      expect(menu.requestWindowReload).not.toHaveBeenCalled();
+    },
+  );
+
+  it("dismisses an in-app prompt when main takes over with a native prompt", async () => {
     __getOpenEpicRegistryForTests().acquire("epic-reload", () =>
       buildDirtyHandle("epic-reload"),
     );
     const menu = createReloadMenu();
     const runnerHost = Object.assign(createFakeRunnerHost({}), { menu });
-    renderProvider(runnerHost);
+    renderProvider(runnerHost, null);
 
-    act(() => menu.emit("view.forceReload"));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Reload anyway" }),
-    );
-    expect(menu.reloadWindow).toHaveBeenCalledExactlyOnceWith(true);
+    act(() => menu.emit("view.reload", "reload-request-c"));
+    expect(
+      await screen.findByText("You have unsynced changes."),
+    ).not.toBeNull();
 
-    act(() => __getOpenEpicRegistryForTests().disposeAll());
-    menu.reloadWindow.mockClear();
-    act(() => menu.emit("view.reload"));
+    act(() => menu.emit("view.cancelReload", "reload-request-c"));
 
-    expect(menu.reloadWindow).toHaveBeenCalledExactlyOnceWith(false);
     expect(screen.queryByText("You have unsynced changes.")).toBeNull();
+    expect(menu.respondToWindowReload).not.toHaveBeenCalled();
+    expect(__getOpenEpicRegistryForTests().getUnsyncedEdits()).not.toHaveLength(
+      0,
+    );
+  });
+
+  it("sends AppErrorScreen Refresh to the main-process reload request", () => {
+    __getOpenEpicRegistryForTests().acquire("epic-error-refresh", () =>
+      buildDirtyHandle("epic-error-refresh"),
+    );
+    const menu = createReloadMenu();
+    const runnerHost = Object.assign(createFakeRunnerHost({}), { menu });
+    const onRefresh = vi.fn();
+    renderProvider(
+      runnerHost,
+      <AppErrorScreen
+        error={new Error("render failed")}
+        capture={null}
+        onRefresh={onRefresh}
+        onReturnHome={() => undefined}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /refresh window/i }));
+
+    expect(menu.requestWindowReload).toHaveBeenCalledExactlyOnceWith(false);
+    expect(onRefresh).not.toHaveBeenCalled();
+    expect(__getOpenEpicRegistryForTests().getUnsyncedEdits()).not.toHaveLength(
+      0,
+    );
+  });
+
+  it("keeps the module dirty publisher active after the provider unmounts", () => {
+    const registry = getOpenEpicRegistry();
+    const subscribe = registry.subscribe.bind(registry);
+    const publisherCleanups: Array<() => void> = [];
+    vi.spyOn(registry, "subscribe").mockImplementation((listener) => {
+      const cleanup = subscribe(listener);
+      publisherCleanups.push(cleanup);
+      return cleanup;
+    });
+    const publishedValues: boolean[] = [];
+    try {
+      installWindowReloadDirtyPublisher((dirty) => publishedValues.push(dirty));
+      expect(publishedValues).toEqual([false]);
+
+      const mutableHandle = buildMutableDirtyHandle("epic-reload");
+      registry.acquire("epic-reload", () => mutableHandle.handle);
+      expect(publishedValues).toEqual([false]);
+
+      const menu = createReloadMenu();
+      const runnerHost = Object.assign(createFakeRunnerHost({}), { menu });
+      const view = renderProvider(runnerHost, null);
+      view.unmount();
+
+      act(() => mutableHandle.setDirty(true));
+      expect(publishedValues).toEqual([false, true]);
+
+      act(() => mutableHandle.setDirty(false));
+      expect(publishedValues).toEqual([false, true, false]);
+    } finally {
+      for (const cleanup of publisherCleanups) cleanup();
+    }
   });
 });

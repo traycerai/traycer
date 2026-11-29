@@ -25,8 +25,9 @@ export function reloadRendererWindow(): void {
   };
   try {
     const { committed, finished } = navigation.reload();
-    void committed.then(clear, clear);
-    void finished.catch(() => undefined);
+    if (committed === undefined) clear();
+    else void committed.then(clear, clear);
+    void finished?.catch(() => undefined);
   } catch (error) {
     clear();
     throw error;

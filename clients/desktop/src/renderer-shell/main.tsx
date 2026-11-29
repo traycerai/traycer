@@ -4,6 +4,7 @@ import {
   TraycerApp,
   hostRpcRegistry,
   installTitleBarOverlayThemeSync,
+  installWindowReloadDirtyPublisher,
 } from "@traycer-clients/gui-app";
 import * as Sentry from "@sentry/electron/renderer";
 import { makeFetchTransport } from "@sentry/browser";
@@ -33,6 +34,13 @@ function bootstrap(): void {
   if (bridge === undefined || bridge === null) {
     throw new Error(
       "window.runnerHost is not installed - preload failed to execute",
+    );
+  }
+
+  const menu = bridge.menu;
+  if (typeof menu.setWindowReloadDirty === "function") {
+    installWindowReloadDirtyPublisher((dirty) =>
+      menu.setWindowReloadDirty?.(dirty),
     );
   }
 
@@ -112,7 +120,7 @@ function bootstrap(): void {
 
   createRoot(container, {
     onUncaughtError: (error) => {
-      bridge.menu.setWindowReloadHandlerReady?.(false);
+      menu.setWindowReloadDialogAvailable?.(false);
       window.reportError(error);
     },
   }).render(
