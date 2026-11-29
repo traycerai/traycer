@@ -15,19 +15,23 @@ import {
 //      to clear), then run the authoritative host `clear` RPC. On a shell
 //      without the RPC the drain IS the degraded fallback; in web mode the
 //      caller passes `null` and the flush no-ops.
-//   2. Blanket-prefix sweep    — remove every `traycer-gui-app:`-prefixed key
-//      from BOTH localStorage and sessionStorage. Auth (`traycer.`) and any
-//      non-`traycer-gui-app:` key survive.
-//   3. Drop renderer dbs       — delete every per-window IndexedDB partition
+//   2. Preference files        — the desktop main process deletes the files
+//      the routed preference stores keep. Absent on the web and the phone.
+//   3. Blanket-prefix sweep    — remove every `traycer-gui-app:`-prefixed key
+//      and the rate-limit read ledger from BOTH localStorage and
+//      sessionStorage. Auth and every other `traycer.` key survive.
+//   4. Drop renderer dbs       — delete every per-window IndexedDB partition
 //      for pasted image bytes, their measured sizes and file-edit recovery
 //      drafts, plus the
 //      app-global legacy stash database the drafts migration reads, so wiped
 //      state doesn't leak draft bytes. Enumeration is Chromium-only;
 //      absent → no-op.
-//   4. Reload last             — re-hydrate from the now-cleared storage / host
+//   5. Reload last             — re-hydrate from the now-cleared storage / host
 //      state without racing a pending write.
 
 import { PERSIST_PREFIX, persistKey } from "@/lib/persist/keys";
+import { clearDesktopPreferences } from "@/lib/persist/preference-storage";
+import { LEDGER_KEY_PREFIX } from "@/lib/rate-limits/rate-limit-read-ledger";
 import {
   APPEARANCE_DB_NAME,
   clearAppearanceCache,
@@ -57,6 +61,7 @@ import {
 // also sweep a hypothetical `traycer-gui-appX:foo` key. Anchoring on the colon
 // keeps the sweep to exactly the `traycer-gui-app:` namespace.
 const PERSIST_KEY_BOUNDARY = `${PERSIST_PREFIX}:`;
+const SWEPT_KEY_PREFIXES = [PERSIST_KEY_BOUNDARY, LEDGER_KEY_PREFIX] as const;
 
 // Renderer IndexedDB partitions are named
 // `traycer-gui-app:<partition>:<suffix>`. The suffixes below pin the wipe to
@@ -81,7 +86,10 @@ function sweepStorage(storage: Storage): number {
   const keysToRemove: string[] = [];
   for (let index = 0; index < storage.length; index += 1) {
     const key = storage.key(index);
-    if (key !== null && key.startsWith(PERSIST_KEY_BOUNDARY)) {
+    if (
+      key !== null &&
+      SWEPT_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))
+    ) {
       keysToRemove.push(key);
     }
   }
@@ -259,7 +267,19 @@ export async function clearAllPersistedStores(args: {
   // reload's pagehide: neither may land after the sweep.
   stopBotBoxDraftWrites();
 
-  // 2. Blanket-prefix sweep across BOTH storages.
+  // 2. Preference files. Every step above that can fail comes first, so a
+  //    failed reset keeps the person's choices, as it kept them when they
+  //    lived in Local Storage.
+  try {
+    await clearDesktopPreferences();
+  } catch (error) {
+    appLogger.warn("[persist] preference files clear failed", {
+      error: describeLogError(error),
+    });
+    throw error;
+  }
+
+  // 3. Blanket-prefix sweep across BOTH storages.
   const localStorageCount = sweepStorage(window.localStorage);
   const sessionStorageCount = sweepStorage(window.sessionStorage);
   appLogger.info("[persist] browser storage sweep complete", {
@@ -267,7 +287,7 @@ export async function clearAllPersistedStores(args: {
     sessionStorageCount,
   });
 
-  // 3. Drop every renderer-owned IndexedDB partition.
+  // 4. Drop every renderer-owned IndexedDB partition.
   //    The localStorage sweep above already removed the draft keys that point
   //    at some of these bytes; this reclaims the bytes themselves so nothing
   //    leaks past the wipe.
@@ -281,7 +301,7 @@ export async function clearAllPersistedStores(args: {
   await viewReplicaStore.evict({ kind: "identity-retired" });
   await deleteRendererDatabases();
 
-  // 4. Reload last.
+  // 5. Reload last.
   appLogger.info("[persist] local GUI state clear complete - reloading", {});
   window.location.reload();
 }

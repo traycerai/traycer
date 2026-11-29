@@ -93,6 +93,9 @@ export interface DesktopPreferenceBridge {
     readonly markKey: string;
     readonly seenAt: number;
   }): Promise<PreferenceWriteResult>;
+  clear(request: {
+    readonly requestId: string;
+  }): Promise<{ readonly requestId: string; readonly revision: number }>;
   onChange(handler: (change: PreferenceChange) => void): {
     dispose(): void;
   };
@@ -197,6 +200,12 @@ const localStorageBackend: PreferenceBackend = {
 };
 
 let backend: PreferenceBackend = localStorageBackend;
+/**
+ * The main process this window opened its preferences from, kept even when
+ * the open failed: its files may still hold records a reset must delete.
+ * `null` on the web and the phone.
+ */
+let desktopBridge: DesktopPreferenceBridge | null = null;
 const listeners = new Map<string, Set<() => void>>();
 let storageEventsHeard = false;
 
@@ -567,6 +576,7 @@ function removeFromLocalStorage(key: string): void {
 export async function openDesktopPreferences(
   bridge: DesktopPreferenceBridge,
 ): Promise<void> {
+  desktopBridge = bridge;
   const importReport = scanLocalStorage();
   // Changes heard before the snapshot is installed are replayed into it; the
   // snapshot's revision drops the ones it already holds.
@@ -597,6 +607,25 @@ export async function openDesktopPreferences(
   backend = opened;
   for (const key of snapshot.retiredKeys) {
     if (DEVICE_KEYS.has(key)) removeFromLocalStorage(key);
+  }
+}
+
+/**
+ * Delete every preference file and retire every routed key, so no Local
+ * Storage value is imported afterwards. Rejects when a file could not be
+ * deleted. Every window, this one included, then holds no record and drops
+ * any answer to a write sent before the clear. Nothing to do where there is
+ * no main process.
+ */
+export async function clearDesktopPreferences(): Promise<void> {
+  if (desktopBridge === null) return;
+  const requestId = newRequestId();
+  const result = await desktopBridge.clear({ requestId });
+  // The broadcast says the same, but this window's copy must not wait on it:
+  // the steps after this one run before the broadcast need arrive. A window
+  // whose open failed has no copy, only Local Storage, which the sweep empties.
+  if (backend instanceof DesktopPreferences) {
+    backend.receive({ kind: "cleared", requestId, revision: result.revision });
   }
 }
 
