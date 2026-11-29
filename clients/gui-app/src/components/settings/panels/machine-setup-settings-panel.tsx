@@ -266,6 +266,14 @@ function SetupAttempts(): ReactNode {
     .filter((attempt) => attempt.sandboxSetup === undefined)
     .sort((a, b) => b.startedAt - a.startedAt);
   const running = attempts.some((attempt) => attempt.result === null);
+  // Nothing is known about this host's runs until the first read answers or
+  // fails: an empty line or a Retry drawn before then would be untrue, and on
+  // a sandbox that has retired the script the section would flash and go.
+  if (query.data === undefined && !query.isError) return null;
+  // A sandbox that has retired the old script never runs it again, so there
+  // is no run to list or retry. Only `true` says so: an older host leaves the
+  // field out and keeps the section.
+  if (query.data?.scriptRetired === true) return null;
   return (
     <section className="flex flex-col gap-2" data-testid="setup-attempts">
       <div className="flex items-center justify-between gap-2">
