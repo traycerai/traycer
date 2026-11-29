@@ -315,6 +315,7 @@ interface CapturedArtifactLane {
   readonly artifactId: string;
   readonly authorityEpoch: string;
   readonly callbacks: ArtifactStreamCallbacks;
+  readonly updates: Array<{ readonly docGuid: string; readonly update: Uint8Array }>;
 }
 
 interface StatusRig {
@@ -472,13 +473,17 @@ async function openStatusRigForEpic(
     authorityEpoch,
     callbacks,
   }) => {
-    artifactLanes.push({
+    const lane: CapturedArtifactLane = {
       artifactId: subscribedArtifactId,
       authorityEpoch,
       callbacks,
-    });
+      updates: [],
+    };
+    artifactLanes.push(lane);
     return {
-      applyUpdate: () => undefined,
+      applyUpdate: (docGuid, update) => {
+        lane.updates.push({ docGuid, update: update.slice() });
+      },
       awareness: () => undefined,
       close: () => undefined,
     };
@@ -863,6 +868,7 @@ describe("open-session durability status in the connection pill", () => {
         if (lane === undefined)
           throw new Error("artifact stream was not opened");
         const seed = new Y.Doc();
+        const seedUpdate = Y.encodeStateAsUpdate(seed);
         const document = artifactSubscribeServerFrameSchemaV13.parse({
           kind: "doc",
           hasBinaryPayload: true,
@@ -873,7 +879,7 @@ describe("open-session durability status in the connection pill", () => {
         });
         if (document.kind !== "doc")
           throw new Error("expected body seed frame");
-        lane.callbacks.onDoc(document, Y.encodeStateAsUpdate(seed));
+        lane.callbacks.onDoc(document, seedUpdate);
         await drain(handle);
         seed.destroy();
 
@@ -883,7 +889,6 @@ describe("open-session durability status in the connection pill", () => {
         if (fragment === null || fragment.doc === null) {
           throw new Error("body doc was not materialized from the pool stream");
         }
-        const bodyDoc = fragment.doc;
         const text = new Y.XmlText();
         text.insert(0, "Unacknowledged body edit");
         fragment.insert(0, [text]);
@@ -915,17 +920,40 @@ describe("open-session durability status in the connection pill", () => {
           );
           await drain(handle);
         });
+        expect(lane.updates).toHaveLength(1);
+        const sameGuidReseed = new Y.Doc();
+        Y.applyUpdate(sameGuidReseed, seedUpdate);
+        const reseed = artifactSubscribeServerFrameSchemaV13.parse({
+          kind: "doc",
+          hasBinaryPayload: true,
+          authorityEpoch: lane.authorityEpoch,
+          artifactId: BODY_ARTIFACT_ID,
+          docGuid: "pool-body-doc-guid",
+          stateVectorBase64: encodeDocStateVectorBase64(sameGuidReseed),
+        });
+        if (reseed.kind !== "doc") {
+          throw new Error("expected the same-GUID reconnect seed");
+        }
+        await act(async () => {
+          lane.callbacks.onDoc(reseed, seedUpdate);
+          await drain(handle);
+        });
+        await waitFor(() => expect(lane.updates).toHaveLength(2));
+        const resent = lane.updates.at(1);
+        if (resent === undefined) throw new Error("expected the resent body batch");
+
         expect(pill().getAttribute("aria-label")).toBe("Saving changes");
         expect(epicHasUnsyncedEdits(EPIC_ID)).toBe(true);
 
         const hostBody = new Y.Doc();
-        Y.applyUpdate(hostBody, Y.encodeStateAsUpdate(bodyDoc));
+        Y.applyUpdate(hostBody, seedUpdate);
+        Y.applyUpdate(hostBody, resent.update);
         const update = artifactSubscribeServerFrameSchemaV13.parse({
           kind: "docUpdate",
           hasBinaryPayload: true,
           authorityEpoch: lane.authorityEpoch,
           artifactId: BODY_ARTIFACT_ID,
-          docGuid: "pool-body-doc-guid",
+          docGuid: resent.docGuid,
         });
         if (update.kind !== "docUpdate") {
           throw new Error("expected reflected body update frame");
@@ -935,7 +963,7 @@ describe("open-session durability status in the connection pill", () => {
           hasBinaryPayload: false,
           authorityEpoch: lane.authorityEpoch,
           artifactId: BODY_ARTIFACT_ID,
-          docGuid: "pool-body-doc-guid",
+          docGuid: resent.docGuid,
           coverageStateVectorBase64: encodeDocStateVectorBase64(hostBody),
         });
         if (ack.kind !== "docAck")
@@ -943,7 +971,7 @@ describe("open-session durability status in the connection pill", () => {
 
         const reflectBody = async (): Promise<void> => {
           await act(async () => {
-            lane.callbacks.onDocUpdate(update, Y.encodeStateAsUpdate(hostBody));
+            lane.callbacks.onDocUpdate(update, resent.update);
             await drain(handle);
           });
         };
@@ -974,6 +1002,7 @@ describe("open-session durability status in the connection pill", () => {
           expect(pill().getAttribute("aria-label")).toBe("All changes synced");
           expect(epicHasUnsyncedEdits(EPIC_ID)).toBe(false);
         });
+        sameGuidReseed.destroy();
         hostBody.destroy();
       } finally {
         releaseBody();
