@@ -46,7 +46,8 @@ export function TaskPanelSection(props: {
           <PanelGroupHeading
             label={panel.title}
             count={null}
-            action={
+            add={null}
+            end={
               panel.Actions === null ? null : (
                 <panel.Actions epicId={epicId} tabId={tabId} mode="normal" />
               )
@@ -167,7 +168,8 @@ function TaskTerminalAgents(props: { readonly tabId: string }): ReactNode {
       <PanelGroupHeading
         label="Terminal agents"
         count={agents.length}
-        action={null}
+        add={null}
+        end={null}
       />
       <div ref={region} className="flex min-h-0 flex-col overflow-auto pb-1">
         {agents.map((agent) => {

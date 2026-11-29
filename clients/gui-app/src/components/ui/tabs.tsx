@@ -40,6 +40,9 @@ const tabsListVariants = cva(
         // implies. A `line` list is a strip above a rule; a `default` one is a
         // filled track.
         line: "gap-1 rounded-none border-b border-border/60 bg-transparent px-0 pb-1.5",
+        // A short row of filters, each its own rounded chip: outlined at
+        // rest, filled while chosen.
+        pill: "gap-1.5 bg-transparent p-0",
       },
       size: {
         scope: "h-8",
@@ -117,6 +120,7 @@ function TabsTrigger({
               // size and half the other. Five triggers across three surfaces wrote
               // `text-ui-xs`, two of them with `px-2.5 py-0` beside it.
               "group-data-[size=sm]/tabs-list:px-2.5 group-data-[size=sm]/tabs-list:py-0 group-data-[size=sm]/tabs-list:text-ui-xs",
+              "group-data-[variant=pill]/tabs-list:h-6 group-data-[variant=pill]/tabs-list:flex-none group-data-[variant=pill]/tabs-list:rounded-full group-data-[variant=pill]/tabs-list:border-border group-data-[variant=pill]/tabs-list:px-2.5 group-data-[variant=pill]/tabs-list:text-ui-xs group-data-[variant=pill]/tabs-list:font-normal group-data-[variant=pill]/tabs-list:text-foreground/75 group-data-[variant=pill]/tabs-list:hover:text-foreground group-data-[variant=pill]/tabs-list:data-[state=active]:border-transparent group-data-[variant=pill]/tabs-list:data-[state=active]:bg-foreground/10 group-data-[variant=pill]/tabs-list:data-[state=active]:text-foreground dark:group-data-[variant=pill]/tabs-list:data-[state=active]:border-transparent dark:group-data-[variant=pill]/tabs-list:data-[state=active]:bg-foreground/10",
               // The rail's tile and its active underline, in the primary.
               "group-data-[size=icon]/tabs-list:h-9 group-data-[size=icon]/tabs-list:min-w-6 group-data-[size=icon]/tabs-list:flex-[0_1_2.25rem] group-data-[size=icon]/tabs-list:p-0 group-data-[size=icon]/tabs-list:hover:bg-foreground/5 group-data-[size=icon]/tabs-list:after:mx-2 group-data-[size=icon]/tabs-list:after:rounded-t-full group-data-[size=icon]/tabs-list:after:bg-primary",
             ),

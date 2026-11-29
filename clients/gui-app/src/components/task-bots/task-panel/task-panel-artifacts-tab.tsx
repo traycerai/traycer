@@ -12,6 +12,7 @@ import { useArtifactRenameDelete } from "@/components/epic-canvas/sidebar/use-ar
 import { useArtifactRowMenuEntries } from "@/components/epic-canvas/sidebar/use-artifact-row-menu-entries";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
@@ -52,7 +53,7 @@ import {
   taskArtifactEntries,
   type TaskArtifactEntry,
 } from "./task-artifacts-model";
-import { PanelEmpty, PanelRow } from "./task-panel-parts";
+import { PanelEmpty, PanelGroupHeading, PanelRow } from "./task-panel-parts";
 import { openTaskArtifact } from "./task-panel-open";
 import { panelTimeLabel } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
@@ -83,7 +84,12 @@ export function TaskPanelArtifactsTab(props: {
       className="flex flex-col"
       data-testid="task-panel-artifacts"
     >
-      <TaskArtifactsActions epicId={props.epicId} tabId={tabId} />
+      <PanelGroupHeading
+        label="Artifacts"
+        count={entries.length}
+        add={null}
+        end={<TaskArtifactsActions epicId={props.epicId} tabId={tabId} />}
+      />
       {entries.length === 0 ? (
         <PanelEmpty text="No artifacts in this task yet." />
       ) : (
@@ -122,7 +128,7 @@ function TaskArtifactsActions(props: {
   const markRead = useArtifactReadStateStore((state) => state.markRead);
   const placement = useColumnOverlayPlacement("row");
   return (
-    <div className="flex items-center justify-end gap-0.5 px-2 pt-1.5">
+    <>
       {tabId === null ? null : (
         <TreePanelActions
           epicId={epicId}
@@ -173,7 +179,7 @@ function TaskArtifactsActions(props: {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-    </div>
+    </>
   );
 }
 
@@ -312,11 +318,21 @@ function TaskArtifactRowView(props: {
       title={displayTitle(artifact.title, artifact.kind)}
       bold={unread}
       subtitle={
-        <span className="truncate">
-          {entry.bot === null
-            ? kindLabel
-            : `${kindLabel} · ${displayTitle(entry.bot.title, "agent")}`}
-        </span>
+        entry.bot === null ? (
+          kindLabel
+        ) : (
+          <>
+            {kindLabel} ·{" "}
+            <span className="inline-flex translate-y-0.5 align-bottom">
+              <BotMascot
+                chatId={entry.bot.id}
+                appearance={entry.bot.appearance ?? null}
+                size="xs"
+              />
+            </span>{" "}
+            {displayTitle(entry.bot.title, "agent")}
+          </>
+        )
       }
       right={
         <span className={cn("flex items-center gap-1.5", props.rightClassName)}>

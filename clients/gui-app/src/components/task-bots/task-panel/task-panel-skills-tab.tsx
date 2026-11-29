@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from "react";
-import { Plus, Sparkles } from "lucide-react";
+import { BookOpen, Plus } from "lucide-react";
 import { useArtifactObjectTextQuery } from "@/hooks/files/use-artifact-object-text-query";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
@@ -39,7 +39,8 @@ export function TaskPanelSkillsTab(props: {
       <PanelGroupHeading
         label="Skills"
         count={skills.length}
-        action={
+        end={null}
+        add={
           askBot === null ? null : (
             <PanelIconButton
               label="Add a skill"
@@ -84,7 +85,7 @@ function TaskSkillRow(props: {
     <PanelRow
       testId="task-panel-skill-row"
       nodeId={skill.artifact.id}
-      lead={<Sparkles className="size-3.5" />}
+      lead={<BookOpen className="size-4" />}
       title={skill.name}
       bold={false}
       subtitle={
@@ -114,8 +115,7 @@ function SkillDescription(props: {
     epicId: props.epicId,
     sha256: props.object.sha256,
   });
-  const description =
-    source.data?.kind === "text" ? skillDescriptionOf(source.data.text) : null;
-  if (description === null) return null;
-  return <span className="truncate">{description}</span>;
+  return source.data?.kind === "text"
+    ? skillDescriptionOf(source.data.text)
+    : null;
 }

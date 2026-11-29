@@ -15,6 +15,7 @@ import {
 } from "@/components/task-bots/task-panel-actions";
 import { openThread, startFreshThread } from "@/lib/bots-in-tasks";
 import { useSampledNow } from "@/lib/relative-time";
+import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { useThreadReads } from "@/stores/task-bots/thread-read-store";
@@ -54,7 +55,8 @@ export function TaskPanelBotsTab(props: {
       <PanelGroupHeading
         label="Bots"
         count={props.bots.length}
-        action={
+        end={null}
+        add={
           addBot === null ? null : (
             <PanelIconButton
               label="Add a bot"
@@ -186,19 +188,30 @@ function TaskBotBlock(props: {
             <Settings />
           </PanelIconButton>
           {startsThreads && bot.settled ? (
-            <PanelIconButton
+            <TooltipWrapper
               label="New thread"
-              onClick={() => {
-                startFreshThread(epicId, bot.chat.id);
-              }}
+              side="top"
+              sideOffset={undefined}
+              align={undefined}
             >
-              <Plus />
-            </PanelIconButton>
+              <Button
+                type="button"
+                variant="secondary"
+                size="icon-xs"
+                aria-label="New thread"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  startFreshThread(epicId, bot.chat.id);
+                }}
+              >
+                <Plus />
+              </Button>
+            </TooltipWrapper>
           ) : null}
         </span>
       </div>
       {threads.length === 0 ? null : (
-        <div className="ms-6 mb-1 flex flex-col">
+        <div className="ms-5.5 mb-1 flex flex-col">
           {threads.map((thread) => (
             <TaskThreadRow
               key={thread.chat.id}
@@ -233,19 +246,18 @@ function TaskThreadRow(props: {
     <button
       type="button"
       data-testid="task-panel-thread-row"
-      className="flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-sm text-foreground outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50"
+      className={cn(
+        "relative ms-3 flex min-h-7 min-w-0 items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-sm outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
+        // The elbow from the bot down to this thread: the first one starts
+        // at the bot's row, each later one runs on from the thread above.
+        "before:pointer-events-none before:absolute before:-start-3 before:-top-4 before:h-[calc(50%+1rem)] before:w-2.25 before:rounded-es-md before:border-s-[1.5px] before:border-b-[1.5px] before:border-border first:before:-top-0.75 first:before:h-[calc(50%+0.1875rem)]",
+        props.unread ? "font-semibold text-foreground" : "text-foreground/75",
+      )}
       onClick={() => {
         openThread(props.epicId, thread.chat.id);
       }}
     >
-      <span
-        className={cn(
-          "min-w-0 flex-1 truncate",
-          props.unread && "font-semibold",
-        )}
-      >
-        {title}
-      </span>
+      <span className="min-w-0 flex-1 truncate">{title}</span>
       {thread.working ? <WorkingDots /> : null}
       {thread.needsYou ? <NeedsYouDot /> : null}
     </button>

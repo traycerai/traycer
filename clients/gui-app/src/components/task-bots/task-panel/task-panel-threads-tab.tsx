@@ -3,7 +3,6 @@ import {
   NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
-import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { openThread, threadTitleFromText } from "@/lib/bots-in-tasks";
 import { displayTitle } from "@/lib/display-title";
@@ -68,9 +67,9 @@ export function TaskPanelThreadsTab(props: {
         onValueChange={(value) => {
           if (isThreadFilter(value)) setThreadFilter(value);
         }}
-        className="px-2 pt-2"
+        className="px-2"
       >
-        <TabsList size="sm" aria-label="Which threads">
+        <TabsList variant="pill" aria-label="Which threads">
           {(["mine", "all"] as const).map((value) => (
             <TabsTrigger key={value} value={value}>
               {FILTER_LABELS[value]}
@@ -92,7 +91,8 @@ export function TaskPanelThreadsTab(props: {
             <PanelGroupHeading
               label={displayTitle(bot.chat.title, "agent")}
               count={threads.length}
-              action={null}
+              add={null}
+              end={null}
             />
             {threads.map((thread) => (
               <ThreadRow
@@ -137,24 +137,13 @@ function ThreadRow(props: {
     <PanelRow
       testId="task-panel-threads-row"
       nodeId={thread.chat.id}
-      lead={
-        <BotMascot
-          chatId={bot.chat.id}
-          appearance={bot.chat.appearance ?? null}
-          size="xs"
-        />
-      }
+      lead={null}
       title={title}
       bold={props.unread}
       subtitle={
-        newest === null ? null : (
-          <span className="min-w-0 truncate">
-            <span className="font-semibold text-foreground">
-              {newest.mine ? "You" : displayTitle(bot.chat.title, "agent")}:
-            </span>{" "}
-            {threadTitleFromText(newest.text)}
-          </span>
-        )
+        newest === null
+          ? null
+          : `${newest.mine ? "You" : displayTitle(bot.chat.title, "agent")}: ${threadTitleFromText(newest.text)}`
       }
       right={
         <>

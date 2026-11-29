@@ -1,22 +1,18 @@
-import { use, useEffect, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import {
   Bot,
   FolderTree,
   MessageSquareText,
   MessagesSquare,
+  Minimize2,
   MoreHorizontal,
-  PanelLeftClose,
-  PanelRightClose,
   Share2,
   Sparkles,
   type LucideIcon,
 } from "lucide-react";
 import { ArtifactReadLifecycleBridge } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { getLeftPanelDefinition } from "@/components/epic-canvas/sidebar/left-panel-registry";
-import {
-  ColumnEdgeContext,
-  useColumnOverlayPlacement,
-} from "@/components/layout/column-edge-context";
+import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -231,10 +227,8 @@ function TaskPanelHeader(props: {
   readonly sessionReady: boolean;
 }): ReactNode {
   const { tabId } = props;
-  const edge = use(ColumnEdgeContext);
-  const CloseIcon = edge === "right" ? PanelRightClose : PanelLeftClose;
   return (
-    <div className="flex min-h-11 shrink-0 items-center gap-1 ps-3 pe-2">
+    <div className="flex min-h-11 shrink-0 items-center gap-1 ps-3.5 pe-2">
       <h2 className="min-w-0 flex-1 truncate text-ui-sm font-semibold text-foreground">
         In this task
       </h2>
@@ -255,7 +249,7 @@ function TaskPanelHeader(props: {
             useLeftPanelStore.getState().setMainCollapsed(tabId, true);
           }}
         >
-          <CloseIcon />
+          <Minimize2 />
         </Button>
       </TooltipWrapper>
     </div>
@@ -327,7 +321,7 @@ function ScrollContent(props: {
   return (
     <TabsContent
       value={props.value}
-      className="min-h-0 overflow-y-auto px-1.5 pb-2"
+      className="min-h-0 overflow-y-auto px-2 pt-1.5 pb-2"
     >
       {props.children}
     </TabsContent>
@@ -350,7 +344,7 @@ function TaskPanelFooter(props: { readonly view: TaskPanelView }): ReactNode {
   const text = footerText(props.view, threadFilter === "mine");
   if (text === null) return null;
   return (
-    <p className="shrink-0 border-t border-border/60 px-3 py-2 text-ui-xs text-muted-foreground">
+    <p className="shrink-0 border-t border-border/60 px-3.5 py-2.5 text-ui-xs text-muted-foreground">
       {text}
     </p>
   );
