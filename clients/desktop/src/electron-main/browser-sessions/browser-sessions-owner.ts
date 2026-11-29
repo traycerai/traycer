@@ -209,6 +209,12 @@ export interface BrowserSessionsRegistryDeps {
   /** `null` where this desktop offers no capture of its native tabs. */
   readonly nativeCapture: BrowserSessionsNativeCapturePort | null;
   /**
+   * This run's DevTools loopback port, or `null` when none is open. Told to
+   * the co-located host so it never hands that unauthenticated port to a
+   * phone's loopback tunnel or a port forward.
+   */
+  readonly readDevToolsPort: () => Promise<number | null>;
+  /**
    * The signed-in user main opens a stream FOR - read here, never taken from
    * the renderer: it is half of the relay attach grant's identity, and a
    * renderer that could name it could name someone else's.
@@ -1416,6 +1422,32 @@ class BrowserSessionsStream {
         },
       });
     }
+    if (this.openedLocally === true) this.reportDevToolsPort();
+  }
+
+  /**
+   * Once per local connection, and only while a port is open. The host
+   * ignores a report sent before the lifecycle frame and a new connection may
+   * reach a restarted host, so every connection reports again. The port
+   * cannot change or close within a run, so there is no later report.
+   */
+  private reportDevToolsPort(): void {
+    const connectionId = this.connectionId;
+    void this.deps.readDevToolsPort().then((port) => {
+      if (
+        port === null ||
+        this.disposed ||
+        connectionId === null ||
+        connectionId !== this.connectionId
+      ) {
+        return;
+      }
+      this.sendClientFrame({
+        kind: "desktopDevToolsPort",
+        hasBinaryPayload: false,
+        port,
+      });
+    });
   }
 
   /**

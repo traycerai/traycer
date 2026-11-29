@@ -13,6 +13,7 @@ import type { BrowserViewWebContents } from "../browser-view-port";
 import type { BrowserSessionProfile } from "../browser-session";
 import {
   type BrowserViewAgentFocus,
+  isButtonless,
   isFromDebugger,
   READY_TO_COMMIT_EVENT,
 } from "./browser-view-agent-focus";
@@ -144,7 +145,7 @@ export class BrowserViewEntryFactory {
             event.preventDefault();
             return;
           }
-          if (mouse.type === "mouseDown") {
+          if (mouse.type === "mouseDown" && !isButtonless(mouse)) {
             this.observeDesktopInput(entry, "pointer");
           }
         },

@@ -1,0 +1,222 @@
+import { describe, expect, it, vi } from "vitest";
+import type { NativeCaptureParams } from "@traycer/protocol/host/browser/contracts";
+import type {
+  NativeCaptureSource,
+  NativeCaptureSourceSink,
+} from "../../../browser-view/capture/native-capture-source";
+import {
+  NativeCaptureCoordinator,
+  type NativeCaptureStart,
+  type NativeCaptureStreamHandlers,
+} from "../native-capture-coordinator";
+
+vi.mock("../../../app/logger", () => ({
+  log: { info: vi.fn(), warn: vi.fn() },
+}));
+
+const params: NativeCaptureParams = {
+  quality: 80,
+  maxFramesPerSecond: 30,
+  maxWidth: 1280,
+  maxHeight: 720,
+};
+const start = (
+  registrationId: string,
+  captureGeneration: number,
+): NativeCaptureStart => ({
+  sessionId: "session",
+  tabId: "tab",
+  registrationId,
+  captureGeneration,
+  captureToken: `capture-token-fixture-${captureGeneration}`,
+  params,
+});
+
+function setup() {
+  const sinks = new Map<number, NativeCaptureSourceSink>();
+  const handlers = new Map<number, NativeCaptureStreamHandlers>();
+  const closed: number[] = [];
+  const reported: Array<{ generation: number; reason: string }> = [];
+  const frames: number[] = [];
+  const drawStates: string[] = [];
+  const coordinator = new NativeCaptureCoordinator({
+    canCapture: () => true,
+    createSource: (binding) => ({
+      start: (_params, sink) => {
+        sinks.set(Number(binding.registrationId.split("-")[1]), sink);
+      },
+      configure: () => undefined,
+      stop: () => undefined,
+    }),
+    openStream: (capture, streamHandlers) => {
+      handlers.set(capture.captureGeneration, streamHandlers);
+      return {
+        sendFrame: () => {
+          frames.push(capture.captureGeneration);
+        },
+        sendDrawState: (report) => {
+          drawStates.push(report.state);
+        },
+        close: () => {
+          closed.push(capture.captureGeneration);
+        },
+      };
+    },
+    reportStopped: (capture, reason) =>
+      reported.push({ generation: capture.captureGeneration, reason }),
+    maxFrameBytes: 2_000_000,
+    now: () => 0,
+  });
+  return { coordinator, sinks, handlers, closed, reported, frames, drawStates };
+}
+
+describe("NativeCaptureCoordinator", () => {
+  it("drops a replay after its generation has stopped", () => {
+    const h = setup();
+    h.coordinator.handleStart(start("registration-1", 1));
+    h.coordinator.handleStop({
+      sessionId: "session",
+      tabId: "tab",
+      registrationId: "registration-1",
+      captureGeneration: 1,
+    });
+    h.coordinator.handleStart(start("registration-2", 1));
+    expect(h.coordinator.isCapturing(start("registration-2", 1))).toBe(false);
+    expect(h.closed).toEqual([1]);
+  });
+
+  it("ends the previous producer when a newer generation starts on another registration", () => {
+    const h = setup();
+    h.coordinator.handleStart(start("registration-1", 2));
+    h.coordinator.handleStart(start("registration-2", 3));
+    expect(h.closed).toEqual([2]);
+    expect(h.reported).toEqual([]);
+    expect(h.coordinator.isCapturing(start("registration-2", 3))).toBe(true);
+  });
+
+  it("ignores an ended callback from a superseded generation", () => {
+    const h = setup();
+    h.coordinator.handleStart(start("registration-1", 2));
+    const oldHandlers = h.handlers.get(2);
+    h.coordinator.handleStart(start("registration-2", 3));
+    oldHandlers?.onEnded(true);
+    expect(h.coordinator.isCapturing(start("registration-2", 3))).toBe(true);
+    expect(h.reported).toEqual([]);
+  });
+
+  it("stops only the matching registration and generation", () => {
+    const h = setup();
+    h.coordinator.handleStart(start("registration-1", 2));
+    h.coordinator.handleStart(start("registration-2", 3));
+    h.coordinator.handleStop({
+      sessionId: "session",
+      tabId: "tab",
+      registrationId: "registration-1",
+      captureGeneration: 2,
+    });
+    h.coordinator.handleStop({
+      sessionId: "session",
+      tabId: "tab",
+      registrationId: "registration-1",
+      captureGeneration: 3,
+    });
+    expect(h.coordinator.isCapturing(start("registration-2", 3))).toBe(true);
+    h.coordinator.handleStop({
+      sessionId: "session",
+      tabId: "tab",
+      registrationId: "registration-2",
+      captureGeneration: 3,
+    });
+    expect(h.coordinator.isCapturing(start("registration-2", 3))).toBe(false);
+  });
+
+  it("retires only the named binding and reports guest_gone", () => {
+    const h = setup();
+    h.coordinator.handleStart(start("registration-1", 1));
+    h.coordinator.retireBinding({
+      sessionId: "session",
+      tabId: "tab",
+      registrationId: "other",
+    });
+    expect(h.coordinator.isCapturing(start("registration-1", 1))).toBe(true);
+    h.coordinator.retireBinding({
+      sessionId: "session",
+      tabId: "tab",
+      registrationId: "registration-1",
+    });
+    expect(h.reported).toEqual([{ generation: 1, reason: "guest_gone" }]);
+  });
+
+  it("retires all captures without reporting them stopped", () => {
+    const h = setup();
+    h.coordinator.handleStart(start("registration-1", 1));
+    h.coordinator.retireAll();
+    expect(h.reported).toEqual([]);
+    expect(h.closed).toEqual([1]);
+  });
+
+  it("reports a source failure with its failure reason", () => {
+    const h = setup();
+    h.coordinator.handleStart(start("registration-1", 2));
+    h.sinks.get(1)?.failed("capture_failed");
+    expect(h.reported).toEqual([{ generation: 2, reason: "capture_failed" }]);
+  });
+
+  it("reports an errored stream as capture_failed", () => {
+    const h = setup();
+    h.coordinator.handleStart(start("registration-1", 1));
+    h.handlers.get(1)?.onEnded(true);
+    expect(h.reported).toEqual([{ generation: 1, reason: "capture_failed" }]);
+  });
+
+  it("drops a frame arriving after its generation ends", () => {
+    const h = setup();
+    h.coordinator.handleStart(start("registration-1", 1));
+    h.handlers.get(1)?.onEnded(true);
+    h.sinks.get(1)?.frame({
+      jpeg: new Uint8Array([1]),
+      metadata: {
+        offsetTop: 0,
+        pageScaleFactor: 1,
+        deviceWidth: 1,
+        deviceHeight: 1,
+        scrollOffsetX: 0,
+        scrollOffsetY: 0,
+        timestamp: 0,
+      },
+      logicalViewport: { width: 1, height: 1, dpr: 1 },
+    });
+    expect(h.frames).toEqual([]);
+    expect(h.reported).toEqual([{ generation: 1, reason: "capture_failed" }]);
+  });
+
+  it("ignores an ack arriving after its generation ends", () => {
+    const h = setup();
+    h.coordinator.handleStart(start("registration-1", 1));
+    h.sinks.get(1)?.frame({
+      jpeg: new Uint8Array([1]),
+      metadata: {
+        offsetTop: 0,
+        pageScaleFactor: 1,
+        deviceWidth: 1,
+        deviceHeight: 1,
+        scrollOffsetX: 0,
+        scrollOffsetY: 0,
+        timestamp: 0,
+      },
+      logicalViewport: { width: 1, height: 1, dpr: 1 },
+    });
+    h.handlers.get(1)?.onEnded(true);
+    h.handlers.get(1)?.onAck(0);
+    expect(h.frames).toEqual([1]);
+  });
+
+  it("drops a draw-state update arriving after its generation ends", () => {
+    const h = setup();
+    h.coordinator.handleStart(start("registration-1", 1));
+    h.handlers.get(1)?.onEnded(true);
+    const statesAtEnd = h.drawStates.length;
+    h.sinks.get(1)?.drawState("blocked");
+    expect(h.drawStates).toHaveLength(statesAtEnd);
+  });
+});

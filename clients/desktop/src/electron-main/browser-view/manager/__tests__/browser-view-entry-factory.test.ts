@@ -36,13 +36,13 @@ function identity(registrationId: string): BrowserViewNativeIdentity {
   };
 }
 
-function mouseDown(): MouseInputEvent {
+function mouseDown(button: string): MouseInputEvent {
   const mouse: MouseInputEvent = { type: "mouseDown", x: 1, y: 2 };
-  Reflect.set(mouse, "button", "left");
+  Reflect.set(mouse, "button", button);
   return mouse;
 }
 
-function deliver(contents: FakeWebContents): number {
+function deliver(contents: FakeWebContents, mouse: MouseInputEvent): number {
   let prevented = 0;
   contents.emit(
     "before-mouse-event",
@@ -51,71 +51,85 @@ function deliver(contents: FakeWebContents): number {
         prevented += 1;
       },
     },
-    mouseDown(),
+    mouse,
   );
   return prevented;
 }
 
+function createHarness() {
+  const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+  const send = (): boolean => false;
+  const debugSessions = new BrowserViewDebugSessions({
+    onDetached: () => undefined,
+    isOnScreen: () => false,
+  });
+  const agentFocus = new BrowserViewAgentFocus({
+    entries,
+    debugSessions,
+    getWindow: () => null,
+    send,
+  });
+  const observed: string[] = [];
+  const factory = new BrowserViewEntryFactory({
+    entries,
+    annotations: new BrowserViewAnnotationHost({
+      entries,
+      send,
+      debugSessions,
+      drawHolds: new BrowserViewDrawHolds(send),
+    }),
+    find: new BrowserViewFind({ entries, send }),
+    popups: new BrowserViewPopups({
+      createPopupWindowOptions: () => ({}),
+      createPopupWindow: () => {
+        throw new Error("popup windows are not created in this test");
+      },
+      registerPopupWebContents: () => undefined,
+      send,
+    }),
+    chords: new BrowserViewChords({
+      getWindow: () => null,
+      hostPlatform: "darwin",
+      send,
+    }),
+    observePrimaryProfileOrigin: () => undefined,
+    setStatus: () => undefined,
+    emitStatus: () => undefined,
+    requestZoom: () => undefined,
+    refreshViewport: () => undefined,
+    agentFocus,
+    emitFocus: () => undefined,
+    closeEntry: () => undefined,
+    observeDesktopInput: (_entry, trigger) => observed.push(trigger),
+  });
+  const contents = new FakeWebContents();
+  factory.createFromWebContents(
+    "https://example.test",
+    identity("agent"),
+    "primary",
+    contents,
+  );
+  return { agentFocus, contents, observed };
+}
+
 describe("BrowserViewEntryFactory", () => {
   it("calls preventDefault exactly when handleGuestMouse drops the press", () => {
-    const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
-    const send = (): boolean => false;
-    const debugSessions = new BrowserViewDebugSessions({
-      onDetached: () => undefined,
-      isOnScreen: () => false,
-    });
-    const agentFocus = new BrowserViewAgentFocus({
-      entries,
-      debugSessions,
-      getWindow: () => null,
-      send,
-    });
-    const factory = new BrowserViewEntryFactory({
-      entries,
-      annotations: new BrowserViewAnnotationHost({
-        entries,
-        send,
-        debugSessions,
-        drawHolds: new BrowserViewDrawHolds(send),
-      }),
-      find: new BrowserViewFind({ entries, send }),
-      popups: new BrowserViewPopups({
-        createPopupWindowOptions: () => ({}),
-        createPopupWindow: () => {
-          throw new Error("popup windows are not created in this test");
-        },
-        registerPopupWebContents: () => undefined,
-        send,
-      }),
-      chords: new BrowserViewChords({
-        getWindow: () => null,
-        hostPlatform: "darwin",
-        send,
-      }),
-      observePrimaryProfileOrigin: () => undefined,
-      setStatus: () => undefined,
-      emitStatus: () => undefined,
-      requestZoom: () => undefined,
-      refreshViewport: () => undefined,
-      agentFocus,
-      emitFocus: () => undefined,
-      closeEntry: () => undefined,
-      observeDesktopInput: () => undefined,
-    });
-    const contents = new FakeWebContents();
-    factory.createFromWebContents(
-      "https://example.test",
-      identity("agent"),
-      "primary",
-      contents,
-    );
+    const { agentFocus, contents, observed } = createHarness();
     const handleGuestMouse = vi.spyOn(agentFocus, "handleGuestMouse");
     handleGuestMouse.mockReturnValueOnce(true);
     handleGuestMouse.mockReturnValueOnce(false);
 
-    expect(deliver(contents)).toBe(1);
-    expect(deliver(contents)).toBe(0);
+    expect(deliver(contents, mouseDown("left"))).toBe(1);
+    expect(deliver(contents, mouseDown("left"))).toBe(0);
     expect(handleGuestMouse).toHaveBeenCalledTimes(2);
+    expect(observed).toEqual(["pointer"]);
+  });
+
+  it("does not observe a buttonless press as desktop input", () => {
+    const { contents, observed } = createHarness();
+
+    expect(deliver(contents, mouseDown("none"))).toBe(0);
+    expect(observed).toEqual([]);
   });
 
   it("reports a guest frame navigation, and skips an in-place start", () => {

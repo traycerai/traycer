@@ -4,12 +4,30 @@ import {
 } from "@traycer/protocol/host/browser/native-capture";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import type { StreamCloseReason } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { log } from "../../app/logger";
 import type {
   NativeCaptureStart,
   NativeCaptureStream,
   NativeCaptureStreamHandlers,
 } from "./native-capture-coordinator";
+
+/**
+ * Fatal codes the host ends a generation with on purpose: a stop (which may
+ * reach this stream before `stopNativeCapture` does on the sessions stream),
+ * the drop after this side reported a stop, and a refused open (a stale
+ * generation or token). The host restarts on its own when it still wants a
+ * picture, so a report would only double the restart.
+ */
+const DELIBERATE_HOST_END_CODES: ReadonlySet<string> = new Set([
+  "NATIVE_CAPTURE_STOPPED",
+  "UNAUTHORIZED",
+]);
+
+function endedInFailure(reason: StreamCloseReason | null): boolean {
+  if (reason === null || reason.kind === "caller") return false;
+  return !DELIBERATE_HOST_END_CODES.has(reason.details.code);
+}
 
 /**
  * One generation's `nativeCapture.open`, on the same local connection as the
@@ -65,7 +83,7 @@ export function openNativeCaptureStream(
       end(true);
       return;
     }
-    if (status === "closed") end(reason?.kind !== "caller");
+    if (status === "closed") end(endedInFailure(reason));
   });
   return {
     sendFrame: (header, jpeg) => {

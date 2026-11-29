@@ -30,7 +30,13 @@ import type { BrowserViewEntryRegistry } from "./browser-view-entry-registry";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
 import { heldKeyEvents } from "./held-key-events";
 
-/** The curated commands that inject input, and so can move keyboard focus. */
+/**
+ * The curated commands that inject input, and so can move keyboard focus.
+ * A remote person's pointer (`cdpDispatchPointerEvent`) is one: a computer's
+ * keyboard focus follows only its own input, so a tap from another device
+ * reaches the page and leaves the desktop's focus where it was, as an
+ * agent's input does.
+ */
 export type BrowserCdpInputCommand = Extract<
   BrowserCdpCommand,
   {
@@ -2250,7 +2256,7 @@ function isAgentTab(entry: BrowserViewEntry): boolean {
 }
 
 /** The person's presses always have a button; the guard's never do. */
-function isButtonless(event: MouseInputEvent | InputEvent): boolean {
+export function isButtonless(event: MouseInputEvent | InputEvent): boolean {
   const button: unknown = Reflect.get(event, "button");
   return button === "none";
 }

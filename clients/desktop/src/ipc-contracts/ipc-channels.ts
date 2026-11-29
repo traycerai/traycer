@@ -637,6 +637,7 @@ export const RunnerHostEvent = {
   browserViewOpenTileRequest: "runnerHost:event:browserView:openTileRequest",
   browserViewTileCommand: "runnerHost:event:browserView:tileCommand",
   browserViewTileFocused: "runnerHost:event:browserView:tileFocused",
+  browserViewTileInteracted: "runnerHost:event:browserView:tileInteracted",
   browserViewSnapshotInvalidated:
     "runnerHost:event:browserView:snapshotInvalidated",
   // Ticket 04 exit-edge handshake: fired once the un-parked native view's

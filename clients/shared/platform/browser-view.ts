@@ -977,6 +977,14 @@ export interface BrowserViewBridge {
   onTileFocused(handler: (tile: BrowserViewTileKey) => void): {
     dispose: () => void;
   };
+  /**
+   * The person pressed, typed or scrolled inside the native guest. Unlike
+   * focus, which the window hands back to the guest on every return, this is
+   * someone using the tab here.
+   */
+  onTileInteracted(handler: (tile: BrowserViewTileKey) => void): {
+    dispose: () => void;
+  };
   onSnapshotInvalidated(
     handler: (change: BrowserViewSnapshotInvalidatedChange) => void,
   ): {

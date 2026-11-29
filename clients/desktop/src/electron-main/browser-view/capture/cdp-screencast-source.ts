@@ -12,6 +12,8 @@ import type {
   NativeCaptureSourceSink,
 } from "./native-capture-source";
 
+const COMPOSITOR_FRAMES_PER_SECOND = 60;
+
 /** Whether the machine can draw at all right now (screen lock, suspend). */
 export interface NativeCaptureDrawSignal {
   readonly current: () => NativeCaptureDrawState;
@@ -188,7 +190,14 @@ export class CdpScreencastSource implements NativeCaptureSource {
           quality: params.quality,
           maxWidth: params.maxWidth,
           maxHeight: params.maxHeight,
-          everyNthFrame: 1,
+          // Chromium paints at up to 60 fps; frames past the host's ceiling
+          // would be encoded only for the producer to drop them.
+          everyNthFrame: Math.max(
+            1,
+            Math.floor(
+              COMPOSITOR_FRAMES_PER_SECOND / params.maxFramesPerSecond,
+            ),
+          ),
         },
         undefined,
       )

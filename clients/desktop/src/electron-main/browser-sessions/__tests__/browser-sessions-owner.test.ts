@@ -2588,3 +2588,121 @@ describe("owner-level primary-profile delta carrier election", () => {
     expect(b.framesOfKind("primaryProfileDelta")).toHaveLength(1);
   });
 });
+
+describe("desktop DevTools port reports", () => {
+  it("reports a local port after lifecycle readiness and again on a fresh connection", async () => {
+    const harness = createRegistryHarness();
+    let reads = 0;
+    harness.deps = {
+      ...harness.deps,
+      readDevToolsPort: async () => {
+        reads += 1;
+        return 9333;
+      },
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openLiveStream(harness, registry, "window-devtools");
+    await settle();
+
+    expect(session.framesOfKind("desktopDevToolsPort")).toEqual([
+      { kind: "desktopDevToolsPort", hasBinaryPayload: false, port: 9333 },
+    ]);
+    expect(
+      session.sentFrames.findIndex(
+        (frame) => frame.kind === "electronTabLifecycleReady",
+      ),
+    ).toBeLessThan(
+      session.sentFrames.findIndex(
+        (frame) => frame.kind === "desktopDevToolsPort",
+      ),
+    );
+
+    session.emitStatus("reconnecting");
+    session.emitStatus("open");
+    session.emit(snapshotFrame(), null);
+    await settle();
+    expect(reads).toBe(2);
+    expect(session.framesOfKind("desktopDevToolsPort")).toHaveLength(2);
+    registry.dispose();
+  });
+
+  it("sends no report when a local connection has no port", async () => {
+    const harness = createRegistryHarness();
+    harness.deps = { ...harness.deps, readDevToolsPort: async () => null };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const local = await openLiveStream(harness, registry, "window-null-port");
+    await settle();
+    expect(local.framesOfKind("desktopDevToolsPort")).toEqual([]);
+    registry.dispose();
+  });
+
+  it("does not report a local DevTools port on a remote connection", async () => {
+    const harness = createRegistryHarness();
+    let reads = 0;
+    harness.deps = {
+      ...harness.deps,
+      readDevToolsPort: async () => {
+        reads += 1;
+        return 9333;
+      },
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const remoteHostId = "remote-host";
+    const remoteEntry: HostDirectoryEntry = {
+      hostId: remoteHostId,
+      label: remoteHostId,
+      kind: "remote",
+      websocketUrl: "wss://example.test",
+      version: "2.0.0",
+      transportDialability: "dialable",
+    };
+    harness.publishDirectoryEntry(remoteHostId, remoteEntry);
+    harness.resolveHost = async () => remoteEntry;
+    const remote = await openLiveStreamForHost(
+      harness,
+      registry,
+      "window-remote",
+      remoteHostId,
+    );
+    await settle();
+    expect(reads).toBe(0);
+    expect(remote.framesOfKind("desktopDevToolsPort")).toEqual([]);
+    registry.dispose();
+  });
+
+  it("drops a delayed port read when reconnect replaces its connection", async () => {
+    const harness = createRegistryHarness();
+    const oldRead: { resolve: ((port: number | null) => void) | null } = {
+      resolve: null,
+    };
+    let reads = 0;
+    harness.deps = {
+      ...harness.deps,
+      readDevToolsPort: () => {
+        reads += 1;
+        if (reads === 1) {
+          return new Promise((resolve) => {
+            oldRead.resolve = resolve;
+          });
+        }
+        return Promise.resolve(null);
+      },
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openLiveStream(harness, registry, "window-replaced");
+    expect(reads).toBe(1);
+
+    session.emitStatus("reconnecting");
+    session.emitStatus("open");
+    session.emit(snapshotFrame(), null);
+    await settle();
+    expect(reads).toBe(2);
+    if (oldRead.resolve === null)
+      throw new Error("expected the old read to be pending");
+    oldRead.resolve(9333);
+    await settle();
+
+    expect(session.framesOfKind("desktopDevToolsPort")).toEqual([]);
+    registry.dispose();
+  });
+});

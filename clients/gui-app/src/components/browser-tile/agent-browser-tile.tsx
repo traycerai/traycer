@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { usePublishBrowserGuestTile } from "@/components/epic-canvas/browser-guest/use-publish-browser-guest-tile";
 import { useRegisterVisibleBrowserTile } from "@/lib/browser-view/tiles/visible-tile-registry";
+import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-restore";
 import { BrowserTileFindAdapterBridge } from "@/components/epic-canvas/renderers/browser-tile-find-adapter";
 import { BrowserTileCertificateInterstitial } from "@/components/epic-canvas/renderers/browser-tile-status-panels";
 import { BrowserTileToolbar } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
@@ -415,15 +416,28 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     const subscription = browserView.onTileFocused((focusedTile) => {
       if (!isSameBrowserViewTile(focusedTile, tileKey)) return;
       // Native focus can arrive over IPC before the webview's DOM event.
-      // Hand off ownership before either viewport or pane activation commits.
+      // Hand off ownership before pane activation commits.
       handlePrimaryFocus(null);
-      claimViewport();
       onNativeTileFocused?.();
     });
     return () => {
       subscription.dispose();
     };
-  }, [browserView, onNativeTileFocused, tileKey, claimViewport]);
+  }, [browserView, onNativeTileFocused, tileKey]);
+
+  // The page's width follows the device last used, and a window coming back
+  // to the front hands focus to the guest without anyone using it - so the
+  // claim waits for a press, key or scroll in the guest, never for focus.
+  useEffect(() => {
+    if (browserView === null) return;
+    const subscription = browserView.onTileInteracted((interactedTile) => {
+      if (!isSameBrowserViewTile(interactedTile, tileKey)) return;
+      claimViewport();
+    });
+    return () => {
+      subscription.dispose();
+    };
+  }, [browserView, tileKey, claimViewport]);
 
   useEffect(() => {
     if (browserView === null) return;
@@ -615,7 +629,10 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     <div
       className="flex h-full w-full flex-col bg-canvas text-foreground"
       onPointerDownCapture={viewport.onInteraction}
-      onFocusCapture={viewport.onInteraction}
+      onFocusCapture={(event) => {
+        if (isWindowFocusRestore(event.target)) return;
+        viewport.onInteraction(event);
+      }}
       data-testid={`agent-browser-tile-${props.node.instanceId}`}
       ref={tileRef}
     >

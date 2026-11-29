@@ -330,6 +330,14 @@ export class BrowserViewManager {
       },
     });
     this.pip = new BrowserViewPipCapture(this.drawHolds, this.guestThrottling);
+    this.nativeCapture.onInteraction((entry) => {
+      if (entry.surface === null) return;
+      this.send(
+        entry.surface.windowId,
+        RunnerHostEvent.browserViewTileInteracted,
+        toTileKey(entry.surface),
+      );
+    });
     this.popups = new BrowserViewPopups({
       createPopupWindowOptions: options.createPopupWindowOptions,
       createPopupWindow: options.createPopupWindow,

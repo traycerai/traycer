@@ -38,6 +38,23 @@ const PRESS = {
   deltaX: null,
   deltaY: null,
 } as const satisfies BrowserCdpInputCommand;
+const POINTER_PRESS = {
+  kind: "cdpDispatchPointerEvent",
+  type: "mousePressed",
+  x: 4,
+  y: 5,
+  button: "left",
+  buttons: 1,
+  modifiers: 0,
+  clickCount: 1,
+  deltaX: null,
+  deltaY: null,
+} as const satisfies BrowserCdpInputCommand;
+const POINTER_BUTTONLESS_PRESS = {
+  ...POINTER_PRESS,
+  button: "none",
+  buttons: 0,
+} as const satisfies BrowserCdpInputCommand;
 const KEY = {
   kind: "cdpDispatchKeyEvent",
   type: "keyDown",
@@ -53,6 +70,10 @@ const KEY = {
   commands: null,
 } as const satisfies BrowserCdpInputCommand;
 const MOUSE_OK: BrowserCdpResult = { kind: "cdpDispatchMouseEvent", ok: true };
+const POINTER_OK: BrowserCdpResult = {
+  kind: "cdpDispatchPointerEvent",
+  ok: true,
+};
 const KEY_OK: BrowserCdpResult = { kind: "cdpDispatchKeyEvent", ok: true };
 const NOT_SENT_KEY: BrowserCdpResult = {
   kind: "cdpDispatchKeyEvent",
@@ -1090,7 +1111,10 @@ async function expectTriggeringCharacter(): Promise<void> {
   await pending;
 }
 
-function expectPressBracket(h: FocusHarness): void {
+function expectPressBracket(
+  h: FocusHarness,
+  expectedPress: Record<string, unknown>,
+): void {
   expect(h.inputTrace()).toEqual([
     "app:mousePressed:none:",
     "app:mouseReleased:none:",
@@ -1098,13 +1122,7 @@ function expectPressBracket(h: FocusHarness): void {
     "app:mousePressed:none:",
     "app:mouseReleased:none:",
   ]);
-  expect(h.agentPress()).toEqual({
-    type: "mousePressed",
-    x: 4,
-    y: 5,
-    button: "left",
-    clickCount: 1,
-  });
+  expect(h.agentPress()).toEqual(expectedPress);
   const offView = { x: -1, y: -1, button: "none" };
   expect(h.buttonless("app")).toEqual([
     { type: "mousePressed", ...offView },
@@ -1120,10 +1138,39 @@ function expectPressBracket(h: FocusHarness): void {
 }
 
 describe("BrowserViewAgentFocus", () => {
+  it("hands desktop focus back after a remote pointer press", async () => {
+    const h = new FocusHarness();
+    await expect(h.dispatch(POINTER_PRESS)).resolves.toEqual(POINTER_OK);
+    expectPressBracket(h, {
+      type: "mousePressed",
+      x: 4,
+      y: 5,
+      button: "left",
+      clickCount: 1,
+      buttons: 1,
+      modifiers: 0,
+    });
+  });
+
+  it("answers a buttonless remote pointer press without sending input", async () => {
+    const h = new FocusHarness();
+    await expect(h.dispatch(POINTER_BUTTONLESS_PRESS)).resolves.toEqual(
+      POINTER_OK,
+    );
+    expect(h.commands).toEqual([]);
+    expect(h.signals).toEqual([]);
+  });
+
   it("drops the marker and lets the hand-back move focus when delivery is inside the send", async () => {
     const h = new FocusHarness();
     await expect(h.dispatch(PRESS)).resolves.toEqual(MOUSE_OK);
-    expectPressBracket(h);
+    expectPressBracket(h, {
+      type: "mousePressed",
+      x: 4,
+      y: 5,
+      button: "left",
+      clickCount: 1,
+    });
   });
 
   it("plays the same own presses when delivery was held behind a lookup", async () => {
@@ -1136,7 +1183,13 @@ describe("BrowserViewAgentFocus", () => {
     h.flush();
     h.releaseMouseAnswers();
     await expect(pending).resolves.toEqual(MOUSE_OK);
-    expectPressBracket(h);
+    expectPressBracket(h, {
+      type: "mousePressed",
+      x: 4,
+      y: 5,
+      button: "left",
+      clickCount: 1,
+    });
   });
 
   it("treats a press after the hand-back as the person's and hands the next press back there", async () => {

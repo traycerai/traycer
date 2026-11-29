@@ -28,8 +28,11 @@ import type { BrowserViewGuestThrottling } from "./browser-view-guest-throttling
  * grace covers a coalesced follow-up (a wheel's scroll gesture).
  */
 const INJECTED_INPUT_GRACE_MS = 150;
-/** One takeover per gesture is enough for the host; a burst is one gesture. */
-const TAKEOVER_MIN_INTERVAL_MS = 500;
+/**
+ * One report per gesture is enough, for the host's takeover and the tile's
+ * claim alike; a burst of presses or keys is one gesture.
+ */
+const INTERACTION_MIN_INTERVAL_MS = 500;
 
 export type BrowserViewTakeoverTrigger = "pointer" | "keyboard" | "wheel";
 
@@ -67,10 +70,10 @@ export interface BrowserViewNativeCaptureOptions {
   readonly now: () => number;
 }
 
-interface CaptureState {
-  captures: number;
+interface InputState {
+  /** Curated Input commands in flight, plus their grace. */
   injecting: number;
-  lastTakeoverAt: number | null;
+  lastInteractionAt: number | null;
 }
 
 /**
@@ -85,13 +88,17 @@ interface CaptureState {
  */
 export class BrowserViewNativeCapture {
   private readonly options: BrowserViewNativeCaptureOptions;
-  private readonly states = new Map<BrowserViewEntry, CaptureState>();
+  private readonly inputs = new Map<BrowserViewEntry, InputState>();
+  private readonly captures = new Map<BrowserViewEntry, number>();
   private readonly relays = new Map<BrowserViewEntry, NativeDialogRelay>();
   private readonly dialogListeners = new Set<
     (event: BrowserViewNativeDialogEvent) => void
   >();
   private readonly takeoverListeners = new Set<
     (takeover: BrowserViewNativeTakeover) => void
+  >();
+  private readonly interactionListeners = new Set<
+    (entry: BrowserViewEntry) => void
   >();
 
   constructor(options: BrowserViewNativeCaptureOptions) {
@@ -113,6 +120,14 @@ export class BrowserViewNativeCapture {
     this.takeoverListeners.add(listener);
     return () => {
       this.takeoverListeners.delete(listener);
+    };
+  }
+
+  /** The person used the guest; fenced and paced like a takeover. */
+  onInteraction(listener: (entry: BrowserViewEntry) => void): () => void {
+    this.interactionListeners.add(listener);
+    return () => {
+      this.interactionListeners.delete(listener);
     };
   }
 
@@ -177,13 +192,15 @@ export class BrowserViewNativeCapture {
     );
   }
 
-  /** Runs one curated Input command with its own events fenced out. */
+  /**
+   * Runs one curated Input command with its own events fenced out, whether a
+   * remote device or an agent sent it: neither is the person at this tile.
+   */
   async withInjectedInput<T>(
     entry: BrowserViewEntry,
     run: () => Promise<T>,
   ): Promise<T> {
-    const state = this.states.get(entry);
-    if (state === undefined) return run();
+    const state = this.inputFor(entry);
     state.injecting += 1;
     try {
       return await run();
@@ -199,18 +216,20 @@ export class BrowserViewNativeCapture {
     entry: BrowserViewEntry,
     trigger: BrowserViewTakeoverTrigger,
   ): void {
-    const state = this.states.get(entry);
-    if (state === undefined || state.captures === 0 || state.injecting > 0) {
-      return;
-    }
+    const state = this.inputFor(entry);
+    if (state.injecting > 0) return;
     const now = this.options.now();
     if (
-      state.lastTakeoverAt !== null &&
-      now - state.lastTakeoverAt < TAKEOVER_MIN_INTERVAL_MS
+      state.lastInteractionAt !== null &&
+      now - state.lastInteractionAt < INTERACTION_MIN_INTERVAL_MS
     ) {
       return;
     }
-    state.lastTakeoverAt = now;
+    state.lastInteractionAt = now;
+    for (const listener of Array.from(this.interactionListeners)) {
+      listener(entry);
+    }
+    if ((this.captures.get(entry) ?? 0) === 0) return;
     const key = captureKey(entry);
     for (const listener of Array.from(this.takeoverListeners)) {
       listener({ key, trigger });
@@ -219,29 +238,33 @@ export class BrowserViewNativeCapture {
 
   /** The guest is gone. */
   forget(entry: BrowserViewEntry): void {
-    this.states.delete(entry);
+    this.inputs.delete(entry);
+    this.captures.delete(entry);
     this.relays.get(entry)?.dispose();
     this.relays.delete(entry);
   }
 
+  private inputFor(entry: BrowserViewEntry): InputState {
+    const existing = this.inputs.get(entry);
+    if (existing !== undefined) return existing;
+    const state: InputState = { injecting: 0, lastInteractionAt: null };
+    this.inputs.set(entry, state);
+    return state;
+  }
+
   private captureBegan(entry: BrowserViewEntry): void {
-    const state = this.states.get(entry) ?? {
-      captures: 0,
-      injecting: 0,
-      lastTakeoverAt: null,
-    };
-    state.captures += 1;
-    this.states.set(entry, state);
+    this.captures.set(entry, (this.captures.get(entry) ?? 0) + 1);
     this.relayFor(entry)?.engage();
   }
 
   private captureEnded(entry: BrowserViewEntry): void {
-    const state = this.states.get(entry);
-    if (state === undefined) return;
-    state.captures -= 1;
-    if (state.captures > 0) return;
+    const captures = (this.captures.get(entry) ?? 0) - 1;
+    if (captures > 0) {
+      this.captures.set(entry, captures);
+      return;
+    }
+    this.captures.delete(entry);
     this.relays.get(entry)?.disengage();
-    if (state.injecting === 0) this.states.delete(entry);
   }
 
   private relayFor(entry: BrowserViewEntry): NativeDialogRelay | null {

@@ -149,6 +149,19 @@ const BASE_KEY = {
   theme: TEST_ANNOTATION_THEME,
 };
 
+const REMOTE_POINTER_PRESS = {
+  kind: "cdpDispatchPointerEvent",
+  type: "mousePressed",
+  x: 1,
+  y: 2,
+  button: "left",
+  buttons: 1,
+  modifiers: 0,
+  clickCount: 1,
+  deltaX: null,
+  deltaY: null,
+} as const;
+
 type PopupWindowOpenHandler = NonNullable<FakeWebContents["windowOpenHandler"]>;
 
 // Stands in for the popup contents Chromium pre-creates for a scripted
@@ -727,6 +740,8 @@ interface Harness {
   readonly nativeTabStatuses: BrowserViewNativeTabStatusChange[];
   readonly nativeTabStatusWindowIds: string[];
   readonly focusedTiles: BrowserViewTileKey[];
+  readonly interactedTiles: BrowserViewTileKey[];
+  readonly interactionWindowIds: string[];
   readonly finds: BrowserViewFindChange[];
   readonly downloads: BrowserViewDownloadChange[];
   /** The window each entry of `downloads` was sent to, in order. */
@@ -817,6 +832,8 @@ function createHarnessWithOptions(
   const nativeTabStatuses: BrowserViewNativeTabStatusChange[] = [];
   const nativeTabStatusWindowIds: string[] = [];
   const focusedTiles: BrowserViewTileKey[] = [];
+  const interactedTiles: BrowserViewTileKey[] = [];
+  const interactionWindowIds: string[] = [];
   const finds: BrowserViewFindChange[] = [];
   const downloads: BrowserViewDownloadChange[] = [];
   const downloadWindowIds: string[] = [];
@@ -996,6 +1013,10 @@ function createHarnessWithOptions(
         case RunnerHostEvent.browserViewTileFocused:
           record(focusedTiles, payload);
           return true;
+        case RunnerHostEvent.browserViewTileInteracted:
+          interactionWindowIds.push(windowId);
+          record(interactedTiles, payload);
+          return true;
         case RunnerHostEvent.browserViewAnnotationEvent:
           record(annotationEvents, payload);
           return true;
@@ -1056,6 +1077,8 @@ function createHarnessWithOptions(
     nativeTabStatuses,
     nativeTabStatusWindowIds,
     focusedTiles,
+    interactedTiles,
+    interactionWindowIds,
     finds,
     downloads,
     downloadWindowIds,
@@ -1309,6 +1332,130 @@ describe("BrowserViewManager isolated sessions", () => {
 });
 
 describe("BrowserViewManager native tab lifecycle", () => {
+  it("reports a deliberate guest press as an interaction to its surface window", async () => {
+    const harness = createHarness();
+    const { view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+
+    view.emit(
+      "before-mouse-event",
+      { preventDefault: () => undefined },
+      { type: "mouseDown", x: 1, y: 2, button: "left" },
+    );
+
+    expect(harness.interactionWindowIds).toEqual(["window-1"]);
+    expect(harness.interactedTiles).toEqual([BASE_TILE_KEY]);
+  });
+
+  it("does not report an interaction when the native tab has no surface", async () => {
+    const harness = createHarness();
+    const capability = await harness.manager.ensureTab("window-1", {
+      hostId: "host-1",
+      sessionId: "session-1",
+      tabId: BASE_TILE_KEY.pageSessionId,
+      requestedUrl: "https://example.com/",
+      profile: "primary",
+      seedStorageState: null,
+      connectionId: null,
+    });
+    await harness.manager.acceptTab(capability);
+    const view = harness.guests[0];
+    if (view === undefined) throw new Error("expected native guest");
+
+    view.emit(
+      "before-mouse-event",
+      { preventDefault: () => undefined },
+      { type: "mouseDown", x: 1, y: 2, button: "left" },
+    );
+
+    expect(harness.interactionWindowIds).toEqual([]);
+    expect(harness.interactedTiles).toEqual([]);
+  });
+
+  it("routes a remote pointer press through the agent focus guard to the guest", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const focusDispatch = vi.spyOn(harness.manager.agentFocus, "dispatchInput");
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp({
+        ...capability,
+        target: { kind: "root" },
+        command: REMOTE_POINTER_PRESS,
+      }),
+    ).resolves.toMatchObject({ kind: "cdpDispatchPointerEvent", ok: true });
+
+    expect(focusDispatch).toHaveBeenCalled();
+    expect(view.debugger.commands).toContainEqual(
+      expect.objectContaining({
+        method: "Input.dispatchMouseEvent",
+        params: expect.objectContaining({
+          type: "mousePressed",
+          button: "left",
+        }),
+      }),
+    );
+  });
+
+  it("fences a remote pointer press from takeover and interaction while capture runs", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const takeovers: unknown[] = [];
+    harness.manager.onNativeTabTakeover((takeover) => takeovers.push(takeover));
+    const source = harness.manager.createNativeCaptureSource(capability);
+    if (source === null) throw new Error("expected native capture source");
+    const sendCommand = view.debugger.sendCommand.bind(view.debugger);
+    vi.spyOn(view.debugger, "sendCommand").mockImplementation(
+      (method, params, sessionId) => {
+        if (
+          method === "Input.dispatchMouseEvent" &&
+          params.type === "mousePressed"
+        ) {
+          view.emit(
+            "before-mouse-event",
+            { preventDefault: () => undefined },
+            { type: "mouseDown", x: 1, y: 2, button: "left" },
+          );
+        }
+        return sendCommand(method, params, sessionId);
+      },
+    );
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: () => undefined,
+        drawState: () => undefined,
+        failed: () => undefined,
+      },
+    );
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp({
+        ...capability,
+        target: { kind: "root" },
+        command: REMOTE_POINTER_PRESS,
+      }),
+    ).resolves.toMatchObject({ kind: "cdpDispatchPointerEvent", ok: true });
+
+    expect(takeovers).toEqual([]);
+    expect(harness.interactedTiles).toEqual([]);
+    source.stop();
+  });
+
   it("notifies the owning renderer when an attached native guest receives focus", async () => {
     const harness = createHarness();
     const { view } = await attachNativeTab(

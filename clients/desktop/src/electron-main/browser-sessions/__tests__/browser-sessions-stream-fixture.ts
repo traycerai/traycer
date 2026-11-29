@@ -355,7 +355,7 @@ export function hostListResultForOwner(
 }
 
 export interface RegistryHarness {
-  readonly deps: BrowserSessionsRegistryDeps;
+  deps: BrowserSessionsRegistryDeps;
   rotateBearer: () => void;
   /** This machine's host id, as main reads it; null before a host publishes. */
   localHostId: string | null;
@@ -482,6 +482,7 @@ export function createRegistryHarness(): RegistryHarness {
       jar: jar.port,
       tabs: tabs.port,
       nativeCapture: null,
+      readDevToolsPort: async () => null,
       userId: () => harness.userId,
       localHostId: () => harness.localHostId,
       subscribeLocalHostChange: (listener) => {

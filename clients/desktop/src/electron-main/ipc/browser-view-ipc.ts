@@ -101,6 +101,7 @@ import {
   withoutUnclearedForgets,
 } from "../browser-view/storage/browser-forget-ledger";
 import { trustBrowserCertificate } from "../app/cert-trust";
+import { readDevToolsActivePort } from "../app/remote-debugging-port";
 import {
   LOGIN_IMPORT_JAR_BARRIER_TIMEOUT_MS,
   createLoginImportService,
@@ -764,6 +765,7 @@ export function registerBrowserViewIpc(
     },
     tabs: manager,
     nativeCapture: manager,
+    readDevToolsPort: readDevToolsActivePort,
     // Main's own answer to "who is signed in", never the renderer's - and
     // only once main has verified the bearer that says so.
     userId: () => jarPlanePrincipal()?.userId ?? null,
