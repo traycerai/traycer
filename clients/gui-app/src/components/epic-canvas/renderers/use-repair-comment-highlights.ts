@@ -94,6 +94,7 @@ export function useRepairCommentHighlights({
       !editor.isEditable ||
       !editable ||
       threads === null ||
+      threads.length === 0 ||
       checkedFragment.current === fragment
     ) {
       return;
