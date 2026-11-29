@@ -125,7 +125,8 @@ export function TaskListRow(props: {
       <div
         {...frame}
         className={cn(
-          "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+          "flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-start outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+          rowFrameHeight(inDrawer),
           frame.className,
         )}
       >
@@ -240,6 +241,11 @@ function RowTrailing(props: {
   );
 }
 
+/** A finger's row in the phone's drawer; the strip's dense one elsewhere. */
+function rowFrameHeight(inDrawer: boolean): string {
+  return inDrawer ? "h-11" : "h-8";
+}
+
 const DRAWER_CARD_PLACEMENT = { side: "bottom", align: "start" } as const;
 
 /**
@@ -258,7 +264,7 @@ function CardOpener(props: {
       aria-label="Show its card"
       aria-expanded={props.open}
       data-testid="task-list-row-card-opener"
-      className="-me-1 flex h-8 min-w-8 shrink-0 items-center justify-end rounded-md px-1 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      className="-me-1 flex h-11 min-w-11 shrink-0 items-center justify-end rounded-md px-1 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
       onPointerDown={(event) => {
         event.stopPropagation();
       }}

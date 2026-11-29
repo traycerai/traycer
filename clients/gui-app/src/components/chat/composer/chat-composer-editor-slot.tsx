@@ -15,6 +15,8 @@ import { isMac, modLabel } from "@/lib/keybindings/platform";
 import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 import { useIsComposerNarrow } from "@/components/home/composer/composer-narrow-hooks";
 import { useCourierNarrowPlaceholder } from "@/components/courier/use-courier-chat";
+import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 import {
   ComposerPromptEditor,
@@ -130,11 +132,16 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
   const basePlaceholder =
     introPlaceholder ??
     (isNarrow ? (courierNarrowPlaceholder ?? NARROW_PLACEHOLDER) : PLACEHOLDER);
+  // A phone held in the hand, the installed app's or a browser's, has no
+  // keyboard to name; a narrow window with a mouse still has one.
+  const phoneLayout = useIsMobileViewport();
+  const coarsePointer = useCoarsePointer();
+  const phoneInHand = phoneLayout && coarsePointer;
   let placeholder = basePlaceholder;
   // The steer hint is entirely a naming of two keys, so where shortcut hints
   // are suppressed there is nothing left of it to show - the composer keeps
   // its ordinary placeholder rather than a hint stripped of its chord.
-  if (steerHintActive && shortcutHintsVisible()) {
+  if (steerHintActive && shortcutHintsVisible() && !phoneInHand) {
     placeholder = isNarrow
       ? NARROW_STEER_HINT_PLACEHOLDER
       : STEER_HINT_PLACEHOLDER;

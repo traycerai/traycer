@@ -53,8 +53,6 @@ export function MobileAppHeader(): ReactNode {
   // The same switch the desktop header and the strip follow; the phone header
   // drew the glyph whatever it said.
   const usageLimitsShown = useRegionShown("usageLimits");
-  const showGlobalResourceMonitor = !footerShown && resourceMonitorShown;
-  const showUsageLimits = !footerShown && usageLimitsShown;
   const surface = useMobileHeaderSurface();
   const epicTabId = surface.kind === "epic" ? surface.tabId : null;
   const epicId = useMobileHeaderEpicId(epicTabId);
@@ -64,6 +62,11 @@ export function MobileAppHeader(): ReactNode {
   const frontTab = useMobileHeaderStore(
     (state) => epicTabId !== null && state.frontTabTabIds.has(epicTabId),
   );
+  // A task's row is its tab's name, the bell and the task's own controls, and
+  // nothing else: the two readings stay on the footer when it is on.
+  const showGlobalResourceMonitor =
+    !frontTab && !footerShown && resourceMonitorShown;
+  const showUsageLimits = !frontTab && !footerShown && usageLimitsShown;
   const setTaskActionsSlot = useMobileHeaderStore(
     (state) => state.setTaskActionsSlot,
   );

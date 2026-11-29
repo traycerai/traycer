@@ -309,7 +309,11 @@ export function MobileNavDrawer(): ReactNode {
        this component too, and it has a pointer rather than a finger. A
        surface whose only dismissal is a drag would be a surface that
        window cannot close, so it takes the Sheet. */
-    <MobileNavDrawerSurface open={open} onOpenChange={setOpen}>
+    <MobileNavDrawerSurface
+      open={open}
+      onOpenChange={setOpen}
+      widthClassName="w-3/4"
+    >
       {panel}
     </MobileNavDrawerSurface>
   ) : (

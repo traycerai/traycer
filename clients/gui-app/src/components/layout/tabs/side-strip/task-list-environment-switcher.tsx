@@ -13,6 +13,7 @@ import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-lis
 import { useRereadEnvironmentListOnFocus } from "@/hooks/environment/use-reread-environment-list-on-focus";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import { useTaskListInDrawer } from "./task-list-in-drawer";
 import {
   environmentSwitchLabel,
   taskListEnvironments,
@@ -49,6 +50,15 @@ export function TaskListEnvironmentSwitcher(props: {
     [environments, excluded],
   );
   const [menuWidth, setMenuWidth] = useState<number | null>(null);
+  const [open, setOpen] = useState(false);
+  const inDrawer = useTaskListInDrawer();
+  const changeOpen = (next: boolean) => {
+    if (next) {
+      const row = props.rowRef.current;
+      setMenuWidth(row === null ? null : row.getBoundingClientRect().width);
+    }
+    setOpen(next);
+  };
   const label = environmentSwitchLabel(environments, ticked);
   const toggle = (environment: TaskListEnvironmentOption, checked: boolean) => {
     if (!checked && ticked.size === 1) return;
@@ -63,14 +73,27 @@ export function TaskListEnvironmentSwitcher(props: {
     store.setEnvironmentTicked(environment.id, checked);
   };
   return (
-    <DropdownMenu
-      onOpenChange={(open) => {
-        if (!open) return;
-        const row = props.rowRef.current;
-        setMenuWidth(row === null ? null : row.getBoundingClientRect().width);
-      }}
-    >
-      <DropdownMenuTrigger asChild>
+    <DropdownMenu open={open} onOpenChange={changeOpen}>
+      <DropdownMenuTrigger
+        asChild
+        // In the phone's drawer the menu opens on a click, a press and a
+        // release both on the switcher, never on a touch that lands on it as
+        // the drawer slides in under the finger. Keys still open it.
+        onPointerDown={
+          inDrawer
+            ? (event) => {
+                event.preventDefault();
+              }
+            : undefined
+        }
+        onClick={
+          inDrawer
+            ? () => {
+                changeOpen(!open);
+              }
+            : undefined
+        }
+      >
         <button
           type="button"
           aria-label={`Environments: ${label}`}

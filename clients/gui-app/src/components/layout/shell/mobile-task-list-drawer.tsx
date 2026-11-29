@@ -4,7 +4,10 @@ import { HistoryNavButtons } from "@/components/layout/header/history-nav-button
 import { MobileNavDrawerSurface } from "@/components/layout/shell/mobile-nav-drawer-surface";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
-import { SideStripAccount } from "@/components/layout/tabs/side-strip/side-strip-foot";
+import {
+  SideStripAccount,
+  SideStripHostStatus,
+} from "@/components/layout/tabs/side-strip/side-strip-foot";
 import { SideStripSkeleton } from "@/components/layout/tabs/side-strip/side-strip-skeleton";
 import {
   SIDE_STRIP_FOOT_CLASS,
@@ -27,6 +30,9 @@ import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-sto
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useShallow } from "zustand/react/shallow";
+
+/** Room for a row's name beside its state, with a strip of the task in sight. */
+const TASK_LIST_DRAWER_WIDTH = "w-[82%]";
 
 /**
  * The phone's task list, a drawer from the header's menu button: the desktop
@@ -54,7 +60,11 @@ export function MobileTaskListDrawer(): ReactNode {
   // The installed app's drawer follows the finger; a narrow desktop window has
   // a pointer, which the Sheet's own dismissal serves.
   return isMobileApp() ? (
-    <MobileNavDrawerSurface open={open} onOpenChange={setOpen}>
+    <MobileNavDrawerSurface
+      open={open}
+      onOpenChange={setOpen}
+      widthClassName={TASK_LIST_DRAWER_WIDTH}
+    >
       <MobileTaskListPanel onClose={close} />
     </MobileNavDrawerSurface>
   ) : (
@@ -62,7 +72,7 @@ export function MobileTaskListDrawer(): ReactNode {
       <SheetContent
         side="left"
         showCloseButton={false}
-        className="gap-0 pb-safe-bottom"
+        className="gap-0 pb-safe-bottom data-[side=left]:w-[82%]"
         data-testid="mobile-task-list-drawer"
         data-mobile-shell-touch-scope=""
       >
@@ -136,8 +146,9 @@ function MobileTaskListPanel(props: { readonly onClose: () => void }) {
               </TabStripIndicatorScope>
             </StripNeedsYouScope>
             <div aria-hidden className="min-h-0 flex-1" />
-            <div className={SIDE_STRIP_FOOT_CLASS}>
+            <div className={cn("flex flex-col", SIDE_STRIP_FOOT_CLASS)}>
               <SideStripAccount variant="expanded" />
+              <SideStripHostStatus />
             </div>
             {controller.dialogs}
           </div>
