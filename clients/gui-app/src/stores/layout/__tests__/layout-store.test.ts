@@ -894,13 +894,19 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
 
     const first = await relaunchStore();
     expectFullyCarried(first.state());
-    expect(storedLayoutVersion()).toBe(1);
+    expect(storedLayoutVersion()).toBe(9);
+
+    // Simulate the settings store's own module load rewriting its record
+    // through today's `partialize`, which no longer carries these fields
+    // (`legacy-layout-records.ts`'s whole reason to capture once at load).
+    writeSettingsRecord({});
 
     const second = await relaunchStore();
-    // Rehydrating does not rewrite the source records, so the launch carry is
-    // still available when the store is loaded again.
+    // Version 9 now equals the current version, so zustand's `persist` skips
+    // `migrate` entirely and the legacy records are never consulted again -
+    // proving the carry is one-shot and its result is what persists.
     expect(second.state()).toEqual(first.state());
-    expect(storedLayoutVersion()).toBe(1);
+    expect(storedLayoutVersion()).toBe(9);
   });
 
   it("takes both Shown switches from the strip's own slice when the readings lived in the strip", async () => {
@@ -1133,12 +1139,12 @@ describe("migrating an unrecognized version resets to the defaults", () => {
       },
     },
   ])(
-    "resets a version-$version record to the defaults without rewriting its stored envelope",
+    "resets a version-$version record to the defaults without throwing, and rewrites it at version 9",
     async ({ version, state }) => {
       await rehydrateFromVersion(state, version);
 
       expect(getLayoutSnapshot()).toEqual(DEFAULT_LAYOUT_SNAPSHOT);
-      expect(storedLayoutVersion()).toBe(version);
+      expect(storedLayoutVersion()).toBe(9);
     },
   );
 });
@@ -1227,7 +1233,7 @@ describe("the defaults that changed for a new install only", () => {
       { kind: "stack", id: "stack:railGitDiff+railPullRequests" },
     ]);
     expect(fileTreeShown(state())).toBe("hidden");
-    expect(storedLayoutVersion()).toBeNull();
+    expect(storedLayoutVersion()).toBe(9);
   });
 
   it.each([
@@ -1251,15 +1257,13 @@ describe("the defaults that changed for a new install only", () => {
     },
   ])(
     "keeps $name on top tabs, the left sidebar, the right minimap, one stack and File Tree shown",
-    async ({ name, seed }) => {
+    async ({ seed }) => {
       seed();
 
       const { state } = await relaunchStore();
 
       expectEarlierInstall(state());
-      expect(storedLayoutVersion()).toBe(
-        name === "a version-1 record" ? 1 : null,
-      );
+      expect(storedLayoutVersion()).toBe(9);
     },
   );
 
@@ -1339,7 +1343,7 @@ describe("the defaults that changed for a new install only", () => {
       ...EARLIER_INSTALL_FIELDS,
       minimapSide: "left",
     });
-    expect(storedLayoutVersion()).toBe(7);
+    expect(storedLayoutVersion()).toBe(9);
   });
 
   it("keeps a version-8 record's own arrangement and gives it File Tree shown", async () => {
@@ -1366,7 +1370,7 @@ describe("the defaults that changed for a new install only", () => {
       { kind: "stack", id: "stack:railAgents+railArtifacts" },
     ]);
     expect(state().overrides).toEqual(FILE_TREE_SHOWN);
-    expect(storedLayoutVersion()).toBe(8);
+    expect(storedLayoutVersion()).toBe(9);
   });
 
   it.each([7, 8])(

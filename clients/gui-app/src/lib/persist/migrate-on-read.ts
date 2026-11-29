@@ -1,3 +1,5 @@
+import { desktopPreferencesBridged } from "@/lib/persist/preference-storage";
+
 /** A store's persist version and its translation of every older record to it. */
 export interface PersistMigration {
   readonly version: number;
@@ -12,12 +14,13 @@ interface StringStorage {
 }
 
 /**
- * `storage` with an older record translated as it is read, so zustand reads
- * the current version and never writes the migration back on its own: a read
- * is no edit, and that write would replace a record another window, or a
- * clear, changed since. The translation runs on every load until a real edit
- * writes the current version. The store keeps the same `version` and
- * `migrate` in its options.
+ * `storage` with an older record translated as it is read on the desktop, so
+ * zustand reads the current version and never writes the migration back on
+ * its own: a read is no edit, and that write would replace a record another
+ * window, or a clear, changed since. The translation runs on every load until
+ * a real edit writes the current version. On the web and the phone the record
+ * is read as stored, and zustand migrates and writes it back as before. The
+ * store keeps the same `version` and `migrate` in its options.
  */
 export function migrateOnRead(
   storage: StringStorage,
@@ -26,7 +29,7 @@ export function migrateOnRead(
   return {
     getItem: (name) => {
       const raw = storage.getItem(name);
-      if (raw === null) return null;
+      if (raw === null || !desktopPreferencesBridged()) return raw;
       let envelope: unknown;
       try {
         envelope = JSON.parse(raw);

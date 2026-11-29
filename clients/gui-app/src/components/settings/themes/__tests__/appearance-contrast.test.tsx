@@ -31,7 +31,6 @@ function themeSnapshot(): PreferenceSnapshot {
   return {
     requestId: "snapshot",
     revision: 1,
-    clearRevision: 0,
     records: { [THEME_KEY]: { value: null, revision: 1 } },
     localStorageKeys: [],
     retiredKeys: [],

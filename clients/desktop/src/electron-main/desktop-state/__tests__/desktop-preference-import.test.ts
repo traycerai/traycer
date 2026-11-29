@@ -487,7 +487,6 @@ class ServiceBridge implements DesktopPreferenceBridge {
     return {
       requestId: snapshot.requestId,
       revision: snapshot.revision,
-      clearRevision: snapshot.clearRevision,
       records,
       localStorageKeys: snapshot.localStorageKeys,
       retiredKeys: snapshot.retiredKeys,

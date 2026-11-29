@@ -233,11 +233,9 @@ class FakeMain implements DesktopPreferenceBridge {
   readonly pins: HeldPins[] = [];
   readonly removals: HeldRemove[] = [];
   readonly setItemCalls: AccountCall[] = [];
-  readonly writeClearRevisions: Array<number | null> = [];
   readonly setPinsCalls: AccountCall[] = [];
   failNextSetItem = false;
   delayClearBroadcast = false;
-  loadClearRevision: number | null = null;
   omitLoadKey: string | null = null;
   private pendingClear: PreferenceChange | null = null;
   /** The device `open` rejects, so the window never reaches the desktop backend. */
@@ -363,7 +361,6 @@ class FakeMain implements DesktopPreferenceBridge {
     deferred.resolve({
       requestId: "open",
       revision: 0,
-      clearRevision: this.clearRevision,
       records: {},
       localStorageKeys: [],
       retiredKeys: [],
@@ -421,7 +418,6 @@ class FakeMain implements DesktopPreferenceBridge {
   }> {
     const accountId = request.id.accountId;
     this.setItemCalls.push({ accountId, key: request.id.key });
-    this.writeClearRevisions.push(request.clearRevision);
     if (
       accountId !== null &&
       (request.clearRevision === null ||
@@ -668,7 +664,7 @@ class FakeMain implements DesktopPreferenceBridge {
       admissionId: request.admissionId,
       accountId: request.accountId,
       revision: this.revision,
-      clearRevision: this.loadClearRevision ?? this.clearRevision,
+      clearRevision: this.clearRevision,
       records,
       retiredKeys,
     };
@@ -2360,42 +2356,6 @@ describe("account preferences on the desktop", () => {
     main.releaseClearBroadcast();
 
     expect(modelOf(session)).toBe("model-after-clear");
-  });
-
-  it("starts from an open snapshot clear baseline before a delayed load and broadcast", async () => {
-    const main = new FakeMain();
-    main.delayClearBroadcast = true;
-    main.clearAll(CLEAR_REVISION);
-    const session = await boot(main, null);
-    main.loadClearRevision = 0;
-    main.seed(ALICE_ID, RUN_KEY, runRecord("model-after-clear"));
-    await admit(session, ALICE_ID, ALICE_EMAIL);
-    const loaded = session.main.loads.at(-1)?.result;
-    if (loaded?.kind !== "loaded") throw new Error("the A load was not held");
-    expect(loaded.clearRevision).toBe(0);
-    expect(loaded.revision).toBeGreaterThan(CLEAR_REVISION);
-    expect(loaded.records[RUN_KEY]?.revision).toBeGreaterThan(CLEAR_REVISION);
-    await releaseInstalledLoad(session);
-
-    session.composer.useComposerRunSettingsStore
-      .getState()
-      .setGlobalRunSettings(
-        HOST_ID,
-        { ...SETTINGS, model: "model-after-baseline" },
-        1,
-      );
-
-    expect(modelOf(session)).toBe("model-after-baseline");
-    expect(session.main.writeClearRevisions.at(-1)).toBe(CLEAR_REVISION);
-    await flush();
-    if (session.main.writes.length > 0) {
-      await act(async () => {
-        session.main.releaseWrite(0);
-        await microtasks();
-      });
-    }
-    main.releaseClearBroadcast();
-    expect(modelOf(session)).toBe("model-after-baseline");
   });
 
   it("keeps the clear revision supplied by an account load", async () => {

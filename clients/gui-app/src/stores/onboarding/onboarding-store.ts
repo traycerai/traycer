@@ -162,9 +162,8 @@ function readOnboardingPersistedState(
  * existed: they have been using the app already, so three untouched cards and
  * a reminder toast are a nag about work they are not waiting on. Only an
  * untouched checklist is settled - someone part-way through a guide keeps
- * their progress and is still offered the rest of it. `migrate` reads only a
- * record written before the bump, the same way on every read until the next
- * write records v2.
+ * their progress and is still offered the rest of it. `migrate` translates
+ * only a record written before the bump.
  */
 function migrateOnboardingPersistedState(
   persistedState: unknown,

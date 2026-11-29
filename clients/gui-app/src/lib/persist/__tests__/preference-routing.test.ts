@@ -89,7 +89,6 @@ function routingSnapshot(): PreferenceSnapshot {
   return {
     requestId: "routing",
     revision: 1,
-    clearRevision: 0,
     records,
     localStorageKeys: [],
     retiredKeys: [],

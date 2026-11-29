@@ -184,8 +184,8 @@ const EARLIER_INSTALL_OVERRIDES = { railFileTree: { shown: "shown" } };
  * (a reset, a delete) is gone, and rebuilding it from the legacy records
  * this launch captured would bring back what was cleared.
  *
- * The translation is never written back (`migrateOnRead`): the first real
- * edit writes.
+ * On the desktop the translation is never written back (`migrateOnRead`):
+ * the first real edit writes.
  */
 const MISSING_LAYOUT_RECORD = JSON.stringify({
   state: {},

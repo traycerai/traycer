@@ -96,14 +96,10 @@ export interface DesktopStateOpenRequest {
  *   as today.
  * - `retiredKeys`: keys whose move is on disk. Only these may be deleted from
  *   Local Storage.
- * - `clearRevision`: the revision of the newest accepted clear this launch,
- *   or 0 before any. A window opened after a clear never hears its broadcast,
- *   so it starts from this.
  */
 export interface DesktopStateSnapshot {
   readonly requestId: string;
   readonly revision: number;
-  readonly clearRevision: number;
   readonly records: Readonly<Record<string, DesktopStateRecord>>;
   readonly localStorageKeys: readonly string[];
   readonly retiredKeys: readonly string[];

@@ -661,7 +661,7 @@ function requireDirectory(): string {
 }
 
 describe("DesktopStateService", () => {
-  it("returns the accepted clear revision on snapshots and account loads", async () => {
+  it("returns the accepted clear revision on account loads", async () => {
     const dir = requireDirectory();
     const harness = start(dir, new FsControl());
     await harness.service.load();
@@ -669,10 +669,6 @@ describe("DesktopStateService", () => {
       requestId: "clear-baseline",
     });
 
-    const snapshot = await harness.service.open({
-      requestId: "open-after-clear",
-      importReport: { kind: "complete", values: {} },
-    });
     const loaded = await harness.service.loadAccount({
       requestId: "load-after-clear",
       accountId: "acct-after-clear",
@@ -681,7 +677,6 @@ describe("DesktopStateService", () => {
       stillAdmitted: () => true,
     });
 
-    expect(snapshot.clearRevision).toBe(cleared.revision);
     expect(loaded?.clearRevision).toBe(cleared.revision);
   });
 

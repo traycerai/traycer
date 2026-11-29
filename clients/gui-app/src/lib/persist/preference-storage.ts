@@ -42,8 +42,6 @@ export type PreferenceImportReport =
 export interface PreferenceSnapshot {
   readonly requestId: string;
   readonly revision: number;
-  /** The newest accepted clear this launch, or 0: a window opened after one starts from it. */
-  readonly clearRevision: number;
   readonly records: Readonly<Record<string, PreferenceRecord>>;
   readonly localStorageKeys: readonly string[];
   readonly retiredKeys: readonly string[];
@@ -599,6 +597,15 @@ export function subscribeAccountPreferences(listener: () => void): () => void {
   };
 }
 
+/**
+ * Whether this window's preferences go through the desktop main process: its
+ * bridge was handed to `openDesktopPreferences`, whether or not the open
+ * succeeded. `false` on the web and the phone.
+ */
+export function desktopPreferencesBridged(): boolean {
+  return desktopBridge !== null;
+}
+
 /** Whether the per-account stores' records live in the main process (the desktop); the bind then moves the email-named buckets. */
 export function accountPreferencesServedByMainProcess(): boolean {
   return accountBackend.servedByMainProcess;
@@ -658,8 +665,8 @@ class DesktopPreferences implements PreferenceBackend {
   private readonly localKeys = new Set<string>();
   /** A reset is being heard: writes made now are a store resetting itself. */
   private resetting = false;
-  /** The newest clear's revision, from the snapshot or heard since: a load answered before it installs as cleared. */
-  private clearedRevision: number;
+  /** The newest clear's revision: a load answered before it installs as cleared. */
+  private clearedRevision = 0;
   /**
    * The newest admission an account this window let go of was admitted
    * under. A later binding loads only under a newer one: the auth store can
@@ -676,7 +683,6 @@ class DesktopPreferences implements PreferenceBackend {
   constructor(bridge: DesktopPreferenceBridge, snapshot: PreferenceSnapshot) {
     this.bridge = bridge;
     this.snapshotRevision = snapshot.revision;
-    this.clearedRevision = snapshot.clearRevision;
     for (const key of snapshot.localStorageKeys) {
       if (DEVICE_KEYS.has(key)) this.localKeys.add(key);
     }

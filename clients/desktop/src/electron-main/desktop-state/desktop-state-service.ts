@@ -1375,7 +1375,6 @@ export class DesktopStateService {
     return {
       requestId,
       revision: this.revisionCounter,
-      clearRevision: this.lastClearRevision,
       records,
       localStorageKeys,
       retiredKeys,
