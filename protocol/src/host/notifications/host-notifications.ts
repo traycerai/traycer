@@ -2112,6 +2112,78 @@ export type HostNotificationsSubscribeClientFrameV15 = z.infer<
   typeof hostNotificationsSubscribeClientFrameSchemaV15
 >;
 
+/**
+ * The first `host.notifications.feed.subscribe` minor that carries
+ * `cloudLanePresence.copyVersion` and the `copyDelta` server frame. The host
+ * emits `copyDelta` only to a stream negotiated at or above it; read this
+ * rather than restating the number.
+ */
+export const HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR = 9;
+
+/** A feed version from the user's cloud `feed_version` counter. */
+const hostNotificationsCopyVersionSchema = lazySchema(() =>
+  z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+);
+
+/**
+ * `host.notifications.feed.subscribe@1.9` client frames: `@1.5`'s, with
+ * `cloudLanePresence.copyVersion`, the feed version of the cloud copy the
+ * client shows (`null` when it shows none). A stream that reports
+ * `serving: false` with a non-null `copyVersion` is served `copyDelta`.
+ */
+export const hostNotificationsSubscribeClientFrameSchemaV19 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("ping"), ...textFrameFields }),
+    z.object({
+      kind: z.literal("presence"),
+      ...textFrameFields,
+      windowId: z.string(),
+      focused: z.boolean(),
+      entity: hostNotificationsPresenceEntitySchema.nullable(),
+      at: z.number().int().nonnegative(),
+    }),
+    z.object({
+      kind: z.literal("cloudLanePresence"),
+      ...textFrameFields,
+      serving: z.boolean(),
+      copyVersion: hostNotificationsCopyVersionSchema.nullable(),
+    }),
+  ]),
+);
+export type HostNotificationsSubscribeClientFrameV19 = z.infer<
+  typeof hostNotificationsSubscribeClientFrameSchemaV19
+>;
+
+/**
+ * The host rows whose cloud state may differ from the reader's copy at
+ * `copyVersion`, sent whole on every change. `rows` are the visible heads the
+ * copy may lack or hold with older markers; `hiddenIds` are the ids the copy
+ * must drop (rows cleared since, and the older siblings of every head in
+ * `rows`). The client joins `rows` to its copy by id.
+ */
+export const hostNotificationsCopyDeltaFrameSchemaV19 = lazySchema(() =>
+  z.object({
+    kind: z.literal("copyDelta"),
+    ...textFrameFields,
+    rows: z.array(hostNotificationEntrySchemaV27),
+    hiddenIds: nonDuplicateIdArraySchema(0),
+    copyVersion: hostNotificationsCopyVersionSchema,
+  }),
+);
+export type HostNotificationsCopyDeltaFrameV19 = z.infer<
+  typeof hostNotificationsCopyDeltaFrameSchemaV19
+>;
+
+export const hostNotificationsSubscribeServerFrameSchemaV19 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...hostNotificationsSubscribeServerFrameSchemaV18.options,
+    hostNotificationsCopyDeltaFrameSchemaV19,
+  ]),
+);
+export type HostNotificationsSubscribeServerFrameV19 = z.infer<
+  typeof hostNotificationsSubscribeServerFrameSchemaV19
+>;
+
 /** Released `indicatorState@1.0` entity flags. FROZEN. */
 export const hostNotificationsIndicatorStateSchemaV10 = lazySchema(() =>
   z.object({
@@ -3510,6 +3582,19 @@ export const hostNotificationsFeedSubscribeV18 = defineStreamRpcContract({
   openRequestSchema: hostNotificationsSubscribeOpenRequestSchema,
   serverFrameSchema: hostNotificationsSubscribeServerFrameSchemaV18,
   clientFrameSchema: hostNotificationsSubscribeClientFrameSchemaV15,
+});
+
+/** Additive minor: `@1.8`'s open request and server frames, plus the
+ * `copyDelta` server frame; `cloudLanePresence` carries `copyVersion`, the feed
+ * version of the reader's cloud copy. While that reader's lane does not serve,
+ * a host serves it the rows that may differ from that copy instead of the
+ * complete projection. A frame kind cannot join `@1.8`, on staging. */
+export const hostNotificationsFeedSubscribeV19 = defineStreamRpcContract({
+  method: "host.notifications.feed.subscribe",
+  schemaVersion: { major: 1, minor: 9 } as const,
+  openRequestSchema: hostNotificationsSubscribeOpenRequestSchema,
+  serverFrameSchema: hostNotificationsSubscribeServerFrameSchemaV19,
+  clientFrameSchema: hostNotificationsSubscribeClientFrameSchemaV19,
 });
 
 export const hostNotificationsGetConfig = defineRpcContract({
