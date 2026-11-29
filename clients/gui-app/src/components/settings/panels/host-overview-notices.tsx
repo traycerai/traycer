@@ -74,6 +74,7 @@ export function HostOverviewNotices(
         variant="outline"
         size="sm"
         onClick={props.offlineRetry}
+        aria-busy={props.offlineRetryPending}
         data-testid="host-overview-offline-retry"
       >
         {props.offlineRetryPending ? (
