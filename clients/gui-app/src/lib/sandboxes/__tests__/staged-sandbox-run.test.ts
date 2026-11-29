@@ -2299,9 +2299,9 @@ describe("a setup draft's own stage once its draft is gone", () => {
     expect(handoffOwnerLive(OWN_KEY, DRAFT_ID)).toBe(false);
   });
 
-  it("sends one stop to a sandbox still starting when the run timed out after its draft moved out of the window, removes the stage on the stop's refusal, and sends no other once the sandbox is up", async () => {
+  it("sends one stop to a sandbox still starting when the run timed out after its draft moved out of the window, removes the stage before the stop answers, and sends no other after its refusal", async () => {
     const unmount = openSetupDraft(PERSONAL_NEW);
-    const { auth, deps, clock } = harness(
+    const { auth, refreshFleet, deps, clock } = harness(
       {
         createSandbox: () => {
           unmount();
@@ -2320,35 +2320,44 @@ describe("a setup draft's own stage once its draft is gone", () => {
       true,
     );
     const comesUpAt = clock.now + STAGED_CREATE_BUDGET_MS + 30_000;
-    vi.spyOn(auth, "listSandboxes").mockImplementation(() =>
-      Promise.resolve(
-        listOf(
-          row(
-            clock.now < comesUpAt
-              ? { state: "creating" }
-              : { state: "awake", guestConfigured: true },
+    const listed = vi
+      .spyOn(auth, "listSandboxes")
+      .mockImplementation(() =>
+        Promise.resolve(
+          listOf(
+            row(
+              clock.now < comesUpAt
+                ? { state: "creating" }
+                : { state: "awake", guestConfigured: true },
+            ),
           ),
         ),
-      ),
-    );
+      );
     const failures = failuresSeen();
-    const removed = stageRemoved();
+    // Taken as the release clears the stage, which it does before it starts
+    // the stop, so a read or wait the stop makes is counted after.
+    let atRelease: { reads: number; sleeps: number } | null = null;
+    const unsubscribe = useStagedSandboxStore.subscribe((state) => {
+      if (atRelease !== null || state.bySurface[OWN_KEY] !== undefined) return;
+      atRelease = { reads: listed.mock.calls.length, sleeps: clock.sleeps };
+    });
+    onTestFinished(unsubscribe);
 
     await runOwnStage(deps);
-    await removed;
-    const readsAtRelease = auth.listReads;
-    const sleepsAtRelease = clock.sleeps;
     await releaseStopsSettled(deps);
-    // Past the old 2 s poll and its 360 s budget: the sandbox is up now.
-    clock.now = comesUpAt + STAGED_CREATE_BUDGET_MS + 2_000;
 
     expect(failures).toEqual([{ kind: "timed-out", ownerLive: false }]);
     expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
     // The release read no list and waited no interval, so nothing of it is
     // left to send another.
-    expect(auth.listReads).toBe(readsAtRelease);
-    expect(clock.sleeps).toBe(sleepsAtRelease);
-    // The refusal is not the sandbox card's: it shows no failed Stop.
+    expect(atRelease).toEqual({
+      reads: listed.mock.calls.length,
+      sleeps: clock.sleeps,
+    });
+    // A refused stop still refreshes the lists.
+    expect(refreshFleet).toHaveBeenCalledTimes(1);
+    // Not under `verb`, which the pending-send line counts as its own Stop in
+    // flight.
     const mutations = deps.queryClient.getMutationCache();
     expect(
       mutations

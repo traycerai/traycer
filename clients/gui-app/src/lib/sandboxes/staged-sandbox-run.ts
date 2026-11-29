@@ -1044,9 +1044,9 @@ function ownStageReleasable(stage: StagedSandbox): boolean {
 
 /**
  * The stop, as the run's create goes (`createSandbox`): a mutation, under its
- * own key rather than the card's `verb`, so a refusal shows no failed Stop on
- * a sandbox the person never stopped. Once it settles, whatever the answer,
- * it refreshes what the line's Stop refreshes, for the account that sent it.
+ * own key rather than `verb`, whose pending records the pending-send line
+ * counts as its own Stop in flight. Once it settles, whatever the answer, it
+ * refreshes what the line's Stop refreshes, for the account that sent it.
  */
 function stopOrphan(sandboxId: string, deps: StagedSandboxRunDeps): void {
   const context = { userId: signedInUserId() };
