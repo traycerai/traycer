@@ -973,14 +973,18 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
           removedProfilesByHarnessId,
           resolvedActiveProviderId,
         ),
-        browsedProfileId: activeProfileId,
+        browsedProfileId:
+          activeProviderId === resolvedActiveProviderId
+            ? activeProfileId
+            : undefined,
         selectedProfileId:
           selection.harnessId === resolvedActiveProviderId
             ? selection.profileId
-            : null,
+            : undefined,
       }),
     [
       activeProfileId,
+      activeProviderId,
       profilesByHarnessId,
       removedProfilesByHarnessId,
       resolvedActiveProviderId,
@@ -1238,9 +1242,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
           providerId,
         ),
         browsedProfileId:
-          providerId === activeProviderId ? activeProfileId : null,
+          providerId === activeProviderId ? activeProfileId : undefined,
         selectedProfileId:
-          providerId === selection.harnessId ? selection.profileId : null,
+          providerId === selection.harnessId ? selection.profileId : undefined,
       });
       // Only an AVAILABLE, non-degraded entry commits a switch (restoring its
       // remembered model/effort/tier, or landing on an embedding's own
@@ -1924,6 +1928,7 @@ function profileTooltipLabel(
     return null;
   const pin = resolveProfilePin(profiles, removedProfiles, selectedProfileId);
   if (pin.kind === "removed") return REMOVED_PROFILE_PIN_TEXT;
+  if (pin.kind === "terminal") return "Terminal account";
   const activeProfile = pin.kind === "row" ? pin.profile : profiles.at(0);
   if (activeProfile === undefined) return null;
   return profileDisplayLabel(activeProfile);

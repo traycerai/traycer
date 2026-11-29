@@ -587,14 +587,14 @@ describe("resolveActiveProfileForHarness", () => {
     profile("b-uuid", "managed", "B"),
   ];
 
-  it("falls through to the Terminal commit id for one row when neither id is known", () => {
+  it("keeps a fresh Terminal-only selection null when there is no saved row", () => {
     expect(
       resolveActiveProfileForHarness({
         harnessId: "claude",
         profiles: [profile("ambient", "ambient", "Claude Terminal account")],
         removedProfiles: [],
-        browsedProfileId: "anything",
-        selectedProfileId: "anything",
+        browsedProfileId: undefined,
+        selectedProfileId: undefined,
       }),
     ).toBeNull();
   });
@@ -646,6 +646,18 @@ describe("resolveActiveProfileForHarness", () => {
       }),
     ).toBe("a-uuid");
   });
+
+  it("keeps an explicit Terminal selection null beside a sole signed-in saved profile", () => {
+    expect(
+      resolveActiveProfileForHarness({
+        harnessId: "claude",
+        profiles: [profile("work-uuid", "managed", "Work")],
+        removedProfiles: [],
+        browsedProfileId: null,
+        selectedProfileId: null,
+      }),
+    ).toBeNull();
+  });
 });
 
 function signedOut(row: ProviderProfile): ProviderProfile {
@@ -679,8 +691,8 @@ describe("a signed-out Terminal login beside enabled, signed-in managed profiles
       harnessId: "claude",
       profiles,
       removedProfiles: [],
-      browsedProfileId: null,
-      selectedProfileId: null,
+      browsedProfileId: undefined,
+      selectedProfileId: undefined,
     });
   }
 

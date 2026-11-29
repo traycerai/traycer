@@ -3011,6 +3011,13 @@ describe("<HarnessModelPicker />", () => {
         ],
       }),
     ];
+    queryMock.selectedModelsByProfile.set("claude:work-profile", [
+      model({
+        harnessId: "claude",
+        slug: "claude-work-only",
+        label: "Claude Work only",
+      }),
+    ]);
     const { selections } = renderPicker(undefined);
 
     await openPicker();
@@ -3058,6 +3065,9 @@ describe("<HarnessModelPicker />", () => {
 
     expect(selections.at(-1)?.harnessId).toBe("claude");
     expect(selections.at(-1)?.profileId).toBe("work-profile");
+    expect(
+      await screen.findByRole("option", { name: "Claude Work only" }),
+    ).not.toBeNull();
 
     // The ambient row must commit `null` - the same value every other
     // run/session-level profileId (and the composer's memory keying) use for
@@ -3067,6 +3077,12 @@ describe("<HarnessModelPicker />", () => {
     );
     expect(selections.at(-1)?.harnessId).toBe("claude");
     expect(selections.at(-1)?.profileId).toBeNull();
+    expect(
+      await screen.findByRole("option", { name: "Claude Sonnet 4.6" }),
+    ).not.toBeNull();
+    expect(
+      screen.queryByRole("option", { name: "Claude Work only" }),
+    ).toBeNull();
   });
 
   it("keeps a degraded provider's profile paired with that provider when profile selection commits the browse", async () => {
@@ -6214,17 +6230,28 @@ describe("<HarnessModelPicker />", () => {
     await openPicker();
 
     expect(
-      screen.getByRole("button", { name: "Codex profile: Desk" }),
+      screen.getByRole("button", { name: "GPT-5.5, Terminal account" }),
     ).toBeDefined();
     expect(screen.getByRole("menuitem", { name: "Desk" })).toBeDefined();
     expect(screen.queryByText("Not authenticated")).toBeNull();
   });
 
-  it("shows one 10.11 row's other name, Terminal line and person state in the account dropdown", async () => {
+  it("shows a named 10.11 row's Terminal badge and person state beside the ambient row", async () => {
     queryMock.providerStates = [
       providerCliStateWithProfiles({
         providerId: "claude-code",
         profiles: [
+          pinProfile({
+            profileId: "ambient",
+            label: "Terminal account",
+            kind: "ambient",
+            enabled: true,
+            authStatus: "authenticated",
+            aliases: [],
+            personNotice: null,
+            terminalOnThisComputer: true,
+            otherNames: [],
+          }),
           pinProfile({
             profileId: "desk-row",
             label: "Desk",
@@ -6239,9 +6266,14 @@ describe("<HarnessModelPicker />", () => {
         ],
       }),
     ];
-    renderPicker(undefined);
-    await openPicker();
-    fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+    renderPicker({
+      selection: {
+        harnessId: "claude",
+        modelSlug: "claude-sonnet-4-6",
+        profileId: "desk-row",
+      },
+    });
+    await openPickerByTriggerName(/^Claude Sonnet 4\.6/);
 
     expect(
       screen.getByRole("button", { name: "Claude profile: Desk" }),
@@ -6252,8 +6284,10 @@ describe("<HarnessModelPicker />", () => {
       }),
     ).toBeDefined();
     expect(screen.getByText("Home")).toBeDefined();
-    expect(screen.getByText("Terminal account")).toBeDefined();
     expect(screen.getByText("Needs a sign-in")).toBeDefined();
+    expect(
+      screen.getByRole("menuitem", { name: "Terminal account, Terminal" }),
+    ).toBeDefined();
     expect(screen.queryByTestId("terminal-account-first-mention")).toBeNull();
     expect(screen.queryByText("Not authenticated")).toBeNull();
   });
