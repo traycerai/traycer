@@ -108,6 +108,58 @@ describe("setup build calls wait as long as the server may still answer", () => 
       await expect(result).resolves.toEqual({ kind: "no-response" });
     },
   );
+
+  it.each(["list", "log", "rebuild", "use"] as const)(
+    "gives a %s call its whole bound after a slow proxy token",
+    async (call) => {
+      vi.useFakeTimers();
+      let token: (value: string | null) => void = () => undefined;
+      let answer: (value: EnvironmentTransportAnswer) => void = () => undefined;
+      const sent: string[] = [];
+      const api = createSandboxSetupBuildCalls(
+        "https://server.example.invalid",
+        () =>
+          new Promise((resolve) => {
+            token = resolve;
+          }),
+        (request) => {
+          sent.push(request.headers["Proxy-Authorization"] ?? "");
+          return new Promise((resolve) => {
+            answer = resolve;
+          });
+        },
+      );
+      const result = send[call](api);
+      // A cold token cache: the desktop provider's acquisition takes 15 s.
+      await vi.advanceTimersByTimeAsync(15_000);
+      token("proxy-token");
+      await vi.advanceTimersByTimeAsync(bounds[call] - 1_000);
+      answer({ status: 200, text: JSON.stringify(answers[call]) });
+
+      await expect(result).resolves.toMatchObject({ kind: "ok" });
+      expect(sent).toEqual(["Bearer proxy-token"]);
+    },
+  );
+
+  it("gives up without sending once the proxy token takes past its own bound", async () => {
+    vi.useFakeTimers();
+    const transport = vi.fn<EnvironmentTransport>(() =>
+      Promise.resolve({ status: 200, text: JSON.stringify(answers.rebuild) }),
+    );
+    const api = createSandboxSetupBuildCalls(
+      "https://server.example.invalid",
+      () => new Promise(() => undefined),
+      transport,
+    );
+    let settled: unknown = null;
+    void send.rebuild(api).then((value) => {
+      settled = value;
+    });
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(settled).toEqual({ kind: "no-response" });
+    expect(transport).not.toHaveBeenCalled();
+  });
 });
 
 describe("setup build answers with values a later server adds", () => {

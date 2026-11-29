@@ -68,6 +68,8 @@ import {
 import { registerLandingDraftRootSource } from "@/lib/composer/landing-image-budget";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
 import { draftRuntimeRegistry } from "./draft-runtime-registry";
+import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
+import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
   parseReturnedSandbox,
   returnedSandboxToJson,
@@ -2381,6 +2383,23 @@ export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{
     .map((draft) => ({ draft }));
 }
 
+/**
+ * Setup state keyed by the draft's own id: a fix file reproduced from a
+ * source descriptor local to this client, the offer's origin, or a sandbox
+ * staged under the draft's own key. A draft holding any of it stays on this
+ * device, so it never becomes foreign and no fork, re-mint or rebuild from a
+ * host document can drop that state. None of it outlives its session except
+ * the fix file, and a draft whose stage clears with no origin or fix file left
+ * adopts as an ordinary one.
+ */
+function landingDraftHoldsSetupState(draft: LandingDraftTab): boolean {
+  return (
+    draft.sandboxSetupFixFile !== undefined ||
+    draft.sandboxSetupOrigin !== undefined ||
+    readStagedSandbox(landingDraftOwnSurfaceKey(draft.id)) !== null
+  );
+}
+
 export function collectUnadoptedLandingDrafts(): ReadonlyArray<LandingDraftTab> {
   return useLandingDraftStore.getState().drafts.filter(
     (draft) =>
@@ -2388,8 +2407,7 @@ export function collectUnadoptedLandingDrafts(): ReadonlyArray<LandingDraftTab> 
       // A named draft stays on this device: another device would open it
       // without its host and place it wherever that window points.
       draft.namedHostId === null &&
-      // Fix files are reproduced from a source descriptor local to this client.
-      draft.sandboxSetupFixFile === undefined &&
+      !landingDraftHoldsSetupState(draft) &&
       draft.generation > draft.syncedGeneration,
   );
 }

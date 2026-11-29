@@ -10,72 +10,36 @@ import {
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import {
-  sandboxSetupEpicId,
-  sandboxSetupEnvironmentId,
-  sandboxSetupRepository,
-  sandboxSetupSetupEpicId,
-} from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
+import { sandboxSetupSetupEpicId } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 import { useRecordSandboxSetupTask } from "../use-record-sandbox-setup-task";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  emptyLandingDraftWorkspaceSnapshot,
-  useLandingDraftStore,
-} from "@/stores/home/landing-draft-store";
+  installSetupOriginDraft,
+  SETUP_ORIGIN as ORIGIN,
+  setupOriginBinding,
+  setupOriginClient,
+  type SetupOriginBinding,
+  type SetupOriginClient,
+  type SetupOriginEnvironment,
+  type SetupOriginRecordRequest,
+} from "./sandbox-setup-origin-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import type { StagedSandbox } from "@/stores/composer/staged-sandbox-store";
 
-interface TestHostEntry {
-  readonly hostId: string;
-  readonly label: string;
-  readonly kind: "local";
-  readonly websocketUrl: string;
-  readonly version: string;
-  readonly transportDialability: "dialable";
-}
-
-interface TestHostClient {
-  getRequestContext(): object;
-  getRequestContextUserId(): string;
-  createRequester(target: TestHostEntry): {
-    readonly requestWithSignalRequiringHostMethodVersion: (
-      method: string,
-      params: unknown,
-    ) => Promise<unknown>;
-  };
-}
-
-interface TestBinding {
-  readonly auth: {
-    environmentCloud(): { readonly onOriginSignIn: () => boolean };
-  };
-  readonly directory: {
-    findById(hostId: string): TestHostEntry | null;
-  };
-}
-
 const state = vi.hoisted<{
-  environments: Array<{
-    readonly environmentId: string;
-    readonly ownerKind: "user" | "organization";
-    readonly ownerId: string;
-  }>;
+  environments: SetupOriginEnvironment[];
   requestedHostIds: string[];
   originSignIn: Mock<() => boolean>;
-  recordRequest: Mock<(method: string, params: unknown) => Promise<unknown>>;
-  binding: TestBinding | null;
-  client: TestHostClient | null;
+  recordRequest: Mock<SetupOriginRecordRequest>;
+  binding: SetupOriginBinding | null;
+  client: SetupOriginClient | null;
   toastFromHostError: Mock<(error: unknown, fallback: string) => void>;
 }>(() => ({
-  environments: [] as Array<{
-    readonly environmentId: string;
-    readonly ownerKind: "user" | "organization";
-    readonly ownerId: string;
-  }>,
+  environments: [] as SetupOriginEnvironment[],
   requestedHostIds: [] as string[],
   originSignIn: vi.fn<() => boolean>(),
   recordRequest: vi.fn<(method: string, params: unknown) => Promise<unknown>>(),
@@ -103,12 +67,6 @@ vi.mock("@/hooks/bots/use-environment-list-query", () => ({
   }),
 }));
 
-const ORIGIN = {
-  hostId: "origin-host",
-  epicId: sandboxSetupEpicId,
-  environmentId: sandboxSetupEnvironmentId,
-  repository: sandboxSetupRepository,
-};
 const DRAFT_ID = "origin-draft";
 const PERSONAL_TARGET = {
   kind: "new" as const,
@@ -151,29 +109,6 @@ function queryWrapper(queryClient: QueryClient) {
   };
 }
 
-function installOriginDraft(): void {
-  const installed = useLandingDraftStore.getState().installLandingDraft({
-    id: DRAFT_ID,
-    content: {
-      type: "doc",
-      content: [
-        { type: "paragraph", content: [{ type: "text", text: "Set up" }] },
-      ],
-    },
-    selection: null,
-    lastTouchedAt: 1,
-    settings: null,
-    composerMode: "chat",
-    workspace: emptyLandingDraftWorkspaceSnapshot(),
-    closed: false,
-    returnedSandbox: null,
-    namedHostId: null,
-    sandboxSetupOrigin: ORIGIN,
-    durability: "in-memory",
-  });
-  if (!installed) throw new Error("expected the setup-origin draft to install");
-}
-
 function configureOriginHost(): void {
   state.originSignIn.mockReset();
   state.originSignIn.mockReturnValue(true);
@@ -181,36 +116,12 @@ function configureOriginHost(): void {
   state.recordRequest.mockResolvedValue({ recorded: true });
   state.requestedHostIds.length = 0;
   state.toastFromHostError.mockReset();
-  const host: TestHostEntry = {
-    hostId: ORIGIN.hostId,
-    label: "Origin host",
-    kind: "local" as const,
-    websocketUrl: "ws://127.0.0.1:4800/rpc",
-    version: "test",
-    transportDialability: "dialable" as const,
-  };
-  state.binding = {
-    auth: {
-      environmentCloud: () => ({ onOriginSignIn: state.originSignIn }),
-    },
-    directory: {
-      findById: (hostId: string) => (hostId === host.hostId ? host : null),
-    },
-  };
-  state.client = {
-    getRequestContext: () =>
-      createRequestContextFixture({
-        origin: "renderer",
-        bearerToken: "sandbox-setup-test-token",
-      }),
-    getRequestContextUserId: () => "viewer-1",
-    createRequester: (target: TestHostEntry) => {
-      state.requestedHostIds.push(target.hostId);
-      return {
-        requestWithSignalRequiringHostMethodVersion: state.recordRequest,
-      };
-    },
-  };
+  state.binding = setupOriginBinding(state.originSignIn);
+  state.client = setupOriginClient(
+    "viewer-1",
+    state.recordRequest,
+    state.requestedHostIds,
+  );
 }
 
 beforeEach(() => {
@@ -244,7 +155,7 @@ afterEach(() => {
 
 describe("useRecordSandboxSetupTask", () => {
   it("records the exact origin against the created setup task after the callback is invoked", async () => {
-    installOriginDraft();
+    installSetupOriginDraft(DRAFT_ID, ORIGIN);
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
@@ -281,7 +192,7 @@ describe("useRecordSandboxSetupTask", () => {
   });
 
   it("tells the person when linking the created task to its setup fails", async () => {
-    installOriginDraft();
+    installSetupOriginDraft(DRAFT_ID, ORIGIN);
     state.recordRequest.mockRejectedValue(
       new Error("origin host refused the record"),
     );
@@ -312,7 +223,7 @@ describe("useRecordSandboxSetupTask", () => {
     recordNegotiatedHostManifest("setup-host", {
       "sandboxSetup.recordTaskStarted": { major: 1, minor: 0 },
     });
-    installOriginDraft();
+    installSetupOriginDraft(DRAFT_ID, ORIGIN);
     const queryClient = new QueryClient();
     const { result } = renderHook(() => useRecordSandboxSetupTask(DRAFT_ID), {
       wrapper: queryWrapper(queryClient),
@@ -324,7 +235,7 @@ describe("useRecordSandboxSetupTask", () => {
   });
 
   it("does not issue the origin record when the staged environment differs from the offered draft", () => {
-    installOriginDraft();
+    installSetupOriginDraft(DRAFT_ID, ORIGIN);
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
