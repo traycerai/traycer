@@ -131,10 +131,21 @@ export function useEpicCommentThreadsForClient(args: {
     params: { epicId, artifactType, artifactId },
     preflight: commentThreadReadPreflight(epicId, sessionHandle),
     captureRequestContext: Date.now,
-    mapResponse: ({ response, requestContext }) => ({
-      ...response,
-      requestedAt: requestContext ?? null,
-    }),
+    mapResponse: ({ response, requestContext }) => {
+      const handle = sessionHandle ?? getOpenEpicRegistry().peek(epicId);
+      const records =
+        handle?.epicId === epicId && handle.hostId === client?.getActiveHostId()
+          ? handle.store.getState()
+          : null;
+      return {
+        threads:
+          records?.filterAcknowledgedCommentThreads(
+            artifactId,
+            response.threads,
+          ) ?? response.threads,
+        requestedAt: requestContext ?? null,
+      };
+    },
     options: {
       enabled: options.enabled,
       staleTime: 15_000,

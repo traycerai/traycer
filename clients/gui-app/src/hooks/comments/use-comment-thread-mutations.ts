@@ -99,6 +99,13 @@ interface MutationContext {
   readonly hostId: string | null;
 }
 
+interface DeleteThreadMutationContext extends MutationContext {
+  readonly recordScope: {
+    readonly handle: OpenEpicStoreHandle;
+    readonly bindingVersion: number;
+  } | null;
+}
+
 function useThreadInvalidator(): (
   hostId: string | null,
   epicId: string,
@@ -315,31 +322,47 @@ export function useDeleteCommentThreadForClient(
       },
     ) => variables,
     options: {
-      onMutate: (variables) => {
+      onMutate: (variables): DeleteThreadMutationContext => {
         assertCommentWriteAuthorized(variables.epicId, sessionHandle);
-        return { hostId: client?.getActiveHostId() ?? null };
+        const hostId = client?.getActiveHostId() ?? null;
+        const handle =
+          sessionHandle ?? getOpenEpicRegistry().peek(variables.epicId);
+        const recordScope =
+          handle?.epicId === variables.epicId && handle.hostId === hostId
+            ? {
+                handle,
+                bindingVersion: handle.store.getState().bindingVersion,
+              }
+            : null;
+        return { hostId, recordScope };
       },
-      onSuccess: (_data, variables, ctx) => {
+      onSuccess: async (_data, variables, ctx) => {
         Analytics.getInstance().track(AnalyticsEvent.CommentDeleted, null);
-        const { hostId } = ctx as MutationContext;
+        const { hostId, recordScope } = ctx;
+        recordScope?.handle.store
+          .getState()
+          .acknowledgeCommentThreadDeletion(
+            variables.artifactId,
+            variables.threadId,
+            recordScope.bindingVersion,
+          );
         if (hostId !== null) {
-          // Clear the deleted thread from the cached list eagerly so the
-          // sidebar drops it before the network round-trip.
-          queryClient.setQueryData<CommentThreadsRead>(
-            commentThreadsQueryKey(hostId, {
-              epicId: variables.epicId,
-              artifactType: variables.artifactType,
-              artifactId: variables.artifactId,
-            }),
-            (prior) =>
-              prior === undefined
-                ? prior
-                : {
-                    ...prior,
-                    threads: prior.threads.filter(
-                      (t) => t.threadId !== variables.threadId,
-                    ),
-                  },
+          const queryKey = commentThreadsQueryKey(hostId, {
+            epicId: variables.epicId,
+            artifactType: variables.artifactType,
+            artifactId: variables.artifactId,
+          });
+          // A read may have captured rows before the delete was acknowledged.
+          await queryClient.cancelQueries({ queryKey, exact: true });
+          queryClient.setQueryData<CommentThreadsRead>(queryKey, (prior) =>
+            prior === undefined
+              ? prior
+              : {
+                  ...prior,
+                  threads: prior.threads.filter(
+                    (t) => t.threadId !== variables.threadId,
+                  ),
+                },
           );
         }
         invalidate(
