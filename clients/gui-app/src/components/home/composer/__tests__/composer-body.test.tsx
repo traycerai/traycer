@@ -174,6 +174,7 @@ function renderComposerBody(options: RenderComposerBodyOptions) {
       attachmentPending={false}
       workspaceDisabledHint={null}
       stagedAhead={false}
+      placeholder={null}
       header={header}
       topBanner={topBanner}
       toolbarLayout={toolbarLayout}

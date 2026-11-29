@@ -1248,7 +1248,7 @@ export function LandingComposer(props: LandingComposerProps) {
     submitAdmitted,
   ]);
 
-  useIntroChoiceSubmit({
+  const introPlaceholder = useIntroChoiceSubmit({
     key: props.draftId,
     editorRef,
     canSubmit,
@@ -1382,6 +1382,7 @@ export function LandingComposer(props: LandingComposerProps) {
         attachmentPending={attachmentPending}
         workspaceDisabledHint={submitBlockedHint}
         stagedAhead={workspaceGate.stagedAhead}
+        placeholder={introPlaceholder}
         header={landingComposerHeader(greeting, switcher)}
         toolbarLayout={isMobile ? "collapsed" : "full"}
         expansion={composerExpansion}

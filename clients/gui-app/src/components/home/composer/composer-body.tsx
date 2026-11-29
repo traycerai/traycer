@@ -50,6 +50,8 @@ export interface ComposerBodyProps {
   /** A staged sandbox takes a terminal Start ahead of its handoff - see
    *  `TerminalLaunchPanel`'s prop of the same name. */
   readonly stagedAhead: boolean;
+  /** The editor's prompt in place of the composer's own; `null` for its own. */
+  readonly placeholder: string | null;
   readonly header: ReactNode;
   /**
    * Rendered between `header` and the composer card (`ComposerShell`) - the
@@ -133,6 +135,7 @@ export function ComposerBody({
   attachmentPending,
   workspaceDisabledHint,
   stagedAhead,
+  placeholder,
   header,
   topBanner,
   toolbarLayout,
@@ -215,7 +218,7 @@ export function ComposerBody({
                 ingestPastedComposerImages={ingestPastedComposerImages}
                 isActive={chatEditorIsActive}
                 disabled={isSubmitting || editorReadOnly}
-                placeholder={COMPOSER_PLACEHOLDER}
+                placeholder={placeholder ?? COMPOSER_PLACEHOLDER}
                 editorClassName={editorClassName}
                 stabilizeImageAttachmentCaret
                 onDocumentChange={onDocumentChange}

@@ -65,6 +65,11 @@ interface ChatComposerEditorSlotProps {
   /** True while a Cmd+Enter here would steer the running turn (decision 8 hint). */
   readonly steerHintActive: boolean;
   /**
+   * The prompt a bot's greeting asks for in place of the composer's own, or
+   * `null`. Only an empty chat greets, so no steer hint or suggestion competes.
+   */
+  readonly introPlaceholder: string | null;
+  /**
    * The provider's predicted next prompt, already gated by
    * `promptSuggestionAllowed` (so the draft is empty); `null` offers nothing.
    * Shown as the placeholder; the "Accept suggested reply" key (→ unless
@@ -106,6 +111,7 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
     onSelectionChange,
     onSubmit,
     steerHintActive,
+    introPlaceholder,
     suggestedPrompt,
     onAcceptSuggestion,
     onPaste,
@@ -115,7 +121,8 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
     onFocus,
   } = props;
   const isNarrow = useIsComposerNarrow();
-  const basePlaceholder = isNarrow ? NARROW_PLACEHOLDER : PLACEHOLDER;
+  const basePlaceholder =
+    introPlaceholder ?? (isNarrow ? NARROW_PLACEHOLDER : PLACEHOLDER);
   let placeholder = basePlaceholder;
   // The steer hint is entirely a naming of two keys, so where shortcut hints
   // are suppressed there is nothing left of it to show - the composer keeps

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { COURIER_BOT_FILL } from "@/components/courier/courier-cards";
 import { OptionKey } from "@/components/courier/courier-pending-cards";
 import {
@@ -13,7 +13,12 @@ import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { BotMascot } from "./bot-mascot";
 import { FactoryBadge } from "./factory-badge";
-import { chooseIntroChoice, focusIntroComposer } from "./intro-choices";
+import {
+  chooseIntroChoice,
+  chooseSomethingElse,
+  clearSomethingElse,
+  useSomethingElseChosen,
+} from "./intro-choices";
 import type { IntroDraft } from "./intro-drafts";
 import {
   useNewBotConversationGreeting,
@@ -176,13 +181,22 @@ function IntroThread(props: {
 
 /**
  * The question as one card of flat, lettered rows. A choice is sent as the
- * first message; "Something else" puts the caret in the composer.
+ * first message; "Something else" stays chosen and puts the caret in the
+ * composer, which then asks the person to describe the work.
  */
 function IntroChoices(props: {
   readonly composerKey: string;
   readonly question: string;
   readonly choices: readonly string[];
 }): ReactNode {
+  const { composerKey } = props;
+  const somethingElse = useSomethingElseChosen(composerKey);
+  useEffect(
+    () => () => {
+      clearSomethingElse(composerKey);
+    },
+    [composerKey],
+  );
   return (
     <div
       data-testid="intro-choices"
@@ -202,7 +216,7 @@ function IntroChoices(props: {
           size="option-row"
           className="w-full"
           onClick={() => {
-            chooseIntroChoice(props.composerKey, choice);
+            chooseIntroChoice(composerKey, choice);
           }}
         >
           <OptionKey index={index} />
@@ -214,8 +228,9 @@ function IntroChoices(props: {
         variant="ghost"
         size="option-row"
         className="w-full"
+        aria-pressed={somethingElse}
         onClick={() => {
-          focusIntroComposer(props.composerKey);
+          chooseSomethingElse(composerKey);
         }}
       >
         <OptionKey index={props.choices.length} />

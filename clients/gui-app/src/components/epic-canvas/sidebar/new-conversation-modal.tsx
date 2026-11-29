@@ -2685,6 +2685,7 @@ export function NewConversationModalBody(props: {
         attachmentPending={attachmentPending}
         workspaceDisabledHint={composerDisabledHint}
         stagedAhead={workspaceGate.stagedAhead}
+        placeholder={null}
         header={header}
         topBanner={
           <>
