@@ -1,15 +1,20 @@
 import { useMemo, type ReactNode } from "react";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { Bot } from "lucide-react";
+import type { GitListChangedFilesResponse } from "@traycer/protocol/host";
 import { v4 as uuidv4 } from "uuid";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { EpicLeftPanelSlots } from "@/components/epic-canvas/sidebar/epic-sidebar";
 import type { LeftPanelId } from "@/lib/left-panel-ids";
 import { useSimulatorPanelAvailability } from "@/components/epic-canvas/sidebar/use-simulator-panel-availability";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import type { PrListSubscriptionData } from "@/hooks/pr/use-pr-list-subscription";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { TUI_AGENT_HARNESS_LABELS } from "@/lib/artifacts/node-display";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { displayTitle } from "@/lib/display-title";
+import { gitQueryKeys } from "@/lib/query-keys/git-query-keys";
+import { prQueryKeys } from "@/lib/query-keys/pr-query-keys";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
@@ -18,13 +23,18 @@ import {
 } from "@/stores/epics/pr-presence-store";
 import type { TuiAgentProjection } from "@/stores/epics/open-epic/types";
 import {
+  selectGitPanelEpicState,
+  useGitPanelStore,
+} from "@/stores/epics/git-panel-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import {
   NoGitWorktreesActionContext,
   type NoGitWorktreesAction,
 } from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
 import { requestAddFolder } from "@/stores/task-bots/add-folder-request-store";
 import type { TaskBotSummary } from "./task-bots-model";
 import { openBotTab } from "./task-panel-open";
-import { PanelGroupHeading, PanelRow } from "./task-panel-parts";
+import { PanelFooter, PanelGroupHeading, PanelRow } from "./task-panel-parts";
 import { panelTimeLabel } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
 
@@ -130,6 +140,70 @@ export function TaskPanelChangesTab(props: {
       </NoGitWorktreesActionContext>
     </div>
   );
+}
+
+/**
+ * The Changes tab's total: the files changed in the repository it shows, and
+ * the task's pull requests. Both are read from what the tab's own lists hold,
+ * and the line waits until the file list has answered.
+ */
+export function TaskChangesFooter(props: {
+  readonly epicId: string;
+}): ReactNode {
+  const files = useShownRepoChangedFileCount(props.epicId);
+  const pullRequests = useTaskPullRequestCount(props.epicId);
+  if (files === null) return null;
+  return (
+    <PanelFooter>
+      {`${files === 1 ? "1 file" : `${String(files)} files`} · ${pullRequestsPhrase(pullRequests)}`}
+    </PanelFooter>
+  );
+}
+
+function pullRequestsPhrase(count: number): string {
+  if (count === 0) return "no pull request yet";
+  return count === 1 ? "1 pull request" : `${String(count)} pull requests`;
+}
+
+/** The changed files of the repository the Changes list shows, once listed. */
+function useShownRepoChangedFileCount(epicId: string): number | null {
+  const selected = useGitPanelStore(
+    (state) => selectGitPanelEpicState(epicId)(state).selectedRepo,
+  );
+  const ignoreWhitespace = useSettingsStore(
+    (state) => state.diffViewerPreferences.ignoreWhitespace,
+  );
+  const { data } = useQuery({
+    ...queryOptions({
+      queryKey: gitQueryKeys.listChangedFiles(
+        selected?.hostId ?? null,
+        selected?.rootRunningDir ?? "",
+        ignoreWhitespace,
+      ),
+      queryFn: (): Promise<GitListChangedFilesResponse | null> =>
+        Promise.resolve(null),
+      staleTime: Infinity,
+    }),
+    enabled: false,
+  });
+  if (selected === null) return null;
+  return data?.files.length ?? null;
+}
+
+/** The task's pull requests, as the Pull requests list last heard them. */
+function useTaskPullRequestCount(epicId: string): number {
+  // The list is held under the canvas host, as its presence is.
+  const hostId = useCanvasHostId();
+  const { data } = useQuery({
+    ...queryOptions({
+      queryKey: prQueryKeys.listForEpic({ hostId, epicId }),
+      queryFn: (): Promise<PrListSubscriptionData | null> =>
+        Promise.resolve(null),
+      staleTime: Infinity,
+    }),
+    enabled: false,
+  });
+  return data?.items.length ?? 0;
 }
 
 /**

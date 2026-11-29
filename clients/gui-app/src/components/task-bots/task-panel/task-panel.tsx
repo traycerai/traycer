@@ -71,7 +71,9 @@ import {
 } from "@/stores/task-bots/task-panel-store";
 import { TaskPanelArtifactsTab } from "./task-panel-artifacts-tab";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
+import { PanelFooter } from "./task-panel-parts";
 import {
+  TaskChangesFooter,
   TaskPanelChangesTab,
   TaskPanelOpenTab,
   TaskPanelSection,
@@ -584,15 +586,12 @@ function TaskPanelFooter(props: {
 }): ReactNode {
   const threadFilter = useTaskThreadFilter(props.tabId);
   const factory = useListedTask(props.epicId)?.kind === "factory";
+  if (props.view === "changes") {
+    return <TaskChangesFooter epicId={props.epicId} />;
+  }
   const text = footerText(props.view, threadFilter === "mine", factory);
   if (text === null) return null;
-  // A list with no rows says what it holds under its own heading
-  // (`PanelEmpty`), so the footer steps aside while one shows.
-  return (
-    <p className="shrink-0 border-t border-border/60 px-3.5 py-2.5 text-ui-xs text-muted-foreground group-has-[[data-panel-empty]]/task-panel:hidden">
-      {text}
-    </p>
-  );
+  return <PanelFooter>{text}</PanelFooter>;
 }
 
 function footerText(

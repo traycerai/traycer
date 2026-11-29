@@ -142,6 +142,21 @@ export function PanelRow(props: {
 }
 
 /**
+ * The panel's last line, under the shown tab. A list with no rows says what it
+ * holds under its own heading (`PanelEmpty`), so the footer steps aside while
+ * one shows.
+ */
+export function PanelFooter(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <p className="shrink-0 border-t border-border/60 px-3.5 py-2.5 text-ui-xs text-muted-foreground group-has-[[data-panel-empty]]/task-panel:hidden">
+      {props.children}
+    </p>
+  );
+}
+
+/**
  * What a list says, directly under its heading, while it has no rows: what
  * the list holds, and the action that adds to it when there is one. Until the
  * task's records answer, it cannot say the list is empty, so it draws rows on
