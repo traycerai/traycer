@@ -294,6 +294,7 @@ function sameFlags(a: readonly string[], b: readonly string[]): boolean {
 export class MockRunnerHost implements IRunnerHost {
   readonly browserView = null;
   readonly sandboxArtifacts = null;
+  readonly hostPageView = null;
   readonly signInUrl: string;
   readonly authnBaseUrl: string;
   readonly environmentTransport = fetchEnvironmentTransport;

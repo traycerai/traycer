@@ -9,9 +9,14 @@ import {
 } from "vitest";
 import type { HttpOptions, PluginListenerHandle } from "@capacitor/core";
 import type {
+  HostPageViewBridge,
+  HostPageViewSupport,
+} from "@traycer-clients/shared/platform/host-page-view";
+import type {
   DeviceFlowResult,
   StoredCredentials,
   SystemSuspendCause,
+  TokenStoreChange,
 } from "@traycer-clients/shared/platform/runner-host";
 import { MobileRunnerHost, type FleetHostRow } from "../src/mobile-runner-host";
 import { MobileSandboxArtifacts } from "../src/sandbox-artifacts-plugin";
@@ -279,6 +284,13 @@ vi.mock("capacitor-secure-storage-plugin", () => ({
 }));
 
 function runner(returnScheme: string | null): MobileRunnerHost {
+  return runnerWithPage(returnScheme, null);
+}
+
+function runnerWithPage(
+  returnScheme: string | null,
+  hostPageView: HostPageViewBridge | null,
+): MobileRunnerHost {
   return new MobileRunnerHost({
     signInUrl: "http://localhost:32352/sign-in",
     authnBaseUrl: "http://localhost:32350",
@@ -308,8 +320,23 @@ function runner(returnScheme: string | null): MobileRunnerHost {
     statusBarTap: null,
     deviceDictation: null,
     appBadge: null,
+    hostPageView,
     deliveredNotifications: null,
     voiceAudio: null,
+  });
+}
+
+function notifyWhen(
+  host: MobileRunnerHost,
+  present: boolean,
+): Promise<TokenStoreChange> {
+  return new Promise((resolve) => {
+    let dispose = (): void => undefined;
+    dispose = host.tokenStore.subscribe((change: TokenStoreChange) => {
+      if (change.present !== present) return;
+      dispose();
+      resolve(change);
+    }).dispose;
   });
 }
 
@@ -389,6 +416,7 @@ function runnerWithFleet(
     statusBarTap: null,
     deviceDictation: null,
     appBadge: null,
+    hostPageView: null,
     deliveredNotifications: null,
     voiceAudio: null,
   });
@@ -426,6 +454,7 @@ function runnerWithSandboxReason(
     statusBarTap: null,
     deviceDictation: null,
     appBadge: null,
+    hostPageView: null,
     deliveredNotifications: null,
     voiceAudio: null,
   });
@@ -520,6 +549,7 @@ function runnerAround(
     statusBarTap: null,
     deviceDictation: null,
     appBadge: null,
+    hostPageView: null,
     deliveredNotifications: null,
     voiceAudio: null,
   });
@@ -597,6 +627,7 @@ function runnerWithAuthSheet(
     statusBarTap: null,
     deviceDictation: null,
     appBadge: null,
+    hostPageView: null,
     deliveredNotifications: null,
     voiceAudio: null,
   });
@@ -673,6 +704,7 @@ function runnerWithVoiceAudio(voiceAudio: MobileVoiceAudio): MobileRunnerHost {
     statusBarTap: null,
     deviceDictation: null,
     appBadge: null,
+    hostPageView: null,
     deliveredNotifications: null,
     voiceAudio,
   });
@@ -841,6 +873,32 @@ describe("MobileRunnerHost", () => {
       { present: true, userId: "user-1", revision: 1 },
       { present: true, userId: "user-1", revision: 2 },
     ]);
+  });
+
+  it("closes the host page when the token store signs out", async () => {
+    let closed = 0;
+    const support: HostPageViewSupport = { localhostSubdomains: true };
+    const hostPageView: HostPageViewBridge = {
+      support: async () => support,
+      open: async () => "ended",
+      close: async () => {
+        closed += 1;
+      },
+    };
+    const host = runnerWithPage(null, hostPageView);
+
+    const signedIn = notifyWhen(host, true);
+    await host.tokenStore.signIn(
+      { token: "access-fixture", refreshToken: "refresh-fixture" },
+      { id: "user-1", email: "user@example.com", name: "User" },
+    );
+    await signedIn;
+    expect(closed).toBe(0);
+
+    const signedOut = notifyWhen(host, false);
+    await host.tokenStore.delete();
+    await signedOut;
+    expect(closed).toBe(1);
   });
 
   it("keeps the sign-in event's user when the first stored read later resolves signed out", async () => {

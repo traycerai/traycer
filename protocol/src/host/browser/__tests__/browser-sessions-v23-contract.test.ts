@@ -55,6 +55,7 @@ const serverFrames = [
     accept: true,
     promptText: null,
   },
+  { kind: "resetNativeInput", ...address },
 ] as const;
 const clientFrames = [
   {
