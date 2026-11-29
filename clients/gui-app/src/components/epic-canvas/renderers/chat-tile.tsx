@@ -2197,34 +2197,38 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                           <QueuedMessageStagesContext
                             value={view.lower.queueStages}
                           >
-                            <ChatLowerInteractionSurfaces
-                              epicId={view.currentEpicId}
-                              viewTabId={view.viewTabId}
-                              chatId={view.node.id}
-                              hostId={hostId}
-                              runtime={view.lower.runtime}
-                              access={view.lower.access}
-                              turn={view.lower.turn}
-                              interview={view.lower.interview}
-                              approvals={view.lower.approvals}
-                              queue={view.lower.queue}
-                              composer={view.lower.composer}
-                              todo={view.todo}
-                              restoreContext={view.restoreContext}
-                              providerFallback={view.lower.fallback}
-                              backgroundItems={view.lower.backgroundItems}
-                              backgroundStopPendingTaskIds={
-                                view.lower.backgroundStopPendingTaskIds
-                              }
-                              backgroundStopAllPending={
-                                view.lower.backgroundStopAllPending
-                              }
-                              backgroundSessionStopPending={
-                                view.lower.backgroundSessionStopPending
-                              }
-                              onBackgroundItemClick={scrollToBackgroundItem}
-                              subagentView={subagentDockView}
-                            />
+                            {/* The working line above the box reads the
+                                same "bot is working" as the conversation. */}
+                            <CourierWorkingContext value={courierWorking}>
+                              <ChatLowerInteractionSurfaces
+                                epicId={view.currentEpicId}
+                                viewTabId={view.viewTabId}
+                                chatId={view.node.id}
+                                hostId={hostId}
+                                runtime={view.lower.runtime}
+                                access={view.lower.access}
+                                turn={view.lower.turn}
+                                interview={view.lower.interview}
+                                approvals={view.lower.approvals}
+                                queue={view.lower.queue}
+                                composer={view.lower.composer}
+                                todo={view.todo}
+                                restoreContext={view.restoreContext}
+                                providerFallback={view.lower.fallback}
+                                backgroundItems={view.lower.backgroundItems}
+                                backgroundStopPendingTaskIds={
+                                  view.lower.backgroundStopPendingTaskIds
+                                }
+                                backgroundStopAllPending={
+                                  view.lower.backgroundStopAllPending
+                                }
+                                backgroundSessionStopPending={
+                                  view.lower.backgroundSessionStopPending
+                                }
+                                onBackgroundItemClick={scrollToBackgroundItem}
+                                subagentView={subagentDockView}
+                              />
+                            </CourierWorkingContext>
                           </QueuedMessageStagesContext>
                         </SurfaceActivityProvider>
                       </div>

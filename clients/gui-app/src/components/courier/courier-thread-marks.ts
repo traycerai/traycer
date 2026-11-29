@@ -29,8 +29,7 @@ export interface CourierThreadMarks {
   readonly runEnd: ReadonlySet<string>;
   /**
    * Of those, a run with no bubble in it, only cards, with its time under its
-   * last item. A run that ends on the running turn has none: the typing
-   * bubble stands there.
+   * last item. A run that ends on the running turn has none until it ends.
    */
   readonly cardRunTime: ReadonlyMap<string, string>;
   /**

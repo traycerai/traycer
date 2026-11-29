@@ -62,7 +62,10 @@ import {
   CourierQuestionCard,
 } from "@/components/courier/courier-pending-cards";
 import { courierAsksSimply } from "@/components/courier/courier-question-shape";
-import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import {
+  useCourierSkin,
+  useCourierWorking,
+} from "@/components/courier/courier-skin-context";
 import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
 import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
@@ -931,9 +934,9 @@ function dockListsActiveAgents(
 }
 
 /**
- * A bot chat's "Working with N agents" line, while agents it started work and
- * it is not waiting on the person: then the card they answer is what stands
- * above the message box.
+ * A bot chat's working line, while its turn runs or agents it started work,
+ * and it is not waiting on the person: then the card they answer is what
+ * stands above the message box.
  */
 function CourierWorkingSlot(props: {
   readonly epicId: string;
@@ -945,6 +948,7 @@ function CourierWorkingSlot(props: {
   readonly interview: ChatLowerInterviewState;
 }): ReactNode {
   const courierSkin = useCourierSkin();
+  const working = useCourierWorking();
   const waitingOnPerson =
     humanActionableApprovals(props.approvals.pendingApprovals).length > 0 ||
     props.approvals.pendingFileEditApprovals.length > 0 ||
@@ -953,7 +957,7 @@ function CourierWorkingSlot(props: {
     !courierSkin ||
     !props.snapshotLoaded ||
     props.selfAgent === null ||
-    props.agents.length === 0 ||
+    (props.agents.length === 0 && !working) ||
     waitingOnPerson
   ) {
     return null;
