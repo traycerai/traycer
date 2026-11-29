@@ -5,8 +5,10 @@ import {
   type ReactNode,
 } from "react";
 import {
-  EpicConnectionStatusLine,
+  EpicConnectionStatusDot,
   EpicConnectionStatusReader,
+  type EpicConnectionSeverity,
+  type EpicConnectionStatus,
 } from "@/components/epic-canvas/panels/epic-connection-pill";
 import { useEpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
 import { EpicDurabilityRemedies } from "@/components/epic-canvas/panels/epic-durability-remedies";
@@ -22,6 +24,7 @@ import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-wr
 import { EpicWriteCommandsLabelledButton } from "@/components/epic-canvas/panels/epic-write-commands-entry-point";
 import { StatusRowChromeBoundary } from "@/components/epic-canvas/panels/status-row-chrome-boundary";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
+import { cn } from "@/lib/utils";
 import {
   getEpicSessionController,
   type EpicSessionTabSnapshot,
@@ -71,7 +74,7 @@ function TaskCardStatusRows(props: {
         // would warn about nothing.
         durability={snapshotLoaded ? durability : null}
       >
-        {(status) => <EpicConnectionStatusLine status={status} />}
+        {(status) => <StatusLine status={status} />}
       </EpicConnectionStatusReader>
       <div className="flex flex-wrap items-center gap-1">
         <EpicWriteCommandsLabelledButton
@@ -97,6 +100,37 @@ function TaskCardStatusRows(props: {
           </>
         ) : null}
       </div>
+    </div>
+  );
+}
+
+/** Words in the colour of what they report: quiet while all is well. */
+const STATUS_TEXT_CLASS: Readonly<Record<EpicConnectionSeverity, string>> = {
+  steady: "text-muted-foreground",
+  activity: "text-muted-foreground",
+  warning: "text-warning-foreground",
+  danger: "text-destructive",
+};
+
+/** What the status pill says, as one line: its dot and its words alone. */
+function StatusLine(props: {
+  readonly status: EpicConnectionStatus;
+}): ReactNode {
+  const { severity, text } = props.status;
+  return (
+    <div
+      data-testid="task-hover-card-sync-status"
+      data-severity={severity}
+      className="flex min-w-0 items-center gap-2 px-1.5 py-1 text-ui-xs"
+    >
+      <EpicConnectionStatusDot
+        severity={severity}
+        className=""
+        testId={undefined}
+      />
+      <span className={cn("min-w-0 truncate", STATUS_TEXT_CLASS[severity])}>
+        {text}
+      </span>
     </div>
   );
 }
