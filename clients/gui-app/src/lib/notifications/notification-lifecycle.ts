@@ -1,19 +1,17 @@
-import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/contracts";
+import type {
+  HostNotificationKind,
+  HostNotificationSeverity,
+} from "@traycer/protocol/host/notifications/contracts";
+import type { NotificationEntry } from "@traycer/protocol/notifications/notification-entry";
+import { notificationCountsTowardUnread } from "@/lib/notifications/notification-count-gate";
 import type { MergedNotificationSource } from "@/stores/notifications/merged-notifications";
 
 /**
- * Attention's classes, in order: prompts that block, failures, a bot's rows
- * that need the person without anything having gone wrong (its answers,
- * replies in threads they follow, and rows that mention them), then a task
- * another person shared with them. An invitation is attention-grade without
- * an agent waiting behind it, which is why it is not `blocking`: the
- * surfaces that say "an agent is waiting" read that tier alone.
+ * Attention's classes, in order: prompts that block, failures, then a bot's
+ * rows that need the person without anything having gone wrong (its answers,
+ * replies in threads they follow, and rows that mention them).
  */
-export type NotificationAttentionTier =
-  | "blocking"
-  | "failure"
-  | "answer"
-  | "invitation";
+export type NotificationAttentionTier = "blocking" | "failure" | "answer";
 
 export interface NotificationLifecycleInput {
   readonly source: MergedNotificationSource;
@@ -25,29 +23,47 @@ export interface NotificationLifecycleInput {
    * (`isBotConversationAttention`).
    */
   readonly botAnswer?: boolean;
+  /** A host or cloud row's kind; `null` on every other row. */
+  readonly hostKind: HostNotificationKind | null;
+  /** A Notifications-room row's entry; `null` on every other row. */
+  readonly globalEntry: NotificationEntry | null;
 }
 
 export type NotificationLifecycleClassification =
   | { readonly section: "attention"; readonly tier: NotificationAttentionTier }
   | { readonly section: "recent" };
 
+function countsTowardUnread(row: NotificationLifecycleInput): boolean {
+  if (row.globalEntry !== null) {
+    return notificationCountsTowardUnread({
+      plane: "room",
+      event: row.globalEntry.event,
+    });
+  }
+  if (row.hostKind === null) return true;
+  return notificationCountsTowardUnread({
+    plane: "feed",
+    kind: row.hostKind,
+    severity: row.severity,
+  });
+}
+
 /**
  * The single lifecycle classifier: every feed row belongs to Attention or
  * Recent, never both. Attention membership is unread host prompts,
  * unread host failures, unread app-local failures and unread bot answers, as
- * the hosts' summaries count them, and unread invitations to a task, the one
- * collaboration row the room counts (`severityForGlobalEvent`); every other
- * collaboration row is informational and stays in Recent.
+ * the hosts' summaries count them. A row the count gate leaves out
+ * (`notificationCountsTowardUnread`) stays in Recent, read or not, and so
+ * does every informational collaboration row.
  */
 export function classifyNotificationLifecycle(
   row: NotificationLifecycleInput,
 ): NotificationLifecycleClassification {
+  if (!countsTowardUnread(row)) return { section: "recent" };
   if (row.severity === "needs_action") {
-    if (row.readAt !== null) return { section: "recent" };
-    return {
-      section: "attention",
-      tier: row.source === "global" ? "invitation" : "blocking",
-    };
+    return row.readAt === null
+      ? { section: "attention", tier: "blocking" }
+      : { section: "recent" };
   }
   if (row.severity === "failure") {
     return row.readAt === null
@@ -66,7 +82,6 @@ const ATTENTION_TIER_ORDER: Readonly<
   blocking: 0,
   failure: 1,
   answer: 2,
-  invitation: 3,
 };
 
 export interface AttentionOrderCandidate {

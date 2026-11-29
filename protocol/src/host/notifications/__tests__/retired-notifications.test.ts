@@ -3,7 +3,9 @@ import {
   RETIRED_HOST_NOTIFICATION_KINDS,
   RETIRED_HOST_OPERATIONS,
   SILENT_HOST_NOTIFICATION_KINDS,
+  UNCOUNTED_HOST_NOTIFICATION_KINDS,
   isAnnouncedHostNotification,
+  isCountedHostNotification,
   isRetiredHostNotification,
   type HostNotificationKind,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -126,5 +128,16 @@ describe("isAnnouncedHostNotification", () => {
       isAnnouncedHostNotification(AGENT_ROW, "sandbox-resting:sbx-1:7d"),
     ).toBe(false);
     expect(isAnnouncedHostNotification(AGENT_ROW, null)).toBe(true);
+  });
+});
+
+describe("isCountedHostNotification", () => {
+  it("leaves a task invitation uncounted and counts every other kind", () => {
+    expect([...UNCOUNTED_HOST_NOTIFICATION_KINDS]).toEqual(["task.invited"]);
+    expect(isCountedHostNotification({ kind: "task.invited" })).toBe(false);
+    expect(isCountedHostNotification(AGENT_ROW)).toBe(true);
+    expect(isCountedHostNotification({ kind: "kind.not.on.the.wire" })).toBe(
+      true,
+    );
   });
 });

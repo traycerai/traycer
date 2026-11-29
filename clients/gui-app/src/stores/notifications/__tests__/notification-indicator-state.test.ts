@@ -3,6 +3,7 @@ import { hostRpcRegistry } from "@traycer/protocol/host";
 import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV17,
+  HostNotificationsCloudFeedRowV19,
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -308,6 +309,59 @@ describe("cloud notification indicator derivation", () => {
       epics: {},
       chats: {},
     });
+  });
+
+  it("keeps an unread task invitation out of the task indicator", () => {
+    const invited: HostNotificationsCloudFeedRowV19 = {
+      entryId: "invite-1",
+      originHostId: "host-b",
+      coalesceKey: "task.invited:invite-1",
+      entry: {
+        id: "invite-1",
+        updatedAt: 1,
+        readAt: null,
+        kind: "task.invited",
+        sourceRef: "invite-1",
+        severity: "needs_action",
+        outcome: "completed",
+        epicId: "epic-1",
+        chatId: null,
+        payload: {
+          kind: "task_invited",
+          taskId: "epic-1",
+          taskTitle: "Epic",
+          invitationId: "invite-1",
+          inviterName: "Ada",
+        },
+      },
+      presentation: { epicTitle: null, chatTitle: null },
+    };
+    const alone = selectCloudNotificationIndicators(
+      { "invite-1": invited },
+      ["epic-1"],
+      ["chat-1"],
+    );
+    const epic = alone.epics["epic-1"] ?? counted(0);
+    const chat = alone.chats["chat-1"] ?? counted(0);
+
+    expect(alone).toEqual({ epics: {}, chats: {} });
+    expect(epic.unreadCount).toBe(0);
+    expect(chat.unreadCount).toBe(0);
+    expect(indicatorHasUnread(epic)).toBe(false);
+    expect(indicatorHasUnread(chat)).toBe(false);
+
+    const withPrompt = selectCloudNotificationIndicators(
+      {
+        "invite-1": invited,
+        ...rowsById([prompt("approval", "approval.requested", null, null)]),
+      },
+      ["epic-1"],
+      ["chat-1"],
+    );
+    expect(withPrompt.epics["epic-1"].unreadCount).toBe(1);
+    expect(withPrompt.chats["chat-1"].unreadCount).toBe(1);
+    expect(indicatorHasUnread(withPrompt.epics["epic-1"])).toBe(true);
+    expect(indicatorHasUnread(withPrompt.chats["chat-1"])).toBe(true);
   });
 
   it("does not light the chat's approval glyph for an unresolved browser prompt, though its unread row is counted", () => {

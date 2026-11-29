@@ -780,7 +780,7 @@ describe("merged notifications feed", () => {
     });
   });
 
-  it("projects global category as collaboration, with an invitation as the one attention-grade event", () => {
+  it("projects a global invitation as collaboration and leaves it in recent", () => {
     const invited = rowFromGlobalEntry(globalEntry("global", 10, null));
     expect(invited).toMatchObject({
       category: "collaboration",
@@ -788,8 +788,7 @@ describe("merged notifications feed", () => {
       severity: "needs_action",
     });
     expect(classifyNotificationLifecycle(invited)).toEqual({
-      section: "attention",
-      tier: "invitation",
+      section: "recent",
     });
 
     const commented = rowFromGlobalEntry({

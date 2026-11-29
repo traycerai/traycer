@@ -13,9 +13,9 @@ import {
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   isDroppedNotification,
-  notificationSummaryContribution,
+  feedSummaryContribution,
 } from "@/lib/notifications/dropped-notification-kinds";
-import { countsTowardEntityUnread } from "@/lib/notifications/unread-count";
+import { isMarkedByEntityRead } from "@/lib/notifications/unread-count";
 import {
   isReopenableHostStreamClose,
   type HostReconnectEngine,
@@ -155,7 +155,7 @@ export function selectCloudEntityReadTargets(
   for (const row of Object.values(state.rows)) {
     if (row === undefined) continue;
     const { entry } = row;
-    if (!countsTowardEntityUnread(entry)) continue;
+    if (!isMarkedByEntityRead(entry)) continue;
     // A focused tile supplies its bound host and must only acknowledge that
     // exact lineage. An epic-only surface has no host binding, so it retains
     // the existing epic-level behavior across visible origins.
@@ -222,7 +222,7 @@ function rowKey(
 
 /** The relay summary's `attentionCount` predicate (the seam's `needsAttention`). */
 function isUnreadAttention(row: HostNotificationsCloudFeedRowV19): boolean {
-  return notificationSummaryContribution(row.entry).attention === 1;
+  return feedSummaryContribution(row.entry).attention === 1;
 }
 
 function isDroppedCloudRow(row: HostNotificationsCloudFeedRowV19): boolean {
@@ -245,7 +245,7 @@ function keptCloudFeed(input: {
       rows.push(row);
       continue;
     }
-    const counted = notificationSummaryContribution(row.entry);
+    const counted = feedSummaryContribution(row.entry);
     totalCount -= 1;
     unreadCount -= counted.unread;
     attentionCount -= counted.attention;

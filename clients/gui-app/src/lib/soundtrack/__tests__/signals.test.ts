@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import {
+  type NotificationEntry,
+  NOTIFICATION_EVENT_TYPES,
+} from "@traycer/protocol/notifications/notification-entry";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 import { MIX_TUNING } from "../mix-tuning";
@@ -14,7 +18,13 @@ const WINDOW = MIX_TUNING.doneWindowMs;
 
 type Row = Pick<
   MergedNotificationRow,
-  "source" | "severity" | "readAt" | "botAnswer" | "createdAt"
+  | "source"
+  | "severity"
+  | "readAt"
+  | "botAnswer"
+  | "createdAt"
+  | "hostKind"
+  | "globalEntry"
 >;
 
 function rowOf(overrides: Partial<Row>): Row {
@@ -24,7 +34,23 @@ function rowOf(overrides: Partial<Row>): Row {
     readAt: null,
     botAnswer: false,
     createdAt: NOW,
+    hostKind: null,
+    globalEntry: null,
     ...overrides,
+  };
+}
+
+function invitedEntry(): NotificationEntry {
+  return {
+    id: "room-invite",
+    createdAt: NOW,
+    readAt: null,
+    event: {
+      kind: NOTIFICATION_EVENT_TYPES.INVITED,
+      epicId: "epic-1",
+      actorName: "Ada",
+      invitationId: "invite-1",
+    },
   };
 }
 
@@ -68,9 +94,24 @@ describe("feedSignalsOfRows", () => {
     });
   });
 
-  it("leaves out an unread task invitation: attention-grade, but no agent is waiting", () => {
-    const rows = [rowOf({ source: "global", severity: "needs_action" })];
-    expect(feedSignalsOfRows(rows, NOW).blocking).toBe(0);
+  it("leaves an unread task invitation out of the blocking count, in either copy", () => {
+    const rows = [
+      rowOf({
+        source: "global",
+        severity: "needs_action",
+        globalEntry: invitedEntry(),
+      }),
+      rowOf({
+        source: "cloud",
+        severity: "needs_action",
+        hostKind: "task.invited",
+      }),
+    ];
+    expect(feedSignalsOfRows(rows, NOW)).toEqual({
+      blocking: 0,
+      failure: 0,
+      done: 0,
+    });
   });
 
   it("counts a done row inside the window, read or not, and not one outside it", () => {

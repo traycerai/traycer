@@ -12,20 +12,44 @@ import {
 } from "@/lib/notifications/notification-display";
 import { isLiveAnnouncedNotification } from "@/lib/notifications/dropped-notification-kinds";
 import {
+  createNotificationRoomEntryMap,
+  NOTIFICATIONS_ARRAY_KEY,
+  type NotificationRoomEntryMap,
+} from "@traycer/protocol/notifications/notification-room";
+import {
+  type NotificationEntry,
+  NOTIFICATION_EVENT_TYPES,
+} from "@traycer/protocol/notifications/notification-entry";
+import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
   type HostNotificationFeedEntry,
 } from "@/stores/notifications/host-notifications-store";
 import { __resetAppLocalNotificationsStoreForTests } from "@/stores/notifications/app-local-notifications-store";
-import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import {
+  cloudNotificationFeedId,
+  useCloudNotificationsStore,
+} from "@/stores/notifications/cloud-notifications-store";
+import {
+  globalFeedId,
   rowFromHostEntry,
+  useAttentionNotificationIds,
+  useMergedNotificationRow,
   useMergedNotificationRows,
+  useRecentNotificationIds,
   type NotificationBellState,
   useMergedNotificationUnreadCount,
   useNotificationBellState,
 } from "@/stores/notifications/merged-notifications";
-import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
+import {
+  __resetNotificationsStoreForTests,
+  useNotificationsStore,
+} from "@/stores/notifications/notifications-store";
+import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
+
+const notificationFeedMode = vi.hoisted(() => ({
+  value: "cloud" as "local" | "cloud",
+}));
 
 vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
   const actual =
@@ -34,7 +58,7 @@ vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
     >();
   return {
     ...actual,
-    useNotificationFeedMode: () => "cloud",
+    useNotificationFeedMode: () => notificationFeedMode.value,
     useNotificationFeedModeSettling: () => false,
   };
 });
@@ -556,7 +580,55 @@ function readCenter() {
   })).result.current;
 }
 
+/** A Notifications-room invitation. `invitationId` names the cloud row. */
+function roomInvited(
+  id: string,
+  invitationId: string | null,
+): NotificationEntry {
+  return {
+    id,
+    createdAt: 10,
+    readAt: null,
+    event: {
+      kind: NOTIFICATION_EVENT_TYPES.INVITED,
+      epicId: "epic-1",
+      actorName: "Ada",
+      invitationId,
+    },
+  };
+}
+
+function seedRoom(entries: ReadonlyArray<NotificationEntry>): void {
+  const document = useNotificationsStore.getState().doc;
+  const notifications = document.getArray<NotificationRoomEntryMap>(
+    NOTIFICATIONS_ARRAY_KEY,
+  );
+  document.transact(() => {
+    for (const entry of entries) {
+      notifications.push([createNotificationRoomEntryMap(entry)]);
+    }
+  });
+}
+
+function holdCloud(
+  entries: ReadonlyArray<HostNotificationFeedEntry>,
+  summary: {
+    readonly totalCount: number;
+    readonly unreadCount: number;
+    readonly attentionCount: number;
+  },
+): void {
+  useCloudNotificationsStore.getState().applySnapshot({
+    rows: entries.map(cloudRow),
+    summary,
+    version: 3,
+  });
+}
+
 function resetStores(): void {
+  notificationFeedMode.value = "cloud";
+  window.localStorage.clear();
+  useNotificationsPopoverStore.getState().resetFilters();
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
   __resetNotificationsStoreForTests();
@@ -699,6 +771,94 @@ describe("the notification center carries agent states only", () => {
       unread: 1,
     });
   });
+
+  it("shows one row when a room invitation and its cloud task.invited row are both held, and the invitation adds nothing beside one agent failure", () => {
+    const invited = taskInvitedEntry("invite-1");
+    const failure = agentFailureEntry(AGENT_ID);
+    holdCloud([failure, invited], {
+      totalCount: 2,
+      unreadCount: 2,
+      attentionCount: attentionCount([failure, invited]),
+    });
+    seedRoom([roomInvited("room-invite", "invite-1")]);
+
+    expect(readCenter()).toEqual({
+      sourceIds: [AGENT_ID, "invite-1"],
+      bell: { kind: "attention", count: 1 },
+      unread: 1,
+    });
+    expect(useNotificationsStore.getState().unreadCount).toBe(0);
+    expect(useNotificationsStore.getState().attentionCount).toBe(0);
+
+    const { result } = renderHook(() => ({
+      attention: useAttentionNotificationIds(),
+      recent: useRecentNotificationIds(),
+      room: useMergedNotificationRow(globalFeedId("room-invite")),
+      shown: useMergedNotificationRow(cloudNotificationFeedId("invite-1")),
+    }));
+    expect(result.current.room).toBeNull();
+    expect(result.current.shown?.readAt).toBeNull();
+    expect(result.current.attention).toEqual([
+      cloudNotificationFeedId(AGENT_ID),
+    ]);
+    expect(result.current.recent).toEqual([
+      cloudNotificationFeedId("invite-1"),
+    ]);
+  });
+
+  it("shows a room invitation as an unread Recent row when its cloud row is not held, and adds nothing to the counts", () => {
+    holdCloud([], { totalCount: 0, unreadCount: 0, attentionCount: 0 });
+    seedRoom([roomInvited("room-invite", "invite-missing")]);
+
+    expect(readCenter()).toEqual({
+      sourceIds: ["room-invite"],
+      bell: { kind: "clear" },
+      unread: 0,
+    });
+    expect(useNotificationsStore.getState().unreadCount).toBe(0);
+    expect(useNotificationsStore.getState().attentionCount).toBe(0);
+
+    const { result } = renderHook(() => ({
+      attention: useAttentionNotificationIds(),
+      recent: useRecentNotificationIds(),
+      row: useMergedNotificationRow(globalFeedId("room-invite")),
+    }));
+    expect(result.current.attention).toEqual([]);
+    expect(result.current.recent).toEqual([globalFeedId("room-invite")]);
+    expect(result.current.row?.readAt).toBeNull();
+  });
+
+  it("shows a room invitation whose invitationId is null while a cloud task.invited row is held", () => {
+    const invited = taskInvitedEntry("invite-1");
+    holdCloud([invited], {
+      totalCount: 1,
+      unreadCount: 1,
+      attentionCount: attentionCount([invited]),
+    });
+    seedRoom([roomInvited("room-invite", null)]);
+
+    expect(readCenter().sourceIds).toHaveLength(2);
+    expect(readCenter().sourceIds).toEqual(
+      expect.arrayContaining(["invite-1", "room-invite"]),
+    );
+    const { result } = renderHook(() =>
+      useMergedNotificationRow(globalFeedId("room-invite")),
+    );
+    expect(result.current?.readAt).toBeNull();
+  });
+
+  it("shows the room invitation in local mode while the cloud store holds the matching row", () => {
+    notificationFeedMode.value = "local";
+    const invited = taskInvitedEntry("invite-1");
+    holdCloud([invited], {
+      totalCount: 1,
+      unreadCount: 1,
+      attentionCount: attentionCount([invited]),
+    });
+    seedRoom([roomInvited("room-invite", "invite-1")]);
+
+    expect(readCenter().sourceIds).toEqual(["room-invite"]);
+  });
 });
 
 describe("live emission shows agent states only", () => {
@@ -763,26 +923,22 @@ describe("live emission shows agent states only", () => {
     expect(toastCalls).toHaveLength(0);
   });
 
-  it("keeps a cloud task invitation in the center and does not announce it", async () => {
+  it("keeps a cloud task invitation in the center, uncounted, and does not announce it", async () => {
     resetStores();
     const invited = taskInvitedEntry("task-invited");
     const row = cloudRow(invited);
     expect(isLiveAnnouncedNotification(invited, row.entryId)).toBe(false);
 
     const rows = [agentFailureEntry(AGENT_ID), invited];
-    useCloudNotificationsStore.getState().applySnapshot({
-      rows: rows.map(cloudRow),
-      summary: {
-        totalCount: rows.length,
-        unreadCount: rows.length,
-        attentionCount: attentionCount(rows),
-      },
-      version: 3,
+    holdCloud(rows, {
+      totalCount: rows.length,
+      unreadCount: rows.length,
+      attentionCount: attentionCount(rows),
     });
     expect(readCenter()).toEqual({
       sourceIds: [AGENT_ID, "task-invited"],
-      bell: { kind: "attention", count: 2 },
-      unread: 2,
+      bell: { kind: "attention", count: 1 },
+      unread: 1,
     });
 
     const fromCloud = displayTarget();

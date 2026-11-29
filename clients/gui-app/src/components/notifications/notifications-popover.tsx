@@ -64,6 +64,8 @@ import {
   useMergedNotificationUnreadCount,
   useMergedNotificationsActions,
   useNotificationCenterHostState,
+  useListedGlobalUnreadCount,
+  useListedNotificationUnreadCount,
   useRecentNotificationIds,
   useShownHostNotificationUnreadCount,
 } from "@/stores/notifications/merged-notifications";
@@ -73,7 +75,6 @@ import {
 } from "@/stores/notifications/cloud-notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useAppLocalNotificationUnreadCount } from "@/stores/notifications/app-local-notifications-store";
-import { useNotificationUnreadCount } from "@/stores/notifications/notifications-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
@@ -329,13 +330,16 @@ export function NotificationsPopover(
   const attentionIds = useWithoutNeedsYouRows(allAttentionIds, needsYouItems);
   const recentIds = useWithoutNeedsYouRows(allRecentIds, needsYouItems);
   const unreadCount = useMergedNotificationUnreadCount();
+  // The Mark-all gate reads what the list shows as unread, invitations
+  // included, never the counts.
+  const listedUnreadCount = useListedNotificationUnreadCount();
   const appLocalUnreadCount = useAppLocalNotificationUnreadCount();
   // The cloud-independent planes, read for the Mark-all gate: the merged
   // count deliberately reads 0 while either summary is null, which must not
   // disable a button whose host/global/app-local legs are fully actionable.
   // The host leg is the same adjusted count the merged count reads.
   const hostUnreadCount = useShownHostNotificationUnreadCount();
-  const globalUnreadCount = useNotificationUnreadCount();
+  const globalUnreadCount = useListedGlobalUnreadCount();
   const actions = useMergedNotificationsActions();
   const [clearAllConfirmOpen, setClearAllConfirmOpen] = useState(false);
   const hostState = useNotificationCenterHostState();
@@ -630,7 +634,7 @@ export function NotificationsPopover(
           onFilterPointerDownOutside={handleFilterPointerDownOutside}
           onMarkAllRead={handleMarkAllRead}
           isMarkAllReadDisabled={isMarkAllReadDisabled({
-            unreadCount,
+            unreadCount: listedUnreadCount,
             loadedHostAttentionCount,
             hostUnreadCount,
             appLocalUnreadCount,

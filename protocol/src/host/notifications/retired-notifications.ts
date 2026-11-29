@@ -40,8 +40,8 @@ const RETIRED_OPERATIONS: ReadonlySet<string> = new Set(
 
 /**
  * Kinds every surface holds and shows without announcing: no toast, no chime,
- * no phone alert (the app-icon count still includes them). Role changes,
- * retired read-only access and task invitations are records for the center.
+ * no phone alert. Role changes, retired read-only access and task invitations
+ * are records for the center.
  */
 export const SILENT_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   "team.role.changed",
@@ -99,4 +99,22 @@ export function isAnnouncedHostNotification(
     !isRetiredHostNotification(entry, cloudEntryId) &&
     !SILENT_KINDS.has(entry.kind)
   );
+}
+
+/**
+ * Kinds the center lists, unread until read, that no count includes: not the
+ * bell's attention or unread number, and not the app icon.
+ */
+export const UNCOUNTED_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] =
+  ["task.invited"];
+
+const UNCOUNTED_KINDS: ReadonlySet<string> = new Set(
+  UNCOUNTED_HOST_NOTIFICATION_KINDS,
+);
+
+/** Whether a visible row counts toward the attention and unread numbers. */
+export function isCountedHostNotification(entry: {
+  readonly kind: string;
+}): boolean {
+  return !UNCOUNTED_KINDS.has(entry.kind);
 }

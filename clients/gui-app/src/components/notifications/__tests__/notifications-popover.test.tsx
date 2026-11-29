@@ -601,6 +601,36 @@ function hostDone(
   });
 }
 
+function cloudTaskInvited(
+  entryId: string,
+  readAt: number | null,
+): HostNotificationsCloudFeedRow {
+  return {
+    entryId,
+    originHostId: mockLocalHostEntry.hostId,
+    coalesceKey: `task.invited:${entryId}`,
+    entry: {
+      id: entryId,
+      updatedAt: 200,
+      readAt,
+      kind: "task.invited",
+      sourceRef: entryId,
+      severity: "needs_action",
+      outcome: "completed",
+      epicId: null,
+      chatId: null,
+      payload: {
+        kind: "task_invited",
+        taskId: "task-1",
+        taskTitle: "Design review",
+        invitationId: entryId,
+        inviterName: "Ada",
+      },
+    },
+    presentation: { epicTitle: null, chatTitle: null },
+  };
+}
+
 function cloudDone(
   entryId: string,
   readAt: number | null,
@@ -3134,6 +3164,64 @@ describe("NotificationsPopover", () => {
     expect(await screen.findByText("Recent activity")).not.toBeNull();
     expect(screen.queryByText("Needs attention")).toBeNull();
     expect(markAllReadButton().disabled).toBe(true);
+  });
+
+  it("keeps Mark all read enabled when an unread room invitation is the only unread row", async () => {
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    openNotificationsStream(
+      reconnectEngine,
+      (callbacks) => {
+        act(() => {
+          seedEntries(callbacks, [
+            {
+              id: "invite-only",
+              createdAt: Date.now(),
+              readAt: null,
+              event: {
+                kind: NOTIFICATION_EVENT_TYPES.INVITED,
+                epicId: "epic-alpha",
+                actorName: "Alice",
+                invitationId: null,
+              },
+            },
+          ]);
+        });
+        return { applyUpdate: () => {}, close: () => {} };
+      },
+      null,
+    );
+    renderRouter(router);
+
+    expect(
+      await screen.findByText("Alice invited you to an epic"),
+    ).toBeTruthy();
+    expect(markAllReadButton().disabled).toBe(false);
+  });
+
+  it("keeps Mark all read enabled when an unread cloud task invitation is the only unread row", async () => {
+    notificationFeedMode.value = "cloud";
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudTaskInvited("invite-1", null)],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+      version: 1,
+    });
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+
+    expect(await screen.findByText("Invited to a task")).toBeTruthy();
+    expect(markAllReadButton().disabled).toBe(false);
   });
 
   it("enables Mark all read on disconnect when a local unread row remains actionable", async () => {

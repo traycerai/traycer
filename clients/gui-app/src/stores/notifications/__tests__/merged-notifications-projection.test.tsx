@@ -384,7 +384,7 @@ function globalEntry(
   };
 }
 
-/** The collaboration row that counts on the bell: a task shared with them. */
+/** A task invitation: listed, and left out of the counts. */
 function invitedEntry(
   id: string,
   createdAt: number,
@@ -606,7 +606,7 @@ describe("merged notification projection (Attention / Recent)", () => {
     ]);
   });
 
-  it("places an unread task invitation in Attention and moves it to Recent once read", () => {
+  it("places an unread task invitation in Recent, and leaves it there once read", () => {
     seedGlobal([
       invitedEntry("invite-unread", 50, null),
       invitedEntry("invite-read", 40, 10),
@@ -616,9 +616,18 @@ describe("merged notification projection (Attention / Recent)", () => {
       useAttentionNotificationIds(),
     );
     const { result: recent } = renderHook(() => useRecentNotificationIds());
+    const { result: unread } = renderHook(() =>
+      useMergedNotificationRow(globalFeedId("invite-unread")),
+    );
 
-    expect(attention.current).toEqual([globalFeedId("invite-unread")]);
-    expect(recent.current).toEqual([globalFeedId("invite-read")]);
+    expect(attention.current).toEqual([]);
+    expect(recent.current).toEqual([
+      globalFeedId("invite-unread"),
+      globalFeedId("invite-read"),
+    ]);
+    expect(unread.current?.readAt).toBeNull();
+    expect(useNotificationsStore.getState().unreadCount).toBe(0);
+    expect(useNotificationsStore.getState().attentionCount).toBe(0);
   });
 
   it("keeps an unread task invitation out of the blocking count: no agent is waiting", () => {
@@ -633,10 +642,7 @@ describe("merged notification projection (Attention / Recent)", () => {
       blocking: useBlockingAttentionCount(),
     }));
 
-    expect(result.current.attention).toEqual([
-      hostFeedId("prompt"),
-      globalFeedId("invite"),
-    ]);
+    expect(result.current.attention).toEqual([hostFeedId("prompt")]);
     expect(result.current.blocking).toBe(1);
   });
 
@@ -1257,7 +1263,7 @@ describe("useNotificationBellState", () => {
     expect(result.current).toEqual({ kind: "attention", count: 150 });
   });
 
-  it("counts an unread task invitation as attention until it is read", () => {
+  it("leaves an unread task invitation out of the bell; a leftover comment is the quiet dot", () => {
     applyHostSnapshot([], { unreadCount: 0, attentionCount: 0 });
     seedGlobal([
       invitedEntry("invite", 20, null),
@@ -1265,16 +1271,15 @@ describe("useNotificationBellState", () => {
     ]);
 
     const { result } = renderHook(() => useNotificationBellState());
-    expect(result.current).toEqual({ kind: "attention", count: 1 });
+    expect(result.current).toEqual({ kind: "quietDot" });
 
     act(() => {
-      useNotificationsStore.getState().markAsRead("invite");
+      useNotificationsStore.getState().markAsRead("comment");
     });
-    // The comment is still unread: activity, not attention.
-    expect(result.current).toEqual({ kind: "quietDot" });
+    expect(result.current).toEqual({ kind: "clear" });
   });
 
-  it("adds an unread task invitation to both partitions' attention in mixed mode", () => {
+  it("leaves an unread task invitation out of both partitions' attention in mixed mode", () => {
     notificationFeedModeRef.value = "cloud";
     try {
       applyHostSnapshot([], { unreadCount: 0, attentionCount: 1 });
@@ -1286,7 +1291,7 @@ describe("useNotificationBellState", () => {
       seedGlobal([invitedEntry("invite", 20, null)]);
 
       const { result } = renderHook(() => useNotificationBellState());
-      expect(result.current).toEqual({ kind: "attention", count: 3 });
+      expect(result.current).toEqual({ kind: "attention", count: 2 });
     } finally {
       notificationFeedModeRef.value = "local";
       useCloudNotificationsStore.getState().reset();

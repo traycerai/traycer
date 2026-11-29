@@ -35,10 +35,12 @@ import {
   globalFeedId,
   useAttentionNotificationIds,
   useMergedNotificationRow,
+  useMergedNotificationRows,
   useMergedNotificationsActions,
   type MergedNotificationRow,
   type MergedNotificationsActions,
 } from "@/stores/notifications/merged-notifications";
+import { resetCloudEntityReadDriver } from "@/lib/notifications/cloud-entity-read-driver";
 import {
   __resetNotificationsStoreForTests,
   useNotificationsStore,
@@ -287,6 +289,56 @@ function hostDone(
       agentName: "Agent",
       taskTitle: "Checkout notifications",
       outcome: "completed",
+    },
+  };
+}
+
+const INVITATION_EPIC_ID = "epic-1";
+
+function cloudTaskInvited(
+  entryId: string,
+  readAt: number | null,
+): HostNotificationsCloudFeedRow {
+  return {
+    entryId,
+    originHostId: "host-cloud",
+    coalesceKey: `task.invited:${entryId}`,
+    entry: {
+      id: entryId,
+      updatedAt: 10,
+      readAt,
+      kind: "task.invited",
+      sourceRef: entryId,
+      severity: "needs_action",
+      outcome: "completed",
+      epicId: INVITATION_EPIC_ID,
+      chatId: null,
+      payload: {
+        kind: "task_invited",
+        taskId: "task-1",
+        taskTitle: "Design review",
+        invitationId: entryId,
+        inviterName: "Ada",
+      },
+    },
+    presentation: { epicTitle: null, chatTitle: null },
+  };
+}
+
+function roomInvitation(
+  id: string,
+  invitationId: string,
+  readAt: number | null,
+): NotificationEntry {
+  return {
+    id,
+    createdAt: 10,
+    readAt,
+    event: {
+      kind: NOTIFICATION_EVENT_TYPES.INVITED,
+      epicId: INVITATION_EPIC_ID,
+      actorName: "Ada",
+      invitationId,
     },
   };
 }
@@ -2163,5 +2215,317 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
         "connected",
       );
     });
+  });
+});
+
+describe("an invitation's two copies stay one notice", () => {
+  const INVITE_ID = "invite-1";
+  const ROOM_ID = "room-invite";
+
+  beforeEach(() => {
+    hostRequestMock.mockReset();
+    hostRequestMock.mockImplementation(defaultHostRequest);
+    hostBindingState.current = null;
+    notificationFeedMode.value = "cloud";
+    notificationFeedModeSettling.value = false;
+    signInForActions();
+    __resetNotificationsStoreForTests();
+    __resetHostNotificationsStoreForTests();
+    useCloudNotificationsStore.getState().reset();
+    useCloudNotificationsStore.setState({ accountId: "user-actions" });
+    __resetAppLocalNotificationsStoreForTests();
+    bindHostClient();
+    resetCloudEntityReadDriver();
+  });
+
+  afterEach(() => {
+    resetCloudEntityReadDriver();
+    cleanup();
+    useAuthStore.getState().setSignedOut();
+  });
+
+  function holdCloud(readAt: number | null, version: number): void {
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudTaskInvited(INVITE_ID, readAt)],
+      summary: {
+        totalCount: 1,
+        unreadCount: readAt === null ? 1 : 0,
+        attentionCount: readAt === null ? 1 : 0,
+      },
+      version,
+    });
+  }
+
+  function markReadCalls(): ReadonlyArray<readonly [string, unknown]> {
+    return hostRequestMock.mock.calls.filter(
+      (call) => call[0] === "host.notifications.cloudFeed.markRead",
+    );
+  }
+
+  function roomReadAt(): number | null {
+    const entry = useNotificationsStore
+      .getState()
+      .entries.find((candidate) => candidate.id === ROOM_ID);
+    return entry === undefined ? null : entry.readAt;
+  }
+
+  function cloudReadAt(): number | null {
+    const row =
+      useCloudNotificationsStore.getState().rows[
+        cloudNotificationFeedId(INVITE_ID)
+      ];
+    return row === undefined ? null : row.entry.readAt;
+  }
+
+  it("reading the cloud row reads the room invitation", async () => {
+    holdCloud(null, 10);
+    seedGlobal([roomInvitation(ROOM_ID, INVITE_ID, null)]);
+    const { result } = renderHook(
+      () => ({
+        actions: useMergedNotificationsActions(),
+        row: useMergedNotificationRow(cloudNotificationFeedId(INVITE_ID)),
+      }),
+      { wrapper: createWrapper() },
+    );
+    const row = result.current.row;
+    if (row === null) throw new Error("expected cloud row");
+
+    act(() => {
+      result.current.actions.markAsRead(row);
+    });
+
+    expect(roomReadAt()).toBeTypeOf("number");
+    await waitFor(() => {
+      expect(markReadCalls()).toEqual([
+        ["host.notifications.cloudFeed.markRead", { entryId: INVITE_ID }],
+      ]);
+    });
+    expect(cloudReadAt()).toBeTypeOf("number");
+  });
+
+  it("reading the epic marks the unread cloud invitation and its room twin", async () => {
+    holdCloud(null, 10);
+    seedGlobal([roomInvitation(ROOM_ID, INVITE_ID, null)]);
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.markEntityAsRead("host-cloud", {
+        epicId: INVITATION_EPIC_ID,
+      });
+    });
+
+    await waitFor(() => {
+      expect(markReadCalls()).toEqual([
+        ["host.notifications.cloudFeed.markRead", { entryId: INVITE_ID }],
+      ]);
+    });
+    expect(roomReadAt()).toBeTypeOf("number");
+  });
+
+  it("reading the room invitation sends the cloud mark-read while its twin is held and unread", async () => {
+    holdCloud(null, 10);
+    seedGlobal([roomInvitation(ROOM_ID, INVITE_ID, null)]);
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.markAsRead(globalFeedId(ROOM_ID));
+    });
+
+    expect(roomReadAt()).toBeTypeOf("number");
+    await waitFor(() => {
+      expect(markReadCalls()).toEqual([
+        ["host.notifications.cloudFeed.markRead", { entryId: INVITE_ID }],
+      ]);
+    });
+    expect(cloudReadAt()).toBeTypeOf("number");
+  });
+
+  it("clearing the cloud row removes the room twin, so it stays gone once the cloud row is gone", async () => {
+    holdCloud(null, 10);
+    seedGlobal([roomInvitation(ROOM_ID, INVITE_ID, null)]);
+    const { result } = renderHook(
+      () => ({
+        actions: useMergedNotificationsActions(),
+        row: useMergedNotificationRow(cloudNotificationFeedId(INVITE_ID)),
+      }),
+      { wrapper: createWrapper() },
+    );
+    const row = result.current.row;
+    if (row === null) throw new Error("expected cloud row");
+
+    act(() => {
+      result.current.actions.clear(row);
+    });
+
+    expect(
+      useNotificationsStore
+        .getState()
+        .entries.some((entry) => entry.id === ROOM_ID),
+    ).toBe(false);
+    await waitFor(() => {
+      expect(hostRequestMock).toHaveBeenCalledWith(
+        "host.notifications.cloudFeed.clear",
+        { entryId: INVITE_ID },
+      );
+    });
+
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [],
+        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+        version: 11,
+      });
+    });
+
+    expect(
+      useNotificationsStore
+        .getState()
+        .entries.some((entry) => entry.id === ROOM_ID),
+    ).toBe(false);
+    const { result: rows } = renderHook(() => useMergedNotificationRows());
+    expect(rows.current.map((shown) => shown.sourceId)).toEqual([]);
+  });
+
+  it("reconciles a read room invitation onto its unread cloud row once, and a later unread snapshot does not send it again", async () => {
+    let release: (answer: unknown) => void = () => undefined;
+    hostRequestMock.mockImplementation((method: string) => {
+      if (method !== "host.notifications.cloudFeed.markRead") {
+        return defaultHostRequest(method);
+      }
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    });
+    holdCloud(null, 10);
+    seedGlobal([roomInvitation(ROOM_ID, INVITE_ID, 40)]);
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.reconcileInvitationReads();
+    });
+
+    expect(cloudReadAt()).toBeTypeOf("number");
+    await waitFor(() => {
+      expect(markReadCalls()).toEqual([
+        ["host.notifications.cloudFeed.markRead", { entryId: INVITE_ID }],
+      ]);
+    });
+    expect(
+      Object.hasOwn(
+        useCloudNotificationsStore.getState().entityReadRetries,
+        INVITE_ID,
+      ),
+    ).toBe(true);
+
+    act(() => {
+      holdCloud(null, 11);
+      result.current.reconcileInvitationReads();
+    });
+    expect(markReadCalls()).toHaveLength(1);
+
+    await act(async () => {
+      release({ status: "applied", version: 12 });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(
+        useCloudNotificationsStore
+          .getState()
+          .entityReadSucceeded.has(INVITE_ID),
+      ).toBe(true);
+    });
+    expect(
+      Object.hasOwn(
+        useCloudNotificationsStore.getState().entityReadRetries,
+        INVITE_ID,
+      ),
+    ).toBe(false);
+
+    act(() => {
+      holdCloud(null, 13);
+      result.current.reconcileInvitationReads();
+    });
+    expect(markReadCalls()).toHaveLength(1);
+  });
+
+  it("reconciles a read cloud row onto its unread room invitation and sends nothing", () => {
+    holdCloud(50, 10);
+    seedGlobal([roomInvitation(ROOM_ID, INVITE_ID, null)]);
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.reconcileInvitationReads();
+    });
+
+    const readAt = roomReadAt();
+    expect(readAt).toBeTypeOf("number");
+    act(() => {
+      result.current.reconcileInvitationReads();
+    });
+    expect(roomReadAt()).toBe(readAt);
+    expect(markReadCalls()).toEqual([]);
+  });
+
+  it("reconciles nothing in local mode", () => {
+    notificationFeedMode.value = "local";
+    holdCloud(null, 10);
+    seedGlobal([roomInvitation(ROOM_ID, INVITE_ID, 40)]);
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.reconcileInvitationReads();
+    });
+
+    expect(cloudReadAt()).toBeNull();
+    expect(roomReadAt()).toBe(40);
+    expect(markReadCalls()).toEqual([]);
+  });
+
+  it("reconciles nothing before a cloud snapshot has landed", () => {
+    useCloudNotificationsStore.getState().seedFromReplica({
+      accountId: "user-actions",
+      rows: [cloudTaskInvited(INVITE_ID, null)],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+    });
+    seedGlobal([roomInvitation(ROOM_ID, INVITE_ID, 40)]);
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.reconcileInvitationReads();
+    });
+
+    expect(useCloudNotificationsStore.getState().hasSnapshot).toBe(false);
+    expect(cloudReadAt()).toBeNull();
+    expect(roomReadAt()).toBe(40);
+    expect(markReadCalls()).toEqual([]);
+  });
+
+  it("reconciles nothing while the cloud feed mode is settling", () => {
+    notificationFeedModeSettling.value = true;
+    holdCloud(null, 10);
+    seedGlobal([roomInvitation(ROOM_ID, INVITE_ID, 40)]);
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.reconcileInvitationReads();
+    });
+
+    expect(cloudReadAt()).toBeNull();
+    expect(roomReadAt()).toBe(40);
+    expect(markReadCalls()).toEqual([]);
   });
 });

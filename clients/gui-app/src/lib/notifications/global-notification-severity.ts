@@ -7,11 +7,9 @@ import {
 
 /**
  * The severity of a Notifications-room (collaboration) event. Being given a
- * task is the one collaboration event the person has to learn about to act
- * on - nothing else tells them the task exists - so an invitation is
- * attention-grade and counts on the bell like a host prompt does. Every other
- * collaboration event is news about a task they already have, and stays
- * informational: a quiet dot and a row in Recent.
+ * task is the one collaboration event the person has to act on, as its
+ * `task.invited` cloud row is. Every other collaboration event is news about a
+ * task they already have, and stays informational.
  */
 export function severityForGlobalEvent(
   event: NotificationEvent,
@@ -21,7 +19,7 @@ export function severityForGlobalEvent(
     : "info";
 }
 
-/** Whether a room entry counts toward the bell's attention count. */
+/** Whether a room entry the count gate admits counts toward attention. */
 export function isUnreadGlobalAttention(entry: NotificationEntry): boolean {
   return (
     entry.readAt === null &&
