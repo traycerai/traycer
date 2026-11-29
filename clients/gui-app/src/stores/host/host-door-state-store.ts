@@ -66,6 +66,14 @@ export function hostDoorStateFor(hostId: string): HostDoorState | null {
   return useHostDoorStateStore.getState().byHost.get(hostId) ?? null;
 }
 
+/**
+ * `hostId`'s door says nobody is signed in on it: the one state that refuses
+ * for good while its session keeps redialing.
+ */
+export function hostNobodySignedIn(hostId: string): boolean {
+  return hostDoorStateFor(hostId)?.kind === "nobody-signed-in";
+}
+
 export function useHostDoorState(hostId: string | null): HostDoorState | null {
   return useHostDoorStateStore((state) =>
     hostId === null ? null : (state.byHost.get(hostId) ?? null),

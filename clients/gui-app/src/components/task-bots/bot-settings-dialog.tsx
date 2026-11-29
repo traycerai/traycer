@@ -77,6 +77,7 @@ import { authoritativeOrFallbackSeedSource } from "@/lib/composer/composer-seed-
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import type { HostRpcRegistry } from "@/lib/host";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { epicMutationKeys } from "@/lib/query-keys";
 import {
   MASCOT_DEFAULT_COLORS,
@@ -355,6 +356,7 @@ function BotSettingsForm(props: {
           onChange={setMascot}
         />
         <MemoryField
+          hostId={hostId}
           memory={memory}
           botName={shownName}
           disabled={ownLocked || !memorySupported}
@@ -522,6 +524,8 @@ function useMemoryDraft(saved: string | null | undefined): MemoryDraft {
  * until its read answers, and says the host's cap before Save would.
  */
 function MemoryField(props: {
+  /** The host the memory is read from. */
+  readonly hostId: string;
   readonly memory: MemoryDraft;
   readonly botName: string;
   readonly disabled: boolean;
@@ -556,7 +560,10 @@ function MemoryField(props: {
       {read.isError ? (
         <MemoryLoadError
           fetching={read.isFetching}
-          onRetry={() => void read.refetch()}
+          onRetry={() => {
+            redialHostForRetry(props.hostId);
+            void read.refetch();
+          }}
         />
       ) : null}
       <FieldCaption>

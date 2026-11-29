@@ -170,26 +170,29 @@ export function openInBotsPaneOnLeft(
 }
 
 /**
- * Open `node` as a tab in the task's bots pane, or where the canvas places a
- * new tab when the task has none. An id already open anywhere is focused
- * where it is.
+ * Open `node` as a tab in the task's bots pane, creating that pane on the
+ * left when the task has none. An id already open anywhere is focused where
+ * it is. Mints the task's view tab when it has none, and shows it when it is
+ * closed.
  */
 export function openInBotsPane(taskId: string, node: EpicCanvasTileRef): void {
-  const store = useEpicCanvasStore.getState();
-  const tabId = store.resolveTabIdForEpic(taskId);
-  const canvas = tabId === null ? undefined : store.canvasByTabId[tabId];
+  const tabId = useEpicCanvasStore
+    .getState()
+    .resolveTargetTabForEpic(taskId, undefined);
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   const botsPane =
     canvas === undefined ? null : findPaneByRole(canvas.root, "bots");
+  if (botsPane === null) {
+    openInBotsPaneOnLeft(taskId, node);
+    return;
+  }
   openTileWithNavigation(
     {
       node,
-      target: { epicId: taskId },
+      target: { tabId },
       gesture: "explicit",
       modifiers: null,
-      placement:
-        botsPane === null
-          ? null
-          : { kind: "tab", paneId: botsPane.id, index: null },
+      placement: { kind: "tab", paneId: botsPane.id, index: null },
       dedupe: true,
       source: "direct_ui",
     },

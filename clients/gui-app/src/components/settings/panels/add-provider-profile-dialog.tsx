@@ -23,6 +23,7 @@ import {
   type ProviderProfileAccentColor,
 } from "@traycer/protocol/host/provider-schemas";
 import type { HostRpcRegistry } from "@/lib/host";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { ProviderProfileCard } from "@/components/providers/provider-profile-card";
 import { AccentDot } from "@/components/providers/accent-dot";
 import {
@@ -194,18 +195,13 @@ export function AddProviderProfileDialog(
   props: AddProviderProfileDialogProps,
 ): ReactNode {
   return (
-    <ProviderProfileSignInDialog
-      {...props}
-      switchSourceProfileId={null}
-      onSwitchProfileChosen={null}
-    />
+    <ProviderProfileSignInDialog {...props} switchSourceProfileId={null} />
   );
 }
 
 export function SwitchAccountSignInDialog(
   props: AddProviderProfileDialogProps & {
     readonly switchSourceProfileId: string;
-    readonly onSwitchProfileChosen: (profile: ProviderProfile) => void;
   },
 ): ReactNode {
   return <ProviderProfileSignInDialog {...props} />;
@@ -222,17 +218,17 @@ function ProviderProfileSignInDialog({
   target,
   targetResult,
   switchSourceProfileId,
-  onSwitchProfileChosen,
 }: AddProviderProfileDialogProps & {
   readonly switchSourceProfileId: string | null;
-  readonly onSwitchProfileChosen: ((profile: ProviderProfile) => void) | null;
 }): ReactNode {
   const openLink = useOpenLink();
   // Every entry point gates on the target host already; this is the floor
   // under all of them, so no sign-in ever starts on a sandbox.
-  const credentialRefusal = useHostCredentialRefusal(
-    client === null ? null : client.getActiveHostId(),
-  );
+  const signInHostId = client === null ? null : client.getActiveHostId();
+  const credentialRefusal = useHostCredentialRefusal(signInHostId);
+  const redialSignInHost = (): void => {
+    if (signInHostId !== null) redialHostForRetry(signInHostId);
+  };
   const supportsShareSkillsAndPlugins =
     PROVIDER_SHARES_SKILLS_AND_PLUGINS[state.providerId];
   const [shareSkillsAndPlugins, setShareSkillsAndPlugins] = useState(
@@ -343,7 +339,6 @@ function ProviderProfileSignInDialog({
   const complete = (profile: ProviderProfile): void => {
     onFailedAttempt(null);
     onProfileCreated(profile.profileId);
-    onSwitchProfileChosen?.(profile);
     onOpenChange(false);
   };
 
@@ -536,7 +531,10 @@ function ProviderProfileSignInDialog({
                 void openLink(url, "auth", null);
               }}
               onCancel={() => close(false)}
-              onRetryLogin={linkAccount}
+              onRetryLogin={() => {
+                redialSignInHost();
+                linkAccount();
+              }}
               onRetryFinalize={retryFinalize}
             />
           </div>
@@ -582,7 +580,10 @@ function ProviderProfileSignInDialog({
           onUse={complete}
           onSignInWithAnother={linkAccount}
           listRereadPending={flow.listRereadPending}
-          onRetryListRead={flow.retryListRead}
+          onRetryListRead={() => {
+            redialSignInHost();
+            flow.retryListRead();
+          }}
           onDone={() => {
             onFailedAttempt(null);
             onOpenChange(false);

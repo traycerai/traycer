@@ -12,12 +12,8 @@ import {
 } from "@/lib/bots-in-tasks";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
-import {
-  needsYouItemChatId,
-  needsYouItemEpicId,
-  type NeedsYouItem,
-  type NeedsYouReason,
-} from "@/stores/notifications/needs-you-items";
+import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
+import type { NeedsYouPrompt } from "@/stores/task-bots/needs-you-prompts";
 
 /** One chat of a task, from the open task's store or its record list. */
 export interface TaskChatRow {
@@ -91,15 +87,14 @@ export function taskChatRowOf(chat: ChatProjection): TaskChatRow {
 
 /** Each chat of the task with a prompt waiting on the person, and why. */
 export function needsYouByChat(
-  items: ReadonlyArray<NeedsYouItem>,
+  prompts: ReadonlyArray<NeedsYouPrompt>,
   taskId: string,
 ): ReadonlyMap<string, NeedsYouReason> {
   const byChat = new Map<string, NeedsYouReason>();
-  for (const item of items) {
-    if (needsYouItemEpicId(item) !== taskId) continue;
-    const chatId = needsYouItemChatId(item);
-    if (chatId === null || byChat.has(chatId)) continue;
-    byChat.set(chatId, item.reason);
+  for (const prompt of prompts) {
+    if (prompt.epicId !== taskId) continue;
+    if (prompt.chatId === null || byChat.has(prompt.chatId)) continue;
+    byChat.set(prompt.chatId, prompt.reason);
   }
   return byChat;
 }

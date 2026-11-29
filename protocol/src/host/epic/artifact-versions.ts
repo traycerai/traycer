@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { artifactObjectRefSchema } from "@traycer/protocol/persistence/epic/artifacts";
+import { htmlArtifactVersionSelectionSchema } from "@traycer/protocol/host/epic/html-artifact-versions";
 
 const hashSchema = lazySchema(() => z.string().regex(/^[a-f0-9]{64}$/u));
 
@@ -217,7 +219,7 @@ export type DeletedArtifactsListRequest = z.infer<
   typeof deletedArtifactsListRequestSchema
 >;
 
-export const deletedArtifactEntrySchema = lazySchema(() =>
+export const deletedArtifactEntrySchemaV10 = lazySchema(() =>
   z.object({
     artifactId: z.string().min(1),
     title: z.string().nullable(),
@@ -228,7 +230,29 @@ export const deletedArtifactEntrySchema = lazySchema(() =>
     unrestorable: z.enum(["missing_scalars", "missing_blob"]).nullable(),
   }),
 );
+
+/**
+ * `@1.1` names the deleted artifact's kind. A host answering at 1.1 sends it
+ * for every HTML, canvas and file entry, which it lists from their
+ * tombstones: such an entry has no version count or observation, and a
+ * canvas is never restorable. In a 1.1 answer an entry without a kind is a
+ * markdown artifact's; a 1.0 host names no kind on any entry, its HTML,
+ * canvas and file entries included.
+ */
+export const deletedArtifactEntrySchema = lazySchema(() =>
+  deletedArtifactEntrySchemaV10.extend({
+    kind: z
+      .enum(["spec", "ticket", "story", "review", "html", "canvas", "file"])
+      .optional(),
+  }),
+);
 export type DeletedArtifactEntry = z.infer<typeof deletedArtifactEntrySchema>;
+
+export const deletedArtifactsListResponseSchemaV10 = lazySchema(() =>
+  z.object({
+    entries: z.array(deletedArtifactEntrySchemaV10),
+  }),
+);
 
 export const deletedArtifactsListResponseSchema = lazySchema(() =>
   z.object({
@@ -237,6 +261,46 @@ export const deletedArtifactsListResponseSchema = lazySchema(() =>
 );
 export type DeletedArtifactsListResponse = z.infer<
   typeof deletedArtifactsListResponseSchema
+>;
+
+export const deletedArtifactsReadRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    artifactId: z.string().min(1),
+  }),
+);
+export type DeletedArtifactsReadRequest = z.infer<
+  typeof deletedArtifactsReadRequestSchema
+>;
+
+/**
+ * What a deleted HTML or file artifact held when it was deleted, from its
+ * tombstone: an HTML artifact's manifest as the HTML version viewer takes
+ * it, or a file's one object. The bytes are read by sha as for any version.
+ * `unavailable` for an artifact that is not deleted, a kind with no such
+ * preview (markdown, which has its versions, and canvas), or a tombstone
+ * that names no bytes.
+ */
+export const deletedArtifactsReadResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("html"),
+      version: htmlArtifactVersionSelectionSchema,
+    }),
+    z.object({
+      kind: z.literal("file"),
+      /** The file's name without its extension, as a live file's tile shows it. */
+      name: z.string(),
+      object: artifactObjectRefSchema.omit({ status: true }),
+    }),
+    z.object({
+      kind: z.literal("unavailable"),
+      reason: z.enum(["not_deleted", "unsupported_kind", "missing_blob"]),
+    }),
+  ]),
+);
+export type DeletedArtifactsReadResponse = z.infer<
+  typeof deletedArtifactsReadResponseSchema
 >;
 
 export const deletedArtifactsReviveRequestSchema = lazySchema(() =>
@@ -248,6 +312,45 @@ export const deletedArtifactsReviveRequestSchema = lazySchema(() =>
 export type DeletedArtifactsReviveRequest = z.infer<
   typeof deletedArtifactsReviveRequestSchema
 >;
+
+/**
+ * How a host words a restore it refused, as the message of an `RPC_ERROR`:
+ * this prefix and one of these reasons. A precondition the artifact or its
+ * tombstone does not meet; asking again gives the same answer until that
+ * changes.
+ */
+export const ARTIFACT_RESTORE_PRECONDITION_PREFIX =
+  "Artifact restore precondition failed: ";
+export const ARTIFACT_RESTORE_PRECONDITION_REASONS = [
+  "target-not-found",
+  "missing-blob",
+  "artifact-not-live",
+  "kind-mismatch",
+  "body-unavailable",
+  "missing-images",
+  "artifact-not-deleted",
+  "artifact-already-live",
+  "missing-scalars",
+] as const;
+export type ArtifactRestorePreconditionReason =
+  (typeof ARTIFACT_RESTORE_PRECONDITION_REASONS)[number];
+
+/**
+ * How a host words a revive of a deleted HTML or file artifact that wrote
+ * nothing and could not be decided now, as the message of an `RPC_ERROR`:
+ * this prefix and one of these reasons. Asking again may succeed.
+ */
+export const ARTIFACT_REVIVE_RETRYABLE_PREFIX =
+  "Artifact revive could not complete now: ";
+export const ARTIFACT_REVIVE_RETRYABLE_REASONS = [
+  "files-plane-unavailable",
+  "no-credential",
+  "cloud-unreachable",
+  "room-unavailable",
+  "tombstone-changed",
+] as const;
+export type ArtifactReviveRetryableReason =
+  (typeof ARTIFACT_REVIVE_RETRYABLE_REASONS)[number];
 
 export const deletedArtifactsReviveResponseSchema = lazySchema(() =>
   z.object({

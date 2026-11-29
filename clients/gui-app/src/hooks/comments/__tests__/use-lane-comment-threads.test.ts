@@ -39,7 +39,7 @@ describe("commentThreadsShouldPoll", () => {
   });
 
   it("polls at a drop instant of 0, which is a real epoch value and not 'no drop'", () => {
-    // The same `0`-is-not-null trap the resolver's `pollUpdatedAt` documents,
+    // The same `0`-is-not-null trap the resolver's `pollRequestedAt` documents,
     // on the other input. A truthiness check here would read epoch as "the
     // lane is up" and never poll.
     expect(commentThreadsShouldPoll(0)).toBe(true);
@@ -95,7 +95,7 @@ describe("resolveArtifactCommentThreads", () => {
       laneThreads,
       pollThreads: [threadFixture("poll-thread")],
       laneDroppedAt: null,
-      pollUpdatedAt: BEFORE_DROP,
+      pollRequestedAt: BEFORE_DROP,
     });
     expect(result).toEqual({ threads: laneThreads, source: "state-lane" });
   });
@@ -105,7 +105,7 @@ describe("resolveArtifactCommentThreads", () => {
       laneThreads: [],
       pollThreads: [threadFixture("poll-thread")],
       laneDroppedAt: null,
-      pollUpdatedAt: BEFORE_DROP,
+      pollRequestedAt: BEFORE_DROP,
     });
     expect(result).toEqual({ threads: [], source: "state-lane" });
   });
@@ -116,7 +116,7 @@ describe("resolveArtifactCommentThreads", () => {
       laneThreads: null,
       pollThreads,
       laneDroppedAt: null,
-      pollUpdatedAt: BEFORE_DROP,
+      pollRequestedAt: BEFORE_DROP,
     });
     expect(result).toEqual({ threads: pollThreads, source: "poll" });
   });
@@ -126,7 +126,7 @@ describe("resolveArtifactCommentThreads", () => {
       laneThreads: null,
       pollThreads: [],
       laneDroppedAt: null,
-      pollUpdatedAt: BEFORE_DROP,
+      pollRequestedAt: BEFORE_DROP,
     });
     expect(result).toEqual({ threads: [], source: "poll" });
   });
@@ -136,7 +136,7 @@ describe("resolveArtifactCommentThreads", () => {
       laneThreads: null,
       pollThreads: null,
       laneDroppedAt: null,
-      pollUpdatedAt: null,
+      pollRequestedAt: null,
     });
     expect(result).toEqual({ threads: null, source: null });
   });
@@ -155,7 +155,7 @@ describe("resolveArtifactCommentThreads", () => {
       laneThreads,
       pollThreads,
       laneDroppedAt: DROPPED_AT,
-      pollUpdatedAt: AFTER_DROP,
+      pollRequestedAt: AFTER_DROP,
     });
     expect(result).toEqual({ threads: pollThreads, source: "poll" });
   });
@@ -185,7 +185,7 @@ describe("resolveArtifactCommentThreads", () => {
       laneThreads,
       pollThreads,
       laneDroppedAt: DROPPED_AT,
-      pollUpdatedAt: BEFORE_DROP,
+      pollRequestedAt: BEFORE_DROP,
     });
     expect(result).toEqual({ threads: laneThreads, source: "state-lane" });
     expect(
@@ -199,7 +199,7 @@ describe("resolveArtifactCommentThreads", () => {
       laneThreads,
       pollThreads: [threadFixture("poll-thread")],
       laneDroppedAt: DROPPED_AT,
-      pollUpdatedAt: DROPPED_AT,
+      pollRequestedAt: DROPPED_AT,
     });
     expect(result).toEqual({ threads: laneThreads, source: "state-lane" });
   });
@@ -209,11 +209,11 @@ describe("resolveArtifactCommentThreads", () => {
     const result = resolveArtifactCommentThreads({
       laneThreads,
       // A cold cache still carries rows in the real world only via `null`;
-      // this pins the `pollUpdatedAt: null` branch specifically, which is what
+      // this pins the `pollRequestedAt: null` branch specifically, which is what
       // TanStack's `dataUpdatedAt === 0` sentinel maps to at the call sites.
       pollThreads: [threadFixture("poll-thread")],
       laneDroppedAt: DROPPED_AT,
-      pollUpdatedAt: null,
+      pollRequestedAt: null,
     });
     expect(result).toEqual({ threads: laneThreads, source: "state-lane" });
   });
@@ -224,7 +224,7 @@ describe("resolveArtifactCommentThreads", () => {
       laneThreads,
       pollThreads: null,
       laneDroppedAt: DROPPED_AT,
-      pollUpdatedAt: null,
+      pollRequestedAt: null,
     });
     expect(result).toEqual({ threads: laneThreads, source: "state-lane" });
     // Explicitly not null: retention across a flaky connection is a
@@ -243,7 +243,7 @@ describe("resolveArtifactCommentThreads", () => {
       laneThreads: [],
       pollThreads: null,
       laneDroppedAt: DROPPED_AT,
-      pollUpdatedAt: null,
+      pollRequestedAt: null,
     });
     expect(result.threads).toEqual([]);
     expect(result.threads).not.toBeNull();
@@ -257,7 +257,7 @@ describe("resolveArtifactCommentThreads", () => {
       laneThreads,
       pollThreads,
       laneDroppedAt: null,
-      pollUpdatedAt: AFTER_DROP,
+      pollRequestedAt: AFTER_DROP,
     });
     expect(result).toEqual({ threads: laneThreads, source: "state-lane" });
   });
@@ -272,7 +272,7 @@ describe("resolveArtifactCommentThreads", () => {
       // so an ancient poll is still the only answer and must win. A poll arm
       // gated on freshness alone would return unknown here and blank the
       // sidebar on every legacy connection.
-      pollUpdatedAt: BEFORE_DROP,
+      pollRequestedAt: BEFORE_DROP,
     });
     expect(result).toEqual({ threads: pollThreads, source: "poll" });
   });

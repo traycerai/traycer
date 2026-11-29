@@ -1,4 +1,5 @@
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
+import type { FileArtifactVersion } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { readTabStripLayout } from "@/stores/tabs/store";
 import { captureHeaderLocation } from "@/lib/tab-recovery/header-layout";
 import {
@@ -81,6 +82,7 @@ import {
   dropOnTabStrip,
   openBlankTabInPane as openBlankTabInPaneCanvas,
   ensureEmptyCanvasPane,
+  withoutSeededOpener,
   openTile,
   openTileInSidePane,
   openTileInBotsPane,
@@ -109,6 +111,7 @@ import {
   rebindPendingBrowserTile,
   updateBrowserTileViewportPreset,
   updateHtmlArtifactVersion,
+  updateFileArtifactVersion,
   updateCommGraphTileCamera,
   updateCommGraphTileOfficeCamera,
   updateCommGraphTileView,
@@ -365,17 +368,6 @@ export interface EpicCanvasStore {
   readonly mobileSecondaryTileByTabId: Readonly<
     Record<string, MobileSecondaryTile | undefined>
   >;
-  /**
-   * The empty opener pane this session seeded for a tab that had no layout,
-   * per tab. A landing may still fill that pane once the task's records
-   * arrive; an empty pane from anywhere else (a closed last tile, a restored
-   * layout) is one the person left empty. Session-only (not in `partialize`),
-   * so a restored empty pane is never read as seeded, and removed for good by
-   * `retireSeededOpenerPane`.
-   */
-  readonly seededOpenerPaneIdByTabId: Readonly<
-    Record<string, string | undefined>
-  >;
   readonly pendingCreateArtifactIds: ReadonlySet<string>;
   /**
    * Terminal pending-create identities, keyed by canonical
@@ -616,9 +608,9 @@ export interface EpicCanvasStore {
     ref: EpicCanvasTileRef,
     options: PaneTileOpenOptionsFromSource,
   ) => NestedFocusTarget | null;
-  /** Create an empty root pane when no saved layout exists. */
+  /** Create the seeded opener pane when no saved layout exists. */
   ensureEmptyPaneInTab: (tabId: string) => void;
-  /** Stop treating a tab's seeded opener pane as an unanswered landing. */
+  /** Stop treating a tab's seeded opener pane as an unanswered landing, for good. */
   retireSeededOpenerPane: (tabId: string) => void;
   /** Open the pane picker, reusing any blank tab in a populated pane. */
   openBlankTabInPane: (tabId: string, paneId: string) => void;
@@ -655,6 +647,11 @@ export interface EpicCanvasStore {
     tabId: string,
     tileInstanceId: string,
     selection: HtmlArtifactVersionSelection | null,
+  ) => void;
+  updateFileArtifactVersionInTab: (
+    tabId: string,
+    tileInstanceId: string,
+    version: FileArtifactVersion | null,
   ) => void;
   updateBrowserTileViewportPresetInTab: (
     tabId: string,
@@ -1593,7 +1590,6 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         artifactTreeByEpicId: EMPTY_TREES,
         selfDeletedArtifactIds: new Set<string>(),
         mobileSecondaryTileByTabId: {},
-        seededOpenerPaneIdByTabId: {},
         pendingCreateArtifactIds: new Set<string>(),
         pendingCreateTerminalIdentities: new Set<string>(),
         preAckRootCreatesByEpic: {},
@@ -2345,39 +2341,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         ensureEmptyPaneInTab: (tabId) => {
-          set((state) => {
-            const updated = updateTabCanvas(
-              state,
-              tabId,
-              ensureEmptyCanvasPane,
-            );
-            const seeded = updated.canvasByTabId?.[tabId]?.activePaneId;
-            if (updated === state || seeded === undefined || seeded === null) {
-              return updated;
-            }
-            return {
-              ...updated,
-              seededOpenerPaneIdByTabId: {
-                ...state.seededOpenerPaneIdByTabId,
-                [tabId]: seeded,
-              },
-            };
-          });
+          set((state) => updateTabCanvas(state, tabId, ensureEmptyCanvasPane));
         },
 
         retireSeededOpenerPane: (tabId) => {
-          set((state) => {
-            if (state.seededOpenerPaneIdByTabId[tabId] === undefined) {
-              return state;
-            }
-            return {
-              seededOpenerPaneIdByTabId: Object.fromEntries(
-                Object.entries(state.seededOpenerPaneIdByTabId).filter(
-                  ([seededTabId]) => seededTabId !== tabId,
-                ),
-              ),
-            };
-          });
+          set((state) => updateTabCanvas(state, tabId, withoutSeededOpener));
         },
 
         openBlankTabInPane: (tabId, paneId) => {
@@ -2442,6 +2410,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           set((state) =>
             updateTabCanvas(state, tabId, (canvas) =>
               updateHtmlArtifactVersion(canvas, tileInstanceId, selection),
+            ),
+          );
+        },
+
+        updateFileArtifactVersionInTab: (tabId, tileInstanceId, version) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              updateFileArtifactVersion(canvas, tileInstanceId, version),
             ),
           );
         },

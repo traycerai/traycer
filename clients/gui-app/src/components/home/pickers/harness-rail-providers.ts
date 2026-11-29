@@ -82,20 +82,15 @@ export function railEntryKey(harnessId: GuiHarnessId): string {
  * Resolves which profile is "active" for a harness whose account dropdown is
  * drawn: the reducer's browsed `activeProfileId` if it belongs to this
  * harness, else the composer's already-committed `selectedProfileId` if the
- * list resolves it (`resolveProfilePin`: its row, a row it is an alias of,
- * the record's row that is the Terminal login, or an account a person
- * removed), else the harness's first selectable profile (typically its
- * ambient row). A removed pin always draws it, so choosing a model keeps that pin. Returns `null`
- * outright
- * when the account dropdown is not drawn (`profileDropdownShown`) - profile
- * identity has no meaning there (progressive disclosure).
+ * list resolves it, else the harness's first selectable profile. An explicit
+ * Terminal or removed selection stays selected when choosing a model.
  */
 export function resolveActiveProfileForHarness(input: {
   readonly harnessId: GuiHarnessId;
   readonly profiles: ReadonlyArray<ProviderProfile>;
   readonly removedProfiles: readonly RemovedProviderProfile[];
-  readonly browsedProfileId: string | null;
-  readonly selectedProfileId: string | null;
+  readonly browsedProfileId: string | null | undefined;
+  readonly selectedProfileId: string | null | undefined;
 }): string | null {
   const { profiles, removedProfiles, browsedProfileId, selectedProfileId } =
     input;
@@ -104,24 +99,25 @@ export function resolveActiveProfileForHarness(input: {
       guiHarnessIdToProviderId(input.harnessId),
       profiles,
       removedProfiles,
-      selectedProfileId,
+      selectedProfileId ?? null,
     )
   )
     return null;
-  // Terminal login signed out, nothing browsed or committed: the one signed-in
-  // managed profile is the default, ahead of the browsed match (a null id reads
-  // as the Terminal row).
-  if (browsedProfileId === null && selectedProfileId === null) {
+  // A provider being picked for the first time can default to its only
+  // signed-in saved account when Terminal is signed out.
+  if (browsedProfileId === undefined && selectedProfileId === undefined) {
     const sole = soleSignedInProfileFromRows(profiles);
     if (sole !== null) return sole;
   }
+  if (browsedProfileId === null) return null;
   const matchBrowsed = profiles.find(
     (profile) => profileCommitId(profile) === browsedProfileId,
   );
   if (matchBrowsed !== undefined) return profileCommitId(matchBrowsed);
   if (
+    selectedProfileId !== undefined &&
     resolveProfilePin(profiles, removedProfiles, selectedProfileId).kind !==
-    "unknown"
+      "unknown"
   ) {
     return selectedProfileId;
   }
@@ -145,8 +141,7 @@ function resolveAccentDot(
   )
     return null;
   const pin = resolveProfilePin(profiles, removedProfiles, activeProfileId);
-  // A removed account has no colour; another row's would name the wrong account.
-  if (pin.kind === "removed") return null;
+  if (pin.kind === "removed" || pin.kind === "terminal") return null;
   const dotProfile = pin.kind === "row" ? pin.profile : profiles.at(0);
   if (dotProfile === undefined) return null;
   return profileAccentDotInput(dotProfile);

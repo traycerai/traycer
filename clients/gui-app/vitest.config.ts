@@ -222,12 +222,15 @@ export default defineConfig({
     // `fake-indexeddb` is inlined for the same reason: `fake-indexeddb/auto`
     // installs `indexedDB` when it is first evaluated, so a file that imports it
     // after another file in the worker got a cached module and no `indexedDB`.
+    // The worker reset cancels pending animation frames. Motion's frame batcher
+    // must reset with them, since it keeps a latch for an already scheduled frame.
     server: {
       deps: {
         inline: [
           /[\\/]node_modules[\\/]zod[\\/]/,
           /[\\/]node_modules[\\/]sonner[\\/]/,
           /[\\/]node_modules[\\/]fake-indexeddb[\\/]/,
+          /[\\/]node_modules[\\/](?:motion|framer-motion|motion-dom|motion-utils)[\\/]/,
         ],
       },
     },

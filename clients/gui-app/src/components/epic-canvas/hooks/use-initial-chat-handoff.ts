@@ -22,7 +22,11 @@ import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { paneTabRefs } from "@/stores/epics/canvas/actions";
-import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
+import {
+  collectPanes,
+  findPaneById,
+  seededOpenerPaneId,
+} from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   selectInitialChatHandoff,
@@ -440,8 +444,8 @@ function openHandoffTile(
 
 /**
  * Open a new task's first chat as its bots pane, as a landing's bot tabs are:
- * only into a canvas with no layout yet, or still the empty opener pane this
- * session seeded in its place, never a pane the person emptied. `false` when
+ * only into a canvas with no layout yet, or still the empty opener pane
+ * seeded in its place, never a pane the person emptied. `false` when
  * it did not seed.
  */
 function seededAsBotsPane(
@@ -451,14 +455,7 @@ function seededAsBotsPane(
   const store = useEpicCanvasStore.getState();
   const canvas = store.canvasByTabId[input.tabId];
   const root = canvas?.root ?? null;
-  if (
-    root !== null &&
-    (root.kind !== "pane" ||
-      root.id !== store.seededOpenerPaneIdByTabId[input.tabId] ||
-      root.tabInstanceIds.length > 0)
-  ) {
-    return false;
-  }
+  if (root !== null && seededOpenerPaneId(root) === null) return false;
   // Automatic, for the reason `openHandoffTile` gives.
   input.navigateNested(
     input.scope.epicId,

@@ -16,6 +16,7 @@ import {
 interface UnsyncedCloseDialogProps {
   readonly open: boolean;
   readonly epicId: string | null;
+  readonly mode?: "reload-window";
   readonly onWait: () => void;
   readonly onDiscard: () => void;
 }
@@ -23,6 +24,7 @@ interface UnsyncedCloseDialogProps {
 export function UnsyncedCloseDialog(props: UnsyncedCloseDialogProps) {
   const keepOpenRef = useRef<HTMLButtonElement | null>(null);
   const { onDiscard, onWait, open, epicId } = props;
+  const reload = props.mode === "reload-window";
 
   useEffect(() => {
     if (epicId === null) return;
@@ -47,7 +49,9 @@ export function UnsyncedCloseDialog(props: UnsyncedCloseDialogProps) {
       }}
     >
       <DialogContent
-        data-testid="epic-tab-unsynced-dialog"
+        data-testid={
+          reload ? "window-reload-unsynced-dialog" : "epic-tab-unsynced-dialog"
+        }
         onOpenAutoFocus={(event) => {
           // A destructive confirmation must not open focused on its
           // destructive control. Radix's `FocusScope` focuses the first
@@ -73,10 +77,15 @@ export function UnsyncedCloseDialog(props: UnsyncedCloseDialogProps) {
         }}
       >
         <DialogHeader>
-          <DialogTitle>You have unsynced changes for this Epic.</DialogTitle>
+          <DialogTitle>
+            {reload
+              ? "You have unsynced changes."
+              : "You have unsynced changes for this Epic."}
+          </DialogTitle>
           <DialogDescription>
-            They'll be discarded if you close the tab now. Keep it open and
-            they'll sync as soon as the connection returns.
+            {reload
+              ? "They'll be discarded if you reload this window now."
+              : "They'll be discarded if you close the tab now. Keep it open and they'll sync as soon as the connection returns."}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -86,7 +95,7 @@ export function UnsyncedCloseDialog(props: UnsyncedCloseDialogProps) {
             onClick={onDiscard}
             data-testid="epic-tab-unsynced-discard"
           >
-            Close anyway
+            {reload ? "Reload anyway" : "Close anyway"}
           </Button>
           <Button
             type="button"

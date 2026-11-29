@@ -2791,7 +2791,7 @@ describe("alias look-up on login", () => {
 });
 
 describe("profile login with --switch-account", () => {
-  it("creates a separate profile and reports that no work moved", async () => {
+  it("creates a separate profile and reports the signed-in account", async () => {
     const personal: ProfileSpec = {
       profileId: "prof_personal",
       kind: "managed",
@@ -2836,9 +2836,7 @@ describe("profile login with --switch-account", () => {
       "providers.startLogin",
       "providers.awaitLogin",
     ]);
-    expect(result.human).toBe(
-      "Signed in as Personal\nNothing was moved from Work.",
-    );
+    expect(result.human).toBe("Signed in as Personal");
     expect(result.exitCode).toBe(0);
     expect(result.data).toEqual({
       providerId: "claude-code",
@@ -2891,9 +2889,7 @@ describe("profile login with --switch-account", () => {
       "providers.startLogin",
       "providers.awaitLogin",
     ]);
-    expect(result.human).toBe(
-      "Already signed in as Personal\nNothing was moved from Work.",
-    );
+    expect(result.human).toBe("Already signed in as Personal");
     expect(result.exitCode).toBe(0);
     expect(result.data).toEqual({
       providerId: "claude-code",
@@ -2903,7 +2899,7 @@ describe("profile login with --switch-account", () => {
     });
   });
 
-  it("does not add a no-move line when the switch sign-in is the source account", async () => {
+  it("uses the source account when that is the account chosen again", async () => {
     const state = listState({ ...NO_PROFILES, profiles: [WORK_PROFILE] });
     scenario.listState = state;
     scenario.listEnvelope = listEnvelopeFor(state, true);
@@ -2975,9 +2971,7 @@ describe("profile login with --switch-account", () => {
     expect(onlyCallTo("providers.startLogin")[1]).toEqual(
       expect.objectContaining({ profileId: null }),
     );
-    expect(result.human).toBe(
-      "Signed in as Personal\nNothing was moved from Work.",
-    );
+    expect(result.human).toBe("Signed in as Personal");
   });
 
   it("uses the ambient row as the switch source", async () => {
@@ -3012,12 +3006,10 @@ describe("profile login with --switch-account", () => {
     expect(onlyCallTo("providers.startLogin")[1]).toEqual(
       expect.objectContaining({ profileId: null }),
     );
-    expect(result.human).toBe(
-      "Signed in as Personal\nNothing was moved from Terminal login.",
-    );
+    expect(result.human).toBe("Signed in as Personal");
   });
 
-  it("does not append the no-move line when sign-in fails", async () => {
+  it("cancels the separate sign-in when it fails", async () => {
     const work = listState({ ...NO_PROFILES, profiles: [WORK_PROFILE] });
     scenario.listState = work;
     scenario.listEnvelope = listEnvelopeFor(work, true);
@@ -3501,7 +3493,7 @@ describe("profile login outcomes", () => {
         );
 
         expect(result.human).toBe(
-          "Waiting for Traycer. Your sign-in is complete.",
+          "Your sign-in is complete. The profile is not ready to use yet.",
         );
         expect(result.exitCode).toBe(0);
         expect(result.data).toEqual({
@@ -3674,7 +3666,9 @@ describe("profile login outcomes", () => {
       makeCtx(false, false),
     );
 
-    expect(result.human).toBe("Waiting for Traycer. Your sign-in is complete.");
+    expect(result.human).toBe(
+      "Your sign-in is complete. The profile is not ready to use yet.",
+    );
     expect(result.exitCode).toBe(0);
     expect(result.data).toEqual({
       providerId: "claude-code",
@@ -3776,7 +3770,9 @@ describe("profile login outcomes", () => {
       makeCtx(false, false),
     );
 
-    expect(result.human).toBe("Waiting for Traycer. Your sign-in is complete.");
+    expect(result.human).toBe(
+      "Your sign-in is complete. The profile is not ready to use yet.",
+    );
     expect(result.exitCode).toBe(0);
     expect(result.data).toEqual({
       providerId: "claude-code",
