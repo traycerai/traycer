@@ -866,7 +866,8 @@ class WindowPreferenceBridge implements DesktopPreferenceBridge {
    */
   readonly confirmedSaves: ConfirmedSaveAnswer[] = [];
   /** Newest cleared revision the service broadcast, or 0 before the first. */
-  clearRevision = 0;
+  clearedEventRevision = 0;
+  private admissionId = 1;
 
   private readonly listeners = new Set<(change: PreferenceChange) => void>();
   private readonly parked: Array<() => void> = [];
@@ -880,7 +881,7 @@ class WindowPreferenceBridge implements DesktopPreferenceBridge {
     this.stop = service.onChange((change) => {
       const preferenceChange = toPreferenceChange(change);
       if (preferenceChange.kind === "cleared") {
-        this.clearRevision = preferenceChange.revision;
+        this.clearedEventRevision = preferenceChange.revision;
         if (this.holdCleared) {
           this.heldCleared.push(preferenceChange);
           return;
@@ -1015,11 +1016,14 @@ class WindowPreferenceBridge implements DesktopPreferenceBridge {
     return this.answered(this.service.markSeen(request));
   }
 
-  clear(request: {
-    readonly requestId: string;
-  }): Promise<{ readonly requestId: string; readonly revision: number }> {
-    return this.deliver(this.service.clear(request));
-  }
+  clear: DesktopPreferenceBridge["clear"] = async (request) => {
+    const result = await this.deliver(this.service.clear(request));
+    this.admissionId += 1;
+    return {
+      ...result,
+      admission: { admissionId: this.admissionId, accountId: null },
+    };
+  };
 
   setPins(request: {
     readonly requestId: string;
@@ -1041,12 +1045,15 @@ class WindowPreferenceBridge implements DesktopPreferenceBridge {
     readonly admissionId: number;
     readonly accountId: null;
   }> {
-    return Promise.resolve({ admissionId: 1, accountId: null });
+    return Promise.resolve({ admissionId: this.admissionId, accountId: null });
   }
 
   loadAccount(): Promise<never> {
     return Promise.reject(new Error("no account is admitted in this test"));
   }
+
+  retireAccount: DesktopPreferenceBridge["retireAccount"] = () =>
+    Promise.resolve();
 
   onAdmission(): { dispose(): void } {
     return { dispose: () => undefined };
@@ -1725,7 +1732,7 @@ describe("clearAllPersistedStores — preference files", () => {
     expect(answer.saved).toBe(true);
     expect(answer.record.value).not.toBeNull();
     expect(JSON.stringify(answer.record.value)).toBe(stored);
-    expect(answer.record.revision).toBeLessThan(bridgeB.clearRevision);
+    expect(answer.record.revision).toBeLessThan(bridgeB.clearedEventRevision);
     expect(windowB.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
     expect(await routedFileNames(directory)).toEqual([]);
   });
@@ -1781,7 +1788,7 @@ describe("clearAllPersistedStores — preference files", () => {
     expect(await routedFileNames(directory)).toContain(
       fileNameForKey(SETTINGS_KEY),
     );
-    expect(bridge.clearRevision).toBe(0);
+    expect(bridge.clearedEventRevision).toBe(0);
     expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
       "{}",
     );
@@ -1807,7 +1814,7 @@ describe("clearAllPersistedStores — preference files", () => {
     expect(await routedFileNames(directory)).toContain(
       fileNameForKey(SETTINGS_KEY),
     );
-    expect(bridge.clearRevision).toBe(0);
+    expect(bridge.clearedEventRevision).toBe(0);
     expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
       "{}",
     );
@@ -1836,7 +1843,7 @@ describe("clearAllPersistedStores — preference files", () => {
     expect(await routedFileNames(directory)).toContain(
       fileNameForKey(SETTINGS_KEY),
     );
-    expect(bridge.clearRevision).toBe(0);
+    expect(bridge.clearedEventRevision).toBe(0);
     expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
       "{}",
     );

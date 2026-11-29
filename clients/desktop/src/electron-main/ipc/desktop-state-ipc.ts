@@ -2,6 +2,7 @@ import type { IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
 import type {
   DesktopStateChange,
+  DesktopStateClearResult,
   DesktopStateImportReport,
   DesktopStateLoadAccountResult,
   DesktopStateRecordValue,
@@ -39,7 +40,6 @@ const recordIdSchema = z.strictObject({
 });
 const revisionSchema = z.number().int().nonnegative();
 const writeAdmissionSchema = z.number().int().positive().nullable();
-const writeClearRevisionSchema = revisionSchema.nullable();
 const timeSchema = z.number();
 const importReportSchema = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -64,7 +64,6 @@ const writeSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
   admissionId: writeAdmissionSchema,
-  clearRevision: writeClearRevisionSchema,
   value: z.unknown(),
 });
 const removeSchema = z.strictObject({
@@ -75,7 +74,6 @@ const saveConfirmedSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
   admissionId: writeAdmissionSchema,
-  clearRevision: writeClearRevisionSchema,
   value: z.unknown(),
   baseRevision: revisionSchema,
 });
@@ -83,7 +81,6 @@ const setPinsSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
   admissionId: writeAdmissionSchema,
-  clearRevision: writeClearRevisionSchema,
   version: revisionSchema,
   changes: z.array(
     z.strictObject({
@@ -96,7 +93,6 @@ const setClearTimeSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
   admissionId: writeAdmissionSchema,
-  clearRevision: writeClearRevisionSchema,
   version: revisionSchema,
   scopeKey: z.string().min(1).max(MAX_ID_LENGTH),
   clearedAt: timeSchema,
@@ -105,12 +101,15 @@ const markSeenSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
   admissionId: writeAdmissionSchema,
-  clearRevision: writeClearRevisionSchema,
   version: revisionSchema,
   markKey: z.string().min(1).max(MAX_ID_LENGTH),
   seenAt: timeSchema,
 });
 const clearSchema = z.strictObject({ requestId: requestIdSchema });
+const retireAccountSchema = z.strictObject({
+  requestId: requestIdSchema,
+  accountId: z.string().min(1).max(MAX_ID_LENGTH),
+});
 
 export function registerDesktopStateIpc(
   bridge: DesktopStateIpcBridge,
@@ -127,10 +126,7 @@ export function registerDesktopStateIpc(
   // may come from a window whose load never bound it.
   const writes = (
     event: IpcMainInvokeEvent,
-    admission: {
-      readonly admissionId: number | null;
-      readonly clearRevision: number | null;
-    },
+    admission: { readonly admissionId: number | null },
   ): DesktopStateWrites => {
     const windowId = windowOf(event);
     return service.admitting((id, operation) => {
@@ -145,12 +141,6 @@ export function registerDesktopStateIpc(
         throw new Error(
           `window is not bound under this admission for ${id.key}`,
         );
-      }
-      if (
-        admission.clearRevision === null ||
-        admission.clearRevision < service.clearRevision()
-      ) {
-        throw new Error(`write for ${id.key} predates the newest clear`);
       }
     });
   };
@@ -213,12 +203,10 @@ export function registerDesktopStateIpc(
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateRemoveItem, (event, raw) => {
     const request = removeSchema.parse(raw);
-    return writes(event, { admissionId: null, clearRevision: null }).removeItem(
-      {
-        requestId: request.requestId,
-        id: request.id,
-      },
-    );
+    return writes(event, { admissionId: null }).removeItem({
+      requestId: request.requestId,
+      id: request.id,
+    });
   });
 
   bridge.handleInvoke(
@@ -252,10 +240,34 @@ export function registerDesktopStateIpc(
     return writes(event, request).markSeen(request);
   });
 
-  bridge.handleInvoke(RunnerHostInvoke.desktopStateClear, (_event, raw) => {
-    const request = clearSchema.parse(raw);
-    return service.clear({ requestId: request.requestId });
-  });
+  bridge.handleInvoke(
+    RunnerHostInvoke.desktopStateClear,
+    async (_event, raw): Promise<DesktopStateClearResult> => {
+      const request = clearSchema.parse(raw);
+      const done = await service.clear({ requestId: request.requestId });
+      return { ...done, admission: accounts.current() };
+    },
+  );
+
+  // Only an account admitted this launch can be retired, and only its own
+  // records are deleted: a late retirement from a window that lagged behind a
+  // switch leaves the account now admitted alone.
+  bridge.handleInvoke(
+    RunnerHostInvoke.desktopStateRetireAccount,
+    async (_event, raw): Promise<void> => {
+      const request = retireAccountSchema.parse(raw);
+      if (!accounts.wasAdmitted(request.accountId)) {
+        throw new Error("no such account was admitted this launch");
+      }
+      await service.retireAccount({
+        requestId: request.requestId,
+        accountId: request.accountId,
+        accepted: () => {
+          accounts.retire(request.accountId);
+        },
+      });
+    },
+  );
 
   // A closed window's binding goes with it.
   const forgetClosedWindows = (): void => {
@@ -272,6 +284,9 @@ export function registerDesktopStateIpc(
       bridge.windowRegistry.off("change", forgetClosedWindows);
     },
     service.onChange((change) => {
+      // In the clear's own turn, at acceptance: an account write that waited
+      // behind it carries the admission before it and is refused.
+      if (change.kind === "cleared") accounts.renew();
       publishChange(bridge, accounts, change);
     }),
     accounts.onAdmission((admission) => {

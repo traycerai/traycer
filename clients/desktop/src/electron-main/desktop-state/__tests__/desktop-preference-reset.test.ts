@@ -484,8 +484,10 @@ class ServiceBridge implements DesktopPreferenceBridge {
     };
   };
 
-  clear: DesktopPreferenceBridge["clear"] = (request) =>
-    this.service.clear({ requestId: request.requestId });
+  clear: DesktopPreferenceBridge["clear"] = async (request) => ({
+    ...(await this.service.clear({ requestId: request.requestId })),
+    admission: { admissionId: 2, accountId: null },
+  });
 
   setPins: DesktopPreferenceBridge["setPins"] = async (request) => {
     const result = await this.service.setPins({
@@ -506,6 +508,9 @@ class ServiceBridge implements DesktopPreferenceBridge {
 
   loadAccount: DesktopPreferenceBridge["loadAccount"] = () =>
     Promise.reject(new Error("no account is admitted in this test"));
+
+  retireAccount: DesktopPreferenceBridge["retireAccount"] = () =>
+    Promise.resolve();
 
   onAdmission: DesktopPreferenceBridge["onAdmission"] = () => ({
     dispose: () => undefined,

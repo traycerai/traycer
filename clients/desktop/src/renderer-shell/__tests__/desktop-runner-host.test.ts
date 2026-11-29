@@ -573,6 +573,9 @@ function buildFakeBridge(
       loadAccount: async () => {
         throw new Error("not used by the runner host");
       },
+      retireAccount: async () => {
+        throw new Error("not used by the runner host");
+      },
       onChange: (_handler) => ({ dispose: () => undefined }),
       onAdmission: (_handler) => ({ dispose: () => undefined }),
     },

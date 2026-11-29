@@ -4,7 +4,6 @@ import { join } from "node:path";
 import type {
   DesktopStateChange,
   DesktopStateClearRequest,
-  DesktopStateClearResult,
   DesktopStateImportReport,
   DesktopStateMarkSeenRequest,
   DesktopStateOpenRequest,
@@ -87,9 +86,22 @@ export interface DesktopStateAccountLoad {
 }
 
 /** An account's records, shaped like the device snapshot. */
+/** An accepted clear, once all of it is on disk. */
+export interface DesktopStateClearDone {
+  readonly requestId: string;
+  readonly revision: number;
+}
+
+/** A retirement of one account, from the window that retired it. */
+export interface DesktopStateAccountRetirement {
+  readonly requestId: string;
+  readonly accountId: string;
+  /** Run in the same turn the deletes are accepted, before any later operation. */
+  readonly accepted: () => void;
+}
+
 export interface DesktopStateAccountRecords {
   readonly revision: number;
-  readonly clearRevision: number;
   readonly records: Readonly<Record<string, DesktopStateRecord>>;
   readonly retiredKeys: readonly string[];
 }
@@ -282,8 +294,6 @@ export class DesktopStateService {
    * windows would serve one key from two places. The next launch imports.
    */
   private importFrozen = false;
-  /** The newest accepted clear's revision this launch, or 0 before any. */
-  private lastClearRevision = 0;
   /** Turns queued or running. */
   private pendingTurns = 0;
   private revisionCounter = 0;
@@ -653,7 +663,7 @@ export class DesktopStateService {
    * ledger is still unreadable) or the folder cannot be listed: the files and
    * Local Storage both stay.
    */
-  clear(request: DesktopStateClearRequest): Promise<DesktopStateClearResult> {
+  clear(request: DesktopStateClearRequest): Promise<DesktopStateClearDone> {
     return this.turn(async () => {
       this.requireLoaded();
       // Read again, but published only once the clear is accepted: a refused
@@ -688,7 +698,6 @@ export class DesktopStateService {
       this.clearWork.owed = true;
       this.clearWork.keys = keys;
       this.clearWork.files = files;
-      this.lastClearRevision = revision;
       this.emit({ kind: "cleared", requestId: request.requestId, revision });
       for (const unit of this.records.values()) await this.writeRecord(unit);
       await this.finishClear();
@@ -698,6 +707,32 @@ export class DesktopStateService {
         throw new Error("desktop state could not finish the clear yet");
       }
       return { requestId: request.requestId, revision };
+    });
+  }
+
+  /**
+   * An account's sign-out: in one turn, delete each of its records (serve
+   * and broadcast the defaults and retire the bucket, so no later scan imports
+   * it), then `accepted` ends its write authority. Answers once that is
+   * accepted; the unlinks are owed and written after it, retried as any
+   * delete is, and nothing waits on them.
+   */
+  async retireAccount(request: DesktopStateAccountRetirement): Promise<void> {
+    await this.load();
+    return this.turn(async () => {
+      const units = this.accountRecords(request.accountId);
+      const revision = this.nextRevision();
+      for (const unit of units) {
+        this.acceptDelete(unit, revision);
+        this.emitRecord(request.requestId, unit);
+      }
+      request.accepted();
+      for (const unit of units) {
+        // A blocked record is not written, so its retirement is saved here.
+        this.runTurn(() =>
+          unit.blocked ? this.flushLedger() : this.writeRecord(unit),
+        );
+      }
     });
   }
 
@@ -755,11 +790,6 @@ export class DesktopStateService {
   /** A routed key's route, or `null` for a key that is not routed. */
   routeOf(key: string): DesktopStateRoute | null {
     return this.routesByKey.get(key) ?? null;
-  }
-
-  /** The newest accepted clear's revision this launch, or 0 before any. */
-  clearRevision(): number {
-    return this.lastClearRevision;
   }
 
   private async loadFiles(): Promise<void> {
@@ -1390,12 +1420,7 @@ export class DesktopStateService {
         retiredKeys.push(unit.route.key);
       }
     }
-    return {
-      revision: this.revisionCounter,
-      clearRevision: this.lastClearRevision,
-      records,
-      retiredKeys,
-    };
+    return { revision: this.revisionCounter, records, retiredKeys };
   }
 
   /** Nothing has decided this key yet: the window keeps it in Local Storage. */

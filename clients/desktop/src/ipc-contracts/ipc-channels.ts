@@ -315,6 +315,7 @@ export const RunnerHostInvoke = {
   desktopStateClear: "runnerHost:desktopState:clear",
   desktopStateAdmission: "runnerHost:desktopState:admission",
   desktopStateLoadAccount: "runnerHost:desktopState:loadAccount",
+  desktopStateRetireAccount: "runnerHost:desktopState:retireAccount",
   systemPreferencesAccentColor: "runnerHost:systemPreferences:accentColor",
   systemPreferencesAppearance: "runnerHost:systemPreferences:appearance",
   systemPreferencesAccessibilityTheme:

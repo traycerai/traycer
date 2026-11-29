@@ -625,7 +625,6 @@ describe("desktop state account ipc", () => {
           {
             requestId: "write-old-admission",
             admissionId,
-            clearRevision: harness.service.clearRevision(),
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
             value: record("from-old-admission"),
           },
@@ -643,12 +642,16 @@ describe("desktop state account ipc", () => {
       const oldAdmission = harness.accounts.current().admissionId;
       await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-before-clear");
 
-      await invoke(
+      const clearAnswer = await invoke(
         harness.bridge,
         RunnerHostInvoke.desktopStateClear,
         CONTENTS_1,
         { requestId: "clear-before-old-write" },
       );
+      expect(clearAnswer).toMatchObject({
+        requestId: "clear-before-old-write",
+        admission: { admissionId: oldAdmission + 1, accountId: ACCOUNT_A },
+      });
 
       await expect(
         invoke(
@@ -658,12 +661,11 @@ describe("desktop state account ipc", () => {
           {
             requestId: "write-before-clear",
             admissionId: oldAdmission,
-            clearRevision: 0,
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
             value: record("must-stay-cleared"),
           },
         ),
-      ).rejects.toThrow(/clear/);
+      ).rejects.toThrow(/not bound under this admission/);
       expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
 
       await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "bind-after-clear");
@@ -674,7 +676,6 @@ describe("desktop state account ipc", () => {
         {
           requestId: "write-after-clear",
           admissionId: harness.accounts.current().admissionId,
-          clearRevision: harness.service.clearRevision(),
           id: { key: RUN_KEY, accountId: ACCOUNT_A },
           value: record("new-after-clear"),
         },
@@ -685,6 +686,120 @@ describe("desktop state account ipc", () => {
       expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
         "new-after-clear",
       );
+    });
+  });
+
+  it("a delayed retirement deletes A without changing B's admission or record", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-a-for-retire");
+      await invoke(
+        harness.bridge,
+        RunnerHostInvoke.desktopStateSetItem,
+        CONTENTS_1,
+        {
+          requestId: "write-a-before-switch",
+          admissionId: harness.accounts.current().admissionId,
+          id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          value: record("for-a"),
+        },
+      );
+      harness.clock.advance(BATCH_MS);
+      await harness.fs.settled();
+
+      harness.session.set(signedIn(ACCOUNT_B, EMAIL_B));
+      const bAdmission = harness.accounts.current();
+      await bindWindow(harness, CONTENTS_2, ACCOUNT_B, "bind-b-for-retire");
+      await invoke(
+        harness.bridge,
+        RunnerHostInvoke.desktopStateSetItem,
+        CONTENTS_2,
+        {
+          requestId: "write-b-before-retire",
+          admissionId: bAdmission.admissionId,
+          id: { key: RUN_KEY, accountId: ACCOUNT_B },
+          value: record("for-b"),
+        },
+      );
+      harness.clock.advance(BATCH_MS);
+      await harness.fs.settled();
+
+      await invoke(
+        harness.bridge,
+        RunnerHostInvoke.desktopStateRetireAccount,
+        CONTENTS_1,
+        { requestId: "retire-late-a", accountId: ACCOUNT_A },
+      );
+      expect(harness.accounts.current()).toEqual(bAdmission);
+      await invoke(
+        harness.bridge,
+        RunnerHostInvoke.desktopStateSetItem,
+        CONTENTS_2,
+        {
+          requestId: "write-b-after-retire",
+          admissionId: bAdmission.admissionId,
+          id: { key: RUN_KEY, accountId: ACCOUNT_B },
+          value: record("for-b-after-retire"),
+        },
+      );
+      harness.clock.advance(BATCH_MS);
+      await harness.fs.settled();
+
+      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
+      expect(await reopenedLabel(harness.directory, ACCOUNT_B)).toBe(
+        "for-b-after-retire",
+      );
+    });
+  });
+
+  it("accepts A's retirement while the session is signing-in", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-a-before-signout");
+      await invoke(
+        harness.bridge,
+        RunnerHostInvoke.desktopStateSetItem,
+        CONTENTS_1,
+        {
+          requestId: "write-a-before-signout",
+          admissionId: harness.accounts.current().admissionId,
+          id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          value: record("a-before-signout"),
+        },
+      );
+      harness.clock.advance(BATCH_MS);
+      await harness.fs.settled();
+
+      harness.session.set(signingIn());
+      expect(harness.session.get().status).toBe("signing-in");
+      expect(harness.accounts.current().accountId).toBeNull();
+      await invoke(
+        harness.bridge,
+        RunnerHostInvoke.desktopStateRetireAccount,
+        CONTENTS_1,
+        { requestId: "retire-a-during-sign-in", accountId: ACCOUNT_A },
+      );
+      expect(harness.accounts.current().accountId).toBeNull();
+      harness.clock.advance(BATCH_MS);
+      await harness.fs.settled();
+
+      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
+    });
+  });
+
+  it("refuses a retirement for an account never admitted this launch", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      const current = harness.accounts.current();
+      await expect(
+        invoke(
+          harness.bridge,
+          RunnerHostInvoke.desktopStateRetireAccount,
+          CONTENTS_1,
+          { requestId: "retire-never-admitted-b", accountId: ACCOUNT_B },
+        ),
+      ).rejects.toThrow(/no such account was admitted this launch/);
+      expect(harness.accounts.current()).toEqual(current);
     });
   });
 
@@ -714,7 +829,6 @@ describe("desktop state account ipc", () => {
           {
             requestId: "write-after-sign-out",
             admissionId,
-            clearRevision: harness.service.clearRevision(),
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
             value: record("after-sign-out"),
           },
@@ -741,7 +855,6 @@ describe("desktop state account ipc", () => {
         {
           requestId: "write-b",
           admissionId,
-          clearRevision: harness.service.clearRevision(),
           id: { key: RUN_KEY, accountId: ACCOUNT_B },
           value: record("for-b"),
         },
@@ -793,7 +906,6 @@ describe("desktop state account ipc", () => {
           {
             requestId: "write-behind-held-turn",
             admissionId,
-            clearRevision: harness.service.clearRevision(),
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
             value: record("arrived-while-bound"),
           },
@@ -847,7 +959,6 @@ describe("desktop state account ipc", () => {
         {
           requestId: "write-after-close",
           admissionId,
-          clearRevision: harness.service.clearRevision(),
           id: { key: RUN_KEY, accountId: ACCOUNT_A },
           value: record("after-close"),
         },
@@ -862,7 +973,6 @@ describe("desktop state account ipc", () => {
         {
           requestId: "write-from-closed-window",
           admissionId,
-          clearRevision: harness.service.clearRevision(),
           id: { key: RUN_KEY, accountId: ACCOUNT_A },
           value: record("from-closed-window"),
         },
@@ -949,7 +1059,6 @@ describe("desktop state account ipc", () => {
         {
           requestId: "write-previous-admission",
           admissionId: previousAdmission,
-          clearRevision: harness.service.clearRevision(),
           id: { key: RUN_KEY, accountId: ACCOUNT_A },
           value: record("leaked"),
         },
@@ -1017,7 +1126,6 @@ describe("desktop state account ipc", () => {
         {
           requestId: "write-forged-current-admission",
           admissionId: currentAdmission,
-          clearRevision: harness.service.clearRevision(),
           id: { key: RUN_KEY, accountId: ACCOUNT_A },
           value: record("forged"),
         },
@@ -1094,7 +1202,6 @@ describe("desktop state account ipc", () => {
           {
             requestId: "write-after-queued-load",
             admissionId,
-            clearRevision: harness.service.clearRevision(),
             id: { key: RUN_KEY, accountId: ACCOUNT_A },
             value: record("after-queued-close"),
           },

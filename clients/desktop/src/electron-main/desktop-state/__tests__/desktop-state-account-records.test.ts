@@ -213,6 +213,40 @@ function requireDirectory(): string {
 }
 
 describe("account records", () => {
+  it("retires all account records before a fresh service reopens them", async () => {
+    const dir = requireDirectory();
+    const { clock, fs, service } = start(dir, new FsControl());
+    await service.load();
+    await service.setItem({
+      requestId: "write-before-retire",
+      id: { key: RUN_KEY, accountId: ACCOUNT_A },
+      value: record("before-retire"),
+    });
+    await clockAdvance(clock, fs);
+
+    let accepted = false;
+    await service.retireAccount({
+      requestId: "retire-a",
+      accountId: ACCOUNT_A,
+      accepted: () => {
+        accepted = true;
+      },
+    });
+    expect(accepted).toBe(true);
+    await clockAdvance(clock, fs);
+
+    const reopened = start(dir, new FsControl());
+    await reopened.service.load();
+    const loaded = await load(
+      reopened.service,
+      "reopen-after-retire",
+      ACCOUNT_A,
+      scan({}),
+    );
+    expect(valueOf(loaded, RUN_KEY)).toBeNull();
+    expect(valueOf(loaded, PINS_KEY)).toBeNull();
+  });
+
   it("imports an account's own bucket into its file", async () => {
     const dir = requireDirectory();
     const { service } = start(dir, new FsControl());
@@ -233,6 +267,16 @@ describe("account records", () => {
     expect(await fileExists(accountPath(dir, PINS_FILE, ACCOUNT_A))).toBe(
       false,
     );
+
+    const reopened = start(dir, new FsControl());
+    await reopened.service.load();
+    const reopenedRecord = await load(
+      reopened.service,
+      "reopen-imported",
+      ACCOUNT_A,
+      scan({}),
+    );
+    expect(valueOf(reopenedRecord, RUN_KEY)).toEqual(own);
   });
 
   it("a failed account scan imports nothing and answers every key unset", async () => {

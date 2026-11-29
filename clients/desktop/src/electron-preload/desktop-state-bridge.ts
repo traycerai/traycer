@@ -10,6 +10,7 @@ import type {
   DesktopStateOpenRequest,
   DesktopStateRemoveItemRequest,
   DesktopStateRemoveResult,
+  DesktopStateRetireAccountRequest,
   DesktopStateSaveConfirmedRequest,
   DesktopStateSaveConfirmedResult,
   DesktopStateSetClearTimeRequest,
@@ -51,6 +52,7 @@ export interface DesktopStateBridge {
   loadAccount(
     request: DesktopStateLoadAccountRequest,
   ): Promise<DesktopStateLoadAccountResult>;
+  retireAccount(request: DesktopStateRetireAccountRequest): Promise<void>;
   onChange(handler: Listener<DesktopStateChange>): Disposable;
   onAdmission(handler: Listener<DesktopStateAdmission>): Disposable;
 }
@@ -106,6 +108,11 @@ export function buildDesktopStateBridge(): DesktopStateBridge {
         RunnerHostInvoke.desktopStateLoadAccount,
         request,
       ) as Promise<DesktopStateLoadAccountResult>,
+    retireAccount: (request) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.desktopStateRetireAccount,
+        request,
+      ) as Promise<void>,
     onChange: (handler) =>
       subscribe<DesktopStateChange>(
         RunnerHostEvent.desktopStateChange,

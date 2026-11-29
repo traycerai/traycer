@@ -24,10 +24,11 @@ interface WindowBinding {
  *
  * The main process's session starts signed out and learns the account when a
  * window publishes it or the offline restore installs the stored identity.
- * Every change of the session's account, to or from none included, is a new
- * admission with a new id. A window is bound to an account by loading its
- * records under the current admission, and stays bound until it loads
- * another's or closes.
+ * Every change of what an account write may touch is a new admission with a
+ * new id: the session's account changes (to or from none included), the
+ * current account is retired, or a clear is accepted. A window is bound to an
+ * account by loading its records under the current admission, and stays
+ * bound until it loads another's or closes.
  *
  * - A write is accepted only when it was made under the current admission,
  *   from a window bound under it to the session's account, so a copy from a
@@ -40,6 +41,8 @@ interface WindowBinding {
 export class DesktopStateAdmissions {
   private readonly session: DesktopStateAdmissionSession;
   private admission: DesktopStateAdmission;
+  /** Every account admitted this launch: the only ones a window can retire. */
+  private readonly admitted = new Set<string>();
   private readonly bindings = new Map<string, WindowBinding>();
   private readonly listeners = new Set<
     (admission: DesktopStateAdmission) => void
@@ -52,17 +55,44 @@ export class DesktopStateAdmissions {
     this.session = session;
     const initial = session.get();
     this.admission = { admissionId: 1, accountId: accountOf(initial) };
+    if (this.admission.accountId !== null) {
+      this.admitted.add(this.admission.accountId);
+    }
     this.onSessionChange = (snapshot) => {
       const accountId = accountOf(snapshot);
       if (accountId === this.admission.accountId) return;
-      this.admission = {
-        admissionId: this.admission.admissionId + 1,
-        accountId,
-      };
-      const admission = this.admission;
-      for (const listener of [...this.listeners]) listener(admission);
+      this.advance(accountId);
     };
     session.on("change", this.onSessionChange);
+  }
+
+  /** A clear was accepted: the same account's records start again under a new admission. */
+  renew(): void {
+    this.advance(this.admission.accountId);
+  }
+
+  /**
+   * `accountId` was retired by a window. Only a retirement of the current
+   * account ends the admission; a late one for an account the session has
+   * already left changes nothing here.
+   */
+  retire(accountId: string): void {
+    if (this.admission.accountId === accountId) this.advance(null);
+  }
+
+  /** Whether `accountId` was admitted at any point this launch. */
+  wasAdmitted(accountId: string): boolean {
+    return this.admitted.has(accountId);
+  }
+
+  private advance(accountId: string | null): void {
+    this.admission = {
+      admissionId: this.admission.admissionId + 1,
+      accountId,
+    };
+    if (accountId !== null) this.admitted.add(accountId);
+    const admission = this.admission;
+    for (const listener of [...this.listeners]) listener(admission);
   }
 
   current(): DesktopStateAdmission {

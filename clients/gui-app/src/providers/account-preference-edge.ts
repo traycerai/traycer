@@ -15,7 +15,7 @@ import {
   resetAccountPreferenceStores,
   type AccountPreferenceTarget,
   subscribeAccountPreferences,
-  subscribeAccountPreferencesCleared,
+  subscribeAccountPreferencesReset,
 } from "@/lib/persist/preference-storage";
 import {
   clearAndResetPersistedStore,
@@ -35,7 +35,7 @@ import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-
 interface AccountStore {
   /** Point the store at the account's record, or at the signed-out bucket. */
   readonly retarget: (target: AccountPreferenceTarget | null) => void;
-  /** Delete the record the store is on, and go back to the signed-out bucket. */
+  /** Delete the record the store is on, and go back to the signed-out bucket (the web and the phone). */
   readonly leave: () => void;
   readonly rehydrate: () => void;
   readonly reset: () => void;
@@ -104,8 +104,9 @@ const ACCOUNT_STORES: readonly AccountStore[] = [
  * What one auth projection asks of the binding. `held`: keep it, because an
  * interactive attempt is in flight or has failed and the identity it would
  * replace is still on disk. Otherwise the account to bind (`null` for none),
- * and whether the identity left (`retired`), which deletes the account's
- * records. An `unverified` identity is the same account, still bound.
+ * and whether the identity left (`retired`), which on the web and the phone
+ * deletes the account's records. An `unverified` identity is the same
+ * account, still bound.
  */
 type AccountProjection =
   | { readonly kind: "held" }
@@ -145,13 +146,16 @@ function projectAccount(state: AuthState): AccountProjection {
  * a fresh binding.
  *
  * It compares against the account the preference backend holds, never a copy
- * of its own. A sign-out runs whole before the next projection is heard: the
- * departing account's load is cancelled, its records are deleted in the main
- * process and in Local Storage, its old email-named buckets go, and the
- * stores move to the signed-out bucket. A switch binds the new account and
- * retargets the stores, which start from their defaults until its records
- * install. An install replaces what the stores held in memory; a clear puts
- * them back to their defaults. Neither writes anything.
+ * of its own. Every rebinding is heard whole before the next projection: the
+ * stores go back to their defaults at once and move to the new account's
+ * bucket, or the signed-out one. On the desktop nothing here deletes: the
+ * window that retires an account asks the main process to, through
+ * `retireAccountPreferences`, and the stores run in memory until the main
+ * process's admission and this window's account agree and that admission's
+ * records install. An install replaces what the stores held in memory, and a
+ * reset (the two stopped agreeing, or a clear's admission) puts them back to
+ * their defaults; neither writes anything. On the web and the phone a
+ * sign-out deletes the account's buckets, its old email-named ones included.
  *
  * `onLaterEdge` hears every rebinding after the one at start. Answers the
  * stop.
@@ -171,15 +175,15 @@ export function startAccountPreferenceEdge(input: {
     const bound = boundAccountPreferences();
     const next = projection.target;
     if ((bound?.accountId ?? null) === (next?.accountId ?? null)) return;
-    if (bound !== null) {
-      bindAccountPreferences(null);
-      if (projection.retired) {
-        for (const store of ACCOUNT_STORES) store.leave();
-        removeLegacyAccountBuckets(bound);
-      }
-    }
-    if (!projection.retired) {
-      if (next !== null) bindAccountPreferences(next);
+    bindAccountPreferences(next);
+    if (
+      projection.retired &&
+      bound !== null &&
+      !accountPreferencesServedByMainProcess()
+    ) {
+      for (const store of ACCOUNT_STORES) store.leave();
+      removeLegacyAccountBuckets(bound);
+    } else {
       for (const store of ACCOUNT_STORES) store.retarget(next);
     }
     if (started) input.onLaterEdge();
@@ -190,13 +194,13 @@ export function startAccountPreferenceEdge(input: {
     resetStores();
     for (const store of ACCOUNT_STORES) store.rehydrate();
   });
-  const stopCleared = subscribeAccountPreferencesCleared(resetStores);
+  const stopReset = subscribeAccountPreferencesReset(resetStores);
   const stopAuth = useAuthStore.subscribe(hear);
   hear(useAuthStore.getState());
   started = true;
   return () => {
     stopAuth();
-    stopCleared();
+    stopReset();
     stopInstall();
   };
 }

@@ -661,25 +661,6 @@ function requireDirectory(): string {
 }
 
 describe("DesktopStateService", () => {
-  it("returns the accepted clear revision on account loads", async () => {
-    const dir = requireDirectory();
-    const harness = start(dir, new FsControl());
-    await harness.service.load();
-    const cleared = await harness.service.clear({
-      requestId: "clear-baseline",
-    });
-
-    const loaded = await harness.service.loadAccount({
-      requestId: "load-after-clear",
-      accountId: "acct-after-clear",
-      importReport: { kind: "complete", values: {} },
-      admit: () => true,
-      stillAdmitted: () => true,
-    });
-
-    expect(loaded?.clearRevision).toBe(cleared.revision);
-  });
-
   it("serves defaults when the store file is missing", async () => {
     const { logger, service } = start(requireDirectory(), new FsControl());
     await service.load();

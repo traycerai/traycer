@@ -2406,6 +2406,94 @@ describe("AuthService", () => {
     expect(await host.tokenStore.get()).toBeNull();
   });
 
+  it("announces an explicit retirement with the last committed profile after a failed attempt", async () => {
+    const { service, host } = makeService();
+    const retired: string[] = [];
+    service.onAccountRetired((profile) => retired.push(profile.userId));
+    await service.start();
+    await deviceSignIn(service, host, "retirement-token");
+
+    await service.signIn();
+    host.deviceFlow.emitResult({ kind: "denied" });
+    await vi.waitFor(() => {
+      expect(useAuthStore.getState().status).toBe("signed-out");
+    });
+    expect(retired).toEqual([]);
+
+    await service.signOut();
+    expect(retired).toEqual(["user-1"]);
+  });
+
+  it("does not announce retirement when a live rotate finds another account", async () => {
+    const { service, host } = makeService();
+    const retired: string[] = [];
+    let rotateCalls = 0;
+    service.onAccountRetired((profile) => retired.push(profile.userId));
+    await service.start();
+    await deviceSignIn(service, host, "live-token");
+
+    restoreFetch();
+    restoreFetch = installFetch((input) => {
+      const url = typeof input === "string" ? input : String(input);
+      return url === NEGOTIATED_VALIDATION_URL ? status(401) : status(500);
+    });
+    host.tokenStore.rotate = (): Promise<TokenRotateResult> => {
+      rotateCalls += 1;
+      return Promise.resolve({
+        outcome: "user-mismatch",
+        pair: {
+          token: "other-user-token",
+          refreshToken: "other-user-refresh",
+          savedAt: "2026-01-01T00:00:00.000Z",
+          user: {
+            id: "user-2",
+            email: "other@example.com",
+            name: "Other User",
+          },
+        },
+        rejection: null,
+        diskPressure: null,
+      });
+    };
+
+    await service.revalidateCurrentContext();
+
+    expect(rotateCalls).toBe(1);
+    expect(useAuthStore.getState().status).toBe("signed-out");
+    expect(retired).toEqual([]);
+  });
+
+  it("does not announce a sibling signed-out projection as a local retirement", async () => {
+    const { service, host } = makeService();
+    const retired: string[] = [];
+    service.onAccountRetired((profile) => retired.push(profile.userId));
+    await service.start();
+    await deviceSignIn(service, host, "sibling-retirement-token");
+
+    await service.ingestProjectedSessionSnapshot({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      contextMetadata: null,
+    });
+
+    expect(retired).toEqual([]);
+    expect(useAuthStore.getState().status).toBe("signed-out");
+  });
+
+  it("does not announce applyExternalSession signed-out as a local retirement", async () => {
+    const { service, host } = makeService();
+    const retired: string[] = [];
+    service.onAccountRetired((profile) => retired.push(profile.userId));
+    await service.start();
+    await deviceSignIn(service, host, "external-sibling-retirement-token");
+
+    service.applyExternalSession({ status: "signed-out" });
+
+    expect(retired).toEqual([]);
+    expect(useAuthStore.getState().status).toBe("signed-out");
+  });
+
   it("notifies status listeners on sign-in, sign-out, and token application", async () => {
     const { service, host } = makeService();
     const events: string[] = [];
