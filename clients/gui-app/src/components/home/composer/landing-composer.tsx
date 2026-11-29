@@ -993,7 +993,7 @@ export function LandingComposer(props: LandingComposerProps) {
   );
 
   const stagedSubmitAttempt = useRef<symbol | null>(null);
-  const captureSetupTaskOrigin = useRecordSandboxSetupTask();
+  const captureSetupTaskOrigin = useRecordSandboxSetupTask(draftId);
   useEffect(
     () => () => {
       stagedSubmitAttempt.current = null;
@@ -1051,7 +1051,7 @@ export function LandingComposer(props: LandingComposerProps) {
           }
           const refusal = actions.startTaskOnStagedSandbox({
             draftId: draftId ?? createdUnboundDraftIdRef.current,
-            onCreated: captureSetupTaskOrigin(draftId, staged),
+            onCreated: captureSetupTaskOrigin(staged),
             owner: resolvedOwner,
             sandboxTeamId:
               staged.target.configuration.kind === "team"
@@ -1132,7 +1132,7 @@ export function LandingComposer(props: LandingComposerProps) {
       // draft and strand the one already holding the user's content.
       draftId: draftId ?? createdUnboundDraftIdRef.current,
       ...(staged?.phase === "handoff"
-        ? { onCreated: captureSetupTaskOrigin(draftId, staged) }
+        ? { onCreated: captureSetupTaskOrigin(staged) }
         : {}),
       editor: editorRef.current,
       slashCatalog: pickerStore.getState().knownSlashCommands,

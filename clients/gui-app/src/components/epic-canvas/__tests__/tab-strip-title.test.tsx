@@ -80,7 +80,10 @@ vi.mock("@/lib/host/use-durable-stream-transport", async () => {
 // `null` support is "still negotiating", which keeps the notification feed -
 // and therefore the tab's indicator derivation - on the local host path these
 // tests already stub.
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => null,
   useStreamMethodSupport: () => null,
 }));

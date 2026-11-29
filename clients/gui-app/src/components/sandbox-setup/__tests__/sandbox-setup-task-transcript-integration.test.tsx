@@ -227,7 +227,10 @@ vi.mock("@/lib/host/stream-auth-revalidator", () => ({
   useStreamAuthRevalidator: () => null,
 }));
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useStreamMethodSupportFor: () => state.streamSupport,
 }));
 
@@ -303,7 +306,10 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({ data: state.catalogue }),
 }));
 
-vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-defaults", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-defaults")
+  >()),
   useSandboxDefaults: () => new Map(),
 }));
 
@@ -584,10 +590,10 @@ describe("sandbox setup task transcript projection", () => {
     });
     const staged = readStagedSandbox(landingDraftOwnSurfaceKey(draftId));
     if (staged === null) throw new Error("expected the restored staged target");
-    const { result } = renderHook(() => useRecordSandboxSetupTask(), {
+    const { result } = renderHook(() => useRecordSandboxSetupTask(draftId), {
       wrapper: queryWrapper(queryClient),
     });
-    expect(result.current(draftId, staged)).toBeUndefined();
+    expect(result.current(staged)).toBeUndefined();
     expect(state.recordMutations).toEqual([]);
 
     act(() => restoredSession.emit(sandboxSetupTaskFrames.linkedOffer));

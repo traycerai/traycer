@@ -76,7 +76,10 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 vi.mock("@/components/bots/bot-channel-sidebar", () => ({
   BotChannelSidebar: () => null,
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-defaults", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-defaults")
+  >()),
   useSandboxDefaults: () => new Map(),
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
