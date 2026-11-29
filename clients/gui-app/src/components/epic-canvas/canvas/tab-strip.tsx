@@ -42,6 +42,7 @@ import {
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { useOwningBotChatId } from "@/components/task-bots/chat-rows";
+import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -633,6 +634,13 @@ function TaskPaneMoreMenu(props: {
             chatId={props.activeChatId}
           />
         )}
+        <DropdownMenuItem
+          onSelect={() => {
+            createTaskBot(props.epicId);
+          }}
+        >
+          Add a bot
+        </DropdownMenuItem>
         <DropdownMenuItem
           disabled={!props.canCloseOtherTiles}
           onSelect={() => {
