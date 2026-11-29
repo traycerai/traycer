@@ -2241,6 +2241,8 @@ export function createOpenEpicStore(
     if (carries === undefined) return undefined;
     const seedSnapshot = Y.encodeSnapshot(Y.snapshot(freshDoc));
     const updates: Uint8Array[] = [];
+    const placedCarries: OpenEpicBodyCarryPlacement[] = [];
+    const unplacedCarries: OpenEpicBodyCarryPlacement[] = [];
     for (const carry of carries) {
       const placed = stageArtifactBodyReplay(
         artifactId,
@@ -2249,10 +2251,13 @@ export function createOpenEpicStore(
         [],
       );
       if (placed.kind === "unplaced") {
-        throw new Error("Could not place the previous artifact body's edits");
+        unplacedCarries.push(carry);
+        continue;
       }
+      placedCarries.push(carry);
       if (placed.update !== null) updates.push(placed.update);
     }
+    if (placedCarries.length === 0) return undefined;
     const update = updates.length === 0 ? null : Y.mergeUpdates(updates);
     return () => {
       void callOrNullOnTeardown(() =>
@@ -2271,8 +2276,12 @@ export function createOpenEpicStore(
           ) {
             return;
           }
-          incomingBodyCarries.delete(artifactId);
-          for (const carry of carries) carry.covered();
+          if (unplacedCarries.length === 0) {
+            incomingBodyCarries.delete(artifactId);
+          } else {
+            incomingBodyCarries.set(artifactId, unplacedCarries);
+          }
+          for (const carry of placedCarries) carry.covered();
         })
         .catch((cause: unknown) => {
           appLogger.error(
