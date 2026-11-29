@@ -18,7 +18,6 @@ import type { ChatProjection, TreeNode } from "@/stores/epics/open-epic/types";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   ROW_QUERY_HANDLERS,
-  captureFixtureErrors,
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
   createFixtureSessionHostClient,
@@ -318,9 +317,8 @@ function seedCloudChats(specs: readonly CloudSpec[]): void {
 /**
  * Makes `specs` the task's cloud chats in the list's cached answer at once,
  * so the rows follow in the render this call causes and not after a fetch.
- * Returns how many cached lists it wrote: one when the list is mounted.
  */
-function replaceCloudChats(specs: readonly CloudSpec[]): number {
+function replaceCloudChats(specs: readonly CloudSpec[]): void {
   cloudChats = specs;
   const written = queryClient.getQueryCache().findAll({
     predicate: (query) => {
@@ -336,7 +334,6 @@ function replaceCloudChats(specs: readonly CloudSpec[]): number {
   for (const query of written) {
     queryClient.setQueryData(query.queryKey, listedCloudChats());
   }
-  return written.length;
 }
 function clickChevron(id: string): void {
   const glyph = document.querySelector(
@@ -347,7 +344,6 @@ function clickChevron(id: string): void {
     new MouseEvent("click", { bubbles: true, cancelable: true }),
   );
 }
-const errors = captureFixtureErrors();
 /** What one React commit rendered; see the counting hook in the html. */
 interface CommitCount {
   readonly rows: number;
@@ -373,7 +369,6 @@ function commitLog(): CommitLog {
 }
 const probe = {
   ready: false,
-  errors,
   scrollTo: (top: number) => {
     scroller().scrollTop = top;
   },
@@ -409,7 +404,6 @@ const probe = {
     record(() => {
       replaceCloudChats(specs);
     }, frames),
-  replaceCloudChats,
   setShape: (shape: Shape) => {
     setShape(shape, []);
   },
@@ -429,7 +423,6 @@ const probe = {
     record(() => {
       clickChevron(id);
     }, frames),
-  clickChevron,
 };
 Reflect.set(window, "__chatTreeMotion", probe);
 const queryClient = createAppQueryClient();

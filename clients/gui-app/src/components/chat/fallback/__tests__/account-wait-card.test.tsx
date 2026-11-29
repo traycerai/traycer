@@ -517,10 +517,10 @@ describe("account wait choices", () => {
         screen.queryByRole("button", { name: "Sign in again" }),
       ).toBeNull();
       expect(
-        screen.queryByRole("button", { name: "Move all waiting agents" }),
+        screen.queryByRole("button", { name: "Move all paused agents" }),
       ).toBeNull();
       expect(
-        screen.queryByRole("button", { name: "Choose another profile" }),
+        screen.queryByRole("button", { name: "Use another profile" }),
       ).toBeNull();
       expect(mockState.openSettings).not.toHaveBeenCalled();
       expect(mockState.openAgent).not.toHaveBeenCalled();
@@ -533,7 +533,7 @@ describe("account wait choices", () => {
     },
   );
 
-  it("offers only Choose another profile when the wait has no named source", async () => {
+  it("offers only Use another profile when the wait has no named source", async () => {
     const user = userEvent.setup();
     const toolbar = toolbarStore();
     renderWithClient(
@@ -553,11 +553,11 @@ describe("account wait choices", () => {
     );
 
     expect(
-      screen.getByRole("button", { name: "Choose another profile" }),
+      screen.getByRole("button", { name: "Use another profile" }),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
     expect(
-      screen.queryByRole("button", { name: "Move all waiting agents" }),
+      screen.queryByRole("button", { name: "Move all paused agents" }),
     ).toBeNull();
     await user.click(
       screen.getByRole("menuitem", { name: /Destination profile/ }),
@@ -586,9 +586,38 @@ describe("account wait choices", () => {
     expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
     expect(
       screen
-        .getByRole("button", { name: "Move all waiting agents" })
+        .getByRole("button", { name: "Move all paused agents" })
         .hasAttribute("disabled"),
     ).toBe(true);
+  });
+
+  it("says a waiting profile pauses the agent, on which computer, and what releases it", () => {
+    renderWithClient(
+      <AccountWaitSurface
+        epicId="epic-test"
+        chatId="chat-test"
+        providersList={providersList(true)}
+        wait={{ ...SOURCE_WAIT, reason: "waiting-for-traycer" }}
+        client={null}
+        hostId={HOST_ID}
+        toolbarStore={toolbarStore()}
+        canAct
+      >
+        {null}
+      </AccountWaitSurface>,
+      new QueryClient(),
+    );
+
+    expect(
+      screen.getByText(
+        `Paused: "Source profile" isn't ready on Computer ${HOST_ID}`,
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Messages are held until it is, or until you pick another profile.",
+      ),
+    ).toBeTruthy();
   });
 
   it.each(UNSUPPORTED_MOVE_METHODS)(
@@ -617,10 +646,10 @@ describe("account wait choices", () => {
         screen.queryByRole("button", { name: "Sign in again" }),
       ).toBeNull();
       expect(
-        screen.queryByRole("button", { name: "Move all waiting agents" }),
+        screen.queryByRole("button", { name: "Move all paused agents" }),
       ).toBeNull();
       expect(
-        screen.getByRole("button", { name: "Choose another profile" }),
+        screen.getByRole("button", { name: "Use another profile" }),
       ).toBeTruthy();
       await user.click(
         screen.getByRole("menuitem", { name: /Destination profile/ }),
@@ -657,7 +686,7 @@ describe("account wait choices", () => {
     );
 
     await user.click(
-      screen.getByRole("button", { name: "Move all waiting agents" }),
+      screen.getByRole("button", { name: "Move all paused agents" }),
     );
     await screen.findByText("Terminal agent");
     expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();

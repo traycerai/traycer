@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test as base, type Page } from "@playwright/test";
 import { fixture } from "./fixtures.ts";
 /**
  * Driving and reading the chat tree's row motion fixture
@@ -21,7 +21,7 @@ export interface CloudSpec {
  * A row's box and drawn opacity. A group rail is `rail:` and the row key of
  * the row that owns it (`rail:local:b` for local chat `b`).
  */
-export interface RowSample {
+interface RowSample {
   readonly id: string;
   readonly top: number;
   readonly bottom: number;
@@ -33,7 +33,7 @@ export interface RowSample {
 /** One entry per frame; the first is sampled before the change. */
 export type Recording = RowSample[][];
 /** What one React commit rendered: rows again, rows new, the panel. */
-export interface CommitCount {
+interface CommitCount {
   readonly rows: number;
   readonly mounted: number;
   readonly panel: number;
@@ -44,7 +44,6 @@ interface Probe {
   readonly ready: boolean;
   readonly startCommitCount: (row: string, panel: string) => void;
   readonly stopCommitCount: () => CommitCount[];
-  readonly errors: string[];
   readonly setShape: (shape: Shape) => void;
   readonly recordShape: (shape: Shape, frames: number) => Promise<Recording>;
   readonly recordHide: (
@@ -58,7 +57,6 @@ interface Probe {
   readonly scrollTop: () => number;
   readonly viewport: () => { readonly top: number; readonly bottom: number };
   readonly seedCloudChats: (specs: readonly CloudSpec[]) => void;
-  readonly replaceCloudChats: (specs: readonly CloudSpec[]) => number;
   readonly recordCloud: (
     specs: readonly CloudSpec[],
     frames: number,
@@ -69,6 +67,20 @@ declare global {
     __chatTreeMotion?: Probe;
   }
 }
+/** Playwright's `test`, failing any test whose page raised an uncaught error. */
+export const test = base.extend<{ pageErrorLog: string[] }>({
+  pageErrorLog: [
+    async ({ page }, use) => {
+      const log: string[] = [];
+      page.on("pageerror", (error) => {
+        log.push(error.stack ?? error.message);
+      });
+      await use(log);
+      expect(log, "uncaught page errors").toEqual([]);
+    },
+    { auto: true },
+  ],
+});
 export const ROOTS: readonly string[] = [
   "a",
   "b",
@@ -92,7 +104,7 @@ export function groupHeight(rows: number): number {
   return ROW_PITCH * rows - 2;
 }
 /** Roots drawn above and below the rows a test is about, when it runs scrolled. */
-export const FILLER_ROWS = 30;
+const FILLER_ROWS = 30;
 function fillerIds(prefix: string): string[] {
   return Array.from(
     { length: FILLER_ROWS },
@@ -117,7 +129,7 @@ export const SCROLLED_TOP = FILLER_ROWS * ROW_PITCH;
  * sampling until its time window, which covers a fade and the slide after it,
  * has also passed, so a faster display records more frames, not less motion.
  */
-export const FRAMES = 40;
+const FRAMES = 40;
 /**
  * Loads the fixture and settles `shape` as the tree, then scrolls the list to
  * `scrollTop` (0: not at all) and waits for the row `shown` to be drawn there.
@@ -186,7 +198,7 @@ export async function settled(page: Page): Promise<void> {
 }
 
 /** The scroller's box, where the rows in view lie. */
-export interface View {
+interface View {
   readonly top: number;
   readonly bottom: number;
 }
@@ -376,10 +388,6 @@ export function recordScroll(page: Page, top: number): Promise<Recording> {
     ),
   );
 }
-/** Errors the page raised, the fixture's own and the browser's. */
-export async function pageErrors(page: Page): Promise<readonly string[]> {
-  return page.evaluate(() => window.__chatTreeMotion?.errors ?? []);
-}
 /** Sub-pixel layout rounding, not motion. */
 const SUBPIXEL_PX = 1;
 /** An opacity this low is a row that has faded out. */
@@ -409,7 +417,7 @@ function noteWindow(check: string, id: string, outcome: string): void {
   });
 }
 /** Every sample of row `id`, with the frame it was drawn in. */
-export interface Drawn extends RowSample {
+interface Drawn extends RowSample {
   readonly frame: number;
 }
 export function drawn(recording: Recording, id: string): Drawn[] {
@@ -433,12 +441,6 @@ function distinct(values: readonly number[]): number[] {
 /** How many different places the row was drawn at. */
 export function placesOf(recording: Recording, id: string): number {
   return distinct(drawn(recording, id).map((row) => row.top)).length;
-}
-/** The row's top once the recording ends. */
-export function endTop(recording: Recording, id: string): number {
-  const rows = drawn(recording, id);
-  if (rows.length === 0) throw new Error(`row ${id} is never drawn`);
-  return rows[rows.length - 1].top;
 }
 /** The first frame after the change where the row is not where it began. */
 export function firstMoveFrame(recording: Recording, id: string): number {
@@ -783,7 +785,7 @@ function railId(ownerId: string): string {
   return `rail:local:${ownerId}`;
 }
 /** Every sample of the rail of local row `ownerId`; it must be drawn. */
-export function railOf(recording: Recording, ownerId: string): Drawn[] {
+function railOf(recording: Recording, ownerId: string): Drawn[] {
   const rows = drawn(recording, railId(ownerId));
   expect(rows.length, `the rail of ${ownerId} is drawn`).toBeGreaterThan(0);
   return rows;

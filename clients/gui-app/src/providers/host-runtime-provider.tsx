@@ -103,6 +103,8 @@ export interface HostRuntimeState<Registry extends VersionedRpcRegistry> {
   readonly bindingSnapshot: {
     value: HostRuntimeBinding<Registry> | null;
   };
+  /** Called each time `bindingSnapshot` is published or withdrawn. */
+  readonly bindingSnapshotListeners: Set<() => void>;
 }
 
 export function createHostRuntimeState<
@@ -111,6 +113,7 @@ export function createHostRuntimeState<
   return {
     context: createContext<HostRuntimeBinding<Registry> | null>(null),
     bindingSnapshot: { value: null },
+    bindingSnapshotListeners: new Set(),
   };
 }
 
@@ -155,6 +158,12 @@ export interface TypedHostRuntime<Registry extends VersionedRpcRegistry> {
   readonly useAuthService: () => AuthService;
   readonly useHostBinding: () => HostRuntimeBinding<Registry> | null;
   readonly getBindingSnapshot: () => HostRuntimeBinding<Registry> | null;
+  /**
+   * For a surface mounted above the provider, which the binding's context
+   * does not reach: `listener` runs each time the snapshot changes. Returns
+   * the unsubscribe.
+   */
+  readonly subscribeBindingSnapshot: (listener: () => void) => () => void;
 }
 
 /**
@@ -180,11 +189,16 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
   schedulingPolicy: RpcSchedulingPolicy<Registry>,
   runtimeState: HostRuntimeState<Registry>,
 ): TypedHostRuntime<Registry> {
-  const { context, bindingSnapshot: latestBindingSnapshot } = runtimeState;
+  const {
+    context,
+    bindingSnapshot: latestBindingSnapshot,
+    bindingSnapshotListeners,
+  } = runtimeState;
   const setLatestBindingSnapshot = (
     binding: HostRuntimeBinding<Registry> | null,
   ): void => {
     latestBindingSnapshot.value = binding;
+    for (const listener of bindingSnapshotListeners) listener();
   };
 
   function HostRuntimeProvider(
@@ -694,6 +708,12 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
     useAuthService: () => useBinding().auth,
     useHostBinding: () => use(context),
     getBindingSnapshot: () => latestBindingSnapshot.value,
+    subscribeBindingSnapshot: (listener) => {
+      bindingSnapshotListeners.add(listener);
+      return () => {
+        bindingSnapshotListeners.delete(listener);
+      };
+    },
   };
 }
 

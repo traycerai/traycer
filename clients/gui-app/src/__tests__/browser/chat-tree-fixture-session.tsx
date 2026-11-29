@@ -143,26 +143,6 @@ export function createFixtureSessionHostClient(input: {
   return spine.createRequester(mockLocalHostEntry);
 }
 
-/** Every uncaught error and unhandled rejection the page sees, as text. */
-export function captureFixtureErrors(): string[] {
-  const errors: string[] = [];
-  window.addEventListener("error", (event) => {
-    errors.push(
-      event.error instanceof Error
-        ? (event.error.stack ?? event.message)
-        : event.message,
-    );
-  });
-  window.addEventListener("unhandledrejection", (event) => {
-    errors.push(
-      event.reason instanceof Error
-        ? (event.reason.stack ?? event.reason.message)
-        : String(event.reason),
-    );
-  });
-  return errors;
-}
-
 /** Renders `page` at `/` under a memory router into the page's `#root`. */
 export function mountFixturePage(page: () => ReactNode): void {
   const rootRoute = createRootRoute({ component: page });
