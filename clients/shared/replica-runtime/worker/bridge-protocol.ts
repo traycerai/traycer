@@ -1044,6 +1044,7 @@ export interface RuntimeWorkerCallMap {
     readonly request: {
       readonly artifactId: string;
       readonly sourceDocGuid: string | null;
+      readonly replayContext?: ArtifactBodyReplayContext;
     };
     readonly response: {
       readonly docKey: string | null;
@@ -1085,6 +1086,7 @@ export interface RuntimeWorkerCallMap {
        */
       readonly awarenessFrames: readonly Uint8Array[];
       readonly replay?: ArtifactBodyReplaySource;
+      readonly plannedReplay?: ArtifactBodyReplayPlanResult;
     };
   };
   /**
@@ -1204,11 +1206,44 @@ export interface ArtifactBodyReplaySource {
   readonly baseUpdate: Uint8Array;
   readonly localUpdate: Uint8Array;
   readonly includedLocalSequence: number;
+  /** Older source cuts still owned by the worker at this materialize. */
+  readonly retainedSourceDocGuids?: readonly string[];
 }
 
-export interface ArtifactBodyReplayCompletion {
+export interface ArtifactBodyReplayCut {
   readonly sourceDocGuid: string;
   readonly throughLocalSequence: number;
+}
+
+export interface ArtifactBodyReplayCompletion extends ArtifactBodyReplayCut {
+  readonly ancestorCuts?: readonly ArtifactBodyReplayCut[];
+}
+
+export interface ArtifactBodyReplayInput extends ArtifactBodyReplayCut {
+  readonly source: ArtifactBodyReplaySource;
+  readonly tail: readonly Uint8Array[];
+}
+
+export interface ArtifactBodyReplayPlan {
+  readonly targetDocGuid: string;
+  readonly inputs: readonly ArtifactBodyReplayInput[];
+  readonly update: Uint8Array | null;
+  readonly completion: ArtifactBodyReplayCompletion;
+}
+
+export type ArtifactBodyReplayPlanResult =
+  | { readonly kind: "placed"; readonly plan: ArtifactBodyReplayPlan }
+  | { readonly kind: "unplaced" };
+
+export interface ArtifactBodyReplayContext {
+  readonly previous: ArtifactBodyReplayPlan | undefined;
+  readonly localEdits: readonly {
+    readonly sequence: number;
+    readonly update: Uint8Array;
+    readonly confirmed: boolean;
+  }[];
+  readonly requestedTargetDocGuid: string | null;
+  readonly peerUpdates: readonly Uint8Array[];
 }
 
 /**
@@ -1831,6 +1866,7 @@ export const CALL_RESPONSE_PARSERS: {
       hostStateVector,
       awarenessFrames,
       replay,
+      plannedReplay,
     } = value;
     if (docKey !== null && typeof docKey !== "string") return null;
     if (update !== null && !isUint8Array(update)) return null;
@@ -1855,25 +1891,21 @@ export const CALL_RESPONSE_PARSERS: {
       hostStateVector,
       awarenessFrames: frames,
     };
-    if (replay === undefined) return materialized;
-    if (!isRecord(replay) || docGuid === null || update === null) return null;
-    const { sourceDocGuid, baseUpdate, localUpdate, includedLocalSequence } =
-      replay;
-    if (
-      typeof sourceDocGuid !== "string" ||
-      sourceDocGuid === docGuid ||
-      !isUint8Array(baseUpdate) ||
-      !isUint8Array(localUpdate) ||
-      typeof includedLocalSequence !== "number" ||
-      !Number.isSafeInteger(includedLocalSequence) ||
-      includedLocalSequence < 0
-    ) {
+    if (replay === undefined) {
+      return plannedReplay === undefined ? materialized : null;
+    }
+    if (docGuid === null || update === null) return null;
+    const replaySource = parseBodyReplaySource(replay);
+    if (replaySource === null || replaySource.sourceDocGuid === docGuid) {
       return null;
     }
-    return {
-      ...materialized,
-      replay: { sourceDocGuid, baseUpdate, localUpdate, includedLocalSequence },
-    };
+    if (plannedReplay === undefined) {
+      return { ...materialized, replay: replaySource };
+    }
+    const proposal = parseBodyReplayPlan(plannedReplay, docGuid);
+    return proposal === null
+      ? null
+      : { ...materialized, replay: replaySource, plannedReplay: proposal };
   },
   "body/release": (value) => {
     if (!isRecord(value)) return null;
@@ -1945,6 +1977,107 @@ export const CALL_RESPONSE_PARSERS: {
  * they still reject a `DataView` or an `Int16Array`, which is the whole point
  * of checking.
  */
+function isBodySequence(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function parseBodyReplaySource(
+  value: unknown,
+): ArtifactBodyReplaySource | null {
+  if (!isRecord(value)) return null;
+  const { sourceDocGuid, baseUpdate, localUpdate, includedLocalSequence } =
+    value;
+  if (
+    typeof sourceDocGuid !== "string" ||
+    !isUint8Array(baseUpdate) ||
+    !isUint8Array(localUpdate) ||
+    !isBodySequence(includedLocalSequence)
+  ) {
+    return null;
+  }
+  const retained = value.retainedSourceDocGuids;
+  if (retained === undefined) {
+    return { sourceDocGuid, baseUpdate, localUpdate, includedLocalSequence };
+  }
+  if (
+    !Array.isArray(retained) ||
+    !retained.every((guid: unknown) => typeof guid === "string")
+  ) {
+    return null;
+  }
+  return {
+    sourceDocGuid,
+    baseUpdate,
+    localUpdate,
+    includedLocalSequence,
+    retainedSourceDocGuids: retained,
+  };
+}
+
+function parseBodyReplayCut(value: unknown): ArtifactBodyReplayCut | null {
+  if (!isRecord(value)) return null;
+  const { sourceDocGuid, throughLocalSequence } = value;
+  return typeof sourceDocGuid === "string" &&
+    isBodySequence(throughLocalSequence)
+    ? { sourceDocGuid, throughLocalSequence }
+    : null;
+}
+
+function parseBodyReplayInput(value: unknown): ArtifactBodyReplayInput | null {
+  if (!isRecord(value)) return null;
+  const cut = parseBodyReplayCut(value);
+  const source = parseBodyReplaySource(value.source);
+  const tail: unknown = value.tail;
+  if (
+    cut === null ||
+    source === null ||
+    source.sourceDocGuid !== cut.sourceDocGuid ||
+    !Array.isArray(tail) ||
+    !tail.every(isUint8Array)
+  ) {
+    return null;
+  }
+  return { ...cut, source, tail };
+}
+
+function parseBodyReplayCompletion(
+  value: unknown,
+): ArtifactBodyReplayCompletion | null {
+  if (!isRecord(value)) return null;
+  const cut = parseBodyReplayCut(value);
+  if (cut === null) return null;
+  const rawAncestors = value.ancestorCuts;
+  if (rawAncestors === undefined) return cut;
+  if (!Array.isArray(rawAncestors)) return null;
+  const ancestorCuts = rawAncestors.map(parseBodyReplayCut);
+  return ancestorCuts.every((ancestor) => ancestor !== null)
+    ? { ...cut, ancestorCuts }
+    : null;
+}
+
+function parseBodyReplayPlan(
+  value: unknown,
+  docGuid: string,
+): ArtifactBodyReplayPlanResult | null {
+  if (!isRecord(value)) return null;
+  if (value.kind === "unplaced") return { kind: "unplaced" };
+  if (value.kind !== "placed" || !isRecord(value.plan)) return null;
+  const { targetDocGuid, inputs: rawInputs, update } = value.plan;
+  const completion = parseBodyReplayCompletion(value.plan.completion);
+  if (
+    targetDocGuid !== docGuid ||
+    !Array.isArray(rawInputs) ||
+    (update !== null && !isUint8Array(update)) ||
+    completion === null
+  ) {
+    return null;
+  }
+  const inputs = rawInputs.map(parseBodyReplayInput);
+  return inputs.every((input) => input !== null)
+    ? { kind: "placed", plan: { targetDocGuid, inputs, update, completion } }
+    : null;
+}
+
 function isUint8Array(value: unknown): value is Uint8Array {
   return (
     ArrayBuffer.isView(value) &&

@@ -109,12 +109,11 @@ import { createRendererRuntimeEnvironment } from "./runtime/runtime-environment"
 import { ARTIFACT_ROOM_LEASE_POLICY } from "./runtime/artifact-room-tier";
 import { createHotBodyBudgetAdapter } from "./runtime/worker/hot-body-budget-adapter";
 import { createMainThreadBodyDocStore } from "./runtime/worker/main-thread-body-docs";
-import { stageArtifactBodyReplay } from "./runtime/worker/stage-artifact-body-replay";
 import type { RuntimeProjectionHandlers } from "@traycer-clients/shared/replica-runtime/worker/runtime-projection-subscription";
 import { BridgeDisposedError } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
 import {
   inertMutationResult,
-  type ArtifactBodyReplayCompletion,
+  type ArtifactBodyReplayPlan,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { EpicRuntimeBodyReturnTarget } from "./runtime/worker/spawn-epic-runtime-worker";
 import {
@@ -1986,10 +1985,15 @@ export function createOpenEpicStore(
 
   let nextBodyLocalSequence = 1;
 
+  // A placed renderer document is not proof that the worker accepted its
+  // completion. A superseding seed must carry these sources even for a
+  // zero-byte placement, which never enters the ordinary local-update ledger.
+  const pendingBodyReplays = new Map<string, ArtifactBodyReplayPlan>();
+
   function dispatchBodyUpdate(
     docKey: string,
     update: Uint8Array,
-    replay: ArtifactBodyReplayCompletion | undefined,
+    replay: ArtifactBodyReplayPlan | undefined,
   ): void {
     // A lane-level transport refusal does NOT reach this caller as loss.
     // The worker first applies the update to its tier; that tier marks the
@@ -2008,7 +2012,9 @@ export function createOpenEpicStore(
     const docGuid = bodyDocs.docGuid(docKey);
     const localSequence = nextBodyLocalSequence;
     nextBodyLocalSequence += 1;
-    bodyLeases.noteLocalEdit(docKey, docGuid, localSequence, update);
+    if (replay === undefined) {
+      bodyLeases.noteLocalEdit(docKey, docGuid, localSequence, update);
+    }
     const dispatchedGeneration = bodyDocGenerationForDispatch(docKey);
     // Latched BEFORE the call, synchronously - see
     // `pendingBodyUpdateCallCountByGeneration`'s own doc for the window
@@ -2025,12 +2031,18 @@ export function createOpenEpicStore(
           docGuid,
           localSequence,
           update,
-          ...(replay === undefined ? {} : { replay }),
+          ...(replay === undefined ? {} : { replay: replay.completion }),
         },
         NO_TRANSFER,
       )
       .then((answer) => {
         if (answer.outcome.kind !== "dropped") {
+          if (
+            replay !== undefined &&
+            pendingBodyReplays.get(docKey) === replay
+          ) {
+            pendingBodyReplays.delete(docKey);
+          }
           bodyLeases.confirmLocalEdit(docKey, localSequence);
           return;
         }
@@ -2068,23 +2080,9 @@ export function createOpenEpicStore(
   }
 
   const bodyDocs = createMainThreadBodyDocStore({
-    prepareReplay: ({
-      docKey,
-      freshDoc,
-      source,
-      tail,
-      throughLocalSequence,
-    }) => {
-      const placed = stageArtifactBodyReplay(docKey, freshDoc, source, tail);
-      if (placed.kind === "unplaced") {
-        throw new Error("Could not place the previous artifact body's edits");
-      }
-      return () => {
-        dispatchBodyUpdate(docKey, placed.update ?? new Uint8Array(), {
-          sourceDocGuid: source.sourceDocGuid,
-          throughLocalSequence,
-        });
-      };
+    prepareReplay: (docKey, plan) => () => {
+      pendingBodyReplays.set(docKey, plan);
+      dispatchBodyUpdate(docKey, plan.update ?? new Uint8Array(), plan);
     },
     onResidencyChange: (docKey) => {
       // Residency is a MAIN-THREAD fact and nothing else publishes it.
@@ -2122,6 +2120,7 @@ export function createOpenEpicStore(
   const bodyLeases = createArtifactBodyLeaseBridge({
     bridge: runtime.port,
     docs: bodyDocs,
+    readPendingReplay: (docKey) => pendingBodyReplays.get(docKey),
     budget: createHotBodyBudgetAdapter(options.accounting),
     // The renderer's own clock. Constructed here rather than taken as an
     // option because the linger is an internal fact about the lifetime of

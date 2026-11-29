@@ -297,6 +297,23 @@ interface MaterializeReplyHold {
   release(): void;
 }
 
+type ReplayGatePosition = "before-worker" | "after-worker";
+
+interface BodyReplayAttempt {
+  readonly request: RuntimeWorkerCallRequest<"body/update">;
+  readonly response: RuntimeWorkerCallResponse<"body/update">;
+}
+
+interface HeldBodyReplay {
+  readonly request: Promise<RuntimeWorkerCallRequest<"body/update">>;
+  readonly workerResponse: Promise<RuntimeWorkerCallResponse<"body/update">>;
+  readonly replacementMaterialize: Promise<
+    RuntimeWorkerCallResponse<"body/materialize">
+  >;
+  attempts(): readonly BodyReplayAttempt[];
+  release(): void;
+}
+
 interface GuidReplacementRig {
   readonly handle: OpenedStoreForTest;
   announceEpoch(): Promise<void>;
@@ -310,7 +327,7 @@ interface GuidReplacementRig {
   writes(): readonly BodyWrite[];
   bodyCallbacks(): ArtifactStreamCallbacks;
   subscribeCount(): number;
-  applyAndAcknowledgeLatest(authority: Y.Doc): Promise<void>;
+  applyAndAcknowledgeLatest(authority: Y.Doc, docGuid: string): Promise<void>;
   deliverPeerEdit(
     authority: Y.Doc,
     docGuid: string,
@@ -488,7 +505,10 @@ function createGuidReplacementRig(): GuidReplacementRig {
       return callbacks;
     },
     subscribeCount: () => subscribes,
-    async applyAndAcknowledgeLatest(authority: Y.Doc): Promise<void> {
+    async applyAndAcknowledgeLatest(
+      authority: Y.Doc,
+      docGuid: string,
+    ): Promise<void> {
       const write = bodyWrites.at(-1);
       if (write === undefined) throw new Error("no body write to acknowledge");
       Y.applyUpdate(authority, write.update);
@@ -497,7 +517,7 @@ function createGuidReplacementRig(): GuidReplacementRig {
         hasBinaryPayload: false,
         authorityEpoch: EPOCH,
         artifactId: ARTIFACT,
-        docGuid: "guid-2",
+        docGuid,
         coverageStateVectorBase64: encodeDocStateVectorBase64(authority),
       });
       if (parsed.kind !== "docAck") throw new Error("expected a docAck frame");
@@ -541,6 +561,144 @@ function createGuidReplacementRig(): GuidReplacementRig {
       });
     },
   };
+}
+
+/**
+ * Hold the zero-byte replay completion for one replacement GUID, either
+ * before the real worker sees it or after the worker has answered it. The
+ * replacement materialize response is observed after the actual in-process
+ * worker has handled it; no replay/retention answer is fabricated here.
+ */
+function holdZeroByteReplay(
+  rig: GuidReplacementRig,
+  input: {
+    readonly sourceDocGuid: string;
+    readonly targetDocGuid: string;
+    readonly replacementDocGuid: string;
+    readonly position: ReplayGatePosition;
+  },
+): HeldBodyReplay {
+  const originalCall = rig.handle.workerPort.call.bind(rig.handle.workerPort);
+  let resolveRequest: (
+    request: RuntimeWorkerCallRequest<"body/update">,
+  ) => void = () => undefined;
+  let resolveWorkerResponse: (
+    response: RuntimeWorkerCallResponse<"body/update">,
+  ) => void = () => undefined;
+  let resolveReplacementMaterialize: (
+    response: RuntimeWorkerCallResponse<"body/materialize">,
+  ) => void = () => undefined;
+  let releaseGate: () => void = () => undefined;
+  let intercepted = false;
+  let released = false;
+  const request = new Promise<RuntimeWorkerCallRequest<"body/update">>(
+    (resolve) => {
+      resolveRequest = resolve;
+    },
+  );
+  const workerResponse = new Promise<RuntimeWorkerCallResponse<"body/update">>(
+    (resolve) => {
+      resolveWorkerResponse = resolve;
+    },
+  );
+  const replacementMaterialize = new Promise<
+    RuntimeWorkerCallResponse<"body/materialize">
+  >((resolve) => {
+    resolveReplacementMaterialize = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    releaseGate = resolve;
+  });
+  const replayAttempts: BodyReplayAttempt[] = [];
+
+  rig.handle.workerPort.call = async <K extends RuntimeWorkerCallKind>(
+    kind: K,
+    callRequest: RuntimeWorkerCallRequest<K>,
+    transfer: readonly ArrayBuffer[],
+  ): Promise<RuntimeWorkerCallResponse<K>> => {
+    if (kind === "body/materialize") {
+      const answer = await originalCall(kind, callRequest, transfer);
+      const materialized =
+        answer as RuntimeWorkerCallResponse<"body/materialize">;
+      if (materialized.docGuid === input.replacementDocGuid) {
+        resolveReplacementMaterialize(materialized);
+      }
+      return answer;
+    }
+    if (kind === "body/update") {
+      const bodyRequest =
+        callRequest as RuntimeWorkerCallRequest<"body/update">;
+      const isHeldReplay =
+        !intercepted &&
+        bodyRequest.docGuid === input.targetDocGuid &&
+        bodyRequest.update.byteLength === 0 &&
+        bodyRequest.replay?.sourceDocGuid === input.sourceDocGuid;
+      if (isHeldReplay) {
+        intercepted = true;
+        resolveRequest(bodyRequest);
+        if (input.position === "before-worker") await gate;
+        const answer = await originalCall(kind, callRequest, transfer);
+        const typedAnswer = answer as RuntimeWorkerCallResponse<"body/update">;
+        replayAttempts.push({ request: bodyRequest, response: typedAnswer });
+        resolveWorkerResponse(typedAnswer);
+        if (input.position === "after-worker") await gate;
+        return answer;
+      }
+      const answer = await originalCall(kind, callRequest, transfer);
+      if (bodyRequest.replay !== undefined) {
+        replayAttempts.push({
+          request: bodyRequest,
+          response: answer as RuntimeWorkerCallResponse<"body/update">,
+        });
+      }
+      return answer;
+    }
+    return originalCall(kind, callRequest, transfer);
+  };
+
+  return {
+    request,
+    workerResponse,
+    replacementMaterialize,
+    attempts: () => replayAttempts,
+    release(): void {
+      if (released) return;
+      released = true;
+      rig.handle.workerPort.call = originalCall;
+      releaseGate();
+    },
+  };
+}
+
+function plannedReplaySources(
+  answer: RuntimeWorkerCallResponse<"body/materialize">,
+): readonly string[] {
+  return answer.plannedReplay?.kind === "placed"
+    ? answer.plannedReplay.plan.inputs.map(({ sourceDocGuid }) => sourceDocGuid)
+    : [];
+}
+
+function retainedReplaySources(
+  answer: RuntimeWorkerCallResponse<"body/materialize">,
+): readonly string[] {
+  return answer.replay === undefined
+    ? []
+    : [
+        answer.replay.sourceDocGuid,
+        ...(answer.replay.retainedSourceDocGuids ?? []),
+      ];
+}
+
+function completionCoversSource(
+  request: RuntimeWorkerCallRequest<"body/update">,
+  sourceDocGuid: string,
+): boolean {
+  return (
+    request.replay?.sourceDocGuid === sourceDocGuid ||
+    request.replay?.ancestorCuts?.some(
+      (cut) => cut.sourceDocGuid === sourceDocGuid,
+    ) === true
+  );
 }
 
 function makeAuthority(content: string): Y.Doc {
@@ -645,7 +803,7 @@ describe("CollabTileBody after a fresh body GUID is seeded", () => {
     const firstFragment = rig.handle.store
       .getState()
       .getArtifactFragment(ARTIFACT);
-    if (firstFragment?.doc === null || firstFragment === null) {
+    if (firstFragment === null || firstFragment.doc === null) {
       throw new Error("expected the renderer's initial document");
     }
     const oldDoc = firstFragment.doc;
@@ -662,16 +820,28 @@ describe("CollabTileBody after a fresh body GUID is seeded", () => {
 
     await rig.recoverRecords();
     await rig.recoverBodyTransport();
+    expect(rig.writes().some((write) => write.docGuid === "guid-1")).toBe(
+      false,
+    );
 
     const replacementAuthority = makeAuthority("base");
     expect(replacementAuthority.clientID).not.toBe(oldAuthority.clientID);
     const writeCountBeforeSeed = rig.writes().length;
     await rig.seed(replacementAuthority, "guid-2");
 
+    await waitFor(() => {
+      const fragment = rig.handle.store
+        .getState()
+        .getArtifactFragment(ARTIFACT);
+      expect(fragment).not.toBeNull();
+      expect(fragment).not.toBeUndefined();
+      expect(fragment?.doc).not.toBeNull();
+      expect(fragment?.doc).not.toBe(oldDoc);
+    });
     const activeFragment = rig.handle.store
       .getState()
       .getArtifactFragment(ARTIFACT);
-    if (activeFragment?.doc === null || activeFragment === null) {
+    if (activeFragment === null || activeFragment.doc === null) {
       throw new Error("expected the replacement body to be resident");
     }
     expect(activeFragment.doc).not.toBe(oldDoc);
@@ -683,6 +853,9 @@ describe("CollabTileBody after a fresh body GUID is seeded", () => {
       "typed while reconnecting",
     );
 
+    await waitFor(() =>
+      expect(rig.writes().slice(writeCountBeforeSeed)).toHaveLength(1),
+    );
     const replayedWrites = rig.writes().slice(writeCountBeforeSeed);
     expect(replayedWrites).toHaveLength(1);
     const replayed = replayedWrites[0];
@@ -695,14 +868,16 @@ describe("CollabTileBody after a fresh body GUID is seeded", () => {
         .toJSON(),
     ).not.toContain("typed while reconnecting");
 
-    await rig.applyAndAcknowledgeLatest(replacementAuthority);
+    await rig.applyAndAcknowledgeLatest(replacementAuthority, "guid-2");
     expect(
       replacementAuthority
         .getXmlFragment(artifactBodyFragmentName(ARTIFACT))
         .toJSON(),
     ).toContain("typed while reconnecting");
-    expect(rig.handle.store.getState().isDirty).toBe(false);
-    expect(rig.handle.isClean()).toBe(true);
+    await waitFor(() => {
+      expect(rig.handle.store.getState().isDirty).toBe(false);
+      expect(rig.handle.isClean()).toBe(true);
+    });
 
     const activeEditor = currentEditor();
     const activeText = activeEditor.getText();
@@ -732,6 +907,333 @@ describe("CollabTileBody after a fresh body GUID is seeded", () => {
     expect(currentEditor()).not.toBe(firstEditor);
     expect(currentEditor().getText()).toContain("typed while reconnecting");
     expect(screen.getByTestId("editor-content")).toBeTruthy();
+  });
+});
+
+describe("two body replacements racing a replay completion", () => {
+  const opened: OpenedStoreForTest[] = [];
+
+  afterEach(() => {
+    cleanup();
+    editorObserved.mockClear();
+    for (const handle of opened.splice(0)) handle.dispose();
+  });
+
+  async function openWithOneUncoveredEdit(): Promise<{
+    readonly rig: GuidReplacementRig;
+    readonly authorityWithEdit: Y.Doc;
+  }> {
+    const rig = createGuidReplacementRig();
+    opened.push(rig.handle);
+    await rig.announceEpoch();
+    render(tileElement(rig.handle));
+    await act(async () => {
+      await rig.handle.flush();
+      await rig.handle.flush();
+    });
+
+    const sourceAuthority = makeAuthority("base");
+    await rig.seed(sourceAuthority, "guid-1");
+    await waitFor(() => expect(currentEditor().getText()).toBe("base"));
+    const sourceDoc = rig.handle.store
+      .getState()
+      .getArtifactFragment(ARTIFACT)?.doc;
+    if (sourceDoc === null || sourceDoc === undefined) {
+      throw new Error("expected the guid-1 document");
+    }
+    const beforeEdit = Y.encodeStateVector(sourceDoc);
+    const editor = currentEditor();
+    const writesBeforeLocalEdit = rig.writes().length;
+    await act(async () => {
+      editor.commands.setTextSelection(editor.state.doc.content.size);
+      editor.commands.insertContent(" A-only");
+      await rig.handle.flush();
+      await rig.handle.flush();
+    });
+    expect(editor.getText()).toBe("base A-only");
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    await waitFor(() =>
+      expect(
+        rig
+          .writes()
+          .slice(writesBeforeLocalEdit)
+          .filter((write) => write.docGuid === "guid-1").length,
+      ).toBeGreaterThan(0),
+    );
+    const localEdit = Y.encodeStateAsUpdate(sourceDoc, beforeEdit);
+    expect(localEdit.byteLength).toBeGreaterThan(0);
+
+    // B's full seed carries the exact Yjs edit from A. The independent C seed
+    // below intentionally does not. No docAck is sent for A before either
+    // replacement, so the worker's replay source is the only coverage proof.
+    const authorityWithEdit = new Y.Doc();
+    Y.applyUpdate(authorityWithEdit, Y.encodeStateAsUpdate(sourceAuthority));
+    Y.applyUpdate(authorityWithEdit, localEdit);
+    expect(
+      JSON.stringify(
+        authorityWithEdit
+          .getXmlFragment(artifactBodyFragmentName(ARTIFACT))
+          .toJSON(),
+      ),
+    ).toContain("A-only");
+    return { rig, authorityWithEdit };
+  }
+
+  function guid3Writes(rig: GuidReplacementRig): readonly BodyWrite[] {
+    return rig.writes().filter((write) => write.docGuid === "guid-3");
+  }
+
+  it("replays A to C when B's zero-byte settle reaches the worker after C", async () => {
+    const { rig, authorityWithEdit } = await openWithOneUncoveredEdit();
+    const editorA = currentEditor();
+    const held = holdZeroByteReplay(rig, {
+      sourceDocGuid: "guid-1",
+      targetDocGuid: "guid-2",
+      replacementDocGuid: "guid-3",
+      position: "before-worker",
+    });
+    const authorityWithoutEdit = makeAuthority("base");
+    try {
+      await rig.seed(authorityWithEdit, "guid-2");
+      const bCompletion = await held.request;
+      expect(bCompletion.update.byteLength).toBe(0);
+      expect(bCompletion.replay?.sourceDocGuid).toBe("guid-1");
+      await waitFor(() => {
+        expect(currentEditor()).not.toBe(editorA);
+        expect(currentEditor().getText()).toBe("base A-only");
+      });
+
+      const editorB = currentEditor();
+      await rig.seed(authorityWithoutEdit, "guid-3");
+      const cMaterialize = await held.replacementMaterialize;
+      expect(retainedReplaySources(cMaterialize)).toContain("guid-1");
+      expect(cMaterialize.plannedReplay?.kind).toBe("placed");
+      expect(plannedReplaySources(cMaterialize)).toContain("guid-1");
+      if (cMaterialize.plannedReplay?.kind !== "placed") {
+        throw new Error("expected the worker to plan the retained A replay");
+      }
+      expect(
+        cMaterialize.plannedReplay.plan.update?.byteLength,
+      ).toBeGreaterThan(0);
+      await waitFor(() => {
+        expect(currentEditor()).not.toBe(editorB);
+        expect(currentEditor().getText()).toBe("base A-only");
+        expect(
+          held
+            .attempts()
+            .some(
+              ({ request, response }) =>
+                request.docGuid === "guid-3" &&
+                completionCoversSource(request, "guid-1") &&
+                request.update.byteLength > 0 &&
+                response.outcome.kind !== "dropped",
+            ),
+        ).toBe(true);
+      });
+      await waitFor(() => expect(guid3Writes(rig)).toHaveLength(1));
+      expect(
+        rig.handle.runtime.readArtifactBodyReplaySource(
+          ARTIFACT,
+          "guid-1",
+          "guid-3",
+        ),
+      ).not.toBeNull();
+
+      held.release();
+      const lateBAnswer = await held.workerResponse;
+      expect(lateBAnswer.outcome.kind).toBe("dropped");
+
+      expect(guid3Writes(rig)).toHaveLength(1);
+      expect(guid3Writes(rig)[0]?.update.byteLength).toBeGreaterThan(0);
+      expect(rig.handle.store.getState().isDirty).toBe(true);
+      expect(rig.handle.isClean()).toBe(false);
+      expect(
+        JSON.stringify(
+          authorityWithoutEdit
+            .getXmlFragment(artifactBodyFragmentName(ARTIFACT))
+            .toJSON(),
+        ),
+      ).not.toContain("A-only");
+
+      await rig.applyAndAcknowledgeLatest(authorityWithoutEdit, "guid-3");
+      const covered = JSON.stringify(
+        authorityWithoutEdit
+          .getXmlFragment(artifactBodyFragmentName(ARTIFACT))
+          .toJSON(),
+      );
+      expect(covered.match(/A-only/g)).toHaveLength(1);
+      expect(currentEditor().getText()).toBe("base A-only");
+      await waitFor(() => {
+        expect(rig.handle.store.getState().isDirty).toBe(false);
+        expect(rig.handle.isClean()).toBe(true);
+        expect(
+          rig.handle.runtime.readArtifactBodyReplaySource(
+            ARTIFACT,
+            "guid-1",
+            "guid-3",
+          ),
+        ).toBeNull();
+      });
+    } finally {
+      held.release();
+    }
+  });
+
+  it("does not replay A as unsaved after B's zero-byte settle was accepted", async () => {
+    const { rig, authorityWithEdit } = await openWithOneUncoveredEdit();
+    const editorA = currentEditor();
+    const held = holdZeroByteReplay(rig, {
+      sourceDocGuid: "guid-1",
+      targetDocGuid: "guid-2",
+      replacementDocGuid: "guid-3",
+      position: "after-worker",
+    });
+    const authorityWithoutEdit = makeAuthority("base");
+    try {
+      await rig.seed(authorityWithEdit, "guid-2");
+      const bCompletion = await held.request;
+      expect(bCompletion.update.byteLength).toBe(0);
+      expect(bCompletion.replay?.sourceDocGuid).toBe("guid-1");
+      const acceptedByWorker = await held.workerResponse;
+      expect(acceptedByWorker.outcome.kind).not.toBe("dropped");
+      await waitFor(() => {
+        expect(currentEditor()).not.toBe(editorA);
+        expect(currentEditor().getText()).toBe("base A-only");
+      });
+      expect(
+        rig.handle.runtime.readArtifactBodyReplaySource(
+          ARTIFACT,
+          "guid-1",
+          "guid-2",
+        ),
+      ).toBeNull();
+
+      const editorB = currentEditor();
+      await rig.seed(authorityWithoutEdit, "guid-3");
+      const cMaterialize = await held.replacementMaterialize;
+      // This is the actual worker's new materialize answer. The worker has
+      // accepted B's zero-byte completion, so it cannot retain guid-1 as an
+      // uncovered source for C. A clean guid-2 completion is allowed below.
+      expect(retainedReplaySources(cMaterialize)).not.toContain("guid-1");
+      expect(plannedReplaySources(cMaterialize)).not.toContain("guid-1");
+      expect(
+        rig.handle.runtime.readArtifactBodyReplaySource(
+          ARTIFACT,
+          "guid-1",
+          "guid-3",
+        ),
+      ).toBeNull();
+      await waitFor(() => {
+        expect(currentEditor()).not.toBe(editorB);
+        expect(currentEditor().getText()).toBe("base");
+      });
+      if (cMaterialize.plannedReplay !== undefined) {
+        if (cMaterialize.plannedReplay.kind !== "placed") {
+          throw new Error("expected the worker to plan the clean guid-2 cut");
+        }
+        expect(cMaterialize.plannedReplay.plan.update).toBeNull();
+        const cleanSource =
+          cMaterialize.plannedReplay.plan.completion.sourceDocGuid;
+        await waitFor(() => {
+          const cleanCompletion = held
+            .attempts()
+            .find(
+              ({ request }) =>
+                request.docGuid === "guid-3" &&
+                completionCoversSource(request, cleanSource),
+            );
+          expect(cleanCompletion).toBeDefined();
+          expect(cleanCompletion?.request.update.byteLength).toBe(0);
+          expect(cleanCompletion?.response.outcome.kind).not.toBe("dropped");
+        });
+      }
+
+      expect(guid3Writes(rig)).toEqual([]);
+      held.release();
+      expect(guid3Writes(rig)).toEqual([]);
+      expect(currentEditor().getText()).toBe("base");
+      await waitFor(() => {
+        expect(rig.handle.store.getState().isDirty).toBe(false);
+        expect(rig.handle.isClean()).toBe(true);
+      });
+    } finally {
+      held.release();
+    }
+  });
+
+  it("carries a nonzero staged replay and a later B edit onto C", async () => {
+    const { rig } = await openWithOneUncoveredEdit();
+    const bAuthority = makeAuthority("base");
+    const cAuthority = makeAuthority("base");
+    const editorA = currentEditor();
+    const writesBeforeB = rig.writes().length;
+    await rig.seed(bAuthority, "guid-2");
+    await waitFor(() => {
+      expect(currentEditor()).not.toBe(editorA);
+      expect(currentEditor().getText()).toBe("base A-only");
+    });
+    await waitFor(() =>
+      expect(
+        rig
+          .writes()
+          .slice(writesBeforeB)
+          .filter((write) => write.docGuid === "guid-2"),
+      ).toHaveLength(1),
+    );
+    const bReplayWrites = rig
+      .writes()
+      .slice(writesBeforeB)
+      .filter((write) => write.docGuid === "guid-2");
+    expect(bReplayWrites).toHaveLength(1);
+    expect(bReplayWrites[0]?.update.byteLength).toBeGreaterThan(0);
+
+    const editor = currentEditor();
+    await act(async () => {
+      editor.commands.setTextSelection(editor.state.doc.content.size);
+      editor.commands.insertContent(" B-edit");
+      await rig.handle.flush();
+      await rig.handle.flush();
+    });
+    expect(editor.getText()).toBe("base A-only B-edit");
+
+    const writesBeforeC = rig.writes().length;
+    const editorB = currentEditor();
+    await rig.seed(cAuthority, "guid-3");
+    await waitFor(() => {
+      expect(currentEditor()).not.toBe(editorB);
+      expect(currentEditor().getText()).toBe("base A-only B-edit");
+    });
+    await waitFor(() =>
+      expect(
+        rig
+          .writes()
+          .slice(writesBeforeC)
+          .filter((write) => write.docGuid === "guid-3"),
+      ).toHaveLength(1),
+    );
+    const cWrites = rig
+      .writes()
+      .slice(writesBeforeC)
+      .filter((write) => write.docGuid === "guid-3");
+    expect(cWrites).toHaveLength(1);
+    expect(cWrites[0]?.update.byteLength).toBeGreaterThan(0);
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+
+    await rig.applyAndAcknowledgeLatest(cAuthority, "guid-3");
+    expect(
+      JSON.stringify(
+        cAuthority.getXmlFragment(artifactBodyFragmentName(ARTIFACT)).toJSON(),
+      ).match(/A-only/g),
+    ).toHaveLength(1);
+    expect(
+      JSON.stringify(
+        cAuthority.getXmlFragment(artifactBodyFragmentName(ARTIFACT)).toJSON(),
+      ).match(/B-edit/g),
+    ).toHaveLength(1);
+    expect(currentEditor().getText()).toBe("base A-only B-edit");
+    await waitFor(() =>
+      expect(rig.handle.store.getState().isDirty).toBe(false),
+    );
   });
 });
 
@@ -833,14 +1335,16 @@ describe("refused old-GUID body updates across a refresh", () => {
     await rig.recoverBodyTransport();
     const replacementAuthority = makeAuthority("server base");
     const writeCountBeforeSeed = rig.writes().length;
+    const editorBeforeReplacement = currentEditor();
     await rig.seed(replacementAuthority, "guid-2");
 
-    await waitFor(() =>
-      expect(currentEditor().getText()).toBe("server base refused accepted"),
-    );
+    await waitFor(() => {
+      expect(currentEditor()).not.toBe(editorBeforeReplacement);
+      expect(currentEditor().getText()).toBe("server base refused accepted");
+      expect(rig.writes().slice(writeCountBeforeSeed)).toHaveLength(1);
+    });
     expect(currentEditor()).not.toBe(editor);
     const replayedWrites = rig.writes().slice(writeCountBeforeSeed);
-    expect(replayedWrites).toHaveLength(1);
     expect(replayedWrites[0]?.docGuid).toBe("guid-2");
     const beforeAck = JSON.stringify(
       replacementAuthority
@@ -850,7 +1354,7 @@ describe("refused old-GUID body updates across a refresh", () => {
     expect(beforeAck).not.toContain("refused");
     expect(beforeAck).not.toContain("accepted");
 
-    await rig.applyAndAcknowledgeLatest(replacementAuthority);
+    await rig.applyAndAcknowledgeLatest(replacementAuthority, "guid-2");
     const afterAck = JSON.stringify(
       replacementAuthority
         .getXmlFragment(artifactBodyFragmentName(ARTIFACT))
@@ -858,7 +1362,9 @@ describe("refused old-GUID body updates across a refresh", () => {
     );
     expect(afterAck.match(/refused/g)).toHaveLength(1);
     expect(afterAck.match(/accepted/g)).toHaveLength(1);
-    expect(currentEditor().getText()).toBe("server base refused accepted");
+    await waitFor(() =>
+      expect(currentEditor().getText()).toBe("server base refused accepted"),
+    );
   });
 });
 
@@ -931,14 +1437,13 @@ describe("body-only reconnect with a mounted editor", () => {
           " typed while reconnecting",
         );
         replyHold.release();
-        await rig.settle();
 
-        await waitFor(() =>
+        await waitFor(() => {
+          expect(currentEditor()).not.toBe(firstEditor);
           expect(currentEditor().getText()).toBe(
             "base typed while reconnecting",
-          ),
-        );
-        expect(currentEditor()).not.toBe(firstEditor);
+          );
+        });
         expect(screen.getByTestId("editor-content").dataset.editorText).toBe(
           "base typed while reconnecting",
         );
@@ -1008,14 +1513,11 @@ describe("Reload through renderTile body demand", () => {
     await rig.recoverBodyTransport();
     popoverCrash.enabled = false;
     fireEvent.click(screen.getByRole("button", { name: "Reload" }));
-    await act(async () => {
-      await rig.handle.flush();
-      await rig.handle.flush();
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(rig.subscribeCount()).toBe(initialSubscribeCount + 1);
+      expect(rig.bodyCallbacks()).not.toBe(initialCallbacks);
     });
-
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(rig.subscribeCount()).toBe(initialSubscribeCount + 1);
-    expect(rig.bodyCallbacks()).not.toBe(initialCallbacks);
     expect(screen.getByTestId("sync-pill-state").dataset.state).toBe(
       "reconnecting",
     );
@@ -1051,10 +1553,6 @@ describe("Reload through renderTile body demand", () => {
     expect(screen.getByRole("alert")).toBeTruthy();
     popoverCrash.enabled = false;
     fireEvent.click(screen.getByRole("button", { name: "Reload" }));
-    await act(async () => {
-      await rig.handle.flush();
-      await rig.handle.flush();
-    });
 
     await waitFor(() => {
       expect(currentEditor()).not.toBe(initialEditor);

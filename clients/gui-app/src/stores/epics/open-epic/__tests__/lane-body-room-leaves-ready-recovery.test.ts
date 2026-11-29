@@ -49,7 +49,7 @@
  *      the fix leaving a phantom holder that pins the subscription for the
  *      rest of the session.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type {
   ArtifactStreamClientFactory,
@@ -762,12 +762,15 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     const writesBeforeReplacementSeed = rig.writes().length;
     await rig.reseed(replacementAuthority, "guid-2", RESTARTED_EPOCH);
 
-    const replayedWrites = rig.writes().slice(writesBeforeReplacementSeed);
-    expect(replayedWrites).toHaveLength(1);
+    let replayedWrites: readonly BodyWrite[] = [];
+    await vi.waitFor(() => {
+      replayedWrites = rig.writes().slice(writesBeforeReplacementSeed);
+      expect(replayedWrites).toHaveLength(1);
+      expect(replayedWrites.at(0)?.docGuid).toBe("guid-2");
+    });
     const replayed = replayedWrites.at(0);
     if (replayed === undefined)
       throw new Error("expected a replayed body update");
-    expect(replayed.docGuid).toBe("guid-2");
     expect(replayed.authorityEpoch).toBe(RESTARTED_EPOCH);
     expect(replayed.update).not.toEqual(oldGenerationBytes);
     expect(rig.handle.store.getState().isDirty).toBe(true);

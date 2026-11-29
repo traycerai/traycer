@@ -58,6 +58,7 @@ import type {
   SendOutcome,
 } from "@traycer-clients/shared/replica-runtime";
 import type { HotDocBudgetSink } from "@/stores/replica-memory/hot-doc-budget";
+import type { ArtifactBodyReplayCompletion } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { HOT_DOCS_MAX_MATERIALIZED } from "@/stores/replica-memory/budget-limits";
 import { createMonotonicSequence } from "@traycer-clients/shared/replica-runtime";
 import type { EpicOutboundRequest } from "./epic-runtime-events";
@@ -178,12 +179,11 @@ export interface ArtifactBodyReplaySource {
   readonly baseUpdate: Uint8Array;
   readonly localUpdate: Uint8Array;
   readonly includedLocalSequence: number;
+  readonly retainedSourceDocGuids: readonly string[];
 }
 
-export interface ArtifactBodyReplaySettlement {
-  readonly sourceDocGuid: string;
+export interface ArtifactBodyReplaySettlement extends ArtifactBodyReplayCompletion {
   readonly targetDocGuid: string;
-  readonly throughLocalSequence: number;
   readonly update: Uint8Array | null;
 }
 
@@ -1823,29 +1823,56 @@ export function createArtifactRoomTier(
             : Y.encodeStateAsUpdate(entry.coveredDoc),
         localUpdate,
         includedLocalSequence: entry.lastLocalSequence,
+        retainedSourceDocGuids: Array.from(byGuid.keys()),
       };
     },
 
     settleReplay(artifactRoomId, settlement) {
-      const { sourceDocGuid, targetDocGuid, throughLocalSequence, update } =
-        settlement;
+      const {
+        sourceDocGuid,
+        targetDocGuid,
+        throughLocalSequence,
+        ancestorCuts,
+        update,
+      } = settlement;
       const target = replicas.get(artifactRoomId);
-      const source = replacedBodies.get(artifactRoomId)?.get(sourceDocGuid);
+      const sources = replacedBodies.get(artifactRoomId);
       if (
         target === undefined ||
         docGuidByRoom.get(artifactRoomId) !== targetDocGuid ||
-        source === undefined ||
-        source.lastLocalSequence > throughLocalSequence ||
+        sources === undefined ||
         !isWritablePermissionRole(session.permissionRole())
       ) {
         return false;
       }
+      const cuts = [
+        { sourceDocGuid, throughLocalSequence },
+        ...(ancestorCuts ?? []),
+      ];
+      for (const cut of cuts) {
+        const source = sources.get(cut.sourceDocGuid);
+        if (
+          source === undefined ||
+          source.lastLocalSequence > cut.throughLocalSequence
+        ) {
+          return false;
+        }
+      }
       if (update === null) {
-        retireReplaySource(artifactRoomId, sourceDocGuid, throughLocalSequence);
+        for (const cut of cuts) {
+          retireReplaySource(
+            artifactRoomId,
+            cut.sourceDocGuid,
+            cut.throughLocalSequence,
+          );
+        }
         onDivergenceChanged();
         return true;
       }
-      target.replayedSources.set(sourceDocGuid, throughLocalSequence);
+
+      for (const cut of cuts) {
+        target.replayedSources.set(cut.sourceDocGuid, cut.throughLocalSequence);
+      }
       Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
       return true;
     },

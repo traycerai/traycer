@@ -416,6 +416,20 @@ export function startEpicRuntimeWorkerHost(
           transfer: NO_TRANSFER,
         };
       }
+      const plannedReplay =
+        held.replay === undefined || held.docGuid === null
+          ? undefined
+          : (
+              await import("./stage-artifact-body-replay")
+            ).planArtifactBodyReplay(
+              {
+                artifactId: request.artifactId,
+                targetDocGuid: held.docGuid,
+                seed: held.update,
+                source: held.replay,
+              },
+              request.replayContext,
+            );
       const prepared = takeBytesForTransfer(held.update);
       return {
         value: {
@@ -426,6 +440,7 @@ export function startEpicRuntimeWorkerHost(
           hostStateVector: held.hostStateVector,
           awarenessFrames: held.awarenessFrames,
           ...(held.replay === undefined ? {} : { replay: held.replay }),
+          ...(plannedReplay === undefined ? {} : { plannedReplay }),
         },
         transfer: prepared.transfer,
       };

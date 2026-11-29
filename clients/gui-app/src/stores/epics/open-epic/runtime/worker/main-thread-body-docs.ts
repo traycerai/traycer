@@ -29,7 +29,7 @@ import {
 } from "y-protocols/awareness";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 
-import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { ArtifactBodyReplayPlan } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { MainThreadBodyDocs } from "./artifact-body-lease-bridge";
 
 /**
@@ -60,18 +60,12 @@ const MAIN_BODY_REMOTE_ORIGIN = Symbol("open-epic/main-body-remote");
  * `(docKey, Uint8Array) => void`, so an ordering slip compiles clean and
  * routes document updates into the presence channel.
  */
-export interface ArtifactBodyReplayPreparation {
-  readonly docKey: string;
-  readonly targetDocGuid: string;
-  readonly freshDoc: Y.Doc;
-  readonly source: ArtifactBodyReplaySource;
-  readonly tail: readonly Uint8Array[];
-  readonly throughLocalSequence: number;
-}
-
 export interface MainThreadBodyDocSinks {
-  /** Stage the replay against the fresh seed, then dispatch it after the swap. */
-  readonly prepareReplay: (input: ArtifactBodyReplayPreparation) => () => void;
+  /** Dispatch the worker's prepared replay only after the new body is installed. */
+  readonly prepareReplay: (
+    docKey: string,
+    plan: ArtifactBodyReplayPlan,
+  ) => () => void;
   readonly onResidencyChange: (docKey: string | null) => void;
   /**
    * A resident doc was retired or replaced.
@@ -271,15 +265,15 @@ export function createMainThreadBodyDocStore(
         for (const update of remoteUpdates) {
           Y.applyUpdate(doc, update, MAIN_BODY_REMOTE_ORIGIN);
         }
-        if (input.replay !== undefined && input.docGuid !== null) {
-          commitReplay = sinks.prepareReplay({
-            docKey: input.docKey,
-            targetDocGuid: input.docGuid,
-            freshDoc: doc,
-            source: input.replay.source,
-            tail: input.replay.tail,
-            throughLocalSequence: input.replay.throughLocalSequence,
-          });
+        const replay = input.replay;
+        if (replay?.kind === "unplaced") {
+          throw new Error("Could not place the previous artifact body's edits");
+        }
+        if (replay?.kind === "placed") {
+          if (replay.plan.update !== null) {
+            Y.applyUpdate(doc, replay.plan.update, MAIN_BODY_REMOTE_ORIGIN);
+          }
+          commitReplay = sinks.prepareReplay(input.docKey, replay.plan);
         }
       } catch (cause: unknown) {
         doc.destroy();
