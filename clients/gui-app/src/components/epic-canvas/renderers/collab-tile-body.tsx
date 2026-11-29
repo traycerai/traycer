@@ -55,6 +55,7 @@ import {
   useEpicCommentsHaveNoUsableRoom,
   useEpicPermissionRole,
   useEpicSnapshotLoaded,
+  useHeldEpicArtifactBody,
   useOpenEpicId,
 } from "@/lib/epic-selectors";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -69,6 +70,7 @@ import {
   type DraftRange,
 } from "@/stores/comments/comment-threads-store";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { cn } from "@/lib/utils";
 import {
   useArrangementValue,
@@ -129,6 +131,7 @@ interface CollabTileBodyProps {
 }
 
 interface CollabTileBodyEditorProps extends CollabTileBodyProps {
+  readonly heldSource: OpenEpicStoreHandle | undefined;
   readonly fragment: Y.XmlFragment;
   readonly doc: Y.Doc;
   readonly awareness: Awareness;
@@ -168,11 +171,20 @@ function artifactPasteHandlers(
 export function CollabTileBody(props: CollabTileBodyProps) {
   // `useEpicArtifactFragment` takes the artifact-room lease itself, which is
   // what materializes the room and pins it for this editor's lifetime.
-  const fragment = useEpicArtifactFragment(props.node.id);
-  const artifactRoomAwareness = useEpicArtifactBodyAwareness(props.node.id);
-  const bodyAvailability = useEpicArtifactBodyAvailability(props.node.id);
+  const held = useHeldEpicArtifactBody(props.node.id);
+  const heldSource = held?.source;
+  const fragment = useEpicArtifactFragment(props.node.id, heldSource);
+  const artifactRoomAwareness = useEpicArtifactBodyAwareness(
+    props.node.id,
+    heldSource,
+  );
+  const bodyAvailability = useEpicArtifactBodyAvailability(
+    props.node.id,
+    heldSource,
+  );
   const bodySubscribeAnswered = useEpicArtifactBodySubscribeAnswered(
     props.node.id,
+    heldSource,
   );
   const snapshotLoaded = useEpicSnapshotLoaded();
   const fragmentDoc = fragment?.doc ?? null;
@@ -220,7 +232,7 @@ export function CollabTileBody(props: CollabTileBodyProps) {
   }
 
   const bodyPending =
-    !snapshotLoaded ||
+    (!snapshotLoaded && held === null) ||
     fragment === null ||
     fragmentDoc === null ||
     artifactRoomAwareness === null;
@@ -280,6 +292,7 @@ export function CollabTileBody(props: CollabTileBodyProps) {
   return (
     <CollabTileBodyEditor
       {...props}
+      heldSource={heldSource}
       fragment={fragment}
       doc={fragmentDoc}
       awareness={artifactRoomAwareness}
@@ -476,11 +489,11 @@ function useOwnedDraftForBody(args: {
 function useArtifactBodyPermissions(
   artifactId: string,
   commentsSupported: boolean,
+  bodyHandle: OpenEpicStoreHandle,
 ) {
   const role = useEpicPermissionRole();
-  const { store } = useOpenEpicHandle();
   const bodyReadOnly = useStore(
-    store,
+    bodyHandle.store,
     (state) => state.artifactRooms.readOnlyByArtifactId?.[artifactId] === true,
   );
   return {
@@ -549,6 +562,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     tileId,
     isActive,
     testId,
+    heldSource,
     fragment,
     doc,
     awareness,
@@ -587,8 +601,10 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const commentsUnavailable = useEpicCommentsHaveNoUsableRoom();
   const commentsSupported =
     commentArtifactKind !== null && !commentsUnavailable;
+  const activeHandle = useOpenEpicHandle();
+  const bodyHandle = heldSource ?? activeHandle;
   const { bodyReadOnly, editable, canDraftComment } =
-    useArtifactBodyPermissions(node.id, commentsSupported);
+    useArtifactBodyPermissions(node.id, commentsSupported, bodyHandle);
   const setDraft = useCommentThreadsStore((s) => s.setDraft);
   const activeThreadId = useActiveThreadId(epicId);
   const hoverThreadId = useHoverThreadId(epicId);
@@ -693,11 +709,10 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     placeholderText: bodyPlaceholderText(node.type, hasChildren),
     titlePlaceholderText: ARTIFACT_TITLE_PLACEHOLDER,
   });
-  const writerHandle = useOpenEpicHandle();
   useLayoutEffect(() => {
     if (!editable || editor === null) return undefined;
-    return writerHandle.registerBodyWriter?.();
-  }, [doc, editable, editor, writerHandle]);
+    return bodyHandle.registerBodyWriter?.();
+  }, [bodyHandle, doc, editable, editor]);
   const { ownedDraftRange, canShowDraft } = useOwnedDraftForBody({
     epicId,
     tileId,
@@ -935,7 +950,11 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   return (
     <div className="relative flex h-full min-h-0 w-full flex-col">
       <MobileDrawerVisibleTilePaintReporter ready={editor !== null} />
-      <CollabTileBodySyncStrip artifactId={node.id} testId={testId} />
+      <CollabTileBodySyncStrip
+        artifactId={node.id}
+        reconnecting={heldSource !== undefined}
+        testId={testId}
+      />
       <ArtifactHeadingMinimapMount
         editor={editor}
         node={node}
@@ -1063,9 +1082,11 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
  */
 function CollabTileBodySyncStrip(props: {
   readonly artifactId: string;
+  readonly reconnecting: boolean;
   readonly testId: string;
 }) {
-  const syncing = useEpicArtifactBodySyncing(props.artifactId);
+  const peerSyncing = useEpicArtifactBodySyncing(props.artifactId);
+  const syncing = props.reconnecting || peerSyncing;
   const escalated = useLoadDeadline(
     syncing ? props.artifactId : null,
     LINK_DOWN_ESCALATION_MS,
@@ -1087,7 +1108,9 @@ function CollabTileBodySyncStrip(props: {
         data-testid={`${props.testId}-body-syncing-label`}
         className="sr-only"
       >
-        {streamSyncingLabel(escalated)}
+        {props.reconnecting
+          ? collabTileNotice("retrying", false, true, true)
+          : streamSyncingLabel(escalated)}
       </span>
     </div>
   );
