@@ -232,6 +232,7 @@ describe("the bridge vocabulary and its version", () => {
       "body/demote",
       "body/accept-carry",
       "body/read-carry",
+      "body/takeover-seed",
       "body/update",
       "mutation/apply",
       "command/enqueue",

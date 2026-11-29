@@ -52,6 +52,8 @@ import type {
   ListTasksResponse,
   TaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { tabRequiresCloseConfirm } from "@/stores/tabs/registry";
+import type { HeaderTab } from "@/stores/tabs/types";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   RUNTIME_BRIDGE_PROTOCOL_VERSION,
@@ -204,6 +206,7 @@ import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/e
 import {
   artifactSubscribeServerFrameSchemaV13,
   artifactSubscribeServerFrameSchemaV12,
+  type ArtifactSeedCoverage,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
@@ -1040,6 +1043,32 @@ function deliverArtifactDoc(
   });
   if (frame.kind !== "doc") throw new Error("expected artifact doc frame");
   lane.callbacks.onDoc(frame, Y.encodeStateAsUpdate(doc));
+}
+
+function deliverArtifactDocWithCoverage(
+  lane: CapturedPoolBodyLane,
+  authorityEpoch: string,
+  docGuid: string,
+  doc: Y.Doc,
+  seedCoverage: ArtifactSeedCoverage,
+): void {
+  const frame = artifactSubscribeServerFrameSchemaV13.parse({
+    kind: "doc",
+    hasBinaryPayload: true,
+    authorityEpoch,
+    artifactId: lane.artifactId,
+    docGuid,
+    stateVectorBase64: encodeDocStateVectorBase64(doc),
+    seedCoverage,
+  });
+  if (frame.kind !== "doc") throw new Error("expected artifact doc frame");
+  lane.callbacks.onDoc(frame, Y.encodeStateAsUpdate(doc));
+}
+
+function snapshotCoverage(docGuid: string, doc: Y.Doc): ArtifactSeedCoverage {
+  const bytes = Y.encodeSnapshot(Y.snapshot(doc));
+  const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
+  return { docGuid, snapshotBase64: btoa(binary) };
 }
 
 function paragraphBodyDoc(
@@ -5914,6 +5943,226 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       releaseSuccessorBody();
     },
   );
+
+  it("keeps a mounted outgoing body through stale destination seeds until a covered reload seed arrives", async () => {
+    const EPIC_ID = "epic-mounted-outgoing-stale-seed";
+    const TAB_ID = "tab-mounted-outgoing-stale-seed";
+    const ARTIFACT_ID = "spec-mounted-outgoing-stale-seed";
+    const SOURCE_EPOCH = "mounted-source-epoch";
+    const DESTINATION_EPOCH = "mounted-destination-epoch";
+    const SOURCE_GUID = "mounted-source-guid";
+    resetAuth("signed-in", "synthetic-user");
+    const controller = getEpicSessionController();
+    const registry = __getOpenEpicRegistryForTests();
+    const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+    const closeTab: HeaderTab = {
+      kind: "epic",
+      id: TAB_ID,
+      epicId: EPIC_ID,
+      hostId: "host-a",
+      route: `/epics/${EPIC_ID}/${TAB_ID}`,
+      name: "Mounted body task",
+      icon: null,
+      canClose: true,
+      canDuplicate: true,
+      canOpenInNewWindow: true,
+    };
+    setTestEffectiveHost("host-a", true);
+    openTestEpicTab(TAB_ID, EPIC_ID, "Mounted body task");
+    controller.attachSurface(EPIC_ID, TAB_ID);
+    await waitFor(() => expect(spy.sessions).toHaveLength(1));
+    const sourceSession = spy.sessions.at(0);
+    assertPoolTaskLanes(sourceSession, "expected the outgoing task lanes");
+    act(() => {
+      sourceSession.status.onConnectionStatus("open", null, null, null);
+      sourceSession.state.onConnectionStatus("open", null, null, null);
+      sourceSession.status.onSnapshot(statusLaneSnapshot(SOURCE_EPOCH), true);
+      sourceSession.state.onSnapshot(
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: SOURCE_EPOCH,
+          title: "Mounted body task",
+          artifactId: ARTIFACT_ID,
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
+      );
+    });
+    await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
+    const outgoingHandle = registry.peek(EPIC_ID);
+    assertTestFixture(outgoingHandle, "expected the outgoing handle");
+    const releaseBody = outgoingHandle.store
+      .getState()
+      .acquireArtifactBodyLease(ARTIFACT_ID);
+    const unmountBody = outgoingHandle.observeMountedBody?.(ARTIFACT_ID);
+    assertTestFixture(unmountBody, "expected the mounted editor body");
+    onTestFinished(() => {
+      releaseBody();
+      unmountBody();
+    });
+    await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(1));
+    const sourceLane = sourceSession.bodyLanes.at(0);
+    assertTestFixture(sourceLane, "expected the outgoing body lane");
+    const sourceSeed = paragraphBodyDoc(ARTIFACT_ID, "published words", 801);
+    const sourceSeedUpdate = Y.encodeStateAsUpdate(sourceSeed);
+    deliverArtifactDoc(sourceLane, SOURCE_EPOCH, SOURCE_GUID, sourceSeed);
+    await waitFor(() =>
+      expect(
+        outgoingHandle.store.getState().getArtifactBodyAvailability(ARTIFACT_ID),
+      ).toBe("ready"),
+    );
+    const outgoingFragment = outgoingHandle.store
+      .getState()
+      .getArtifactFragment(ARTIFACT_ID);
+    assertTestFixture(outgoingFragment, "expected the outgoing editor body");
+    appendArtifactParagraph(outgoingFragment, "outage word");
+    const sourceWorker = spy.workers.at(0);
+    assertTestFixture(sourceWorker, "expected the outgoing runtime worker");
+    await sourceWorker.flush();
+    await waitFor(() => expect(sourceLane.updates).toHaveLength(1));
+    const outgoingUpdate = sourceLane.updates.at(0);
+    assertTestFixture(outgoingUpdate, "expected the outgoing local update");
+    const coveredSource = new Y.Doc();
+    Y.applyUpdate(coveredSource, sourceSeedUpdate);
+    Y.applyUpdate(coveredSource, outgoingUpdate.update);
+    const staleReceipt = snapshotCoverage(SOURCE_GUID, sourceSeed);
+    const coveredReceipt = snapshotCoverage(SOURCE_GUID, coveredSource);
+    const sourceRequirements = await outgoingHandle.readBodySeedRequirements?.();
+    const sourceRequirement = sourceRequirements?.find(
+      (requirement) => requirement.artifactId === ARTIFACT_ID,
+    );
+    assertTestFixture(sourceRequirement, "expected outgoing seed requirement");
+    expect(sourceRequirement.receipt).toEqual(coveredReceipt);
+    expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+    expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+
+    setTestEffectiveHost(POOL_HOST_ID, true);
+    await waitFor(() => expect(spy.sessions).toHaveLength(2));
+    const destinationSession = spy.sessions.at(1);
+    assertPoolTaskLanes(destinationSession, "expected destination task lanes");
+    act(() => {
+      destinationSession.status.onConnectionStatus("open", null, null, null);
+      destinationSession.state.onConnectionStatus("open", null, null, null);
+      destinationSession.status.onSnapshot(
+        statusLaneSnapshot(DESTINATION_EPOCH),
+        true,
+      );
+      destinationSession.state.onSnapshot(
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: DESTINATION_EPOCH,
+          title: "Mounted body destination",
+          artifactId: ARTIFACT_ID,
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
+      );
+    });
+    await waitFor(() => {
+      const current = registry.peek(EPIC_ID);
+      expect(current).not.toBeNull();
+      expect(current).not.toBe(outgoingHandle);
+    });
+    const destinationHandle = registry.peek(EPIC_ID);
+    assertTestFixture(destinationHandle, "expected destination handle");
+    await waitFor(() =>
+      expect(destinationSession.bodyLanes.length).toBeGreaterThan(0),
+    );
+    const staleLane = destinationSession.bodyLanes.at(0);
+    assertTestFixture(staleLane, "expected the initial destination body lane");
+    const staleSeed = paragraphBodyDoc(ARTIFACT_ID, "published words", 802);
+    deliverArtifactDocWithCoverage(
+      staleLane,
+      DESTINATION_EPOCH,
+      "destination-stale-guid",
+      staleSeed,
+      staleReceipt,
+    );
+    const destinationWorker = spy.workers.at(1);
+    assertTestFixture(destinationWorker, "expected destination runtime worker");
+    await destinationWorker.flush();
+    staleSeed.destroy();
+    await waitFor(() =>
+      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull(),
+    );
+    expect(outgoingFragment.toJSON()).toContain("outage word");
+    expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+    expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+
+    reportBodyMoved(staleLane, DESTINATION_EPOCH);
+    await waitFor(() => expect(destinationSession.bodyLanes).toHaveLength(2));
+    const reloadedLane = destinationSession.bodyLanes.at(1);
+    assertTestFixture(reloadedLane, "expected the reloaded destination lane");
+    const reloadedStaleSeed = paragraphBodyDoc(
+      ARTIFACT_ID,
+      "published words",
+      803,
+    );
+    deliverArtifactDocWithCoverage(
+      reloadedLane,
+      DESTINATION_EPOCH,
+      "destination-reloaded-guid",
+      reloadedStaleSeed,
+      staleReceipt,
+    );
+    await destinationWorker.flush();
+    reloadedStaleSeed.destroy();
+    expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
+    expect(outgoingFragment.toJSON()).toContain("outage word");
+    expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+    expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
+
+    setTestEffectiveHost("host-b", true);
+    await waitFor(() => expect(spy.sessions.length).toBeGreaterThan(2));
+    const reloadSession = spy.sessions.at(-1);
+    assertPoolTaskLanes(reloadSession, "expected the reloaded destination lanes");
+    const RELOAD_EPOCH = "mounted-destination-reload-epoch";
+    act(() => {
+      reloadSession.status.onConnectionStatus("open", null, null, null);
+      reloadSession.state.onConnectionStatus("open", null, null, null);
+      reloadSession.status.onSnapshot(statusLaneSnapshot(RELOAD_EPOCH), true);
+      reloadSession.state.onSnapshot(
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: RELOAD_EPOCH,
+          title: "Reloaded body destination",
+          artifactId: ARTIFACT_ID,
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
+      );
+    });
+    await waitFor(() => {
+      const current = registry.peek(EPIC_ID);
+      expect(current).not.toBeNull();
+      expect(current).not.toBe(destinationHandle);
+    });
+    const reloadedHandle = registry.peek(EPIC_ID);
+    assertTestFixture(reloadedHandle, "expected the reloaded destination handle");
+    await waitFor(() => expect(reloadSession.bodyLanes).toHaveLength(1));
+    const coveredLane = reloadSession.bodyLanes.at(0);
+    assertTestFixture(coveredLane, "expected the covered destination reload lane");
+    const coveredSeed = new Y.Doc();
+    Y.applyUpdate(coveredSeed, Y.encodeStateAsUpdate(coveredSource));
+    deliverArtifactDocWithCoverage(
+      coveredLane,
+      RELOAD_EPOCH,
+      "destination-covered-guid",
+      coveredSeed,
+      coveredReceipt,
+    );
+    await destinationWorker.flush();
+    await waitFor(() =>
+      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull(),
+    );
+    const destinationFragment = reloadedHandle.store
+      .getState()
+      .getArtifactFragment(ARTIFACT_ID);
+    assertTestFixture(destinationFragment, "expected installed destination body");
+    expect(destinationFragment.toJSON().match(/outage word/g)).toHaveLength(1);
+    expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
+    expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
+    sourceSeed.destroy();
+    coveredSource.destroy();
+    coveredSeed.destroy();
+  });
 
   it("a named hidden tab at restore stays suspended and builds nothing", () => {
     const EPIC_ID = "epic-named-hidden-suspended";
