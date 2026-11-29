@@ -315,6 +315,43 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
+  it("drops a quantization-sized backward stamp without restarting", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+
+    h.frame(10.0005);
+    const commandCountBeforeOlderFrame = h.debuggerPort.commands.length;
+    h.frame(9.99);
+
+    expect(h.frames).toEqual([{ dpr: 2, width: 800, height: 600 }]);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeOlderFrame)
+        .filter(
+          (command) =>
+            command.method === "Page.stopScreencast" ||
+            command.method === "Page.startScreencast",
+        ),
+    ).toEqual([]);
+    h.source.stop();
+  });
+
+  it("drops future stamps and then accepts a normal frame", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+
+    h.frame(102);
+    expect(h.frames).toEqual([]);
+    h.frame(100.5);
+
+    expect(h.frames).toEqual([{ dpr: 2, width: 800, height: 600 }]);
+    h.source.stop();
+  });
+
   it("keeps the floor when recovery expires and restarts the screencast", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(10_000));
@@ -352,13 +389,23 @@ describe("CdpScreencastSource", () => {
 
     h.frame(1_000);
     vi.setSystemTime(new Date(400_000));
+    const commandCountBeforeClockStep = h.debuggerPort.commands.length;
     h.frame(401);
-    expect(h.frames).toHaveLength(2);
-    vi.setSystemTime(new Date(401_000));
+    expect(h.frames).toHaveLength(1);
+    await h.debuggerPort.waitForStarts(2);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeClockStep)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
     h.frame(400.5);
-    h.frame(402);
 
-    expect(h.frames).toHaveLength(3);
+    expect(h.frames).toHaveLength(2);
     h.source.stop();
   });
 
@@ -434,6 +481,52 @@ describe("CdpScreencastSource", () => {
       { dpr: 2, width: 800, height: 500 },
       { dpr: 2, width: 640, height: 400 },
     ]);
+    h.source.stop();
+  });
+
+  it("forwards the first frame when page zoom has not changed", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    const h = setup({ deviceWidth: 800, deviceHeight: 500 });
+    await h.debuggerPort.waitForStarts(1);
+
+    h.frame(100);
+
+    expect(h.frames).toEqual([{ dpr: 2, width: 800, height: 500 }]);
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.stopScreencast",
+      ),
+    ).toEqual([]);
+    h.source.stop();
+  });
+
+  it("restarts and drops the first frame when zoom changed after the first start", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    let pageZoom = 1;
+    const h = setup({
+      pageZoom: () => pageZoom,
+      deviceWidth: 800,
+      deviceHeight: 500,
+    });
+    await h.debuggerPort.waitForStarts(1);
+    pageZoom = 1.25;
+    const commandCountBeforeFrame = h.debuggerPort.commands.length;
+
+    h.frame(100.1);
+    expect(h.frames).toEqual([]);
+    await h.debuggerPort.waitForStarts(2);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeFrame)
+        .map((command) => command.method)
+        .filter(
+          (method) =>
+            method === "Page.stopScreencast" ||
+            method === "Page.startScreencast",
+        ),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
     h.source.stop();
   });
 

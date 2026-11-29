@@ -21,6 +21,14 @@ export interface NativeCaptureDrawSignal {
 /** How long a return to drawing waits for a frame newer than the block. */
 export const RECOVERY_FENCE_MS = 1_000;
 
+/**
+ * How far the wall clock must disagree with a frame's stamp before it counts
+ * as having stepped. Far wider than the gap between Chromium's sub-millisecond
+ * stamps and `Date.now()`'s whole milliseconds, far narrower than a step a
+ * suspend or a time sync makes.
+ */
+export const CLOCK_STEP_TOLERANCE_SECONDS = 1;
+
 export interface CdpScreencastSourceDeps {
   readonly debugger: () => BrowserViewDebugger | null;
   /**
@@ -82,8 +90,11 @@ export interface CdpScreencastSourceDeps {
  *   new and is dropped until a stamped one goes out. If none does within
  *   {@link RECOVERY_FENCE_MS}, the screencast restarts.
  * - A wall clock stepped back past the floor would hold every frame under
- *   it, so a frame under the floor while the clock itself reads below the
- *   floor resets it instead.
+ *   it. A frame under the floor while the clock itself reads well below the
+ *   floor shows the step: the frame is not sent (its pixels may be from
+ *   either side of the step), the floor moves to now and the screencast
+ *   restarts. A frame stamped well ahead of the clock can only be from
+ *   before a step back, and is never sent.
  */
 export class CdpScreencastSource implements NativeCaptureSource {
   private readonly deps: CdpScreencastSourceDeps;
@@ -214,6 +225,11 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.startScreencast();
   }
 
+  private currentZoom(): number {
+    const zoom = this.deps.pageZoom();
+    return Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  }
+
   private raiseFloor(seconds: number): void {
     this.floorSeconds =
       this.floorSeconds === null
@@ -268,6 +284,9 @@ export class CdpScreencastSource implements NativeCaptureSource {
       return;
     }
     this.screencasting = true;
+    // The zoom the first frame is checked against: one that changes before
+    // that frame arrives is a layout change like any other.
+    this.lastZoom ??= this.currentZoom();
     void browserDebugger
       .sendCommand(
         "Page.startScreencast",
@@ -322,13 +341,21 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const nowSeconds = Date.now() / 1_000;
     if (stamp === null) {
       if (this.recovery !== null) return;
-    } else if (this.floorSeconds !== null && stamp < this.floorSeconds) {
-      if (nowSeconds >= this.floorSeconds) return;
-      // The wall clock went back past the floor; nothing can be ordered by it.
-      this.floorSeconds = null;
+    } else {
+      if (stamp > nowSeconds + CLOCK_STEP_TOLERANCE_SECONDS) return;
+      if (this.floorSeconds !== null && stamp < this.floorSeconds) {
+        if (nowSeconds >= this.floorSeconds - CLOCK_STEP_TOLERANCE_SECONDS) {
+          return;
+        }
+        // The wall clock went back past the floor: order from now, and take
+        // the picture from a fresh start.
+        this.floorSeconds = nowSeconds;
+        this.beginRecovery();
+        this.restartScreencast();
+        return;
+      }
     }
-    const zoom = this.deps.pageZoom();
-    const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+    const scale = this.currentZoom();
     if (this.lastZoom !== null && scale !== this.lastZoom) {
       this.lastZoom = scale;
       this.raiseFloor(nowSeconds);

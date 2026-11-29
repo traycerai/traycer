@@ -204,7 +204,9 @@ describe("BrowserViewNativeCapture logical viewport", () => {
 
   it("uses zoom 1 if the guest is destroyed before a frame is handled", async () => {
     const h = setup();
-    vi.spyOn(h.contents, "getZoomFactor").mockReturnValue(1.25);
+    const getZoomFactor = vi
+      .spyOn(h.contents, "getZoomFactor")
+      .mockReturnValue(1.25);
     const debuggerPort = h.contents.debugger;
     const frames: Array<{ width: number; height: number }> = [];
     const source = h.capture.createSource(h.entry);
@@ -246,8 +248,35 @@ describe("BrowserViewNativeCapture logical viewport", () => {
       },
       undefined,
     );
+    expect(frames).toEqual([]);
+    await vi.waitFor(() =>
+      expect(
+        debuggerPort.commands.filter(
+          (command) => command.method === "Page.startScreencast",
+        ),
+      ).toHaveLength(2),
+    );
+
+    debuggerPort.emitMessage(
+      "Page.screencastFrame",
+      {
+        sessionId: 19,
+        data: "AQI=",
+        metadata: {
+          offsetTop: 0,
+          pageScaleFactor: 1,
+          deviceWidth: 800,
+          deviceHeight: 500,
+          scrollOffsetX: 0,
+          scrollOffsetY: 0,
+          timestamp: Date.now() / 1_000 + 0.1,
+        },
+      },
+      undefined,
+    );
 
     expect(frames).toEqual([{ width: 800, height: 500 }]);
+    expect(getZoomFactor).toHaveBeenCalledTimes(1);
     source.stop();
   });
 });
