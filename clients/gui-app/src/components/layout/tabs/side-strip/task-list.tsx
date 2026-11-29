@@ -49,15 +49,13 @@ import {
   type TaskListCategoryId,
 } from "@/stores/layout/side-tab-strip-store";
 import {
-  groupNeedsYouByEpic,
-  needsYouItemChatId,
-  useNeedsYouItems,
-  type NeedsYouItem,
-} from "@/stores/notifications/needs-you-items";
-import {
   useTurnOutcomeRows,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
+import {
+  useNeedsYouPrompts,
+  type NeedsYouPrompt,
+} from "@/stores/task-bots/needs-you-prompts";
 import { tabRefKey } from "@/stores/tabs/layout";
 import { useTabVisualOrderStore } from "@/stores/tabs/tab-visual-order-store";
 import { useHeaderStripItems } from "@/stores/tabs/use-header-tabs";
@@ -214,12 +212,12 @@ export function TaskList(props: {
     environments,
     tickedIds,
   });
-  const needsYouItems = useNeedsYouItems();
+  const needsYouPrompts = useNeedsYouPrompts();
   const activeEpicId = useActiveEpicId();
   const selectedAncestry = useTaskAncestry(activeEpicId);
   const needsYouByEpic = useMemo(
-    () => needsYouConversationsByEpic(needsYouItems, selectedAncestry),
-    [needsYouItems, selectedAncestry],
+    () => needsYouConversationsByEpic(needsYouPrompts, selectedAncestry),
+    [needsYouPrompts, selectedAncestry],
   );
   const turnOutcomeRows = useTurnOutcomeRows();
   const stoppedAtByEpic = useMemo(
@@ -749,20 +747,25 @@ function useTaskAncestry(epicId: string | null): TaskAncestry | null {
  * as one conversation together: any of them may be another's agent.
  */
 function needsYouConversationsByEpic(
-  items: ReadonlyArray<NeedsYouItem>,
+  prompts: ReadonlyArray<NeedsYouPrompt>,
   selected: TaskAncestry | null,
 ): ReadonlyMap<string, number> {
+  const byEpic = new Map<string, NeedsYouPrompt[]>();
+  for (const prompt of prompts) {
+    const group = byEpic.get(prompt.epicId);
+    if (group === undefined) byEpic.set(prompt.epicId, [prompt]);
+    else group.push(prompt);
+  }
   const counts = new Map<string, number>();
-  for (const [epicId, group] of groupNeedsYouByEpic(items)) {
+  for (const [epicId, group] of byEpic) {
     const lookup = conversationLookupOf(epicId, selected);
     const conversations = new Set<string>();
-    group.forEach((item, index) => {
-      const chatId = needsYouItemChatId(item);
-      if (chatId === null) {
+    group.forEach((prompt, index) => {
+      if (prompt.chatId === null) {
         conversations.add(`request:${String(index)}`);
         return;
       }
-      const place = placeOf(chatId, lookup);
+      const place = placeOf(prompt.chatId, lookup);
       if (place.kind === "conversation") conversations.add(place.id);
       if (place.kind === "unplaced") conversations.add(UNPLACED_CONVERSATION);
     });

@@ -104,6 +104,11 @@ import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import type { TabRef } from "@/stores/tabs/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import {
+  holdChatSession,
+  pendingApproval,
+} from "@/stores/chats/test-support/held-chat-session";
 
 // The foot's account row shows a signed-in user (never `SignInButton`, which
 // reaches `useAuthService` and throws outside a `<HostRuntimeProvider>` this
@@ -3633,6 +3638,7 @@ describe("<SideTabStrip />", () => {
 
   describe("the desktop task list's selected row", () => {
     afterEach(() => {
+      disposeAllChatSessions();
       coolAllEpics();
       __resetAgentActivityStoreForTests();
       __resetHostNotificationsStoreForTests();
@@ -3836,6 +3842,53 @@ describe("<SideTabStrip />", () => {
       expect(row.textContent).toContain("1 needs you");
 
       warmEpic("e-alpha", [BOT, AGENT]);
+
+      expect(row.textContent).toContain("1 needs you");
+    });
+
+    it("shows an approval its chat's live session holds while no notification says so", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [BOT]);
+      holdChatSession({
+        epicId: "e-alpha",
+        chatId: "c-bot",
+        connectionStatus: "open",
+        pendingApprovals: [pendingApproval("approval-1")],
+      });
+
+      const row = await selectedRow();
+
+      expect(row.textContent).toContain("1 needs you");
+    });
+
+    it("drops an approval answered elsewhere once the chat's live session holds none", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [BOT]);
+      seedNotifications([approvalEntry("approval-1", "c-bot")]);
+      holdChatSession({
+        epicId: "e-alpha",
+        chatId: "c-bot",
+        connectionStatus: "open",
+        pendingApprovals: [],
+      });
+
+      const row = await selectedRow();
+
+      expect(row.textContent).not.toContain("need");
+    });
+
+    it("keeps the notification's approval while the chat's session is not connected", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [BOT]);
+      seedNotifications([approvalEntry("approval-1", "c-bot")]);
+      holdChatSession({
+        epicId: "e-alpha",
+        chatId: "c-bot",
+        connectionStatus: "reconnecting",
+        pendingApprovals: [],
+      });
+
+      const row = await selectedRow();
 
       expect(row.textContent).toContain("1 needs you");
     });
