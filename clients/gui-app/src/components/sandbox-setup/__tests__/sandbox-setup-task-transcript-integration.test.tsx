@@ -971,7 +971,7 @@ describe("sandbox setup task transcript projection", () => {
     client.clear();
   });
 
-  it("shows nothing for a setup check that fails before any answer, and the error once setup has answered on", async () => {
+  it("shows nothing for a setup check that fails before any answer, and keeps the card with the error once setup has answered on", async () => {
     state.settingsStatus = 500;
     const sessionReady = nextSession();
     const client = makeQueryClient();
@@ -998,6 +998,12 @@ describe("sandbox setup task transcript projection", () => {
     state.settingsStatus = 500;
     await refetchAndRender(client, environment);
     expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Set up" })).toBeTruthy();
+
+    state.settingsStatus = 200;
+    await refetchAndRender(client, environment);
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Set up" })).toBeTruthy();
     client.clear();
   });
 });
