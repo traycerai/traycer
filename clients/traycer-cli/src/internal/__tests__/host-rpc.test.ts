@@ -75,7 +75,7 @@ import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/
 import { worktreeDeleteByPathServerFrameSchemaV13 } from "@traycer/protocol/host/worktree-delete-stream";
 import {
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV18,
-  hostNotificationsSubscribeServerFrameSchemaV18,
+  hostNotificationsSubscribeServerFrameSchemaV19,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
   simulatorSessionsServerFrameSchemaV11,
@@ -2570,12 +2570,12 @@ describe("canonical stream frame pairing (simulator streams)", () => {
 });
 
 describe("canonical stream frame pairing (notification feeds)", () => {
-  it("hostNotificationsSubscribeServerFrameSchemaV18 is the canonical serverFrameSchema for host.notifications.feed.subscribe", () => {
+  it("hostNotificationsSubscribeServerFrameSchemaV19 is the canonical serverFrameSchema for host.notifications.feed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.feed.subscribe"],
       ),
-    ).toBe(hostNotificationsSubscribeServerFrameSchemaV18);
+    ).toBe(hostNotificationsSubscribeServerFrameSchemaV19);
   });
 
   it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV18 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
