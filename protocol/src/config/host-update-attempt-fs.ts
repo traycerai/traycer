@@ -375,11 +375,43 @@ export async function readRegularFileNoFollow(
 export async function readRegularFileBytesNoFollow(
   path: string,
 ): Promise<RegularFileBytesRead> {
+  return readRegularFileBytes(path, undefined);
+}
+
+/** Read a regular file without following links, allocating at most one byte above the limit. */
+export async function readBoundedRegularFileBytesNoFollow(
+  path: string,
+  maxBytes: number,
+): Promise<RegularFileBytesRead> {
+  return readRegularFileBytes(path, maxBytes);
+}
+
+async function readRegularFileBytes(
+  path: string,
+  maxBytes: number | undefined,
+): Promise<RegularFileBytesRead> {
   const opened = await openNoFollow(path);
   if (opened.kind === "absent") return opened;
   if (opened.kind === "not-regular") return { kind: "not-regular" };
   try {
-    return { kind: "bytes", bytes: await opened.handle.readFile() };
+    if (maxBytes === undefined) {
+      return { kind: "bytes", bytes: await opened.handle.readFile() };
+    }
+    const bytes = Buffer.alloc(maxBytes + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await opened.handle.read(
+        bytes,
+        offset,
+        bytes.length - offset,
+        null,
+      );
+      if (bytesRead === 0) {
+        return { kind: "bytes", bytes: bytes.subarray(0, offset) };
+      }
+      offset += bytesRead;
+    }
+    throw new Error("Record exceeds its byte limit");
   } finally {
     await opened.handle.close().catch(() => undefined);
   }

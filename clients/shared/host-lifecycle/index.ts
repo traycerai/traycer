@@ -79,6 +79,16 @@ export {
   sentinelPriorDecode,
 } from "./durable/repair";
 
+export type { HostTeardownProcess } from "./durable/teardown-processes";
+export {
+  HostTeardownProcessEvidenceError,
+  readHostTeardownProcesses,
+  rememberHostTeardownProcesses,
+  clearHostTeardownProcesses,
+  retireHostTeardownProcesses,
+  replaceUnreadableHostTeardownProcesses,
+} from "./durable/teardown-processes";
+
 export type {
   Reachability,
   ReachabilityProbeOutcome,
