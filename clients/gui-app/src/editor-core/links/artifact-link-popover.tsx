@@ -1277,7 +1277,8 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
 
   useLayoutEffect(() => {
     const card = cardRef.current;
-    if (target === null || card === null) return;
+    const view = mountedEditorView(editor);
+    if (target === null || card === null || view === null) return;
     let active = true;
     const middleware =
       scrollContainer === null
@@ -1289,14 +1290,15 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
             hide({ boundary: scrollContainer, padding: 8 }),
           ];
     const reposition = (): void => {
-      if (!active || editor.isDestroyed) return;
+      if (!active || view.isDestroyed || targetRef.current !== target) return;
       void computePosition(target.anchor, card, {
         strategy: "fixed",
         placement: "top-start",
         middleware,
       })
         .then(({ x, y, middlewareData }) => {
-          if (!active || editor.isDestroyed) return;
+          if (!active || view.isDestroyed || targetRef.current !== target)
+            return;
           card.style.visibility = middlewareData.hide?.referenceHidden
             ? "hidden"
             : "visible";
