@@ -447,11 +447,11 @@ export function createEpicSessionHandle(
       accounting,
       projection: projection.handlers,
       body: {
-        applyDocUpdate: (docKey, update) => {
-          bodyTarget?.applyDocUpdate(docKey, update);
+        applyDocUpdate: (docKey, update, docGuid) => {
+          bodyTarget?.applyDocUpdate(docKey, update, docGuid);
         },
-        applyAwareness: (docKey, frame) => {
-          bodyTarget?.applyAwareness(docKey, frame);
+        applyAwareness: (docKey, frame, docGuid) => {
+          bodyTarget?.applyAwareness(docKey, frame, docGuid);
         },
       },
       epicId,
@@ -490,8 +490,8 @@ export function createEpicSessionHandle(
         command: (command) => {
           runtimeWorker.command(command);
         },
-        awarenessOut: (docKey, frame, localClientId) => {
-          runtimeWorker.awarenessOut(docKey, frame, localClientId);
+        awarenessOut: (docKey, frame, localClientId, docGuid) => {
+          runtimeWorker.awarenessOut(docKey, frame, localClientId, docGuid);
         },
         currentUser: (nextUserId) => {
           runtimeWorker.currentUser(nextUserId);

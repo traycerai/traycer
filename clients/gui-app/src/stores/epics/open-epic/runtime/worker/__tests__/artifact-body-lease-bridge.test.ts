@@ -20,10 +20,7 @@ import {
   createFakeBridgePair,
   type FakeBridgePair,
 } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
-import {
-  isMainToWorkerFrame,
-  type RuntimeWorkerCallKind,
-} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   RuntimeScheduler,
   RuntimeTimer,
@@ -47,6 +44,8 @@ interface DemoteRecord {
   readonly generation: number;
   readonly docGuid: string;
   readonly bytes: readonly number[];
+  /** Model worker-side acceptance/release before the correlated reply arrives. */
+  accept?(): void;
   settle(answer: { accepted: boolean; settledBytes: number }): void;
   /**
    * Answer with an ERROR reply rather than a verdict, on a worker that stays
@@ -69,6 +68,11 @@ function createWorkerSide(
   docKeyFor: (artifactId: string) => string,
 ) {
   const demotes: DemoteRecord[] = [];
+  // The fake worker tracks whether the body's live hold/subscription exists.
+  // This lets one test separate worker acceptance from delivery of its reply.
+  const heldDocKeys = new Set<string>();
+  const pendingMaterializeReplies: Array<() => void> = [];
+  let holdNextMaterializeReply = false;
   // Counted, because "a re-acquire inside the window pays nothing" is a claim
   // about work NOT done - and the only honest way to assert that is a count.
   const materializes: string[] = [];
@@ -93,26 +97,47 @@ function createWorkerSide(
     };
     if (call.kind === "body/materialize") {
       materializes.push(call.request.artifactId);
-      respond({
-        docKey: docKeyFor(call.request.artifactId),
-        update: Uint8Array.from([1, 2, 3]),
-        // A granted materialize always names its document. The bridge refuses
-        // a guidless grant rather than installing a doc it could never demote.
-        docGuid: `guid-${call.request.artifactId}`,
-        seedMode: "full",
-        hostStateVector: null,
-        awarenessFrames: [],
-      });
+      const docKey = docKeyFor(call.request.artifactId);
+      heldDocKeys.add(docKey);
+      const reply = (): void => {
+        respond({
+          docKey,
+          update: Uint8Array.from([1, 2, 3]),
+          // A granted materialize always names its document. The bridge refuses
+          // a guidless grant rather than installing a doc it could never demote.
+          docGuid: `guid-${call.request.artifactId}`,
+          seedMode: "full",
+          hostStateVector: null,
+          awarenessFrames: [],
+        });
+      };
+      if (holdNextMaterializeReply) {
+        holdNextMaterializeReply = false;
+        pendingMaterializeReplies.push(reply);
+      } else {
+        reply();
+      }
       return;
     }
     if (call.kind === "body/demote") {
       const { docKey, generation, docGuid, update } = call.request;
+      let accepted = false;
       demotes.push({
         docKey,
         generation,
         docGuid,
         bytes: [...update],
+        accept: () => {
+          accepted = true;
+          heldDocKeys.delete(docKey);
+        },
         settle: (answer) => {
+          // A late result reports acceptance already applied by `accept`; it
+          // must not release a newer materialize that reused this doc key.
+          if (answer.accepted && !accepted) {
+            accepted = true;
+            heldDocKeys.delete(docKey);
+          }
           // The wire answer carries a REASON now, and the decoder refuses a
           // response missing it - correctly, since a verdict this side cannot
           // read is not one to act on. Filled here so the tests keep stating
@@ -128,7 +153,20 @@ function createWorkerSide(
       });
     }
   });
-  return { demotes, materializes, unsubscribe };
+  return {
+    demotes,
+    materializes,
+    heldDocKeys,
+    unsubscribe,
+    deferNextMaterializeReply(): void {
+      holdNextMaterializeReply = true;
+    },
+    replyNextMaterialize(): void {
+      const reply = pendingMaterializeReplies.shift();
+      if (reply === undefined) throw new Error("no materialize reply is held");
+      reply();
+    },
+  };
 }
 
 function createDocs(): MainThreadBodyDocs & {
@@ -534,42 +572,62 @@ describe("constraint 2 — a worker that dies mid-demote", () => {
   });
 });
 
-describe("constraint 3 — re-acquire before the ack wins locally", () => {
-  it("cancels the pending drop, does no round trip, and ignores the stale ack", async () => {
-    const { leases, docs, budget, worker, pair, scheduler } = setup();
-    const first = await leases.acquire("artifact-1", "linger");
+describe("re-acquire after worker acceptance but before the demote reply", () => {
+  it.each(["demote reply first", "fresh materialize reply first"] as const)(
+    "issues a fresh materialize and fences the old ack (%s)",
+    async (replyOrder) => {
+      const { leases, docs, budget, worker, scheduler } = setup();
+      const first = await leases.acquire("artifact-1", "linger");
 
-    if (first.kind !== "granted") throw new Error("expected a grant");
-    first.release();
-    // The linger sits between the release and the post now; a release is
-    // no longer the demote. See `BodyEntry.lingerTimer`.
-    scheduler.advance(LINGER_MS);
-    expect(worker.demotes).toHaveLength(1);
+      if (first.kind !== "granted") throw new Error("expected a grant");
+      first.release();
+      // The linger sits between the release and the post now; a release is
+      // no longer the demote. See `BodyEntry.lingerTimer`.
+      scheduler.advance(LINGER_MS);
+      expect(worker.demotes).toHaveLength(1);
 
-    const callsBefore = countCalls(pair, "body/materialize");
-    const second = await leases.acquire("artifact-1", "linger");
+      const oldDemote = worker.demotes[0];
+      if (oldDemote.accept === undefined) {
+        throw new Error("expected a demote that can accept before replying");
+      }
+      // The worker has accepted the demote and released its body subscription,
+      // but the result frame is still delayed in the fake port.
+      oldDemote.accept();
+      expect(worker.heldDocKeys.has("artifact-1")).toBe(false);
 
-    // Same document, handed straight back.
-    expect(grantedKey(second)).toBe("artifact-1");
-    expect(countCalls(pair, "body/materialize")).toBe(callsBefore);
-    expect(docs.installed).toEqual(["artifact-1"]);
-    // The re-acquire DISARMED the pending demote. This used to assert a
-    // `clearDemoting` budget call; that member is gone, and the fact it stood
-    // for lives on the entry's `demotingGeneration` - which this reads through
-    // the bridge's own seam rather than through the accountant.
-    expect(leases.unacknowledgedDemoteKeys()).not.toContain("artifact-1");
+      worker.deferNextMaterializeReply();
+      const secondAcquire = leases.acquire("artifact-1", "linger");
+      expect(worker.materializes).toEqual(["artifact-1", "artifact-1"]);
+      expect(worker.heldDocKeys.has("artifact-1")).toBe(true);
 
-    // The old demote's ack lands late. It names a generation the lease has
-    // outlived, so it must do nothing at all - dropping here takes the doc out
-    // from under an editor that is bound to it right now.
-    worker.demotes[0]?.settle({ accepted: true, settledBytes: 4_096 });
-    await Promise.resolve();
-    await Promise.resolve();
+      if (replyOrder === "demote reply first") {
+        oldDemote.settle({ accepted: true, settledBytes: 4_096 });
+        await Promise.resolve();
+        await Promise.resolve();
+        // The old generation must not drop the resident while its replacement
+        // materialize is still awaiting the worker's reply.
+        expect(docs.dropped).toEqual([]);
+        expect(docs.has("artifact-1")).toBe(true);
+        worker.replyNextMaterialize();
+      } else {
+        worker.replyNextMaterialize();
+      }
 
-    expect(docs.dropped).toEqual([]);
-    expect(docs.has("artifact-1")).toBe(true);
-    expect(budget.calls).not.toContain("settleCold:artifact-1:4096");
-  });
+      const second = await secondAcquire;
+      expect(grantedKey(second)).toBe("artifact-1");
+      if (replyOrder === "fresh materialize reply first") {
+        oldDemote.settle({ accepted: true, settledBytes: 4_096 });
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // The old reply cannot drop or settle cold the newly installed body.
+      expect(docs.dropped).toEqual([]);
+      expect(docs.has("artifact-1")).toBe(true);
+      expect(worker.heldDocKeys.has("artifact-1")).toBe(true);
+      expect(budget.calls).not.toContain("settleCold:artifact-1:4096");
+    },
+  );
 
   it("demotes again on the next release, under a fresh generation", async () => {
     const { leases, worker, docs, scheduler } = setup();
@@ -614,17 +672,6 @@ describe("constraint 4 — the encoded state is transferred, not copied by refer
     expect(worker.demotes[0]?.bytes).toEqual([10, 9, 9]);
   });
 });
-
-function countCalls(pair: FakeBridgePair, kind: RuntimeWorkerCallKind): number {
-  return pair.fromMain.filter((post) => {
-    const frame = post.delivered;
-    return (
-      isMainToWorkerFrame(frame) &&
-      frame.frame === "call" &&
-      frame.call.kind === kind
-    );
-  }).length;
-}
 
 describe("constraint 3 (legacy @1 arm) — a room-keyed re-acquire revives the same way", () => {
   it("disarms the pending demote when the re-acquire arrives through materialize", async () => {

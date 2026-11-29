@@ -58,11 +58,16 @@ import type {
 } from "@traycer-clients/shared/epic-lanes";
 import type { ArtifactStreamCallbacks } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type {
+  EpicStateSnapshotFrame,
+  EpicStateStreamCallbacks,
+} from "@traycer-clients/shared/host-transport/epic-state-stream-client";
+import type {
   EpicStatusSnapshotFrame,
   EpicStatusStreamCallbacks,
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import { artifactSubscribeServerFrameSchemaV10 } from "@traycer/protocol/host/epic/artifact-subscribe";
-import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
+import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
+import { epicStatusSubscribeServerFrameSchemaV12 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -74,22 +79,50 @@ import { absentLaneUnaries } from "../test-support/absent-lane-unaries";
 
 const ARTIFACT = "art-1";
 const EPOCH = "epoch-1";
+const RESTARTED_EPOCH = "epoch-2";
 const DOC_GUID = "guid-1";
 
-function statusSnapshot(): EpicStatusSnapshotFrame {
-  const parsed = epicStatusSubscribeServerFrameSchemaV11.parse({
+function statusSnapshot(authorityEpoch: string): EpicStatusSnapshotFrame {
+  const parsed = epicStatusSubscribeServerFrameSchemaV12.parse({
     kind: "snapshot",
     hasBinaryPayload: false,
-    authorityEpoch: EPOCH,
+    authorityEpoch,
     securityEpoch: 1,
     permissionRole: "editor",
     cloudSyncStatus: "connected",
+    durability: "cloud",
     dirty: false,
     migration: null,
     deletion: { state: "none" },
   });
   if (parsed.kind !== "snapshot") {
     throw new Error(`expected a snapshot frame, got ${parsed.kind}`);
+  }
+  return parsed;
+}
+
+function stateSnapshot(
+  authorityEpoch: string,
+  basis: EpicStateSnapshotFrame["basis"],
+): EpicStateSnapshotFrame {
+  const parsed = epicStateSubscribeServerFrameSchemaV11.parse({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    authorityEpoch,
+    basis,
+    position: 1,
+    reconciledWithCloud: true,
+    artifactRecords: [],
+    deletedArtifacts: [],
+    commentThreads: [],
+    roleClaims: { revision: 1, claims: [] },
+    epicMeta: {
+      revision: 1,
+      meta: { title: "Recovery fixture", updatedAt: 1000 },
+    },
+  });
+  if (parsed.kind !== "snapshot") {
+    throw new Error(`expected a state snapshot, got ${parsed.kind}`);
   }
   return parsed;
 }
@@ -101,6 +134,7 @@ interface TileLeases {
 
 interface RecoveryRig {
   readonly handle: OpenedStoreForTest;
+  subscriptionCount(): number;
   announceEpoch(): Promise<void>;
   /** Mount a tile: BOTH hooks lease, exactly as `CollabTileBody` does. */
   mountTile(): Promise<TileLeases>;
@@ -117,26 +151,64 @@ interface RecoveryRig {
   closeCount(): number;
   /** Whether the arm still holds an open subscription for the body. */
   subscriptionIsOpen(): boolean;
+  /** Simulate independent records and body socket loss. */
+  disconnect(): Promise<void>;
+  /** Recover records without delivering the current body seed. */
+  recoverRecords(
+    authorityEpoch: string,
+    basis: EpicStateSnapshotFrame["basis"],
+  ): Promise<void>;
+  /** Recover the body socket before its seed arrives. */
+  recoverBodyTransport(): Promise<void>;
+  /** A held physical attachment reconnects without replacing the body seed. */
+  holdBodyTransport(): Promise<void>;
+  continueBodyTransport(): Promise<void>;
+  /** Re-serve a compatible seed from the same Yjs lineage. */
+  reseed(donor: Y.Doc, docGuid: string, authorityEpoch: string): Promise<void>;
+  /** Captured client body writes, including their document generation. */
+  writes(): readonly BodyWrite[];
+  /** The authority applies one captured write and acknowledges its coverage. */
+  applyAndAcknowledgeWrite(
+    writeIndex: number,
+    docGuid: string,
+    authority: Y.Doc,
+    authorityEpoch: string,
+  ): Promise<string>;
+}
+
+interface BodyWrite {
+  readonly authorityEpoch: string;
+  readonly docGuid: string;
+  readonly update: Uint8Array;
 }
 
 function createRecoveryRig(): RecoveryRig {
   let statusCallbacks: EpicStatusStreamCallbacks | null = null;
+  let stateCallbacks: EpicStateStreamCallbacks | null = null;
   let bodyCallbacks: ArtifactStreamCallbacks | null = null;
   let subscribes = 0;
   let closes = 0;
+  const bodyWrites: BodyWrite[] = [];
 
   const statusFactory: EpicStatusStreamClientFactory = (_epicId, cbs) => {
     statusCallbacks = cbs;
     return { close: () => undefined };
   };
-  const stateFactory: EpicStateStreamClientFactory = () => ({
-    close: () => undefined,
-  });
-  const artifactFactory: ArtifactStreamClientFactory = ({ callbacks }) => {
+  const stateFactory: EpicStateStreamClientFactory = (_epicId, callbacks) => {
+    stateCallbacks = callbacks;
+    return { close: () => undefined };
+  };
+  const artifactFactory: ArtifactStreamClientFactory = ({
+    authorityEpoch,
+    callbacks,
+  }) => {
     subscribes += 1;
     bodyCallbacks = callbacks;
     return {
-      applyUpdate: () => undefined,
+      applyUpdate: (docGuid, update) => {
+        const write = { authorityEpoch, docGuid, update };
+        bodyWrites.push(write);
+      },
       awareness: () => undefined,
       // COUNTED: "the demand came off" is a claim about something NOT
       // happening on its own, and a close is the only event that could
@@ -148,7 +220,7 @@ function createRecoveryRig(): RecoveryRig {
   };
 
   const laneSelection: EpicLaneSelectionSources = {
-    support: () => "unknown",
+    support: () => "supported",
     subscribeSupport: () => () => {},
     unaries: absentLaneUnaries(),
     stateStreamClientFactory: stateFactory,
@@ -173,6 +245,11 @@ function createRecoveryRig(): RecoveryRig {
     return statusCallbacks;
   }
 
+  function liveState(): EpicStateStreamCallbacks {
+    if (stateCallbacks === null) throw new Error("no records client");
+    return stateCallbacks;
+  }
+
   function liveBody(): ArtifactStreamCallbacks {
     if (bodyCallbacks === null) throw new Error("no body lane was opened");
     return bodyCallbacks;
@@ -188,8 +265,12 @@ function createRecoveryRig(): RecoveryRig {
 
   return {
     handle,
+    subscriptionCount: () => subscribes,
     async announceEpoch(): Promise<void> {
-      liveStatus().onSnapshot(statusSnapshot(), true);
+      liveStatus().onConnectionStatus("open", null, null, null);
+      liveState().onConnectionStatus("open", null, null, null);
+      liveStatus().onSnapshot(statusSnapshot(EPOCH), true);
+      liveState().onSnapshot(stateSnapshot(EPOCH, "cold"));
       await settle();
     },
     async mountTile(): Promise<TileLeases> {
@@ -210,9 +291,11 @@ function createRecoveryRig(): RecoveryRig {
     },
     async seed(content: string): Promise<Y.Doc> {
       const donor = new Y.Doc();
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [new Y.XmlText(content)]);
       donor
         .getXmlFragment(artifactBodyFragmentName(ARTIFACT))
-        .insert(0, [new Y.XmlText(content)]);
+        .insert(0, [paragraph]);
       const parsed = artifactSubscribeServerFrameSchemaV10.parse({
         kind: "doc",
         hasBinaryPayload: true,
@@ -244,6 +327,84 @@ function createRecoveryRig(): RecoveryRig {
       }
       liveBody().onDocUpdate(parsed, Y.encodeStateAsUpdate(donor, beforeEdit));
       await settle();
+    },
+    async disconnect(): Promise<void> {
+      liveStatus().onConnectionStatus("reconnecting", null, null, null);
+      liveState().onConnectionStatus("reconnecting", null, null, null);
+      liveBody().onConnectionStatus("reconnecting", null, null, null);
+      await settle();
+    },
+    async recoverRecords(
+      authorityEpoch: string,
+      basis: EpicStateSnapshotFrame["basis"],
+    ): Promise<void> {
+      liveStatus().onConnectionStatus("open", null, null, null);
+      liveState().onConnectionStatus("open", null, null, null);
+      liveStatus().onSnapshot(statusSnapshot(authorityEpoch), true);
+      liveState().onSnapshot(stateSnapshot(authorityEpoch, basis));
+      await settle();
+    },
+    async recoverBodyTransport(): Promise<void> {
+      liveBody().onConnectionStatus("open", null, null, null);
+      await settle();
+    },
+    async holdBodyTransport(): Promise<void> {
+      liveBody().onConnectionStatus("reconnecting", null, null, "held");
+      await settle();
+    },
+    async continueBodyTransport(): Promise<void> {
+      liveBody().onConnectionStatus("open", null, null, "continued");
+      await settle();
+    },
+    async reseed(
+      donor: Y.Doc,
+      docGuid: string,
+      authorityEpoch: string,
+    ): Promise<void> {
+      const common = {
+        kind: "doc",
+        hasBinaryPayload: true,
+        authorityEpoch,
+        artifactId: ARTIFACT,
+        docGuid,
+        stateVectorBase64: encodeDocStateVectorBase64(donor),
+      } as const;
+      const parsed = artifactSubscribeServerFrameSchemaV10.parse(
+        docGuid === DOC_GUID ? { ...common, seededFromOffer: true } : common,
+      );
+      if (parsed.kind !== "doc") {
+        throw new Error(`expected a doc frame, got ${parsed.kind}`);
+      }
+      liveBody().onDoc(parsed, Y.encodeStateAsUpdate(donor));
+      await settle();
+    },
+    writes: () => bodyWrites,
+    async applyAndAcknowledgeWrite(
+      writeIndex: number,
+      docGuid: string,
+      authority: Y.Doc,
+      authorityEpoch: string,
+    ): Promise<string> {
+      const write = bodyWrites.at(writeIndex);
+      if (write === undefined) {
+        throw new Error(`no body write at index ${writeIndex} to acknowledge`);
+      }
+      Y.applyUpdate(authority, write.update);
+      const coverageStateVectorBase64 = encodeDocStateVectorBase64(authority);
+      const parsed = artifactSubscribeServerFrameSchemaV10.parse({
+        kind: "docAck",
+        hasBinaryPayload: false,
+        authorityEpoch,
+        artifactId: ARTIFACT,
+        docGuid,
+        coverageStateVectorBase64,
+      });
+      if (parsed.kind !== "docAck") {
+        throw new Error(`expected a docAck frame, got ${parsed.kind}`);
+      }
+      liveBody().onDocAck(parsed);
+      await settle();
+      return coverageStateVectorBase64;
     },
     async dropRoom(): Promise<void> {
       const parsed = artifactSubscribeServerFrameSchemaV10.parse({
@@ -337,12 +498,17 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     const donor = await rig.seed("recovered");
 
     const beforeEdit = Y.encodeStateVector(donor);
-    // Appended as a SECOND child, not spliced into the first text node's
-    // characters: a `Y.XmlFragment`'s insert index counts children, and the
-    // seed above is a single `Y.XmlText` occupying index 0.
-    donor
+    const paragraph = donor
       .getXmlFragment(artifactBodyFragmentName(ARTIFACT))
-      .insert(1, [new Y.XmlText(" plus a live edit")]);
+      .get(0);
+    if (!(paragraph instanceof Y.XmlElement)) {
+      throw new Error("expected the seeded paragraph");
+    }
+    const text = paragraph.get(0);
+    if (!(text instanceof Y.XmlText)) {
+      throw new Error("expected the seeded paragraph text");
+    }
+    text.insert(text.length, " plus a live edit");
     await rig.deliverRemoteEdit(donor, beforeEdit);
 
     const fragment = rig.handle.store.getState().getArtifactFragment(ARTIFACT);
@@ -350,6 +516,336 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     expect(fragment.toJSON()).toContain("recovered");
     expect(fragment.toJSON()).toContain("plus a live edit");
 
+    tile.release();
+  });
+
+  it("keeps the held body's seed and first receipt while a local edit waits through continuation", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    const authority = await rig.seed("base");
+    const authorityBody = authority.getXmlFragment(
+      artifactBodyFragmentName(ARTIFACT),
+    );
+    const fragment = rig.handle.store.getState().getArtifactFragment(ARTIFACT);
+    if (fragment === null || fragment.doc === null) {
+      throw new Error("expected the mounted body to be resident");
+    }
+    const localDoc = fragment.doc;
+    const paragraph = fragment.get(0);
+    if (!(paragraph instanceof Y.XmlElement)) {
+      throw new Error("expected the mounted body paragraph");
+    }
+    const text = paragraph.get(0);
+    if (!(text instanceof Y.XmlText)) {
+      throw new Error("expected the mounted body paragraph text");
+    }
+
+    localDoc.transact(() => {
+      text.insert(text.length, " first");
+    });
+    await rig.handle.flush();
+    await rig.handle.flush();
+    expect(rig.writes()).toHaveLength(1);
+    expect(rig.writes().at(0)?.docGuid).toBe(DOC_GUID);
+    expect(rig.writes().at(0)?.authorityEpoch).toBe(EPOCH);
+
+    const subscriptionCount = rig.subscriptionCount();
+    await rig.holdBodyTransport();
+    localDoc.transact(() => {
+      text.insert(text.length, " second");
+    });
+    await rig.handle.flush();
+    await rig.handle.flush();
+    expect(fragment.doc).toBe(localDoc);
+    expect(rig.subscriptionCount()).toBe(subscriptionCount);
+    expect(rig.writes()).toHaveLength(1);
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+
+    await rig.continueBodyTransport();
+    expect(fragment.doc).toBe(localDoc);
+    expect(rig.subscriptionCount()).toBe(subscriptionCount);
+    expect(rig.writes()).toHaveLength(1);
+
+    await rig.applyAndAcknowledgeWrite(0, DOC_GUID, authority, EPOCH);
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    expect(rig.handle.isClean()).toBe(false);
+    expect(rig.writes()).toHaveLength(2);
+    expect(rig.writes().at(1)?.docGuid).toBe(DOC_GUID);
+    expect(rig.writes().at(1)?.authorityEpoch).toBe(EPOCH);
+
+    await rig.applyAndAcknowledgeWrite(1, DOC_GUID, authority, EPOCH);
+    expect(JSON.stringify(authorityBody.toJSON())).toContain(
+      "base first second",
+    );
+    expect(rig.handle.store.getState().isDirty).toBe(false);
+    expect(rig.handle.isClean()).toBe(true);
+    tile.release();
+  });
+
+  it("keeps a delete-only replay dirty until the matching second coverage ack", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    const authority = new Y.Doc();
+    const authorityBody = authority.getXmlFragment(
+      artifactBodyFragmentName(ARTIFACT),
+    );
+    const firstParagraph = new Y.XmlElement("paragraph");
+    firstParagraph.insert(0, [new Y.XmlText("first")]);
+    const secondParagraph = new Y.XmlElement("paragraph");
+    secondParagraph.insert(0, [new Y.XmlText("second")]);
+    authorityBody.insert(0, [firstParagraph, secondParagraph]);
+    await rig.reseed(authority, DOC_GUID, EPOCH);
+
+    const fragment = rig.handle.store.getState().getArtifactFragment(ARTIFACT);
+    if (fragment === null || fragment.doc === null) {
+      throw new Error("expected the mounted body to be resident");
+    }
+    const localDoc = fragment.doc;
+    const seededVector = Y.encodeStateVector(authority);
+    const seededVectorBase64 = encodeDocStateVectorBase64(authority);
+    localDoc.transact(() => {
+      fragment.delete(0, 1);
+    });
+    await rig.handle.flush();
+    await rig.handle.flush();
+    expect(rig.writes()).toHaveLength(1);
+    expect(Y.encodeStateVector(localDoc)).toEqual(seededVector);
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+
+    localDoc.transact(() => {
+      fragment.delete(0, 1);
+    });
+    await rig.handle.flush();
+    await rig.handle.flush();
+    expect(rig.writes()).toHaveLength(1);
+    expect(Y.encodeStateVector(localDoc)).toEqual(seededVector);
+
+    const firstWrite = rig.writes().at(0);
+    if (firstWrite === undefined) {
+      throw new Error("expected the first delete-only write");
+    }
+    const firstAckVector = await rig.applyAndAcknowledgeWrite(
+      0,
+      DOC_GUID,
+      authority,
+      EPOCH,
+    );
+    expect(firstAckVector).toBe(encodeDocStateVectorBase64(authority));
+    expect(firstAckVector).toBe(seededVectorBase64);
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    expect(rig.handle.isClean()).toBe(false);
+    expect(rig.writes()).toHaveLength(2);
+    const secondWrite = rig.writes().at(1);
+    if (secondWrite === undefined) {
+      throw new Error("expected the second delete-only write");
+    }
+    expect(secondWrite.update).not.toEqual(firstWrite.update);
+    expect(Y.encodeStateVector(authority)).toEqual(seededVector);
+
+    const secondAckVector = await rig.applyAndAcknowledgeWrite(
+      1,
+      DOC_GUID,
+      authority,
+      EPOCH,
+    );
+    expect(secondAckVector).toBe(firstAckVector);
+    expect(Y.encodeStateVector(authority)).toEqual(seededVector);
+    expect(authorityBody.toJSON()).toBe("");
+    expect(rig.handle.store.getState().isDirty).toBe(false);
+    expect(rig.handle.isClean()).toBe(true);
+    tile.release();
+  });
+
+  it("retains an outage edit until a compatible seed, sends it once, and clears dirty only on covering ack", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+
+    const authority = await rig.seed("base");
+    const fragment = rig.handle.store.getState().getArtifactFragment(ARTIFACT);
+    if (fragment === null || fragment.doc === null) {
+      throw new Error("expected the mounted body to be resident");
+    }
+
+    await rig.disconnect();
+    const localDoc = fragment.doc;
+    const paragraph = fragment.get(0);
+    if (!(paragraph instanceof Y.XmlElement)) {
+      throw new Error("expected the mounted body paragraph");
+    }
+    const text = paragraph.get(0);
+    if (!(text instanceof Y.XmlText)) {
+      throw new Error("expected the mounted body paragraph text");
+    }
+    localDoc.transact(() => {
+      text.insert(text.length, " typed while reconnecting");
+    });
+    await rig.handle.flush();
+    await rig.handle.flush();
+
+    // Records may reconnect before artifact.subscribe has seeded this body.
+    await rig.recoverRecords(EPOCH, "cold");
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    expect(rig.handle.isClean()).toBe(false);
+    expect(rig.writes()).toHaveLength(0);
+
+    await rig.recoverBodyTransport();
+    expect(rig.writes()).toHaveLength(0);
+    await rig.reseed(authority, DOC_GUID, EPOCH);
+
+    expect(rig.writes()).toHaveLength(1);
+    expect(rig.writes()[0]?.docGuid).toBe(DOC_GUID);
+    await rig.applyAndAcknowledgeWrite(0, DOC_GUID, authority, EPOCH);
+
+    const authorityBody = authority.getXmlFragment(
+      artifactBodyFragmentName(ARTIFACT),
+    );
+    expect(authorityBody.toJSON()).toContain("typed while reconnecting");
+    expect(rig.writes()).toHaveLength(1);
+    expect(rig.handle.store.getState().isDirty).toBe(false);
+    expect(rig.handle.isClean()).toBe(true);
+
+    tile.release();
+  });
+
+  it("replays an outage edit as a new update after a same-visible-base seed replaces its Y.Doc", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+
+    const oldAuthority = await rig.seed("base");
+    const fragment = rig.handle.store.getState().getArtifactFragment(ARTIFACT);
+    const localDoc = fragment?.doc;
+    if (fragment === null || fragment.doc === null || localDoc === null) {
+      throw new Error("expected the mounted body to be resident");
+    }
+
+    await rig.disconnect();
+    if (localDoc === undefined) {
+      throw new Error("expected the mounted body document to be resident");
+    }
+    const localParagraph = fragment.get(0);
+    if (!(localParagraph instanceof Y.XmlElement)) {
+      throw new Error("expected the mounted body paragraph");
+    }
+    const localText = localParagraph.get(0);
+    if (!(localText instanceof Y.XmlText)) {
+      throw new Error("expected the mounted body paragraph text");
+    }
+    localDoc.transact(() => {
+      localText.insert(localText.length, " typed while reconnecting");
+    });
+    await rig.handle.flush();
+    await rig.handle.flush();
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    expect(rig.handle.isClean()).toBe(false);
+
+    const oldGenerationBytes = Y.encodeStateAsUpdate(
+      localDoc,
+      Y.encodeStateVector(oldAuthority),
+    );
+    const writesBeforeEpochChange = rig.writes().length;
+    const subscriptionsBeforeEpochChange = rig.subscriptionCount();
+    await rig.recoverRecords(RESTARTED_EPOCH, "authorityEpochChanged");
+    expect(rig.subscriptionCount()).toBe(subscriptionsBeforeEpochChange + 1);
+    expect(rig.writes()).toHaveLength(writesBeforeEpochChange);
+    await rig.recoverBodyTransport();
+    const replacementAuthority = new Y.Doc();
+    const replacementParagraph = new Y.XmlElement("paragraph");
+    replacementParagraph.insert(0, [new Y.XmlText("base")]);
+    replacementAuthority
+      .getXmlFragment(artifactBodyFragmentName(ARTIFACT))
+      .insert(0, [replacementParagraph]);
+    expect(replacementAuthority.clientID).not.toBe(oldAuthority.clientID);
+    const writesBeforeReplacementSeed = rig.writes().length;
+    await rig.reseed(replacementAuthority, "guid-2", RESTARTED_EPOCH);
+
+    const replayedWrites = rig.writes().slice(writesBeforeReplacementSeed);
+    expect(replayedWrites).toHaveLength(1);
+    const replayed = replayedWrites.at(0);
+    if (replayed === undefined)
+      throw new Error("expected a replayed body update");
+    expect(replayed.docGuid).toBe("guid-2");
+    expect(replayed.authorityEpoch).toBe(RESTARTED_EPOCH);
+    expect(replayed.update).not.toEqual(oldGenerationBytes);
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    expect(rig.handle.isClean()).toBe(false);
+
+    expect(
+      replacementAuthority
+        .getXmlFragment(artifactBodyFragmentName(ARTIFACT))
+        .toJSON(),
+    ).not.toContain("typed while reconnecting");
+    await rig.applyAndAcknowledgeWrite(
+      0,
+      "guid-2",
+      replacementAuthority,
+      RESTARTED_EPOCH,
+    );
+    expect(
+      replacementAuthority
+        .getXmlFragment(artifactBodyFragmentName(ARTIFACT))
+        .toJSON(),
+    ).toContain("typed while reconnecting");
+    expect(rig.handle.store.getState().isDirty).toBe(false);
+    expect(rig.handle.isClean()).toBe(true);
+
+    tile.release();
+  });
+
+  it("retains an offline edit across a retryable bodyUnavailable before the same-GUID reseed", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    const authority = await rig.seed("base");
+    const fragment = rig.handle.store.getState().getArtifactFragment(ARTIFACT);
+    if (fragment === null || fragment.doc === null) {
+      throw new Error("expected the mounted body to be resident");
+    }
+    const localDoc = fragment.doc;
+    const paragraph = fragment.get(0);
+    if (!(paragraph instanceof Y.XmlElement)) {
+      throw new Error("expected the mounted body paragraph");
+    }
+    const text = paragraph.get(0);
+    if (!(text instanceof Y.XmlText)) {
+      throw new Error("expected the mounted body paragraph text");
+    }
+
+    await rig.disconnect();
+    localDoc.transact(() => {
+      text.insert(text.length, " typed before bodyUnavailable");
+    });
+    await rig.handle.flush();
+    await rig.handle.flush();
+    expect(rig.writes()).toHaveLength(0);
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    expect(rig.handle.isClean()).toBe(false);
+
+    await rig.dropRoom();
+    expect(rig.writes()).toHaveLength(0);
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+
+    await rig.recoverRecords(EPOCH, "cold");
+    await rig.recoverBodyTransport();
+    expect(rig.writes()).toHaveLength(0);
+    await rig.reseed(authority, DOC_GUID, EPOCH);
+
+    expect(rig.writes()).toHaveLength(1);
+    expect(rig.writes().at(0)?.docGuid).toBe(DOC_GUID);
+    expect(rig.writes().at(0)?.authorityEpoch).toBe(EPOCH);
+    await rig.applyAndAcknowledgeWrite(0, DOC_GUID, authority, EPOCH);
+
+    const authorityBody = authority.getXmlFragment(
+      artifactBodyFragmentName(ARTIFACT),
+    );
+    expect(JSON.stringify(authorityBody.toJSON())).toContain(
+      "typed before bodyUnavailable",
+    );
+    expect(rig.handle.store.getState().isDirty).toBe(false);
+    expect(rig.handle.isClean()).toBe(true);
     tile.release();
   });
 

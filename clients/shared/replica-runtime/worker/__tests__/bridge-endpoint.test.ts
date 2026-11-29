@@ -283,7 +283,11 @@ describe("the body calls, with nothing behind them", () => {
     const main = createMainBridgeEndpoint(pair.main, stubMainCallHandlers({}));
 
     await expect(
-      main.call("body/materialize", { artifactId: "artifact-1" }, NO_TRANSFER),
+      main.call(
+        "body/materialize",
+        { artifactId: "artifact-1", sourceDocGuid: null },
+        NO_TRANSFER,
+      ),
     ).resolves.toEqual({
       docKey: null,
       update: null,

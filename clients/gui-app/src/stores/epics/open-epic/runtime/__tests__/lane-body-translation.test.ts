@@ -324,6 +324,7 @@ describe("doc-unavailable / body-unavailable: availability follows terminal", ()
         kind: "room-availability",
         artifactRoomId: DOC_ID,
         availability: "retrying",
+        retryingNamedBody: true,
       },
     });
   });
@@ -337,6 +338,7 @@ describe("doc-unavailable / body-moved: terminal, yet the consumer reattaches at
         kind: "room-availability",
         artifactRoomId: DOC_ID,
         availability: "retrying",
+        retryingNamedBody: true,
       },
     });
   });
@@ -365,6 +367,7 @@ describe("doc-unavailable / artifact-not-found: not special-cased by code - avai
         kind: "room-availability",
         artifactRoomId: DOC_ID,
         availability: "retrying",
+        retryingNamedBody: true,
       },
     });
   });

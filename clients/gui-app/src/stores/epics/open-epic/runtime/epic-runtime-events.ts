@@ -206,6 +206,7 @@ export type EpicRoomEvent =
       readonly kind: "room-availability";
       readonly artifactRoomId: string;
       readonly availability: EpicArtifactRoomAvailability;
+      readonly retryingNamedBody?: true;
     }
   /**
    * Where a READY body stands against the host's cloud (`artifact.subscribe@1.1`
@@ -222,6 +223,11 @@ export type EpicRoomEvent =
       readonly kind: "room-body-sync";
       readonly artifactRoomId: string;
       readonly state: "syncing" | "synced";
+    }
+  | {
+      readonly kind: "room-body-attachment";
+      readonly artifactRoomId: string;
+      readonly state: "pending" | "reset" | "live" | "released";
     };
 
 // ─── Control plane ────────────────────────────────────────────────────────
