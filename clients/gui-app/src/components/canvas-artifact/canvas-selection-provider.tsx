@@ -5,7 +5,7 @@ import {
   AnchoredDraftPopover,
   type AnchoredDraftTidInsertion,
 } from "@/components/comments/anchored-draft-popover";
-import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
 import {
   useAnchoredDraftStore,
@@ -101,7 +101,7 @@ export function CanvasSelectionProvider(
   );
   const parent = useContext(CanvasFrameEventsContext);
   const [registry] = useState(() => new CanvasFrameRegistry());
-  const hostClient = useTabHostClient();
+  const hostClient = useEpicSessionHostClient();
   const queryClient = useQueryClient();
   const paneFocused = usePaneFocused();
   const commentsEnabled = useFrameCommentsEnabled() && props.viewOnly !== true;
@@ -154,6 +154,7 @@ export function CanvasSelectionProvider(
       const entry = registry.get(insertion.boardPath);
       if (entry.bridge === null || entry.sha256 !== insertion.sha256Before)
         return;
+      const generation = entry.bridge.servedDocumentGeneration();
       const stamped = await entry.bridge
         .stampTid({
           marker: insertion.marker,
@@ -179,6 +180,7 @@ export function CanvasSelectionProvider(
       const current = registry.get(insertion.boardPath);
       if (
         current.bridge !== entry.bridge ||
+        entry.bridge.servedDocumentGeneration() !== generation ||
         current.sha256 !== insertion.sha256Before
       )
         return;
@@ -347,6 +349,14 @@ export function CanvasSelectionProvider(
             onCreated={() => undefined}
             onClosed={() => undefined}
             onTidInserted={adoptInsertedTid}
+            captureFrameDocument={(path) => {
+              const { bridge } = registry.get(path);
+              const generation = bridge?.servedDocumentGeneration() ?? null;
+              return () =>
+                generation !== null &&
+                registry.get(path).bridge === bridge &&
+                bridge?.servedDocumentGeneration() === generation;
+            }}
             sendToChat={{
               scope,
               frameFor: (path) => registry.get(path).frame,

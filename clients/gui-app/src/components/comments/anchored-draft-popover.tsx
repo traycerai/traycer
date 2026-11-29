@@ -92,6 +92,38 @@ function useDiscardForReplacement(
 
 const SAVE_COMMENT_FAILED = "The comment could not be saved. Try again.";
 
+function preparedCommentIsCurrent(
+  epicId: string,
+  draft: AnchoredCommentDraft,
+  isFrameDocumentCurrent: (() => boolean) | undefined,
+): boolean {
+  const current = useAnchoredDraftStore.getState().byEpicId[epicId];
+  return (
+    current?.draftId === draft.draftId &&
+    current.selection === draft.selection &&
+    (isFrameDocumentCurrent?.() ?? true)
+  );
+}
+
+function captureMarkerFrame(
+  { anchor, selection }: AnchoredCommentDraft,
+  capture: ((path: string) => () => boolean) | undefined,
+): (() => boolean) | undefined {
+  if (anchor.kind === "artifact" || anchor.kind === "canvas-point")
+    return undefined;
+  return anchor.elementId === null && selection !== null
+    ? capture?.(selection.boardPath)
+    : undefined;
+}
+
+function isFrameCommentPending(
+  draft: AnchoredCommentDraft | null,
+  createPending: boolean,
+  editPending: boolean,
+): boolean {
+  return createPending || editPending || draft?.submitting === true;
+}
+
 export function AnchoredDraftPopover(props: {
   readonly epicId: string;
   readonly artifactId: string;
@@ -99,6 +131,7 @@ export function AnchoredDraftPopover(props: {
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly onCreated: (threadId: string) => void;
   readonly onClosed: () => void;
+  readonly captureFrameDocument?: (path: string) => () => boolean;
   /** Lets the surface adopt a first comment's tid without reloading the board. */
   readonly onTidInserted?: (
     insertion: AnchoredDraftTidInsertion,
@@ -115,6 +148,13 @@ export function AnchoredDraftPopover(props: {
     stored?.artifactId === artifactId && stored.tileId === tileId
       ? stored
       : null;
+  const currentHostClient = useRef(hostClient);
+  useLayoutEffect(() => {
+    currentHostClient.current = hostClient;
+    return () => {
+      currentHostClient.current = null;
+    };
+  }, [hostClient]);
   const createThread = useCreateCommentThreadForClient(hostClient);
   const edit = useArtboardEdit(artifactId);
   const [failure, setFailure] = useState<{
@@ -128,7 +168,11 @@ export function AnchoredDraftPopover(props: {
   const focused = usePaneFocused();
   const insets = useSafeAreaCollisionPadding();
   const signOutQuestionOpen = useSignOutConfirmStore((state) => state.open);
-  const pending = createThread.isPending || edit.isPending;
+  const pending = isFrameCommentPending(
+    draft,
+    createThread.isPending,
+    edit.isPending,
+  );
   const dismiss = useCallback((): boolean => {
     if (draft === null || pending) return false;
     if (
@@ -255,6 +299,7 @@ export function AnchoredDraftPopover(props: {
   }, [draft, paneContainer, insets]);
   const prepareAnchor = async (
     target: AnchoredCommentDraft,
+    isCurrent: () => boolean,
   ): Promise<CommentAnchor | null> => {
     const anchor = target.anchor;
     if (anchor.kind === "artifact" || anchor.kind === "canvas-point")
@@ -272,6 +317,7 @@ export function AnchoredDraftPopover(props: {
       selection: target.selection,
       edit: { kind: "insert-tid-only" },
     });
+    if (!isCurrent()) return null;
     if (!result.ok) {
       setFailure({ draftId: target.draftId, text: result.detail });
       return null;
@@ -296,14 +342,13 @@ export function AnchoredDraftPopover(props: {
         sha256After: result.sha256After,
         splices: result.splices,
       });
-    const resolved: CommentAnchor = { ...anchor, elementId: result.tid };
-    useAnchoredDraftStore
-      .getState()
-      .updateDraft(epicId, target.draftId, { anchor: resolved });
-    return resolved;
+    return { ...anchor, elementId: result.tid };
   };
   const submit = async (content: JsonContent): Promise<void> => {
     if (draft === null) return;
+    const current = useAnchoredDraftStore.getState().byEpicId[epicId];
+    if (current?.draftId !== draft.draftId || current.submitting === true)
+      return;
     setFailure(null);
     const hostId = hostClient?.getActiveHostId() ?? null;
     const version =
@@ -331,10 +376,24 @@ export function AnchoredDraftPopover(props: {
     useAnchoredDraftStore
       .getState()
       .updateDraft(epicId, draft.draftId, { submitting: true });
+    const isFrameDocumentCurrent = captureMarkerFrame(
+      draft,
+      props.captureFrameDocument,
+    );
+    const isCurrent = () =>
+      currentHostClient.current?.getActiveHostId() === hostId &&
+      preparedCommentIsCurrent(epicId, draft, isFrameDocumentCurrent);
     let outcomeUnknown = false;
-    await prepareAnchor(draft)
+    await prepareAnchor(draft, isCurrent)
       .then(async (anchor) => {
+        if (!isCurrent()) {
+          setFailure({ draftId: draft.draftId, text: SAVE_COMMENT_FAILED });
+          return;
+        }
         if (anchor === null) return;
+        useAnchoredDraftStore
+          .getState()
+          .updateDraft(epicId, draft.draftId, { anchor });
         const result = await createThread.mutateAsync({
           epicId,
           artifactId,

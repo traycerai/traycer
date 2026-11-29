@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicCommentRoomAvailability } from "@/lib/epic-selectors";
 import { useEpicCommentThreadsForClient } from "./use-epic-comment-threads";
 import {
@@ -13,7 +13,7 @@ export function useFrameCommentThreads(
   artifactId: string,
   artifactType: "canvas" | "html",
 ) {
-  const client = useTabHostClient();
+  const client = useEpicSessionHostClient();
   const laneThreads = useEpicLaneCommentThreads(artifactId);
   const laneDroppedAt = useEpicLaneCommentThreadsDroppedAt();
   const availability = useEpicCommentRoomAvailability();

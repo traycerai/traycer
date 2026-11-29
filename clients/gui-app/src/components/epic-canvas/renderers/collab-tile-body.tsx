@@ -22,8 +22,8 @@ import {
   useEpicLaneCommentThreadsDroppedAt,
   type ArtifactCommentThreads,
 } from "@/hooks/comments/use-lane-comment-threads";
-import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
-import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { ArtifactAttachmentScopeContext } from "@/lib/attachments/artifact-attachment-scope-context";
 import { useArtifactAttachmentScopeValue } from "@/lib/attachments/use-artifact-attachment-scope-value";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
@@ -57,6 +57,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useRegisterTileFindAdapter } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import {
+  commentDraftEditorIdentity,
   useActiveThreadId,
   useCommentThreadsStore,
   useDraftRange,
@@ -381,7 +382,7 @@ function draftRangeOwnedByTile(
   draft: DraftRange | null,
   tileId: string,
   artifactId: string,
-): { readonly from: number; readonly to: number } | null {
+): DraftRange | null {
   if (
     draft === null ||
     draft.tileId !== tileId ||
@@ -389,7 +390,80 @@ function draftRangeOwnedByTile(
   ) {
     return null;
   }
-  return { from: draft.from, to: draft.to };
+  return draft;
+}
+
+function useOwnedDraftForBody(args: {
+  readonly epicId: string;
+  readonly tileId: string;
+  readonly artifactId: string;
+  readonly doc: Y.Doc;
+  readonly editor: Editor | null;
+  readonly bodyReadOnly: boolean;
+  readonly commentsUnavailable: boolean;
+}) {
+  const {
+    epicId,
+    tileId,
+    artifactId,
+    doc,
+    editor,
+    bodyReadOnly,
+    commentsUnavailable,
+  } = args;
+  const draft = useDraftRange(epicId);
+  const ownedDraft = draftRangeOwnedByTile(draft, tileId, artifactId);
+  const editorIdentity =
+    editor === null || ownedDraft === null
+      ? null
+      : commentDraftEditorIdentity(editor);
+  const needsValidation =
+    ownedDraft !== null &&
+    (ownedDraft.bodyDoc !== doc || ownedDraft.bodyEditor !== editorIdentity);
+  useEffect(() => {
+    const store = useCommentThreadsStore.getState();
+    if (commentsUnavailable || (bodyReadOnly && ownedDraft !== null)) {
+      store.clearDraft(epicId);
+      return;
+    }
+    if (!needsValidation || editor === null || editorIdentity === null) return;
+    if (store.draftByEpicId[epicId] !== ownedDraft) return;
+    const { from, to, quotedText, draftId } = ownedDraft;
+    const body = editor.state.doc;
+    if (
+      from < 0 ||
+      to <= from ||
+      to > body.content.size ||
+      body.textBetween(from, to, " ") !== quotedText
+    ) {
+      store.clearDraft(epicId);
+      return;
+    }
+    store.updateDraft(epicId, draftId, {
+      bodyDoc: doc,
+      bodyEditor: editorIdentity,
+    });
+  }, [
+    bodyReadOnly,
+    commentsUnavailable,
+    doc,
+    editor,
+    editorIdentity,
+    epicId,
+    needsValidation,
+    ownedDraft,
+  ]);
+
+  const from = ownedDraft?.from ?? null;
+  const to = ownedDraft?.to ?? null;
+  const range = useMemo(
+    () => (from === null || to === null ? null : { from, to }),
+    [from, to],
+  );
+  return {
+    ownedDraftRange: needsValidation ? null : range,
+    canShowDraft: !needsValidation,
+  };
 }
 
 function useArtifactBodyPermissions(
@@ -486,12 +560,9 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const activeThreadId = useActiveThreadId(epicId);
   const hoverThreadId = useHoverThreadId(epicId);
   const flashThread = useFlashThread(epicId);
-  const draft = useDraftRange(epicId);
-  // The artifact this tile edits is served by the TAB's host, so its threads
-  // are read (and its comments written) on that client - never the app-wide
-  // one, which answers a different machine mid re-point (D15). Resolved once
-  // here and handed to both comment popovers so all three share one cache key.
-  const tabHostClient = useTabHostClient();
+  // Comments and attachment bytes belong to the body session. The tile's
+  // lifetime host stamp can still name the previous peer after a handover.
+  const sessionHostClient = useEpicSessionHostClient();
   // The byte scope for images inside THIS artifact's body. On the lane arm the
   // root doc is never seeded, so its `attachments` map cannot answer and the
   // node view asks the host instead; the id pair is the authorization subject
@@ -501,14 +572,14 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const artifactAttachmentScope = useArtifactAttachmentScopeValue(
     epicId,
     node.id,
-    useTabHostId(),
-    tabHostClient,
+    useEpicSessionHostId(),
+    sessionHostClient,
   );
   // Read BEFORE the query below, which now takes it: the poll has to know
   // whether the lane is still pushing to decide its cadence.
   const laneDroppedAt = useEpicLaneCommentThreadsDroppedAt();
   const threadsQuery = useEpicCommentThreadsForClient({
-    client: tabHostClient,
+    client: sessionHostClient,
     epicId,
     artifactType: commentArtifactKind ?? "spec",
     artifactId: node.id,
@@ -557,15 +628,6 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
         : new Set(commentThreads.threads.map((thread) => thread.threadId)),
     [commentThreads.threads],
   );
-  const ownedDraftRange = useMemo(
-    () => draftRangeOwnedByTile(draft, tileId, node.id),
-    [draft, tileId, node.id],
-  );
-  useEffect(() => {
-    if (commentsUnavailable || (bodyReadOnly && ownedDraftRange !== null))
-      setDraft(epicId, null);
-  }, [bodyReadOnly, commentsUnavailable, epicId, ownedDraftRange, setDraft]);
-
   // Stable callback for the keymap extension. Reads via closure; the
   // extension caches it on `this.options` so a callback identity flip
   // would NOT reach it without rebuilding the editor - keeping the deps
@@ -578,10 +640,10 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     return (ed) =>
       startCommentDraft(
         ed,
-        { epicId, tabId: viewTabId, tileId, artifactId: node.id },
+        { epicId, tabId: viewTabId, tileId, artifactId: node.id, bodyDoc: doc },
         setDraft,
       ).started;
-  }, [canDraftComment, epicId, viewTabId, tileId, node.id, setDraft]);
+  }, [canDraftComment, doc, epicId, viewTabId, tileId, node.id, setDraft]);
 
   const hasChildren = useChildIdsOf(node.id).length > 0;
   const editor = useCollabTileEditor({
@@ -594,6 +656,15 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     anchorScope: commentsSupported ? { epicId, artifactId: node.id } : null,
     placeholderText: bodyPlaceholderText(node.type, hasChildren),
     titlePlaceholderText: ARTIFACT_TITLE_PLACEHOLDER,
+  });
+  const { ownedDraftRange, canShowDraft } = useOwnedDraftForBody({
+    epicId,
+    tileId,
+    artifactId: node.id,
+    doc,
+    editor,
+    bodyReadOnly,
+    commentsUnavailable,
   });
   const bodySyncing = useEpicArtifactBodySyncing(node.id);
   useRepairCommentHighlights({
@@ -647,12 +718,27 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
       onStart: () => {
         startCommentDraft(
           editor,
-          { epicId, tabId: viewTabId, tileId, artifactId: node.id },
+          {
+            epicId,
+            tabId: viewTabId,
+            tileId,
+            artifactId: node.id,
+            bodyDoc: doc,
+          },
           setDraft,
         );
       },
     };
-  }, [canDraftComment, editor, epicId, viewTabId, tileId, node.id, setDraft]);
+  }, [
+    canDraftComment,
+    doc,
+    editor,
+    epicId,
+    viewTabId,
+    tileId,
+    node.id,
+    setDraft,
+  ]);
 
   // Send to chat: the excerpt is frozen the moment the button is pressed and
   // kept tile-local - a sibling pane editing the same artifact must not adopt
@@ -850,10 +936,10 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
         </div>
         {editor !== null && commentsSupported ? (
           <>
-            {canDraftComment ? (
+            {canDraftComment && canShowDraft ? (
               <FloatingDraftPopover
                 epicId={epicId}
-                hostClient={tabHostClient}
+                hostClient={sessionHostClient}
                 artifactType={commentArtifactKind}
                 artifactId={node.id}
                 tileId={tileId}
@@ -863,7 +949,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
             ) : null}
             <ThreadAnchorHoverPopover
               epicId={epicId}
-              hostClient={tabHostClient}
+              hostClient={sessionHostClient}
               artifactType={commentArtifactKind}
               artifactId={node.id}
               laneThreads={laneThreads}

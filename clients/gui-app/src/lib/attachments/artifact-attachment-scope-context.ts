@@ -49,9 +49,9 @@ export interface ArtifactAttachmentReadClient {
  * ## Why the CLIENT is in here too
  *
  * The same reason the chat scope carries one: resolving it per image would put
- * a query observer behind every thumbnail. The tile is `<TabHostProvider>`-bound
- * for life, so it resolves once and hands the result down. `null` is the
- * ordinary "not ready / signed out" value `useTabHostClient` already returns.
+ * a query observer behind every thumbnail. The tile resolves the published
+ * task session's client once and hands it down. The attachment peer follows
+ * the task room even when the tile retains its original host binding.
  *
  * `null` outside an artifact body - every surface with no artifact in scope
  * keeps the epic-doc byte source it already used.
@@ -59,7 +59,7 @@ export interface ArtifactAttachmentReadClient {
 export interface ArtifactAttachmentScopeValue {
   readonly epicId: string;
   readonly artifactId: string;
-  /** The tile's bound host - the one asked for the bytes. */
+  /** The published task session's host, which serves the bytes. */
   readonly hostId: string;
   /**
    * That host's BUILD, from its directory entry; `null` while the directory has

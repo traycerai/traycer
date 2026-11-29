@@ -1,5 +1,6 @@
 import { useEditor, type Editor } from "@tiptap/react";
 import * as Y from "yjs";
+import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import type { Awareness } from "y-protocols/awareness";
 import {
   buildArtifactExtensions,
@@ -120,5 +121,14 @@ export function useCollabTileEditor(
     ],
   );
 
-  return editor;
+  if (editor === null) return null;
+  // Tiptap can return the previous editor until its dependency effect runs.
+  // Never hand that view to a tile already bound to a different Y.Doc.
+  const syncState: unknown = ySyncPluginKey.getState(editor.state);
+  return typeof syncState === "object" &&
+    syncState !== null &&
+    "doc" in syncState &&
+    syncState.doc === doc
+    ? editor
+    : null;
 }

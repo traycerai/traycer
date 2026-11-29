@@ -1,7 +1,8 @@
 import type { Editor } from "@tiptap/core";
-import type {
-  CommentThreadsStore,
-  DraftRange,
+import {
+  commentDraftEditorIdentity,
+  type CommentThreadsStore,
+  type DraftRange,
 } from "@/stores/comments/comment-threads-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 
@@ -28,6 +29,7 @@ export interface CommentDraftTarget {
   readonly tabId: string;
   readonly tileId: string;
   readonly artifactId: string;
+  readonly bodyDoc: DraftRange["bodyDoc"];
 }
 
 export function startCommentDraft(
@@ -42,6 +44,8 @@ export function startCommentDraft(
     draftId: crypto.randomUUID(),
     tileId: target.tileId,
     artifactId: target.artifactId,
+    bodyDoc: target.bodyDoc,
+    bodyEditor: commentDraftEditorIdentity(editor),
     from,
     to,
     quotedText,

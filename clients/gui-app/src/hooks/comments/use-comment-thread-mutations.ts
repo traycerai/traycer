@@ -21,7 +21,10 @@ import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast"
 import { commentThreadsQueryKey } from "./use-epic-comment-threads";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { isLocalHomedEpicHandle } from "@/lib/epic-selectors";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  getEpicSessionHandleHostClient,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
@@ -88,23 +91,25 @@ interface MutationContext {
   readonly finishPoolWrite: (() => void) | null;
 }
 
-function useThreadInvalidator(): (
-  context: MutationContext,
-  epicId: string,
-  artifactType: CommentArtifactKind,
-  artifactId: string,
-) => void {
+function useThreadInvalidator() {
   const queryClient = useQueryClient();
-  return ({ hostId, viewerUserId }, epicId, artifactType, artifactId) => {
+  return (
+    { hostId, viewerUserId }: MutationContext,
+    { epicId, artifactType, artifactId }: CommentWriteVariables,
+    exact: boolean,
+  ): void => {
     if (hostId === null) return;
     const scope = {
+      exact,
       queryKey: commentThreadsQueryKey(
         hostId,
         { epicId, artifactType, artifactId },
         viewerUserId,
       ),
     };
-    if (hostId === POOL_HOST_ID)
+    // A successor's first fetch can still be in flight from before the write.
+    // Cancel it so invalidation starts a fresh read instead of joining it.
+    if (exact || hostId === POOL_HOST_ID)
       void queryClient.cancelQueries(scope, { revert: true });
     void queryClient.invalidateQueries(scope);
   };
@@ -156,12 +161,7 @@ function useCommentWriteLifecycle(
         ctx?.hostId === POOL_HOST_ID &&
         hostWriteFailureOutcome(error, ctx.hostId) === "unknown"
       ) {
-        invalidate(
-          ctx,
-          variables.epicId,
-          variables.artifactType,
-          variables.artifactId,
-        );
+        invalidate(ctx, variables, false);
         toastIndeterminateHostWrite();
         return true;
       }
@@ -173,6 +173,23 @@ function useCommentWriteLifecycle(
       return false;
     },
   };
+}
+
+function currentCommentReaderAfterHandover(
+  epicId: string,
+  writer: MutationContext,
+): MutationContext | null {
+  // Read at settlement. The writer's captured options may outlive its pane.
+  const viewerUserId = useAuthStore.getState().contextMetadata?.userId ?? "";
+  if (writer.hostId === null || viewerUserId !== writer.viewerUserId)
+    return null;
+  const handle = getOpenEpicRegistry().peek(epicId);
+  if (handle === null) return null;
+  const hostId =
+    getEpicSessionHandleHostClient(handle)?.getActiveHostId() ?? null;
+  return hostId === null || hostId === writer.hostId
+    ? null
+    : { hostId, viewerUserId, finishPoolWrite: null };
 }
 
 export function useCreateCommentThreadForClient(
@@ -190,7 +207,10 @@ export function useCreateCommentThreadForClient(
         ? null
         : {
             method: "epic.createCommentThread",
-            version: { major: 1, minor: 2 },
+            version: {
+              major: 1,
+              minor: variables.anchor.kind === "canvas-point" ? 3 : 2,
+            },
           },
     mapVariables: ({
       onUnknownOutcome: _onUnknownOutcome,
@@ -208,12 +228,12 @@ export function useCreateCommentThreadForClient(
         Analytics.getInstance().track(AnalyticsEvent.CommentCreated, {
           has_mention: extractUserMentionIds(variables.content).length > 0,
         });
-        invalidate(
-          ctx,
-          variables.epicId,
-          variables.artifactType,
-          variables.artifactId,
-        );
+        invalidate(ctx, variables, false);
+        // The successor may have read before this confirmed write landed.
+        const reader = currentCommentReaderAfterHandover(variables.epicId, ctx);
+        if (reader !== null) {
+          invalidate(reader, variables, true);
+        }
       },
     },
   });
@@ -241,12 +261,7 @@ export function useReplyToCommentThreadForClient(
         Analytics.getInstance().track(AnalyticsEvent.CommentReplied, {
           has_mention: extractUserMentionIds(variables.content).length > 0,
         });
-        invalidate(
-          ctx,
-          variables.epicId,
-          variables.artifactType,
-          variables.artifactId,
-        );
+        invalidate(ctx, variables, false);
       },
     },
   });
@@ -270,12 +285,7 @@ export function useEditCommentForClient(
       onSuccess: (_data, variables, ctx) => {
         ctx.finishPoolWrite?.();
         Analytics.getInstance().track(AnalyticsEvent.CommentEdited, null);
-        invalidate(
-          ctx,
-          variables.epicId,
-          variables.artifactType,
-          variables.artifactId,
-        );
+        invalidate(ctx, variables, false);
       },
     },
   });
@@ -299,12 +309,7 @@ export function useDeleteCommentForClient(
       onSuccess: (_data, variables, ctx) => {
         ctx.finishPoolWrite?.();
         Analytics.getInstance().track(AnalyticsEvent.CommentDeleted, null);
-        invalidate(
-          ctx,
-          variables.epicId,
-          variables.artifactType,
-          variables.artifactId,
-        );
+        invalidate(ctx, variables, false);
       },
     },
   });
@@ -335,12 +340,7 @@ export function useSetCommentThreadResolvedForClient(
             : AnalyticsEvent.CommentReopened,
           null,
         );
-        invalidate(
-          ctx,
-          variables.epicId,
-          variables.artifactType,
-          variables.artifactId,
-        );
+        invalidate(ctx, variables, false);
       },
     },
   });
@@ -391,12 +391,7 @@ export function useDeleteCommentThreadForClient(
                   },
           );
         }
-        invalidate(
-          ctx,
-          variables.epicId,
-          variables.artifactType,
-          variables.artifactId,
-        );
+        invalidate(ctx, variables, false);
       },
     },
   });
