@@ -249,6 +249,9 @@ export function createArtifactLaneAdapter(
           ...(frame.readOnly === true ? { readOnly: true } : {}),
           update: bytes,
           hostStateVectorBase64: frame.stateVectorBase64,
+          ...(frame.seedCoverage === undefined
+            ? {}
+            : { seedCoverage: frame.seedCoverage }),
           // LOAD-BEARING. `seededFromOffer` present means these bytes are a
           // DELTA against the offer this client sent, so they must be merged
           // into the very replica that produced it; installing them wholesale

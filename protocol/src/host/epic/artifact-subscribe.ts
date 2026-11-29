@@ -194,6 +194,25 @@ const artifactSubscribeUnavailableFrameSchemaV10 = lazySchema(() =>
   }),
 );
 
+export const MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS = 4096;
+
+/** The producing editor's coverage at the exact revision fold. */
+export const artifactSeedCoverageSchema = lazySchema(() =>
+  z.strictObject({
+    docGuid: z.string().min(1).max(128).regex(/^[\x21-\x7e]+$/u),
+    snapshotBase64: z
+      .base64()
+      .min(4)
+      .max(MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS)
+      .refine((value) => {
+        if (value.endsWith("==")) return /[AQgw]==$/u.test(value);
+        if (value.endsWith("=")) return /[AEIMQUYcgkosw048]=$/u.test(value);
+        return true;
+      }),
+  }),
+);
+export type ArtifactSeedCoverage = z.infer<typeof artifactSeedCoverageSchema>;
+
 /**
  * The body seed. Binary payload is either a full
  * `Y.encodeStateAsUpdate` over the host's doc, or a DELTA against the
@@ -219,6 +238,8 @@ const artifactSubscribeDocFrameSchemaV10 = lazySchema(() =>
      * the host an update.
      */
     stateVectorBase64: z.string(),
+    /** The selected revision's producer coverage, when it can be proved. */
+    seedCoverage: artifactSeedCoverageSchema.optional().catch(undefined),
     /**
      * Present ONLY when the payload is a delta against the offer this client
      * sent - i.e. the bytes are NOT self-sufficient and MUST be merged into
