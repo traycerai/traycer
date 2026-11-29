@@ -14,6 +14,10 @@ import {
   clearPendingChatCreation,
 } from "@/lib/chats/pending-chat-creations";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import {
+  BLOCK_SEPARATOR,
+  markdownToPlainText,
+} from "@/lib/markdown/markdown-to-plain-text";
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
@@ -73,7 +77,7 @@ export function createsThreads(version: NegotiatedMethodVersion): boolean {
   );
 }
 
-/** The anchor's first line without markdown marks, cut to a tab's width. */
+/** A message's first line without markdown marks, cut to a tab's width. */
 export function threadTitleFromText(text: string): string {
   const line =
     text
@@ -90,8 +94,31 @@ export function threadTitleFromText(text: string): string {
 }
 
 /**
- * What a thread is called: its title, or until its first message titles it,
- * the first line of the message it branched from.
+ * The name a bot message gives the thread branched from it: its first sentence
+ * of three words or more, or the whole message when none has that many, cut to
+ * five words with "…" when it had more, its closing punctuation dropped and its
+ * first letter capitalised. Each block of the message reads as its own
+ * sentence. `""` for a message with no text.
+ */
+function threadNameFromAnchor(text: string): string {
+  const blocks = markdownToPlainText(text)
+    .split(BLOCK_SEPARATOR)
+    .map((block) => block.replace(/\s+/g, " ").trim())
+    .filter((block) => block.length > 0);
+  const sentence =
+    blocks
+      .flatMap((block) => block.split(/(?<=[.?!])\s+/))
+      .find((candidate) => candidate.split(" ").length >= 3) ??
+    blocks.join(" ");
+  const words = sentence.replace(/[.?!,:;]+$/, "").split(" ");
+  const name = `${words.slice(0, 5).join(" ")}${words.length > 5 ? "…" : ""}`;
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+/**
+ * What a thread is called: its title; or, while it has none, the name the
+ * message it branched from gives it, which is the title it is created with;
+ * or "New thread" until its first message names it.
  */
 export function threadDisplayTitle(
   title: string,
@@ -99,7 +126,7 @@ export function threadDisplayTitle(
 ): string {
   if (title.length > 0) return title;
   const provisional =
-    anchorText === null ? "" : threadTitleFromText(anchorText);
+    anchorText === null ? "" : threadNameFromAnchor(anchorText);
   return provisional.length === 0 ? NEW_THREAD_TITLE : provisional;
 }
 
@@ -123,8 +150,9 @@ function creationKey(
  * the bot's own host when the message has none yet: one thread per bot
  * message. `null` makes a fresh thread.
  *
- * The thread is created untitled, so its first message titles it; until then
- * it shows the anchor's first line.
+ * A thread from a message is created with the name that message gives it,
+ * which no reply changes. A fresh thread, or one whose message has no text, is
+ * created untitled, and its host names it by its first message.
  *
  * Not a hook: it runs from a click on a bubble or a bot's row, and reads the
  * app-wide binding and query client the providers hand the rest of the app.
@@ -161,10 +189,12 @@ export function createBotThread(
   const hostId = chats[botChatId].hostId ?? handle.hostId;
   if (!createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat")))
     return;
+  const name = anchor === null ? "" : threadNameFromAnchor(anchor.text);
   sendTaskChatCreate({
     handle,
     key,
     hostId,
+    title: name,
     // The host files a thread under its bot either way; naming the bot here
     // keeps a host that reads `parentId` from filing it at the top level.
     parentId: botChatId,
@@ -181,7 +211,7 @@ export function createBotThread(
       openCreatedThread({
         taskId,
         chatId: createdChatId,
-        name: anchor === null ? "" : threadTitleFromText(anchor.text),
+        name,
         ownerHostId: hostId,
         ownerUserId,
         sessionHostId: handle.hostId,
@@ -228,6 +258,7 @@ export function createTaskBot(taskId: string): void {
     handle,
     key,
     hostId,
+    title: "",
     parentId: null,
     thread: undefined,
     workspaceMode: (client) => taskWorkspaceMode(client, taskId),
@@ -267,8 +298,8 @@ async function taskWorkspaceMode(
 }
 
 /**
- * Create an untitled chat of the task on `hostId`, show it in the task at
- * once, and hand `created` the chat and its owner. `key` is held from now
+ * Create a chat of the task titled `title` (`""` for untitled) on `hostId`,
+ * show it in the task at once, and hand `created` the chat and its owner. `key` is held from now
  * until `created` has run and the chat is in the task's rows, or the create
  * fails, so the same click cannot create twice.
  */
@@ -276,6 +307,7 @@ function sendTaskChatCreate(input: {
   readonly handle: OpenEpicStoreHandle;
   readonly key: string;
   readonly hostId: string;
+  readonly title: string;
   readonly parentId: string | null;
   /** The bot thread to open, or `undefined` for any other chat. */
   readonly thread: CreateChatThread | undefined;
@@ -288,7 +320,7 @@ function sendTaskChatCreate(input: {
   readonly failure: string;
   readonly created: (chatId: string, ownerUserId: string | null) => void;
 }): void {
-  const { handle, key, hostId, parentId, thread } = input;
+  const { handle, key, hostId, title, parentId, thread } = input;
   const client = resolveNamedHostClient(getHostBindingSnapshot(), hostId);
   if (client === null) return;
   const taskId = handle.epicId;
@@ -297,7 +329,7 @@ function sendTaskChatCreate(input: {
     epicId: taskId,
     parentId,
     hostId,
-    title: "",
+    title,
     chatId,
     ...(thread === undefined ? {} : { thread }),
   };
@@ -327,7 +359,7 @@ function sendTaskChatCreate(input: {
         chatId: response.chatId,
         hostId,
         parentChatId: parentId,
-        title: "",
+        title,
         ownerUserId,
         thread,
       });
