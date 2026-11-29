@@ -311,7 +311,6 @@ const ART_A = "ticket-a";
 const ART_B = "spec-b";
 const TITLE_ART_A = "Alpha ticket";
 const TOOLTIP_DELAY_MS = 150;
-/** A leaf row: no subagents beneath it, so nothing to expand. */
 /** Same summary the cloud-row suite already mounts. */
 const CLOUD_CHAT: CloudChatSummary = {
   identity: {

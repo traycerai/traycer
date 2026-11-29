@@ -83,7 +83,6 @@ const PLACES: readonly Place[] = [
   },
 ];
 
-/** No error the page or the fixture raised. */
 const ABOVE_AN_INSERT = ["a", "b", "b1"];
 const BELOW_AN_INSERT = ["b2", "b3", "c", "d", "e", "f", "g", "h"];
 const NESTED: Shape = {

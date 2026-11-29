@@ -189,7 +189,6 @@ afterEach(() => {
   });
 });
 
-/** A leaf row: no subagents beneath it, so nothing to expand. */
 const CHAT: CloudChatSummary = {
   identity: {
     taskId: "d60781ca-e0d3-4318-bf2a-e03d8ce4e3a7",
