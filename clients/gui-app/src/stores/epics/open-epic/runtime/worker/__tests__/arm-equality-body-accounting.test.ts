@@ -303,7 +303,7 @@ interface ArmCalls {
 function directCalls(ports: EpicRuntimeCorePorts): ArmCalls {
   return {
     materialize: async (artifactId) => {
-      const answer = await ports.bodies.materialize(artifactId);
+      const answer = await ports.bodies.materialize(artifactId, null);
       // The ports answer `null` for not-held; the wire answers `docKey: null`.
       // Normalised HERE rather than asserted apart, so the comparison below is
       // between two identical shapes and a difference is a difference in fact,
@@ -328,7 +328,7 @@ function bridgedCalls(opened: OpenedStoreForTest): ArmCalls {
     materialize: async (artifactId) => {
       const answer = await opened.workerPort.call(
         "body/materialize",
-        { artifactId },
+        { artifactId, sourceDocGuid: null },
         [],
       );
       return {

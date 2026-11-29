@@ -752,6 +752,11 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     placeholderText: bodyPlaceholderText(node.type, hasChildren),
     titlePlaceholderText: ARTIFACT_TITLE_PLACEHOLDER,
   });
+  const writerHandle = useOpenEpicHandle();
+  useLayoutEffect(() => {
+    if (!editable || editor === null) return undefined;
+    return writerHandle.registerBodyWriter?.();
+  }, [doc, editable, editor, writerHandle]);
   const { ownedDraftRange, canShowDraft } = useOwnedDraftForBody({
     epicId,
     tileId,

@@ -694,6 +694,7 @@ interface RetainedUnsyncedBuffer {
   /** Monotonic, so two retentions for one epic can never collide in storage. */
   readonly seq: number;
   readonly handle: OpenEpicStoreHandle;
+  readonly keepsBodyCarrySource: boolean;
   /** Summed on merge; frozen otherwise. */
   queueSize: number;
 }
@@ -709,6 +710,8 @@ interface RetainedUnsyncedBuffer {
 export interface RetainedHandleIdentity {
   readonly hostStamp: string | null;
   readonly ownerIdentityKey: string | null;
+  /** Body carry must keep the original replica until successor coverage. */
+  readonly keepsBodyCarrySource?: true;
 }
 
 /**
@@ -764,6 +767,7 @@ function findMergeTarget(
   return (
     bucket.find(
       (buffer) =>
+        !buffer.keepsBodyCarrySource &&
         buffer.hostStamp === identity.hostStamp &&
         buffer.ownerIdentityKey === identity.ownerIdentityKey,
     ) ?? null
@@ -1634,7 +1638,11 @@ export class OpenEpicSessionRegistry {
 
     const queueSize = session.handle.store.getState().unsyncedQueueSize;
     const bucket = this.retained.get(session.epicId) ?? [];
-    const mergeTarget = findMergeTarget(bucket, identity);
+    // The legacy merge moves root bytes only. A carry source keeps its body
+    // replica and is retired separately after the successor covers it.
+    const mergeTarget = identity.keepsBodyCarrySource
+      ? null
+      : findMergeTarget(bucket, identity);
     if (mergeTarget !== null) {
       // Same epic, same host, same proven owner identity - so the same room,
       // which is what makes this legal with no `roomId` and therefore legal
@@ -1676,6 +1684,7 @@ export class OpenEpicSessionRegistry {
       ownerIdentityKey: identity.ownerIdentityKey,
       seq: this.nextRetentionSeq,
       handle: session.handle,
+      keepsBodyCarrySource: identity.keepsBodyCarrySource === true,
       queueSize,
     });
     this.retained.set(session.epicId, bucket);
@@ -1683,6 +1692,43 @@ export class OpenEpicSessionRegistry {
     const live = this.peek(session.epicId);
     if (live !== null) setRetainedUnsyncedEdits(live, true);
     this.warnOnceIfRetentionGrowthLooksWrong();
+  }
+
+  bodyCarrySources(epicId: string): readonly OpenEpicStoreHandle[] {
+    return (this.retained.get(epicId) ?? [])
+      .filter((buffer) => buffer.keepsBodyCarrySource)
+      .map((buffer) => buffer.handle);
+  }
+
+  /**
+   * Release one outgoing replica after the current successor has covered its
+   * carry. The caller checks the individual body generations immediately
+   * before calling. Another swap or explicit discard invalidates this release.
+   */
+  retireCoveredBodyCarrySource(
+    source: OpenEpicStoreHandle,
+    successor: OpenEpicStoreHandle,
+  ): boolean {
+    const epicId = source.epicId;
+    return this.sessions.transact(() => {
+      if (this.peek(epicId) !== successor) return false;
+      const bucket = this.retained.get(epicId);
+      if (bucket === undefined) return false;
+      const index = bucket.findIndex(
+        (buffer) => buffer.handle === source && buffer.keepsBodyCarrySource,
+      );
+      if (index === -1) return false;
+
+      bucket.splice(index, 1);
+      this.retainedCount -= 1;
+      if (bucket.length === 0) {
+        this.retained.delete(epicId);
+        setRetainedUnsyncedEdits(successor, false);
+      }
+      source.dispose();
+      this.sessions.notify();
+      return true;
+    });
   }
 
   private warnOnceIfRetentionGrowthLooksWrong(): void {

@@ -586,6 +586,8 @@ function createDirtyEpicHandle(
     // Keyed by ARTIFACT id since the cutover - a room hosts many bodies, and
     // `artifact.subscribe` has no rooms at all.
     artifactRooms: { stateByArtifactId: {}, bodySyncingByArtifactId: {} },
+    isArtifactBodyReconnecting: () => false,
+    retryArtifactBody: () => undefined,
     artifactRoomDirtyByArtifactRoomId: {},
     rootDirty: false,
     hasDirtySnapshotForOpenCycle: true,
