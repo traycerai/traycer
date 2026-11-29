@@ -105,6 +105,7 @@ export interface ArtifactRoomReplicaEntry {
    */
   relayedLocalClientId: number | null;
   docUpdateHandler: (update: Uint8Array, origin: unknown) => void;
+  beforeTransaction: (transaction: Y.Transaction) => void;
   awarenessUpdateHandler: (
     changes: { added: number[]; updated: number[]; removed: number[] },
     origin: unknown,
@@ -147,6 +148,12 @@ export interface ArtifactRoomReplicaEntry {
    * artifactRoom destruction.
    */
   pendingReconcileUpdate: Uint8Array | null;
+  /** The one named-lane batch waiting for its own docAck. */
+  inFlightUpdate: Uint8Array | null;
+  /** Covered content at the same document lineage as outstanding local work. */
+  coveredDoc: Y.Doc | null;
+  lastLocalSequence: number;
+  readonly replayedSources: Map<string, number>;
   /**
    * Local dirty watermark for the artifactRoom replica (base64 state vector at
    * the time of the most recent local edit). `null` when there is no
@@ -165,6 +172,20 @@ export interface ArtifactRoomReplicaEntry {
    * keystroke once the body itself exceeded the threshold.
    */
   hotBytesSinceSettle: number;
+}
+
+export interface ArtifactBodyReplaySource {
+  readonly sourceDocGuid: string;
+  readonly baseUpdate: Uint8Array;
+  readonly localUpdate: Uint8Array;
+  readonly includedLocalSequence: number;
+}
+
+export interface ArtifactBodyReplaySettlement {
+  readonly sourceDocGuid: string;
+  readonly targetDocGuid: string;
+  readonly throughLocalSequence: number;
+  readonly update: Uint8Array | null;
 }
 
 /**
@@ -425,6 +446,14 @@ export interface ArtifactRoomTier {
    * forward-only treatment, quietly retiring its settle path.
    */
   statedDocGuid(artifactRoomId: string): string | null;
+  readReplaySource(
+    artifactRoomId: string,
+    sourceDocGuid: string | null,
+  ): ArtifactBodyReplaySource | null;
+  settleReplay(
+    artifactRoomId: string,
+    settlement: ArtifactBodyReplaySettlement,
+  ): boolean;
   leaseCount(artifactRoomId: string): number;
   /** Ids currently materialised as live `Y.Doc`s. */
   materializedIds(): readonly string[];
@@ -557,7 +586,12 @@ export interface ArtifactRoomTier {
    * `false` when the room is not materialized: the caller's edit went nowhere
    * and the reason is what makes that legible rather than a silent no-op.
    */
-  relayLocalUpdate(artifactRoomId: string, update: Uint8Array): boolean;
+  relayLocalUpdate(
+    artifactRoomId: string,
+    update: Uint8Array,
+    expectedDocGuid: string | null | undefined,
+    localSequence: number | undefined,
+  ): boolean;
   /**
    * Is this room pinned by TIER state - local divergence or remote presence?
    *
@@ -595,7 +629,7 @@ export interface ArtifactRoomTier {
     onFrame: (frame: Uint8Array) => void,
   ): () => void;
   /** A room leaving `ready` invalidates both its hot and cold copies. */
-  invalidate(artifactRoomId: string): void;
+  invalidate(artifactRoomId: string, keepLocalCut: boolean): void;
   /**
    * Re-test the linger arm for one room.
    *
@@ -609,6 +643,7 @@ export interface ArtifactRoomTier {
 
   // ── Outbound drains ─────────────────────────────────────────────────────
   flushPending(artifactRoomId: string): void;
+  abandonPendingReceipt(artifactRoomId: string): void;
   flushAllPending(): void;
   /**
    * Drop every room's unsent local state (discard-changes, access loss).
@@ -706,11 +741,14 @@ export function createArtifactRoomTier(
    * the cold charge to zero, so a replaced room is charged for exactly the
    * bytes the new doc goes on to hold.
    */
-  function discardEverythingFor(artifactRoomId: string): void {
+  function discardEverythingFor(
+    artifactRoomId: string,
+    keepForReplay: boolean,
+  ): void {
     cancelCooldown(artifactRoomId);
     cold.delete(artifactRoomId);
     touchSeq.delete(artifactRoomId);
-    destroyReplica(artifactRoomId);
+    destroyReplica(artifactRoomId, keepForReplay);
     unchargeHot(artifactRoomId);
     notifyCold(artifactRoomId, 0);
   }
@@ -724,6 +762,10 @@ export function createArtifactRoomTier(
    * the replace rule still has to be able to fire.
    */
   const docGuidByRoom = new Map<string, string>();
+  const replacedBodies = new Map<
+    string,
+    Map<string, ArtifactRoomReplicaEntry>
+  >();
 
   /**
    * Whether an incoming snapshot's identity supersedes what this room holds.
@@ -776,6 +818,33 @@ export function createArtifactRoomTier(
     entry.pendingBytesSinceCollapse = 0;
   }
 
+  function releaseCoveredDoc(entry: ArtifactRoomReplicaEntry): void {
+    entry.coveredDoc?.destroy();
+    entry.coveredDoc = null;
+  }
+
+  function sendRoomUpdate(
+    entry: ArtifactRoomReplicaEntry,
+    artifactRoomId: string,
+    update: Uint8Array,
+  ): SendOutcome {
+    if (!docGuidByRoom.has(artifactRoomId)) {
+      return send({ kind: "room-update", artifactRoomId, update });
+    }
+    if (entry.inFlightUpdate !== null) {
+      return { kind: "queued", reason: "awaiting-body-ack" };
+    }
+    // The transport can consume the supplied bytes. Keep the exact sent batch
+    // until its receipt, including edits that only change the delete set.
+    const receipt = update.slice();
+    entry.inFlightUpdate = receipt;
+    const outcome = send({ kind: "room-update", artifactRoomId, update });
+    if (outcome.kind !== "sent" && entry.inFlightUpdate === receipt) {
+      entry.inFlightUpdate = null;
+    }
+    return outcome;
+  }
+
   /**
    * Ship the local replica's divergence from a just-applied host snapshot, or
    * retain it for a later flush.
@@ -816,8 +885,7 @@ export function createArtifactRoomTier(
     const reconcileSent =
       reconcileNeeded &&
       canSendNow &&
-      send({ kind: "room-update", artifactRoomId, update: reconcileUpdate })
-        .kind === "sent";
+      sendRoomUpdate(entry, artifactRoomId, reconcileUpdate).kind === "sent";
     if (reconcileSent) {
       // Reconcile shipped: every local update is already represented in the
       // merged replica, so the single reconcile subsumes both the queue and
@@ -937,16 +1005,17 @@ export function createArtifactRoomTier(
    * every demote, and nothing ever settles again. The lease arm belongs to the
    * caller's own bookkeeping; these two are the tier's.
    */
-  function isPinnedByTierState(entry: ArtifactRoomReplicaEntry): boolean {
-    return hasRemotePeers(entry) || hasBodyDivergence(entry);
-  }
-
-  function hasBodyDivergence(entry: ArtifactRoomReplicaEntry): boolean {
+  function hasLocalWork(entry: ArtifactRoomReplicaEntry): boolean {
     return (
       entry.dirtyWatermarkStateVectorBase64 !== null ||
+      entry.inFlightUpdate !== null ||
       entry.pendingReconcileUpdate !== null ||
       entry.pendingUpdates.length > 0
     );
+  }
+
+  function isPinnedByTierState(entry: ArtifactRoomReplicaEntry): boolean {
+    return hasRemotePeers(entry) || hasLocalWork(entry);
   }
 
   /**
@@ -976,10 +1045,24 @@ export function createArtifactRoomTier(
     if (existing !== undefined) return existing;
     const replicaDoc = new Y.Doc();
     const replicaAwareness = new Awareness(replicaDoc);
+    const beforeTransaction = (transaction: Y.Transaction): void => {
+      if (transaction.origin === BIN_STREAM_ORIGIN) return;
+      if (!docGuidByRoom.has(artifactRoomId)) return;
+      if (!isWritablePermissionRole(session.permissionRole())) return;
+      const entry = replicas.get(artifactRoomId);
+      if (entry === undefined || entry.coveredDoc !== null) return;
+      const covered = new Y.Doc();
+      Y.applyUpdate(covered, Y.encodeStateAsUpdate(replicaDoc));
+      entry.coveredDoc = covered;
+    };
     const docUpdateHandler = (update: Uint8Array, origin: unknown): void => {
       // Host-originated applies must not be echoed; locally-originated
       // edits become outbound `artifactRoomApplyUpdate` frames.
-      if (origin === BIN_STREAM_ORIGIN) return;
+      if (origin === BIN_STREAM_ORIGIN) {
+        const covered = replicas.get(artifactRoomId)?.coveredDoc ?? null;
+        if (covered !== null) Y.applyUpdate(covered, update);
+        return;
+      }
       const role = session.permissionRole();
       if (!isWritablePermissionRole(role)) {
         // Permission downgrade - fail-closed: stop sending and drop any
@@ -988,7 +1071,9 @@ export function createArtifactRoomTier(
         if (replica !== undefined) {
           clearPendingRoomUpdates(replica);
           replica.pendingReconcileUpdate = null;
+          replica.inFlightUpdate = null;
           replica.dirtyWatermarkStateVectorBase64 = null;
+          releaseCoveredDoc(replica);
         }
         onDivergenceChanged();
         // The clear above removed this room's dirty pin - re-arm the linger so
@@ -1018,7 +1103,7 @@ export function createArtifactRoomTier(
       // treat the value you passed in as CONSUMED on both paths" - so the read
       // was wrong even where the copy path happens to preserve it.
       const updateBytes = update.byteLength;
-      if (session.canSendBodyWrites()) {
+      if (replica !== undefined && session.canSendBodyWrites()) {
         // COPIED, because Yjs owns this update and hands the SAME array to
         // every observer. A resident worker-backed body has two: this outbound
         // tier observer and the body return leg that mirrors the edit into
@@ -1028,11 +1113,7 @@ export function createArtifactRoomTier(
         // on the detached buffer). Each transferring consumer therefore takes
         // its own copy at the point where non-ownership is known.
         const outboundUpdate = update.slice();
-        const outcome = send({
-          kind: "room-update",
-          artifactRoomId,
-          update: outboundUpdate,
-        });
+        const outcome = sendRoomUpdate(replica, artifactRoomId, outboundUpdate);
         if (outcome.kind === "sent") {
           noteHotGrowth(artifactRoomId, updateBytes);
           return;
@@ -1074,17 +1155,23 @@ export function createArtifactRoomTier(
       });
     };
     replicaDoc.on("update", docUpdateHandler);
+    replicaDoc.on("beforeTransaction", beforeTransaction);
     replicaAwareness.on("update", awarenessUpdateHandler);
     const entry: ArtifactRoomReplicaEntry = {
       doc: replicaDoc,
       awareness: replicaAwareness,
       relayedLocalClientId: null,
       docUpdateHandler,
+      beforeTransaction,
       awarenessUpdateHandler,
       pendingUpdates: [],
       pendingBytes: 0,
       pendingBytesSinceCollapse: 0,
       pendingReconcileUpdate: null,
+      inFlightUpdate: null,
+      coveredDoc: null,
+      lastLocalSequence: 0,
+      replayedSources: new Map(),
       dirtyWatermarkStateVectorBase64: null,
       latestHostStateVectorBase64: null,
       hotBytesSinceSettle: 0,
@@ -1093,14 +1180,85 @@ export function createArtifactRoomTier(
     return entry;
   }
 
-  function destroyReplica(artifactRoomId: string): void {
+  function destroyReplica(
+    artifactRoomId: string,
+    keepForReplay: boolean,
+  ): void {
     const entry = replicas.get(artifactRoomId);
     if (entry === undefined) return;
     entry.doc.off("update", entry.docUpdateHandler);
+    entry.doc.off("beforeTransaction", entry.beforeTransaction);
     entry.awareness.off("update", entry.awarenessUpdateHandler);
     entry.awareness.destroy();
-    entry.doc.destroy();
     replicas.delete(artifactRoomId);
+    const docGuid = docGuidByRoom.get(artifactRoomId);
+    if (keepForReplay && docGuid !== undefined) {
+      const byGuid =
+        replacedBodies.get(artifactRoomId) ??
+        new Map<string, ArtifactRoomReplicaEntry>();
+      const previous = byGuid.get(docGuid);
+      if (previous !== undefined) disposeReplaySource(previous);
+      byGuid.set(docGuid, entry);
+      replacedBodies.set(artifactRoomId, byGuid);
+    } else {
+      disposeReplaySource(entry);
+    }
+  }
+
+  function restoreInterruptedBody(
+    artifactRoomId: string,
+    docGuid: string,
+  ): void {
+    const byGuid = replacedBodies.get(artifactRoomId);
+    const source = byGuid?.get(docGuid);
+    if (byGuid === undefined || source === undefined) return;
+
+    if (hasLocalWork(source)) {
+      const target = getOrCreateReplica(artifactRoomId);
+      Y.applyUpdate(
+        target.doc,
+        Y.encodeStateAsUpdate(source.doc),
+        BIN_STREAM_ORIGIN,
+      );
+      target.coveredDoc = source.coveredDoc;
+      source.coveredDoc = null;
+      target.lastLocalSequence = source.lastLocalSequence;
+      target.dirtyWatermarkStateVectorBase64 =
+        source.dirtyWatermarkStateVectorBase64;
+      for (const [parent, sequence] of source.replayedSources) {
+        target.replayedSources.set(parent, sequence);
+      }
+    }
+    byGuid.delete(docGuid);
+    if (byGuid.size === 0) replacedBodies.delete(artifactRoomId);
+    disposeReplaySource(source);
+  }
+
+  function disposeReplaySource(entry: ArtifactRoomReplicaEntry): void {
+    entry.doc.destroy();
+    releaseCoveredDoc(entry);
+  }
+
+  function retireReplaySource(
+    artifactRoomId: string,
+    sourceDocGuid: string,
+    throughLocalSequence: number,
+  ): void {
+    const byGuid = replacedBodies.get(artifactRoomId);
+    const source = byGuid?.get(sourceDocGuid);
+    if (
+      byGuid === undefined ||
+      source === undefined ||
+      source.lastLocalSequence > throughLocalSequence
+    ) {
+      return;
+    }
+    byGuid.delete(sourceDocGuid);
+    if (byGuid.size === 0) replacedBodies.delete(artifactRoomId);
+    disposeReplaySource(source);
+    for (const [parent, through] of source.replayedSources) {
+      retireReplaySource(artifactRoomId, parent, through);
+    }
   }
 
   /**
@@ -1248,7 +1406,7 @@ export function createArtifactRoomTier(
     // detail of y-protocols rather than on anything this file states, so the
     // order that does not need the argument is the one to keep.
     const awarenessFrames = encodePeerAwareness(entry);
-    destroyReplica(artifactRoomId);
+    destroyReplica(artifactRoomId, false);
     cold.set(artifactRoomId, {
       updates: [encoded],
       bytes: encoded.byteLength,
@@ -1431,7 +1589,9 @@ export function createArtifactRoomTier(
     if (!isWritablePermissionRole(role)) {
       clearPendingRoomUpdates(entry);
       entry.pendingReconcileUpdate = null;
+      entry.inFlightUpdate = null;
       entry.dirtyWatermarkStateVectorBase64 = null;
+      releaseCoveredDoc(entry);
       onDivergenceChanged();
       // Dropping the dirty state just removed this room's last non-lease pin.
       // Nothing else will re-arm the timer for it, so an unleased room would
@@ -1447,11 +1607,7 @@ export function createArtifactRoomTier(
     const reconcile = entry.pendingReconcileUpdate;
     if (reconcile !== null) {
       entry.pendingReconcileUpdate = null;
-      const outcome = send({
-        kind: "room-update",
-        artifactRoomId,
-        update: reconcile,
-      });
+      const outcome = sendRoomUpdate(entry, artifactRoomId, reconcile);
       // Put it back. The gates above are EPIC-level - transport open, fresh
       // root snapshot, writable role - and on the lane arm they can all hold
       // while this body's own lane is still unseeded. Dropping the reconcile
@@ -1471,7 +1627,7 @@ export function createArtifactRoomTier(
     const pending = takePendingRoomUpdates(entry);
     for (let index = 0; index < pending.length; index += 1) {
       const update = pending[index];
-      const outcome = send({ kind: "room-update", artifactRoomId, update });
+      const outcome = sendRoomUpdate(entry, artifactRoomId, update);
       if (outcome.kind === "sent") continue;
       // Re-queue this one AND everything after it, in order, then stop. A
       // per-update skip would reorder a user's edits past a refusal, and Yjs
@@ -1550,14 +1706,19 @@ export function createArtifactRoomTier(
 
     hasDivergence(): boolean {
       for (const entry of replicas.values()) {
-        if (hasBodyDivergence(entry)) return true;
+        if (hasLocalWork(entry)) return true;
+      }
+      for (const byGuid of replacedBodies.values()) {
+        for (const entry of byGuid.values()) {
+          if (entry.coveredDoc !== null) return true;
+        }
       }
       return false;
     },
 
     hasDirtyBody(artifactRoomId) {
       const held = replicas.get(artifactRoomId);
-      return held !== undefined && hasBodyDivergence(held);
+      return held !== undefined && hasLocalWork(held);
     },
 
     replacesDirtyBody(artifactRoomId, incomingGuid) {
@@ -1565,12 +1726,59 @@ export function createArtifactRoomTier(
       return (
         held !== undefined &&
         seedReplacesHeldDoc(artifactRoomId, incomingGuid) &&
-        hasBodyDivergence(held)
+        hasLocalWork(held)
       );
     },
 
     statedDocGuid(artifactRoomId) {
       return docGuidByRoom.get(artifactRoomId) ?? null;
+    },
+
+    readReplaySource(artifactRoomId, sourceDocGuid) {
+      const byGuid = replacedBodies.get(artifactRoomId);
+      if (byGuid === undefined) return null;
+      const guid =
+        sourceDocGuid ??
+        Array.from(byGuid.entries()).findLast(([, entry]) =>
+          hasLocalWork(entry),
+        )?.[0];
+      if (guid === undefined) return null;
+      const entry = byGuid.get(guid);
+      if (entry === undefined) return null;
+      const localUpdate = Y.encodeStateAsUpdate(entry.doc);
+      return {
+        sourceDocGuid: guid,
+        baseUpdate:
+          entry.coveredDoc === null
+            ? localUpdate
+            : Y.encodeStateAsUpdate(entry.coveredDoc),
+        localUpdate,
+        includedLocalSequence: entry.lastLocalSequence,
+      };
+    },
+
+    settleReplay(artifactRoomId, settlement) {
+      const { sourceDocGuid, targetDocGuid, throughLocalSequence, update } =
+        settlement;
+      const target = replicas.get(artifactRoomId);
+      const source = replacedBodies.get(artifactRoomId)?.get(sourceDocGuid);
+      if (
+        target === undefined ||
+        docGuidByRoom.get(artifactRoomId) !== targetDocGuid ||
+        source === undefined ||
+        source.lastLocalSequence > throughLocalSequence ||
+        !isWritablePermissionRole(session.permissionRole())
+      ) {
+        return false;
+      }
+      if (update === null) {
+        retireReplaySource(artifactRoomId, sourceDocGuid, throughLocalSequence);
+        onDivergenceChanged();
+        return true;
+      }
+      target.replayedSources.set(sourceDocGuid, throughLocalSequence);
+      Y.applyUpdate(target.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
+      return true;
     },
 
     encodeColdState(artifactRoomId) {
@@ -1667,9 +1875,12 @@ export function createArtifactRoomTier(
       // identity was claimed (the `@1` arm never claims one), and an unclaimed
       // identity cannot have changed.
       if (seedReplacesHeldDoc(artifactRoomId, docGuid)) {
-        discardEverythingFor(artifactRoomId);
+        discardEverythingFor(artifactRoomId, true);
       }
-      if (docGuid !== null) docGuidByRoom.set(artifactRoomId, docGuid);
+      if (docGuid !== null) {
+        docGuidByRoom.set(artifactRoomId, docGuid);
+        restoreInterruptedBody(artifactRoomId, docGuid);
+      }
       // A room nobody is editing never materializes: keep the bytes and let the
       // caller flip availability so the tile can render its state, and let the
       // first lease pay for the `Y.Doc`. There is nothing to reconcile on this
@@ -1795,15 +2006,35 @@ export function createArtifactRoomTier(
       // watermark, which is why this is not a second notion of divergence.
       const entry = replicas.get(artifactRoomId);
       if (entry === undefined) return;
+      if (docGuid !== null) {
+        const batch = entry.inFlightUpdate;
+        if (batch === null) return;
+        const covered = Y.decodeStateVector(
+          decodeBase64(coverageStateVectorBase64),
+        );
+        for (const [client, clock] of Y.parseUpdateMeta(batch).to) {
+          if ((covered.get(client) ?? 0) < clock) return;
+        }
+        if (entry.coveredDoc !== null) Y.applyUpdate(entry.coveredDoc, batch);
+        entry.inFlightUpdate = null;
+      }
       entry.latestHostStateVectorBase64 = coverageStateVectorBase64;
       if (
+        entry.pendingUpdates.length === 0 &&
+        entry.pendingReconcileUpdate === null &&
         latestHostCoversDirtyWatermark(
           coverageStateVectorBase64,
           entry.dirtyWatermarkStateVectorBase64,
         )
       ) {
         entry.dirtyWatermarkStateVectorBase64 = null;
+        releaseCoveredDoc(entry);
+        for (const [sourceDocGuid, through] of entry.replayedSources) {
+          retireReplaySource(artifactRoomId, sourceDocGuid, through);
+        }
+        entry.replayedSources.clear();
       }
+      flushPending(artifactRoomId);
       onDivergenceChanged();
       scheduleCooldown(artifactRoomId);
     },
@@ -1842,11 +2073,31 @@ export function createArtifactRoomTier(
       // divergent and holds no presence.
       return entry === undefined ? false : isPinnedByTierState(entry);
     },
-    relayLocalUpdate(artifactRoomId, update): boolean {
+    relayLocalUpdate(artifactRoomId, update, expectedDocGuid, localSequence) {
+      const statedGuid = docGuidByRoom.get(artifactRoomId) ?? null;
       const entry = replicas.get(artifactRoomId);
-      // Cold room: DROP. There is no live doc to apply to, and buffering a
-      // local edit here would replay it as though it had arrived from the
-      // host on the next materialize - inventing an authored change.
+      if (
+        expectedDocGuid !== undefined &&
+        (expectedDocGuid !== statedGuid || entry === undefined)
+      ) {
+        if (expectedDocGuid === null) return false;
+        const source = replacedBodies.get(artifactRoomId)?.get(expectedDocGuid);
+        if (source === undefined) return false;
+        if (source.coveredDoc === null) {
+          source.coveredDoc = new Y.Doc();
+          Y.applyUpdate(source.coveredDoc, Y.encodeStateAsUpdate(source.doc));
+        }
+        Y.applyUpdate(source.doc, update, BIN_STREAM_ORIGIN);
+        source.dirtyWatermarkStateVectorBase64 = encodeDocStateVectorBase64(
+          source.doc,
+        );
+        source.lastLocalSequence = Math.max(
+          source.lastLocalSequence,
+          localSequence ?? 0,
+        );
+        onDivergenceChanged();
+        return true;
+      }
       if (entry === undefined) return false;
       // A LOCAL origin, which here means "anything but `BIN_STREAM_ORIGIN`".
       // `BIN_AWARENESS_RELAYED_LOCAL_ORIGIN` is reused deliberately rather
@@ -1854,6 +2105,10 @@ export function createArtifactRoomTier(
       // question - did this come from the main-thread editor? - and two
       // symbols for one fact is how the two ends drift apart.
       Y.applyUpdate(entry.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
+      entry.lastLocalSequence = Math.max(
+        entry.lastLocalSequence,
+        localSequence ?? 0,
+      );
       return true;
     },
     relayLocalAwareness(artifactRoomId, awarenessBytes, localClientId) {
@@ -1926,7 +2181,7 @@ export function createArtifactRoomTier(
       };
     },
 
-    invalidate(artifactRoomId) {
+    invalidate(artifactRoomId, keepLocalCut) {
       // A artifactRoom transitioning out of `ready` invalidates the local
       // replica - the next `artifactRoomSnapshot` will rebuild. The cold copy is
       // invalidated with it; leases survive, so a mounted editor
@@ -1937,12 +2192,22 @@ export function createArtifactRoomTier(
       // replace rule for exactly the window a recreate is most likely to
       // happen in - the next snapshot would merge two histories and read as a
       // successful rebuild.
-      discardEverythingFor(artifactRoomId);
+      discardEverythingFor(artifactRoomId, keepLocalCut);
     },
 
     scheduleCooldownCheck: scheduleCooldown,
 
     flushPending,
+
+    abandonPendingReceipt(artifactRoomId): void {
+      const entry = replicas.get(artifactRoomId);
+      if (entry === undefined || entry.inFlightUpdate === null) return;
+      // A reconnect snapshot will compute a single reconcile from the full
+      // room. Retain the old batch through the gap even if its vector matches.
+      const pending = [entry.inFlightUpdate, ...takePendingRoomUpdates(entry)];
+      entry.inFlightUpdate = null;
+      for (const update of pending) pushPendingRoomUpdate(entry, update);
+    },
 
     flushAllPending(): void {
       for (const id of Array.from(replicas.keys())) {
@@ -1962,7 +2227,9 @@ export function createArtifactRoomTier(
       for (const [artifactRoomId, entry] of replicas) {
         clearPendingRoomUpdates(entry);
         entry.pendingReconcileUpdate = null;
+        entry.inFlightUpdate = null;
         entry.dirtyWatermarkStateVectorBase64 = null;
+        releaseCoveredDoc(entry);
         scheduleCooldown(artifactRoomId);
       }
     },
@@ -1971,8 +2238,12 @@ export function createArtifactRoomTier(
       const hotIds = Array.from(replicas.keys());
       const coldIds = Array.from(cold.keys());
       for (const id of hotIds) {
-        destroyReplica(id);
+        destroyReplica(id, false);
       }
+      for (const byGuid of replacedBodies.values()) {
+        for (const source of byGuid.values()) disposeReplaySource(source);
+      }
+      replacedBodies.clear();
       for (const timer of cooldownTimers.values()) {
         timer.cancel();
       }
@@ -2016,7 +2287,7 @@ export function createArtifactRoomTier(
       const hotIds = Array.from(replicas.keys());
       const coldIds = Array.from(cold.keys());
       for (const id of hotIds) {
-        destroyReplica(id);
+        destroyReplica(id, false);
       }
       for (const timer of cooldownTimers.values()) {
         timer.cancel();

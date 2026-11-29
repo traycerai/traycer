@@ -183,7 +183,7 @@ describe("the bridge vocabulary and its version", () => {
     // 14 since incremental replica-data settlements and provisional root
     // updates. The worker now reports retained task-row bytes separately, so
     // an older worker would leave that managed data invisible to main.
-    // 16 since the worker can prepare and activate replacement write custody.
+    // 16 since replacement write custody and GUID-scoped body traffic.
     expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(16);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",

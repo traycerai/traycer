@@ -35,6 +35,8 @@ import type {
   PendingChatCreationCloudRow,
 } from "../../pending-chat-creations";
 import type {
+  RuntimeWorkerCallRequest,
+  ArtifactBodyReplaySource,
   RuntimeCommand,
   RuntimeWriteAdoptionRequest,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -64,6 +66,11 @@ export interface EpicRuntimeCorePortSource {
   acquireBodyLease(artifactId: string): () => void;
   bodyDocKey(artifactId: string): string | null;
   encodeColdState(docKey: string): ArtifactRoomColdState | null;
+  readBodyReplaySource(
+    docKey: string,
+    sourceDocGuid: string | null,
+    targetDocGuid: string,
+  ): ArtifactBodyReplaySource | null;
   /** Live bytes for a room that states no identity. See the runtime member. */
   encodeForwardOnly(docKey: string): Uint8Array | null;
   /**
@@ -92,6 +99,7 @@ export interface EpicRuntimeCorePortSource {
     docKey: string,
     frame: Uint8Array,
     localClientId: number,
+    docGuid: string | null,
   ): void;
   /** Tier-state pins for one body - divergence or presence, never the lease. */
   isBodyPinned(docKey: string): boolean;
@@ -121,7 +129,8 @@ export interface EpicRuntimeCorePortSource {
         /** WHY. Crosses the bridge so the seam stays readable - see the call. */
         readonly reason: "not-held" | "newer-generation" | "pinned";
       };
-  sendBodyUpdate(docKey: string, update: Uint8Array): SendOutcome;
+  sendBodyUpdate(input: RuntimeWorkerCallRequest<"body/update">): SendOutcome;
+  retryArtifactBody(artifactId: string): void;
   renameArtifact(artifactId: string, nextTitle: string): boolean;
   deleteArtifact(artifactId: string): boolean;
   /** MAY THROW for an illegal move - the caller turns that into an error result. */
@@ -224,8 +233,16 @@ function readPendingChatCreation(value: unknown): PendingChatCreation | null {
  * type that catches that; a field name is.
  */
 export interface EpicRuntimeBodyReturnLeg {
-  readonly onDocUpdate: (docKey: string, update: Uint8Array) => void;
-  readonly onAwareness: (docKey: string, frame: Uint8Array) => void;
+  readonly onDocUpdate: (
+    docKey: string,
+    update: Uint8Array,
+    docGuid: string | null,
+  ) => void;
+  readonly onAwareness: (
+    docKey: string,
+    frame: Uint8Array,
+    docGuid: string | null,
+  ) => void;
 }
 
 export function buildEpicRuntimeCorePorts(
@@ -303,9 +320,11 @@ export function buildEpicRuntimeCorePorts(
    * cannot miss an update in between - Yjs emits synchronously - and costs a
    * no-op swap when the doc did not change.
    */
-  function attachBodyObserver(docKey: string): void {
+  function attachBodyObserver(docKey: string, docGuid: string | null): void {
     detachBodyObserver(docKey);
+    let attached = true;
     const detachDoc = source.observeBodyDoc(docKey, (update) => {
+      if (!attached) return;
       // COPIED, because we do not own these bytes.
       //
       // Yjs delivers ONE freshly-encoded array to every `update` listener, and
@@ -320,12 +339,13 @@ export function buildEpicRuntimeCorePorts(
       // The copy belongs HERE and not inside `takeBytesForTransfer`: this is
       // the point where non-ownership is known, and teaching the helper to
       // copy always would tax every legitimate transfer to pay for this one.
-      returnLeg.onDocUpdate(docKey, update.slice());
+      returnLeg.onDocUpdate(docKey, update.slice(), docGuid);
     });
     const detachAwareness = source.observeBodyAwareness(docKey, (frame) => {
-      returnLeg.onAwareness(docKey, frame);
+      if (attached) returnLeg.onAwareness(docKey, frame, docGuid);
     });
     bodyObservers.set(docKey, () => {
+      attached = false;
       detachDoc();
       detachAwareness();
     });
@@ -452,7 +472,7 @@ export function buildEpicRuntimeCorePorts(
           : Promise.resolve(null),
     },
     bodies: {
-      materialize: (artifactId) => {
+      materialize: (artifactId, sourceDocGuid) => {
         // LEASE FIRST. Everything below reads state that only exists because
         // of it - see `acquireBodyLease`.
         const release = source.acquireBodyLease(artifactId);
@@ -472,7 +492,7 @@ export function buildEpicRuntimeCorePorts(
           // other way across now.
           const live = source.encodeForwardOnly(docKey);
           if (live !== null) {
-            attachBodyObserver(docKey);
+            attachBodyObserver(docKey, null);
             holdResidentLease(docKey, release);
             return Promise.resolve({
               docKey,
@@ -507,8 +527,12 @@ export function buildEpicRuntimeCorePorts(
             awarenessFrames: [],
           });
         }
-        attachBodyObserver(docKey);
+        attachBodyObserver(docKey, cold.docGuid);
         holdResidentLease(docKey, release);
+        const replay =
+          sourceDocGuid !== cold.docGuid
+            ? source.readBodyReplaySource(docKey, sourceDocGuid, cold.docGuid)
+            : null;
         return Promise.resolve({
           docKey,
           update: cold.update,
@@ -518,6 +542,7 @@ export function buildEpicRuntimeCorePorts(
           // The room's peers ride the response, so main installs the doc and
           // applies presence in one step - see the protocol's field.
           awarenessFrames: source.encodeBodyPeerAwareness(docKey),
+          ...(replay === null ? {} : { replay }),
         });
       },
       settle: (input) => {
@@ -593,11 +618,10 @@ export function buildEpicRuntimeCorePorts(
         awaitingDemand.delete(docKey);
         return { released: true, reason: null };
       },
-      applyAwareness: (docKey, frame, localClientId) => {
-        source.applyBodyAwareness(docKey, frame, localClientId);
+      applyAwareness: (docKey, frame, localClientId, docGuid) => {
+        source.applyBodyAwareness(docKey, frame, localClientId, docGuid);
       },
-      sendUpdate: (input) =>
-        Promise.resolve(source.sendBodyUpdate(input.docKey, input.update)),
+      sendUpdate: (input) => Promise.resolve(source.sendBodyUpdate(input)),
     },
     mutations: {
       /**
@@ -929,6 +953,9 @@ function applyArgumentCommand(
       return;
     case "expire-pending-chat-creation-for-cloud-row":
       source.expirePendingChatCreationForCloudRow(command.payload);
+      return;
+    case "retry-artifact-body":
+      source.retryArtifactBody(command.payload.artifactId);
       return;
     case "retry-write-command":
       source.retryWriteCommand(command.payload.commandId);

@@ -29,6 +29,7 @@ import {
 } from "y-protocols/awareness";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 
+import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { MainThreadBodyDocs } from "./artifact-body-lease-bridge";
 
 /**
@@ -59,8 +60,19 @@ const MAIN_BODY_REMOTE_ORIGIN = Symbol("open-epic/main-body-remote");
  * `(docKey, Uint8Array) => void`, so an ordering slip compiles clean and
  * routes document updates into the presence channel.
  */
+export interface ArtifactBodyReplayPreparation {
+  readonly docKey: string;
+  readonly targetDocGuid: string;
+  readonly freshDoc: Y.Doc;
+  readonly source: ArtifactBodyReplaySource;
+  readonly tail: readonly Uint8Array[];
+  readonly throughLocalSequence: number;
+}
+
 export interface MainThreadBodyDocSinks {
-  readonly onResidencyChange: () => void;
+  /** Stage the replay against the fresh seed, then dispatch it after the swap. */
+  readonly prepareReplay: (input: ArtifactBodyReplayPreparation) => () => void;
+  readonly onResidencyChange: (docKey: string | null) => void;
   /**
    * A resident doc was retired or replaced.
    *
@@ -146,6 +158,7 @@ export interface MainThreadBodyDocStore extends MainThreadBodyDocs {
    * per-body topology is lost.
    */
   awareness(docKey: string): Awareness | null;
+  docGuid(docKey: string): string | null;
   /**
    * A body update from the worker: `body/doc-in`.
    *
@@ -231,69 +244,50 @@ export function createMainThreadBodyDocStore(
   return {
     install(input): void {
       const held = bodies.get(input.docKey);
-      if (held !== undefined) {
-        // A second install for a RESIDENT key does not happen: the lease
-        // bridge revives an existing entry (`findByArtifact`, and the `raced`
-        // check for `@1`, where the key is a room id) instead of materializing
-        // again. Kept as a total function rather than a throw, and the pin for
-        // that invariant lives with the bridge.
-        //
-        // Same lineage: apply. Yjs merges an update from the same ancestry
-        // idempotently, so a re-delivered snapshot is a no-op rather than a
-        // duplication - which is why `seedMode` does not need to branch here.
-        // A guid-less FULL seed REPLACES. `null === null` is not evidence of
-        // shared lineage - it is two bodies both declining to state one, and
-        // the `@1` arm declines by design. Reading it as "same lineage" made
-        // every re-seed a merge, so a body the tier had DISCARDED (a viewer
-        // downgrade clearing unsent edits, fail-closed) came back with those
-        // edits still in main's copy: the discard happened worker-side and
-        // main never heard it.
-        //
-        // Safe to replace precisely because this arm relays: every `@1` edit
-        // is posted through `body/update` when it is made, so a full snapshot
-        // from the tier already contains anything main legitimately holds.
-        // What it does NOT contain is what the tier deliberately threw away,
-        // which is the whole point.
-        //
-        // A DELTA still applies - it describes a change to what is held, not a
-        // replacement for it - so this is scoped to `"full"` rather than to
-        // guid-lessness alone.
-        if (
-          held.docGuid === null &&
-          input.docGuid === null &&
-          input.seedMode === "full"
-        ) {
-          destroy(held);
-          bodies.delete(input.docKey);
-          sinks.onDocRetired(input.docKey);
-        } else if (held.docGuid === input.docGuid) {
-          // Origin-stamped: this is the worker's copy of the body arriving,
-          // not something the editor typed. See MAIN_BODY_REMOTE_ORIGIN.
-          Y.applyUpdate(held.doc, input.update, MAIN_BODY_REMOTE_ORIGIN);
-          held.hostStateVector = input.hostStateVector;
-          return;
-        } else {
-          // DIFFERENT lineage. Replace, never splice - see this module's
-          // header. The old doc is destroyed rather than left for the GC
-          // because its awareness holds a listener on it and because any
-          // editor still bound to it must fail loudly rather than keep editing
-          // a document nothing will ever demote.
-          destroy(held);
-          bodies.delete(input.docKey);
-          sinks.onDocRetired(input.docKey);
-        }
+      // A GUID-less full seed provides no lineage and replaces the held
+      // document. A same-lineage update can be applied to it in place.
+      if (
+        held !== undefined &&
+        held.docGuid === input.docGuid &&
+        (input.docGuid !== null || input.seedMode === "delta-against-offer")
+      ) {
+        Y.applyUpdate(held.doc, input.update, MAIN_BODY_REMOTE_ORIGIN);
+        held.hostStateVector = input.hostStateVector;
+        return;
       }
+
+      // Prepare against a detached seed so a decode or replay failure leaves
+      // the old editor and its local document intact.
       const doc = new Y.Doc();
+      let commitReplay: (() => void) | undefined;
+      try {
+        Y.applyUpdate(doc, input.update, MAIN_BODY_REMOTE_ORIGIN);
+        if (input.replay !== undefined && input.docGuid !== null) {
+          commitReplay = sinks.prepareReplay({
+            docKey: input.docKey,
+            targetDocGuid: input.docGuid,
+            freshDoc: doc,
+            source: input.replay.source,
+            tail: input.replay.tail,
+            throughLocalSequence: input.replay.throughLocalSequence,
+          });
+        }
+      } catch (cause: unknown) {
+        doc.destroy();
+        throw cause;
+      }
+
+      if (held !== undefined) {
+        bodies.delete(input.docKey);
+        destroy(held);
+        sinks.onDocRetired(input.docKey);
+      }
       const tracked = track(input.docKey, doc, new Awareness(doc));
-      // Observers are attached BEFORE the seed, and the seed is origin-stamped
-      // so they do not report it as a local edit. Attaching afterwards instead
-      // would look equivalent and quietly lose any update that lands between
-      // the two statements.
-      Y.applyUpdate(doc, input.update, MAIN_BODY_REMOTE_ORIGIN);
       tracked.docGuid = input.docGuid;
       tracked.hostStateVector = input.hostStateVector;
       bodies.set(input.docKey, tracked);
-      sinks.onResidencyChange();
+      commitReplay?.();
+      sinks.onResidencyChange(input.docKey);
     },
 
     applyRemote(docKey, update): void {
@@ -328,7 +322,7 @@ export function createMainThreadBodyDocStore(
       bodies.delete(docKey);
       destroy(held);
       sinks.onDocRetired(docKey);
-      sinks.onResidencyChange();
+      sinks.onResidencyChange(null);
     },
 
     has(docKey): boolean {
@@ -345,6 +339,10 @@ export function createMainThreadBodyDocStore(
       return bodies.get(docKey)?.awareness ?? null;
     },
 
+    docGuid(docKey): string | null {
+      return bodies.get(docKey)?.docGuid ?? null;
+    },
+
     residentDocKeys(): readonly string[] {
       return [...bodies.keys()];
     },
@@ -358,7 +356,7 @@ export function createMainThreadBodyDocStore(
         destroy(body);
         sinks.onDocRetired(docKey);
       }
-      if (held.length > 0) sinks.onResidencyChange();
+      if (held.length > 0) sinks.onResidencyChange(null);
     },
   };
 }

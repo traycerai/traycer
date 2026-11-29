@@ -169,6 +169,7 @@ export function laneBodyTranslationOf(
           kind: "room-availability",
           artifactRoomId: event.docId,
           availability: availabilityOfUnavailable(event),
+          ...(event.terminal ? {} : { retryingNamedBody: true as const }),
         },
       };
   }

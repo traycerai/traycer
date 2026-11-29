@@ -80,17 +80,18 @@ import type {
   CommandRecord,
 } from "@traycer-clients/shared/replica-runtime";
 import { basePersistOptions, openEpicKey } from "@/lib/persist";
-import type {
-  AgentRolesSlice,
-  ArtifactsSlice,
-  ArtifactRoomsSlice,
-  ChatsSlice,
-  CommentThreadsSlice,
-  DeletedArtifactsSlice,
-  EpicArtifactRoomAvailability,
-  EpicHeader,
-  TerminalAgentsSlice,
-  TreeSlice,
+import {
+  hasUnprovenArtifactBody,
+  type AgentRolesSlice,
+  type ArtifactsSlice,
+  type ArtifactRoomsSlice,
+  type ChatsSlice,
+  type CommentThreadsSlice,
+  type DeletedArtifactsSlice,
+  type EpicArtifactRoomAvailability,
+  type EpicHeader,
+  type TerminalAgentsSlice,
+  type TreeSlice,
 } from "./types";
 import type {
   PendingChatCreation,
@@ -112,9 +113,13 @@ import { createRendererRuntimeEnvironment } from "./runtime/runtime-environment"
 import { ARTIFACT_ROOM_LEASE_POLICY } from "./runtime/artifact-room-tier";
 import { createHotBodyBudgetAdapter } from "./runtime/worker/hot-body-budget-adapter";
 import { createMainThreadBodyDocStore } from "./runtime/worker/main-thread-body-docs";
+import { stageArtifactBodyReplay } from "./runtime/worker/stage-artifact-body-replay";
 import type { RuntimeProjectionHandlers } from "@traycer-clients/shared/replica-runtime/worker/runtime-projection-subscription";
 import { BridgeDisposedError } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
-import { inertMutationResult } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import {
+  inertMutationResult,
+  type ArtifactBodyReplayCompletion,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { EpicRuntimeBodyReturnTarget } from "./runtime/worker/spawn-epic-runtime-worker";
 import {
   NO_TRANSFER,
@@ -186,7 +191,12 @@ export interface EpicRuntimeBinding {
    * belongs in a vocabulary whose members are user gestures. See
    * `spawn-epic-runtime-worker`'s member of the same name.
    */
-  awarenessOut(docKey: string, frame: Uint8Array, localClientId: number): void;
+  awarenessOut(
+    docKey: string,
+    frame: Uint8Array,
+    localClientId: number,
+    docGuid: string | null,
+  ): void;
   /** Tell the worker who is signed in. See the spawner's member. */
   currentUser(userId: string | null): void;
   /** Ends the transport while the replica lives on. */
@@ -1155,6 +1165,8 @@ export interface OpenEpicState {
    * artifact id, because `artifact.subscribe` has no rooms. See the runtime.
    */
   getArtifactBodyDocKey: (artifactId: string) => string | null;
+  isArtifactBodyReconnecting: (artifactId: string) => boolean;
+  retryArtifactBody: (artifactId: string) => void;
   /**
    * Materialize the artifact-room backing `artifactId`'s body and hold it
    * materialized until the returned release is called.
@@ -1684,8 +1696,16 @@ export function createOpenEpicStore(
     return ready;
   }
 
+  function readProjectedBodyDocGuid(docKey: string): string | undefined {
+    const current = storeApi?.getState();
+    return current?.installedArm === "lanes"
+      ? current.artifactRooms.docGuidByArtifactId?.[docKey]
+      : undefined;
+  }
+
   /**
-   * Release main's copy of any body whose ROOM is no longer `ready`.
+   * Release main's copy of any body whose room is no longer `ready`
+   * and rebind a resident lane body when its document GUID changes.
    *
    * Main holds the live docs; the worker holds the replicas they are copies
    * of. When the worker destroys a replica - a reset after a fresh root
@@ -1697,8 +1717,8 @@ export function createOpenEpicStore(
    * Keyed on AVAILABILITY rather than on `bindingEpoch`, which was the obvious
    * signal and the wrong one: the epoch advances on every room SEED
    * (`epic-rooms-replica.ts:281`), so acting on it dropped every live body
-   * each time any room was seeded. Availability says which rooms exist right
-   * now, which is the question actually being asked.
+   * each time any room was seeded. A ready room's own GUID identifies a
+   * replacement without disturbing the siblings that still match.
    *
    * Entries are forgotten WITHOUT a demote: there is nothing on the far side to
    * settle into, and a demote would sit pending on a `not-held`. What `forget`
@@ -1706,12 +1726,15 @@ export function createOpenEpicStore(
    * back to awaiting, so the sibling below re-materializes it into the mounted
    * editor when its room is ready again.
    */
-  function dropBodiesWhoseRoomIsGone(): void {
+  function reconcileResidentBodies(): void {
     const resident = bodyDocs.residentDocKeys();
     if (resident.length === 0) return;
     const ready = readyBodyArtifactsByDocKey();
     for (const docKey of resident) {
-      if (ready.has(docKey)) continue;
+      if (ready.has(docKey)) {
+        bodyLeases.refreshBody(docKey, readProjectedBodyDocGuid);
+        continue;
+      }
       bodyLeases.forget(docKey);
       bodyDocs.drop(docKey);
     }
@@ -1720,7 +1743,7 @@ export function createOpenEpicStore(
   /**
    * The completion half of an `"awaiting-seed"` grant.
    *
-   * Sibling of {@link dropBodiesWhoseRoomIsGone}, at the same site and off the
+   * Sibling of {@link reconcileResidentBodies}, at the same site and off the
    * same slice: that one retires a resident body whose room stopped being
    * ready, this one materializes an awaiting body whose room STARTED being
    * ready. Together they are the body plane reconciled against the projection,
@@ -1986,7 +2009,7 @@ export function createOpenEpicStore(
         projectionSize.estimatedHeapBytes,
       );
     }
-    dropBodiesWhoseRoomIsGone();
+    reconcileResidentBodies();
     retryBodiesWhoseRoomBecameReady();
   }
 
@@ -2118,8 +2141,106 @@ export function createOpenEpicStore(
     }
   };
 
+  let nextBodyLocalSequence = 1;
+
+  function dispatchBodyUpdate(
+    docKey: string,
+    update: Uint8Array,
+    replay: ArtifactBodyReplayCompletion | undefined,
+  ): void {
+    // A lane-level transport refusal does NOT reach this caller as loss.
+    // The worker first applies the update to its tier; that tier marks the
+    // room dirty and either sends or queues the bytes, then answers `sent`
+    // because it accepted ownership. That is the lane-arm proof the old
+    // "next cycle regardless" comment was missing.
+    //
+    // `dropped` is different: the worker held no replica, so main's live doc
+    // is the only proven holder. A non-teardown handler rejection is the
+    // same ownership fact with no parsed outcome. While the dispatch still
+    // belongs to this resident doc lineage, both latch it into `isDirty`
+    // until its full state crosses on demote or an authoritative replacement
+    // retires it. The edit remains visually successful; state and the log
+    // make the recovery obligation observable without turning typing into a
+    // rejected user action.
+    const docGuid = bodyDocs.docGuid(docKey);
+    const localSequence = nextBodyLocalSequence;
+    nextBodyLocalSequence += 1;
+    bodyLeases.noteRefreshLocalEdit(docKey, docGuid, localSequence, update);
+    const dispatchedGeneration = bodyDocGenerationForDispatch(docKey);
+    // Latched BEFORE the call, synchronously - see
+    // `pendingBodyUpdateCallCountByGeneration`'s own doc for the window
+    // this closes. Cleared in `finally` regardless of outcome: by settle
+    // time ownership has resolved one way or the other, through the paths
+    // below.
+    notePendingBodyUpdate(dispatchedGeneration);
+    publishDirtyState();
+    void runtime.port
+      .call(
+        "body/update",
+        {
+          docKey,
+          docGuid,
+          localSequence,
+          update,
+          ...(replay === undefined ? {} : { replay }),
+        },
+        NO_TRANSFER,
+      )
+      .then((answer) => {
+        if (answer.outcome.kind !== "dropped") return;
+        markBodyUpdateRefused(docKey, dispatchedGeneration);
+        appLogger.error(
+          "[open-epic] body update refused by the runtime worker",
+          { docKey },
+          new Error(answer.outcome.reason),
+        );
+      })
+      .catch((cause: unknown) => {
+        // Teardown, not a failure: the session is going away and this edit
+        // is already in main's live doc. Narrowed on the error type so a
+        // real fault is still reported rather than being swallowed as "the
+        // session closed".
+        if (cause instanceof BridgeDisposedError) return;
+        markBodyUpdateRefused(docKey, dispatchedGeneration);
+        // LOGGED, not rethrown. Rethrowing from inside a `.catch` returns a
+        // freshly rejected promise, and this chain is `void`ed - so the
+        // rethrow did not reach the console the comment above promised, it
+        // became an unhandled rejection. In this app it does not even
+        // surface: `vitest.config.ts` ignores them under test and a
+        // process-level handler swallows them at runtime. And because this
+        // fires on EVERY local Yjs update, one broken worker handler
+        // produced one per edit for as long as the person kept typing.
+        appLogger.error(
+          "[open-epic] body update refused by the runtime worker",
+          { docKey },
+          cause,
+        );
+      })
+      .finally(() => {
+        clearPendingBodyUpdate(dispatchedGeneration);
+      });
+  }
+
   const bodyDocs = createMainThreadBodyDocStore({
-    onResidencyChange: () => {
+    prepareReplay: ({
+      docKey,
+      freshDoc,
+      source,
+      tail,
+      throughLocalSequence,
+    }) => {
+      const placed = stageArtifactBodyReplay(docKey, freshDoc, source, tail);
+      if (placed.kind === "unplaced") {
+        throw new Error("Could not place the previous artifact body's edits");
+      }
+      return () => {
+        dispatchBodyUpdate(docKey, placed.update ?? new Uint8Array(), {
+          sourceDocGuid: source.sourceDocGuid,
+          throughLocalSequence,
+        });
+      };
+    },
+    onResidencyChange: (docKey) => {
       // Residency is a MAIN-THREAD fact and nothing else publishes it.
       // Availability comes from the projection and says the room is `ready`;
       // this says the fragment exists. Without the bump an editor that
@@ -2128,6 +2249,9 @@ export function createOpenEpicStore(
       storeApi?.setState((state) => ({
         bodyResidencyVersion: state.bodyResidencyVersion + 1,
       }));
+      if (docKey !== null && !isDisposed()) {
+        bodyLeases.refreshBody(docKey, readProjectedBodyDocGuid);
+      }
     },
     onDocRetired: (docKey) => {
       // A lane body retires only after its full main-side state was accepted
@@ -2136,67 +2260,15 @@ export function createOpenEpicStore(
       // this doc-local latch has reached its proof-based clearing point.
       retireBodyDoc(docKey);
     },
-    onLocalDocUpdate: (docKey, update) => {
-      // A lane-level transport refusal does NOT reach this caller as loss.
-      // The worker first applies the update to its tier; that tier marks the
-      // room dirty and either sends or queues the bytes, then answers `sent`
-      // because it accepted ownership. That is the lane-arm proof the old
-      // "next cycle regardless" comment was missing.
-      //
-      // `dropped` is different: the worker held no replica, so main's live doc
-      // is the only proven holder. A non-teardown handler rejection is the
-      // same ownership fact with no parsed outcome. While the dispatch still
-      // belongs to this resident doc lineage, both latch it into `isDirty`
-      // until its full state crosses on demote or an authoritative replacement
-      // retires it. The edit remains visually successful; state and the log
-      // make the recovery obligation observable without turning typing into a
-      // rejected user action.
-      const dispatchedGeneration = bodyDocGenerationForDispatch(docKey);
-      // Latched BEFORE the call, synchronously - see
-      // `pendingBodyUpdateCallCountByGeneration`'s own doc for the window
-      // this closes. Cleared in `finally` regardless of outcome: by settle
-      // time ownership has resolved one way or the other, through the paths
-      // below.
-      notePendingBodyUpdate(dispatchedGeneration);
-      publishDirtyState();
-      void runtime.port
-        .call("body/update", { docKey, update }, NO_TRANSFER)
-        .then((answer) => {
-          if (answer.outcome.kind !== "dropped") return;
-          markBodyUpdateRefused(docKey, dispatchedGeneration);
-          appLogger.error(
-            "[open-epic] body update refused by the runtime worker",
-            { docKey },
-            new Error(answer.outcome.reason),
-          );
-        })
-        .catch((cause: unknown) => {
-          // Teardown, not a failure: the session is going away and this edit
-          // is already in main's live doc. Narrowed on the error type so a
-          // real fault is still reported rather than being swallowed as "the
-          // session closed".
-          if (cause instanceof BridgeDisposedError) return;
-          markBodyUpdateRefused(docKey, dispatchedGeneration);
-          // LOGGED, not rethrown. Rethrowing from inside a `.catch` returns a
-          // freshly rejected promise, and this chain is `void`ed - so the
-          // rethrow did not reach the console the comment above promised, it
-          // became an unhandled rejection. In this app it does not even
-          // surface: `vitest.config.ts` ignores them under test and a
-          // process-level handler swallows them at runtime. And because this
-          // fires on EVERY local Yjs update, one broken worker handler
-          // produced one per edit for as long as the person kept typing.
-          appLogger.error(
-            "[open-epic] body update refused by the runtime worker",
-            { docKey },
-            cause,
-          );
-        })
-        .finally(() => {
-          clearPendingBodyUpdate(dispatchedGeneration);
-        });
-    },
+    onLocalDocUpdate: (docKey, update) =>
+      dispatchBodyUpdate(docKey, update, undefined),
     onLocalAwareness: (docKey, frame, localClientId) => {
-      runtime.awarenessOut(docKey, frame, localClientId);
+      runtime.awarenessOut(
+        docKey,
+        frame,
+        localClientId,
+        bodyDocs.docGuid(docKey),
+      );
     },
   });
 
@@ -2230,6 +2302,18 @@ export function createOpenEpicStore(
       });
     },
   });
+
+  function applyBodyReturnTraffic(
+    docKey: string,
+    docGuid: string | null,
+    apply: () => void,
+  ): void {
+    if (bodyDocs.docGuid(docKey) === docGuid) {
+      apply();
+    } else if (docGuid !== null) {
+      bodyLeases.deferRefreshTraffic(docKey, docGuid, apply);
+    }
+  }
 
   const store = create<OpenEpicState>()(
     persist(
@@ -2996,6 +3080,26 @@ export function createOpenEpicStore(
             // expression against the same slice, one layer up, so the value and
             // its default are identical rather than merely equivalent.
             get().artifactRooms.stateByArtifactId[artifactId] ?? "unavailable",
+          retryArtifactBody: (artifactId) => {
+            if (sessionEndedReason !== null) return;
+            runtime.command({
+              kind: "retry-artifact-body",
+              payload: { artifactId },
+            });
+          },
+          isArtifactBodyReconnecting: (artifactId) => {
+            const state = get();
+            if (state.installedArm !== "lanes") return false;
+            const { reconnectingByArtifactId, docGuidByArtifactId } =
+              state.artifactRooms;
+            const expected = docGuidByArtifactId?.[artifactId];
+            return (
+              reconnectingByArtifactId?.[artifactId] === true ||
+              (expected !== undefined &&
+                bodyDocs.has(artifactId) &&
+                bodyDocs.docGuid(artifactId) !== expected)
+            );
+          },
           getArtifactBodyDocKey: (artifactId) => {
             // The runtime's own rule, against projected inputs: the lanes arm
             // keys the tier by artifact id, `@1` keys it by the artifact's
@@ -3161,11 +3265,15 @@ export function createOpenEpicStore(
     userId,
     hostId,
     body: {
-      applyDocUpdate: (docKey, update) => {
-        bodyDocs.applyRemote(docKey, update);
+      applyDocUpdate: (docKey, update, docGuid) => {
+        applyBodyReturnTraffic(docKey, docGuid, () => {
+          bodyDocs.applyRemote(docKey, update);
+        });
       },
-      applyAwareness: (docKey, frame) => {
-        bodyDocs.applyRemoteAwareness(docKey, frame);
+      applyAwareness: (docKey, frame, docGuid) => {
+        applyBodyReturnTraffic(docKey, docGuid, () => {
+          bodyDocs.applyRemoteAwareness(docKey, frame);
+        });
       },
     },
     projection: {
@@ -3231,7 +3339,11 @@ export function createOpenEpicStore(
         state.snapshotLoaded &&
         !state.isDirty &&
         state.writeCommands.length === 0 &&
-        state.hostTransportStatus === "open"
+        state.hostTransportStatus === "open" &&
+        !hasUnprovenArtifactBody(
+          state.artifactRooms,
+          state.isArtifactBodyReconnecting,
+        )
       );
     },
   };

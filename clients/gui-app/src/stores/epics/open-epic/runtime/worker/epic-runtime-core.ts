@@ -31,6 +31,7 @@
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
 import {
   inertMutationResult,
+  type ArtifactBodyReplayCompletion,
   type EpicMutation,
   type EpicMutationResult,
   type RuntimeCommand,
@@ -116,6 +117,7 @@ export interface EpicRuntimeCorePorts {
   readonly bodies: {
     materialize(
       artifactId: string,
+      sourceDocGuid: string | null,
     ): Promise<ArtifactBodyMaterialization | null>;
     settle(input: {
       readonly docKey: string;
@@ -165,11 +167,15 @@ export interface EpicRuntimeCorePorts {
       docKey: string,
       frame: Uint8Array,
       localClientId: number,
+      docGuid: string | null,
     ): void;
     /** Hand a local edit to the body lane. The lane's verdict is the answer. */
     sendUpdate(input: {
       readonly docKey: string;
+      readonly docGuid: string | null;
+      readonly localSequence: number;
       readonly update: Uint8Array;
+      readonly replay?: ArtifactBodyReplayCompletion;
     }): Promise<SendOutcome>;
   };
   /**
@@ -339,9 +345,13 @@ export function createEpicRuntimeWorkerCore(
     },
     async materializeBody(
       artifactId,
+      sourceDocGuid,
     ): Promise<ArtifactBodyMaterialization | null> {
       if (!serving) return null;
-      const materialized = await ports.bodies.materialize(artifactId);
+      const materialized = await ports.bodies.materialize(
+        artifactId,
+        sourceDocGuid,
+      );
       // A new lifetime for this doc starts a new generation sequence, so the
       // previous lifetime's settled answer must not shadow it. The epoch bump
       // is the same statement made durably: it also invalidates any settle
@@ -433,9 +443,9 @@ export function createEpicRuntimeWorkerCore(
       if (!serving) return Promise.resolve({ outcome: "refused" as const });
       return Promise.resolve(ports.commands.enqueueWrite(intent));
     },
-    applyBodyAwareness(docKey, frame, localClientId): void {
+    applyBodyAwareness(docKey, frame, localClientId, docGuid): void {
       if (!serving) return;
-      ports.bodies.applyAwareness(docKey, frame, localClientId);
+      ports.bodies.applyAwareness(docKey, frame, localClientId, docGuid);
     },
     releaseBody(docKey): {
       readonly released: boolean;

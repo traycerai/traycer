@@ -31,6 +31,7 @@ import {
 import {
   inertMutationResult,
   RUNTIME_BRIDGE_PROTOCOL_VERSION,
+  type ArtifactBodyReplaySource,
   type ArtifactBodySeedMode,
   type EpicMutation,
   type EpicMutationResult,
@@ -83,6 +84,7 @@ export interface EpicRuntimeWorkerCore {
    */
   materializeBody(
     artifactId: string,
+    sourceDocGuid: string | null,
   ): Promise<ArtifactBodyMaterialization | null>;
   /**
    * Take an artifact body's encoded state back and settle it.
@@ -137,6 +139,7 @@ export interface EpicRuntimeWorkerCore {
     docKey: string,
     frame: Uint8Array,
     localClientId: number,
+    docGuid: string | null,
   ): void;
   /**
    * Let go of a forward-only body. Settles nothing; see `body/release`.
@@ -214,6 +217,7 @@ export interface ArtifactBodyMaterialization {
   readonly hostStateVector: string | null;
   /** The room's known remote peers. See the protocol field for the ordering. */
   readonly awarenessFrames: readonly Uint8Array[];
+  readonly replay?: ArtifactBodyReplaySource;
 }
 
 export interface EpicRuntimeWorkerHost {
@@ -261,9 +265,17 @@ export interface EpicRuntimeWorkerHost {
    */
   publishProjection(value: unknown): void;
   /** Push a resident body's update to main's live doc (`body/doc-in`). */
-  publishBodyDocUpdate(docKey: string, update: Uint8Array): void;
+  publishBodyDocUpdate(
+    docKey: string,
+    update: Uint8Array,
+    docGuid: string | null,
+  ): void;
   /** Push a remote presence frame for one body (`body/awareness-in`). */
-  publishBodyAwareness(docKey: string, frame: Uint8Array): void;
+  publishBodyAwareness(
+    docKey: string,
+    frame: Uint8Array,
+    docGuid: string | null,
+  ): void;
   /**
    * Runs `listener` when the bootstrap lands, BEFORE `ready` is emitted.
    *
@@ -362,7 +374,12 @@ export function startEpicRuntimeWorkerHost(
     },
     "body/materialize": async (request) => {
       const held =
-        core === null ? null : await core.materializeBody(request.artifactId);
+        core === null
+          ? null
+          : await core.materializeBody(
+              request.artifactId,
+              request.sourceDocGuid,
+            );
       if (held === null) {
         // No core, or no body for that artifact. Both reach the main thread as
         // an `unavailable` grant, which is what a lease with nothing behind it
@@ -410,6 +427,7 @@ export function startEpicRuntimeWorkerHost(
           seedMode: held.seedMode,
           hostStateVector: held.hostStateVector,
           awarenessFrames: held.awarenessFrames,
+          ...(held.replay === undefined ? {} : { replay: held.replay }),
         },
         transfer: prepared.transfer,
       };
@@ -632,6 +650,7 @@ export function startEpicRuntimeWorkerHost(
           event.docKey,
           event.frame,
           event.localClientId,
+          event.docGuid,
         );
         return;
       }
@@ -701,19 +720,19 @@ export function startEpicRuntimeWorkerHost(
     accounting: accounting.port,
     bootstrapFacts: () => bootstrap,
     main: bridge,
-    publishBodyDocUpdate(docKey, update): void {
+    publishBodyDocUpdate(docKey, update, docGuid): void {
       if (stopped) return;
       const encoded = takeBytesForTransfer(update);
       bridge.emit(
-        { kind: "body/doc-in", docKey, update: encoded.bytes },
+        { kind: "body/doc-in", docKey, docGuid, update: encoded.bytes },
         encoded.transfer,
       );
     },
-    publishBodyAwareness(docKey, frame): void {
+    publishBodyAwareness(docKey, frame, docGuid): void {
       if (stopped) return;
       const encoded = takeBytesForTransfer(frame);
       bridge.emit(
-        { kind: "body/awareness-in", docKey, frame: encoded.bytes },
+        { kind: "body/awareness-in", docKey, docGuid, frame: encoded.bytes },
         encoded.transfer,
       );
     },

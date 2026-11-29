@@ -123,12 +123,18 @@ export function epicRuntimeCorePortSourceOf(
       runtime.acquireArtifactBodyLease(artifactId),
     bodyDocKey: (artifactId) => runtime.getArtifactBodyDocKey(artifactId),
     encodeColdState: (docKey) => runtime.encodeArtifactBodyColdState(docKey),
+    readBodyReplaySource: (docKey, sourceDocGuid, targetDocGuid) =>
+      runtime.readArtifactBodyReplaySource(
+        docKey,
+        sourceDocGuid,
+        targetDocGuid,
+      ),
     encodeForwardOnly: (docKey) =>
       runtime.encodeArtifactBodyForwardOnly(docKey),
     observeBodyDoc: (docKey, onUpdate) =>
       runtime.observeArtifactBodyDoc(docKey, onUpdate),
-    applyBodyAwareness: (docKey, frame, localClientId) => {
-      runtime.sendArtifactBodyAwareness(docKey, frame, localClientId);
+    applyBodyAwareness: (docKey, frame, localClientId, docGuid) => {
+      runtime.sendArtifactBodyAwareness(docKey, frame, localClientId, docGuid);
     },
     observeBodyAwareness: (docKey, onFrame) =>
       runtime.observeArtifactBodyAwareness(docKey, onFrame),
@@ -137,8 +143,10 @@ export function epicRuntimeCorePortSourceOf(
       runtime.encodeArtifactBodyPeerAwareness(docKey),
     settleColdState: (docKey, update, expectedDocGuid) =>
       runtime.settleArtifactBodyColdState(docKey, update, expectedDocGuid),
-    sendBodyUpdate: (docKey, update) =>
-      runtime.sendArtifactBodyUpdate(docKey, update),
+    sendBodyUpdate: (input) => runtime.sendArtifactBodyUpdate(input),
+    retryArtifactBody: (artifactId) => {
+      runtime.retryArtifactBody(artifactId);
+    },
     renameArtifact: (artifactId, nextTitle) =>
       runtime.renameArtifact(artifactId, nextTitle),
     deleteArtifact: (artifactId) => runtime.deleteArtifact(artifactId),
@@ -283,16 +291,16 @@ export function installEpicRuntimeCore(
     host.installCore(
       createEpicRuntimeWorkerCore(
         buildEpicRuntimeCorePorts(epicRuntimeCorePortSourceOf(runtime), {
-          onDocUpdate: (docKey, update) => {
+          onDocUpdate: (docKey, update, docGuid) => {
             // The return leg: a resident body's updates go to main's live
             // doc. No origin filter on this side - see `observeBodyDoc`.
-            host.publishBodyDocUpdate(docKey, update);
+            host.publishBodyDocUpdate(docKey, update, docGuid);
           },
-          onAwareness: (docKey, frame) => {
+          onAwareness: (docKey, frame, docGuid) => {
             // Presence's return leg. The filter that matters here already
             // ran at the source (`observeBodyAwareness` drops what main
             // relayed in), so this is a straight forward.
-            host.publishBodyAwareness(docKey, frame);
+            host.publishBodyAwareness(docKey, frame, docGuid);
           },
         }),
       ),

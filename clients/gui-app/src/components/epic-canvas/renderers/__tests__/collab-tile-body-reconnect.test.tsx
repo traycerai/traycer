@@ -97,6 +97,10 @@ import type {
 import type { ArtifactStreamCallbacks } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type { EpicStateSnapshotFrame } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import type {
+  EpicStateSnapshotFrame,
+  EpicStateStreamCallbacks,
+} from "@traycer-clients/shared/host-transport/epic-state-stream-client";
+import type {
   EpicStatusSnapshotFrame,
   EpicStatusStreamCallbacks,
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
@@ -186,10 +190,8 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     // The four body selectors (`useEpicArtifactFragment`,
     // `useEpicArtifactBodyAwareness`, `useEpicArtifactBodyAvailability`,
     // `useEpicArtifactBodySubscribeAnswered`) are LEFT REAL - see the header.
-    // Only selectors that would need unrelated store content stay overridden:
-    // a full state-lane snapshot for `snapshotLoaded`, and comment-room
-    // durability, which this suite never seeds and never asserts on.
-    useEpicSnapshotLoaded: () => true,
+    // Comment-room durability is unrelated; this suite never seeds or asserts
+    // on it. Snapshot readiness comes from the real records lane below.
     useEpicCommentsHaveNoUsableRoom: () => false,
   };
 });
@@ -305,6 +307,7 @@ function statusSnapshot(
     securityEpoch: 1,
     permissionRole,
     cloudSyncStatus: "connected",
+    durability: "cloud",
     dirty: false,
     migration: null,
     deletion: { state: "none" },
@@ -621,6 +624,35 @@ function createBodyRig(hostSeeds: Map<string, HostBodySeed>): BodyRig {
     ): Promise<void> {
       await deliverDoc(artifactId, docGuid, readOnly, threadId);
     },
+    async disconnect(artifactId: string): Promise<void> {
+      await act(async () => {
+        liveStatus().onConnectionStatus("reconnecting", null, null, null);
+        liveState().onConnectionStatus("reconnecting", null, null, null);
+        const body = bodyCallbacksByArtifactId.get(artifactId);
+        if (body === undefined)
+          throw new Error(`no body lane for ${artifactId}`);
+        body.onConnectionStatus("reconnecting", null, null, null);
+        await settle();
+      });
+    },
+    async recoverRecords(): Promise<void> {
+      await act(async () => {
+        liveStatus().onConnectionStatus("open", null, null, null);
+        liveState().onConnectionStatus("open", null, null, null);
+        liveStatus().onSnapshot(statusSnapshot(), true);
+        liveState().onSnapshot(stateSnapshot());
+        await settle();
+      });
+    },
+    async recoverBodyTransport(artifactId: string): Promise<void> {
+      await act(async () => {
+        const body = bodyCallbacksByArtifactId.get(artifactId);
+        if (body === undefined)
+          throw new Error(`no body lane for ${artifactId}`);
+        body.onConnectionStatus("open", null, null, null);
+        await settle();
+      });
+    },
   };
 }
 
@@ -741,6 +773,7 @@ function twoPaneTileElement(
 ): ReactElement {
   return (
     <EpicSessionContext.Provider value={handle}>
+      <SyncPillStateProbe />
       <CollabTileBody
         node={node}
         viewTabId={`view-${paneId}`}
@@ -1181,6 +1214,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     await mountTile(rig.handle, NODE_A);
     await rig.seedDoc(NODE_A.id, "guid-1", false);
 
+    expect(rig.handle.store.getState().hostTransportStatus).toBe("open");
     expect(screen.getByTestId("editor-content")).toBeTruthy();
 
     // THE TRANSITION a pure helper test cannot represent: the room leaves
