@@ -473,17 +473,21 @@ describe("decideHostRpcDispatch", () => {
                             "The addressed peer does not serve this method",
                         };
                   break;
-                case "target-host-live-pool-at-rest":
+                case "pool-only":
+                case "target-host-live-pool-at-rest": {
+                  const addressed =
+                    route === "pool-only" ? (plan.pool ?? target) : target;
                   expected =
-                    target === null
+                    addressed === null
                       ? {
                           kind: "refuse",
                           code: "RPC_ERROR",
                           message:
                             "Cannot call host RPC without an active host",
                         }
-                      : { kind: "dispatch", entry: target };
+                      : { kind: "dispatch", entry: addressed };
                   break;
+                }
               }
               expect(result).toEqual(expected);
             }

@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import { useNewConversationModalStore } from "../new-conversation-modal-store";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
   readNewConversationAnnotations,
-  useNewConversationAnnotationStore,
+  addNewConversationAnnotation,
+  removeNewConversationAnnotation,
 } from "../new-conversation-annotation-store";
 
 function record(annotationId: string): BrowserAnnotationRecord {
@@ -27,17 +30,45 @@ function record(annotationId: string): BrowserAnnotationRecord {
 }
 
 afterEach(() => {
-  useNewConversationAnnotationStore.setState({ byEpicId: {} });
+  useNewConversationModalStore.getState().resetForTests();
 });
 
-describe("the new-conversation annotation sidecar", () => {
-  it("keeps each epic's cards apart and removes one by id", () => {
-    const store = useNewConversationAnnotationStore.getState();
-    store.add("epic-1", record("a"));
-    store.add("epic-1", record("b"));
-    store.add("epic-2", record("c"));
+describe("the new-conversation draft cards", () => {
+  it("does not attach a stale window's card to a replacement task draft", () => {
+    const epicId = "epic-1";
+    addNewConversationAnnotation(epicId, record("original-card"));
+    const prior =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+    if (prior === undefined)
+      throw new Error("expected the original task draft");
+    const key = persistKey(STORE_KEYS.newConversationDraft);
+    const replacement = JSON.stringify({
+      state: {
+        draftPatchesByEpicId: {
+          [epicId]: {
+            ...prior,
+            draftId: "replacement-draft",
+            browserAnnotations: [record("its-own-card")],
+          },
+        },
+      },
+      version: 0,
+    });
+    localStorage.setItem(key, replacement);
+    addNewConversationAnnotation(epicId, record("stale-card"));
+    removeNewConversationAnnotation(epicId, "original-card");
+    expect(localStorage.getItem(key)).toBe(replacement);
+    expect(readNewConversationAnnotations(epicId)).toEqual([
+      record("original-card"),
+    ]);
+  });
 
-    store.remove("epic-1", "a");
+  it("keeps each epic's cards apart and removes one by id", () => {
+    addNewConversationAnnotation("epic-1", record("a"));
+    addNewConversationAnnotation("epic-1", record("b"));
+    addNewConversationAnnotation("epic-2", record("c"));
+
+    removeNewConversationAnnotation("epic-1", "a");
 
     expect(
       readNewConversationAnnotations("epic-1").map((r) => r.annotationId),
@@ -48,11 +79,10 @@ describe("the new-conversation annotation sidecar", () => {
   });
 
   it("clears one epic and reads an unknown epic as empty", () => {
-    const store = useNewConversationAnnotationStore.getState();
-    store.add("epic-1", record("a"));
-    store.add("epic-2", record("c"));
+    addNewConversationAnnotation("epic-1", record("a"));
+    addNewConversationAnnotation("epic-2", record("c"));
 
-    store.clear("epic-1");
+    useNewConversationModalStore.getState().clearDraft("epic-1");
 
     expect(readNewConversationAnnotations("epic-1")).toEqual([]);
     expect(readNewConversationAnnotations("epic-2")).toHaveLength(1);

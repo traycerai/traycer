@@ -1,20 +1,42 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import {
   buildUnrecordedPromptHandoff,
   type PromptHandoffOutcome,
 } from "@/lib/drafts/unrecorded-prompt-handoff";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { recordMapStorageKey } from "@/lib/persist/keys";
+import { setMobileApp } from "@/lib/mobile-app";
+import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
+import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
+import { putImage } from "@/lib/composer/landing-image-store";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  wholeDraftMutationSchema,
+  type WholeDraftMutationResult,
+} from "@traycer/protocol/host/drafts/contracts";
 import {
   pendingSandboxRecoveryDraftId,
+  resumePendingSandboxMessageReturn,
   returnPendingSandboxMessage,
 } from "@/lib/sandboxes/pending-sandbox-send";
+import { handLandingSandboxSend } from "@/components/home/hooks/landing-sandbox-send-handoff";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import {
+  emptyLandingDraftWorkspaceSnapshot,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import {
+  pendingSendSurfaceKey,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
@@ -26,6 +48,47 @@ vi.mock("@/lib/drafts/unrecorded-prompt-handoff", async (importOriginal) => ({
     typeof import("@/lib/drafts/unrecorded-prompt-handoff")
   >()),
   buildUnrecordedPromptHandoff: vi.fn(),
+}));
+
+const pool = vi.hoisted(() => ({
+  method: true,
+  mutate: vi.fn<(payload: unknown) => Promise<WholeDraftMutationResult>>(),
+  upload: vi.fn<(payload: unknown) => Promise<{ ok: boolean }>>(),
+  read: vi.fn<
+    (payload: unknown) => Promise<{ ok: true; bytesBase64: string }>
+  >(),
+}));
+
+vi.mock(
+  "@traycer-clients/shared/host-client/host-rpc-routing",
+  async (load) => ({
+    ...(await load<
+      typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
+    >()),
+    readProcessHostRpcTierPlan: () => ({ pool: {} }),
+  }),
+);
+vi.mock("@/lib/host/runtime", async (load) => ({
+  ...(await load<typeof import("@/lib/host/runtime")>()),
+  getAppHostClientSnapshot: () => ({}),
+}));
+vi.mock("@/lib/host/read-negotiated-method-version", () => ({
+  readNegotiatedMethodVersion: () =>
+    pool.method ? { major: 1, minor: 0 } : null,
+}));
+vi.mock("@/lib/host/binding-host-client", async (load) => ({
+  ...(await load<typeof import("@/lib/host/binding-host-client")>()),
+  resolvePoolTierHostClient: () => ({
+    request: (method: string, payload: unknown) => {
+      if (method === "drafts.readBlob") return pool.read(payload);
+      if (method !== "drafts.mutateWhole") throw new Error(method);
+      return pool.mutate(payload);
+    },
+    requestWithOptions: (method: string, payload: unknown) => {
+      if (method !== "drafts.putBlob") throw new Error(method);
+      return pool.upload(payload);
+    },
+  }),
 }));
 
 const handoff = vi.mocked(buildUnrecordedPromptHandoff);
@@ -90,6 +153,24 @@ const ANNOTATION: BrowserAnnotationRecord = {
   droppedElementCount: 0,
 };
 
+const CANVAS_CARD = canvasAnnotationRecordSchema.parse({
+  kind: "browser-annotation",
+  annotationId: "canvas-card",
+  source: {
+    kind: "canvas",
+    artifactId: "artifact-1",
+    boardPath: "boards/home.html",
+    canvasPage: null,
+    artifactTitle: "Study",
+  },
+  capturedAt: 1,
+  comment: "note",
+  counts: { elements: 1, regions: 0, strokes: 0 },
+  elements: [],
+  imageFileName: null,
+  imageHash: null,
+});
+
 const INTENT: WorktreeIntent = {
   entries: [
     {
@@ -131,13 +212,29 @@ async function ownedMessageSend(
 
 beforeEach(() => {
   handoff.mockReset();
+  setMobileApp(true);
+  pool.method = true;
+  pool.upload.mockReset().mockResolvedValue({ ok: true });
+  pool.read.mockReset();
+  pool.mutate.mockReset().mockImplementation((payload) => {
+    const op = wholeDraftMutationSchema.parse(payload);
+    if (op.kind === "delete") throw new Error("unexpected delete");
+    return Promise.resolve({
+      kind: "saved",
+      draftId: op.draftId,
+      outcome: "written",
+    });
+  });
+  resetDraftBlobTransportForTests();
+  installFreshIndexedDb();
   localStorage.clear();
+  usePendingSandboxSendStore.persist.clearStorage();
   usePendingSandboxSendStore.setState({ sends: {} });
   useStagedSandboxStore.setState({ bySurface: {} });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   // clearDraft drops the annotation sidecar too: an earlier case's annotations
   // would otherwise make this composer read as occupied.
-  useComposerDraftStore.getState().clearDraft(CHAT_ID);
+  useComposerDraftStore.setState({ drafts: {} });
   useComposerDraftStore.getState().replaceDraft(CHAT_ID, EMPTY_DOC, null);
   Object.defineProperty(navigator, "locks", {
     configurable: true,
@@ -152,6 +249,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setMobileApp(false);
   if (originalLocks === undefined) {
     Reflect.deleteProperty(navigator, "locks");
   } else {
@@ -160,22 +258,119 @@ afterEach(() => {
 });
 
 describe("returnPendingSandboxMessage into a free chat composer", () => {
-  it("returns the text and its annotations to that chat, names the chat, and removes the pending record", async () => {
+  it("retains the Send when a write could have landed but the box proof is gone", async () => {
     const release = await ownedMessageSend({
       kind: "message",
       chatId: CHAT_ID,
-      browserAnnotations: [ANNOTATION],
+    });
+    const sendKey = recordMapStorageKey(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      SEND_ID,
+    );
+    const realWrite = Storage.prototype.setItem.bind(localStorage);
+    const blockTombstone = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (key === sendKey && value === "null")
+          throw new Error("tombstone refused");
+        realWrite(key, value);
+      });
+    try {
+      expect(
+        await returnPendingSandboxMessage(SEND_ID, false, false, undefined),
+      ).toEqual({ kind: "none" });
+      expect(
+        useComposerDraftStore.getState().drafts[CHAT_ID]?.returnedSendId,
+      ).toBe(SEND_ID);
+
+      blockTombstone.mockRestore();
+      // An older window's snapshot write removed the proof before the relaunch.
+      useComposerDraftStore.setState({ drafts: {} });
+      await usePendingSandboxSendStore.persist.rehydrate();
+      expect(await resumePendingSandboxMessageReturn(SEND_ID)).toEqual({
+        kind: "none",
+      });
+      expect(localStorage.getItem(sendKey)).not.toBe("null");
+      expect(useComposerDraftStore.getState().drafts[CHAT_ID]).toBeUndefined();
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      expect(pool.mutate).not.toHaveBeenCalled();
+    } finally {
+      blockTombstone.mockRestore();
+      release();
+    }
+  });
+
+  it("returns the text and its annotations to that chat, names the chat, and removes the pending record", async () => {
+    const annotation = {
+      ...ANNOTATION,
+      imageHash: await putImage(new Uint8Array([1, 2, 3])),
+    };
+    const release = await ownedMessageSend({
+      kind: "message",
+      chatId: CHAT_ID,
+      browserAnnotations: [annotation],
     });
 
-    const returned = await returnPendingSandboxMessage(SEND_ID, false, true);
+    const returned = await returnPendingSandboxMessage(
+      SEND_ID,
+      false,
+      true,
+      undefined,
+    );
 
     expect(returned).toMatchObject({ kind: "chat", chatId: CHAT_ID });
     const draft = useComposerDraftStore.getState().drafts[CHAT_ID];
     expect(draft?.content).toEqual(MESSAGE_CONTENT);
-    expect(draft?.browserAnnotations).toEqual([ANNOTATION]);
+    expect(draft?.browserAnnotations).toEqual([annotation]);
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     release();
+  });
+
+  it("on the installed phone keeps the pending send when the composer write fails, then returns the exact card on retry", async () => {
+    setMobileApp(true);
+    const release = await ownedMessageSend({
+      kind: "message",
+      chatId: CHAT_ID,
+      browserAnnotations: [CANVAS_CARD],
+    });
+    const realSetItem = Storage.prototype.setItem.bind(window.localStorage);
+    // The pending record uses its own key and can still persist.
+    const blocked = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (key === persistKey(STORE_KEYS.composerDraft)) {
+          throw new Error("quota");
+        }
+        realSetItem(key, value);
+      });
+    try {
+      expect(
+        await returnPendingSandboxMessage(SEND_ID, false, true, undefined),
+      ).toEqual({
+        kind: "none",
+      });
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+      const untouched = useComposerDraftStore.getState().drafts[CHAT_ID];
+      expect(untouched?.browserAnnotations ?? []).toEqual([]);
+      expect(untouched?.content).toEqual(EMPTY_DOC);
+
+      blocked.mockRestore();
+      expect(await resumePendingSandboxMessageReturn(SEND_ID)).toMatchObject({
+        kind: "chat",
+        chatId: CHAT_ID,
+      });
+      const draft = useComposerDraftStore.getState().drafts[CHAT_ID];
+      expect(draft?.browserAnnotations).toEqual([CANVAS_CARD]);
+      expect(draft?.content).toEqual(MESSAGE_CONTENT);
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    } finally {
+      blocked.mockRestore();
+      setMobileApp(false);
+      release();
+    }
   });
 
   it("answers the same promise to a second Cancel while the first is still returning", async () => {
@@ -184,8 +379,8 @@ describe("returnPendingSandboxMessage into a free chat composer", () => {
       chatId: CHAT_ID,
     });
 
-    const first = returnPendingSandboxMessage(SEND_ID, false, true);
-    const second = returnPendingSandboxMessage(SEND_ID, false, true);
+    const first = returnPendingSandboxMessage(SEND_ID, false, true, undefined);
+    const second = returnPendingSandboxMessage(SEND_ID, false, true, undefined);
 
     expect(second).toBe(first);
     await first;
@@ -202,7 +397,7 @@ describe("returnPendingSandboxMessage into a free chat composer", () => {
       worktreeIntent: INTENT,
     });
 
-    await returnPendingSandboxMessage(SEND_ID, false, true);
+    await returnPendingSandboxMessage(SEND_ID, false, true, undefined);
 
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(useStagedSandboxStore.getState().bySurface).toEqual({});
@@ -218,7 +413,7 @@ describe("returnPendingSandboxMessage qualifies what cannot come back", () => {
       worktreeIntent: INTENT,
     });
 
-    await returnPendingSandboxMessage(SEND_ID, false, true);
+    await returnPendingSandboxMessage(SEND_ID, false, true, undefined);
 
     const rendered = JSON.stringify(
       useComposerDraftStore.getState().drafts[CHAT_ID]?.content,
@@ -236,7 +431,7 @@ describe("returnPendingSandboxMessage qualifies what cannot come back", () => {
       chatId: CHAT_ID,
     });
 
-    await returnPendingSandboxMessage(SEND_ID, false, true);
+    await returnPendingSandboxMessage(SEND_ID, false, true, undefined);
 
     expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
       MESSAGE_CONTENT,
@@ -245,19 +440,62 @@ describe("returnPendingSandboxMessage qualifies what cannot come back", () => {
   });
 });
 
+const FILE_CONTENT: JsonContent = {
+  type: "doc" as const,
+  content: [
+    {
+      type: "paragraph" as const,
+      content: [
+        {
+          type: "fileAttachment" as const,
+          attrs: {
+            id: "file-1",
+            hash: "e".repeat(64),
+            fileName: "notes.txt",
+            mediaType: "text/plain",
+            size: 3,
+          },
+        },
+      ],
+    },
+  ],
+};
+
+async function ownedFileMessageSend(
+  request: Parameters<typeof pendingSend>[0]["request"],
+): Promise<() => void> {
+  const release = await ownedMessageSend(request);
+  usePendingSandboxSendStore.setState((state) => ({
+    sends: {
+      ...state.sends,
+      [SEND_ID]: { ...state.sends[SEND_ID], content: FILE_CONTENT },
+    },
+  }));
+  return release;
+}
+
 describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", () => {
+  // A native app returns locally a message that names a file.
+  beforeEach(() => setMobileApp(true));
+  afterEach(() => setMobileApp(false));
+
   it("hands an occupied composer's message over with its stable recovery draft and keeps the pending record until the import and its reads settle", async () => {
     useComposerDraftStore.getState().replaceDraft(CHAT_ID, OCCUPIED_DOC, null);
-    const release = await ownedMessageSend({
+    const release = await ownedFileMessageSend({
       kind: "message",
       chatId: CHAT_ID,
-      browserAnnotations: [ANNOTATION],
+      browserAnnotations: [CANVAS_CARD],
     });
     const outcome = deferred<PromptHandoffOutcome>();
     const reads = deferred<void>();
     handoff.mockReturnValue(outcome.promise);
 
-    const returning = returnPendingSandboxMessage(SEND_ID, false, true);
+    const returning = returnPendingSandboxMessage(
+      SEND_ID,
+      false,
+      true,
+      undefined,
+    );
 
     expect(handoff).toHaveBeenCalledTimes(1);
     const input = handoff.mock.calls[0][0];
@@ -265,8 +503,8 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
       settings: PICKED_SETTINGS,
     });
-    expect(input.content).toEqual(MESSAGE_CONTENT);
-    expect(input.browserAnnotations).toEqual([ANNOTATION]);
+    expect(input.content).toEqual(FILE_CONTENT);
+    expect(input.browserAnnotations).toEqual([CANVAS_CARD]);
     expect(input.reasonIsRemovedProfile).toBe(false);
     // Held: the record is still the message's only copy.
     expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toBeDefined();
@@ -291,7 +529,7 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
   });
 
   it("a background Stop (saveInDrafts) always takes the handoff, even for an empty composer", async () => {
-    const release = await ownedMessageSend({
+    const release = await ownedFileMessageSend({
       kind: "message",
       chatId: CHAT_ID,
     });
@@ -300,7 +538,12 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
       readsSettled: Promise.resolve(),
     });
 
-    const returned = await returnPendingSandboxMessage(SEND_ID, true, true);
+    const returned = await returnPendingSandboxMessage(
+      SEND_ID,
+      true,
+      true,
+      undefined,
+    );
 
     expect(returned).toEqual({
       kind: "landing-draft",
@@ -314,15 +557,15 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
 
   it("a second Cancel while the import is held joins the first promise and starts no second handoff", async () => {
     useComposerDraftStore.getState().replaceDraft(CHAT_ID, OCCUPIED_DOC, null);
-    const release = await ownedMessageSend({
+    const release = await ownedFileMessageSend({
       kind: "message",
       chatId: CHAT_ID,
     });
     const outcome = deferred<PromptHandoffOutcome>();
     handoff.mockReturnValue(outcome.promise);
 
-    const first = returnPendingSandboxMessage(SEND_ID, false, true);
-    const second = returnPendingSandboxMessage(SEND_ID, false, true);
+    const first = returnPendingSandboxMessage(SEND_ID, false, true, undefined);
+    const second = returnPendingSandboxMessage(SEND_ID, false, true, undefined);
 
     expect(second).toBe(first);
     expect(handoff).toHaveBeenCalledTimes(1);
@@ -337,18 +580,22 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
 
   it("persists returnRequested before the import starts, so a reload can resume it", async () => {
     useComposerDraftStore.getState().replaceDraft(CHAT_ID, OCCUPIED_DOC, null);
-    const release = await ownedMessageSend({
+    const release = await ownedFileMessageSend({
       kind: "message",
       chatId: CHAT_ID,
     });
     const outcome = deferred<PromptHandoffOutcome>();
     handoff.mockReturnValue(outcome.promise);
 
-    const returning = returnPendingSandboxMessage(SEND_ID, true, true);
+    const returning = returnPendingSandboxMessage(
+      SEND_ID,
+      true,
+      true,
+      undefined,
+    );
 
-    expect(
-      usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested,
-    ).toEqual({ saveInDrafts: true, destination: null });
+    const intent =
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested;
     // Settle it: a per-id return left pending would be joined by every later
     // case that reuses this send id.
     outcome.resolve({
@@ -357,42 +604,10 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
     });
     await returning;
     release();
-  });
-  it("a replayed return requested without saving still takes the handoff when a newer draft now holds the composer", async () => {
-    const release = await ownedMessageSend({
-      kind: "message",
-      chatId: CHAT_ID,
-    });
-    usePendingSandboxSendStore.setState((state) => ({
-      sends: {
-        ...state.sends,
-        [SEND_ID]: {
-          ...state.sends[SEND_ID],
-          returnRequested: { saveInDrafts: false },
-        },
-      },
-    }));
-    // The person typed something new after the first request was recorded.
-    useComposerDraftStore.getState().replaceDraft(CHAT_ID, OCCUPIED_DOC, null);
-    handoff.mockResolvedValue({
-      draftId: pendingSandboxRecoveryDraftId(SEND_ID),
-      readsSettled: Promise.resolve(),
-    });
-
-    const returned = await returnPendingSandboxMessage(SEND_ID, false, true);
-
-    expect(handoff).toHaveBeenCalledTimes(1);
-    expect(returned).toEqual({
-      kind: "landing-draft",
-      draftId: pendingSandboxRecoveryDraftId(SEND_ID),
-    });
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      OCCUPIED_DOC,
-    );
-    release();
+    expect(intent).toMatchObject({ saveInDrafts: true, destination: null });
   });
   it("an ended send (its host row gone) takes the handoff to a saved draft even for an empty composer", async () => {
-    const release = await ownedMessageSend({
+    const release = await ownedFileMessageSend({
       kind: "message",
       chatId: CHAT_ID,
     });
@@ -407,7 +622,12 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
       readsSettled: Promise.resolve(),
     });
 
-    const returned = await returnPendingSandboxMessage(SEND_ID, false, true);
+    const returned = await returnPendingSandboxMessage(
+      SEND_ID,
+      false,
+      true,
+      undefined,
+    );
 
     expect(handoff).toHaveBeenCalledTimes(1);
     expect(returned).toEqual({
@@ -418,5 +638,422 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
       EMPTY_DOC,
     );
     release();
+  });
+});
+
+async function restartPendingReturn(id: string): Promise<void> {
+  const key = recordMapStorageKey(
+    persistKey(STORE_KEYS.pendingSandboxSend),
+    id,
+  );
+  const record = localStorage.getItem(key);
+  if (record === null) throw new Error("return not recorded");
+  usePendingSandboxSendStore.setState({ sends: {} });
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  localStorage.setItem(key, record);
+  await usePendingSandboxSendStore.persist.rehydrate();
+}
+
+const SHARED_WHOLE_SOURCE = "f38d3960-25dc-47a6-aefa-e4879e9745a1";
+
+async function ownWholeSend(
+  sourceDraftId: string | undefined,
+): Promise<{ release: () => void; crop: string }> {
+  const crop = await putImage(new Uint8Array([1, 2, 3]));
+  const release = await ownedMessageSend({
+    kind: "chat",
+    parentId: null,
+    placement: null,
+    sourceWholeDraftId: sourceDraftId,
+    browserAnnotations: [
+      { ...CANVAS_CARD, imageFileName: "crop.png", imageHash: crop },
+    ],
+  });
+  return { release, crop };
+}
+
+describe("a new agent's whole-draft save", () => {
+  it("replaces a clean projection when the acknowledged head has the same timestamp and a larger digest", async () => {
+    const { release } = await ownWholeSend(undefined);
+    pool.mutate.mockImplementationOnce((payload) => {
+      const op = wholeDraftMutationSchema.parse(payload);
+      if (op.kind !== "save") throw new Error("expected a whole save");
+      expect(
+        useLandingDraftStore.getState().installLandingDraft({
+          id: op.draftId,
+          wholeDraftAnnotations: op.head.portable.annotations,
+          wholeDraftHeadSha256: "0".repeat(64),
+          content: OCCUPIED_DOC,
+          selection: null,
+          lastTouchedAt: op.head.lastTouchedAt,
+          settings: null,
+          composerMode: "chat",
+          workspace: emptyLandingDraftWorkspaceSnapshot(),
+          closed: true,
+          returnedSandbox: null,
+          namedHostId: null,
+          durability: "saved",
+        }),
+      ).toBe(true);
+      return Promise.resolve({
+        kind: "saved",
+        draftId: op.draftId,
+        outcome: "written",
+      });
+    });
+    try {
+      expect(
+        await returnPendingSandboxMessage(SEND_ID, true, true, undefined),
+      ).toEqual({
+        kind: "landing-draft",
+        draftId: pendingSandboxRecoveryDraftId(SEND_ID),
+      });
+      expect(useLandingDraftStore.getState().drafts).toMatchObject([
+        { content: MESSAGE_CONTENT },
+      ]);
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    } finally {
+      release();
+    }
+  });
+
+  it("saves a separate draft when the fresh first save loses to another head at the source", async () => {
+    const { release } = await ownWholeSend(SHARED_WHOLE_SOURCE);
+    const recoveryId = pendingSandboxRecoveryDraftId(SEND_ID);
+    pool.mutate.mockImplementationOnce((payload) => {
+      const op = wholeDraftMutationSchema.parse(payload);
+      if (op.kind !== "save") throw new Error("expected a whole save");
+      return Promise.resolve({
+        kind: "saved",
+        draftId: op.draftId,
+        outcome: "kept",
+        head: { ...op.head, lastTouchedAt: op.head.lastTouchedAt + 1 },
+      });
+    });
+    try {
+      expect(
+        await returnPendingSandboxMessage(SEND_ID, true, false, undefined),
+      ).toEqual({ kind: "landing-draft", draftId: recoveryId });
+      const [first, retry] = pool.mutate.mock.calls.map(([input]) =>
+        wholeDraftMutationSchema.parse(input),
+      );
+      expect(first).toMatchObject({
+        kind: "save",
+        draftId: SHARED_WHOLE_SOURCE,
+      });
+      expect(retry).toEqual({ ...first, draftId: recoveryId });
+      expect(
+        useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+      ).toEqual([recoveryId]);
+    } finally {
+      release();
+    }
+  });
+
+  it("keeps its original sealed source pending after a lost reply and an intervening edit", async () => {
+    const { release, crop } = await ownWholeSend(SHARED_WHOLE_SOURCE);
+    pool.mutate.mockImplementationOnce((payload) => {
+      expect(landingLiveImageRootHashes()).toContain(crop);
+      const op = wholeDraftMutationSchema.parse(payload);
+      if (op.kind !== "save") throw new Error("expected a whole save");
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID].returnRequested
+          ?.save,
+      ).toEqual({ draftId: SHARED_WHOLE_SOURCE, head: op.head });
+      return Promise.reject(new Error("reply lost"));
+    });
+    try {
+      expect(
+        await returnPendingSandboxMessage(SEND_ID, true, false, undefined),
+      ).toEqual({ kind: "none" });
+      expect(landingLiveImageRootHashes()).toContain(crop);
+      await restartPendingReturn(SEND_ID);
+      pool.mutate.mockImplementationOnce((payload) => {
+        const op = wholeDraftMutationSchema.parse(payload);
+        if (op.kind !== "save") throw new Error("expected a replay");
+        return Promise.resolve({
+          kind: "saved",
+          draftId: op.draftId,
+          outcome: "kept",
+          head: {
+            ...op.head,
+            lastTouchedAt: op.head.lastTouchedAt + 1,
+            portable: { ...op.head.portable, content: OCCUPIED_DOC },
+          },
+        });
+      });
+      expect(await resumePendingSandboxMessageReturn(SEND_ID)).toEqual({
+        kind: "none",
+      });
+      expect(pool.mutate).toHaveBeenCalledTimes(2);
+      expect(pool.mutate.mock.calls[1]).toEqual(pool.mutate.mock.calls[0]);
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested
+          ?.save?.draftId,
+      ).toBe(SHARED_WHOLE_SOURCE);
+    } finally {
+      release();
+    }
+  });
+
+  it.each(["CHAT_PUBLICATION_STALE_AUTHORITY", "NOT_FOUND"] as const)(
+    "uploads its crop again after %s and clears the pending send only after the same save is acknowledged",
+    async (code) => {
+      const { release, crop } = await ownWholeSend(undefined);
+      pool.mutate.mockRejectedValueOnce(
+        HostRpcError.fromWireEnvelope(
+          { code, message: "unavailable" },
+          "req-1",
+          "drafts.mutateWhole",
+        ),
+      );
+      expect(
+        await returnPendingSandboxMessage(SEND_ID, true, true, undefined),
+      ).toEqual({
+        kind: "none",
+      });
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toBeDefined();
+      expect(pool.upload).toHaveBeenCalledTimes(1);
+      expect(await resumePendingSandboxMessageReturn(SEND_ID)).toMatchObject({
+        kind: "landing-draft",
+      });
+      expect(pool.upload.mock.calls.map(([payload]) => payload)).toEqual([
+        expect.objectContaining({ sha256: crop }),
+        expect.objectContaining({ sha256: crop }),
+      ]);
+      expect(pool.mutate.mock.calls[1]).toEqual(pool.mutate.mock.calls[0]);
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+      release();
+    },
+  );
+});
+
+describe("where a new agent's returned message goes", () => {
+  async function ownedChatSend(): Promise<() => void> {
+    const release = await ownedMessageSend({
+      kind: "chat",
+      parentId: null,
+      placement: null,
+      browserAnnotations: [CANVAS_CARD],
+    });
+    usePendingSandboxSendStore.setState((state) => ({
+      sends: {
+        ...state.sends,
+        [SEND_ID]: { ...state.sends[SEND_ID], content: FILE_CONTENT },
+      },
+    }));
+    return release;
+  }
+
+  afterEach(() => setMobileApp(false));
+
+  it("hands a native app's file nodes and local cards to the existing handoff whole, and never to the pool", async () => {
+    setMobileApp(true);
+    handoff.mockResolvedValue({
+      draftId: "local-draft",
+      readsSettled: Promise.resolve(),
+    });
+    const release = await ownedChatSend();
+
+    expect(
+      await returnPendingSandboxMessage(SEND_ID, true, true, undefined),
+    ).toEqual({
+      kind: "landing-draft",
+      draftId: "local-draft",
+    });
+
+    expect(handoff.mock.calls[0]?.[0]).toMatchObject({
+      content: FILE_CONTENT,
+      browserAnnotations: [CANVAS_CARD],
+    });
+    expect(pool.mutate).not.toHaveBeenCalled();
+    release();
+  });
+
+  it("uses the released local draft when the pool does not negotiate whole saves", async () => {
+    setMobileApp(false);
+    pool.method = false;
+    const release = await ownedMessageSend({
+      kind: "chat",
+      parentId: null,
+      placement: null,
+    });
+    handoff.mockImplementationOnce(
+      (
+        await vi.importActual<
+          typeof import("@/lib/drafts/unrecorded-prompt-handoff")
+        >("@/lib/drafts/unrecorded-prompt-handoff")
+      ).buildUnrecordedPromptHandoff,
+    );
+    try {
+      const draftId = pendingSandboxRecoveryDraftId(SEND_ID);
+      expect(
+        await returnPendingSandboxMessage(SEND_ID, true, false, undefined),
+      ).toEqual({ kind: "landing-draft", draftId });
+      expect(useLandingDraftStore.getState().drafts).toMatchObject([
+        { id: draftId, content: MESSAGE_CONTENT },
+      ]);
+      expect(
+        useLandingDraftStore.getState().drafts[0].wholeDraftAnnotations,
+      ).toBeUndefined();
+      expect(pool.mutate).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  });
+
+  it("keeps a native Cancel on its live sandbox when a pool is available", async () => {
+    setMobileApp(true);
+    const release = await ownedMessageSend({
+      kind: "chat",
+      parentId: null,
+      placement: null,
+    });
+    useStagedSandboxStore.getState().stage(pendingSendSurfaceKey(SEND_ID), {
+      kind: "existing",
+      hostId: "sandbox-host",
+      sandboxId: "sandbox-1",
+      name: "build-box",
+      configuration: { kind: "personal" },
+      verb: "resume",
+    });
+    handoff.mockImplementationOnce(
+      (
+        await vi.importActual<
+          typeof import("@/lib/drafts/unrecorded-prompt-handoff")
+        >("@/lib/drafts/unrecorded-prompt-handoff")
+      ).buildUnrecordedPromptHandoff,
+    );
+    try {
+      expect(
+        await returnPendingSandboxMessage(SEND_ID, true, true, undefined),
+      ).toMatchObject({ kind: "landing-draft" });
+      expect(
+        useLandingDraftStore.getState().drafts[0]?.returnedSandbox,
+      ).toMatchObject({
+        target: { kind: "existing", sandboxId: "sandbox-1" },
+      });
+      expect(pool.mutate).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  });
+
+  it("retries a web return already sealed for the pool without falling back to a local draft", async () => {
+    setMobileApp(false);
+    const release = await ownedChatSend();
+    pool.mutate.mockRejectedValueOnce(new Error("save reply lost"));
+
+    expect(
+      await returnPendingSandboxMessage(SEND_ID, false, true, undefined),
+    ).toEqual({
+      kind: "none",
+    });
+    expect(pool.mutate).toHaveBeenCalledTimes(1);
+    expect(handoff).not.toHaveBeenCalled();
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.returnRequested,
+    ).toMatchObject({
+      wholeDraft: true,
+    });
+    pool.method = false;
+    expect(await resumePendingSandboxMessageReturn(SEND_ID)).toEqual({
+      kind: "none",
+    });
+    expect(handoff).not.toHaveBeenCalled();
+    pool.method = true;
+    expect(await resumePendingSandboxMessageReturn(SEND_ID)).toMatchObject({
+      kind: "landing-draft",
+    });
+    expect(pool.mutate).toHaveBeenCalledTimes(2);
+    expect(handoff).not.toHaveBeenCalled();
+    release();
+  });
+
+  it("returns a staged whole draft under its own identity when the real landing handoff carried it, not a recovery draft", async () => {
+    const sourceId = "f38d3960-25dc-47a6-aefa-e4879e9745a1";
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "U", email: "u@example.com" },
+        { userId: "user-1", username: "U" },
+        [],
+      );
+    const installed = useLandingDraftStore.getState().installLandingDraft({
+      id: sourceId,
+      wholeDraftAnnotations: [CANVAS_CARD],
+      content: MESSAGE_CONTENT,
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      composerMode: "chat",
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: true,
+      returnedSandbox: null,
+      namedHostId: null,
+      durability: "saved",
+    });
+    expect(installed).toBe(true);
+    useLandingDraftStore.getState().openDraft(sourceId);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(sourceId, OCCUPIED_DOC, null);
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(sourceId);
+    useStagedSandboxStore.getState().stage("landing:window-1", {
+      kind: "existing",
+      hostId: "sandbox-host",
+      sandboxId: "sandbox-1",
+      name: "build-box",
+      configuration: { kind: "personal" },
+      verb: "resume",
+    });
+    const handoff = handLandingSandboxSend({
+      fromSurfaceKey: "landing:window-1",
+      epicId: "epic-1",
+      content: OCCUPIED_DOC,
+      text: "notes",
+      settings: PICKED_SETTINGS,
+      now: 1,
+      browserAnnotations: [CANVAS_CARD],
+      sourceDraftId: sourceId,
+    });
+    expect(handoff).not.toBeNull();
+    const [handed] = Object.values(usePendingSandboxSendStore.getState().sends);
+    expect(handed.request).toMatchObject({
+      kind: "chat",
+      sourceWholeDraftId: sourceId,
+    });
+    const owner = holdPendingSandboxSendOwnership(handed.id);
+    expect(await owner.ready).toBe(true);
+    pool.mutate.mockRejectedValueOnce(new Error("save failed"));
+    expect(
+      await returnPendingSandboxMessage(handed.id, false, false, undefined),
+    ).toEqual({
+      kind: "none",
+    });
+    await restartPendingReturn(handed.id);
+
+    expect(await resumePendingSandboxMessageReturn(handed.id)).toEqual({
+      kind: "landing-draft",
+      draftId: sourceId,
+    });
+    const operations = pool.mutate.mock.calls.map(([payload]) =>
+      wholeDraftMutationSchema.parse(payload),
+    );
+    expect(operations).toHaveLength(2);
+    for (const operation of operations) {
+      expect(operation).toMatchObject({
+        kind: "save",
+        draftId: sourceId,
+        head: { portable: { content: OCCUPIED_DOC } },
+      });
+    }
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { id: sourceId, content: OCCUPIED_DOC },
+    ]);
+    owner.release();
   });
 });

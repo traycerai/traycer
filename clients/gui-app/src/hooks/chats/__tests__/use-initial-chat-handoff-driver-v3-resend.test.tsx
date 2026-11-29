@@ -9,8 +9,19 @@ import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-hand
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   createChatSessionStore,
+  type AcceptedChatAction,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
+import {
+  isLandingDraftRetirementKey,
+  resetLandingDraftRetirementsForTests,
+  wholeDraftSourceWitness,
+} from "@/lib/drafts/landing-draft-retirement";
+import { wholeLandingDraft } from "@/lib/drafts/save-unsent-whole-draft";
+import {
+  emptyLandingDraftWorkspaceSnapshot,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import {
@@ -18,6 +29,7 @@ import {
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { putImage } from "@/lib/composer/landing-image-store";
 import {
   putDraftBlobs,
@@ -254,7 +266,7 @@ function registerWaitingChatHandoff(content: JsonContent): void {
 function mountDriver(
   handle: ChatSessionStoreHandle,
   isQueueEditOpen: () => boolean,
-): void {
+) {
   // Constructed ONCE per mount, outside the render callback, and that placement
   // is load-bearing rather than tidiness. `useSeededSendContent` lists this
   // getter in an effect dependency array and that effect calls `setResolved` on
@@ -271,7 +283,7 @@ function mountDriver(
   // only the first half, which is why the line read as correct.
   const getDraftBlobBridgeSupported = (): boolean =>
     handle.store.getState().draftBlobBridgeSupported;
-  renderHook(() =>
+  return renderHook(() =>
     useInitialChatHandoffDriver({
       handle,
       nodeId: CHAT_ID,
@@ -622,5 +634,208 @@ describe("initial-chat-handoff driver: a returned draft meets a queue edit", () 
           (notice) => notice.code === SEND_NOT_RECORDED_NOTICE_CODE,
         ),
     ).toHaveLength(1);
+  });
+});
+
+describe("initial-chat-handoff driver: a whole source draft behind an accepted first send", () => {
+  const SOURCE_ID = "whole-source";
+  const SOURCE_CONTENT = textDoc("hello");
+
+  function acceptedSend(): AcceptedChatAction {
+    return {
+      clientActionId: "cai-1",
+      action: "send",
+      queueItemId: null,
+      checkpointId: null,
+      revertArtifacts: null,
+      interviewBlockId: null,
+      interviewDeliveryRetry: null,
+      messageId: "msg-1",
+      acceptedAt: 1,
+      confirmedByHost: true,
+      restore: null,
+      sender: null,
+      settings: null,
+      accountContext: null,
+      deliveryPolicy: null,
+      restoreWorktreeIntent: null,
+      displayWorktreeIntent: null,
+      connectionEpoch: 0,
+    };
+  }
+
+  beforeEach(() => {
+    resetLandingDraftRetirementsForTests();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetLandingDraftRetirementsForTests();
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  });
+
+  function projectSource(content: JsonContent): boolean {
+    const existing = wholeLandingDraft(SOURCE_ID);
+    return useLandingDraftStore.getState().installLandingDraft({
+      id: SOURCE_ID,
+      replaceWholeDraft: existing,
+      wholeDraftAnnotations: [],
+      content,
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      composerMode: "chat",
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: false,
+      returnedSandbox: null,
+      namedHostId: null,
+      durability: "saved",
+    });
+  }
+
+  function installSource(content: JsonContent): string {
+    expect(projectSource(content)).toBe(true);
+    const source = wholeLandingDraft(SOURCE_ID);
+    if (source === undefined) throw new Error("expected the whole source");
+    return wholeDraftSourceWitness(source);
+  }
+
+  function registerSourceHandoff(witness: string): void {
+    const handoffs = useInitialChatHandoffStore.getState();
+    handoffs.register({
+      ...SCOPE,
+      chatId: CHAT_ID,
+      content: SOURCE_CONTENT,
+      settings: SETTINGS,
+      worktreeIntent: null,
+      placement: null,
+      messageId: "msg-1",
+      clientActionId: "cai-1",
+      createdAt: 1,
+      sourceWholeDraftId: SOURCE_ID,
+      sourceWholeDraftWitness: witness,
+    });
+    handoffs.markChatCreated(SCOPE, CHAT_ID);
+    handoffs.markWaitingChat(SCOPE);
+    handoffs.markSending(SCOPE, CHAT_ID, "cai-1", "msg-1");
+  }
+
+  function mountAcceptedHandoff() {
+    const handle = buildHandle(false);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    handle.store.setState({ acceptedActions: { "cai-1": acceptedSend() } });
+    mountDriver(handle, () => false);
+    return handle;
+  }
+
+  it("retires the unchanged source projected as a fresh row after the renderer restarts", async () => {
+    const witness = installSource(SOURCE_CONTENT);
+    registerSourceHandoff(witness);
+
+    // A restarted renderer projects a new object for the same durable source.
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    expect(installSource(SOURCE_CONTENT)).toBe(witness);
+    const handle = mountAcceptedHandoff();
+
+    await waitFor(() =>
+      expect(
+        Object.keys(useInitialChatHandoffStore.getState().handoffs),
+      ).toHaveLength(0),
+    );
+    expect(wholeLandingDraft(SOURCE_ID)).toBeUndefined();
+    expect(projectSource(SOURCE_CONTENT)).toBe(false);
+    expect(handle.store.getState().acceptedActions["cai-1"]).toBeUndefined();
+  });
+
+  it("keeps an edited source while consuming the accepted handoff", async () => {
+    const witness = installSource(SOURCE_CONTENT);
+    registerSourceHandoff(witness);
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    const edited = textDoc("edited after Send");
+    expect(installSource(edited)).not.toBe(witness);
+    const handle = mountAcceptedHandoff();
+
+    await waitFor(() =>
+      expect(
+        Object.keys(useInitialChatHandoffStore.getState().handoffs),
+      ).toHaveLength(0),
+    );
+    expect(wholeLandingDraft(SOURCE_ID)?.content).toEqual(edited);
+    expect(handle.store.getState().acceptedActions["cai-1"]).toBeUndefined();
+  });
+
+  it("retires an arriving source in another window before it is visible, even with the accepting tile closed", () => {
+    const witness = installSource(SOURCE_CONTENT);
+    registerSourceHandoff(witness);
+    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    const handoffKey = persistKey(STORE_KEYS.initialChatHandoff);
+    const sendingSnapshot = localStorage.getItem(handoffKey);
+    if (sendingSnapshot === null)
+      throw new Error("expected the sending handoff");
+
+    const handle = buildHandle(false);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    handle.store.setState({ acceptedActions: { "cai-1": acceptedSend() } });
+    const tile = mountDriver(handle, () => false);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+    expect(handle.store.getState().acceptedActions["cai-1"]).toBeUndefined();
+    tile.unmount();
+
+    localStorage.setItem(handoffKey, sendingSnapshot);
+    const visible: string[] = [];
+    const unsubscribe = useLandingDraftStore.subscribe((state) => {
+      visible.push(...state.drafts.map((draft) => draft.id));
+    });
+    try {
+      expect(projectSource(SOURCE_CONTENT)).toBe(false);
+      expect(visible).not.toContain(SOURCE_ID);
+    } finally {
+      unsubscribe();
+    }
+    expect(wholeLandingDraft(SOURCE_ID)).toBeUndefined();
+    expect(localStorage.getItem(handoffKey)).toBe(sendingSnapshot);
+  });
+
+  it("holds the acceptance and the source while the retirement key cannot be written, then consumes both once it can", async () => {
+    const witness = installSource(SOURCE_CONTENT);
+    registerSourceHandoff(witness);
+
+    const handle = buildHandle(false);
+    handles.push(handle);
+    markSnapshotLoadedAndActable(handle, false);
+    handle.store.setState({ acceptedActions: { "cai-1": acceptedSend() } });
+    const realSetItem = Storage.prototype.setItem.bind(window.localStorage);
+    const blocked = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (isLandingDraftRetirementKey(key)) throw new Error("quota");
+        realSetItem(key, value);
+      });
+
+    mountDriver(handle, () => false);
+
+    // The durable obligation could not be written: nothing is consumed.
+    expect(
+      Object.keys(useInitialChatHandoffStore.getState().handoffs),
+    ).toHaveLength(1);
+    expect(handle.store.getState().acceptedActions["cai-1"]).toBeDefined();
+    expect(wholeLandingDraft(SOURCE_ID)?.id).toBe(SOURCE_ID);
+
+    blocked.mockRestore();
+    act(() => {
+      handle.store.setState({ acceptedActions: { "cai-1": acceptedSend() } });
+    });
+
+    await waitFor(() =>
+      expect(
+        Object.keys(useInitialChatHandoffStore.getState().handoffs),
+      ).toHaveLength(0),
+    );
+    expect(wholeLandingDraft(SOURCE_ID)).toBeUndefined();
+    expect(projectSource(SOURCE_CONTENT)).toBe(false);
+    expect(handle.store.getState().acceptedActions["cai-1"]).toBeUndefined();
   });
 });

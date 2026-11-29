@@ -1,9 +1,32 @@
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act, cleanup, render, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  POOL_HOST_ID,
+  poolHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import * as poolRouting from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
+import { setMobileApp } from "@/lib/mobile-app";
+import * as hostRuntime from "@/lib/host/runtime";
+import { StoppedSandboxSendReceiptStrip } from "@/components/sandboxes/stopped-sandbox-send-receipts";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -30,11 +53,18 @@ import {
   useNewConversationReturnedSandbox,
 } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import {
+  pendingSandboxRecoveryDraftId,
   recoverPendingSandboxSendsAfterTaskLoss,
+  resumePendingSandboxMessageReturn,
   returnPendingSandboxSendOnItsSandbox,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
-import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  MESSAGE_CONTENT,
+  pendingSend,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useStoppedSandboxSendReceiptStore } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
   openSandboxDetails,
@@ -398,6 +428,25 @@ describe("<EpicSessionLifecycleBridge />", () => {
       act(() => resetAuth("signed-in", email, userId));
     }
 
+    async function reloadAcceptedCreate(): Promise<void> {
+      switchTo("bob@example.com", "user-bob");
+      switchTo("alice@example.com", "user-alice");
+      const storage = window.localStorage;
+      const saved = Array.from({ length: storage.length }, (_, index) => {
+        const key = storage.key(index) ?? "";
+        return [key, storage.getItem(key) ?? ""] as const;
+      });
+      useStagedSandboxStore.setState({ bySurface: {} });
+      storage.clear();
+      for (const [key, value] of saved) storage.setItem(key, value);
+      await useStagedSandboxStore.persist.rehydrate();
+      expect(readStagedSandbox(PENDING)).toMatchObject({
+        phase: "creating",
+        target: NEW_TARGET,
+        clientRequestId: "accepted-create",
+      });
+    }
+
     beforeEach(() => {
       Object.defineProperty(navigator, "locks", {
         configurable: true,
@@ -423,6 +472,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
       acceptedCreate();
       const owner = holdPendingSandboxSendOwnership(SEND_ID);
       try {
+        setMobileApp(true);
         expect(await owner.ready).toBe(true);
         render(
           <EpicSessionLifecycleBridge>
@@ -430,25 +480,10 @@ describe("<EpicSessionLifecycleBridge />", () => {
           </EpicSessionLifecycleBridge>,
         );
 
-        switchTo("bob@example.com", "user-bob");
-        switchTo("alice@example.com", "user-alice");
-        // A reload: the window's memory is gone, storage is read back.
-        const storage = window.localStorage;
-        const saved = Array.from({ length: storage.length }, (_, index) => {
-          const key = storage.key(index) ?? "";
-          return [key, storage.getItem(key) ?? ""] as const;
-        });
-        useStagedSandboxStore.setState({ bySurface: {} });
-        storage.clear();
-        for (const [key, value] of saved) storage.setItem(key, value);
-        await useStagedSandboxStore.persist.rehydrate();
-
-        expect(readStagedSandbox(PENDING)).toMatchObject({
-          phase: "creating",
-          target: NEW_TARGET,
-          clientRequestId: "accepted-create",
-        });
-        expect(returnPendingSandboxSendOnItsSandbox(SEND_ID).kind).toBe("task");
+        await reloadAcceptedCreate();
+        expect(
+          returnPendingSandboxSendOnItsSandbox(SEND_ID, undefined).kind,
+        ).toBe("task");
         expect(
           useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
             ?.returnedSandbox,
@@ -458,6 +493,104 @@ describe("<EpicSessionLifecycleBridge />", () => {
         });
       } finally {
         owner.release();
+        setMobileApp(false);
+      }
+    });
+
+    it("saves one whole draft without the device's create key after the same reload in a browser", async () => {
+      const pool = poolHostDirectoryEntry("wss://pool.example.test");
+      const plan = poolRouting.createHostRpcTierPlan(pool);
+      const messenger = new MockHostMessenger({
+        registry: hostRpcRegistry,
+        handlers: {
+          "drafts.mutateWhole": ({ draftId }) => ({
+            kind: "saved" as const,
+            draftId,
+            outcome: "written" as const,
+          }),
+        },
+        requestId: () => "save-whole",
+      });
+      const client = new HostClient({
+        registry: hostRpcRegistry,
+        messenger,
+        invalidator: { invalidateHostScope: () => undefined },
+        findHostById: (id) => (id === POOL_HOST_ID ? pool : null),
+        routing: {
+          plan,
+          selectedHostId: () => null,
+          serving: () => poolRouting.NO_SERVING_PEER_DECISION,
+        },
+      });
+      client.setRequestContext(
+        createRequestContextFixture({ origin: "renderer" }),
+      );
+      const runtime = vi
+        .spyOn(hostRuntime, "getAppHostClientSnapshot")
+        .mockReturnValue(client);
+      const routing = vi
+        .spyOn(poolRouting, "readProcessHostRpcTierPlan")
+        .mockReturnValue(plan);
+      const query = new QueryClient();
+      acceptedCreate();
+      const owner = holdPendingSandboxSendOwnership(SEND_ID);
+      try {
+        expect(await owner.ready).toBe(true);
+        render(
+          <QueryClientProvider client={query}>
+            <EpicSessionLifecycleBridge>
+              <StoppedSandboxSendReceiptStrip epicId="epic-1" tabId="tab-1" />
+            </EpicSessionLifecycleBridge>
+          </QueryClientProvider>,
+        );
+        await reloadAcceptedCreate();
+        recordNegotiatedHostManifest(POOL_HOST_ID, {
+          "drafts.mutateWhole": { major: 1, minor: 0 },
+        });
+        const draftId = pendingSandboxRecoveryDraftId(SEND_ID);
+        await act(async () => {
+          returnPendingSandboxSendOnItsSandbox(SEND_ID, { kind: "cancelled" });
+          expect(await resumePendingSandboxMessageReturn(SEND_ID)).toEqual({
+            kind: "landing-draft",
+            draftId,
+          });
+        });
+        expect(
+          await screen.findByText(
+            "Your message wasn't sent; it's saved in your drafts.",
+          ),
+        ).toBeDefined();
+        expect(
+          screen.getByRole("button", { name: "Open draft" }),
+        ).toBeDefined();
+        expect(useLandingDraftStore.getState().drafts).toMatchObject([
+          {
+            id: draftId,
+            content: MESSAGE_CONTENT,
+            returnedSandbox: null,
+            closed: true,
+          },
+        ]);
+        expect(
+          useNewConversationModalStore.getState().draftPatchesByEpicId[
+            "epic-1"
+          ],
+        ).toBeUndefined();
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+        const save = messenger.calls.find(
+          (call) => call.method === "drafts.mutateWhole",
+        );
+        expect(save?.params).toMatchObject({ kind: "save", draftId });
+        expect(JSON.stringify(save?.params)).not.toContain("accepted-create");
+      } finally {
+        owner.release();
+        cleanup();
+        query.clear();
+        routing.mockRestore();
+        runtime.mockRestore();
+        resetNegotiatedManifests();
+        useLandingDraftStore.setState({ drafts: [] });
+        useStoppedSandboxSendReceiptStore.setState({ receipts: {} });
       }
     });
 

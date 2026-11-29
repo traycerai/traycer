@@ -25,7 +25,8 @@ import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
-import { pendingSend } from "./pending-send-fixtures";
+import { setMobileApp } from "@/lib/mobile-app";
+import { MESSAGE_CONTENT, pendingSend } from "./pending-send-fixtures";
 
 const CHAT_ID = "chat-1";
 const SEND_ID = "send-1";
@@ -78,6 +79,7 @@ async function owned(): Promise<() => void> {
 }
 
 beforeEach(() => {
+  setMobileApp(true);
   localStorage.clear();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   usePendingSandboxSendStore.setState({ sends: {} });
@@ -106,6 +108,27 @@ beforeEach(() => {
     pendingSend({
       id: SEND_ID,
       request: { kind: "message", chatId: CHAT_ID },
+      content: {
+        ...MESSAGE_CONTENT,
+        content: [
+          ...(MESSAGE_CONTENT.content ?? []),
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "fileAttachment",
+                attrs: {
+                  id: "file-1",
+                  hash: "f".repeat(64),
+                  fileName: "notes.txt",
+                  mediaType: "text/plain",
+                  size: 3,
+                },
+              },
+            ],
+          },
+        ],
+      },
     }),
   );
   const staged = useStagedSandboxStore.getState();
@@ -117,6 +140,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setMobileApp(false);
   vi.restoreAllMocks();
   if (originalLocks === undefined) {
     Reflect.deleteProperty(navigator, "locks");
@@ -130,7 +154,7 @@ it("keeps the pending message and its return through a reload when its draft can
   const allowWrites = refuseLandingDraftWrites();
   try {
     await expect(
-      returnPendingSandboxMessage(SEND_ID, false, true),
+      returnPendingSandboxMessage(SEND_ID, false, true, undefined),
     ).rejects.toThrow("No room");
   } finally {
     allowWrites();
@@ -143,10 +167,13 @@ it("keeps the pending message and its return through a reload when its draft can
   // return it began.
   expect(useLandingDraftStore.getState().drafts).toEqual([]);
   const kept = usePendingSandboxSendStore.getState().sends[SEND_ID];
-  expect(kept.returnRequested).toEqual({
-    saveInDrafts: true,
+  expect(kept.returnRequested).toMatchObject({
+    saveInDrafts: false,
+    savedLocally: true,
     destination: { target: CHAT_SANDBOX, clientRequestId: null },
   });
+
+  useComposerDraftStore.getState().clearDraft(CHAT_ID);
 
   // Its replay saves the draft, on the chat's sandbox, and only then ends it.
   const replayRelease = await owned();

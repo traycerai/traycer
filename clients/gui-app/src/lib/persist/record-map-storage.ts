@@ -37,12 +37,26 @@ function parseSnapshot(value: string | null, field: string): RecordMapSnapshot {
   };
 }
 
+type PrepareRecordWrite = (
+  id: string,
+  observed: string | null,
+  stored: string,
+  replacement: string,
+) => string | null;
+
 /**
  * Persist a map by record, writing only this window's changes. Replacing a
  * whole map from a stale window must not erase another window's new records.
  * Tombstones fence late writes and simultaneous legacy-snapshot migrations.
  */
-export function createRecordMapStorage(field: string): RecordMapStorage {
+export function createRecordMapStorage(
+  options:
+    | string
+    | { readonly field: string; readonly prepareWrite: PrepareRecordWrite },
+): RecordMapStorage {
+  const field = typeof options === "string" ? options : options.field;
+  const prepareWrite =
+    typeof options === "string" ? undefined : options.prepareWrite;
   let observed = new Map<string, string>();
   return {
     getItem: (name) => {
@@ -102,15 +116,28 @@ export function createRecordMapStorage(field: string): RecordMapStorage {
         // A cancellation in another window wins over an old in-flight write.
         if (current === "null" || (observed.has(id) && current === null))
           continue;
-        localStorage.setItem(key, record);
+        const prepared =
+          prepareWrite === undefined || current === null
+            ? record
+            : prepareWrite(id, observed.get(id) ?? null, current, record);
+        if (prepared === null) continue;
+        localStorage.setItem(key, prepared);
+        observed.set(id, record);
       }
-      for (const id of observed.keys()) {
+      for (const [id, previous] of observed) {
+        if (next.has(id)) continue;
         const key = recordMapStorageKey(name, id);
-        if (!next.has(id) && localStorage.getItem(key) !== null) {
-          localStorage.setItem(key, "null");
-        }
+        const current = localStorage.getItem(key);
+        if (current === null) continue;
+        const prepared =
+          prepareWrite === undefined
+            ? "null"
+            : prepareWrite(id, previous, current, "null");
+        if (prepared === null) continue;
+        localStorage.setItem(key, prepared);
+        observed.delete(id);
       }
-      observed = next;
+      if (prepareWrite === undefined) observed = next;
       localStorage.setItem(
         name,
         JSON.stringify({

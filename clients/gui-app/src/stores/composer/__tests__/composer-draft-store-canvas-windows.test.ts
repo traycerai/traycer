@@ -1,10 +1,16 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   browserAnnotationRecordSchema,
   canvasAnnotationRecordSchema,
 } from "@traycer/protocol/persistence/epic/schemas";
-import { useComposerDraftStore } from "../composer-draft-store";
+import { setMobileApp } from "@/lib/mobile-app";
+import { composerCanvasAnnotationsKey } from "@/lib/persist";
+import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
+import {
+  installReturnedComposerDraft,
+  useComposerDraftStore,
+} from "../composer-draft-store";
 import { persistedCanvasAnnotationImageHashes } from "../composer-canvas-persistence";
 
 const STORAGE_KEY = "traycer-gui-app:composer-drafts";
@@ -91,13 +97,47 @@ function annotationIds(): readonly string[] {
   ).map((record) => record.annotationId);
 }
 
+function storageEntries(
+  storage: Storage,
+): ReadonlyArray<readonly [string, string]> {
+  const entries: Array<readonly [string, string]> = [];
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index);
+    const value = key === null ? null : storage.getItem(key);
+    if (key !== null && value !== null) entries.push([key, value]);
+  }
+  return entries;
+}
+
+/**
+ * A restart of the installed app or of a web tab: no shell window identity,
+ * memory emptied, then the store rehydrates from whatever storage survived.
+ * `keepSession: false` is a brand-new tab, which has no session storage.
+ */
+async function restart(keepSession: boolean): Promise<void> {
+  const local = storageEntries(window.localStorage);
+  const session = keepSession ? storageEntries(window.sessionStorage) : [];
+  useComposerDraftStore.setState({
+    drafts: {},
+    pendingSubmittedDraftDeletes: {},
+  });
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  for (const [key, value] of local) window.localStorage.setItem(key, value);
+  for (const [key, value] of session) window.sessionStorage.setItem(key, value);
+  await useComposerDraftStore.persist.rehydrate();
+}
+
 beforeEach(() => {
   window.localStorage.clear();
+  window.sessionStorage.clear();
 });
 
 afterEach(() => {
   Reflect.deleteProperty(globalThis, "runnerHost");
+  setMobileApp(false);
   window.localStorage.clear();
+  window.sessionStorage.clear();
   useComposerDraftStore.setState({
     drafts: {},
     pendingSubmittedDraftDeletes: {},
@@ -194,5 +234,156 @@ describe("canvas annotations in the shared composer drafts", () => {
     await relaunchAs("window-a");
 
     expect(annotationIds()).toEqual(["browser-ann"]);
+  });
+});
+
+describe("canvas annotations without a native window identity", () => {
+  const MOBILE_KEY = composerCanvasAnnotationsKey("mobile");
+  const SESSION_KEY = composerCanvasAnnotationsKey("session");
+
+  function persistedDraftRow(): Record<string, unknown> {
+    const raw = window.localStorage.getItem(STORAGE_KEY) ?? "{}";
+    const parsed: unknown = JSON.parse(raw);
+    const state =
+      typeof parsed === "object" && parsed !== null && "state" in parsed
+        ? parsed.state
+        : null;
+    const drafts =
+      typeof state === "object" && state !== null && "drafts" in state
+        ? state.drafts
+        : null;
+    const row =
+      typeof drafts === "object" && drafts !== null && CHAT_ID in drafts
+        ? drafts[CHAT_ID]
+        : null;
+    return typeof row === "object" && row !== null ? { ...row } : {};
+  }
+
+  it("the installed phone app keeps a canvas card and its crop in the composer draft across a restart", async () => {
+    setMobileApp(true);
+    const store = useComposerDraftStore.getState();
+    store.setSnapshot(CHAT_ID, TYPED, null);
+    store.addBrowserAnnotation(CHAT_ID, {
+      ...CANVAS,
+      imageFileName: "canvas-selection.png",
+      imageHash: "crop-of-phone",
+    });
+
+    const shared = window.localStorage.getItem(STORAGE_KEY) ?? "";
+    expect(shared).toContain("canvas-ann");
+    expect(window.localStorage.getItem(MOBILE_KEY)).toBeNull();
+    expect(window.sessionStorage.getItem(SESSION_KEY)).toBeNull();
+
+    setMobileApp(false);
+    await restart(false);
+    setMobileApp(true);
+    expect(annotationIds()).toEqual(["canvas-ann"]);
+    expect(landingLiveImageRootHashes()).toContain("crop-of-phone");
+  });
+
+  it("a returned task draft persists its cards and receipt, and restart does not restore a card the person removed", async () => {
+    setMobileApp(true);
+
+    const initialRevision =
+      useComposerDraftStore.getState().drafts[CHAT_ID]?.revision ?? 0;
+    const installed = installReturnedComposerDraft(
+      CHAT_ID,
+      TYPED,
+      { id: "send-1", records: [CANVAS, BROWSER] },
+      (id) => id === "send-1",
+    );
+    expect(installed).toEqual({
+      kind: "applied",
+      revision: initialRevision + 1,
+    });
+    const row = persistedDraftRow();
+    expect(row.returnedSendId).toBe("send-1");
+    expect(JSON.stringify(row.content)).toContain("draft");
+    expect(JSON.stringify(row.browserAnnotations)).toContain("canvas-ann");
+    expect(JSON.stringify(row.browserAnnotations)).toContain("browser-ann");
+    expect(window.localStorage.getItem(MOBILE_KEY)).toBeNull();
+    expect(annotationIds()).toEqual(["canvas-ann", "browser-ann"]);
+
+    useComposerDraftStore
+      .getState()
+      .removeBrowserAnnotation(CHAT_ID, "canvas-ann");
+    expect(annotationIds()).toEqual(["browser-ann"]);
+
+    await restart(false);
+    expect(annotationIds()).toEqual(["browser-ann"]);
+    expect(
+      useComposerDraftStore.getState().drafts[CHAT_ID]?.returnedSendId,
+    ).toBe("send-1");
+
+    // The person typed more before the pending record was retired; the
+    // replay of the same return changes nothing.
+    useComposerDraftStore.getState().setSnapshot(CHAT_ID, EDITED, null);
+    const editedRevision =
+      useComposerDraftStore.getState().drafts[CHAT_ID]?.revision;
+    const replayed = installReturnedComposerDraft(
+      CHAT_ID,
+      TYPED,
+      { id: "send-1", records: [CANVAS, BROWSER] },
+      (id) => id === "send-1",
+    );
+    expect(replayed).toEqual({ kind: "applied", revision: editedRevision });
+    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
+      EDITED,
+    );
+    expect(annotationIds()).toEqual(["browser-ann"]);
+  });
+
+  it("does not acknowledge a desktop return when its Canvas write is refused", async () => {
+    runAsWindow("returning-window");
+    const sidecar = composerCanvasAnnotationsKey("returning-window");
+    const realSetItem = Storage.prototype.setItem.bind(window.localStorage);
+    const refused = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (key === sidecar) throw new Error("storage unavailable");
+        realSetItem(key, value);
+      });
+    try {
+      expect(
+        installReturnedComposerDraft(
+          CHAT_ID,
+          TYPED,
+          { id: "send-1", records: [CANVAS] },
+          () => true,
+        ),
+      ).toEqual({ kind: "storage-failed" });
+      expect(persistedDraftRow().returnedSendId).toBe("send-1");
+      expect(window.localStorage.getItem(sidecar)).toBeNull();
+    } finally {
+      refused.mockRestore();
+    }
+    await relaunchAs("returning-window");
+    expect(
+      installReturnedComposerDraft(
+        CHAT_ID,
+        TYPED,
+        { id: "send-1", records: [CANVAS] },
+        () => true,
+      ),
+    ).toEqual({ kind: "storage-failed" });
+    expect(annotationIds()).toEqual([]);
+  });
+
+  it("an ordinary web tab keeps its card in session storage only, so a new tab does not see it", async () => {
+    const store = useComposerDraftStore.getState();
+    store.setSnapshot(CHAT_ID, TYPED, null);
+    store.addBrowserAnnotation(CHAT_ID, CANVAS);
+
+    expect(window.sessionStorage.getItem(SESSION_KEY)).toContain("canvas-ann");
+    expect(window.localStorage.getItem(MOBILE_KEY)).toBeNull();
+    expect(JSON.stringify(storageEntries(window.localStorage))).not.toContain(
+      "canvas note",
+    );
+
+    await restart(true);
+    expect(annotationIds()).toEqual(["canvas-ann"]);
+
+    await restart(false);
+    expect(annotationIds()).toEqual([]);
   });
 });

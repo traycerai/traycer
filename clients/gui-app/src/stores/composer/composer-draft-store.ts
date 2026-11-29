@@ -1,3 +1,4 @@
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -22,6 +23,11 @@ import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budge
 import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
+import { isMobileApp } from "@/lib/mobile-app";
+import {
+  pendingSandboxSendStillStored,
+  type PendingReturnBoxWrite,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
   persistWindowCanvasAnnotations,
   readWindowCanvasAnnotations,
@@ -37,6 +43,7 @@ export interface DraftState {
   readonly content: JsonContent;
   readonly selection: DraftSelection | null;
   readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
+  readonly returnedSendId?: string;
   /**
    * Bumped only when the draft is replaced from outside the editor
    * (queue-edit restore, failed-send handoff, submit-clear). The composer
@@ -379,6 +386,17 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         });
       },
       removeBrowserAnnotation: (chatId, annotationId) => {
+        const records = get().drafts[chatId]?.browserAnnotations;
+        if (
+          !isMobileApp() &&
+          records?.some(
+            (record) =>
+              record.annotationId === annotationId &&
+              record.source.kind === "canvas",
+          ) &&
+          composerReturnStillPending(chatId)
+        )
+          return;
         set((state) => {
           const current = ensureDraft(state.drafts, chatId);
           const next = current.browserAnnotations.filter(
@@ -418,6 +436,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         });
       },
       clearDraft: (chatId) => {
+        if (composerReturnStillPending(chatId)) return;
         // Sidecar first, document second: `replaceDraft` is the broadcast
         // (resetEpoch bump + host notify), and the sidecar wipe must already
         // be in the state that broadcast is observed against.
@@ -589,10 +608,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       // `stripBase64ImageNodesWithSelection` for why it is dropped rather than
       // rebased.
       partialize: (state) => {
-        // The shared draft bucket never carries canvas evidence. Native
-        // windows retain their own sidecars separately, including across reload.
-        persistWindowCanvasAnnotations(state.drafts);
+        const mobile = isMobileApp();
+        if (!mobile) persistWindowCanvasAnnotations(state.drafts);
         return {
+          ...(mobile ? { mobileCanvasInDraft: true } : {}),
           pendingSubmittedDraftDeletes: state.pendingSubmittedDraftDeletes,
           drafts: Object.fromEntries(
             Object.entries(state.drafts).map(([chatId, draft]) => [
@@ -601,9 +620,11 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
                 ? draft
                 : {
                     ...draft,
-                    browserAnnotations: draft.browserAnnotations.filter(
-                      (record) => record.source.kind === "browser",
-                    ),
+                    browserAnnotations: mobile
+                      ? draft.browserAnnotations
+                      : draft.browserAnnotations.filter(
+                          (record) => record.source.kind === "browser",
+                        ),
                     ...stripBase64ImageNodesWithSelection(
                       draft.content,
                       draft.selection,
@@ -617,7 +638,11 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       // before an `onFinishHydration` subscriber can be registered. Normalize
       // at the merge boundary so legacy revisions are safe on initial import.
       merge: (persistedState, currentState) => {
-        const windowAnnotations = readWindowCanvasAnnotations();
+        // Persist rehydrates before the native shell sets the product flag.
+        const mobile =
+          isRecord(persistedState) &&
+          persistedState.mobileCanvasInDraft === true;
+        const windowAnnotations = readWindowCanvasAnnotations(mobile);
         if (
           !hasDraftMap(persistedState) &&
           Object.keys(windowAnnotations).length === 0
@@ -626,7 +651,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         const savedDrafts = hasDraftMap(persistedState)
           ? persistedState.drafts
           : {};
-        const drafts = parsePersistedComposerDrafts(savedDrafts);
+        const drafts = parsePersistedComposerDrafts(savedDrafts, mobile);
         for (const [chatId, annotations] of Object.entries(windowAnnotations)) {
           if (annotations === undefined || annotations.length === 0) continue;
           const draft = drafts[chatId] ?? EMPTY_COMPOSER_DRAFT;
@@ -666,51 +691,71 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
 
 function parsePersistedComposerDrafts(
   savedDrafts: Record<string, unknown>,
+  mobile: boolean,
 ): Partial<Record<string, DraftState>> {
   const drafts: Partial<Record<string, DraftState>> = {};
   for (const [taskId, value] of Object.entries(savedDrafts)) {
-    if (!isRecord(value)) continue;
-    if (!isJsonContent(value.content, 0)) continue;
-    if (value.selection !== null && !isDraftSelection(value.selection)) {
-      continue;
-    }
-    drafts[taskId] = {
-      content: value.content,
-      selection: value.selection,
-      browserAnnotations: parseBrowserAnnotationRecords(
-        value.browserAnnotations,
-      ).filter((record) => record.source.kind === "browser"),
-      resetEpoch: normalizedLegacyResetEpoch(value) + 1,
-      revision: normalizedLegacyRevision(value),
-      // Deterministic, not minted: this merged state is not persisted
-      // back by the hydration itself, so a second window hydrating the
-      // same legacy draft must arrive at the same id or both would
-      // publish. Only an ABSENT field is legacy - an explicit null is
-      // `detachSubmittedDraft`'s "mint fresh on the next edit", and
-      // re-deriving the old id here would publish new content under a
-      // row being tombstoned. An explicit id in the retired prefixed
-      // form IS persisted (the next edit or ACK writes the whole row),
-      // so it is mapped forward here to the id the host re-keyed its
-      // row to; left as is, the row would reject that document as
-      // foreign and re-send the long id.
-      draftId:
-        "draftId" in value
-          ? migratedNullableId(normalizedDraftId(value))
-          : legacyComposerDraftId(taskId),
-      hostRevision: normalizedNonNegative(value.hostRevision),
-      targetEpicId: normalizedNullableId(value.targetEpicId),
-      lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
-      generation: 1,
-      syncedGeneration: 0,
-      ownerHostId: normalizedNullableId(value.ownerHostId),
-      origin: normalizedOrigin(value.origin),
-      supersedes: migratedNullableId(normalizedNullableId(value.supersedes)),
-      publication: null,
-      chatTitle: normalizedTitle(value.chatTitle),
-      epicTitle: normalizedTitle(value.epicTitle),
-    };
+    const draft = parsePersistedComposerDraft(taskId, value, mobile);
+    if (draft !== undefined) drafts[taskId] = draft;
   }
   return drafts;
+}
+
+function parsePersistedComposerDraft(
+  taskId: string,
+  value: unknown,
+  mobile: boolean,
+): DraftState | undefined {
+  if (!isRecord(value)) return undefined;
+  if (!isJsonContent(value.content, 0)) return undefined;
+  if (value.selection !== null && !isDraftSelection(value.selection)) {
+    return undefined;
+  }
+  return {
+    content: value.content,
+    selection: value.selection,
+    browserAnnotations: parseBrowserAnnotationRecords(
+      value.browserAnnotations,
+    ).filter((record) => mobile || record.source.kind === "browser"),
+    ...(typeof value.returnedSendId === "string"
+      ? { returnedSendId: value.returnedSendId }
+      : {}),
+    resetEpoch: normalizedLegacyResetEpoch(value) + 1,
+    revision: normalizedLegacyRevision(value),
+    // Deterministic, not minted: this merged state is not persisted
+    // back by the hydration itself, so a second window hydrating the
+    // same legacy draft must arrive at the same id or both would
+    // publish. Only an ABSENT field is legacy - an explicit null is
+    // `detachSubmittedDraft`'s "mint fresh on the next edit", and
+    // re-deriving the old id here would publish new content under a
+    // row being tombstoned. An explicit id in the retired prefixed
+    // form IS persisted (the next edit or ACK writes the whole row),
+    // so it is mapped forward here to the id the host re-keyed its
+    // row to; left as is, the row would reject that document as
+    // foreign and re-send the long id.
+    draftId:
+      "draftId" in value
+        ? migratedNullableId(normalizedDraftId(value))
+        : legacyComposerDraftId(taskId),
+    hostRevision: normalizedNonNegative(value.hostRevision),
+    targetEpicId: normalizedNullableId(value.targetEpicId),
+    lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
+    generation: 1,
+    syncedGeneration: 0,
+    ownerHostId: normalizedNullableId(value.ownerHostId),
+    origin: normalizedOrigin(value.origin),
+    supersedes: migratedNullableId(normalizedNullableId(value.supersedes)),
+    publication: null,
+    chatTitle: normalizedTitle(value.chatTitle),
+    epicTitle: normalizedTitle(value.epicTitle),
+  };
+}
+
+function composerBoxOccupied(draft: DraftState | undefined): boolean {
+  return (
+    draft !== undefined &&
+    (contentIsSubmittable(draft.content) || draft.browserAnnotations.length > 0)
+  );
 }
 
 function normalizedLegacyResetEpoch(rawDraft: Record<string, unknown>): number {
@@ -747,6 +792,162 @@ export function readComposerDraftSnapshot(
   return ensureDraft(useComposerDraftStore.getState().drafts, chatId);
 }
 
+function readPersistedComposerBox(chatId: string): DraftState | undefined {
+  const raw: unknown = JSON.parse(
+    localStorage.getItem(persistKey(STORE_KEYS.composerDraft)) ?? "null",
+  );
+  if (raw !== null && (!isRecord(raw) || !hasDraftMap(raw.state)))
+    throw new Error("Invalid stored composer drafts");
+  const state = isRecord(raw) && hasDraftMap(raw.state) ? raw.state : null;
+  const stored = state?.drafts[chatId];
+  const saved = parsePersistedComposerDraft(chatId, stored, true);
+  if (stored !== undefined && saved === undefined)
+    throw new Error("Invalid stored composer draft");
+  const canvas = readWindowCanvasAnnotations(
+    state?.mobileCanvasInDraft === true,
+  )[chatId];
+  return canvas?.length
+    ? {
+        ...(saved ?? EMPTY_COMPOSER_DRAFT),
+        browserAnnotations: [...(saved?.browserAnnotations ?? []), ...canvas],
+      }
+    : saved;
+}
+
+export function composerReturnStillPending(chatId: string): boolean {
+  const current =
+    useComposerDraftStore.getState().drafts[chatId]?.returnedSendId;
+  if (current !== undefined && pendingSandboxSendStillStored(current))
+    return true;
+  try {
+    const stored = readPersistedComposerBox(chatId)?.returnedSendId;
+    return stored !== undefined && pendingSandboxSendStillStored(stored);
+  } catch {
+    return current !== undefined;
+  }
+}
+
+interface ReturnedComposerDraft {
+  readonly id: string;
+  readonly records: ReadonlyArray<BrowserAnnotationRecord>;
+  readonly admitsBox?: boolean;
+  readonly write?: PendingReturnBoxWrite;
+}
+
+type ComposerReturnInstall =
+  | { readonly kind: "applied"; readonly revision: number }
+  | { readonly kind: "occupied" }
+  | { readonly kind: "storage-failed" };
+
+function hasReturnedComposerCards(
+  saved: DraftState,
+  records: ReadonlyArray<BrowserAnnotationRecord>,
+): boolean {
+  return records.every((record) =>
+    saved.browserAnnotations.some(
+      (stored) =>
+        stored.annotationId === record.annotationId &&
+        stored.imageHash === record.imageHash &&
+        stored.source.kind === record.source.kind,
+    ),
+  );
+}
+
+/** The returned text, cards and receipt share the phone's composer write. */
+export function installReturnedComposerDraft(
+  chatId: string,
+  content: JsonContent,
+  returned: ReturnedComposerDraft,
+  returnStillPending: (id: string) => boolean,
+): ComposerReturnInstall {
+  let saved: DraftState | undefined;
+  try {
+    saved = readPersistedComposerBox(chatId);
+    if (saved?.returnedSendId === returned.id) {
+      // On desktop a committed box does not prove its separate Canvas write.
+      const sidecar = isMobileApp()
+        ? []
+        : returned.records.filter((record) => record.source.kind === "canvas");
+      return hasReturnedComposerCards(saved, sidecar)
+        ? { kind: "applied", revision: saved.revision }
+        : { kind: "storage-failed" };
+    }
+    if (returned.write?.replayOnly) return { kind: "storage-failed" };
+    if (returned.admitsBox === false) return { kind: "occupied" };
+    if (
+      saved?.returnedSendId !== undefined &&
+      returnStillPending(saved.returnedSendId)
+    )
+      return { kind: "storage-failed" };
+    if (composerBoxOccupied(saved)) return { kind: "occupied" };
+  } catch {
+    return { kind: "storage-failed" };
+  }
+  if (composerBoxOccupied(useComposerDraftStore.getState().drafts[chatId]))
+    return { kind: "occupied" };
+  return commitReturnedComposerDraft(chatId, content, returned, saved);
+}
+
+function commitReturnedComposerDraft(
+  chatId: string,
+  content: JsonContent,
+  returned: ReturnedComposerDraft,
+  saved: DraftState | undefined,
+): ComposerReturnInstall {
+  if (returned.write?.begin() === false) return { kind: "storage-failed" };
+  const { drafts } = useComposerDraftStore.getState();
+  const current = ensureDraft(drafts, chatId);
+  let draftId: string;
+  try {
+    draftId = touchLocalComposerDraft(chatId, {
+      content,
+      selection: null,
+      bumpRevision: true,
+      bumpResetEpoch: true,
+      returned: {
+        id: returned.id,
+        records: mergeBrowserAnnotationRecords(
+          current.browserAnnotations,
+          returned.records,
+        ),
+      },
+    });
+  } catch {
+    try {
+      if (
+        JSON.stringify(readPersistedComposerBox(chatId)) ===
+        JSON.stringify(saved)
+      ) {
+        try {
+          useComposerDraftStore.setState({ drafts });
+        } catch {
+          // The storage refusal can also refuse the unchanged snapshot.
+        }
+        returned.write?.refused();
+      }
+    } catch {
+      // Keep the pending write evidence if either copy is uncertain.
+    }
+    return { kind: "storage-failed" };
+  }
+  try {
+    const committed = readPersistedComposerBox(chatId);
+    if (
+      committed?.returnedSendId !== returned.id ||
+      JSON.stringify(committed.content) !==
+        JSON.stringify(
+          stripBase64ImageNodesWithSelection(content, null).content,
+        ) ||
+      !hasReturnedComposerCards(committed, returned.records)
+    )
+      return { kind: "storage-failed" };
+    notifyDraftLocalEdit(draftId);
+    return { kind: "applied", revision: committed.revision };
+  } catch {
+    return { kind: "storage-failed" };
+  }
+}
+
 function touchLocalComposerDraft(
   chatId: string,
   patch: {
@@ -754,6 +955,10 @@ function touchLocalComposerDraft(
     readonly selection: DraftSelection | null;
     readonly bumpRevision: boolean;
     readonly bumpResetEpoch: boolean;
+    readonly returned?: {
+      readonly id: string;
+      readonly records: ReadonlyArray<BrowserAnnotationRecord>;
+    };
   },
 ): string {
   let draftId = "";
@@ -765,6 +970,12 @@ function touchLocalComposerDraft(
         ...state.drafts,
         [chatId]: {
           ...current,
+          ...(patch.returned === undefined
+            ? {}
+            : {
+                returnedSendId: patch.returned.id,
+                browserAnnotations: patch.returned.records,
+              }),
           content: patch.content,
           selection: patch.selection,
           draftId,
@@ -902,6 +1113,12 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
   // the id it replaces.
   const before = ensureDraft(useComposerDraftStore.getState().drafts, chatId);
   if (
+    before.generation <= before.syncedGeneration &&
+    composerReturnStillPending(chatId) &&
+    JSON.stringify(before.content) !== JSON.stringify(document.portable.content)
+  )
+    return false;
+  if (
     before.draftId !== null &&
     before.draftId !== document.draftId &&
     document.supersedes !== before.draftId
@@ -975,7 +1192,7 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
 
 export function applyComposerHostDelete(draftId: string): void {
   const chatId = findComposerChatIdByDraftId(draftId);
-  if (chatId === null) return;
+  if (chatId === null || composerReturnStillPending(chatId)) return;
   useComposerDraftStore.setState((state) => {
     const current = ensureDraft(state.drafts, chatId);
     return {

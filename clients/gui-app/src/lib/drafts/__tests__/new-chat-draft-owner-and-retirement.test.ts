@@ -1,4 +1,9 @@
-import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
+import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  addNewConversationAnnotation,
+  readNewConversationAnnotations,
+} from "@/stores/epics/new-conversation-annotation-store";
 import { afterEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
@@ -59,6 +64,80 @@ function hostDocument(draftId: string, content: JsonContent): DraftDocument {
     },
   };
 }
+
+it.each([
+  {
+    name: "the same draft",
+    draftId: "original",
+    supersedes: null,
+    keeps: true,
+  },
+  {
+    name: "a proved remint",
+    draftId: "successor",
+    supersedes: "original",
+    keeps: true,
+  },
+  {
+    name: "another draft",
+    draftId: "unrelated",
+    supersedes: null,
+    keeps: false,
+  },
+])(
+  "keeps cards tied to $name after restart",
+  async ({ draftId, supersedes, keeps }) => {
+    const store = useNewConversationModalStore.getState();
+    store.resetForTests();
+    const content = typed("host draft text");
+    const card = canvasAnnotationRecordSchema.parse({
+      kind: "browser-annotation",
+      annotationId: "card-for-original",
+      source: {
+        kind: "canvas",
+        artifactId: "canvas-1",
+        artifactTitle: "Canvas",
+        boardPath: "boards/home.html",
+        canvasPage: null,
+      },
+      capturedAt: 1,
+      comment: "",
+      counts: { elements: 1, regions: 0, strokes: 0 },
+      elements: [],
+      imageFileName: null,
+      imageHash: null,
+    });
+    try {
+      expect(
+        applyNewChatHostDocument(
+          hostDocument("original", typed("original text")),
+        ),
+      ).toBe(true);
+      addNewConversationAnnotation(EPIC_ID, card);
+      expect(
+        applyNewChatHostDocument({
+          ...hostDocument(draftId, content),
+          supersedes,
+        }),
+      ).toBe(true);
+      const key = persistKey(STORE_KEYS.newConversationDraft);
+      const persisted = localStorage.getItem(key);
+      if (persisted === null) throw new Error("expected persisted task patch");
+      store.resetForTests();
+      localStorage.setItem(key, persisted);
+      await useNewConversationModalStore.persist.rehydrate();
+
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID],
+      ).toMatchObject({ draftId, content });
+      expect(readNewConversationAnnotations(EPIC_ID)).toEqual(
+        keeps ? [card] : [],
+      );
+    } finally {
+      store.resetForTests();
+    }
+  },
+);
 
 const LIVE_CLAUDE_SETTINGS: ChatRunSettings = {
   harnessId: "claude",
@@ -122,7 +201,7 @@ interface HostLog {
 function mountSession(log: HostLog) {
   return acquireDraftMirrorSession({
     hostId: HOST_ID,
-    client: withDraftTestRequestMethods({
+    client: {
       request: (method: string, params: unknown) => {
         if (method === "drafts.list") {
           return Promise.resolve({
@@ -143,7 +222,7 @@ function mountSession(log: HostLog) {
         }
         return Promise.reject(new Error(`unexpected ${String(method)}`));
       },
-    }) as never,
+    } as never,
     streamClient: fakeDraftStreamClient(),
     timing: { debounceMs: 0, maxWaitMs: 0 },
   });

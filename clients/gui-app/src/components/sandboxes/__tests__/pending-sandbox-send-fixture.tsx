@@ -10,7 +10,7 @@
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import { installLegendListTestClock } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -50,6 +50,7 @@ import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control"
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   SandboxCreateFetchResult,
   SandboxListFetchResult,
@@ -349,6 +350,13 @@ const mocks = vi.hoisted(() => ({
   hostAnswers: new Map<string, unknown>(),
   answerListeners: new Set<() => void>(),
   answerVersion: 0,
+  /**
+   * A mount uses the real create-chat mutations when this is set before it
+   * mounts. The choice is read once per hook instance and never changes.
+   */
+  realMutations: false,
+  /** Real clients by host id, for a case that drives a real transport. */
+  realClients: new Map<string, unknown>(),
   createChatCalls: [] as unknown[],
   createChatError: null as Error | null,
   createChatDeferred: null as Promise<CreateChatResponseV12> | null,
@@ -491,6 +499,8 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostDirectoryEntryForHostId: () => null,
   useHostClientForHostId: (hostId: string | null) => {
     if (hostId === null || mocks.nullClientHosts.has(hostId)) return null;
+    const real = mocks.realClients.get(hostId);
+    if (real !== undefined) return real;
     const known = clients.get(hostId);
     if (known !== undefined) return known;
     const created = {
@@ -528,14 +538,14 @@ vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
 
 vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
   useGuiHarnessesQueryForClient: (
-    client: FakeClient | null,
+    client: FakeClient | HostClient<HostRpcRegistry> | null,
     activity: { readonly enabled: boolean },
   ) => {
     useAnswerVersion();
     const answers =
       client === null || !activity.enabled
         ? undefined
-        : answersFor(client.hostId);
+        : answersFor(hostIdOf(client) ?? "");
     return {
       data:
         answers === undefined ? undefined : { harnesses: answers.harnesses },
@@ -548,18 +558,18 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
   // A cold read answers only while it is enabled AND subscribed, as the
   // host query's own does: an unsubscribed observer never fetches.
   useGuiHarnessModelsQueryForClient: (
-    client: FakeClient | null,
+    client: FakeClient | HostClient<HostRpcRegistry> | null,
     _harnessId: string,
     _workingDirectory: string | null,
     activity: { readonly enabled: boolean; readonly subscribed: boolean },
   ) => {
     useAnswerVersion();
     mocks.modelReads.push({
-      hostId: client === null ? null : client.hostId,
+      hostId: hostIdOf(client),
       enabled: activity.enabled,
       subscribed: activity.subscribed,
     });
-    const hostId = client === null ? null : client.hostId;
+    const hostId = hostIdOf(client);
     // The backend's answer now; a failed refresh keeps the previous data.
     const answer = (
       previous: ReadonlyArray<{ readonly slug: string }> | undefined,
@@ -605,14 +615,14 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
 
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersListForClient: (
-    client: FakeClient | null,
+    client: FakeClient | HostClient<HostRpcRegistry> | null,
     activity: { readonly enabled: boolean },
   ) => {
     useAnswerVersion();
     const answers =
       client === null || !activity.enabled
         ? undefined
-        : answersFor(client.hostId);
+        : answersFor(hostIdOf(client) ?? "");
     return {
       data: answers === undefined ? undefined : providersListData(answers),
       isError: false,
@@ -621,35 +631,32 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   },
 }));
 
-vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
-  useEpicCreateChatForHostClient: (client: FakeClient | null) => ({
-    mutateAsync: (input: CreateChatMutationInput) => {
-      mocks.wire.push("epic.createChat");
-      mocks.createChatCalls.push({
-        clientHostId: client === null ? null : client.hostId,
-        input,
-      });
-      if (mocks.createChatError !== null) {
-        return Promise.reject(mocks.createChatError);
-      }
-      if (mocks.createChatDeferred !== null) return mocks.createChatDeferred;
-      return Promise.resolve({
-        chatId: input.chatId,
-        initialTurnStarted: true,
-        ...(mocks.createChatRefusal === null
-          ? {}
-          : { refusal: mocks.createChatRefusal }),
-      });
-    },
-  }),
-  useEpicCreateChatForPendingSandbox: (
-    client: FakeClient | null,
-    _ownerUserId: string | null,
+/** The host a client addresses: a real client says so by method, a fake by field. */
+function hostIdOf(
+  client: FakeClient | HostClient<HostRpcRegistry> | null,
+): string | null {
+  if (client === null) return null;
+  return isRealHostClient(client) ? client.getActiveHostId() : client.hostId;
+}
+
+function isRealHostClient(
+  client: FakeClient | HostClient<HostRpcRegistry> | null,
+): client is HostClient<HostRpcRegistry> {
+  return client !== null && "getActiveHostId" in client;
+}
+
+vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/epic/use-epic-chat-mutations")
+    >();
+  const fakeCreate = (
+    client: FakeClient | HostClient<HostRpcRegistry> | null,
   ) => ({
     mutateAsync: (input: CreateChatMutationInput) => {
       mocks.wire.push("epic.createChat");
       mocks.createChatCalls.push({
-        clientHostId: client === null ? null : client.hostId,
+        clientHostId: hostIdOf(client),
         input,
       });
       if (mocks.createChatError !== null) {
@@ -664,8 +671,28 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
           : { refusal: mocks.createChatRefusal }),
       });
     },
-  }),
-}));
+  });
+  return {
+    ...actual,
+    useEpicCreateChatForHostClient: (
+      client: FakeClient | HostClient<HostRpcRegistry> | null,
+    ) => {
+      const real = useRef(mocks.realMutations).current;
+      return real && (client === null || isRealHostClient(client))
+        ? actual.useEpicCreateChatForHostClient(client)
+        : fakeCreate(client);
+    },
+    useEpicCreateChatForPendingSandbox: (
+      client: FakeClient | HostClient<HostRpcRegistry> | null,
+      ownerUserId: string | null,
+    ) => {
+      const real = useRef(mocks.realMutations).current;
+      return real && (client === null || isRealHostClient(client))
+        ? actual.useEpicCreateChatForPendingSandbox(client, ownerUserId)
+        : fakeCreate(client);
+    },
+  };
+});
 
 vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
   useEpicNestedFocusNavigation: () => vi.fn(),
@@ -1488,6 +1515,8 @@ beforeEach(() => {
   userSignedIn();
   useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
   mocks.hostAnswers.clear();
+  mocks.realMutations = false;
+  mocks.realClients.clear();
   mocks.createChatCalls.length = 0;
   mocks.createChatError = null;
   mocks.createChatDeferred = null;
@@ -1550,6 +1579,7 @@ beforeEach(() => {
     "epic.createChat": { major: 1, minor: 2 },
   });
   useStagedSandboxStore.setState({ bySurface: {} });
+  usePendingSandboxSendStore.persist.clearStorage();
   usePendingSandboxSendStore.setState({ sends: {} });
   useStoppedSandboxSendReceiptStore.setState({ receipts: {}, strips: {} });
   useInitialChatHandoffStore.getState().resetForTests();

@@ -1,0 +1,468 @@
+import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
+import { createHostCloudChatReadPort } from "@/lib/chats/cloud-chat-read-port";
+import { readCloudWholeDraftDigest } from "./cloud-draft-reader";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { ContextType } from "@traycer/protocol/common/json-content-serializer";
+import {
+  mentionPlainTextFromAttrs,
+  slashCommandLabelFromAttrs,
+} from "@traycer/protocol/common/composer-plain-text";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { spendScopeKeysEqual } from "@traycer/protocol/host/provider-profile-inheritance";
+import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
+import { validate as isUuid } from "uuid";
+import {
+  draftComposerHeadSchemaV11,
+  isHostPathMention,
+  projectDraftRunSettingsV11,
+  type DraftComposerHeadV11,
+  type DraftEnvironmentProfileBinding,
+  type DraftRunSettingsV11,
+} from "@traycer/protocol/persistence/draft/schemas";
+import {
+  DRAFT_HEAD_DIALECT,
+  DRAFT_HEAD_SCHEMA_VERSION_V11,
+} from "@traycer/protocol/persistence/draft/version";
+import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
+import { putImageBytesAtHash } from "@/lib/composer/landing-image-store";
+import { stringValue } from "@/lib/composer/tiptap-json-content";
+import {
+  currentDraftBlobOwnerId,
+  invalidateDraftBlobConfirmations,
+  putDraftBlobs,
+} from "@/lib/drafts/draft-blob-transport";
+import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
+import {
+  resolveDraftImageBytes,
+  type DraftImageByteTarget,
+} from "@/lib/drafts/resolve-draft-image-bytes";
+import { materializeInlineImages } from "@/lib/drafts/unrecorded-prompt-handoff";
+import { resolvePoolTierHostClient } from "@/lib/host/binding-host-client";
+import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
+import { getAppHostClientSnapshot } from "@/lib/host/runtime";
+import { readProviderProfiles } from "@/lib/commands/actions/resolve-cloned-chat-settings";
+import { queryClient } from "@/lib/query-client";
+import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
+import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
+import {
+  acceptedWholeDraftHead,
+  admitWholeDraftProjection,
+  pendingWholeDraftAcceptances,
+  recordWholeDraftAcceptance,
+  settleWholeDraftAcceptance,
+  wholeDraftMatchesAcceptance,
+} from "./landing-draft-retirement";
+import {
+  usePendingSandboxSendStore,
+  type PendingSandboxSend,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
+
+import {
+  selectInitialChatHandoff,
+  useInitialChatHandoffStore,
+  type InitialChatHandoffScope,
+} from "@/stores/epics/initial-chat-handoff-store";
+
+const freshRead = {
+  retry: false,
+  gcTime: 0,
+  staleTime: 0,
+  networkMode: "always",
+} as const;
+
+export function wholeDraftSaveClient() {
+  if (readProcessHostRpcTierPlan().pool === null) return null;
+  const client = getAppHostClientSnapshot();
+  if (
+    client === null ||
+    !authorizesCloudCapability(useAuthStore.getState().status) ||
+    !readNegotiatedMethodVersion(POOL_HOST_ID, "drafts.mutateWhole")
+  )
+    return null;
+  return resolvePoolTierHostClient(client);
+}
+
+export function wholeLandingDraft(draftId: string | null | undefined) {
+  if (draftId === null || draftId === undefined) return undefined;
+  draftRuntimeRegistry.flush(draftId);
+  const row = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === draftId);
+  return row?.wholeDraftAnnotations === undefined ? undefined : row;
+}
+
+export function wholeDraftSubmissionIsSuppressed(
+  draftId: string | undefined | null,
+): boolean {
+  const row = wholeLandingDraft(draftId);
+  const userId = currentDraftBlobOwnerId();
+  return (
+    row !== undefined &&
+    userId !== null &&
+    !admitWholeDraftProjection(row, userId)
+  );
+}
+
+/** The acceptance outlives the handoff map and suppresses only the submitted head. */
+export function retireSentWholeDraft(
+  draftId: string | undefined,
+  witness: string | undefined,
+  userId: string | null,
+  actionId: string | null,
+): boolean {
+  if (draftId === undefined || witness === undefined || userId === null)
+    return true;
+  if (
+    actionId === null ||
+    currentDraftBlobOwnerId() !== userId ||
+    !recordWholeDraftAcceptance({ draftId, userId, actionId, witness })
+  )
+    return false;
+  const row = wholeLandingDraft(draftId);
+  if (row !== undefined && wholeDraftMatchesAcceptance(row, witness)) {
+    draftRuntimeRegistry.close(draftId);
+    try {
+      useLandingDraftStore.setState((state) => ({
+        drafts: state.drafts.filter((draft) => draft.id !== draftId),
+        activeDraftId:
+          state.activeDraftId === draftId ? null : state.activeDraftId,
+      }));
+    } catch {
+      // Whole projections are volatile; their acceptance is already durable.
+    }
+  }
+  void flushAcceptedWholeDraftDeletes(draftId);
+  return true;
+}
+
+export async function flushAcceptedWholeDraftDeletes(
+  draftId: string | undefined,
+): Promise<void> {
+  const userId = currentDraftBlobOwnerId();
+  const client = wholeDraftSaveClient();
+  if (userId === null || client === null) return;
+  for (const proof of pendingWholeDraftAcceptances(userId, draftId)) {
+    const expectedHeadSha256 = acceptedWholeDraftHead(proof.witness);
+    if (expectedHeadSha256 === undefined) continue;
+    try {
+      await queryClient
+        .getMutationCache()
+        .build(queryClient, {
+          scope: { id: proof.key },
+          mutationFn: async () => {
+            if (
+              currentDraftBlobOwnerId() !== userId ||
+              !pendingWholeDraftAcceptances(userId, proof.draftId).some(
+                (pending) => pending.key === proof.key,
+              )
+            )
+              return;
+            if (!mayRetireAcceptedHead(proof.draftId, proof.witness)) return;
+            const { scopeId } = await client.request("drafts.list", {});
+            if (scopeId === null || scopeId === undefined) return;
+            const digest = await readCloudWholeDraftDigest({
+              identity: {
+                taskId: scopeId,
+                chatId: proof.draftId,
+                ownerUserId: userId,
+              },
+              port: createHostCloudChatReadPort(
+                client,
+                () =>
+                  currentDraftBlobOwnerId() === userId &&
+                  authorizesCloudCapability(useAuthStore.getState().status),
+              ),
+              sha256Hex: webCryptoSha256Hex,
+            });
+            if (
+              digest === null ||
+              currentDraftBlobOwnerId() !== userId ||
+              !mayRetireAcceptedHead(proof.draftId, proof.witness)
+            )
+              return;
+            if (digest !== expectedHeadSha256) {
+              settleWholeDraftAcceptance(proof, "settled");
+              return;
+            }
+            const result = await client.request("drafts.mutateWhole", {
+              kind: "delete",
+              draftId: proof.draftId,
+            });
+            if (result.kind === "deleted" && result.draftId === proof.draftId)
+              settleWholeDraftAcceptance(proof, "deleted");
+          },
+        })
+        .execute(undefined);
+    } catch {
+      // An unreadable or unconfirmed head leaves the witness for the next mirror read.
+    }
+  }
+}
+
+function mayRetireAcceptedHead(draftId: string, witness: string): boolean {
+  const current = wholeLandingDraft(draftId);
+  if (current !== undefined && !wholeDraftMatchesAcceptance(current, witness))
+    return false;
+  return !Object.values(usePendingSandboxSendStore.getState().sends).some(
+    (send) => send.returnRequested?.save?.draftId === draftId,
+  );
+}
+
+/** Only verified delivery can leave a retirement obligation for projection admission. */
+export function settleAcceptedWholeDraftHandoff(
+  scope: InitialChatHandoffScope,
+  chatId: string,
+): boolean {
+  const store = useInitialChatHandoffStore.getState();
+  const handoff = selectInitialChatHandoff(store, scope);
+  if (handoff?.chatId !== chatId) return true;
+  if (
+    retireSentWholeDraft(
+      handoff.sourceWholeDraftId,
+      handoff.sourceWholeDraftWitness,
+      handoff.userId,
+      handoff.clientActionId,
+    )
+  ) {
+    if (handoff.status === "accepted") store.finishAcceptedWholeDraft(handoff);
+    return true;
+  }
+  store.holdAcceptedWholeDraft(scope, chatId);
+  return false;
+}
+
+/** Keep the words a dead machine reference displayed, in the same position. */
+function portableContent(node: JsonContent): JsonContent {
+  const label = localReferenceLabel(node);
+  if (label !== null) return { type: "text", text: label };
+  return node.content === undefined
+    ? node
+    : { ...node, content: node.content.map(portableContent) };
+}
+
+export function contentHasLocalDraftReference(node: JsonContent): boolean {
+  return (
+    localReferenceLabel(node) !== null ||
+    (node.content ?? []).some(contentHasLocalDraftReference)
+  );
+}
+
+function localReferenceLabel(node: JsonContent): string | null {
+  const attrs = node.attrs;
+  if (node.type === "fileAttachment")
+    return stringValue(attrs?.fileName) ?? "File";
+  if (
+    node.type === "mention" &&
+    (isHostPathMention(node) || attrs?.contextType === ContextType.Attachment)
+  )
+    return (
+      stringValue(attrs?.label) ?? (mentionPlainTextFromAttrs(attrs) || "File")
+    );
+  return node.type === "slashCommand" && attrs?.path
+    ? slashCommandLabelFromAttrs(attrs) || "/command"
+    : null;
+}
+
+function wholeHeadForSend(
+  send: PendingSandboxSend,
+  content: JsonContent,
+  binding: DraftEnvironmentProfileBinding | null,
+  requestedAt: number,
+): DraftComposerHeadV11 | null {
+  const { request } = send;
+  if (request.kind !== "chat" && request.kind !== "message") return null;
+  const annotations = [...(request.browserAnnotations ?? [])];
+  const blobHashes = [
+    ...new Set([
+      ...blobHashesFromContent(content),
+      ...collectAnnotationImageHashes(annotations),
+    ]),
+  ];
+  const { profileBinding: _, ...settings } = send.settings;
+  const projected = projectDraftRunSettingsV11(send.settings, null, binding);
+  const runSettings =
+    projected.status === "ready"
+      ? projected
+      : projectDraftRunSettingsV11(
+          { ...settings, profileId: null },
+          null,
+          null,
+        );
+  if (runSettings.status !== "ready") return null;
+  const head = draftComposerHeadSchemaV11.safeParse({
+    dialect: DRAFT_HEAD_DIALECT,
+    schemaVersion: DRAFT_HEAD_SCHEMA_VERSION_V11,
+    kind: "draft",
+    surfaceKind: "landing",
+    lastTouchedAt: requestedAt,
+    target: { epicId: null, chatId: null, blockId: null },
+    hostLocal: { hostId: POOL_HOST_ID, workspace: null },
+    portable: {
+      content,
+      selection: null,
+      runSettings: runSettings.settings,
+      composerMode: "chat",
+      blobHashes,
+      closed: true,
+      annotations,
+    },
+  });
+  return head.success ? head.data : null;
+}
+
+async function readShareableProfiles(
+  hostId: string | null,
+  harnessId: ChatRunSettings["harnessId"],
+  ownerUserId: string,
+): Promise<ReadonlyArray<ProviderProfile>> {
+  const providerId = guiHarnessIdToProviderId(harnessId);
+  const app = getAppHostClientSnapshot();
+  const current = () =>
+    currentDraftBlobOwnerId() === ownerUserId &&
+    authorizesCloudCapability(useAuthStore.getState().status);
+  if (app === null || hostId === null || providerId === null || !current())
+    return [];
+  const profiles = await queryClient.fetchQuery({
+    queryKey: [...providersListQueryKey(hostId), ownerUserId, providerId],
+    queryFn: () =>
+      readProviderProfiles(app.createRequesterForHostId(hostId), providerId),
+    ...freshRead,
+  });
+  return current() ? (profiles ?? []) : [];
+}
+
+async function confirmedProfileBinding(
+  send: PendingSandboxSend,
+  hostId: string | null,
+): Promise<DraftEnvironmentProfileBinding | null> {
+  const { profileId, profileBinding, harnessId } = send.settings;
+  if (send.userId === null || profileId === null) return null;
+  const profiles = await readShareableProfiles(hostId, harnessId, send.userId);
+  const profile = profiles.find(
+    (candidate) =>
+      candidate.profileId === profileId &&
+      candidate.kind === "managed" &&
+      candidate.presence?.kind === "admitted" &&
+      (profileBinding === undefined ||
+        (profileBinding.kind === "key" &&
+          candidate.credentialIdentity?.kind === "spend-scoped" &&
+          spendScopeKeysEqual(
+            profileBinding.key,
+            candidate.credentialIdentity.spendScopeKey,
+          ))),
+  );
+  const id = profile?.environmentProfileId;
+  return id && isUuid(id)
+    ? { kind: "environment-profile", environmentProfileId: id }
+    : null;
+}
+
+/** A portable binding is applied only through a profile admitted on this host. */
+export async function restoreWholeDraftRunSettings(
+  portable: DraftRunSettingsV11 | null,
+  userId: string | null,
+): Promise<ChatRunSettings | null> {
+  if (portable === null) return null;
+  const { profileBinding, ...settings } = portable;
+  if (profileBinding === undefined || userId === null) return settings;
+  const hostId = getAppHostClientSnapshot()?.getActiveHostId() ?? null;
+  const profiles = await readShareableProfiles(
+    hostId,
+    settings.harnessId,
+    userId,
+  );
+  const profile = profiles.find(
+    (candidate) =>
+      candidate.environmentProfileId === profileBinding.environmentProfileId &&
+      candidate.kind === "managed" &&
+      candidate.presence?.kind === "admitted",
+  );
+  if (profile?.credentialIdentity?.kind !== "spend-scoped") return settings;
+  return {
+    ...settings,
+    profileId: profile.profileId,
+    profileBinding: {
+      kind: "key",
+      key: profile.credentialIdentity.spendScopeKey,
+    },
+  };
+}
+
+export async function prepareUnsentWholeDraft(
+  send: PendingSandboxSend,
+  source: DraftImageByteTarget,
+  requestedAt: number,
+  stillCurrent: () => boolean,
+): Promise<DraftComposerHeadV11 | null> {
+  const images = await materializeInlineImages(portableContent(send.content));
+  if (!stillCurrent() || images.dropped > 0) return null;
+  const binding = await confirmedProfileBinding(send, source.hostId);
+  const head = wholeHeadForSend(send, images.content, binding, requestedAt);
+  if (head === null) return null;
+  for (const hash of head.portable.blobHashes) {
+    const bytes =
+      images.bytesByHash.get(hash)?.bytes ??
+      (await resolveDraftImageBytes(hash, source));
+    if (
+      bytes === null ||
+      !stillCurrent() ||
+      !(await putImageBytesAtHash(hash, bytes))
+    )
+      return null;
+  }
+  return stillCurrent() ? head : null;
+}
+
+export interface WholeDraftSaveResult {
+  readonly outcome: "written" | "replayed" | "kept";
+  readonly head: DraftComposerHeadV11;
+}
+
+export async function saveUnsentWholeDraft(
+  save: { readonly draftId: string; readonly head: DraftComposerHeadV11 },
+  userId: string | null,
+  stillCurrent: () => boolean,
+): Promise<WholeDraftSaveResult | null> {
+  const client = wholeDraftSaveClient();
+  if (client === null || userId === null || !stillCurrent()) return null;
+  const { draftId, head } = save;
+  const hashes = head.portable.blobHashes;
+  return queryClient
+    .getMutationCache()
+    .build(queryClient, {
+      mutationFn: async () => {
+        const stored = new Set(
+          await putDraftBlobs(POOL_HOST_ID, client, hashes, userId),
+        );
+        if (!stillCurrent() || hashes.some((hash) => !stored.has(hash)))
+          return null;
+        const receipt = await client
+          .request("drafts.mutateWhole", { kind: "save", draftId, head })
+          .catch((error: unknown) => {
+            if (
+              error instanceof HostRpcError &&
+              (error.code === "CHAT_PUBLICATION_STALE_AUTHORITY" ||
+                error.code === "NOT_FOUND")
+            )
+              invalidateDraftBlobConfirmations(POOL_HOST_ID, hashes);
+            return null;
+          });
+        if (receipt?.kind !== "saved" || receipt.draftId !== draftId)
+          return null;
+        return {
+          outcome: receipt.outcome,
+          head: receipt.outcome === "kept" ? receipt.head : head,
+        };
+      },
+    })
+    .execute(undefined);
+}

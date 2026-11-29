@@ -1,3 +1,5 @@
+import type { ReceiptOutcome } from "./stopped-sandbox-send-receipt-store";
+import type { DraftComposerHeadV11 } from "@traycer/protocol/persistence/draft/schemas";
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
   decodePendingSandboxObservation,
@@ -13,7 +15,7 @@ import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic
 import type { ChatQueueDeliveryPolicy } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
-  CreateChatRequestV14,
+  CreateChatRequestV15,
   CreateChatForkSourceV11,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
@@ -73,6 +75,9 @@ export type PendingSandboxSendRequest =
       readonly kind: "chat";
       readonly parentId: string | null;
       readonly placement: ExplicitTilePlacement | null;
+      readonly browserAnnotations?: readonly BrowserAnnotationRecord[];
+      readonly sourceWholeDraftId?: string;
+      readonly sourceWholeDraftWitness?: string;
     }
   /**
    * A terminal on the sandbox, in place of an agent (`Open terminal
@@ -103,11 +108,38 @@ export interface PendingSandboxSendDelivery {
 
 /** The exact request remains replayable even after the account's stage is cleared. */
 export interface PendingSandboxSendDispatch {
-  readonly input: CreateChatRequestV14 & { readonly settings: ChatRunSettings };
+  readonly input: CreateChatRequestV15 & { readonly settings: ChatRunSettings };
   readonly delivery: PendingSandboxSendDelivery;
   /** A transport failure cannot say whether the host accepted the request. */
   readonly status: "sending" | "uncertain";
   readonly blocker?: PendingSendBlocker;
+}
+
+export type PendingSandboxReturnReceipt = ReceiptOutcome;
+
+export interface PendingSandboxReturnIntent {
+  readonly saveInDrafts: boolean;
+  /** False preserves Stop's local return placement, including on replay. */
+  readonly wholeDraft?: boolean;
+  readonly destination?: ReturnedSandbox | null;
+  readonly requestedAt?: number;
+  readonly receipt?: PendingSandboxReturnReceipt | null;
+  readonly savedLocally?: true;
+  readonly boxWriteStarted?: true;
+  readonly save?: {
+    readonly draftId: string;
+    readonly head: DraftComposerHeadV11;
+  };
+}
+
+type PendingReturnUpdate =
+  | { readonly kind: "rekey"; readonly sourceDraftId: string }
+  | { readonly kind: "box"; readonly started: boolean };
+
+export interface PendingReturnBoxWrite {
+  readonly replayOnly: boolean;
+  readonly begin: () => boolean;
+  readonly refused: () => void;
 }
 
 /**
@@ -146,10 +178,7 @@ export interface PendingSandboxSend {
    * withdrawal began: whoever finishes it keeps that decision. Absent on
    * legacy records, which keep no sandbox.
    */
-  readonly returnRequested?: {
-    readonly saveInDrafts: boolean;
-    readonly destination?: ReturnedSandbox | null;
-  };
+  readonly returnRequested?: PendingSandboxReturnIntent;
   /** Absent on legacy records; once claimed, only the original request may retry. */
   readonly dispatch?: PendingSandboxSendDispatch | null;
   /** An authoritative sandbox or task loss permits recovery of its pending message. */
@@ -173,14 +202,10 @@ interface PendingSandboxSendStoreState {
   readonly sends: Readonly<Record<string, PendingSandboxSend>>;
   readonly add: (send: PendingSandboxSend) => void;
   readonly holdStop: (id: string) => boolean;
-  /**
-   * Records a withdrawal. Its `destination` is decided once: a later begin,
-   * even one that saves to Drafts, keeps the recorded one.
-   */
   readonly beginReturn: (
     id: string,
-    saveInDrafts: boolean,
-    destination: ReturnedSandbox | null,
+    intent: PendingSandboxReturnIntent,
+    update: PendingReturnUpdate | undefined,
   ) => boolean;
   readonly holdObservation: (
     id: string,
@@ -306,17 +331,6 @@ function unobservedCreatedSandbox(
     stage.createdSandboxId !== null
     ? { sandboxId: stage.createdSandboxId, rowSeen: false }
     : undefined;
-}
-
-/** A stale progress writer cannot erase a read already proved for this identity. */
-function sandboxPresenceForWrite(
-  send: PendingSandboxSend,
-): PendingSandboxPresence | undefined {
-  const stored = storedSandboxPresence(storedSend(send.id));
-  if (send.createdSandbox === undefined) return stored;
-  return stored?.sandboxId === send.createdSandbox.sandboxId && stored.rowSeen
-    ? stored
-    : send.createdSandbox;
 }
 
 /** Presence is owner metadata; failed persistence never authorizes absence. */
@@ -481,6 +495,32 @@ export function markPendingSandboxStageRowSeen(
     .markSandboxRowSeen(id, sandboxId, observation);
 }
 
+function mergePendingReturn(
+  previous: PendingSandboxReturnIntent | undefined,
+  requested: PendingSandboxReturnIntent,
+  update: PendingReturnUpdate | undefined,
+): PendingSandboxReturnIntent | null {
+  if (previous === undefined) return update === undefined ? requested : null;
+  let save = previous.save ?? requested.save;
+  let boxWriteStarted = previous.boxWriteStarted;
+  if (update?.kind === "box")
+    boxWriteStarted = update.started ? true : undefined;
+  if (update?.kind === "rekey") {
+    if (
+      previous.save?.draftId !== update.sourceDraftId ||
+      requested.save?.head !== previous.save.head
+    )
+      return null;
+    save = requested.save;
+  }
+  return {
+    ...previous,
+    save,
+    savedLocally: previous.savedLocally ?? requested.savedLocally,
+    boxWriteStarted,
+  };
+}
+
 function pendingDecision(
   send: PendingSandboxSend,
   event: PendingSendEvent,
@@ -520,6 +560,29 @@ function storedSend(id: string): Record<string, unknown> | null {
   } catch {
     // An unavailable durable store cannot authorize a create or withdrawal.
     return null;
+  }
+}
+
+export function pendingSandboxSetupMayApply(
+  id: string,
+  userId: string | null,
+): boolean {
+  const stored = storedSend(id);
+  return (
+    stored?.userId === userId &&
+    stored.delivery === null &&
+    stored.returnRequested === undefined
+  );
+}
+
+export function pendingSandboxSendStillStored(id: string): boolean {
+  try {
+    const raw = localStorage.getItem(
+      recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id),
+    );
+    return raw !== null && raw !== "null";
+  } catch {
+    return true;
   }
 }
 
@@ -744,7 +807,7 @@ export const usePendingSandboxSendStore =
               sends: { ...state.sends, [id]: { ...send, epicConfirmed: true } },
             };
           }),
-        beginReturn: (id, saveInDrafts, destination) => {
+        beginReturn: (id, requested, update) => {
           const { sends } = get();
           if (!Object.hasOwn(sends, id)) return false;
           const send = sends[id];
@@ -756,33 +819,25 @@ export const usePendingSandboxSendStore =
             ).effects.includes("remove")
           )
             return false;
-          if (
-            send.returnRequested !== undefined &&
-            (send.returnRequested.saveInDrafts || !saveInDrafts)
-          )
+          const previous = send.returnRequested;
+          const intent = mergePendingReturn(previous, requested, update);
+          if (intent === null) return false;
+          const serialized = JSON.stringify(intent);
+          const storedIntentMatches = () =>
+            JSON.stringify(storedSend(id)?.returnRequested) === serialized;
+          if (JSON.stringify(previous) === serialized && storedIntentMatches())
             return true;
-          const requested = {
-            saveInDrafts,
-            destination:
-              send.returnRequested === undefined
-                ? destination
-                : (send.returnRequested.destination ?? null),
-          };
           try {
             set({
               sends: {
                 ...sends,
-                [id]: { ...send, returnRequested: requested },
+                [id]: { ...send, returnRequested: intent },
               },
             });
           } catch {
             /* The record write may precede a failed header write. */
           }
-          if (
-            JSON.stringify(storedSend(id)?.returnRequested) ===
-            JSON.stringify(requested)
-          )
-            return true;
+          if (storedIntentMatches()) return true;
           try {
             set({ sends });
           } catch {
@@ -1107,7 +1162,6 @@ export const usePendingSandboxSendStore =
               id,
               {
                 ...send,
-                createdSandbox: sandboxPresenceForWrite(send),
                 content: stripBase64ImageNodes(send.content),
               },
             ]),
@@ -1132,7 +1186,9 @@ registerExtraImageRootSource({
         send.delivery === null
           ? [
               ...blobHashesFromContent(send.content),
-              ...(send.request.kind === "message"
+              ...(send.returnRequested?.save?.head.portable.blobHashes ?? []),
+              ...(send.request.kind === "message" ||
+              send.request.kind === "chat"
                 ? collectAnnotationImageHashes(
                     send.request.browserAnnotations ?? [],
                   )

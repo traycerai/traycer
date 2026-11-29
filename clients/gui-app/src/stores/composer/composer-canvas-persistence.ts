@@ -8,6 +8,7 @@ import {
   composerCanvasAnnotationsKey,
   composerCanvasAnnotationsKeyPrefix,
 } from "@/lib/persist";
+import { isMobileApp } from "@/lib/mobile-app";
 
 type CanvasAnnotationsByChat = Partial<
   Record<string, ReadonlyArray<CanvasAnnotationRecord>>
@@ -99,7 +100,10 @@ export function persistWindowCanvasAnnotations(
   }
 }
 
-export function readWindowCanvasAnnotations(): CanvasAnnotationsByChat {
+export function readWindowCanvasAnnotations(
+  persistedPhone: boolean,
+): CanvasAnnotationsByChat {
+  if (persistedPhone || isMobileApp()) return {};
   const target = windowStorage();
   if (target === null) return {};
   try {
