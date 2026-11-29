@@ -1,13 +1,18 @@
 import { use, useEffect, type ReactNode } from "react";
 import {
+  Bot,
   FolderTree,
   MessageSquareText,
+  MessagesSquare,
   MoreHorizontal,
   PanelLeftClose,
   PanelRightClose,
   Share2,
+  Sparkles,
+  type LucideIcon,
 } from "lucide-react";
 import { ArtifactReadLifecycleBridge } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
+import { getLeftPanelDefinition } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import {
   ColumnEdgeContext,
   useColumnOverlayPlacement,
@@ -53,6 +58,16 @@ const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
   open: "Open",
 };
 
+/** Each tab's icon; the three today's rail also has are drawn as the rail draws them. */
+const TAB_ICONS: Readonly<Record<TaskPanelTab, LucideIcon>> = {
+  bots: Bot,
+  artifacts: getLeftPanelDefinition("artifacts").icon,
+  skills: Sparkles,
+  threads: MessagesSquare,
+  changes: getLeftPanelDefinition("git-diff").icon,
+  open: getLeftPanelDefinition("terminals").icon,
+};
+
 function isTaskPanelView(value: string): value is TaskPanelView {
   return (
     value === "files" ||
@@ -87,15 +102,28 @@ export function TaskPanel(props: {
           }}
           className="min-h-0 flex-1 gap-0"
         >
-          <div className="px-2 pb-1.5">
-            <TabsList size="fit" aria-label="In this task" className="w-full">
-              {TASK_PANEL_TABS.map((tab) => (
-                <TabsTrigger key={tab} value={tab}>
-                  <span className="truncate">{TAB_LABELS[tab]}</span>
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </div>
+          <TabsList variant="line" size="icon" aria-label="In this task">
+            {TASK_PANEL_TABS.map((tab) => {
+              const Icon = TAB_ICONS[tab];
+              return (
+                <TooltipWrapper
+                  key={tab}
+                  label={TAB_LABELS[tab]}
+                  side="bottom"
+                  sideOffset={undefined}
+                  align={undefined}
+                >
+                  <TabsTrigger
+                    value={tab}
+                    aria-label={TAB_LABELS[tab]}
+                    data-testid={`task-panel-tab-${tab}`}
+                  >
+                    <Icon />
+                  </TabsTrigger>
+                </TooltipWrapper>
+              );
+            })}
+          </TabsList>
           <ScrollContent value="bots">
             <TaskPanelBotsTab
               epicId={epicId}

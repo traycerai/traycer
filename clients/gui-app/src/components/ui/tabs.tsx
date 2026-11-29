@@ -45,9 +45,10 @@ const tabsListVariants = cva(
         scope: "h-8",
         default: "group-data-[orientation=horizontal]/tabs:h-8",
         sm: "group-data-[orientation=horizontal]/tabs:h-7",
-        // The compact strip in a narrow column: every tab stays on one row,
-        // sharing the width, and a label shortens before a tab wraps.
-        fit: "group-data-[orientation=horizontal]/tabs:h-7",
+        // A row of icon tabs in a narrow column, drawn as the sidebar rail
+        // draws its panels: one tile per tab, from the leading edge, and the
+        // row stays on one line, its tiles giving up width before it wraps.
+        icon: "w-full flex-nowrap justify-start px-2",
       },
     },
     defaultVariants: {
@@ -116,7 +117,8 @@ function TabsTrigger({
               // size and half the other. Five triggers across three surfaces wrote
               // `text-ui-xs`, two of them with `px-2.5 py-0` beside it.
               "group-data-[size=sm]/tabs-list:px-2.5 group-data-[size=sm]/tabs-list:py-0 group-data-[size=sm]/tabs-list:text-ui-xs",
-              "group-data-[size=fit]/tabs-list:min-w-0 group-data-[size=fit]/tabs-list:flex-auto group-data-[size=fit]/tabs-list:px-1 group-data-[size=fit]/tabs-list:py-0 group-data-[size=fit]/tabs-list:text-ui-xs",
+              // The rail's tile and its active underline, in the primary.
+              "group-data-[size=icon]/tabs-list:h-9 group-data-[size=icon]/tabs-list:min-w-6 group-data-[size=icon]/tabs-list:flex-[0_1_2.25rem] group-data-[size=icon]/tabs-list:p-0 group-data-[size=icon]/tabs-list:hover:bg-foreground/5 group-data-[size=icon]/tabs-list:after:mx-2 group-data-[size=icon]/tabs-list:after:rounded-t-full group-data-[size=icon]/tabs-list:after:bg-primary",
             ),
         className,
       )}
