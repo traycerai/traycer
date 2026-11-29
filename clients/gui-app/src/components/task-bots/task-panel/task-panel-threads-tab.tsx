@@ -1,9 +1,9 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import {
   NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Button } from "@/components/ui/button";
 import { openThread, threadTitleFromText } from "@/lib/bots-in-tasks";
 import { displayTitle } from "@/lib/display-title";
 import { useSampledNow } from "@/lib/relative-time";
@@ -31,10 +31,6 @@ const FILTER_LABELS: Readonly<Record<TaskThreadFilter, string>> = {
   all: "All threads",
 };
 
-function isThreadFilter(value: string): value is TaskThreadFilter {
-  return value === "mine" || value === "all";
-}
-
 /** The task's threads, grouped by the bot each branched from. */
 export function TaskPanelThreadsTab(props: {
   readonly epicId: string;
@@ -58,57 +54,66 @@ export function TaskPanelThreadsTab(props: {
     }))
     .filter((group) => group.threads.length > 0);
   const region = usePanelNodeReveal<HTMLDivElement>(groups);
+  const listId = useId();
   return (
     <div
       ref={region}
       className="flex flex-col"
       data-testid="task-panel-threads"
     >
-      <Tabs
-        value={filter}
-        onValueChange={(value) => {
-          if (isThreadFilter(value)) setThreadFilter(props.tabId, value);
-        }}
-        className="px-2"
+      <div
+        role="group"
+        aria-label="Which threads"
+        className="flex gap-1.5 px-2"
       >
-        <TabsList variant="pill" aria-label="Which threads">
-          {(["mine", "all"] as const).map((value) => (
-            <TabsTrigger key={value} value={value}>
-              {FILTER_LABELS[value]}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-      </Tabs>
-      {groups.length === 0 ? (
-        <PanelEmpty
-          text={
-            filter === "mine"
-              ? "No threads you follow right now."
-              : "No threads in this task yet."
-          }
-        />
-      ) : (
-        groups.map(({ bot, threads }) => (
-          <div key={bot.chat.id} className="flex flex-col">
-            <PanelGroupHeading
-              label={displayTitle(bot.chat.title, "agent")}
-              count={threads.length}
-              add={null}
-              end={null}
-            />
-            {threads.map((thread) => (
-              <ThreadRow
-                key={thread.chat.id}
-                epicId={props.epicId}
-                bot={bot}
-                thread={thread}
-                unread={threadUnread(readState, thread)}
-                time={panelTimeLabel(thread.chat.updatedAt, now)}
+        {(["mine", "all"] as const).map((value) => (
+          <Button
+            key={value}
+            type="button"
+            variant="muted-outline"
+            size="pill"
+            aria-pressed={filter === value}
+            aria-controls={listId}
+            onClick={() => {
+              setThreadFilter(props.tabId, value);
+            }}
+          >
+            {FILTER_LABELS[value]}
+          </Button>
+        ))}
+      </div>
+      <div id={listId} className="flex flex-col">
+        {groups.length === 0 ? (
+          <PanelEmpty
+            text={
+              filter === "mine"
+                ? "No threads you follow right now."
+                : "No threads in this task yet."
+            }
+          />
+        ) : (
+          groups.map(({ bot, threads }) => (
+            <div key={bot.chat.id} className="flex flex-col">
+              <PanelGroupHeading
+                label={displayTitle(bot.chat.title, "agent")}
+                count={threads.length}
+                add={null}
+                end={null}
               />
-            ))}
-          </div>
-        ))
-      )}
+              {threads.map((thread) => (
+                <ThreadRow
+                  key={thread.chat.id}
+                  epicId={props.epicId}
+                  bot={bot}
+                  thread={thread}
+                  unread={threadUnread(readState, thread)}
+                  time={panelTimeLabel(thread.chat.updatedAt, now)}
+                />
+              ))}
+            </div>
+          ))
+        )}
+      </div>
     </div>
   );
 }
