@@ -11,6 +11,8 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
+import { taskChatRowOf } from "@/components/task-bots/task-panel/task-bots-model";
+import { openBotTab } from "@/components/task-bots/task-panel/task-panel-open";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -20,8 +22,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { closeTaskTile, openThread } from "@/lib/bots-in-tasks/open-task-pane";
+import { closeTaskTile } from "@/lib/bots-in-tasks/open-task-pane";
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
   setCourierDetailedView,
   useCourierDetailedView,
@@ -85,7 +88,7 @@ export function CourierThreadHeader(props: {
         size="sm"
         aria-label={`Open ${facts.botName}`}
         onClick={() => {
-          openThread(taskId, facts.botChatId);
+          openBotChat(taskId, facts.botChatId);
         }}
       >
         <TaskChatTabMascot chatId={facts.botChatId} />
@@ -110,6 +113,15 @@ export function CourierThreadHeader(props: {
       ) : null}
     </div>
   );
+}
+
+/** Opens the bot's own chat as its tab in the task's bots pane. */
+function openBotChat(taskId: string, botChatId: string): void {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (handle === null) return;
+  const chats = handle.store.getState().chats.byId;
+  if (!Object.hasOwn(chats, botChatId)) return;
+  openBotTab(taskId, taskChatRowOf(chats[botChatId]), handle.hostId);
 }
 
 function ThreadFollowToggle(props: {
