@@ -688,7 +688,10 @@ export interface OpenEpicState {
   // UNAUTHORIZED stays on `onAuthError` so the sign-out cascade owns it; only
   // non-UNAUTHORIZED fatal closes (e.g. INCOMPATIBLE) land here.
   readonly snapshotFetchError: SnapshotFetchError | null;
+  /** Uncovered edits in this window, including detached predecessors. */
   readonly isDirty: boolean;
+  /** Present while the registry holds a detached handle with uncovered edits. */
+  readonly retainedUnsyncedEdits: { readonly liveIsDirty: boolean } | null;
   readonly dirtyWatermarkStateVectorBase64: string | null;
   readonly latestHostStateVectorBase64: string | null;
   readonly unsyncedQueueSize: number;
@@ -1384,6 +1387,27 @@ export function createOpenEpicStore(
    */
   const bodyDocGenerationByDocKey = new Map<string, symbol>();
 
+  function projectDirtyState(
+    state: OpenEpicState,
+  ): Pick<OpenEpicState, "isDirty" | "retainedUnsyncedEdits"> {
+    const liveIsDirty =
+      workerReplicaIsDirty ||
+      refusedBodyUpdateDocKeys.size > 0 ||
+      pendingBodyUpdateCallCountByGeneration.size > 0;
+    const retained = state.retainedUnsyncedEdits;
+    return {
+      isDirty: liveIsDirty || retained !== null,
+      retainedUnsyncedEdits:
+        retained !== null && retained.liveIsDirty !== liveIsDirty
+          ? { liveIsDirty }
+          : retained,
+    };
+  }
+
+  function publishDirtyState(): void {
+    storeApi?.setState(projectDirtyState);
+  }
+
   function bodyDocGenerationForDispatch(docKey: string): symbol {
     const currentGeneration = bodyDocGenerationByDocKey.get(docKey);
     if (currentGeneration !== undefined) return currentGeneration;
@@ -1399,7 +1423,7 @@ export function createOpenEpicStore(
     if (bodyDocGenerationByDocKey.get(docKey) !== dispatchedGeneration) return;
     if (refusedBodyUpdateDocKeys.has(docKey)) return;
     refusedBodyUpdateDocKeys.add(docKey);
-    storeApi?.setState({ isDirty: true });
+    publishDirtyState();
   }
 
   /**
@@ -1461,7 +1485,7 @@ export function createOpenEpicStore(
     ) {
       return;
     }
-    storeApi?.setState({ isDirty: workerReplicaIsDirty });
+    publishDirtyState();
   }
 
   function retireBodyDoc(docKey: string): void {
@@ -1480,7 +1504,7 @@ export function createOpenEpicStore(
     ) {
       return;
     }
-    storeApi?.setState({ isDirty: workerReplicaIsDirty });
+    publishDirtyState();
   }
   /**
    * Ids for pending attachment WAITS, unique per store.
@@ -1890,7 +1914,7 @@ export function createOpenEpicStore(
       );
     }
     const { bindingEpoch, ...workerProjected } = patch;
-    let projected = workerProjected;
+    const projected = workerProjected;
     if (projected.occupiedWriteFields !== undefined) {
       projectedWriteFields = projected.occupiedWriteFields;
     }
@@ -1905,12 +1929,6 @@ export function createOpenEpicStore(
     }
     if (projected.isDirty !== undefined) {
       workerReplicaIsDirty = projected.isDirty;
-      if (
-        refusedBodyUpdateDocKeys.size > 0 ||
-        pendingBodyUpdateCallCountByGeneration.size > 0
-      ) {
-        projected = { ...projected, isDirty: true };
-      }
     }
     // ── Re-stabilise nested identity, at the grain the projector owns it ──
     //
@@ -1935,11 +1953,11 @@ export function createOpenEpicStore(
       stabilizeProjectionKey(current, projected, key);
     }
     restoreAliasGroups(projected, aliasGroups);
-    api.setState(
-      bindingEpoch === undefined
-        ? projected
-        : { ...projected, bindingVersion: bindingEpoch },
-    );
+    api.setState({
+      ...projected,
+      ...(projected.isDirty === undefined ? {} : projectDirtyState(current)),
+      ...(bindingEpoch === undefined ? {} : { bindingVersion: bindingEpoch }),
+    });
     // The outcome belongs to this projection even if a subscriber disposed
     // the handle while it was being published.
     if (projected.writeCommands !== undefined) {
@@ -2140,7 +2158,7 @@ export function createOpenEpicStore(
       // time ownership has resolved one way or the other, through the paths
       // below.
       notePendingBodyUpdate(dispatchedGeneration);
-      storeApi?.setState({ isDirty: true });
+      publishDirtyState();
       void runtime.port
         .call("body/update", { docKey, update }, NO_TRANSFER)
         .then((answer) => {
@@ -2224,6 +2242,7 @@ export function createOpenEpicStore(
           bindingVersion: EMPTY_ROOMS_PROJECTION.bindingEpoch,
           bodyResidencyVersion: 0,
           ...EMPTY_RECORDS_PROJECTION,
+          retainedUnsyncedEdits: null,
           writeSessionEnded: false,
           artifactRooms: EMPTY_ROOMS_PROJECTION.artifactRooms,
           ...INITIAL_CONTROL_PROJECTION,

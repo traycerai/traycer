@@ -407,10 +407,28 @@ function eligibilityKeyFor(
  */
 export function holdsNothingToLose(state: OpenEpicState): boolean {
   return (
-    !state.isDirty &&
+    !liveHandleHasUnsyncedEdits(state) &&
     state.writeCommands.length === 0 &&
     state.unsyncedQueueSize === 0
   );
+}
+
+/** Whether resetting this handle would discard edits held by its own replica. */
+export function liveHandleHasUnsyncedEdits(state: OpenEpicState): boolean {
+  return state.retainedUnsyncedEdits?.liveIsDirty ?? state.isDirty;
+}
+
+function setRetainedUnsyncedEdits(
+  handle: OpenEpicStoreHandle,
+  hasRetained: boolean,
+): void {
+  const state = handle.store.getState();
+  if (Boolean(state.retainedUnsyncedEdits) === hasRetained) return;
+  const liveIsDirty = liveHandleHasUnsyncedEdits(state);
+  handle.store.setState({
+    isDirty: liveIsDirty || hasRetained,
+    retainedUnsyncedEdits: hasRetained ? { liveIsDirty } : null,
+  });
 }
 
 /**
@@ -552,7 +570,7 @@ function epicCapExemptionReason(
     // present data-loss guard instead of inventing a reported turn.
   }
   const state = session.handle.store.getState();
-  if (state.isDirty) return "unsynced-edits";
+  if (liveHandleHasUnsyncedEdits(state)) return "unsynced-edits";
   if (state.writeCommands.length > 0) return "unflushed-writes";
   if (state.unsyncedQueueSize > 0) return "unsynced-queue";
   return blocker === "active-work" ? "eligible-after-walk" : "not-evictable";
@@ -1172,7 +1190,7 @@ export class OpenEpicSessionRegistry {
   ): OpenEpicStoreHandle {
     return this.sessions.transact(() => {
       const handle = this.sessions.materialize(epicId, EPIC_SESSION_SCOPE, () =>
-        this.createSession(epicId, factory(epicId)),
+        this.createSession(epicId, factory(epicId), false),
       ).handle;
       this.sessions.pruneWarm();
       this.sessions.notify();
@@ -1194,7 +1212,7 @@ export class OpenEpicSessionRegistry {
       // path over, which is exactly what a fix on ONE path to a state costs.
       this.retireIfDead(epicId);
       const handle = this.sessions.acquire(epicId, EPIC_SESSION_SCOPE, () =>
-        this.createSession(epicId, factory(epicId)),
+        this.createSession(epicId, factory(epicId), false),
       ).handle;
       this.sessions.pruneWarm();
       this.sessions.notify();
@@ -1394,25 +1412,26 @@ export class OpenEpicSessionRegistry {
       // The one disposal path that used to ignore the rule `prune()` already
       // follows: never destroy a session holding unsynced edits. Below `@1.2`
       // the cross-host merge is unreachable, so this dispose WAS the data loss
-      // (F10). Gated on `isDirty` rather than `isClean()` deliberately -
-      // `isClean()` also requires an open transport, which a re-point has by
-      // definition taken away, so it would retain every failover including
-      // fully-synced ones and nothing would ever retire them. The cap's own
-      // predicate (`holdsNothingToLose`) stopped reading the transport for
-      // the mirror-image reason: it could never EVICT a failover.
+      // (F10). Only edits held by the outgoing handle require retaining it.
+      // A previous retention already has its own holder, and the transport
+      // being down says nothing about whether there are edits to keep.
       //
       // `editsTransferredToReplacement` is the second half of that rule and has
-      // to be checked FIRST: a transferred handle is still `isDirty` (its own
+      // to be checked as well: a transferred handle is still dirty (its own
       // store never saw an acknowledgement and never will), so the dirty test
       // alone cannot tell "the only copy" apart from "a duplicate of what the
       // replacement now holds" - and retaining the duplicate is what pins the
       // epic as permanently unsyncable. See `ReplacedHandleDisposition`.
       entry.session.pendingRetention =
-        previousHandle.store.getState().isDirty &&
+        liveHandleHasUnsyncedEdits(previousHandle.store.getState()) &&
         !previousDisposition.editsTransferredToReplacement
           ? previousDisposition
           : null;
-      const replacementSession = this.createSession(epicId, nextHandle);
+      const replacementSession = this.createSession(
+        epicId,
+        nextHandle,
+        entry.session.pendingRetention !== null,
+      );
       if (
         entry.session.unknownActivitySinceMs !== null &&
         replacementSession.unknownActivitySinceMs !== null
@@ -1661,6 +1680,8 @@ export class OpenEpicSessionRegistry {
     });
     this.retained.set(session.epicId, bucket);
     this.retainedCount += 1;
+    const live = this.peek(session.epicId);
+    if (live !== null) setRetainedUnsyncedEdits(live, true);
     this.warnOnceIfRetentionGrowthLooksWrong();
   }
 
@@ -1694,6 +1715,8 @@ export class OpenEpicSessionRegistry {
     if (bucket === undefined) return;
     this.retained.delete(epicId);
     this.retainedCount -= bucket.length;
+    const live = this.peek(epicId);
+    if (live !== null) setRetainedUnsyncedEdits(live, false);
     for (const buffer of bucket) {
       buffer.handle.dispose();
     }
@@ -1702,7 +1725,14 @@ export class OpenEpicSessionRegistry {
   private createSession(
     epicId: string,
     handle: OpenEpicStoreHandle,
+    retainsOutgoingHandle: boolean,
   ): EpicRegistrySession {
+    // Publish the verdict before a replacement becomes discoverable. The
+    // outgoing handle is detached inside the same registry transaction.
+    setRetainedUnsyncedEdits(
+      handle,
+      retainsOutgoingHandle || (this.retained.get(epicId)?.length ?? 0) > 0,
+    );
     const session: EpicRegistrySession = {
       epicId,
       handle,
@@ -1881,7 +1911,7 @@ export class OpenEpicSessionRegistry {
       const retainsLiveEdits =
         retainedBuffers === "keep" &&
         dirtyLiveHandle !== null &&
-        entry.session.handle.store.getState().isDirty;
+        liveHandleHasUnsyncedEdits(entry.session.handle.store.getState());
       entry.session.pendingRetention = retainsLiveEdits
         ? dirtyLiveHandle
         : null;
@@ -1974,6 +2004,7 @@ export class OpenEpicSessionRegistry {
     const seen = new Set<string>();
     for (const session of this.sessions.list()) {
       const state = session.handle.store.getState();
+      const liveIsDirty = liveHandleHasUnsyncedEdits(state);
       const retainedBucket = this.retained.get(session.epicId) ?? [];
       const retainedQueueSize = sumRetainedQueueSize(retainedBucket);
       seen.add(session.epicId);
@@ -1983,7 +2014,7 @@ export class OpenEpicSessionRegistry {
       // leaves behind - new session established and clean, retained buffer
       // holding everything unsynced - so the first moment this matters is the
       // first moment F10 does.
-      if (!state.isDirty && retainedBucket.length === 0) continue;
+      if (!liveIsDirty && retainedBucket.length === 0) continue;
       out.push({
         epicId: session.epicId,
         title: resolveUnsyncedTitle(
@@ -1993,7 +2024,7 @@ export class OpenEpicSessionRegistry {
           session.epicId,
         ),
         queueSize: state.unsyncedQueueSize + retainedQueueSize,
-        isDirty: state.isDirty || retainedBucket.length > 0,
+        isDirty: liveIsDirty || retainedBucket.length > 0,
         // Keyed on the RETENTION alone, never on the live session's state: the
         // live half's dirtiness is a different question and must not enter.
         // An epic can hold both at once, and the retained half is destroyed
