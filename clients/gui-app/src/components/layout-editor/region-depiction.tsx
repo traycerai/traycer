@@ -922,6 +922,7 @@ const REGION_DEPICTIONS: {
     <PermissionsTrigger
       label="Full access"
       compact={values.size === "chip"}
+      labelWhenNarrow
       icon={<Shield className="size-4" />}
     />
   ),

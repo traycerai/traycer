@@ -254,7 +254,7 @@ export function ContextUsageChipView({
     >
       {indicatorStyle === "text" ? (
         <>
-          <span className="@max-[28rem]:sr-only">
+          <span className="@max-lg:sr-only">
             <RollingNumber
               value={percent}
               className={undefined}
@@ -268,7 +268,7 @@ export function ContextUsageChipView({
             // muted-fill-ok: the meter is in the PopoverTrigger, not the
             // content, and its own inner disc below is bg-canvas - the one
             // surface --muted never collapses with
-            className="hidden size-5 rounded-full bg-[conic-gradient(currentColor_var(--context-usage-percent),var(--muted)_0)] p-0.75 @max-[28rem]:inline-flex"
+            className="hidden size-5 rounded-full bg-[conic-gradient(currentColor_var(--context-usage-percent),var(--muted)_0)] p-0.75 @max-lg:inline-flex"
             style={meterStyle}
           >
             <span className="size-full rounded-full bg-canvas" />

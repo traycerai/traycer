@@ -56,6 +56,7 @@ function renderAccessTrigger(input: {
       label="Supervised"
       disabled={input.disabled}
       compact={input.compact}
+      labelWhenNarrow={false}
       icon={<ShieldCheck className="size-4 shrink-0" />}
     />,
   );
@@ -193,8 +194,8 @@ describe("composer toolbar chips (L-88)", () => {
       expect(classes).not.toContain("bg-background");
       expect(classes).toContain("h-7");
       // The narrow collapse is the chip's own height, not the old 32px circle.
-      expect(classes).toContain("@max-lg:size-7");
-      expect(classes).not.toContain("@max-lg:size-8");
+      expect(classes).toContain("@max-xs:size-7");
+      expect(classes).not.toContain("@max-xs:size-8");
       cleanup();
     }
   });
