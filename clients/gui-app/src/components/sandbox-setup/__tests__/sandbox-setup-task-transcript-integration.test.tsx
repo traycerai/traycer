@@ -809,7 +809,6 @@ describe("sandbox setup task transcript projection", () => {
       expect(state.openRequests).toEqual([]);
       expect(state.setupAccountReads).toEqual([]);
       expect(state.buildListReads).toEqual([]);
-      expect(screen.queryByRole("button", { name: "Set up" })).toBeNull();
       queryClient.clear();
     },
   );

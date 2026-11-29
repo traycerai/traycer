@@ -554,7 +554,9 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
       .parse(message);
     return {
       ...row,
-      blocks: row.blocks.map(({ sandboxSetupProposal: _stamp, ...block }) => block),
+      blocks: row.blocks.map(
+        ({ sandboxSetupProposal: _stamp, ...block }) => block,
+      ),
     };
   }
 
@@ -617,10 +619,10 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
       .passthrough()
       .parse(projectedSnapshot).snapshot.tail.messages;
     const projectedRangeMessages = messagesFromFrame(projectedRange);
-    expect(projectedSnapshotMessages).toEqual(
+    expect(projectedSnapshotMessages).toStrictEqual(
       liveSnapshotMessages.map(withoutProposalStamp),
     );
-    expect(projectedRangeMessages).toEqual(
+    expect(projectedRangeMessages).toStrictEqual(
       liveRangeMessages.map(withoutProposalStamp),
     );
     expect(
