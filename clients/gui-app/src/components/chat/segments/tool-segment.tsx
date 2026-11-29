@@ -1,4 +1,5 @@
 import type { AgentMessagePeerOrigin } from "@traycer/protocol/host/agent/message-peer";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { Globe2, Wrench } from "lucide-react";
 import { useCallback, useMemo } from "react";
 import type { ReactNode } from "react";
@@ -874,17 +875,24 @@ function A2ASendToolSegment(
   // to shrink, so every fixed-width neighbour costs name characters on a
   // phone card or a narrow desktop tile. "Sent message" is spoken, not
   // painted: "to" already says it. The reply-expected marker is an icon for
-  // the same reason (see `ReplyExpectedIcon`).
+  // the same reason (see `ReplyExpectedIcon`). A bot's message to the person
+  // is not addressed to an agent, so it names no receiver.
   const header = (
     <>
       <span className="sr-only">{delivery.srLabel}</span>
       <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-sm">
-        <span className="shrink-0 text-muted-foreground">to</span>
-        <A2ASendReceiverLink
-          send={send}
-          receipt={receipt}
-          glyphClassName={delivery.iconClassName}
-        />
+        {send.receiverAgentId === COURIER_PERSON_RECIPIENT ? (
+          <span className="min-w-0 truncate">Message to you</span>
+        ) : (
+          <>
+            <span className="shrink-0 text-muted-foreground">to</span>
+            <A2ASendReceiverLink
+              send={send}
+              receipt={receipt}
+              glyphClassName={delivery.iconClassName}
+            />
+          </>
+        )}
         {send.expectReply ? <ReplyExpectedIcon /> : null}
       </span>
       {delivery.badge}
