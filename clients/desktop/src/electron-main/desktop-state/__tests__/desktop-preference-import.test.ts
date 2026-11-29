@@ -35,6 +35,7 @@ function deviceKey(leaf: string): string {
 }
 
 const SETTINGS_KEY = deviceKey("settings");
+const LAYOUT_KEY = deviceKey("layout");
 const THEME_KEY = deviceKey("theme-library");
 const HISTORY_KEY = deviceKey("history-search");
 const SEEN_KEY = deviceKey("team-host-disclosure-seen");
@@ -98,6 +99,12 @@ class MemoryFs implements DesktopStateFs {
   }
 
   async writeFile(path: string, data: string): Promise<void> {
+    const gate = this.writeGate;
+    if (gate !== null) {
+      this.writeGate = null;
+      gate.started();
+      await gate.release;
+    }
     this.files.set(path, data);
   }
 
@@ -148,6 +155,37 @@ class MemoryFs implements DesktopStateFs {
       this.waiters.set(target, waiting);
     });
   }
+
+  /**
+   * The next `writeFile` pauses until `release`. `started` resolves once that
+   * write has begun, which is after a scan has classified its keys.
+   */
+  holdNextWrite(): {
+    readonly started: Promise<void>;
+    readonly release: () => void;
+  } {
+    let started: () => void = () => undefined;
+    let release: () => void = () => undefined;
+    const startedPromise = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const releasePromise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.writeGate = { started, release: releasePromise };
+    return {
+      started: startedPromise,
+      release: () => {
+        this.writeGate = null;
+        release();
+      },
+    };
+  }
+
+  private writeGate: {
+    readonly started: () => void;
+    readonly release: Promise<void>;
+  } | null = null;
 }
 
 interface ScheduledTimer {
@@ -169,11 +207,24 @@ class FakeClock implements DesktopStateClock {
     const id = this.nextId;
     this.nextId += 1;
     this.timers.set(id, { id, at: this.nowMs + delayMs, callback });
+    for (const waiter of [...this.scheduleWaiters]) waiter(delayMs);
     return {
       cancel: () => {
         this.timers.delete(id);
       },
     };
+  }
+
+  /** Resolves when a timer of exactly `delayMs` is scheduled. */
+  whenScheduled(delayMs: number): Promise<void> {
+    return new Promise((resolve) => {
+      const waiter = (delay: number): void => {
+        if (delay !== delayMs) return;
+        this.scheduleWaiters.delete(waiter);
+        resolve();
+      };
+      this.scheduleWaiters.add(waiter);
+    });
   }
 
   advance(ms: number): void {
@@ -187,6 +238,8 @@ class FakeClock implements DesktopStateClock {
     }
     this.nowMs = target;
   }
+
+  private readonly scheduleWaiters = new Set<(delayMs: number) => void>();
 
   private nextTimer(target: number): ScheduledTimer | null {
     let best: ScheduledTimer | null = null;
@@ -422,6 +475,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
   };
 
   setItem: DesktopPreferenceBridge["setItem"] = async (request) => {
+    this.sentKeys.push(request.id.key);
     let settleWrite: () => void = () => undefined;
     const settled = new Promise<void>((resolve) => {
       settleWrite = resolve;
@@ -445,6 +499,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
   };
 
   removeItem: DesktopPreferenceBridge["removeItem"] = async (request) => {
+    this.removedKeys.push(request.id.key);
     const result = await this.service.removeItem({
       requestId: request.requestId,
       id: { key: request.id.key, accountId: request.id.accountId },
@@ -509,6 +564,15 @@ class ServiceBridge implements DesktopPreferenceBridge {
   onChange: DesktopPreferenceBridge["onChange"] = (handler) => {
     const unsubscribe = this.service.onChange((change) => {
       if (change.kind === "record") this.recordKeys.push(change.id.key);
+      if (change.kind === "cleared" && this.holdCleared) {
+        this.queuedCleared.push(() => {
+          forwardChange(change, handler);
+        });
+        const waiting = this.clearedWaiter;
+        this.clearedWaiter = null;
+        if (waiting !== null) waiting();
+        return;
+      }
       forwardChange(change, handler);
     });
     return { dispose: unsubscribe };
@@ -516,6 +580,24 @@ class ServiceBridge implements DesktopPreferenceBridge {
 
   /** Resolves once each `setItem` has been accepted by the service. */
   readonly writeSettled: Promise<void>[] = [];
+  /** When set, a `cleared` notice waits until `releaseCleared`. */
+  holdCleared = false;
+  readonly sentKeys: string[] = [];
+  readonly removedKeys: string[] = [];
+  private readonly queuedCleared: Array<() => void> = [];
+  private clearedWaiter: (() => void) | null = null;
+
+  whenClearedHeld(): Promise<void> {
+    if (this.queuedCleared.length > 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.clearedWaiter = resolve;
+    });
+  }
+
+  releaseCleared(): void {
+    const queued = this.queuedCleared.splice(0);
+    for (const deliver of queued) deliver();
+  }
 }
 
 function theme(id: string): ThemeDefinition {
@@ -716,6 +798,31 @@ async function loadMemberWindow(): Promise<MemberWindow> {
   };
 }
 
+/** The open deadline in `desktop-state-service.ts` (`OPEN_IMPORT_WAIT_MS`). */
+const OPEN_IMPORT_WAIT_MS = 2_000;
+
+function dispatchStorage(key: string): void {
+  // `storageArea` has to be a real Storage. A scan stands in a proxy, and the
+  // listener reads only the key.
+  window.dispatchEvent(
+    new StorageEvent("storage", {
+      key,
+      newValue: window.localStorage.getItem(key),
+    }),
+  );
+}
+
+async function servesLocal(key: string): Promise<boolean> {
+  const preferences = await import("@/lib/persist/preference-storage");
+  return preferences.preferenceStorage.servesFromLocalStorage(key);
+}
+
+async function rehydratedTheme(): Promise<string> {
+  const settings = await import("@/stores/settings/settings-store");
+  await settings.useSettingsStore.persist.rehydrate();
+  return settings.useSettingsStore.getState().theme;
+}
+
 describe("desktop preference import", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -747,20 +854,20 @@ describe("desktop preference import", () => {
     expect(await readInstall()).toEqual(SEEDED);
   });
 
-  it("stays on local storage when the scan fails, then imports on the next open", async () => {
+  it("stays on local storage when the scan fails, then imports on the next launch", async () => {
     await seedInstall();
     vi.resetModules();
     const fs = new MemoryFs();
-    const service = createService(fs, new FakeClock());
+    const clock = new FakeClock();
     const reads = new LocalReads();
     try {
       reads.blocked = true;
-      await openWindow(service, new SaveGate());
+      await openWindow(createService(fs, clock), new SaveGate());
       reads.blocked = false;
       expect(await readInstall()).toEqual(SEEDED);
       expect(fs.hasFile("settings.json")).toBe(false);
       vi.resetModules();
-      await openWindow(service, new SaveGate());
+      await openWindow(createService(fs, clock), new SaveGate());
       expect(await readInstall()).toEqual(SEEDED);
       expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
       expect(fs.hasFile("settings.json")).toBe(true);
@@ -769,126 +876,265 @@ describe("desktop preference import", () => {
     }
   });
 
-  it("hands a failed scan's settings to main when another window imports them", async () => {
-    const seeded = JSON.stringify({ state: { theme: "dark" }, version: 1 });
-    window.localStorage.setItem(SETTINGS_KEY, seeded);
+  it("keeps a failed scan's keys in local storage when another window's scan completes", async () => {
+    await seedInstall();
+    vi.resetModules();
     const fs = new MemoryFs();
     const clock = new FakeClock();
     const service = createService(fs, clock);
     const reads = new LocalReads();
     try {
       reads.blocked = true;
-      const bridge = await openWindow(service, new SaveGate());
+      await openWindow(service, new SaveGate());
       reads.blocked = false;
-      const preferences = await import("@/lib/persist/preference-storage");
-      const settings = await import("@/stores/settings/settings-store");
+      const preferencesA = await import("@/lib/persist/preference-storage");
+      const settingsA = await import("@/stores/settings/settings-store");
+      await settingsA.useSettingsStore.persist.rehydrate();
+      expect(settingsA.useSettingsStore.getState().theme).toBe("dark");
       expect(
-        preferences.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
+        preferencesA.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
       ).toBe(true);
-      await settings.useSettingsStore.persist.rehydrate();
-      expect(settings.useSettingsStore.getState().theme).toBe("dark");
-      const localCopy = window.localStorage.getItem(SETTINGS_KEY);
-      if (localCopy === null) {
-        throw new Error("settings stayed in local storage");
-      }
-
-      await service.open({
-        requestId: "window-b",
-        importReport: {
-          kind: "complete",
-          values: { [SETTINGS_KEY]: localCopy },
-        },
-      });
-      expect(
-        preferences.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
-      ).toBe(false);
-      window.localStorage.setItem(
-        SETTINGS_KEY,
-        JSON.stringify({ state: { theme: "poison" }, version: 1 }),
-      );
-      expect(preferences.preferenceStorage.getItem(SETTINGS_KEY)).not.toContain(
-        "poison",
-      );
-      await settings.useSettingsStore.persist.rehydrate();
-      expect(settings.useSettingsStore.getState().theme).toBe("dark");
-
-      const written = fs.nextRename(`${DIRECTORY}/settings.json`);
-      settings.useSettingsStore.getState().setTheme("light");
-      const settled = bridge.writeSettled.at(-1);
-      if (settled === undefined)
-        throw new Error("the settings edit was not sent");
-      await settled;
-      clock.advance(100);
-      await written;
-      expect(settingsTheme(await fileBody(fs, "settings"))).toBe("light");
 
       vi.resetModules();
-      const restarted = createService(fs, clock);
-      await openWindow(restarted, new SaveGate());
-      const reopened = await import("@/stores/settings/settings-store");
-      await reopened.useSettingsStore.persist.rehydrate();
-      expect(reopened.useSettingsStore.getState().theme).toBe("light");
+      await openWindow(service, new SaveGate());
+      const settingsB = await import("@/stores/settings/settings-store");
+      await settingsB.useSettingsStore.persist.rehydrate();
+      expect(await servesLocal(SETTINGS_KEY)).toBe(true);
+      expect(
+        preferencesA.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
+      ).toBe(true);
+      expect(settingsB.useSettingsStore.getState().theme).toBe("dark");
+      expect(fs.hasFile("settings.json")).toBe(false);
 
-      await service.removeItem({
-        requestId: "remote-delete",
-        id: { key: SETTINGS_KEY, accountId: null },
-      });
-      expect(settings.useSettingsStore.getState().theme).toBe("system");
+      settingsA.useSettingsStore.getState().setTheme("light");
+      expect(settingsA.useSettingsStore.getState().theme).toBe("light");
+      dispatchStorage(SETTINGS_KEY);
+      await whenTrue(
+        (listener) => settingsB.useSettingsStore.subscribe(listener),
+        () => settingsB.useSettingsStore.getState().theme === "light",
+      );
+      expect(settingsB.useSettingsStore.getState().theme).toBe("light");
+
+      vi.resetModules();
+      await openWindow(createService(fs, clock), new SaveGate());
+      expect(await rehydratedTheme()).toBe("light");
     } finally {
       reads.stop();
     }
   });
 
-  it("hands a failed scan's key to main when another window's scan finds nothing", async () => {
+  it("finishes an import already in flight when a failed scan arrives", async () => {
+    await seedInstall();
+    vi.resetModules();
+    const fs = new MemoryFs();
+    const clock = new FakeClock();
+    const service = createService(fs, clock);
+    const held = fs.holdNextWrite();
+    const importing = openWindow(service, new SaveGate());
+    const reads = new LocalReads();
+    try {
+      await held.started;
+      reads.blocked = true;
+      vi.resetModules();
+      const openingA = openWindow(service, new SaveGate());
+      held.release();
+      await importing;
+      await openingA;
+      reads.blocked = false;
+      expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+      expect(await rehydratedTheme()).toBe("dark");
+
+      vi.resetModules();
+      await openWindow(service, new SaveGate());
+      expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+      expect(await rehydratedTheme()).toBe("dark");
+
+      vi.resetModules();
+      await openWindow(createService(fs, clock), new SaveGate());
+      expect(await rehydratedTheme()).toBe("dark");
+      expect(fs.hasFile("settings.json")).toBe(true);
+    } finally {
+      held.release();
+      reads.stop();
+    }
+  });
+
+  it("freezes an undecided key when a complete open hits its deadline", async () => {
+    await seedInstall();
+    vi.resetModules();
+    const fs = new MemoryFs();
+    const clock = new FakeClock();
+    const service = createService(fs, clock);
+    await service.load();
+    const held = fs.holdNextWrite();
+    const removal = service.removeItem({
+      requestId: "preceding-turn",
+      id: { key: LAYOUT_KEY, accountId: null },
+    });
+    await held.started;
+    const deadline = clock.whenScheduled(OPEN_IMPORT_WAIT_MS);
+    const openingB = openWindow(service, new SaveGate());
+    await deadline;
+    clock.advance(OPEN_IMPORT_WAIT_MS);
+    await openingB;
+    const settingsB = await import("@/stores/settings/settings-store");
+    await settingsB.useSettingsStore.persist.rehydrate();
+    expect(await servesLocal(SETTINGS_KEY)).toBe(true);
+    expect(await servesLocal(LAYOUT_KEY)).toBe(false);
+    expect(settingsB.useSettingsStore.getState().theme).toBe("dark");
+
+    const drained = service.flush();
+    held.release();
+    await removal;
+    await drained;
+
+    vi.resetModules();
+    await openWindow(service, new SaveGate());
+    expect(await servesLocal(SETTINGS_KEY)).toBe(true);
+    expect(await servesLocal(LAYOUT_KEY)).toBe(false);
+
+    settingsB.useSettingsStore.getState().setTheme("light");
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toContain("light");
+    vi.resetModules();
+    await openWindow(createService(fs, clock), new SaveGate());
+    expect(await rehydratedTheme()).toBe("light");
+  });
+
+  it("a clear in a failed-scan launch drops the edit made before the notice", async () => {
+    await seedInstall();
+    vi.resetModules();
     const fs = new MemoryFs();
     const clock = new FakeClock();
     const service = createService(fs, clock);
     const reads = new LocalReads();
     try {
       reads.blocked = true;
-      const bridge = await openWindow(service, new SaveGate());
+      const bridgeA = await openWindow(service, new SaveGate());
       reads.blocked = false;
-      const preferences = await import("@/lib/persist/preference-storage");
-      const settings = await import("@/stores/settings/settings-store");
-      expect(
-        preferences.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
-      ).toBe(true);
+      const settingsA = await import("@/stores/settings/settings-store");
+      await settingsA.useSettingsStore.persist.rehydrate();
+      expect(settingsA.useSettingsStore.getState().theme).toBe("dark");
 
-      const settledByScan: DesktopStateChange[] = [];
-      service.onChange((change) => {
-        if (change.kind === "record" && change.id.key === SETTINGS_KEY) {
-          settledByScan.push(change);
-        }
-      });
-      await service.open({
-        requestId: "window-b",
-        importReport: { kind: "complete", values: {} },
-      });
-      expect(
-        preferences.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
-      ).toBe(false);
-      expect(settledByScan).toHaveLength(1);
-      await service.open({
-        requestId: "window-c",
-        importReport: { kind: "complete", values: {} },
-      });
-      expect(settledByScan).toHaveLength(1);
+      vi.resetModules();
+      const bridgeB = await openWindow(service, new SaveGate());
+      const settingsB = await import("@/stores/settings/settings-store");
+      await settingsB.useSettingsStore.persist.rehydrate();
+      expect(settingsB.useSettingsStore.getState().theme).toBe("dark");
 
-      const written = fs.nextRename(`${DIRECTORY}/settings.json`);
-      settings.useSettingsStore.getState().setTheme("light");
-      const settled = bridge.writeSettled.at(-1);
-      if (settled === undefined)
-        throw new Error("the settings edit was not sent");
-      await settled;
-      clock.advance(100);
-      await written;
+      bridgeA.holdCleared = true;
+      bridgeB.holdCleared = true;
+      const heardA = bridgeA.whenClearedHeld();
+      const heardB = bridgeB.whenClearedHeld();
+      const clearing = service.clear({ requestId: "clear-launch" });
+      await heardA;
+      await heardB;
+      settingsA.useSettingsStore.getState().setTheme("light");
+      expect(settingsA.useSettingsStore.getState().theme).toBe("light");
+      bridgeA.releaseCleared();
+      bridgeB.releaseCleared();
+      await clearing;
+      expect(settingsA.useSettingsStore.getState().theme).toBe("system");
+      expect(settingsB.useSettingsStore.getState().theme).toBe("system");
       expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
 
       vi.resetModules();
       await openWindow(createService(fs, clock), new SaveGate());
-      const reopened = await import("@/stores/settings/settings-store");
-      await reopened.useSettingsStore.persist.rehydrate();
-      expect(reopened.useSettingsStore.getState().theme).toBe("light");
+      expect(await rehydratedTheme()).toBe("system");
+
+      const written = fs.nextRename(`${DIRECTORY}/settings.json`);
+      settingsA.useSettingsStore.getState().setTheme("light");
+      window.localStorage.clear();
+      if (bridgeA.sentKeys.includes(SETTINGS_KEY)) {
+        const settled = bridgeA.writeSettled.at(-1);
+        if (settled === undefined) {
+          throw new Error("the settings edit was not sent");
+        }
+        await settled;
+        clock.advance(100);
+        await written;
+      }
+      vi.resetModules();
+      await openWindow(createService(fs, clock), new SaveGate());
+      expect(await rehydratedTheme()).toBe("light");
+    } finally {
+      reads.stop();
+    }
+  });
+
+  it("saves a confirmed theme from a failed-scan window into local storage", async () => {
+    const fs = new MemoryFs();
+    const reads = new LocalReads();
+    try {
+      reads.blocked = true;
+      await openWindow(createService(fs, new FakeClock()), new SaveGate());
+      reads.blocked = false;
+      expect(await servesLocal(THEME_KEY)).toBe(true);
+      const themes = await import("@/stores/settings/theme-library-store");
+      const saved = await themes.useThemeLibraryStore
+        .getState()
+        .saveTheme(theme(THEME_ID));
+      expect(saved).toBe(true);
+      expect(
+        themes.useThemeLibraryStore.getState().themes.map((item) => item.id),
+      ).toEqual([THEME_ID]);
+      const stored: unknown = JSON.parse(
+        window.localStorage.getItem(THEME_KEY) ?? "null",
+      );
+      expect(bodyHasTheme(stored, THEME_ID)).toBe(true);
+      expect(fs.hasFile("theme-library.json")).toBe(false);
+    } finally {
+      reads.stop();
+    }
+  });
+
+  it("a local-storage remove stays in the browser and the next edit is imported", async () => {
+    await seedInstall();
+    vi.resetModules();
+    const fs = new MemoryFs();
+    const service = createService(fs, new FakeClock());
+    const reads = new LocalReads();
+    try {
+      reads.blocked = true;
+      const bridgeA = await openWindow(service, new SaveGate());
+      reads.blocked = false;
+      const preferencesA = await import("@/lib/persist/preference-storage");
+      const settingsA = await import("@/stores/settings/settings-store");
+      await settingsA.useSettingsStore.persist.rehydrate();
+      expect(settingsA.useSettingsStore.getState().theme).toBe("dark");
+
+      vi.resetModules();
+      const bridgeB = await openWindow(service, new SaveGate());
+      const settingsB = await import("@/stores/settings/settings-store");
+      await settingsB.useSettingsStore.persist.rehydrate();
+      expect(settingsB.useSettingsStore.getState().theme).toBe("dark");
+
+      preferencesA.preferenceStorage.removeItem(SETTINGS_KEY);
+      const hydrated = new Promise<void>((resolve) => {
+        const stop = settingsB.useSettingsStore.persist.onFinishHydration(
+          () => {
+            stop();
+            resolve();
+          },
+        );
+      });
+      const sawDefault = whenTrue(
+        (listener) => settingsB.useSettingsStore.subscribe(listener),
+        () => settingsB.useSettingsStore.getState().theme === "system",
+      );
+      dispatchStorage(SETTINGS_KEY);
+      await Promise.race([sawDefault, hydrated]);
+      expect(settingsB.useSettingsStore.getState().theme).toBe("system");
+      // The reset's own write of the defaults is dropped, so the removed
+      // record stays gone until B's next edit.
+      expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
+      settingsB.useSettingsStore.getState().setTheme("light");
+      expect(window.localStorage.getItem(SETTINGS_KEY)).toContain("light");
+
+      vi.resetModules();
+      await openWindow(createService(fs, new FakeClock()), new SaveGate());
+      expect(await rehydratedTheme()).toBe("light");
+      expect(bridgeA.removedKeys).toEqual([]);
+      expect(bridgeB.removedKeys).toEqual([]);
     } finally {
       reads.stop();
     }
