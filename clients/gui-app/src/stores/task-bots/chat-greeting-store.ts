@@ -79,8 +79,9 @@ export function forgetChatGreeting(chatId: string): void {
 }
 
 /**
- * Forget the greetings of `taskId`'s chats that its loaded chats no longer
- * hold, once each has had time to arrive.
+ * Forget the greetings of `taskId`'s chats that are not in `chatIds`, once
+ * each has had time to arrive. `chatIds` must come from a chat list that has
+ * answered: rows read before it can lack chats that still exist.
  */
 export function pruneChatGreetings(
   taskId: string,
