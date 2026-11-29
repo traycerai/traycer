@@ -21,6 +21,7 @@ import { buildMenuBridge } from "./menu-bridge";
 import { buildSupportBridge } from "./support-bridge";
 import { buildAppUpdateBridge } from "./app-update-bridge";
 import { buildGlobalShortcutsBridge } from "./global-shortcuts-bridge";
+import { buildDesktopStateBridge } from "./desktop-state-bridge";
 import { buildLifecycleBridge } from "./lifecycle-bridge";
 import { buildMigrationBridge } from "./migration-bridge";
 import { buildServiceBridge } from "./service-bridge";
@@ -89,6 +90,7 @@ contextBridge.exposeInMainWorld("runnerHost", {
   ...buildSupportBridge(menuBridge.menu.platform),
   ...buildAppUpdateBridge(),
   ...buildGlobalShortcutsBridge(),
+  desktopState: buildDesktopStateBridge(),
   ...buildLifecycleBridge(),
   fileDrops: buildFileDropsBridge(nativeClipboardReadGate),
   service: buildServiceBridge(),

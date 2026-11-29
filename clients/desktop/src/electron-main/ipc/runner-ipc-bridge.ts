@@ -137,6 +137,11 @@ import {
 import { SessionRecordings } from "../soundtrack/session-recordings";
 import { registerAppUpdateIpc } from "./app-update-ipc";
 import { registerGlobalShortcutsIpc } from "./global-shortcuts-ipc";
+import {
+  registerDesktopStateIpc,
+  type DesktopStateAccountBinding,
+} from "./desktop-state-ipc";
+import type { DesktopStateService } from "../desktop-state/desktop-state-service";
 import { registerZoomIpc } from "./zoom-ipc";
 import { zoomPercentToFactor } from "../windows/window-zoom";
 import { registerBrowserViewIpc } from "./browser-view-ipc";
@@ -781,6 +786,18 @@ export class RunnerIpcBridge {
     localHostCapability: LocalHostCapability,
   ): void {
     registerHostLifecycleIpc(this, service, localHostCapability);
+  }
+
+  /**
+   * The desktop state surface (`registerDesktopStateIpc`). Separate from
+   * `install` because its service loads its files before the bridge exists;
+   * startup calls this before any window loads.
+   */
+  installDesktopState(
+    service: DesktopStateService,
+    accounts: DesktopStateAccountBinding,
+  ): void {
+    registerDesktopStateIpc(this, service, accounts);
   }
 
   install(): void {

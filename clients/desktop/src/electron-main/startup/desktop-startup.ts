@@ -148,6 +148,14 @@ import {
   resolveDesktopStateFilePath,
 } from "../windows/desktop-state-store";
 import {
+  DESKTOP_STATE_DIRECTORY_NAME,
+  DesktopStateService,
+  nodeDesktopStateFs,
+  systemDesktopStateClock,
+} from "../desktop-state/desktop-state-service";
+import { DESKTOP_STATE_ROUTES } from "../desktop-state/desktop-state-routes";
+import { UNBOUND_DESKTOP_STATE_ACCOUNTS } from "../ipc/desktop-state-ipc";
+import {
   createWindowZoomController,
   loadInitialZoomPercentSync,
   zoomPercentToFactor,
@@ -695,6 +703,15 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     logger: log,
   });
   await desktopStateStore.load();
+  // Before any window exists: every window's first read is this snapshot.
+  const desktopStateService = new DesktopStateService({
+    directory: join(app.getPath("userData"), DESKTOP_STATE_DIRECTORY_NAME),
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock: systemDesktopStateClock,
+    logger: log,
+  });
+  await desktopStateService.load();
 
   const launchDisplay =
     readResolutionTestDisplay(process.env) ??
@@ -1030,6 +1047,10 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     quitState: shellQuitState,
   });
   bridge.install();
+  bridge.installDesktopState(
+    desktopStateService,
+    UNBOUND_DESKTOP_STATE_ACCOUNTS,
+  );
   // Before any window loads: the preload reads `localHostCapability`
   // synchronously at load.
   bridge.installHostLifecycle(hostLifecycle, localHostCapability);
@@ -1163,6 +1184,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     bridge,
     tray,
     desktopStateStore,
+    desktopStateService,
     windowGeometryPersistence,
     quitState: shellQuitState,
   });
@@ -1618,6 +1640,7 @@ interface LifecycleServices {
   readonly bridge: RunnerIpcBridge;
   readonly tray: DesktopTrayController | null;
   readonly desktopStateStore: DesktopStateStore;
+  readonly desktopStateService: DesktopStateService;
   readonly windowGeometryPersistence: WindowGeometryPersistence;
   readonly quitState: ShellQuitState;
 }
@@ -1645,6 +1668,11 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
     await Promise.all([
       services.desktopStateStore.flush().catch((err) => {
         log.warn("[desktop] per-window state flush failed", err);
+      }),
+      // Logs its own failure naming the stores; also runs before an update
+      // restart, which reaches this flush through the same authorization.
+      services.desktopStateService.flush().catch((err) => {
+        log.error("[desktop] desktop state flush failed", err);
       }),
       services.windowGeometryPersistence.flushLatest().catch((err) => {
         log.warn("[desktop] window-geometry flush failed", err);
