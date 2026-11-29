@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import {
   infiniteQueryOptions,
   useInfiniteQuery,
+  useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
 import {
@@ -70,6 +71,18 @@ function SandboxSetupLog({
   const queryClient = useQueryClient();
   // The server only gives older cursors. Keep the addresses, never the evicted text.
   const [cursors] = useState(() => new Map<number, string>());
+
+  async function readPage({ index, before }: LogPageParam) {
+    if (auth === null) throw new Error("Could not load setup.");
+    const result = await auth.readSandboxSetupBuildLog(
+      environmentId,
+      buildId,
+      before,
+    );
+    if (result.kind !== "ok") throw new Error("Could not load setup.");
+    return { ...result.value, index };
+  }
+
   const options = infiniteQueryOptions({
     queryKey: [
       "sandbox-setup-build-log",
@@ -81,17 +94,10 @@ function SandboxSetupLog({
     ],
     initialPageParam: lastPage,
     queryFn: async ({ pageParam }) => {
-      if (pageParam.before === null) cursors.clear();
-      if (auth === null) throw new Error("Could not load setup.");
-      const result = await auth.readSandboxSetupBuildLog(
-        environmentId,
-        buildId,
-        pageParam.before,
-      );
-      if (result.kind !== "ok") throw new Error("Could not load setup.");
+      const page = await readPage(pageParam);
       if (pageParam.before !== null)
         cursors.set(pageParam.index, pageParam.before);
-      return { ...result.value, index: pageParam.index };
+      return page;
     },
     getNextPageParam: (page) =>
       page.before === null
@@ -112,6 +118,26 @@ function SandboxSetupLog({
   const anchor = useRef<{ index: number; offset: number } | null>(null);
   const scrollPosition = useRef(0);
   const mountedPage = useRef(false);
+  const tailInFlight = useRef(false);
+  const tailRefresh = useMutation({
+    gcTime: 0,
+    retry: false,
+    mutationFn: async () => {
+      const page = await readPage(lastPage);
+      if (scroll.current === null) return;
+      // A fresh tail starts a new cursor chain only once it is available.
+      anchor.current = null;
+      mountedPage.current = false;
+      cursors.clear();
+      queryClient.setQueryData(options.queryKey, {
+        pages: [page],
+        pageParams: [lastPage],
+      });
+    },
+    onSettled: () => {
+      tailInFlight.current = false;
+    },
+  });
   const pages = query.data?.pages;
   const newest = pages?.[0];
   const oldest = pages?.at(-1);
@@ -136,7 +162,7 @@ function SandboxSetupLog({
   }, [pages]);
 
   function loadAtEdge(pane: HTMLDivElement, direction: "older" | "newer") {
-    if (query.isFetching) return;
+    if (query.isFetching || tailInFlight.current) return;
     const edge = direction === "older" ? oldest : newest;
     if (edge === undefined) return;
     if (direction === "older") {
@@ -147,15 +173,11 @@ function SandboxSetupLog({
     )
       return;
     if (direction === "newer" && edge.index === 1) {
-      // The tail can change while evicted. Start a fresh cursor chain there.
-      anchor.current = null;
-      mountedPage.current = false;
-      void queryClient.resetQueries({
-        queryKey: options.queryKey,
-        exact: true,
-      });
+      tailInFlight.current = true;
+      tailRefresh.mutate();
       return;
     }
+    if (tailRefresh.isError) tailRefresh.reset();
     const page = pane.querySelector<HTMLElement>(
       `[data-log-page="${edge.index}"]`,
     );
@@ -173,10 +195,10 @@ function SandboxSetupLog({
   const canPage = query.hasNextPage || canLoadNewer;
   return (
     <>
-      {query.isError ? <SandboxSetupError operation="load" /> : null}
-      {query.isPending ||
-      query.isFetchingNextPage ||
-      query.isFetchingPreviousPage ? (
+      {query.isError || tailRefresh.isError ? (
+        <SandboxSetupError operation="load" />
+      ) : null}
+      {query.isPending || query.isFetching || tailRefresh.isPending ? (
         <SandboxSetupWorking />
       ) : null}
       {/* A semantic scroll region handles paging keys and wheel gestures at its edges. */}

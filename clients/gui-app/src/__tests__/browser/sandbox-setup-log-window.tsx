@@ -26,11 +26,13 @@ import "@/index.css";
 const user = createAuthenticatedUserFixture(undefined);
 const token = "fixture-token";
 let rejectedMiddlePage = false;
+let rejectFreshTail = false;
 let newestPiece = 17;
 document.addEventListener(
   "fixture:append-build-log-piece",
   () => {
     newestPiece += 1;
+    rejectFreshTail = true;
   },
   { once: true },
 );
@@ -38,6 +40,10 @@ document.addEventListener(
 class FixtureRunnerHost extends MockRunnerHost {
   override readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"] =
     (_bearer, _environment, _build, before) => {
+      if (before === null && rejectFreshTail) {
+        rejectFreshTail = false;
+        return Promise.resolve({ kind: "unavailable" });
+      }
       const newest = before === null ? newestPiece : Number(before) - 1;
       if (newest === 11 && !rejectedMiddlePage) {
         rejectedMiddlePage = true;

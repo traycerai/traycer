@@ -10,7 +10,7 @@ const offsetWithin = (pane: Locator, index: number) =>
     return entry.offsetTop - node.scrollTop;
   }, index);
 
-test("a log keeps a bounded window and restarts traversal when the evicted tail grows", async ({
+test("a log keeps its bounded window on a failed tail read and restarts traversal on retry", async ({
   page,
 }) => {
   await page.goto(fixture("sandbox-setup-log-window"));
@@ -69,10 +69,20 @@ test("a log keeps a bounded window and restarts traversal when the evicted tail 
     await expect(pages.last()).toHaveAttribute("data-log-page", String(index));
     await expect(pages).toHaveCount(4);
   }
-  await pane.evaluate((node) => {
+  const retainedText = await pane.textContent();
+  if (retainedText === null) throw new Error("Missing log text");
+  const scrollTop = await pane.evaluate((node) => {
     node.scrollTop = node.scrollHeight;
+    return node.scrollTop;
   });
+  await expect(page.getByRole("alert")).toHaveText("Could not load setup.");
+  await expect(pages).toHaveCount(4);
+  await expect(pane).toHaveText(retainedText);
+  expect(await pane.evaluate((node) => node.scrollTop)).toBe(scrollTop);
+
+  await pane.press("End");
   await expect(pages).toHaveCount(1);
+  await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(pages.last()).toContainText("Piece 18");
   await expect
     .poll(() =>
