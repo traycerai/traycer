@@ -14,13 +14,10 @@ import {
   Eye,
   LineChart,
   Pencil,
-  Settings,
 } from "lucide-react";
 
 import type { SplitDirection } from "@/stores/epics/canvas/types";
-import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import {
-  useSettingsBotChatId,
   useTaskPanelHasRow,
   type PanelRowRef,
 } from "@/components/task-bots/chat-rows";
@@ -76,24 +73,6 @@ export interface TabStripContextMenuProps {
     readonly chatId: string;
     readonly hostId: string;
   } | null;
-}
-
-/**
- * "Bot settings" on a bot's or a thread's tab, in any pane: a layout saved
- * before task panes existed has no More menu to carry it.
- */
-function BotSettingsContextItem(props: {
-  readonly epicId: string;
-  readonly chatId: string;
-}): ReactNode {
-  const botChatId = useSettingsBotChatId(props.chatId);
-  if (botChatId === null) return null;
-  return (
-    <ContextMenuItem onSelect={() => openBotSettings(props.epicId, botChatId)}>
-      <Settings className="size-4" />
-      Bot settings
-    </ContextMenuItem>
-  );
 }
 
 function RevealInSidebarItem(props: {
@@ -213,10 +192,6 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
       {chatRouting === null ? null : (
         <>
           <ContextMenuSeparator />
-          <BotSettingsContextItem
-            epicId={chatRouting.epicId}
-            chatId={chatRouting.chatId}
-          />
           <ChatRoutingTabMenu {...chatRouting} />
           <ContinueOnOpencodeTwoTabMenu {...chatRouting} tabId={tabId} />
         </>

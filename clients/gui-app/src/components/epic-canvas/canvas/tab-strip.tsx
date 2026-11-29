@@ -17,10 +17,13 @@ import { useDraggable, useDroppable } from "@dnd-kit/core";
 import {
   FileDiff,
   FilePlus,
+  Eye,
   GitPullRequest,
   Lock,
+  Maximize2,
   MessagesSquare,
   MoreHorizontal,
+  Plus,
   Smartphone,
   SplitSquareHorizontal,
   SplitSquareVertical,
@@ -41,8 +44,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
-import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { useOwningBotChatId } from "@/components/task-bots/chat-rows";
+import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
+import { useIsCourierChat } from "@/components/courier/use-courier-chat";
+import {
+  setCourierDetailedView,
+  useCourierDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
@@ -360,7 +368,8 @@ export function TabStrip(props: TabStripProps) {
         data-group-id={groupId}
         data-view-tab-id={tabId}
         className={cn(
-          "relative flex h-9 shrink-0 items-stretch border-b border-canvas-border/70 bg-canvas",
+          "relative flex shrink-0 items-stretch border-b border-canvas-border/70 bg-canvas",
+          taskPane ? "h-10" : "h-9",
         )}
       >
         <div className="relative flex min-w-0 flex-1 items-stretch">
@@ -702,48 +711,52 @@ function TaskPaneMoreMenu(props: {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         {props.activeChatId === null ? null : (
-          <BotSettingsMenuItem
-            epicId={props.epicId}
-            chatId={props.activeChatId}
-          />
+          <DetailedViewMenuItem chatId={props.activeChatId} />
         )}
         <DropdownMenuItem
           onSelect={() => {
             createTaskBot(props.epicId);
           }}
         >
+          <Plus aria-hidden />
           Add a bot
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={!props.canCloseOtherTiles}
           onSelect={() => {
-            const closeOtherTiles = props.onCloseOtherTiles;
-            if (closeOtherTiles === undefined) return;
-            closeOtherTiles();
+            showTaskPanel(props.epicId, "bots", null);
           }}
         >
-          Close the other tiles
+          <Maximize2 aria-hidden />
+          Everything in this task
         </DropdownMenuItem>
+        {props.canCloseOtherTiles && props.onCloseOtherTiles !== undefined ? (
+          <DropdownMenuItem onSelect={props.onCloseOtherTiles}>
+            <X aria-hidden />
+            Close the other tiles
+          </DropdownMenuItem>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-/** A thread's tab opens its bot's settings. */
-function BotSettingsMenuItem(props: {
-  readonly epicId: string;
-  readonly chatId: string;
-}): ReactNode {
-  const botChatId = useOwningBotChatId(props.chatId);
+/**
+ * Switches the bot's chat or the thread in front between its conversation and
+ * Detailed view, as the eye in the chat does; none for any other chat.
+ */
+function DetailedViewMenuItem(props: { readonly chatId: string }): ReactNode {
+  const { chatId } = props;
+  const courierChat = useIsCourierChat(chatId);
+  const detailed = useCourierDetailedView(chatId);
+  if (!courierChat) return null;
   return (
     <DropdownMenuItem
-      disabled={botChatId === null}
       onSelect={() => {
-        if (botChatId === null) return;
-        openBotSettings(props.epicId, botChatId);
+        setCourierDetailedView(chatId, !detailed);
       }}
     >
-      Bot settings
+      <Eye aria-hidden />
+      {detailed ? "Leave detailed view" : "Detailed view"}
     </DropdownMenuItem>
   );
 }
@@ -1193,12 +1206,12 @@ function TabItemBody(
             onKeyDown={handleKeyDown}
             onAuxClick={handleAuxClick}
             // No fixed height: the tab stretches to the scroller's row, which
-            // is 35px (the strip's h-9 less its border-b). A fixed h-9 here
-            // overflowed that row by 1px, and because an overflow-x scroller
-            // computes overflow-y to auto, the wheel scrolled the whole strip
-            // up and down by that pixel. `pt-px` keeps the icon and title on
-            // the strip's full 36px centre line, where the clipped h-9 tab
-            // drew them.
+            // is the strip's height less its border-b (35px in an ordinary
+            // pane, 39px in a task's). A tab as tall as the strip overflowed
+            // that row by 1px, and because an overflow-x scroller computes
+            // overflow-y to auto, the wheel scrolled the whole strip up and
+            // down by that pixel. `pt-px` keeps the icon and title on the
+            // strip's full-height centre line.
             className={cn(
               "group relative flex shrink-0 cursor-pointer items-center gap-1.5 border-r border-canvas-border/70 px-3 pt-px text-ui-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               "transition-[background-color,color] duration-300 ease-spring",
@@ -1569,9 +1582,9 @@ function TabStripDropIndicator(props: { readonly visible: boolean }) {
   // for the length of the exit (~110ms measured). A drop indicator states one
   // destination, so it unmounts immediately and only its entry animates.
   if (!props.visible) return null;
-  // `bottom-0.75`, not `bottom-1`: the tab is 35px (it fills the strip's row),
-  // and the 3px inset keeps the line at 4px-32px, where it sat when the tab
-  // was a fixed 36px.
+  // `bottom-0.75`, not `bottom-1`: the tab fills the strip's row, which ends
+  // 1px above the strip's edge at its border-b, so the 3px inset keeps the
+  // line 4px from the strip's top and bottom edges.
   return (
     <m.span
       aria-hidden
