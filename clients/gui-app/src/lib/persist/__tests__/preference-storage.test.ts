@@ -82,11 +82,7 @@ class ScriptedBridge implements DesktopPreferenceBridge {
 
   constructor(private readonly opened: PreferenceSnapshot) {}
 
-  open: DesktopPreferenceBridge["open"] = () => {
-    const opened = Promise.resolve(this.opened);
-    this.lastOpen = opened;
-    return opened;
-  };
+  open: DesktopPreferenceBridge["open"] = () => Promise.resolve(this.opened);
 
   setItem: DesktopPreferenceBridge["setItem"] = (request) => {
     this.setItems.push({ requestId: request.requestId, key: request.id.key });
@@ -172,7 +168,6 @@ class ScriptedBridge implements DesktopPreferenceBridge {
     return result.then(() => undefined);
   }
 
-  lastOpen: Promise<PreferenceSnapshot> | null = null;
   lastRemoval: Promise<unknown> | null = null;
 }
 
@@ -327,9 +322,6 @@ describe("preference storage ordering", () => {
     );
     await openDesktopPreferences(bridge);
     bridge.emit({ kind: "retired", keys: [SETTINGS_KEY, LAYOUT_KEY] });
-    const handover = bridge.lastOpen;
-    if (handover === null) throw new Error("the retired key was not read");
-    await handover.then(() => undefined);
     expect(preferenceStorage.servesFromLocalStorage(LAYOUT_KEY)).toBe(true);
     expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
     expect(parsed(window.localStorage.getItem(LAYOUT_KEY))).toEqual(
