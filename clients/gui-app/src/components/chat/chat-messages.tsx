@@ -2346,11 +2346,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     pendingHydrationRestoreAnchorId,
   );
   const rememberVisibilityReplaySource = useCallback((): void => {
-    // Registry eviction does not retire this mounted tile's pending anchor.
-    // Keep its semantic source until hydration or reader intent resolves it.
-    if (pendingHydrationRestoreAnchorIdRef.current !== null) return;
+    // An unresolved part keeps its semantic source across registry eviction.
+    // A whole-row fallback can publish a new saved view while retrying its
+    // original row; a later replay owns that published coordinate instead.
+    if (isSavedTurnPart && pendingHydrationRestoreAnchorIdRef.current !== null)
+      return;
     restoreSourceSnapshotRef.current = peekSavedChatTabState(identity);
-  }, [identity]);
+  }, [identity, isSavedTurnPart]);
   useLayoutEffect(() => {
     if (pendingHydrationRestoreAnchorId !== null && rawSavedTabState !== null) {
       rememberPendingHydrationRestore(identity, rawSavedTabState);

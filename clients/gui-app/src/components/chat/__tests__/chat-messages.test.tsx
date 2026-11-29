@@ -10255,6 +10255,117 @@ describe("ChatMessages scroll policy", () => {
       },
     );
 
+    it("a permanent close while a later show's replay is still held persists the surviving row a missing legacy whole-row anchor fell back to, not the missing anchor", async () => {
+      const messages = makeCompletedTranscript(200);
+      // A legacy whole-row coordinate: its row is not in this transcript, it
+      // has no owner key, and it carries a numeric index.
+      const missingId = "legacy-row-the-transcript-no-longer-has";
+      const savedIndex = 20;
+      const savedOffset = 24;
+      const survivingId = messages[savedIndex]?.id ?? null;
+      expect(survivingId).toBeTruthy();
+      expect(messages.some((message) => message.id === missingId)).toBe(false);
+      const suffix = Math.random().toString(36).slice(2);
+      const closedInstance = `t-legacy-fallback-close-${suffix}`;
+      const reopenedInstance = `t-legacy-fallback-reopen-${suffix}`;
+      const epicId = "epic-1";
+      const taskId = "task-1";
+      const closedIdentity = makeTestIdentity(closedInstance, epicId, taskId);
+      const reopenedIdentity = makeTestIdentity(
+        reopenedInstance,
+        epicId,
+        taskId,
+      );
+      setLegendListScrollContainerScrollHeightOverride(
+        LEGEND_LIST_HEADER_PX + messages.length * 90 + 40,
+      );
+      saveChatTabState({
+        identity: closedIdentity,
+        mode: "free-scrolling",
+        anchorMessageId: missingId,
+        anchorIndex: savedIndex,
+        offset: savedOffset,
+      });
+      tileLiveness.live = true;
+      const first = renderChatMessages({
+        messages,
+        instanceId: closedInstance,
+        epicId,
+        taskId,
+      });
+      await settleLegendList();
+      await settleLegendList();
+      expect(
+        pendingHydrationRestore(closedIdentity),
+        "the mount parked with the missing coordinate pending",
+      ).toMatchObject({ anchorMessageId: missingId, offset: savedOffset });
+
+      // First hide and show: the replay has no such row, so it falls back to
+      // the row at the saved index and validates there. No reader gesture, so
+      // nothing clears the pending coordinate.
+      await hideWithCollapsedScrollBox(first.rerenderWith);
+      first.rerenderWith({ visible: true });
+      await settleLegendList();
+      await settleLegendList();
+      const landedScrollTop = getScrollNode().scrollTop;
+      expect(landedScrollTop, "the fallback landed on a row").toBeGreaterThan(
+        0,
+      );
+      expect(
+        pendingHydrationRestore(closedIdentity),
+        "the fallback leaves the missing coordinate pending",
+      ).toMatchObject({ anchorMessageId: missingId });
+
+      // The next hide publishes the row the fallback landed on.
+      await hideWithCollapsedScrollBox(first.rerenderWith);
+      const publishedAtHide = peekSavedChatTabState(closedIdentity);
+      expect(publishedAtHide?.anchorMessageId).toBe(survivingId);
+      expect(publishedAtHide?.anchorMessageId).not.toBe(missingId);
+
+      const held = holdListCommands();
+      try {
+        // The next show's replay is held open.
+        const list = requireList();
+        const placeRow = list.scrollToIndex.bind(list);
+        const replaySpy = vi
+          .spyOn(list, "scrollToIndex")
+          .mockImplementation((params) => {
+            void placeRow(params);
+            return held.hold();
+          });
+        first.rerenderWith({ visible: true });
+        expect(replaySpy).toHaveBeenCalled();
+
+        promoteChatTabStateToDurable(closedIdentity);
+        evictChatTabState([closedInstance]);
+        tileLiveness.live = false;
+        first.unmount();
+        act(() => {
+          held.settleAll();
+        });
+
+        const durableAfterClose = peekSavedChatTabState(reopenedIdentity);
+        expect(durableAfterClose?.anchorMessageId).toBe(survivingId);
+        expect(durableAfterClose?.mode).toBe("free-scrolling");
+      } finally {
+        act(() => {
+          held.settleAll();
+        });
+      }
+
+      tileLiveness.live = true;
+      const second = renderChatMessages({
+        messages,
+        instanceId: reopenedInstance,
+        epicId,
+        taskId,
+      });
+      await settleLegendList();
+      await settleLegendList();
+      expect(getScrollNode().scrollTop).toBe(landedScrollTop);
+      second.unmount();
+    });
+
     it("a request pending for a not-yet-hydrated mid-transcript row lands once it hydrates and the landing releases the gate the cancel left armed", async () => {
       const fullMessages = makeCompletedTranscript(200);
       const missingIndex = 100;
