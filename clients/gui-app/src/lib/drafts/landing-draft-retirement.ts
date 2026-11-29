@@ -278,28 +278,34 @@ export function admitWholeDraftProjection(
   userId: string,
 ): boolean {
   try {
+    let admitted = true;
     for (const proof of readAcceptedWholeDraftHandoffs(draft.id, userId)) {
       const { sourceWholeDraftWitness: witness, clientActionId: actionId } =
         proof;
       if (witness === undefined || typeof actionId !== "string") continue;
+      const localHeadDiffers = !wholeDraftMatchesAcceptance(draft, witness);
       if (
         recordWholeDraftAcceptance({
           draftId: draft.id,
           userId,
           witness,
           actionId,
+          localHeadDiffers,
         })
       ) {
         useInitialChatHandoffStore.getState().finishAcceptedWholeDraft(proof);
-      } else if (wholeDraftMatchesAcceptance(draft, witness)) {
-        return false;
+      }
+      if (!localHeadDiffers) admitted = false;
+    }
+    for (const receipt of readAcceptances(draft.id)) {
+      if (receipt.userId !== userId) continue;
+      if (wholeDraftMatchesAcceptance(draft, receipt.witness)) {
+        admitted = false;
+      } else if (receipt.deleteState === "pending") {
+        settleWholeDraftAcceptance(receipt, "settled");
       }
     }
-    return !readAcceptances(draft.id).some(
-      (receipt) =>
-        receipt.userId === userId &&
-        wholeDraftMatchesAcceptance(draft, receipt.witness),
-    );
+    return admitted;
   } catch {
     return false;
   }

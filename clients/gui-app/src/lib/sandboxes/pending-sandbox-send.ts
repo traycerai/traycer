@@ -16,6 +16,7 @@ import {
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import {
   prepareUnsentWholeDraft,
+  recoverSealedWholeDraftImages,
   restoreWholeDraftRunSettings,
   saveUnsentWholeDraft,
   wholeDraftSaveClient,
@@ -37,10 +38,6 @@ import {
 import { recordReturnedSandboxSend } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 import { installReturnedComposerDraft } from "@/stores/composer/composer-draft-store";
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
-import {
-  mintPendingIngestHolderId,
-  releasePendingIngestImageHashes,
-} from "@/lib/composer/pending-ingest-image-roots";
 import { putImageBytesAtHash } from "@/lib/composer/landing-image-store";
 import { v4 as uuidv4, v5 as uuidv5 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -851,14 +848,16 @@ function newReturnIntent(
   const wholeSource =
     send.request.kind === "chat" &&
     send.request.sourceWholeDraftId !== undefined;
+  const browser = browserReturnGoesToDrafts();
   const keepsLiveSandbox =
+    !browser &&
     destination?.target.kind === "existing" &&
     (options.receipt === undefined || options.receipt?.kind === "cancelled");
   const wholeDraft =
-    wholeSource ||
-    (options.stopPlacement !== true &&
-      (browserReturnGoesToDrafts() ||
-        (!keepsLiveSandbox && !contentHasLocalDraftReference(send.content))));
+    !keepsLiveSandbox &&
+    (wholeSource ||
+      (options.stopPlacement !== true &&
+        (browser || !contentHasLocalDraftReference(send.content))));
   return {
     saveInDrafts,
     receipt:
@@ -1019,12 +1018,23 @@ function restoreTaskBox(
   };
 }
 
-async function sealWholeSandboxMessage(
+async function prepareWholeSandboxMessage(
   send: PendingSandboxSend,
   intent: PendingSandboxReturnIntent,
   recoveryId: string,
   stillCurrent: () => boolean,
 ): Promise<NonNullable<PendingSandboxReturnIntent["save"]> | null> {
+  const source = draftImageByteTargetForHost(boundMessageHostId(send));
+  if (intent.save !== undefined) {
+    return (await recoverSealedWholeDraftImages(
+      send,
+      intent.save.head,
+      source,
+      stillCurrent,
+    ))
+      ? intent.save
+      : null;
+  }
   const requestedSource =
     send.request.kind === "chat" ? send.request.sourceWholeDraftId : undefined;
   const draftId =
@@ -1033,24 +1043,23 @@ async function sealWholeSandboxMessage(
     !wholeDraftWasDeleted(requestedSource, send.userId)
       ? requestedSource
       : recoveryId;
-  const holderId = mintPendingIngestHolderId("whole sandbox return");
-  try {
-    const head = await prepareUnsentWholeDraft(
-      send,
-      draftImageByteTargetForHost(boundMessageHostId(send)),
-      intent.requestedAt ?? send.createdAt,
-      { stillCurrent, holderId },
-    );
-    if (head === null || !stillCurrent()) return null;
-    const save = { draftId, head };
-    return usePendingSandboxSendStore
-      .getState()
-      .beginReturn(send.id, { ...intent, save }, undefined)
-      ? save
-      : null;
-  } finally {
-    releasePendingIngestImageHashes(holderId);
-  }
+  const head = await prepareUnsentWholeDraft(
+    send,
+    source,
+    intent.requestedAt ?? send.createdAt,
+    {
+      stillCurrent,
+      seal: (head) =>
+        usePendingSandboxSendStore
+          .getState()
+          .beginReturn(
+            send.id,
+            { ...intent, save: { draftId, head } },
+            undefined,
+          ),
+    },
+  );
+  return head === null ? null : { draftId, head };
 }
 
 async function restoreWholeSandboxMessage(
@@ -1059,9 +1068,12 @@ async function restoreWholeSandboxMessage(
 ): Promise<ReturnedPendingSandboxSend> {
   const stillCurrent = () => boundReturnCurrent(send);
   const recoveryId = pendingSandboxRecoveryDraftId(send.id);
-  let save =
-    intent.save ??
-    (await sealWholeSandboxMessage(send, intent, recoveryId, stillCurrent));
+  let save = await prepareWholeSandboxMessage(
+    send,
+    intent,
+    recoveryId,
+    stillCurrent,
+  );
   if (save === null) return { kind: "none" };
   let result = await saveUnsentWholeDraft(save, send.userId, stillCurrent);
   if (result === null || !stillCurrent()) return { kind: "none" };
