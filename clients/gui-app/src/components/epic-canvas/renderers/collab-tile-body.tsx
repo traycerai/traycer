@@ -96,7 +96,10 @@ import { createArtifactEditorFindAdapter } from "../tile-find/artifact-editor-fi
 import { seedArtifactTitleHeading } from "./artifact-editor-seed";
 import { useArtifactDocTitleFollow } from "./use-artifact-doc-title-follow";
 import { useCollabTileEditor } from "./use-collab-tile-editor";
-import { useRepairCommentHighlights } from "./use-repair-comment-highlights";
+import {
+  useRepairCommentHighlights,
+  type StaleCommentRead,
+} from "./use-repair-comment-highlights";
 import { useArtifactLinkOpener } from "./use-artifact-link-opener";
 import { ArtifactQuotePopover } from "./artifact-quote/artifact-quote-popover";
 import {
@@ -497,15 +500,34 @@ function currentThreadsForHighlightRepair(
     readonly poll: {
       readonly isStale: boolean;
       readonly isPlaceholderData: boolean;
+      readonly dataUpdatedAt: number;
+      readonly refetch: StaleCommentRead["refetch"];
     };
   },
-): ArtifactCommentThreads["threads"] {
-  if (!commentsSupported || bodySyncing) return null;
-  const current =
-    resolved.source === "state-lane"
-      ? laneDroppedAt === null
-      : !poll.isStale && !poll.isPlaceholderData;
-  return current ? resolved.threads : null;
+): {
+  readonly threads: ArtifactCommentThreads["threads"];
+  readonly ready: boolean;
+  readonly staleRead: StaleCommentRead | null;
+} {
+  const ready = commentsSupported && !bodySyncing;
+  const waiting = { threads: null, ready, staleRead: null };
+  if (!ready || resolved.threads === null) return waiting;
+  if (resolved.source === "state-lane") {
+    return laneDroppedAt === null
+      ? { ...waiting, threads: resolved.threads }
+      : waiting;
+  }
+  if (poll.isPlaceholderData) return waiting;
+  return poll.isStale
+    ? {
+        ...waiting,
+        staleRead: {
+          threads: resolved.threads,
+          updatedAt: poll.dataUpdatedAt,
+          refetch: poll.refetch,
+        },
+      }
+    : { ...waiting, threads: resolved.threads };
 }
 
 function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
@@ -670,7 +692,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   useRepairCommentHighlights({
     editor,
     fragment,
-    threads: currentThreadsForHighlightRepair(commentThreads, {
+    ...currentThreadsForHighlightRepair(commentThreads, {
       commentsSupported,
       bodySyncing,
       laneDroppedAt,
