@@ -62,10 +62,6 @@ import {
   organizationSubscribeV11,
 } from "./organization/contracts";
 import {
-  providersCommitProfileMoveV10,
-  providersPreviewProfileMoveV10,
-} from "./profile-move-schemas";
-import {
   defineDowngradePath,
   defineFloorAwareVersionedRpcRegistry,
   defineRpcContract,
@@ -890,6 +886,7 @@ import {
 } from "@traycer/protocol/host/rate-limit/contracts";
 import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
 import { epicListHtmlArtifactVersionsV10 } from "@traycer/protocol/host/epic/html-artifact-versions";
+import { epicListFileArtifactVersionsV10 } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { epicReadArtifactObjectV10 } from "@traycer/protocol/host/epic/artifact-objects";
 import {
   chatMcpAppCallToolV10,
@@ -1104,6 +1101,9 @@ import {
   epicArtifactVersionsGetBlobV10,
   epicArtifactVersionsRestoreV10,
   epicDeletedArtifactsListV10,
+  epicDeletedArtifactsListV11,
+  epicDeletedArtifactsListUpgradeV10ToV11,
+  epicDeletedArtifactsReadV10,
   epicDeletedArtifactsReviveV10,
   epicArtifactVersionSettingsGetV10,
   epicArtifactVersionSettingsSetEnabledV10,
@@ -1346,6 +1346,7 @@ import {
   hostNotificationsFeedSubscribeV16,
   hostNotificationsFeedSubscribeV17,
   hostNotificationsFeedSubscribeV18,
+  hostNotificationsFeedSubscribeV19,
   hostNotificationsCloudFeedSubscribeV10,
   hostNotificationsCloudFeedSubscribeV11,
   hostNotificationsCloudFeedSubscribeV12,
@@ -10967,10 +10968,27 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   "epic.deletedArtifacts.list": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicDeletedArtifactsListV10,
+          upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicDeletedArtifactsListV11,
+          upgradeFromPreviousVersion: epicDeletedArtifactsListUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.deletedArtifacts.read": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicDeletedArtifactsReadV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -11474,6 +11492,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicListHtmlArtifactVersionsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.listFileArtifactVersions": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicListFileArtifactVersionsV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -13665,32 +13696,6 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       versions: {
         0: {
           contract: providersAnswerProfileNameV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "providers.previewProfileMove": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: providersPreviewProfileMoveV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "providers.commitProfileMove": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: providersCommitProfileMoveV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -16106,7 +16111,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   // on the negotiated minor rather than assuming tolerance.
   "host.notifications.feed.subscribe": {
     1: {
-      latestMinor: 8,
+      latestMinor: 9,
       versions: {
         0: {
           contract: hostNotificationsFeedSubscribeV10,
@@ -16138,6 +16143,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         },
         7: { contract: hostNotificationsFeedSubscribeV17 },
         8: { contract: hostNotificationsFeedSubscribeV18 },
+        9: { contract: hostNotificationsFeedSubscribeV19 },
       },
     },
   },

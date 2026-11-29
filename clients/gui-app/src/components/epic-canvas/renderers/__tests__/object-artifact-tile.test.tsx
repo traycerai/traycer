@@ -126,8 +126,12 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
     await importOriginal<typeof import("@/hooks/host/use-host-query")>();
   return {
     ...actual,
-    useHostQuery: () => ({
-      data: mocks.versionPage,
+    // Only the html list answers: an html tile's file list is never read.
+    useHostQuery: (args: { readonly method: string }) => ({
+      data:
+        args.method === "epic.listHtmlArtifactVersions"
+          ? mocks.versionPage
+          : undefined,
       isPending: false,
       isError: false,
       isFetching: false,
@@ -224,14 +228,18 @@ function tileTree(ref: EpicArtifactRef, viewTabId: string | null): ReactNode {
       <ObjectArtifactTile node={ref} epicId={EPIC_ID} />
     </TabHostContext.Provider>
   );
-  if (viewTabId === null) return tile;
+  // The app mounts every tile under its query client, in a view tab or not.
   return (
     <QueryClientProvider client={new QueryClient()}>
-      <TooltipProvider delayDuration={0}>
-        <EpicViewTabContext.Provider value={viewTabId}>
-          {tile}
-        </EpicViewTabContext.Provider>
-      </TooltipProvider>
+      {viewTabId === null ? (
+        tile
+      ) : (
+        <TooltipProvider delayDuration={0}>
+          <EpicViewTabContext.Provider value={viewTabId}>
+            {tile}
+          </EpicViewTabContext.Provider>
+        </TooltipProvider>
+      )}
     </QueryClientProvider>
   );
 }
