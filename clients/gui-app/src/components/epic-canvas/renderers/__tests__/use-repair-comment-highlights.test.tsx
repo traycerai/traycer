@@ -10,8 +10,10 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
+import { createStore } from "zustand/vanilla";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
+import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import { scanThreadAnchorsFromDoc } from "@/lib/comments/comment-filter-utils";
 import {
@@ -20,6 +22,138 @@ import {
 } from "@/stores/comments/anchor-positions-store";
 import { useCollabTileEditor } from "../use-collab-tile-editor";
 import { useRepairCommentHighlights } from "../use-repair-comment-highlights";
+import { CollabTileBody } from "../collab-tile-body";
+
+interface BodyStoreState {
+  readonly artifactRooms: {
+    readonly readOnlyByArtifactId: Readonly<Record<string, boolean>>;
+  };
+}
+
+const bodyFixture = vi.hoisted(() => ({
+  fragment: null as import("yjs").XmlFragment | null,
+  awareness: null as import("y-protocols/awareness").Awareness | null,
+  threads: null as CommentThreadWire[] | null,
+  store: null as import("zustand/vanilla").StoreApi<BodyStoreState> | null,
+}));
+
+vi.mock("@/lib/epic-selectors", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
+  return {
+    ...actual,
+    useChildIdsOf: () => [],
+    useEpicArtifactBodyAvailability: () => "ready",
+    useEpicArtifactBodyAwareness: () => bodyFixture.awareness,
+    useEpicArtifactBodySubscribeAnswered: () => true,
+    useEpicArtifactBodySyncing: () => false,
+    useEpicArtifactFragment: () => bodyFixture.fragment,
+    useEpicCommentsHaveNoUsableRoom: () => false,
+    useEpicPermissionRole: () => "owner",
+    useEpicSnapshotLoaded: () => true,
+    useOpenEpicId: () => EPIC_ID,
+  };
+});
+vi.mock("@/providers/use-open-epic-handle", () => ({
+  useOpenEpicHandle: () => ({ store: bodyFixture.store, epicId: EPIC_ID }),
+}));
+vi.mock("@/hooks/comments/use-lane-comment-threads", () => ({
+  resolveArtifactCommentThreads: () => ({
+    threads: bodyFixture.threads,
+    source: "state-lane",
+  }),
+  useEpicLaneCommentThreads: () => bodyFixture.threads,
+  useEpicLaneCommentThreadsDroppedAt: () => null,
+}));
+vi.mock("@/hooks/comments/use-epic-comment-threads", () => ({
+  useEpicCommentThreadsForClient: () => ({
+    data: undefined,
+    dataUpdatedAt: 0,
+    isStale: true,
+    isPlaceholderData: true,
+  }),
+}));
+vi.mock("@/components/comments", () => ({
+  FloatingDraftPopover: () => null,
+  ThreadAnchorHoverPopover: () => null,
+}));
+vi.mock("@/components/layout/shell/mobile-drawer-history-gate", () => ({
+  MobileDrawerVisibleTilePaintReporter: () => null,
+}));
+vi.mock("@/components/sync/syncing-sweep-bar", () => ({
+  SyncingSweepBar: () => null,
+}));
+vi.mock("@/editor-core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/editor-core")>();
+  return {
+    ...actual,
+    applyCommentDecorationSnapshot: () => undefined,
+    ArtifactLinkPopover: () => null,
+    ArtifactToolbar: () => null,
+    updateArtifactToolbarPosition: () => undefined,
+  };
+});
+vi.mock("@/components/epic-canvas/renderers/artifact-child-index", () => ({
+  ArtifactChildIndex: () => null,
+}));
+vi.mock("@/hooks/host/use-load-deadline", () => ({
+  useLoadDeadline: () => false,
+}));
+vi.mock("@/lib/layout-overrides", () => ({
+  useArrangementValue: () => undefined,
+  useReadingWidthStyle: () => ({ className: "", maxWidth: "100%" }),
+  useRegionShown: () => false,
+}));
+vi.mock("@/lib/attachments/use-artifact-attachment-scope-value", () => ({
+  useArtifactAttachmentScopeValue: () => null,
+}));
+vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
+  useTabHostId: () => "host-1",
+}));
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+}));
+vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
+  useIsMobileViewport: () => false,
+}));
+vi.mock("@/hooks/scroll/use-native-div-scroll-restoration", () => ({
+  useNativeDivScrollRestoration: () => ({
+    scrollContainerRef: () => undefined,
+    onScroll: () => undefined,
+  }),
+}));
+vi.mock("@/lib/comments/comment-editor-registry", () => ({
+  registerCommentEditor: () => () => undefined,
+}));
+vi.mock("@/lib/comments/start-comment-draft", () => ({
+  startCommentDraft: () => ({ started: false }),
+}));
+vi.mock("@/hooks/comments/use-activate-comment-thread", () => ({
+  useActivateCommentThread: () => () => undefined,
+}));
+vi.mock("@/components/epic-canvas/tile-find/tile-find-adapter-context", () => ({
+  useRegisterTileFindAdapter: () => undefined,
+}));
+vi.mock("../use-artifact-doc-title-follow", () => ({
+  useArtifactDocTitleFollow: () => undefined,
+}));
+vi.mock("../use-artifact-link-opener", () => ({
+  useArtifactLinkOpener: () => ({ openLink: () => undefined }),
+}));
+vi.mock("../artifact-quote/artifact-quote-popover", () => ({
+  ArtifactQuotePopover: () => null,
+}));
+vi.mock("../artifact-quote/use-artifact-quote-surface", () => ({
+  useArtifactQuoteSurface: () => ({
+    isOpen: false,
+    snapshot: null,
+    action: null,
+    actions: { quoteToChat: () => undefined, quoteToNewChat: () => undefined },
+    dismiss: () => undefined,
+  }),
+}));
+vi.mock("@/hooks/artifacts/use-artifact-image-paste", () => ({
+  useArtifactImagePaste: () => ({ supported: false, paste: {} }),
+}));
 
 vi.mock("@/hooks/comments/use-comment-thread-mutations", () => ({
   useDeleteCommentForClient: () => ({
@@ -51,6 +185,13 @@ const USER = deriveCollabUser({
   email: "tester@example.invalid",
 });
 const QUOTE = "a saved comment quote with enough length";
+const NODE: EpicNodeRef = {
+  id: ARTIFACT_ID,
+  instanceId: "instance-repair-highlight",
+  type: "spec",
+  name: "Spec",
+  hostId: "host-repair-highlight",
+};
 
 interface CollaborationDocument {
   readonly doc: Y.Doc;
@@ -171,46 +312,45 @@ describe("repairing saved comment highlights", () => {
   it("repairs a unique live quote on editor open and clears the real sidebar badge", async () => {
     const item = thread(QUOTE, false, "thread-repair");
     const collaboration = makeDocument([`before ${QUOTE} after`]);
-    const mounted = mountEditor(collaboration, true, [item], false);
-    let unmountRepair: (() => void) | undefined;
+    bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
+    bodyFixture.awareness = collaboration.awareness;
+    bodyFixture.threads = [item];
+    bodyFixture.store = createStore<BodyStoreState>(() => ({
+      artifactRooms: { readOnlyByArtifactId: {} },
+    }));
     const card = render(<StoredThreadCard item={item} />);
+    let unmountBody: (() => void) | undefined;
 
     try {
-      await waitFor(() => expect(mounted.result.current).not.toBeNull());
       expect(screen.getByText("Anchor missing")).toBeTruthy();
-      const editor = mounted.result.current;
-      if (editor === null)
-        throw new Error("collaboration editor did not mount");
-
-      const repair = renderHook(() =>
-        useRepairCommentHighlights({
-          editor,
-          fragment: collaboration.doc.getXmlFragment("default"),
-          threads: [item],
-          editable: true,
-        }),
+      const body = render(
+        <CollabTileBody
+          node={NODE}
+          viewTabId="view-repair-highlight"
+          tileId="tile-repair-highlight"
+          isActive
+          testId="collab-repair-highlight"
+        />,
       );
-      unmountRepair = repair.unmount;
+      unmountBody = body.unmount;
 
       await waitFor(() => {
-        expect(
-          useAnchorPositionsStore
-            .getState()
-            .mapByKey[`${EPIC_ID}::${ARTIFACT_ID}`]?.positions.has(
-              item.threadId,
-            ),
-        ).toBe(true);
         expect(screen.queryByText("Anchor missing")).toBeNull();
       });
-      expect(markedRanges(editor, item.threadId)).toEqual([
-        [8, 8 + QUOTE.length],
-      ]);
+      expect(
+        useAnchorPositionsStore
+          .getState()
+          .mapByKey[`${EPIC_ID}::${ARTIFACT_ID}`]?.positions.get(item.threadId),
+      ).toBe(8);
     } finally {
-      unmountRepair?.();
+      unmountBody?.();
       card.unmount();
-      mounted.unmount();
       collaboration.awareness.destroy();
       collaboration.doc.destroy();
+      bodyFixture.fragment = null;
+      bodyFixture.awareness = null;
+      bodyFixture.threads = null;
+      bodyFixture.store = null;
     }
   });
 
