@@ -15,6 +15,14 @@ import {
   tabHostIdModule,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
+import {
+  BrowserSessionsContext,
+  type BrowserSessionsState,
+} from "@/components/epic-canvas/renderers/browser-sessions-context";
+import {
+  sessionInfo,
+  tabInfo,
+} from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
@@ -151,6 +159,83 @@ function renderStreamTile(): FakeStreamSession {
     />,
   );
   return liveStream();
+}
+
+/** Sessions inventory whose peeked tab is bound to `boundWindowId` (`null` is headless). */
+function peekSessions(boundWindowId: string | null): BrowserSessionsState {
+  return {
+    viewports: {},
+    setViewport: () => Promise.resolve(),
+    reportViewport: () => undefined,
+    hostId: PEEK_NODE.hostId,
+    lifecycle: "live",
+    inventoryReady: true,
+    canMaterializeElectron: false,
+    connectionGeneration: 1,
+    items: [
+      sessionInfo({
+        sessionId: PEEK_NODE.sessionId,
+        hostId: PEEK_NODE.hostId,
+        tabs: [tabInfo({ tabId: PEEK_NODE.tabId, boundWindowId })],
+      }),
+    ],
+    errorMessage: null,
+    retry: () => undefined,
+    openTab: () => Promise.reject(new Error("unused")),
+    prepareOpenTab: () => {
+      throw new Error("unused");
+    },
+    closeTab: () => Promise.resolve(),
+    attachTab: () => Promise.resolve(),
+    moveTab: () => Promise.resolve(),
+  };
+}
+
+function renderBoundPeek(boundWindowId: string | null): FakeStreamSession {
+  renderPeekTile(
+    <BrowserSessionsContext.Provider value={peekSessions(boundWindowId)}>
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />
+    </BrowserSessionsContext.Provider>,
+  );
+  return liveStream();
+}
+
+function submitPromptAnswer(
+  stream: FakeStreamSession,
+  generation: number,
+  defaultValue: string,
+  typed: string | null,
+): HTMLInputElement {
+  act(() => {
+    stream.emit(
+      {
+        kind: "dialogOpened",
+        hasBinaryPayload: false,
+        generation,
+        type: "prompt",
+        message: "Prompt message",
+        defaultValue,
+      },
+      null,
+    );
+  });
+  const prompt = screen.getByRole("textbox", { name: "Prompt response" });
+  if (!(prompt instanceof HTMLInputElement)) {
+    throw new Error("expected prompt input");
+  }
+  if (typed !== null) {
+    fireEvent.change(prompt, { target: { value: typed } });
+  }
+  fireEvent.click(screen.getByRole("button", { name: "OK" }));
+  return prompt;
 }
 
 function imeInput(): HTMLInputElement {
@@ -773,8 +858,8 @@ describe("BrowserPeekTile", () => {
     });
   });
 
-  it("sends the first protocol-max characters of a longer prompt answer", () => {
-    const stream = renderStreamTile();
+  it("sends the first protocol-max characters of a longer prompt answer on a native-bound tab", () => {
+    const stream = renderBoundPeek("native-window");
     armPeekTile(stream);
     act(() => {
       stream.emit(
@@ -813,8 +898,8 @@ describe("BrowserPeekTile", () => {
     });
   });
 
-  it("sends the first protocol-max characters of an unchanged longer prompt default", () => {
-    const stream = renderStreamTile();
+  it("sends the first protocol-max characters of an unchanged longer prompt default on a native-bound tab", () => {
+    const stream = renderBoundPeek("native-window");
     armPeekTile(stream);
     const answer = overLongPrompt();
     act(() => {
@@ -835,6 +920,42 @@ describe("BrowserPeekTile", () => {
     const promptText = latestPromptText(stream);
     expect(promptText.length).toBe(BROWSER_DIALOG_MESSAGE_MAX_CHARS);
     expect(promptText).toBe(answer.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS));
+  });
+
+  it("sends a full prompt answer when the peeked tab's boundWindowId is null", () => {
+    const stream = renderBoundPeek(null);
+    armPeekTile(stream);
+    const answer = overLongPrompt();
+
+    const typed = submitPromptAnswer(stream, 14, "initial value", answer);
+    const typedText = latestPromptText(stream);
+    expect(typedText.length).toBe(answer.length);
+    expect(typedText).toBe(answer);
+    expect(typed.getAttribute("maxlength")).toBeNull();
+
+    const untouched = submitPromptAnswer(stream, 15, answer, null);
+    const defaultText = latestPromptText(stream);
+    expect(defaultText.length).toBe(answer.length);
+    expect(defaultText).toBe(answer);
+    expect(untouched.getAttribute("maxlength")).toBeNull();
+  });
+
+  it("sends a full prompt answer when there is no browser sessions context", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const answer = overLongPrompt();
+
+    const typed = submitPromptAnswer(stream, 16, "initial value", answer);
+    const typedText = latestPromptText(stream);
+    expect(typedText.length).toBe(answer.length);
+    expect(typedText).toBe(answer);
+    expect(typed.getAttribute("maxlength")).toBeNull();
+
+    const untouched = submitPromptAnswer(stream, 17, answer, null);
+    const defaultText = latestPromptText(stream);
+    expect(defaultText.length).toBe(answer.length);
+    expect(defaultText).toBe(answer);
+    expect(untouched.getAttribute("maxlength")).toBeNull();
   });
 
   it("drops stale dialog generations before presenting or responding", () => {

@@ -175,9 +175,18 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
   // A peeked session can be isolated too; the toolbar has to say so rather
   // than describe saved logins that this session never had.
   const browserSessions = useMaybeBrowserSessionsContext();
-  const sessionProfile =
-    browserSessions?.items.find((item) => item.sessionId === node.sessionId)
-      ?.profile ?? "primary";
+  const peekedSession = browserSessions?.items.find(
+    (item) => item.sessionId === node.sessionId,
+  );
+  const sessionProfile = peekedSession?.profile ?? "primary";
+  // A desktop window's native route answers this tab's dialogs, and that
+  // route refuses a prompt answer past the protocol's bound: the dialog then
+  // moves to the desktop unanswered. A headless tab's host takes any length.
+  const promptAnswerMaxChars =
+    (peekedSession?.tabs.find((tab) => tab.tabId === node.tabId)
+      ?.boundWindowId ?? null) === null
+      ? null
+      : BROWSER_DIALOG_MESSAGE_MAX_CHARS;
   const { image, navState, armedEpoch, dialog } = session;
   const viewport = useBrowserViewport({
     hostId: node.hostId,
@@ -336,6 +345,7 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
               key={dialog.generation}
               dialog={dialog}
               sheet={coarsePointer}
+              promptAnswerMaxChars={promptAnswerMaxChars}
               onRespond={session.respondToDialog}
             />
           )}
@@ -461,16 +471,19 @@ function ScreencastPeekChromeBar(props: {
 function BrowserDialogOverlay(props: {
   readonly dialog: ScreencastDialog;
   readonly sheet: boolean;
+  /** The longest answer the dialog's route accepts, `null` when unbounded. */
+  readonly promptAnswerMaxChars: number | null;
   readonly onRespond: (
     generation: number,
     accept: boolean,
     promptText: string | null,
   ) => void;
 }) {
-  // Held to the protocol's bound: the host refuses a longer answer, and the
-  // dialog then moves to the desktop unanswered.
+  const maxChars = props.promptAnswerMaxChars;
+  const bounded = (text: string): string =>
+    maxChars === null ? text : text.slice(0, maxChars);
   const [promptText, setPromptText] = useState(() =>
-    props.dialog.defaultValue.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+    bounded(props.dialog.defaultValue),
   );
   const isAlert = props.dialog.type === "alert";
   const isPrompt = props.dialog.type === "prompt";
@@ -493,15 +506,8 @@ function BrowserDialogOverlay(props: {
           className,
         )}
         value={promptText}
-        maxLength={BROWSER_DIALOG_MESSAGE_MAX_CHARS}
-        onChange={(event) =>
-          setPromptText(
-            event.currentTarget.value.slice(
-              0,
-              BROWSER_DIALOG_MESSAGE_MAX_CHARS,
-            ),
-          )
-        }
+        {...(maxChars === null ? {} : { maxLength: maxChars })}
+        onChange={(event) => setPromptText(bounded(event.currentTarget.value))}
       />
     ) : null;
   const actions = (
