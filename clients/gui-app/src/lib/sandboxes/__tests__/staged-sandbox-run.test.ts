@@ -56,12 +56,13 @@ import {
   ownerGoneOnUnmount,
   readStagedSandbox,
   useStagedSandboxStore,
+  type StagedSandbox,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
-import { authQueryKeys } from "@/lib/query-keys";
+import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
@@ -77,6 +78,7 @@ import {
   NEW_HOST_ID,
   PERSONAL_NEW,
   row,
+  type RunHarness,
   SANDBOX_ID,
   SHAPE,
   ScriptedDirectory,
@@ -2015,6 +2017,12 @@ describe("a setup draft's own stage once its draft is gone", () => {
     );
   }
 
+  function ownStage(): StagedSandbox {
+    const stage = readStagedSandbox(OWN_KEY);
+    if (stage === null) throw new Error("the draft's own stage is gone");
+    return stage;
+  }
+
   function runOwnStage(deps: StagedSandboxRunDeps): Promise<void> {
     return runStagedSandbox(
       OWN_KEY,
@@ -2064,6 +2072,246 @@ describe("a setup draft's own stage once its draft is gone", () => {
     await removed;
 
     expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
+  });
+
+  it("refreshes what the line's Stop refreshes once the release's stop is sent: the directory, the fleet, the host and sandbox lists, and the cost view", async () => {
+    const unmount = openSetupDraft(PERSONAL_NEW);
+    const { auth, directory, refreshFleet, deps } = harness(
+      { lists: [SETTINGS_FAILED] },
+      true,
+    );
+    await runOwnStage(deps);
+    const refreshesBefore = directory.refreshes;
+    const invalidated = vi.spyOn(deps.queryClient, "invalidateQueries");
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
+    expect(directory.refreshes).toBe(refreshesBefore + 1);
+    expect(refreshFleet).toHaveBeenCalledTimes(1);
+    expect(
+      invalidated.mock.calls.map(([filters]) => filters?.queryKey),
+    ).toEqual([
+      authQueryKeys.registeredHostsAll(),
+      sandboxQueryKeys.costsAll(),
+    ]);
+  });
+
+  it("sends the stop again when the control plane refused the bearer, as a transition conflict or 5xx would", async () => {
+    const unmount = openSetupDraft(PERSONAL_NEW);
+    const { auth, deps } = harness(
+      {
+        lists: [SETTINGS_FAILED],
+        verbs: [
+          { kind: "unauthorized" },
+          { kind: "ok", settled: true, state: "stopped" },
+        ],
+      },
+      true,
+    );
+    await runOwnStage(deps);
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([
+      { sandboxId: SANDBOX_ID, verb: "stop" },
+      { sandboxId: SANDBOX_ID, verb: "stop" },
+    ]);
+  });
+
+  it("sends one stop and removes the stage when the server answers the stop busy: a sandbox in use is held", async () => {
+    const unmount = openSetupDraft(PERSONAL_NEW);
+    const { auth, deps, clock } = harness(
+      { lists: [SETTINGS_FAILED], verbs: [refusal(409, "sandbox_busy")] },
+      true,
+    );
+    await runOwnStage(deps);
+    const sleepsBefore = clock.sleeps;
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
+    // The release never waited a poll interval for another stop.
+    expect(clock.sleeps).toBe(sleepsBefore);
+  });
+
+  it("never stops a sandbox the stage handed off: when the draft's resubmit is refused and its tab closes, the stage is removed with no stop and the window stays pinned to it", async () => {
+    const unmount = openSetupDraft(PERSONAL_NEW);
+    const { auth, deps } = harness({}, true);
+    await runOwnStage(deps);
+    expect(readStagedSandbox(OWN_KEY)).toMatchObject({
+      phase: "handoff",
+      createdSandboxId: SANDBOX_ID,
+    });
+    // The composer's resubmit on the new host is refused (no agent it can run).
+    useStagedSandboxStore
+      .getState()
+      .report(OWN_KEY, { failure: { kind: "no-provider" } });
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([]);
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[WINDOW_SURFACE_KEY],
+    ).toBe(NEW_HOST_ID);
+  });
+
+  /** Runs the own stage to its handoff, then its resubmit is refused. */
+  async function handedOffThenRefused(): Promise<{
+    readonly unmount: () => void;
+    readonly harnessed: RunHarness;
+  }> {
+    const unmount = openSetupDraft(PERSONAL_NEW);
+    const harnessed = harness({}, true);
+    await runOwnStage(harnessed.deps);
+    useStagedSandboxStore
+      .getState()
+      .report(OWN_KEY, { failure: { kind: "no-provider" } });
+    return { unmount, harnessed };
+  }
+
+  it("never stops a sandbox the stage handed off after Cancel the message turned the stage back to staged", async () => {
+    const {
+      unmount,
+      harnessed: { auth },
+    } = await handedOffThenRefused();
+    useStagedSandboxStore.getState().cancel(OWN_KEY);
+    expect(readStagedSandbox(OWN_KEY)).toMatchObject({
+      phase: "staged",
+      createdSandboxId: SANDBOX_ID,
+    });
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([]);
+  });
+
+  it("never stops a sandbox the stage handed off once the window's pin moved to another computer after a Cancel", async () => {
+    const {
+      unmount,
+      harnessed: { auth },
+    } = await handedOffThenRefused();
+    useStagedSandboxStore.getState().cancel(OWN_KEY);
+    useSurfaceHostSelectionStore
+      .getState()
+      .setSelection(WINDOW_SURFACE_KEY, "host-other");
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([]);
+  });
+
+  it("never stops a sandbox the stage handed off when the Send after Cancel the message runs on it again and its settings fail", async () => {
+    const {
+      unmount,
+      harnessed: { auth, deps },
+    } = await handedOffThenRefused();
+    useStagedSandboxStore.getState().cancel(OWN_KEY);
+    vi.spyOn(auth, "listSandboxes").mockResolvedValue(SETTINGS_FAILED);
+
+    await runOwnStage(deps);
+    expect(readStagedSandbox(OWN_KEY)).toMatchObject({
+      phase: "creating",
+      createdSandboxId: SANDBOX_ID,
+      failure: { kind: "settings" },
+    });
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([]);
+  });
+
+  it("stops the sandbox a Retry creation made after the handed-off one was gone, once the send was cancelled mid-create and the draft's tab closes", async () => {
+    const {
+      unmount,
+      harnessed: { auth, deps },
+    } = await handedOffThenRefused();
+    useStagedSandboxStore.getState().cancel(OWN_KEY);
+    const listed = vi
+      .spyOn(auth, "listSandboxes")
+      .mockResolvedValue({ kind: "ok", response: { sandboxes: [] } });
+
+    await runOwnStage(deps);
+    expect(ownStage()).toMatchObject({
+      createdSandboxId: SANDBOX_ID,
+      failure: { kind: "failed", code: "gone" },
+    });
+
+    const RETRIED_ID = "sbx_retried";
+    const retried = (state: SandboxSummary["state"]): SandboxSummary =>
+      row({ id: RETRIED_ID, hostId: "host-retried", state });
+    vi.spyOn(auth, "createSandbox").mockResolvedValue({
+      kind: "ok",
+      accepted: {
+        sandboxId: RETRIED_ID,
+        hostId: "host-retried",
+        sandbox: retried("creating"),
+      },
+    });
+    let reads = 0;
+    listed.mockImplementation(() => {
+      reads += 1;
+      if (reads === 1) useStagedSandboxStore.getState().cancel(OWN_KEY);
+      return Promise.resolve(
+        listOf(
+          reads <= 2
+            ? retried("creating")
+            : { ...retried("awake"), guestConfigured: true },
+        ),
+      );
+    });
+    // Retry creation on the line.
+    await runStagedSandbox(
+      OWN_KEY,
+      true,
+      { taskId: null, resume: false },
+      deps,
+    );
+    expect(readStagedSandbox(OWN_KEY)).toMatchObject({
+      phase: "staged",
+      createdSandboxId: RETRIED_ID,
+    });
+
+    const removed = stageRemoved();
+    closeDraftTab(unmount);
+    await removed;
+
+    expect(auth.verbs).toEqual([{ sandboxId: RETRIED_ID, verb: "stop" }]);
+  });
+
+  it("takes no hold on a draft still open with no composer when its run ends with no stage left", async () => {
+    installSetupOriginDraft(DRAFT_ID, SETUP_ORIGIN);
+    tabCommandCoordinator.activateTab({
+      kind: "draft",
+      draftId: DRAFT_ID,
+      settings: null,
+      create: false,
+    });
+    useStagedSandboxStore.getState().stage(OWN_KEY, PERSONAL_NEW);
+    // Only a terminal ask started it, so the handoff clears the stage.
+    useStagedSandboxStore
+      .getState()
+      .report(OWN_KEY, { sendTaken: false, ownerId: DRAFT_ID });
+    const { deps } = harness({}, true);
+
+    await runOwnStage(deps);
+
+    expect(readStagedSandbox(OWN_KEY)).toBeNull();
+    expect(handoffOwnerLive(OWN_KEY, DRAFT_ID)).toBe(false);
   });
 
   it("in the window the draft moved out of mid-create, waits for a sandbox that comes up after the budget ran out, then stops it and removes the stage", async () => {

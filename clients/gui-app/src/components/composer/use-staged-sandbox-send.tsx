@@ -39,6 +39,8 @@ import { useSandboxGetReadiness } from "@/hooks/sandboxes/use-sandbox-get-readin
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { teamCannotCoverAnHour } from "@/components/hosts/sandbox-create-model";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   priceClause,
   stageBalanceMc,
@@ -137,6 +139,8 @@ export function useStagedSandboxRunner(): StagedSandboxRunner {
 function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
+  // Null outside a runner host's provider, where no shell keeps a fleet.
+  const runnerHost = useRunnerHostOrNull();
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   // Read at the handoff, which may come long after the run began: a browser
   // tab's key rotates when the tab is duplicated.
@@ -152,6 +156,9 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
         : {
             auth: binding.auth,
             directory: binding.directory,
+            refreshFleet: () => {
+              if (runnerHost !== null) requestFleetRefresh(runnerHost);
+            },
             queryClient,
             userId,
             readSettings: async (hostId: string) => {
@@ -195,7 +202,7 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
                 setTimeout(resolve, ms);
               }),
           },
-    [binding, queryClient, userId],
+    [binding, queryClient, runnerHost, userId],
   );
 }
 

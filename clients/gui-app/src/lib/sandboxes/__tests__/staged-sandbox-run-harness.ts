@@ -197,6 +197,7 @@ export interface RunHarness {
   readonly wake: Mock<
     (hostId: string, gesture: SandboxVerbGesture) => Promise<boolean>
   >;
+  readonly refreshFleet: Mock<() => void>;
   readonly deps: StagedSandboxRunDeps;
   readonly clock: { now: number; sleeps: number };
 }
@@ -221,9 +222,11 @@ export function harness(
   const wake = vi.fn<
     (hostId: string, gesture: SandboxVerbGesture) => Promise<boolean>
   >(() => Promise.resolve(wakeResult));
+  const refreshFleet = vi.fn<() => void>();
   const deps: StagedSandboxRunDeps = {
     auth,
     directory,
+    refreshFleet,
     queryClient: new QueryClient({
       defaultOptions: { queries: { retry: false } },
     }),
@@ -239,5 +242,5 @@ export function harness(
       return Promise.resolve();
     },
   };
-  return { auth, directory, wake, deps, clock };
+  return { auth, directory, wake, refreshFleet, deps, clock };
 }

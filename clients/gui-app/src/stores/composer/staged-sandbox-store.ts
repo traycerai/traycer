@@ -176,6 +176,14 @@ export interface StagedSandbox {
    * nothing.
    */
   readonly sendTaken: boolean;
+  /**
+   * The sandbox this stage handed to the window: the handoff pinned the
+   * window to it, and from then on the window's own picker and composer hold
+   * it. Every later write keeps it, Cancel and a rest's cancel included,
+   * which leave `handoff`. A fresh create names a new `createdSandboxId`, so
+   * the two stop matching with no reset.
+   */
+  readonly handedOffSandboxId: string | null;
 }
 
 /**
@@ -299,6 +307,7 @@ interface StagedSandboxStoreState {
         | "terminalLaunch"
         | "openTerminal"
         | "sendTaken"
+        | "handedOffSandboxId"
         | "retryHandledId"
         | "createAttempt"
       >
@@ -345,6 +354,7 @@ function freshStage(target: StagedSandboxTarget): StagedSandbox {
     terminalLaunch: null,
     openTerminal: false,
     sendTaken: false,
+    handedOffSandboxId: null,
   };
 }
 
