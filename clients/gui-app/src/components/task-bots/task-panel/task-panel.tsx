@@ -16,6 +16,7 @@ import { useColumnOverlayPlacement } from "@/components/layout/column-edge-conte
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
@@ -26,7 +27,11 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { FactoryMenuItem } from "@/components/task-bots/factory-offer-dialog";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useChatArchiveVisibility,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import {
   TASK_PANEL_TABS,
   useTaskPanelStore,
@@ -43,7 +48,11 @@ import {
 } from "./task-panel-sections";
 import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
 import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
-import { useFrontBotChatId, useOpenTaskBots } from "./use-task-bots";
+import {
+  useArchivedTaskBots,
+  useFrontBotChatId,
+  useOpenTaskBots,
+} from "./use-task-bots";
 
 const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
   bots: "Bots",
@@ -216,13 +225,18 @@ function TaskPanelFrame(props: {
       data-epic-id={props.epicId}
       data-session-ready={props.sessionReady ? "true" : "false"}
     >
-      <TaskPanelHeader tabId={props.tabId} sessionReady={props.sessionReady} />
+      <TaskPanelHeader
+        epicId={props.epicId}
+        tabId={props.tabId}
+        sessionReady={props.sessionReady}
+      />
       {props.children}
     </div>
   );
 }
 
 function TaskPanelHeader(props: {
+  readonly epicId: string;
   readonly tabId: string;
   readonly sessionReady: boolean;
 }): ReactNode {
@@ -232,7 +246,9 @@ function TaskPanelHeader(props: {
       <h2 className="min-w-0 flex-1 truncate text-ui-sm font-semibold text-foreground">
         In this task
       </h2>
-      {props.sessionReady ? <TaskPanelMoreMenu tabId={tabId} /> : null}
+      {props.sessionReady ? (
+        <TaskPanelMoreMenu epicId={props.epicId} tabId={tabId} />
+      ) : null}
       <TooltipWrapper
         label="Close panel"
         side="bottom"
@@ -256,7 +272,10 @@ function TaskPanelHeader(props: {
   );
 }
 
-function TaskPanelMoreMenu(props: { readonly tabId: string }): ReactNode {
+function TaskPanelMoreMenu(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+}): ReactNode {
   const showView = useTaskPanelStore((state) => state.showView);
   const placement = useColumnOverlayPlacement("top");
   return (
@@ -308,9 +327,44 @@ function TaskPanelMoreMenu(props: { readonly tabId: string }): ReactNode {
           <Share2 />
           Sharing
         </DropdownMenuItem>
+        <ShowArchivedBotsItem epicId={props.epicId} tabId={props.tabId} />
         <FactoryMenuItem />
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/**
+ * Lists the removed bots under the live ones in Bots, where each can be
+ * restored. Offered while there is one to show, or while they show. The view
+ * is the task's archive view, which its agent tree shares.
+ */
+function ShowArchivedBotsItem(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+}): ReactNode {
+  const { epicId, tabId } = props;
+  const showing =
+    useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
+  const archivedCount = useArchivedTaskBots().length;
+  if (!showing && archivedCount === 0) return null;
+  return (
+    <DropdownMenuCheckboxItem
+      checked={showing}
+      onCheckedChange={(checked) => {
+        useLeftPanelStore
+          .getState()
+          .setChatArchiveVisibility(
+            epicId,
+            checked
+              ? CHAT_ARCHIVE_VISIBILITY.All
+              : CHAT_ARCHIVE_VISIBILITY.Unarchived,
+          );
+        if (checked) useTaskPanelStore.getState().showView(tabId, "bots");
+      }}
+    >
+      Show archived bots
+    </DropdownMenuCheckboxItem>
   );
 }
 
