@@ -3,8 +3,8 @@
  * keeps in files under `<userData>/desktop-state/`, and the operations a
  * window uses to read and change them (`window.runnerHost.desktopState`).
  *
- * A record is the value a routed store persists today (zustand's
- * `{ state, version }` object), carried as parsed JSON. Every request
+ * A record is the object a routed store persists today (zustand's
+ * `{ state, version }`), carried as parsed JSON. Every request
  * carries a caller-minted `requestId`, unique across windows, and every
  * result carries the record's `revision`. Revisions come from one counter in
  * the main process, so a larger revision is always a later change, across
@@ -49,9 +49,12 @@ export interface DesktopStateRecordId {
   readonly accountId: string | null;
 }
 
+/** A routed store's persisted record: always a JSON object. */
+export type DesktopStateRecordValue = { readonly [key: string]: JsonValue };
+
 export interface DesktopStateRecord {
   /** `null` when no record exists: the store uses its defaults. */
-  readonly value: JsonValue | null;
+  readonly value: DesktopStateRecordValue | null;
   readonly revision: number;
 }
 
@@ -94,7 +97,7 @@ export interface DesktopStateSnapshot {
 export interface DesktopStateSetItemRequest {
   readonly requestId: string;
   readonly id: DesktopStateRecordId;
-  readonly value: JsonValue;
+  readonly value: DesktopStateRecordValue;
 }
 
 export interface DesktopStateRemoveItemRequest {
@@ -105,7 +108,7 @@ export interface DesktopStateRemoveItemRequest {
 export interface DesktopStateSaveConfirmedRequest {
   readonly requestId: string;
   readonly id: DesktopStateRecordId;
-  readonly value: JsonValue;
+  readonly value: DesktopStateRecordValue;
   readonly baseRevision: number;
 }
 
@@ -165,8 +168,10 @@ export interface DesktopStateRemoveResult {
 
 /**
  * The answer to `saveConfirmed`. `saved: true` only when the record was still
- * at `baseRevision` and the file is on disk. Otherwise `record` is the current
- * record, or, for an uncertain commit, the record as read back from disk.
+ * at `baseRevision` and exactly this value is on disk; `record` is then the
+ * committed record. Otherwise `record` is the current record, or, for an
+ * uncertain commit, the record as read back from disk. Nothing is broadcast
+ * for a confirmed value before it is on disk or, uncertain, visible there.
  */
 export interface DesktopStateSaveConfirmedResult {
   readonly requestId: string;
@@ -181,8 +186,10 @@ export interface DesktopStateClearResult {
 
 /**
  * Pushed to windows after every applied change. `requestId` is the request
- * that caused it, or `null` for a change the main process made itself (a
- * failed confirmed save rolling back, an uncertain commit read back).
+ * that caused it, or `null` for a change the main process made itself (an
+ * uncertain confirmed save, shown as read back). `retired` names device keys
+ * newly retired on disk, including after a window's `open()` answered; a
+ * window may now delete their Local Storage copies.
  */
 export type DesktopStateChange =
   | {
@@ -195,4 +202,8 @@ export type DesktopStateChange =
       readonly kind: "cleared";
       readonly requestId: string;
       readonly revision: number;
+    }
+  | {
+      readonly kind: "retired";
+      readonly keys: readonly string[];
     };

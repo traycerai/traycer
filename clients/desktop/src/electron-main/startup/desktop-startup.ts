@@ -154,6 +154,7 @@ import {
   systemDesktopStateClock,
 } from "../desktop-state/desktop-state-service";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state/desktop-state-routes";
+import { QuitGate } from "./quit-gate";
 import { UNBOUND_DESKTOP_STATE_ACCOUNTS } from "../ipc/desktop-state-ipc";
 import {
   createWindowZoomController,
@@ -1660,17 +1661,11 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
     openWindowWithoutLiveWindow(services);
   });
 
-  // Flag flipped once the quit is authorized. Subsequent `before-quit` fires
-  // short-circuit so `app.quit()` can complete.
-  let quitAuthorized = false;
-
   const flushShellState = async (): Promise<void> => {
     await Promise.all([
       services.desktopStateStore.flush().catch((err) => {
         log.warn("[desktop] per-window state flush failed", err);
       }),
-      // Logs its own failure naming the stores; also runs before an update
-      // restart, which reaches this flush through the same authorization.
       services.desktopStateService.flush().catch((err) => {
         log.error("[desktop] desktop state flush failed", err);
       }),
@@ -1679,6 +1674,15 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
       }),
     ]);
   };
+
+  // Once the gate has let the quit through, later `before-quit` passes
+  // short-circuit so `app.quit()` can complete.
+  const quitGate = new QuitGate({
+    flushState: flushShellState,
+    quit: () => {
+      app.quit();
+    },
+  });
 
   const teardownShellObservers = (): void => {
     log.info("[desktop] before-quit - disposing bridge and tray");
@@ -1694,31 +1698,22 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
       state.bridge?.finishSoundtrackRecordings(
         QUIT_SOUNDTRACK_RECORDING_TIMEOUT_MS,
       ) ?? Promise.resolve();
-    void Promise.all([
-      flushShellState(),
-      finishedRecordings.catch((error: unknown) => {
-        log.warn(
-          "[desktop] finishing a soundtrack recording failed - quitting anyway",
-          error,
-        );
-      }),
-      finalBrowserCapture.catch((error) => {
-        log.warn(
-          "[desktop] final browser capture failed - quitting anyway",
-          error,
-        );
-      }),
-    ])
-      .then(() => {
-        quitAuthorized = true;
-        app.quit();
-      })
-      .catch((error) => {
-        log.error(
-          "[desktop] failed to authorize quit after state flush",
-          error,
-        );
-      });
+    quitGate.release(
+      Promise.all([
+        finishedRecordings.catch((error: unknown) => {
+          log.warn(
+            "[desktop] finishing a soundtrack recording failed - quitting anyway",
+            error,
+          );
+        }),
+        finalBrowserCapture.catch((error) => {
+          log.warn(
+            "[desktop] final browser capture failed - quitting anyway",
+            error,
+          );
+        }),
+      ]),
+    );
   };
 
   const quitTransactions = new QuitTransactions({
@@ -1786,8 +1781,7 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
       }),
     authorizeQuitAfterFlush,
     authorizeQuitNow: () => {
-      quitAuthorized = true;
-      app.quit();
+      quitGate.release(Promise.resolve());
     },
     stayOpen: () => {
       services.quitState.resetQuitting();
@@ -1816,7 +1810,7 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
     // closing window's restore snapshot for the remainder of the quit - even the
     // non-last windows a Cmd+Q closes. Idempotent across the multi-pass quit.
     services.quitState.markQuitting();
-    if (quitAuthorized) {
+    if (quitGate.isAuthorized()) {
       teardownShellObservers();
       return;
     }
@@ -1832,16 +1826,14 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
     // chose "Restart", and intercepting it with the unsynced-edits prompt would
     // silently swallow the install - and its only "allow" is that branch's
     // existing second pass: the updater re-firing `quit()` is let through,
-    // once the `handoff` verdict is on disk.
+    // once the `handoff` verdict is on disk and the state is flushed.
+    event.preventDefault();
     if (quitTransactions.onBeforeQuit() === "allow") {
       log.info(
-        "[desktop] before-quit - update install in progress, allowing quit",
+        "[desktop] before-quit - update install in progress, allowing quit after the state flush",
       );
-      quitAuthorized = true;
-      teardownShellObservers();
-      return;
+      quitGate.release(Promise.resolve());
     }
-    event.preventDefault();
   });
 }
 
