@@ -398,7 +398,7 @@ const SERVING_PATHS: Readonly<Record<string, ServingPath>> = {
     }),
   },
   // Rows ride an answer from `@1.3` on (`copyDelta.rows`); the versions
-  // before it carry no entry, which the matrix below skips.
+  // before it carry no entry (`ENTRYLESS_VERSIONS`).
   "host.notifications.indicatorState": {
     registry: "rpc",
     embed: (entry) => ({
@@ -414,6 +414,28 @@ const SERVING_PATHS: Readonly<Record<string, ServingPath>> = {
     }),
   },
 };
+
+/**
+ * The installed versions whose wire has no place for an entry, by design:
+ * an `indicatorState` answer before `@1.3` carries no rows. Its parse strips
+ * an embedded entry, so it says nothing about representability, and the
+ * matrix leaves it out - asserting it really is entry-less. Any other version
+ * without a place for an entry stays in the matrix and fails it.
+ */
+const ENTRYLESS_VERSIONS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  "host.notifications.indicatorState": ["1.0", "1.1", "1.2"],
+};
+
+function isEntrylessVersion(
+  method: string,
+  major: number,
+  minor: number,
+): boolean {
+  return (
+    Object.hasOwn(ENTRYLESS_VERSIONS, method) &&
+    ENTRYLESS_VERSIONS[method].includes(`${major}.${minor}`)
+  );
+}
 
 // ---- registry introspection --------------------------------------------- //
 
@@ -527,10 +549,13 @@ describe("notification kind ↔ surface conformance", () => {
         method,
         path,
       )) {
-        // A version whose wire has no place for an entry (an
-        // `indicatorState` answer before `@1.3`) strips an embedded one, so
-        // its parse says nothing about representability.
-        if (!schemaCarriesNotificationEntries(wireSchema)) continue;
+        if (isEntrylessVersion(method, major, minor)) {
+          expect(
+            schemaCarriesNotificationEntries(wireSchema),
+            `${method}@${major}.${minor} is listed as entry-less but its wire carries entries`,
+          ).toBe(false);
+          continue;
+        }
         const visible = visibleHostNotificationKinds(surface, {
           major,
           minor,
