@@ -1,4 +1,4 @@
-import { DEFAULT_EPIC_NODE_NAMES } from "@/lib/artifacts/node-display";
+import { displayTitle } from "@/lib/display-title";
 import type { TilePaneRole } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
@@ -45,8 +45,7 @@ export function landingBotTiles(args: {
       taskChatTileRef({
         taskId: args.taskId,
         chatId: bot.id,
-        name:
-          chat.title.length === 0 ? DEFAULT_EPIC_NODE_NAMES.chat : chat.title,
+        name: displayTitle(chat.title, "bot"),
         ownerHostId: chat.hostId,
         ownerUserId: chat.userId,
         sessionHostId: args.sessionHostId,

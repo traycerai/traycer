@@ -50,9 +50,9 @@ export type DisplayTitleKind =
   | "bot";
 
 /**
- * Per-kind "Untitled <kind>" labels. Note `terminal-agent` renders as
- * "Untitled terminal agent" (spaced, not the hyphenated kind), not
- * `Untitled terminal-agent`.
+ * Per-kind labels for an empty title, "Untitled <kind>" for every kind but a
+ * bot. Note `terminal-agent` renders as "Untitled terminal agent" (spaced,
+ * not the hyphenated kind), not `Untitled terminal-agent`.
  *
  * `agent` is the fallback for surfaces that address the durable **Agent**
  * rather than one of its interfaces - an untitled Agent is an "Untitled agent"
@@ -66,7 +66,9 @@ const UNTITLED_LABELS: Readonly<Record<DisplayTitleKind, string>> = {
   epic: "Untitled task",
   phase: "Untitled phase",
   agent: "Untitled agent",
-  bot: "Untitled bot",
+  // A bot is made at the click and its first message names it, so until then
+  // it is new rather than untitled.
+  bot: "New bot",
   chat: "Untitled chat",
   "terminal-agent": "Untitled terminal agent",
   terminal: "Untitled terminal",
