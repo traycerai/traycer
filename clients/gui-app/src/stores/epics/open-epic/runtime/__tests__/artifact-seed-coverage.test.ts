@@ -8,7 +8,11 @@ import {
   type ArtifactSeedRequirement,
 } from "../artifact-seed-coverage";
 
-function paragraphDoc(artifactId: string, text: string, clientId: number): Y.Doc {
+function paragraphDoc(
+  artifactId: string,
+  text: string,
+  clientId: number,
+): Y.Doc {
   const doc = new Y.Doc();
   doc.clientID = clientId;
   const paragraph = new Y.XmlElement("paragraph");
@@ -21,7 +25,9 @@ function paragraphDoc(artifactId: string, text: string, clientId: number): Y.Doc
 
 function coverage(docGuid: string, doc: Y.Doc): ArtifactSeedCoverage {
   const bytes = Y.encodeSnapshot(Y.snapshot(doc));
-  const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
+  const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join(
+    "",
+  );
   return { docGuid, snapshotBase64: btoa(binary) };
 }
 
@@ -61,31 +67,42 @@ describe("outgoing body seed coverage", () => {
 
   it.each([
     { receipt: "foreign" as const, body: "equal" as const, expected: true },
-    { receipt: "foreign" as const, body: "different" as const, expected: false },
+    {
+      receipt: "foreign" as const,
+      body: "different" as const,
+      expected: false,
+    },
     { receipt: "absent" as const, body: "equal" as const, expected: true },
     { receipt: "absent" as const, body: "different" as const, expected: false },
-  ])("uses rendered equality for $receipt receipt and $body body", ({ receipt, body, expected }) => {
-    const outgoing = paragraphDoc("spec", "outgoing words", 601);
-    const seed = paragraphDoc(
-      "spec",
-      body === "equal" ? "outgoing words" : "other words",
-      602,
-    );
-    try {
-      const requirement: ArtifactSeedRequirement = {
-        artifactId: "spec",
-        sourceDocGuid: "source-guid",
-        receipt: null,
-        coveredUpdate: Y.encodeStateAsUpdate(outgoing),
-      };
-      const candidate =
-        receipt === "foreign" ? coverage("foreign-guid", seed) : undefined;
-      expect(seedCoversOutgoingBody(requirement, candidate, Y.encodeStateAsUpdate(seed))).toBe(
-        expected,
+  ])(
+    "uses rendered equality for $receipt receipt and $body body",
+    ({ receipt, body, expected }) => {
+      const outgoing = paragraphDoc("spec", "outgoing words", 601);
+      const seed = paragraphDoc(
+        "spec",
+        body === "equal" ? "outgoing words" : "other words",
+        602,
       );
-    } finally {
-      outgoing.destroy();
-      seed.destroy();
-    }
-  });
+      try {
+        const requirement: ArtifactSeedRequirement = {
+          artifactId: "spec",
+          sourceDocGuid: "source-guid",
+          receipt: null,
+          coveredUpdate: Y.encodeStateAsUpdate(outgoing),
+        };
+        const candidate =
+          receipt === "foreign" ? coverage("foreign-guid", seed) : undefined;
+        expect(
+          seedCoversOutgoingBody(
+            requirement,
+            candidate,
+            Y.encodeStateAsUpdate(seed),
+          ),
+        ).toBe(expected);
+      } finally {
+        outgoing.destroy();
+        seed.destroy();
+      }
+    },
+  );
 });

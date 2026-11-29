@@ -1068,7 +1068,9 @@ function deliverArtifactDocWithCoverage(
 
 function snapshotCoverage(docGuid: string, doc: Y.Doc): ArtifactSeedCoverage {
   const bytes = Y.encodeSnapshot(Y.snapshot(doc));
-  const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
+  const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join(
+    "",
+  );
   return { docGuid, snapshotBase64: btoa(binary) };
 }
 
@@ -6031,7 +6033,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     deliverArtifactDoc(sourceLane, SOURCE_EPOCH, SOURCE_GUID, sourceSeed);
     await waitFor(() =>
       expect(
-        outgoingHandle.store.getState().getArtifactBodyAvailability(ARTIFACT_ID),
+        outgoingHandle.store
+          .getState()
+          .getArtifactBodyAvailability(ARTIFACT_ID),
       ).toBe("ready"),
     );
     const outgoingFragment = outgoingHandle.store
@@ -6050,7 +6054,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     Y.applyUpdate(coveredSource, outgoingUpdate.update);
     const staleReceipt = snapshotCoverage(SOURCE_GUID, sourceSeed);
     const coveredReceipt = snapshotCoverage(SOURCE_GUID, coveredSource);
-    const sourceRequirements = await outgoingHandle.readBodySeedRequirements?.();
+    const sourceRequirements =
+      await outgoingHandle.readBodySeedRequirements?.();
     const sourceRequirement = sourceRequirements?.find(
       (requirement) => requirement.artifactId === ARTIFACT_ID,
     );
@@ -6137,7 +6142,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     setTestEffectiveHost("host-b", true);
     await waitFor(() => expect(spy.sessions.length).toBeGreaterThan(2));
     const reloadSession = spy.sessions.at(-1);
-    assertPoolTaskLanes(reloadSession, "expected the reloaded destination lanes");
+    assertPoolTaskLanes(
+      reloadSession,
+      "expected the reloaded destination lanes",
+    );
     const RELOAD_EPOCH = "mounted-destination-reload-epoch";
     act(() => {
       reloadSession.status.onConnectionStatus("open", null, null, null);
@@ -6159,10 +6167,16 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(current).not.toBe(destinationHandle);
     });
     const reloadedHandle = registry.peek(EPIC_ID);
-    assertTestFixture(reloadedHandle, "expected the reloaded destination handle");
+    assertTestFixture(
+      reloadedHandle,
+      "expected the reloaded destination handle",
+    );
     await waitFor(() => expect(reloadSession.bodyLanes).toHaveLength(1));
     const coveredLane = reloadSession.bodyLanes.at(0);
-    assertTestFixture(coveredLane, "expected the covered destination reload lane");
+    assertTestFixture(
+      coveredLane,
+      "expected the covered destination reload lane",
+    );
     const coveredSeed = new Y.Doc();
     Y.applyUpdate(coveredSeed, Y.encodeStateAsUpdate(coveredSource));
     deliverArtifactDocWithCoverage(
@@ -6179,7 +6193,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const destinationFragment = reloadedHandle.store
       .getState()
       .getArtifactFragment(ARTIFACT_ID);
-    assertTestFixture(destinationFragment, "expected installed destination body");
+    assertTestFixture(
+      destinationFragment,
+      "expected installed destination body",
+    );
     expect(destinationFragment.toJSON().match(/outage word/g)).toHaveLength(1);
     expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
     expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
