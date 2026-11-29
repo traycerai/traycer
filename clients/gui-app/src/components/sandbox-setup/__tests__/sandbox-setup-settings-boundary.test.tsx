@@ -19,6 +19,7 @@ import {
 } from "@testing-library/react";
 import {
   defaultScheduler,
+  focusManager,
   notifyManager,
   QueryClient,
   QueryClientProvider,
@@ -26,9 +27,10 @@ import {
   type RefetchQueryFilters,
 } from "@tanstack/react-query";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import type {
-  SandboxSetupBuild,
-  SandboxSetupBuildLogPage,
+import {
+  createSandboxSetupBuildCalls,
+  type SandboxSetupBuild,
+  type SandboxSetupBuildLogPage,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { AssistantSegment } from "@/components/chat/chat-message-assistant-body";
 import {
@@ -39,6 +41,7 @@ import type { NextStepActionHandler } from "@/components/chat/segments/next-step
 import type { ToolSegment } from "@/stores/composer/chat-store";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+import { createAppQueryClient } from "@/lib/query-client";
 import { SANDBOXES_UNAVAILABLE_IN_STAGING } from "@traycer-clients/shared/host-client/sandbox-control";
 import { StampedSandboxSetupProposal } from "../stamped-sandbox-setup-proposal";
 import { SandboxSetupOffer } from "../sandbox-setup-offer";
@@ -53,6 +56,16 @@ const state = vi.hoisted(() => ({
   >(),
   builds: [] as SandboxSetupBuild[],
   buildListCalls: [] as string[],
+  // "hung": the real list call over a transport that never answers, so the
+  // call's own bound decides when the read fails.
+  buildsReply: "ok" as
+    | "ok"
+    | "unavailable"
+    | "no-response"
+    | "route-missing"
+    | "hung",
+  writeReply: "ok" as "ok" | "route-missing",
+  rebuilds: [] as Array<{ readonly approvalNumber: number }>,
   logPages: new Map<string | null, SandboxSetupBuildLogPage>(),
   logReads: [] as Array<{
     environmentId: string;
@@ -288,6 +301,14 @@ function makeAuth(cloud: EnvironmentCloud) {
     environmentCloud: () => cloud,
     listSandboxSetupBuilds: (environmentId: string) => {
       state.buildListCalls.push(environmentId);
+      if (state.buildsReply === "hung")
+        return createSandboxSetupBuildCalls(
+          "https://server.example.invalid",
+          () => Promise.resolve(null),
+          () => new Promise(() => undefined),
+        ).listSandboxSetupBuilds("bearer", environmentId);
+      if (state.buildsReply !== "ok")
+        return Promise.resolve({ kind: state.buildsReply });
       return Promise.resolve({
         kind: "ok" as const,
         value: { builds: state.builds },
@@ -306,15 +327,24 @@ function makeAuth(cloud: EnvironmentCloud) {
           : { kind: "ok" as const, value },
       );
     },
-    rebuildSandboxSetup: () =>
-      Promise.resolve({ kind: "route-missing" as const }),
+    rebuildSandboxSetup: (
+      _environmentId: string,
+      approval: { readonly approvalNumber: number },
+    ) => {
+      state.rebuilds.push({ approvalNumber: approval.approvalNumber });
+      return Promise.resolve(
+        state.writeReply === "ok"
+          ? { kind: "ok" as const, value: { buildId: "rebuilt" } }
+          : { kind: "route-missing" as const },
+      );
+    },
     selectSandboxSetupBuild: (
       environmentId: string,
       buildId: string,
       turnOnCount: number,
     ) => {
       state.selectedBuilds.push({ environmentId, buildId, turnOnCount });
-      return Promise.resolve({ kind: "ok" as const });
+      return Promise.resolve({ kind: state.writeReply });
     },
   };
 }
@@ -567,6 +597,9 @@ beforeEach(() => {
   state.accountResponses.clear();
   state.builds = [];
   state.buildListCalls.length = 0;
+  state.buildsReply = "ok";
+  state.writeReply = "ok";
+  state.rebuilds.length = 0;
   state.logPages.clear();
   state.logReads.length = 0;
   state.fixOpenerAvailable = false;
@@ -856,6 +889,27 @@ describe("sandbox setup Settings boundary", () => {
       ).toBeTruthy();
     });
 
+    it("keeps the offer, with the error beside it, when a later decline read fails", async () => {
+      state.accountResponses.set("read-decline", offerReply(4, false));
+      const client = queryClient();
+      renderOffer(client, 4);
+      const notNow = await screen.findByRole("button", { name: "Not now" });
+
+      state.accountResponses.set("read-decline", {
+        status: 500,
+        body: { statusCode: 500 },
+      });
+      await refetchAndRender(client, {
+        queryKey: sandboxSetupQueryKeys.environment(
+          "setup-user",
+          environmentId,
+        ),
+      });
+
+      expect(screen.getByRole("button", { name: "Not now" })).toBe(notNow);
+      expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    });
+
     it("does not hide a later generation's offer after a decline of the earlier one", async () => {
       state.accountResponses.set("read-decline", offerReply(4, false));
       state.accountResponses.set("decline", offerReply(4, true));
@@ -1048,15 +1102,173 @@ describe("sandbox setup Settings boundary", () => {
     ["500", { status: 500, body: { statusCode: 500 } }],
     ["offline", null],
   ] as const)(
-    "shows a Settings service error for %s",
+    "shows a Settings service error for %s only once setup has answered on",
     async (_label, response) => {
-      if (response !== null) state.accountResponses.set("settings", response);
-      state.offline = response === null;
-      renderSettings(queryClient());
+      const failChecks = () => {
+        if (response !== null) state.accountResponses.set("settings", response);
+        state.offline = response === null;
+      };
+      failChecks();
+      const client = queryClient();
+      renderSettings(client);
+      const linuxSettings = sandboxSetupQueryKeys.settings(
+        state.auth,
+        "setup-user",
+        { environmentId, os: "linux" },
+      );
+      await waitFor(() =>
+        expect(client.getQueryState(linuxSettings)?.status).toBe("error"),
+      );
+      const environment = {
+        queryKey: sandboxSetupQueryKeys.environment(
+          "setup-user",
+          environmentId,
+        ),
+        type: "active",
+      } as const;
+      await refetchAndRender(client, environment);
 
-      expect(await screen.findByText("Could not load setup.")).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+
+      state.offline = false;
+      state.accountResponses.delete("settings");
+      await refetchAndRender(client, environment);
+      expect(
+        await screen.findByRole("heading", { name: "Setup" }),
+      ).toBeTruthy();
+
+      failChecks();
+      await refetchAndRender(client, environment);
+      expect(screen.getByText("Could not load setup.")).toBeTruthy();
     },
   );
+
+  it("shows nothing for a stamped proposal whose first version read fails, and the error once it has answered on", async () => {
+    state.accountResponses.set("version", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    const client = queryClient();
+    renderStampedProposal(client);
+    const versionKey = sandboxSetupQueryKeys.version(
+      state.auth,
+      "setup-user",
+      sandboxSetupProposalStamp.environmentId,
+      sandboxSetupProposalStamp.versionId,
+    );
+    await waitFor(() =>
+      expect(client.getQueryState(versionKey)?.status).toBe("error"),
+    );
+    await refetchAndRender(client, { queryKey: versionKey, exact: true });
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(state.accountCalls.map(({ operation }) => operation)).toEqual([
+      "version",
+      "version",
+    ]);
+
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+    await refetchAndRender(client, { queryKey: versionKey, exact: true });
+    expect(await screen.findByText("Building")).toBeTruthy();
+
+    state.accountResponses.set("version", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    await refetchAndRender(client, { queryKey: versionKey, exact: true });
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    client.clear();
+  });
+
+  it.each([
+    [
+      "off",
+      {
+        status: 200,
+        body: { ...settings, setup: { enabled: false, turnOnCount: 4 } },
+      },
+    ],
+    [
+      "no such route",
+      {
+        status: 404,
+        body: {
+          statusCode: 404,
+          error: "Not Found",
+          message: "Route POST:/api/v3/sandbox-setup/settings not found",
+        },
+      },
+    ],
+  ] as const)(
+    "reads Settings again on focus but never on an interval after an answer of %s",
+    async (_label, response) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        focusManager.setFocused(undefined);
+        vi.useRealTimers();
+      });
+      state.accountResponses.set("settings", response);
+      const client = createAppQueryClient();
+      renderSettings(client);
+      const settingsReads = () =>
+        state.accountCalls.filter(({ operation }) => operation === "settings")
+          .length;
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(settingsReads()).toBe(2);
+
+      await act(() => vi.advanceTimersByTimeAsync(61_000));
+      expect(settingsReads()).toBe(2);
+
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(settingsReads()).toBe(4);
+      expect(state.buildListCalls).toEqual([]);
+      client.clear();
+    },
+  );
+
+  it("reads a switched-off stamped proposal again on focus but never on an interval", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      focusManager.setFocused(undefined);
+      vi.useRealTimers();
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: {
+        ...approvedVersionRead(),
+        setup: { enabled: false, turnOnCount: 4 },
+      },
+    });
+    const client = createAppQueryClient();
+    renderStampedProposal(client);
+    const operations = () =>
+      state.accountCalls.map(({ operation }) => operation);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(operations()).toEqual(["version"]);
+
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    expect(operations()).toEqual(["version"]);
+
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(operations()).toEqual(["version", "version"]);
+    client.clear();
+  });
 
   it("keeps an uncoded Settings route 404 hidden when the builds read has a cached error", async () => {
     const auth = makeAuth(makeCloud());
@@ -2026,3 +2238,493 @@ function setupBuild(input: {
     payer: null,
   };
 }
+
+describe("sandbox setup Settings through failed checks", () => {
+  /** Runs the app's real query defaults (one retry, 60 s stale) on fake time. */
+  function appClientOnFakeTime(): QueryClient {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      focusManager.setFocused(undefined);
+      vi.useRealTimers();
+    });
+    return createAppQueryClient();
+  }
+
+  /** Lets the reads that follow one another (Settings, then builds) land. */
+  async function settle(): Promise<void> {
+    for (let step = 0; step < 5; step += 1)
+      await act(() => vi.advanceTimersByTimeAsync(10));
+  }
+
+  /** One 5 s poll and its single retry. */
+  async function oneFailedPoll(): Promise<void> {
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+  }
+
+  function editableSettings() {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...approvedSettings,
+        approved: { ...approvedSettings.approved, script: "npm ci" },
+      },
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+  }
+
+  it.each(["settings", "builds"] as const)(
+    "keeps the section and an open script editor's unsaved text through two failed %s polls",
+    async (failing) => {
+      editableSettings();
+      const client = appClientOnFakeTime();
+      renderSettings(client);
+      await settle();
+      fireEvent.click(screen.getByRole("button", { name: "Script" }));
+      fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]);
+      await settle();
+      const editor = screen.getByRole("textbox", { name: "Script" });
+      fireEvent.change(editor, { target: { value: "npm ci && npm test" } });
+
+      if (failing === "settings")
+        state.accountResponses.set("settings", {
+          status: 500,
+          body: { statusCode: 500 },
+        });
+      else state.buildsReply = "no-response";
+      await oneFailedPoll();
+
+      const error = screen.getByText("Could not load setup.");
+      // The open dialog hides the page behind it from the accessibility tree.
+      expect(error.closest("section")).toBe(
+        screen
+          .getByRole("heading", { name: "Setup", hidden: true })
+          .closest("section"),
+      );
+      expect(screen.getByRole("textbox", { name: "Script" })).toBe(editor);
+      expect(editor).toHaveProperty("value", "npm ci && npm test");
+
+      editableSettings();
+      state.buildsReply = "ok";
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      expect(screen.queryByText("Could not load setup.")).toBeNull();
+      expect(editor).toHaveProperty("value", "npm ci && npm test");
+      client.clear();
+    },
+  );
+
+  it("keeps an open review through two failed Settings polls", async () => {
+    state.accountResponses.set("version", {
+      status: 200,
+      body: contentProposal("sent"),
+    });
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    fireEvent.click(screen.getAllByRole("button", { name: "Review" })[0]);
+    await settle();
+    const dialog = screen.getByRole("dialog");
+
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    await oneFailedPoll();
+
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(
+      within(dialog).getByText(
+        "Setup for traycerai/traycer, traycerai/traycer-website",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    client.clear();
+  });
+
+  it("shows Setup on the next poll once a failed first Settings read recovers, with no focus and no refetch", async () => {
+    state.accountResponses.set("settings", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    const linuxSettings = sandboxSetupQueryKeys.settings(
+      state.auth,
+      "setup-user",
+      { environmentId, os: "linux" },
+    );
+    // The first read and its single retry.
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(client.getQueryState(linuxSettings)?.status).toBe("error");
+    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+
+    state.accountResponses.delete("settings");
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    client.clear();
+  });
+
+  it("shows a stamped proposal on the next poll once its failed first version read recovers, with no focus and no refetch", async () => {
+    state.accountResponses.set("version", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    const client = appClientOnFakeTime();
+    renderStampedProposal(client);
+    const versionKey = sandboxSetupQueryKeys.version(
+      state.auth,
+      "setup-user",
+      sandboxSetupProposalStamp.environmentId,
+      sandboxSetupProposalStamp.versionId,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(client.getQueryState(versionKey)?.status).toBe("error");
+    expect(screen.queryByText("Building")).toBeNull();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    state.accountResponses.set("version", {
+      status: 200,
+      body: approvedVersionRead(),
+    });
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await settle();
+    expect(screen.getByText("Building")).toBeTruthy();
+    client.clear();
+  });
+
+  it("shows the setup offer on the next poll once its failed first decline read recovers, with no focus and no refetch", async () => {
+    state.fixOpenerAvailable = true;
+    state.accountResponses.set("read-decline", {
+      status: 500,
+      body: { statusCode: 500 },
+    });
+    const client = appClientOnFakeTime();
+    renderOffer(client, 4);
+    // The first read and its single retry.
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+
+    state.accountResponses.set("read-decline", offerReply(4, false));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await settle();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
+  it("reads Settings once, with no poll, when its first answer is a coded 404", async () => {
+    state.accountResponses.set("settings", {
+      status: 404,
+      body: { statusCode: 404, code: "setup_environment_unavailable" },
+    });
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+
+    const linuxSettings = sandboxSetupQueryKeys.settings(
+      state.auth,
+      "setup-user",
+      { environmentId, os: "linux" },
+    );
+    // One read: the query fetched once, sent as the request and its single
+    // retry, and no poll followed.
+    expect(client.getQueryState(linuxSettings)?.errorUpdateCount).toBe(1);
+    expect(
+      state.accountCalls.filter(
+        (call) =>
+          call.operation === "settings" &&
+          JSON.stringify(call.body).includes('"os":"linux"'),
+      ),
+    ).toHaveLength(2);
+    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
+  it("reads a stamped proposal's version once, with no poll, when its first answer is a coded 404", async () => {
+    state.accountResponses.set("version", {
+      status: 404,
+      body: { statusCode: 404, code: "setup_not_on_team" },
+    });
+    const client = appClientOnFakeTime();
+    renderStampedProposal(client);
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+
+    const versionKey = sandboxSetupQueryKeys.version(
+      state.auth,
+      "setup-user",
+      sandboxSetupProposalStamp.environmentId,
+      sandboxSetupProposalStamp.versionId,
+    );
+    // One read: the query fetched once, sent as the request and its single
+    // retry, and no poll followed.
+    expect(client.getQueryState(versionKey)?.errorUpdateCount).toBe(1);
+    expect(
+      state.accountCalls.filter((call) => call.operation === "version"),
+    ).toHaveLength(2);
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
+  it("stops polling a stamped proposal's ready version once a later read has a state this app does not know", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    const ready = contentProposal("ready");
+    state.accountResponses.set("version", { status: 200, body: ready });
+    const client = appClientOnFakeTime();
+    renderStampedProposal(client);
+    await settle();
+    const versionReads = () =>
+      state.accountCalls.filter((call) => call.operation === "version").length;
+    expect(versionReads()).toBe(1);
+
+    state.accountResponses.set("version", {
+      status: 200,
+      body: { ...ready, version: { ...ready.version, state: "merged" } },
+    });
+    // The poll that fails the parse, and its single retry.
+    await oneFailedPoll();
+    expect(versionReads()).toBe(3);
+
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(versionReads()).toBe(3);
+    client.clear();
+  });
+
+  it("stops polling Settings that said on once a later answer does not parse", async () => {
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    const linuxSettingsReads = () =>
+      state.accountCalls.filter(
+        (call) =>
+          call.operation === "settings" &&
+          JSON.stringify(call.body).includes('"os":"linux"'),
+      ).length;
+    const before = linuxSettingsReads();
+
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { setup: { enabled: "yes" } },
+    });
+    await oneFailedPoll();
+    expect(linuxSettingsReads()).toBe(before + 2);
+
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(linuxSettingsReads()).toBe(before + 2);
+    client.clear();
+  });
+
+  it("shows Settings that said on again on the next poll after one poll is answered 401, with no focus and no refetch", async () => {
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+
+    // An expired bearer, as after a laptop sleep: the poll and its retry.
+    state.accountResponses.set("settings", {
+      status: 401,
+      body: { statusCode: 401 },
+    });
+    await oneFailedPoll();
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+
+    state.accountResponses.delete("settings");
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
+  it("stops polling a held builds list once a later read fails in a way that cannot pass, and reads it again on focus", async () => {
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    const before = state.buildListCalls.length;
+
+    state.buildsReply = "unavailable";
+    await oneFailedPoll();
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+    const afterFailure = state.buildListCalls.length;
+    expect(afterFailure).toBe(before + 2);
+
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    expect(state.buildListCalls).toHaveLength(afterFailure);
+
+    state.buildsReply = "ok";
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await settle();
+    expect(state.buildListCalls).toHaveLength(afterFailure + 1);
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
+  it("reads the setup offer's decline again on focus once a failure that cannot pass has stopped it", async () => {
+    state.fixOpenerAvailable = true;
+    state.accountResponses.set("read-decline", {
+      status: 403,
+      body: { statusCode: 403, code: "setup_not_on_team" },
+    });
+    const client = appClientOnFakeTime();
+    renderOffer(client, 4);
+    const declineReads = () =>
+      state.accountCalls.filter((call) => call.operation === "read-decline")
+        .length;
+    // The first read and its single retry, then no poll.
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(declineReads()).toBe(2);
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+
+    state.accountResponses.set("read-decline", offerReply(4, false));
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await settle();
+    expect(declineReads()).toBe(3);
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
+    client.clear();
+  });
+
+  it("shows the error beside the kept section about a minute into a hung builds poll", async () => {
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    const section = screen
+      .getByRole("heading", { name: "Setup" })
+      .closest("section");
+
+    state.buildsReply = "hung";
+    // The poll that hangs starts here; it waits out its 30 s bound twice
+    // (the first try and its single retry, a second apart).
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await act(() => vi.advanceTimersByTimeAsync(62_000));
+
+    expect(screen.getByText("Could not load setup.").closest("section")).toBe(
+      section,
+    );
+    expect(
+      screen.getByRole("heading", { name: "Setup" }).closest("section"),
+    ).toBe(section);
+    client.clear();
+  });
+
+  it("stops polling the builds route after an answer of no such route", async () => {
+    state.buildsReply = "route-missing";
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(state.buildListCalls).toHaveLength(1);
+
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    expect(state.buildListCalls).toHaveLength(1);
+    expect(screen.queryByRole("heading", { name: "Setup" })).toBeNull();
+    client.clear();
+  });
+
+  it("reads nothing when Settings is opened again within a minute of its last answer", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: { ...settings, setup: { enabled: false, turnOnCount: 4 } },
+    });
+    const client = appClientOnFakeTime();
+    const first = renderSettings(client);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const reads = () => state.accountCalls.length;
+    expect(reads()).toBe(2);
+
+    first.unmount();
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    renderSettings(client);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(reads()).toBe(2);
+
+    cleanup();
+    await act(() => vi.advanceTimersByTimeAsync(31_000));
+    renderSettings(client);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(reads()).toBe(4);
+    client.clear();
+  });
+
+  it("keeps Rebuild after a rebuild answered with a missing route", async () => {
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: approvedSettings,
+    });
+    state.writeReply = "route-missing";
+    renderSettings(queryClient());
+
+    const [rebuild] = await screen.findAllByRole("button", { name: "Rebuild" });
+    fireEvent.click(rebuild);
+
+    expect(await screen.findByText("Could not save setup.")).toBeTruthy();
+    expect(state.rebuilds).toHaveLength(1);
+    expect(
+      screen.getAllByRole("button", { name: "Rebuild" }).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("keeps Use this after a use answered with a missing route", async () => {
+    const runningVersionId = "33333333-3333-4333-8333-333333333333";
+    state.accountResponses.set("settings", {
+      status: 200,
+      body: {
+        ...approvedSettings,
+        approved: { ...approvedSettings.approved, versionId: runningVersionId },
+        running: {
+          versionId: runningVersionId,
+          approvalNumber: 3,
+          buildNumber: 4,
+          heldLock: null,
+          repositories: [],
+        },
+      },
+    });
+    state.builds = [
+      setupBuild({
+        buildId: "linux-running",
+        versionId: runningVersionId,
+        os: "linux",
+        buildNumber: 4,
+        approvalNumber: 3,
+      }),
+      setupBuild({
+        buildId: "linux-old",
+        versionId,
+        os: "linux",
+        buildNumber: 3,
+        approvalNumber: 2,
+      }),
+    ];
+    state.writeReply = "route-missing";
+    renderSettings(queryClient());
+
+    const [use] = await screen.findAllByRole("button", { name: "Use this" });
+    fireEvent.click(use);
+
+    expect(await screen.findByText("Could not save setup.")).toBeTruthy();
+    expect(state.selectedBuilds).toHaveLength(1);
+    expect(
+      screen.getAllByRole("button", { name: "Use this" }).length,
+    ).toBeGreaterThan(0);
+  });
+});

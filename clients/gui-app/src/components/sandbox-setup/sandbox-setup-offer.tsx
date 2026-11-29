@@ -2,7 +2,10 @@ import type { ReactNode } from "react";
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { useDeclineSandboxSetup } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
-import { useSandboxSetupDecline } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import {
+  isSandboxSetupOn,
+  useSandboxSetupDecline,
+} from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { SandboxSetupDraftOrigin } from "@/stores/home/landing-draft-store";
 import {
   sandboxSetupRepositoryKey,
@@ -54,8 +57,11 @@ function ReadableOffer(props: SetupOfferProps) {
   const turnOnCount = settings.setup.turnOnCount;
   const offer = useSandboxSetupDecline(target, repository, turnOnCount);
   const decline = useDeclineSandboxSetup(target.environmentId);
-  if (offer.isError) return <SandboxSetupError operation="load" />;
   const reply = offer.data;
+  // Mounted under Settings that said on, so a first failure shows; after an
+  // answer, a failed read keeps that answer with the error beside it.
+  if (reply === undefined)
+    return offer.isError ? <SandboxSetupError operation="load" /> : null;
   // A decline is of one generation: one sent before setup was turned on
   // again does not hide this generation's offer.
   const declinedNow =
@@ -63,9 +69,8 @@ function ReadableOffer(props: SetupOfferProps) {
     decline.variables?.turnOnCount === turnOnCount;
   if (
     open === null ||
-    reply === undefined ||
     reply === null ||
-    !reply.setup.enabled ||
+    !isSandboxSetupOn(reply) ||
     reply.declined ||
     reply.setup.turnOnCount !== turnOnCount ||
     declinedNow
@@ -87,6 +92,7 @@ function ReadableOffer(props: SetupOfferProps) {
         }
         onDecline={() => decline.mutate({ repository, turnOnCount })}
       />
+      {offer.isError ? <SandboxSetupError operation="load" /> : null}
       {decline.isError ? <SandboxSetupError operation="save" /> : null}
     </>
   );

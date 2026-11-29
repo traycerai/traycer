@@ -11,11 +11,44 @@ import {
   readSandboxSetupDecline,
   readSandboxSetupSettings,
   readSandboxSetupVersion,
+  sandboxSetupReadFailureCanPass,
+  SandboxSetupBuildsReadError,
   type SandboxSetupRepository,
   type SandboxSetupSettings,
   type SandboxSetupTarget,
 } from "@/components/sandbox-setup/sandbox-setup-account";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+
+/**
+ * Whether an answer from the account service says setup is on. A setup
+ * surface appears, polls, and reports a failed read only once one has.
+ */
+export function isSandboxSetupOn(
+  answer: { readonly setup: { readonly enabled: boolean } } | null | undefined,
+): boolean {
+  return answer?.setup.enabled === true;
+}
+
+/**
+ * The interval of every setup read that polls. Its last fetch failed with a
+ * failure that cannot pass: none, whatever answer it holds. No answer yet:
+ * every 5 s. An answer: every 5 s only while `stillWantsReading` says so.
+ * Mount and window focus read again in every case.
+ */
+function sandboxSetupReadInterval<Answer>(
+  query: {
+    readonly state: {
+      readonly data: Answer | undefined;
+      readonly error: unknown;
+    };
+  },
+  stillWantsReading: (answer: Answer) => boolean,
+): number | false {
+  const { data, error } = query.state;
+  if (error !== null && !sandboxSetupReadFailureCanPass(error)) return false;
+  if (data === undefined) return 5_000;
+  return stillWantsReading(data) ? 5_000 : false;
+}
 
 /**
  * Setup is a sandbox surface, so its reads run under the sandbox reads' gate
@@ -39,7 +72,10 @@ export function useSandboxSetupSettings(target: SandboxSetupTarget | null) {
           ? null
           : readSandboxSetupSettings(auth.environmentCloud(), target),
       enabled: reads && auth !== null && userId !== null && target !== null,
-      refetchInterval: (query) => (query.state.data === null ? false : 5_000),
+      // An answer is read again on the interval only while it says on.
+      refetchInterval: (query) =>
+        sandboxSetupReadInterval(query, isSandboxSetupOn),
+      refetchOnWindowFocus: true,
     }),
   );
 }
@@ -56,8 +92,7 @@ export function useSandboxSetupBuilds(
         if (auth === null || environmentId === null) return null;
         const result = await auth.listSandboxSetupBuilds(environmentId);
         if (result.kind === "route-missing") return null;
-        if (result.kind !== "ok")
-          throw new Error("Could not load setup builds.");
+        if (result.kind !== "ok") throw new SandboxSetupBuildsReadError(result);
         return result.value.builds;
       },
       enabled:
@@ -66,19 +101,39 @@ export function useSandboxSetupBuilds(
         userId !== null &&
         environmentId !== null &&
         enabled,
-      refetchInterval: enabled ? 5_000 : false,
+      // A list is read again on the interval while Settings say on; "no such
+      // route" (`null`) stops it, as it does for Settings.
+      refetchInterval: (query) =>
+        sandboxSetupReadInterval(query, (builds) => enabled && builds !== null),
+      // A failure that cannot pass stops the interval; focus reads it again.
+      refetchOnWindowFocus: true,
     }),
   );
 }
 
+export interface SandboxSetupAnswer {
+  readonly target: SandboxSetupTarget;
+  readonly settings: SandboxSetupSettings;
+  readonly builds: readonly SandboxSetupBuild[];
+}
+
+/**
+ * `error` is a failed check after an answer said setup is on. It carries the
+ * last answer (`last`), so a surface already showing it keeps it, with the
+ * error beside it, until a later check answers.
+ */
 export type SandboxSetupData =
-  | { readonly kind: "idle" | "error" }
-  | {
-      readonly kind: "active";
-      readonly target: SandboxSetupTarget;
-      readonly settings: SandboxSetupSettings;
-      readonly builds: readonly SandboxSetupBuild[];
-    };
+  | { readonly kind: "idle" }
+  | { readonly kind: "error"; readonly last: SandboxSetupAnswer | null }
+  | ({ readonly kind: "active" } & SandboxSetupAnswer);
+
+/** The answer a surface shows: the current one, or the last through a failure. */
+export function shownSandboxSetupAnswer(
+  data: SandboxSetupData,
+): SandboxSetupAnswer | null {
+  if (data.kind === "active") return data;
+  return data.kind === "error" ? data.last : null;
+}
 
 export function useSandboxSetupData(
   target: SandboxSetupTarget | null,
@@ -87,22 +142,23 @@ export function useSandboxSetupData(
     useSandboxSetupSettings(target);
   const { data: builds, isError: buildsFailed } = useSandboxSetupBuilds(
     target?.environmentId ?? null,
-    settings?.setup.enabled === true,
+    isSandboxSetupOn(settings),
   );
   return useMemo(() => {
-    // The last answer said there is no setup here (no such route, or setup
-    // off): a failed poll after it does not make a setup surface appear.
+    // Setup appears, and its read failures show, only once an answer said it
+    // is on: a failure with no answer yet, or after "no such route" or "off",
+    // cannot tell a person without setup from one with it.
     if (
       target === null ||
+      settings === undefined ||
       settings === null ||
-      settings?.setup.enabled === false
+      !isSandboxSetupOn(settings)
     )
       return { kind: "idle" };
-    if (settingsFailed) return { kind: "error" };
-    if (settings === undefined) return { kind: "idle" };
-    if (buildsFailed) return { kind: "error" };
-    if (!Array.isArray(builds)) return { kind: "idle" };
-    return { kind: "active", target, settings, builds };
+    const last = Array.isArray(builds) ? { target, settings, builds } : null;
+    if (settingsFailed || buildsFailed) return { kind: "error", last };
+    if (last === null) return { kind: "idle" };
+    return { kind: "active", ...last };
   }, [builds, buildsFailed, settings, settingsFailed, target]);
 }
 
@@ -128,15 +184,17 @@ export function useSandboxSetupVersion(
               versionId,
             ),
       enabled: reads && auth !== null && userId !== null && versionId !== null,
-      refetchInterval: (query) => {
-        const read = query.state.data;
-        if (read === undefined || read === null) return false;
-        return !read.setup.enabled ||
-          read.version.state === "ready" ||
-          read.version.state === "sent"
-          ? 5_000
-          : false;
-      },
+      // An answer is read again on the interval only while setup is on and
+      // the version is still waiting (`ready` or `sent`).
+      refetchInterval: (query) =>
+        sandboxSetupReadInterval(
+          query,
+          (read) =>
+            read !== null &&
+            isSandboxSetupOn(read) &&
+            (read.version.state === "ready" || read.version.state === "sent"),
+        ),
+      refetchOnWindowFocus: true,
     }),
   );
 }
@@ -168,6 +226,11 @@ export function useSandboxSetupDecline(
               repository,
             ),
       enabled: reads && auth !== null && userId !== null,
+      // The offer is drawn only under Settings that said on, so a failed
+      // first read must recover on its own; once it has any answer, only
+      // mount, focus and a setup write read it again.
+      refetchInterval: (query) => sandboxSetupReadInterval(query, () => false),
+      refetchOnWindowFocus: true,
     }),
   );
 }

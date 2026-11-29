@@ -26,6 +26,7 @@ import { formatCredits } from "@/lib/sandboxes/sandbox-pricing";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import { useSandboxSetupVersionAction } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
 import {
+  shownSandboxSetupAnswer,
   useSandboxSetupData,
   useSandboxSetupIdentity,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
@@ -70,31 +71,33 @@ export function SandboxSetupSettingsSection(props: SetupSettingsProps) {
   const { environmentId } = props;
   const linux = useSandboxSetupData({ environmentId, os: "linux" });
   const windows = useSandboxSetupData({ environmentId, os: "windows" });
-  const platforms = [linux, windows].flatMap((data): PlatformSetupSettings[] =>
-    data.kind === "active"
-      ? [
-          {
-            target: data.target,
-            settings: data.settings,
-            builds: data.builds.filter((build) => build.os === data.target.os),
-          },
-        ]
-      : [],
+  // A failed check keeps the last answer on screen: the section, an open
+  // script editor and an open review stay as they were, with the error beside.
+  const platforms = [linux, windows].flatMap(
+    (data): PlatformSetupSettings[] => {
+      const answer = shownSandboxSetupAnswer(data);
+      if (answer === null) return [];
+      return [
+        {
+          target: answer.target,
+          settings: answer.settings,
+          builds: answer.builds.filter(
+            (build) => build.os === answer.target.os,
+          ),
+        },
+      ];
+    },
   );
   const failed = linux.kind === "error" || windows.kind === "error";
-  return (
-    <>
-      {failed ? <SandboxSetupError operation="load" /> : null}
-      {platforms.length > 0 ? (
-        <SetupSettingsBody {...props} platforms={platforms} />
-      ) : null}
-    </>
-  );
+  if (platforms.length === 0)
+    return failed ? <SandboxSetupError operation="load" /> : null;
+  return <SetupSettingsBody {...props} platforms={platforms} failed={failed} />;
 }
 
 function SetupSettingsBody(
   props: SetupSettingsProps & {
     readonly platforms: readonly PlatformSetupSettings[];
+    readonly failed: boolean;
   },
 ) {
   const { platforms, environmentId } = props;
@@ -110,6 +113,7 @@ function SetupSettingsBody(
   return (
     <section className="grid min-w-0 gap-3">
       <h2 className="font-semibold">Setup</h2>
+      {props.failed ? <SandboxSetupError operation="load" /> : null}
       {platforms.map(({ target, settings, builds }) => {
         const { os } = target;
         const { turnOnCount } = settings.setup;
@@ -121,9 +125,7 @@ function SetupSettingsBody(
             runningBuild={findRunningBuild(settings, builds)}
             now={now}
             approvalNumber={
-              settings.canEdit && rebuild.data !== "route-missing"
-                ? settings.approved?.approvalNumber
-                : undefined
+              settings.canEdit ? settings.approved?.approvalNumber : undefined
             }
             onRebuild={(approvalNumber) =>
               rebuild.mutate({ os, approvalNumber, turnOnCount })
@@ -151,7 +153,6 @@ function SetupSettingsBody(
           usingBuildId={
             useBuild.isPending ? useBuild.variables.buildId : undefined
           }
-          useBuildAvailable={useBuild.data !== "route-missing"}
         />
       </div>
       <SandboxSetupRepositories
@@ -275,7 +276,6 @@ function SettingsBuildHistory(props: {
   readonly onUseBuild: (input: UseSetupBuildInput) => void;
   readonly useBuildPending: boolean;
   readonly usingBuildId: string | undefined;
-  readonly useBuildAvailable: boolean;
 }) {
   const entries = props.platforms
     .flatMap(({ settings, builds }) => {
@@ -301,14 +301,11 @@ function SettingsBuildHistory(props: {
             payerName={props.payerName}
             canEdit={settings.canEdit}
             showPlatform={props.platforms.length > 1}
-            useBuild={
-              props.useBuildAvailable
-                ? () =>
-                    props.onUseBuild({
-                      buildId: build.buildId,
-                      turnOnCount: settings.setup.turnOnCount,
-                    })
-                : null
+            useBuild={() =>
+              props.onUseBuild({
+                buildId: build.buildId,
+                turnOnCount: settings.setup.turnOnCount,
+              })
             }
             pending={props.useBuildPending}
             working={props.usingBuildId === build.buildId}
@@ -443,9 +440,9 @@ function useSandboxSetupBuildActions(environmentId: string) {
         environmentId,
         approval,
       );
-      if (result.kind === "route-missing") return result.kind;
+      // What is shown is the reads' to decide: a write's answer, a missing
+      // route included, is only a failed save.
       if (result.kind !== "ok") throw new Error("Could not rebuild setup.");
-      return result.kind;
     },
     onSuccess: invalidate,
   });
@@ -458,9 +455,7 @@ function useSandboxSetupBuildActions(environmentId: string) {
         input.buildId,
         input.turnOnCount,
       );
-      if (result.kind === "route-missing") return result.kind;
       if (result.kind !== "ok") throw new Error("Could not use this setup.");
-      return result.kind;
     },
     onSuccess: invalidate,
   });
@@ -583,7 +578,7 @@ function BuildHistoryRow(props: {
   readonly pending: boolean;
   readonly working: boolean;
   readonly showPlatform: boolean;
-  readonly useBuild: (() => void) | null;
+  readonly useBuild: () => void;
   readonly controls: ReactNode;
 }) {
   const { build, history } = props;
@@ -622,10 +617,7 @@ function BuildHistoryRow(props: {
       </div>
       {props.inUse ? <Badge variant="success">In use</Badge> : null}
       {props.controls}
-      {props.canEdit &&
-      build.state === "built" &&
-      !props.inUse &&
-      props.useBuild !== null ? (
+      {props.canEdit && build.state === "built" && !props.inUse ? (
         <Button
           type="button"
           size="sm"

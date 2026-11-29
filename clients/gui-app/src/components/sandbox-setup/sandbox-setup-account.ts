@@ -4,6 +4,7 @@ import {
   sendEnvironmentRequestWithBearer,
   type EnvironmentCloud,
 } from "@traycer-clients/shared/environment/environment-cloud";
+import type { SandboxSetupServerResult } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 
 const osSchema = z.enum(["linux", "windows"]);
 export type SandboxSetupOs = z.infer<typeof osSchema>;
@@ -40,7 +41,7 @@ const approvalSchema = z.object({
   approvalNumber: z.int().positive(),
 });
 
-export const sandboxSetupVersionStatusSchema = z.strictObject({
+export const sandboxSetupVersionStatusSchema = z.object({
   versionId: z.uuid(),
   os: osSchema,
   state: z.enum(["ready", "sent", "approved", "discarded"]),
@@ -71,7 +72,8 @@ const versionViewSchema = z.object({
       checks: z.array(
         z.object({
           name: z.string(),
-          outcome: z.enum(["passed", "failed", "skipped"]),
+          // Shown as written, so a value a later service adds reads as itself.
+          outcome: z.string(),
         }),
       ),
       toCommit: z.array(z.string()),
@@ -82,11 +84,31 @@ const versionViewSchema = z.object({
 });
 export type SandboxSetupVersion = z.infer<typeof versionViewSchema>;
 
-const proposalReadSchema = z.strictObject({
+const proposalEnvelopeSchema = z.object({
   setup: setupSchema,
-  version: z.union([versionViewSchema, sandboxSetupVersionStatusSchema]),
+  version: z.looseObject({}),
 });
-export type SandboxSetupProposalRead = z.infer<typeof proposalReadSchema>;
+export interface SandboxSetupProposalRead {
+  readonly setup: z.infer<typeof setupSchema>;
+  readonly version: SandboxSetupVersion | SandboxSetupVersionStatus;
+}
+
+/**
+ * A version view carries its content and a status does not. They are told
+ * apart by that field rather than by refusing unknown ones, so a field a later
+ * service adds is ignored and a view whose content does not parse is refused,
+ * never read as a status.
+ */
+function parseProposalRead(body: unknown): SandboxSetupProposalRead {
+  const { setup, version } = proposalEnvelopeSchema.parse(body);
+  return {
+    setup,
+    version:
+      "content" in version
+        ? versionViewSchema.parse(version)
+        : sandboxSetupVersionStatusSchema.parse(version),
+  };
+}
 
 const wrongVersionStateSchema = z.object({
   statusCode: z.literal(409),
@@ -162,6 +184,43 @@ export class SandboxSetupAccountError extends Error {
   }
 }
 
+/** A builds list read that the server did not answer with a list. */
+export class SandboxSetupBuildsReadError extends Error {
+  constructor(
+    readonly failure: Exclude<
+      SandboxSetupServerResult<unknown>,
+      { readonly kind: "ok" } | { readonly kind: "route-missing" }
+    >,
+  ) {
+    super("Could not load setup builds.");
+  }
+}
+
+/** A 401 is an expired bearer, which the next read's fresh token clears. */
+function statusCanPass(status: number): boolean {
+  return status >= 500 || status === 401 || status === 408 || status === 429;
+}
+
+/**
+ * Whether a failed setup read can pass when sent again unchanged: no answer
+ * came (a network failure or an abort), or the service answered a 401, 408,
+ * 429 or 5xx. Builds' `unauthorized` (a 401 or 403 it does not tell apart)
+ * can pass too. Any other answer, or one the app cannot parse, would be the
+ * same again, so a setup read stops its interval on it
+ * (`sandboxSetupReadInterval`).
+ */
+export function sandboxSetupReadFailureCanPass(error: unknown): boolean {
+  if (error instanceof SandboxSetupBuildsReadError) {
+    const { failure } = error;
+    if (failure.kind === "no-response" || failure.kind === "unauthorized")
+      return true;
+    return failure.kind === "refused" && statusCanPass(failure.status);
+  }
+  if (error instanceof SandboxSetupAccountError)
+    return statusCanPass(error.status);
+  return !(error instanceof z.ZodError);
+}
+
 function hasStringCode(body: unknown): boolean {
   return (
     typeof body === "object" &&
@@ -226,7 +285,7 @@ export async function readSandboxSetupVersion(
   )
     return null;
   if (status !== 200) throw new SandboxSetupAccountError(status, code);
-  const read = proposalReadSchema.parse(body);
+  const read = parseProposalRead(body);
   if (read.version.versionId !== versionId)
     throw new SandboxSetupAccountError(status, null);
   return read;

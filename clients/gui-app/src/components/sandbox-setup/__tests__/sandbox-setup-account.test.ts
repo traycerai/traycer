@@ -3,6 +3,9 @@ import type { EnvironmentCloud } from "@traycer-clients/shared/environment/envir
 import {
   readSandboxSetupSettings,
   readSandboxSetupVersion,
+  SandboxSetupAccountError,
+  SandboxSetupBuildsReadError,
+  sandboxSetupReadFailureCanPass,
 } from "../sandbox-setup-account";
 
 const versionId = "11111111-1111-4111-8111-111111111111";
@@ -132,5 +135,149 @@ describe("sandbox setup capability probe", () => {
         target,
       ),
     ).rejects.toMatchObject({ kind: "no_response" });
+  });
+});
+
+describe("readSandboxSetupVersion reads fields it does not know", () => {
+  const status = {
+    versionId,
+    os: "linux",
+    state: "sent",
+    current: true,
+    replaced: false,
+    sender: null,
+    approver: null,
+    discarder: null,
+  };
+  const view = {
+    ...status,
+    baseVersionId: null,
+    sourceHostId: null,
+    author: null,
+    proposalRepositories: [{ owner: "org", repo: "first" }],
+    baseScript: null,
+    content: {
+      script: "npm ci",
+      needsSecrets: false,
+      repositories: [{ owner: "org", repo: "first" }],
+      card: {
+        summary: "Install",
+        installed: [],
+        checks: [{ name: "node --version", outcome: "passed" }],
+        toCommit: [],
+        updates: [],
+        downloadUrls: [],
+      },
+    },
+  };
+  const read = (body: unknown) =>
+    readSandboxSetupVersion(settingsCloud(200, body), "env-1", versionId);
+
+  it("accepts a status with a field a later service adds", async () => {
+    const answer = await read({
+      setup: { enabled: true, turnOnCount: 2 },
+      version: { ...status, laterField: "kept out" },
+      laterTopLevel: 1,
+    });
+
+    expect(answer?.version).toEqual(status);
+  });
+
+  it("reads a view with added fields as a view, and a check outcome it does not know as written", async () => {
+    const answer = await read({
+      setup: { enabled: true, turnOnCount: 2 },
+      version: {
+        ...view,
+        heldLock: null,
+        createdAt: "2026-11-28T00:00:00.000Z",
+        content: {
+          ...view.content,
+          toolAnswers: [],
+          card: {
+            ...view.content.card,
+            checks: [
+              { name: "node --version", outcome: "warned", detail: null },
+            ],
+          },
+        },
+      },
+    });
+
+    const version = answer?.version;
+    if (version === undefined || !("content" in version))
+      throw new Error("expected a version view");
+    expect(version.content.card.checks).toEqual([
+      { name: "node --version", outcome: "warned" },
+    ]);
+  });
+
+  it("refuses a view whose content does not parse rather than reading it as a status", async () => {
+    await expect(
+      read({
+        setup: { enabled: true, turnOnCount: 2 },
+        version: { ...view, content: { ...view.content, script: 7 } },
+      }),
+    ).rejects.toThrow();
+  });
+});
+
+describe("sandboxSetupReadFailureCanPass", () => {
+  const canPass = [401, 408, 429, 500, 502, 503, 504];
+  const cannotPass = [400, 403, 404, 409, 422];
+
+  it.each([
+    ...canPass.map((status) => [status, true] as const),
+    ...cannotPass.map((status) => [status, false] as const),
+  ])(
+    "classifies an account read answered %i as can pass: %s",
+    (status, expected) => {
+      expect(
+        sandboxSetupReadFailureCanPass(
+          new SandboxSetupAccountError(status, "setup_code"),
+        ),
+      ).toBe(expected);
+    },
+  );
+
+  it.each([
+    ...canPass
+      .filter((status) => status !== 401)
+      .map((status) => [status, true] as const),
+    ...cannotPass
+      .filter((status) => status !== 403)
+      .map((status) => [status, false] as const),
+  ])(
+    "classifies a builds read refused %i as can pass: %s",
+    (status, expected) => {
+      expect(
+        sandboxSetupReadFailureCanPass(
+          new SandboxSetupBuildsReadError({ kind: "refused", status }),
+        ),
+      ).toBe(expected);
+    },
+  );
+
+  it("lets no answer and builds' unauthorized pass, and stops on a parse failure", async () => {
+    expect(sandboxSetupReadFailureCanPass(new Error("no answer"))).toBe(true);
+    expect(
+      sandboxSetupReadFailureCanPass(
+        new SandboxSetupBuildsReadError({ kind: "no-response" }),
+      ),
+    ).toBe(true);
+    expect(
+      sandboxSetupReadFailureCanPass(
+        new SandboxSetupBuildsReadError({ kind: "unauthorized" }),
+      ),
+    ).toBe(true);
+    expect(
+      sandboxSetupReadFailureCanPass(
+        new SandboxSetupBuildsReadError({ kind: "unavailable" }),
+      ),
+    ).toBe(false);
+    const parseFailure = await readSandboxSetupSettings(
+      settingsCloud(200, { setup: { enabled: "yes" } }),
+      target,
+    ).catch((error: unknown) => error);
+    expect(sandboxSetupReadFailureCanPass(parseFailure)).toBe(false);
   });
 });
