@@ -750,12 +750,12 @@ function narrowsSeverities(counted: CountedNotificationSeverities): boolean {
   return HOST_NOTIFICATION_SEVERITIES.some((severity) => !counted[severity]);
 }
 
-/** The Notifications room's unread entries the count gate admits among the
- * kinds `counted` admits. Only an invitation is attention-grade, and the gate
- * never admits one, so the room lights a quiet dot at most. */
-function useCountedRoomContribution(
+/** How many of the Notifications room's unread entries the count gate admits
+ * among the kinds `counted` admits. Only an invitation is attention-grade, and
+ * the gate never admits one, so the room lights a quiet dot at most. */
+function useCountedRoomUnreadCount(
   counted: CountedNotificationSeverities,
-): NotificationContribution {
+): number {
   const entries = useNotificationEntries();
   return useMemo(() => {
     let unread = 0;
@@ -771,7 +771,7 @@ function useCountedRoomContribution(
       }
       unread += 1;
     }
-    return { unread, attention: 0 };
+    return unread;
   }, [entries, counted]);
 }
 
@@ -931,9 +931,8 @@ export type NotificationBellState =
  *
  * Attention is the count of what needs the person: the serving feed's
  * summary (in cloud mode, the cloud copy and the host plane as one row set,
- * `cloudModeContribution`) and the Notifications room's counted attention.
- * Invitations and app-local rows are listed but not counted
- * (`notificationCountsTowardUnread`). Every other collaboration row is
+ * `cloudModeContribution`). Invitations and app-local rows are listed but not
+ * counted (`notificationCountsTowardUnread`). Every other collaboration row is
  * unread activity, the quiet dot.
  *
  * `unknown` RENDERS DISTINGUISHABLY from `clear` - `s5-parity-gaps` gap 3,
@@ -963,23 +962,23 @@ export function useNotificationBellState(): NotificationBellState {
   // The cloud store's summary already leaves the dropped kinds out.
   const hostSummary = useShownHostNotificationSummary(counted);
   const cloudMode = useCloudModeContribution(counted);
-  const room = useCountedRoomContribution(counted);
+  const roomUnread = useCountedRoomUnreadCount(counted);
   const cloudSummary = useCloudNotificationsStore((state) => state.summary);
   if (feedMode === "cloud") {
     if (cloudSummary === null) return { kind: "unknown" };
-    const attention = cloudMode.attention + room.attention;
-    if (attention > 0) {
-      return { kind: "attention", count: attention };
+    if (cloudMode.attention > 0) {
+      return { kind: "attention", count: cloudMode.attention };
     }
-    return cloudMode.unread + room.unread > 0
+    return cloudMode.unread + roomUnread > 0
       ? { kind: "quietDot" }
       : { kind: "clear" };
   }
   if (feedMode === "upgrade-required") return { kind: "clear" };
   if (hostSummary === null) return { kind: "unknown" };
-  const attention = hostSummary.attention + room.attention;
-  if (attention > 0) return { kind: "attention", count: attention };
-  return hostSummary.unread + room.unread > 0
+  if (hostSummary.attention > 0) {
+    return { kind: "attention", count: hostSummary.attention };
+  }
+  return hostSummary.unread + roomUnread > 0
     ? { kind: "quietDot" }
     : { kind: "clear" };
 }
