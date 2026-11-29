@@ -18,6 +18,9 @@ export interface NativeCaptureDrawSignal {
   readonly subscribe: (listener: () => void) => () => void;
 }
 
+/** How long a return to drawing waits for a frame newer than the block. */
+export const RECOVERY_FENCE_MS = 1_000;
+
 export interface CdpScreencastSourceDeps {
   readonly debugger: () => BrowserViewDebugger | null;
   /**
@@ -34,6 +37,12 @@ export interface CdpScreencastSourceDeps {
   readonly drawSignal: NativeCaptureDrawSignal;
   /** Device pixels per CSS pixel the guest renders at. */
   readonly devicePixelRatio: () => number;
+  /**
+   * The guest's page zoom. Chromium reports a frame's size in compositor
+   * DIPs, which a page zoom scales away from the CSS viewport the page lays
+   * out in, and the host matches the CSS viewport.
+   */
+  readonly pageZoom: () => number;
   /**
    * True when the guest's dialogs are NOT relayed to the host (the relay's
    * guard refused this Electron). A dialog open then is the desktop's alone,
@@ -57,9 +66,14 @@ export interface CdpScreencastSourceDeps {
  * The screencast runs only while drawing: a block stops it and a return to
  * drawing starts it afresh, and a frame that reaches this source while it is
  * stopped is dropped. The host reads the next frame as the page drawing
- * again, so a picture from before the block must not be it; one encode
- * outstanding for the whole block, still delivered after the restart, is the
- * only way one could be.
+ * again, so a picture from before the block must not be it. An encode that
+ * was queued at the block (a suspend pauses it with the process) can still
+ * finish after the restart under the new screencast, so until the first
+ * frame is let through after a return, one stamped before the block began
+ * is dropped too: Chromium stamps a frame when the capturer hands it over,
+ * before it is encoded. A wall clock stepped back across the block would
+ * drop the fresh frames as well, so a return that lets nothing through
+ * within {@link RECOVERY_FENCE_MS} lifts the fence and starts afresh.
  */
 export class CdpScreencastSource implements NativeCaptureSource {
   private readonly deps: CdpScreencastSourceDeps;
@@ -73,6 +87,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private unrelayedDialogOpen = false;
   /** From sending `Page.startScreencast` until sending its stop. */
   private screencasting = false;
+  /** Seconds since the epoch at which the current or last block began. */
+  private blockedAtSeconds: number | null = null;
+  /** Armed by a return to drawing until a frame is let through. */
+  private recoveryFence: NodeJS.Timeout | null = null;
   private stopped = false;
   private readonly onMessage = (...args: unknown[]): void => {
     this.handleMessage(args);
@@ -139,6 +157,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
+    this.liftRecoveryFence();
     this.unsubscribeDraw?.();
     this.unsubscribeDraw = null;
     const browserDebugger = this.attached;
@@ -173,12 +192,24 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.drawState = next;
     this.sink?.drawState(next);
     if (next === "blocked") {
+      this.blockedAtSeconds = Date.now() / 1_000;
+      this.liftRecoveryFence();
       this.stopScreencast();
       return;
     }
     // Drawing again: the picture may have changed while nothing could be
     // read, and starting sends it even for an idle page.
+    this.recoveryFence = setTimeout(() => {
+      this.recoveryFence = null;
+      this.blockedAtSeconds = null;
+      this.restartScreencast();
+    }, RECOVERY_FENCE_MS);
     this.startScreencast();
+  }
+
+  private liftRecoveryFence(): void {
+    if (this.recoveryFence !== null) clearTimeout(this.recoveryFence);
+    this.recoveryFence = null;
   }
 
   private restartScreencast(): void {
@@ -262,8 +293,25 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const metadata = readMetadata(params.metadata);
     if (metadata === null) return;
     if (!this.screencasting || this.drawState === "blocked") return;
-    const width = Math.round(metadata.deviceWidth);
-    const height = Math.round(metadata.deviceHeight);
+    if (this.recoveryFence !== null) {
+      // An unstamped frame cannot show it is newer than the block.
+      const stamped =
+        isRecord(params.metadata) &&
+        typeof params.metadata.timestamp === "number";
+      if (
+        !stamped ||
+        (this.blockedAtSeconds !== null &&
+          metadata.timestamp < this.blockedAtSeconds)
+      ) {
+        return;
+      }
+      this.liftRecoveryFence();
+      this.blockedAtSeconds = null;
+    }
+    const zoom = this.deps.pageZoom();
+    const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+    const width = Math.round(metadata.deviceWidth / scale);
+    const height = Math.round(metadata.deviceHeight / scale);
     if (width < 1 || height < 1) return;
     this.sink?.frame({
       jpeg: Buffer.from(data, "base64"),

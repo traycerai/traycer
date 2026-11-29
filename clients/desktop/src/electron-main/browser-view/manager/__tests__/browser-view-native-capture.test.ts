@@ -26,10 +26,13 @@ function setup() {
   const interactions: BrowserViewEntry[] = [];
   capture.onTakeover(({ trigger }) => takeovers.push(trigger));
   capture.onInteraction((interacted) => interactions.push(interacted));
-  return { entry, capture, takeovers, interactions };
+  return { contents, entry, capture, takeovers, interactions };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe("BrowserViewNativeCapture input reporting", () => {
   it("reports a desktop interaction even when capture is not running", () => {
@@ -147,6 +150,104 @@ describe("BrowserViewNativeCapture input reporting", () => {
 
     expect(h.interactions).toEqual([h.entry]);
     expect(h.takeovers).toEqual(["keyboard"]);
+    source.stop();
+  });
+});
+
+describe("BrowserViewNativeCapture logical viewport", () => {
+  it("uses the guest's page zoom when reporting a captured frame", async () => {
+    const h = setup();
+    vi.spyOn(h.contents, "getZoomFactor").mockReturnValue(1.25);
+    const frames: Array<{ width: number; height: number }> = [];
+    const source = h.capture.createSource(h.entry);
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: (frame) =>
+          frames.push({
+            width: frame.logicalViewport.width,
+            height: frame.logicalViewport.height,
+          }),
+        drawState: () => undefined,
+        failed: () => undefined,
+      },
+    );
+    await vi.waitFor(() =>
+      expect(
+        h.contents.debugger.commands.some(
+          (command) => command.method === "Page.startScreencast",
+        ),
+      ).toBe(true),
+    );
+
+    h.contents.debugger.emitMessage(
+      "Page.screencastFrame",
+      {
+        sessionId: 17,
+        data: "AQI=",
+        metadata: {
+          offsetTop: 0,
+          pageScaleFactor: 1,
+          deviceWidth: 800,
+          deviceHeight: 500,
+          scrollOffsetX: 0,
+          scrollOffsetY: 0,
+          timestamp: Date.now() / 1_000,
+        },
+      },
+      undefined,
+    );
+
+    expect(frames).toEqual([{ width: 640, height: 400 }]);
+    source.stop();
+  });
+
+  it("uses zoom 1 if the guest is destroyed before a frame is handled", async () => {
+    const h = setup();
+    vi.spyOn(h.contents, "getZoomFactor").mockReturnValue(1.25);
+    const debuggerPort = h.contents.debugger;
+    const frames: Array<{ width: number; height: number }> = [];
+    const source = h.capture.createSource(h.entry);
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: (frame) =>
+          frames.push({
+            width: frame.logicalViewport.width,
+            height: frame.logicalViewport.height,
+          }),
+        drawState: () => undefined,
+        failed: () => undefined,
+      },
+    );
+    await vi.waitFor(() =>
+      expect(
+        debuggerPort.commands.some(
+          (command) => command.method === "Page.startScreencast",
+        ),
+      ).toBe(true),
+    );
+    h.contents.destroyed = true;
+
+    debuggerPort.emitMessage(
+      "Page.screencastFrame",
+      {
+        sessionId: 18,
+        data: "AQI=",
+        metadata: {
+          offsetTop: 0,
+          pageScaleFactor: 1,
+          deviceWidth: 800,
+          deviceHeight: 500,
+          scrollOffsetX: 0,
+          scrollOffsetY: 0,
+          timestamp: Date.now() / 1_000,
+        },
+      },
+      undefined,
+    );
+
+    expect(frames).toEqual([{ width: 800, height: 500 }]);
     source.stop();
   });
 });

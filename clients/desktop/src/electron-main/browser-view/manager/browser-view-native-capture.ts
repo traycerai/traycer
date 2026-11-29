@@ -149,6 +149,8 @@ export class BrowserViewNativeCapture {
       },
       drawSignal: this.options.drawSignal,
       devicePixelRatio: () => this.options.devicePixelRatio(entry),
+      pageZoom: () =>
+        entry.webContents.isDestroyed() ? 1 : entry.webContents.getZoomFactor(),
       dialogsUnrelayed: () => this.relays.get(entry)?.isEngaged !== true,
     });
     let started = false;

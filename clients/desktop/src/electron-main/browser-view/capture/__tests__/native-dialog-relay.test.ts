@@ -4,6 +4,8 @@ vi.mock("../../../app/logger", () => ({
 }));
 import { log } from "../../../app/logger";
 import {
+  DIALOG_PRESENT_RETRY_MAX_MS,
+  DIALOG_PRESENT_RETRY_MS,
   DIALOG_OWNER_VERDICT_TIMEOUT_MS,
   NativeDialogRelay,
   type DialogEventSource,
@@ -178,7 +180,7 @@ function emitDialog(
 async function failDesktopPresentation(h: DialogHarness, dialogId: string) {
   h.relay.setOwner(dialogId, "desktop");
   await rejectDesktopPresentation(h, 0);
-  await vi.waitFor(() => expect(h.builtinCalls).toHaveLength(1));
+  expect(h.builtinCalls).toHaveLength(1);
 }
 
 async function rejectDesktopPresentation(
@@ -191,9 +193,7 @@ async function rejectDesktopPresentation(
   const warningsBefore = vi.mocked(log.warn).mock.calls.length;
   presentation.reject(new Error("fixture presentation failure"));
   await presentation.promise.catch(() => undefined);
-  await vi.waitFor(() =>
-    expect(vi.mocked(log.warn)).toHaveBeenCalledTimes(warningsBefore + 1),
-  );
+  expect(vi.mocked(log.warn)).toHaveBeenCalledTimes(warningsBefore + 1);
 }
 
 async function rejectBuiltinPresentation(
@@ -206,9 +206,17 @@ async function rejectBuiltinPresentation(
   const warningsBefore = vi.mocked(log.warn).mock.calls.length;
   builtin.reject(new Error("fixture built-in presentation failure"));
   await builtin.promise.catch(() => undefined);
-  await vi.waitFor(() =>
-    expect(vi.mocked(log.warn)).toHaveBeenCalledTimes(warningsBefore + 1),
-  );
+  expect(vi.mocked(log.warn)).toHaveBeenCalledTimes(warningsBefore + 1);
+}
+
+async function pendingRetry() {
+  const h = setup(1);
+  h.relay.engage();
+  const answers = emitDialog(h, "confirm", "Retry this dialog", undefined);
+  const dialogId = h.opened[0]?.dialogId ?? "";
+  await failDesktopPresentation(h, dialogId);
+  await rejectBuiltinPresentation(h, 0);
+  return { h, answers, dialogId };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -405,6 +413,91 @@ describe("NativeDialogRelay", () => {
     h.relay.setOwner(dialogId, "desktop");
     expect(h.presentations).toHaveLength(2);
     expect(h.presentations[1]?.dialogId).toBe(dialogId);
+  });
+
+  it("retries double presentation failures with a growing delay capped at 30000 ms", async () => {
+    vi.useFakeTimers();
+    const h = setup(1);
+    h.relay.engage();
+    const answers = emitDialog(h, "confirm", "Retry with backoff", undefined);
+    const dialogId = h.opened[0]?.dialogId ?? "";
+    await failDesktopPresentation(h, dialogId);
+
+    const delays = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000];
+    for (const [failureIndex, delay] of delays.entries()) {
+      await rejectBuiltinPresentation(h, failureIndex);
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(h.presentations).toHaveLength(failureIndex + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.presentations).toHaveLength(failureIndex + 2);
+      expect(h.presentations.at(-1)?.dialogId).toBe(dialogId);
+      await rejectDesktopPresentation(h, failureIndex + 1);
+      expect(h.builtinCalls).toHaveLength(failureIndex + 2);
+    }
+    expect(delays.at(-1)).toBe(DIALOG_PRESENT_RETRY_MAX_MS);
+    expect(delays[0]).toBe(DIALOG_PRESENT_RETRY_MS);
+    expect(answers).toEqual([]);
+  });
+
+  it("presents a slot waiter immediately and retries the failed dialog after 1000 ms", async () => {
+    vi.useFakeTimers();
+    const h = setup(1);
+    h.relay.engage();
+    const firstAnswers = emitDialog(h, "confirm", "First retry", undefined);
+    const firstDialogId = h.opened[0]?.dialogId ?? "";
+    await failDesktopPresentation(h, firstDialogId);
+
+    emitDialog(h, "alert", "Wait for Electron's slot", undefined);
+    const secondDialogId = h.opened[1]?.dialogId ?? "";
+    h.relay.setOwner(secondDialogId, "desktop");
+    await rejectDesktopPresentation(h, 1);
+    expect(h.presentations).toHaveLength(2);
+
+    await rejectBuiltinPresentation(h, 0);
+    expect(h.presentations).toHaveLength(3);
+    expect(h.presentations[2]?.dialogId).toBe(secondDialogId);
+    await vi.advanceTimersByTimeAsync(DIALOG_PRESENT_RETRY_MS - 1);
+    expect(h.presentations).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.presentations).toHaveLength(4);
+    expect(h.presentations[3]?.dialogId).toBe(firstDialogId);
+    expect(firstAnswers).toEqual([]);
+  });
+
+  it("clears a presentation retry when a remote owner answers", async () => {
+    vi.useFakeTimers();
+    const { h, answers, dialogId } = await pendingRetry();
+
+    expect(h.relay.answer(dialogId, true, "remote answer")).toBe(true);
+    await vi.advanceTimersByTimeAsync(DIALOG_PRESENT_RETRY_MS);
+
+    expect(h.presentations).toHaveLength(1);
+    expect(answers).toEqual([[true, "remote answer"]]);
+    expect(h.closed).toEqual([{ dialogId, accepted: true, owner: "host" }]);
+  });
+
+  it("clears a presentation retry when Chromium cancels dialogs", async () => {
+    vi.useFakeTimers();
+    const { h, answers } = await pendingRetry();
+
+    h.source.emit("-cancel-dialogs");
+    await vi.advanceTimersByTimeAsync(DIALOG_PRESENT_RETRY_MS);
+
+    expect(h.presentations).toHaveLength(1);
+    expect(answers).toEqual([]);
+    expect(h.closed).toEqual([
+      { dialogId: h.opened[0]?.dialogId, accepted: false, owner: "page" },
+    ]);
+  });
+
+  it("clears a presentation retry when the relay is disposed", async () => {
+    vi.useFakeTimers();
+    const { h } = await pendingRetry();
+
+    h.relay.dispose();
+    await vi.advanceTimersByTimeAsync(DIALOG_PRESENT_RETRY_MS);
+
+    expect(h.presentations).toHaveLength(1);
   });
 
   it("waits for the built-in slot before presenting a second failed dialog", async () => {

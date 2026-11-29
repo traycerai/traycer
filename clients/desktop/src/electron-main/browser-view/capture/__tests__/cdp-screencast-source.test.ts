@@ -18,6 +18,10 @@ class FakeDebugger implements BrowserViewDebugger {
     sessionId: string | undefined;
   }> = [];
   readonly listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  private readonly startWaiters: Array<{
+    readonly expectedCount: number;
+    readonly resolve: () => void;
+  }> = [];
   attached = true;
   isAttached(): boolean {
     return this.attached;
@@ -34,7 +38,25 @@ class FakeDebugger implements BrowserViewDebugger {
     sessionId: string | undefined,
   ): Promise<unknown> {
     this.commands.push({ method, params, sessionId });
+    if (method === "Page.startScreencast") {
+      const count = this.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ).length;
+      for (const waiter of this.startWaiters.splice(0)) {
+        if (count >= waiter.expectedCount) waiter.resolve();
+        else this.startWaiters.push(waiter);
+      }
+    }
     return {};
+  }
+  waitForStarts(expectedCount: number): Promise<void> {
+    const count = this.commands.filter(
+      (command) => command.method === "Page.startScreencast",
+    ).length;
+    if (count >= expectedCount) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.startWaiters.push({ expectedCount, resolve });
+    });
   }
   on(event: string, listener: (...args: unknown[]) => void): void {
     const set = this.listeners.get(event) ?? new Set();
@@ -90,6 +112,9 @@ function setup(options: {
   drawState?: NativeCaptureDrawState;
   guestGone?: () => boolean;
   dialogsUnrelayed?: () => boolean;
+  pageZoom?: number;
+  deviceWidth?: number;
+  deviceHeight?: number;
 }) {
   const debuggerPort = new FakeDebugger();
   let drawState = options.drawState ?? "drawing";
@@ -103,7 +128,7 @@ function setup(options: {
       };
     },
   };
-  const frames: Array<{ dpr: number; width: number }> = [];
+  const frames: Array<{ dpr: number; width: number; height: number }> = [];
   const states: NativeCaptureDrawState[] = [];
   const failures: string[] = [];
   let released = 0;
@@ -124,6 +149,7 @@ function setup(options: {
     }),
     drawSignal: signal,
     devicePixelRatio: () => 2,
+    pageZoom: () => options.pageZoom ?? 1,
     dialogsUnrelayed: options.dialogsUnrelayed ?? (() => false),
   });
   const sink: NativeCaptureSourceSink = {
@@ -131,6 +157,7 @@ function setup(options: {
       frames.push({
         dpr: frame.logicalViewport.dpr,
         width: frame.logicalViewport.width,
+        height: frame.logicalViewport.height,
       }),
     drawState: (state) => states.push(state),
     failed: (reason) => failures.push(reason),
@@ -148,7 +175,18 @@ function setup(options: {
     },
     frame: (timestamp: number | undefined) => {
       const frameMetadata =
-        timestamp === undefined ? metadata : { ...metadata, timestamp };
+        timestamp === undefined
+          ? {
+              ...metadata,
+              deviceWidth: options.deviceWidth ?? metadata.deviceWidth,
+              deviceHeight: options.deviceHeight ?? metadata.deviceHeight,
+            }
+          : {
+              ...metadata,
+              deviceWidth: options.deviceWidth ?? metadata.deviceWidth,
+              deviceHeight: options.deviceHeight ?? metadata.deviceHeight,
+              timestamp,
+            };
       debuggerPort.emit(
         "message",
         {},
@@ -197,7 +235,7 @@ describe("CdpScreencastSource", () => {
     expect(h.debuggerPort.commands.at(-1)?.method).toBe(
       "Page.screencastFrameAck",
     );
-    expect(h.frames).toEqual([{ dpr: 2, width: 800 }]);
+    expect(h.frames).toEqual([{ dpr: 2, width: 800, height: 600 }]);
     h.source.stop();
   });
 
@@ -228,7 +266,7 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
-  it("starts once on return to drawing and forwards frames regardless of timestamp", async () => {
+  it("starts once on return to drawing", async () => {
     const h = setup({});
     await waitForScreencastStarts(h.debuggerPort, undefined);
     h.draw("blocked");
@@ -240,10 +278,119 @@ describe("CdpScreencastSource", () => {
         (command) => command.method === "Page.startScreencast",
       ),
     ).toHaveLength(2);
+    h.source.stop();
+  });
+
+  it("drops pre-block frames until a current frame lifts the recovery fence", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.draw("blocked");
+    h.draw("drawing");
+    await h.debuggerPort.waitForStarts(2);
+
+    h.frame(9.999);
+    expect(h.frames).toEqual([]);
+    h.frame(10);
+    expect(h.frames).toEqual([{ dpr: 2, width: 800, height: 600 }]);
     h.frame(1);
-    h.frame(undefined);
     expect(h.frames).toHaveLength(2);
     h.source.stop();
+  });
+
+  it("drops unstamped frames while the recovery fence is armed", async () => {
+    vi.useFakeTimers();
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.draw("blocked");
+    h.draw("drawing");
+    await h.debuggerPort.waitForStarts(2);
+
+    h.frame(undefined);
+
+    expect(h.frames).toEqual([]);
+    h.source.stop();
+  });
+
+  it("restarts the screencast and lifts the recovery fence after 1000 ms without a frame", async () => {
+    vi.useFakeTimers();
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.draw("blocked");
+    h.draw("drawing");
+    await h.debuggerPort.waitForStarts(2);
+    const commandCountBeforeTimeout = h.debuggerPort.commands.length;
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(h.debuggerPort.commands).toHaveLength(commandCountBeforeTimeout);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeTimeout)
+        .map((command) => command.method),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    h.frame(1);
+    expect(h.frames).toEqual([{ dpr: 2, width: 800, height: 600 }]);
+    h.source.stop();
+  });
+
+  it("starts a fresh recovery fence when another block interrupts the first", async () => {
+    vi.useFakeTimers();
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.draw("blocked");
+    h.draw("drawing");
+    await h.debuggerPort.waitForStarts(2);
+    await vi.advanceTimersByTimeAsync(500);
+
+    h.draw("blocked");
+    h.draw("drawing");
+    await h.debuggerPort.waitForStarts(3);
+    const commandCountBeforeRecovery = h.debuggerPort.commands.length;
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(h.debuggerPort.commands).toHaveLength(commandCountBeforeRecovery);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandCountBeforeRecovery)
+        .map((command) => command.method),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    h.source.stop();
+  });
+
+  it("clears a pending recovery fence when stopped", async () => {
+    vi.useFakeTimers();
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.draw("blocked");
+    h.draw("drawing");
+    await h.debuggerPort.waitForStarts(2);
+    h.source.stop();
+    const commandCountAfterStop = h.debuggerPort.commands.length;
+
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(h.debuggerPort.commands).toHaveLength(commandCountAfterStop);
+  });
+
+  it("divides device dimensions by page zoom for the logical viewport", async () => {
+    const h = setup({ pageZoom: 1.25, deviceWidth: 800, deviceHeight: 500 });
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    h.frame(1);
+    expect(h.frames).toEqual([{ dpr: 2, width: 640, height: 400 }]);
+    h.source.stop();
+  });
+
+  it("treats zero and non-finite page zoom as 1", async () => {
+    for (const pageZoom of [0, Number.NaN]) {
+      const h = setup({ pageZoom, deviceWidth: 800, deviceHeight: 500 });
+      await waitForScreencastStarts(h.debuggerPort, undefined);
+      h.frame(1);
+      expect(h.frames).toEqual([{ dpr: 2, width: 800, height: 500 }]);
+      h.source.stop();
+    }
   });
 
   it("does not start screencast when capture begins while blocked", async () => {

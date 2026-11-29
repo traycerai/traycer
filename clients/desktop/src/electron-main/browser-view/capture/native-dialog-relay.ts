@@ -75,6 +75,15 @@ export interface NativeDialogRelayPort {
 export const DIALOG_OWNER_VERDICT_TIMEOUT_MS = 2_000;
 
 /**
+ * A dialog no box could be shown for tries again on its own, first after
+ * this long and then twice as long each time up to the cap, until a box
+ * shows, someone answers or the page cancels: nothing else may come along to
+ * present it.
+ */
+export const DIALOG_PRESENT_RETRY_MS = 1_000;
+export const DIALOG_PRESENT_RETRY_MAX_MS = 30_000;
+
+/**
  * `unpresented`: the desktop owns it, but no box is up - no presentation
  * could be shown yet. It stays open and presentable.
  */
@@ -91,6 +100,9 @@ interface HeldDialog {
    * closed through Electron's own `-cancel-dialogs` path.
    */
   electronPresented: boolean;
+  /** Failed presentations so far, which paces the next retry. */
+  failures: number;
+  /** The verdict timeout while awaiting an owner, else a pending retry. */
   timer: NodeJS.Timeout | null;
   presentation: AbortController | null;
 }
@@ -237,6 +249,7 @@ export class NativeDialogRelay {
       answer,
       stage: "awaiting-owner",
       electronPresented: false,
+      failures: 0,
       timer: null,
       presentation: null,
     };
@@ -296,7 +309,11 @@ export class NativeDialogRelay {
     held.presentation = null;
     held.stage = "unpresented";
     const builtin = this.builtin?.[0];
-    if (builtin === undefined || this.source.isDestroyed()) return;
+    if (builtin === undefined || this.source.isDestroyed()) {
+      this.retryLater(held);
+      return;
+    }
+    // Waits for the slot without a timer: the slot coming free presents it.
     for (const other of this.held.values()) {
       if (other.electronPresented) return;
     }
@@ -322,13 +339,32 @@ export class NativeDialogRelay {
       });
       held.electronPresented = false;
       held.stage = "unpresented";
+      this.retryLater(held);
+      this.presentNextUnpresented();
     });
   }
 
-  /** Electron's slot came free: the next dialog waiting for a box gets one. */
+  /** Neither box could be shown: try again after a pause that grows. */
+  private retryLater(held: HeldDialog): void {
+    this.clearTimer(held);
+    const delay = Math.min(
+      DIALOG_PRESENT_RETRY_MAX_MS,
+      DIALOG_PRESENT_RETRY_MS * 2 ** held.failures,
+    );
+    held.failures += 1;
+    held.timer = setTimeout(() => {
+      held.timer = null;
+      if (held.stage === "unpresented") this.presentOnDesktop(held);
+    }, delay);
+  }
+
+  /**
+   * Electron's slot came free: the next dialog waiting for it gets a box.
+   * One waiting on its own retry keeps to that pace.
+   */
   private presentNextUnpresented(): void {
     for (const held of this.held.values()) {
-      if (held.stage === "unpresented") {
+      if (held.stage === "unpresented" && held.timer === null) {
         this.presentOnDesktop(held);
         return;
       }
