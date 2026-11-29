@@ -1,0 +1,127 @@
+import type { Editor, Range } from "@tiptap/core";
+import type { Node } from "@tiptap/pm/model";
+import type { Transaction } from "@tiptap/pm/state";
+import {
+  relativePositionToAbsolutePosition,
+  ySyncPluginKey,
+  type ProsemirrorBinding,
+} from "@tiptap/y-tiptap";
+import * as Y from "yjs";
+import {
+  editorAbsoluteToRelativePosition,
+  editorYjsBinding,
+} from "@/editor-core/yjs-editor-positions";
+import type { DraftRange } from "@/stores/comments/comment-threads-store";
+
+export type DraftAnchor = Pick<
+  DraftRange,
+  "bodyDoc" | "bodyRelativeRange" | "from" | "to" | "quotedText"
+>;
+
+export function draftQuoteMatchesBody(
+  body: Node,
+  { from, to, quotedText }: Range & { readonly quotedText: string },
+): boolean {
+  return (
+    quotedText.trim().length > 0 &&
+    from >= 0 &&
+    to > from &&
+    to <= body.content.size &&
+    body.textBetween(from, to, " ") === quotedText
+  );
+}
+
+function inwardRelativePosition(
+  binding: ProsemirrorBinding,
+  position: number,
+  association: -1 | 1,
+): Y.RelativePosition {
+  const relative = editorAbsoluteToRelativePosition(position, binding);
+  const absolute = Y.createAbsolutePositionFromRelativePosition(
+    relative,
+    binding.doc,
+  );
+  return absolute === null
+    ? relative
+    : Y.createRelativePositionFromTypeIndex(
+        absolute.type,
+        absolute.index,
+        association,
+      );
+}
+
+export function captureDraftRelativeRange(
+  editor: Editor,
+  bodyDoc: Y.Doc,
+  { from, to }: Range,
+): DraftRange["bodyRelativeRange"] {
+  const binding = editorYjsBinding(editor);
+  if (binding === null || binding.doc !== bodyDoc) return null;
+  // Insertions exactly at either endpoint fall outside the saved quote.
+  return {
+    from: inwardRelativePosition(binding, from, 1),
+    to: inwardRelativePosition(binding, to, -1),
+  };
+}
+
+function resolveDraftAnchor(
+  editor: Editor,
+  binding: ProsemirrorBinding,
+  draft: DraftAnchor,
+): DraftAnchor | null {
+  const { bodyRelativeRange, bodyDoc, quotedText } = draft;
+  if (
+    binding.doc !== bodyDoc ||
+    bodyRelativeRange === undefined ||
+    bodyRelativeRange === null
+  )
+    return null;
+  const { doc, type, mapping } = binding;
+  const from = relativePositionToAbsolutePosition(
+    doc,
+    type,
+    bodyRelativeRange.from,
+    mapping,
+  );
+  const to = relativePositionToAbsolutePosition(
+    doc,
+    type,
+    bodyRelativeRange.to,
+    mapping,
+  );
+  if (
+    from === null ||
+    to === null ||
+    !draftQuoteMatchesBody(editor.state.doc, { from, to, quotedText })
+  )
+    return null;
+  return from === draft.from && to === draft.to
+    ? draft
+    : { ...draft, from, to };
+}
+
+export function remapDraftAnchor(
+  editor: Editor,
+  draft: DraftAnchor,
+  transaction: Transaction,
+): DraftAnchor | null {
+  if (!transaction.docChanged) return draft;
+
+  if (transaction.getMeta(ySyncPluginKey) !== undefined) {
+    const binding = editorYjsBinding(editor);
+    return binding === null ? null : resolveDraftAnchor(editor, binding, draft);
+  }
+
+  const from = transaction.mapping.map(draft.from, 1);
+  const to = transaction.mapping.map(draft.to, -1);
+  if (from >= to) return null;
+  return {
+    ...draft,
+    from,
+    to,
+    bodyRelativeRange: captureDraftRelativeRange(editor, draft.bodyDoc, {
+      from,
+      to,
+    }),
+  };
+}

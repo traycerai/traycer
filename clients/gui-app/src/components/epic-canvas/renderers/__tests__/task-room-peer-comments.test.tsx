@@ -59,6 +59,7 @@ import type {
 } from "@/stores/epics/open-epic/store";
 import { ThreadAnchor } from "@/editor-core/extensions/thread-anchor";
 import {
+  composerEditors,
   composerEditorAt,
   createDeferred,
   typeIntoEditor,
@@ -729,7 +730,7 @@ describe("task-room comment peer after a handover", () => {
     },
   );
 
-  it("drops a Markdown draft when the replacement body has different text at its saved offsets", async () => {
+  it("keeps a mismatched replacement draft hidden until a local edit retires it", async () => {
     const session = endpoint("computer-peer", true);
     fixture.staleClient = endpoint("computer-peer", false).client;
     const handle = openStoreForTest({
@@ -769,16 +770,39 @@ describe("task-room comment peer after a handover", () => {
       );
       try {
         await waitFor(() => {
-          expect(
-            useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
-          ).toBeNull();
+          expect(composerEditors()).toHaveLength(0);
         });
+        const hiddenDraft =
+          useCommentThreadsStore.getState().draftByEpicId[EPIC_ID] ?? null;
+        if (hiddenDraft === null)
+          throw new Error("the replacement draft must remain stored");
+        expect(hiddenDraft).toMatchObject({
+          draftId: "different-quote-draft",
+          from: FROM,
+          to: TO,
+          quotedText: QUOTE,
+          composer: { dirty: true },
+        });
+        const composerContent = hiddenDraft.composer?.content;
+        if (composerContent === null || composerContent === undefined)
+          throw new Error("the replacement draft must retain its typed text");
+        expect(JSON.stringify(composerContent)).toContain(
+          "This must be discarded",
+        );
         expect(screen.queryByRole("button", { name: /^Comment/ })).toBeNull();
         expect(
           session.calls.filter(
             (call) => call.method === "epic.createCommentThread",
           ),
         ).toHaveLength(0);
+        act(() => {
+          fixture.editor?.commands.insertContent(" local edit");
+        });
+        await waitFor(() => {
+          expect(
+            useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
+          ).toBeNull();
+        });
       } finally {
         replacement.unmount();
       }

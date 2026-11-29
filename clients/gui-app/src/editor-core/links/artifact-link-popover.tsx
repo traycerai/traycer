@@ -1,12 +1,11 @@
 import { getMarkRange, type Editor, type Range } from "@tiptap/core";
 import type { Mark } from "@tiptap/pm/model";
 import { TextSelection, type Transaction } from "@tiptap/pm/state";
+import { relativePositionToAbsolutePosition } from "@tiptap/y-tiptap";
 import {
-  absolutePositionToRelativePosition,
-  ProsemirrorBinding,
-  relativePositionToAbsolutePosition,
-  ySyncPluginKey,
-} from "@tiptap/y-tiptap";
+  editorAbsoluteToRelativePosition,
+  editorYjsBinding,
+} from "@/editor-core/yjs-editor-positions";
 import {
   autoUpdate,
   computePosition,
@@ -28,7 +27,7 @@ import {
   type FocusEvent as ReactFocusEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import * as Y from "yjs";
+import type * as Y from "yjs";
 import { Button } from "@/components/ui/button";
 import { HOVER_PREVIEW_SURFACE_CLASS } from "@/components/ui/hover-preview-surface";
 import {
@@ -135,12 +134,6 @@ interface YRangeBookmark {
 interface ResolvedYBookmark {
   readonly range: Range;
   readonly anchor: number;
-}
-
-interface YSyncState {
-  readonly binding: ProsemirrorBinding;
-  readonly doc: Y.Doc;
-  readonly type: Y.XmlFragment;
 }
 
 function linkAnchor(target: EventTarget | null): HTMLAnchorElement | null {
@@ -255,55 +248,17 @@ function targetExcludesPosition(target: LinkTarget, position: number): boolean {
   return position < target.range.from || position > target.range.to;
 }
 
-function ySyncState(editor: Editor): YSyncState | null {
-  const value: unknown = ySyncPluginKey.getState(editor.state);
-  if (typeof value !== "object" || value === null) return null;
-  if (!("binding" in value) || !(value.binding instanceof ProsemirrorBinding)) {
-    return null;
-  }
-  const binding = value.binding;
-  return { binding, doc: binding.doc, type: binding.type };
-}
-
-function typedRelativePosition(
-  position: number,
-  type: Y.XmlFragment,
-  mapping: ProsemirrorBinding["mapping"],
-): Y.RelativePosition {
-  const relativePosition: unknown = absolutePositionToRelativePosition(
-    position,
-    type,
-    mapping,
-  );
-  if (!(relativePosition instanceof Y.RelativePosition)) {
-    throw new Error("Yjs returned an invalid relative position.");
-  }
-  return relativePosition;
-}
-
 function createYBookmark(
   editor: Editor,
   range: Range,
   anchorPositionValue: number,
 ): YRangeBookmark | null {
-  const syncState = ySyncState(editor);
-  if (syncState === null) return null;
+  const binding = editorYjsBinding(editor);
+  if (binding === null) return null;
   return {
-    from: typedRelativePosition(
-      range.from,
-      syncState.type,
-      syncState.binding.mapping,
-    ),
-    to: typedRelativePosition(
-      range.to,
-      syncState.type,
-      syncState.binding.mapping,
-    ),
-    anchor: typedRelativePosition(
-      anchorPositionValue,
-      syncState.type,
-      syncState.binding.mapping,
-    ),
+    from: editorAbsoluteToRelativePosition(range.from, binding),
+    to: editorAbsoluteToRelativePosition(range.to, binding),
+    anchor: editorAbsoluteToRelativePosition(anchorPositionValue, binding),
   };
 }
 
@@ -311,25 +266,26 @@ function resolveYBookmark(
   editor: Editor,
   bookmark: YRangeBookmark,
 ): ResolvedYBookmark | null {
-  const syncState = ySyncState(editor);
-  if (syncState === null) return null;
+  const binding = editorYjsBinding(editor);
+  if (binding === null) return null;
+  const { doc, type, mapping } = binding;
   const from = relativePositionToAbsolutePosition(
-    syncState.doc,
-    syncState.type,
+    doc,
+    type,
     bookmark.from,
-    syncState.binding.mapping,
+    mapping,
   );
   const to = relativePositionToAbsolutePosition(
-    syncState.doc,
-    syncState.type,
+    doc,
+    type,
     bookmark.to,
-    syncState.binding.mapping,
+    mapping,
   );
   const anchor = relativePositionToAbsolutePosition(
-    syncState.doc,
-    syncState.type,
+    doc,
+    type,
     bookmark.anchor,
-    syncState.binding.mapping,
+    mapping,
   );
   if (from === null || to === null || anchor === null || from >= to) {
     return null;
