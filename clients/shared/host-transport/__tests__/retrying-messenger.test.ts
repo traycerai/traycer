@@ -16,6 +16,7 @@ import {
   type IHostMessenger,
 } from "../host-messenger";
 import {
+  createDoorAwareRetryingMessenger,
   createRetryingMessenger,
   NO_RETRY_TRANSPORT_POLICY,
   RetryEpisodeOutcomeUnknownError,
@@ -362,6 +363,51 @@ describe("createRetryingMessenger", () => {
     expect((failure as RetryableTransportError).message).toBe(
       "WebSocket dial timed out after 10000ms",
     );
+  });
+
+  it("a door that starts refusing for good ends the episode with the earlier send restored on the pre-send failure", async () => {
+    const { messenger, calls } = fakeInner([
+      keyEarnedRetryableError(),
+      retryableError(),
+      retryableError(),
+    ]);
+    const door = { refuses: false };
+    // The refusal arrives in the first backoff.
+    const policy: TransportRetryPolicy = {
+      maxRetries: 2,
+      initialDelayMs: 100,
+      maxDelayMs: 1_000,
+      sleep: () => {
+        door.refuses = true;
+        return Promise.resolve();
+      },
+      random: () => 0.5,
+    };
+
+    const failure = await createDoorAwareRetryingMessenger(
+      messenger,
+      policy,
+      () => door.refuses,
+    )
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: null,
+          authority: authority(),
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+
+    // The third attempt of the budget is never made.
+    expect(calls()).toBe(2);
+    expect(failure).toBeInstanceOf(RetryableTransportError);
+    expect((failure as RetryableTransportError).replaySafetyFromKey).toBe(true);
   });
 
   it("an abort in the backoff after a sent-and-dropped attempt says the request may have reached the host", async () => {

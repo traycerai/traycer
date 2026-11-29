@@ -26,9 +26,10 @@ import {
 } from "@/lib/host/host-door-observer";
 import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/index";
 import {
-  createRetryingMessenger,
+  createDoorAwareRetryingMessenger,
   DEFAULT_TRANSPORT_RETRY_POLICY,
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { hostNobodySignedIn } from "@/stores/host/host-door-state-store";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { HostBindingAuthorityRegistry } from "@traycer-clients/shared/host-client/host-binding-authority-registry";
@@ -421,10 +422,14 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
             : hostTokenRecovery.admissionOf(expected, hostId),
       };
       // Outermost, so the error a caller catches is the one whose host is recorded.
+      // A host where nobody is signed in ends a call at its first retryable
+      // failure: its session keeps redialing on its ladder and parks each
+      // attempt until the next dial, up to 30 s away.
       const messenger: IHostMessenger<Registry> = recordingRefusedHost(
-        createRetryingMessenger(
+        createDoorAwareRetryingMessenger(
           createAuthAwareMessenger(rawMessenger, unaryRecovery, "always"),
           DEFAULT_TRANSPORT_RETRY_POLICY,
+          hostNobodySignedIn,
         ),
       );
 

@@ -77,31 +77,29 @@ export function TeamSyncedProviderProfiles(props: {
     readonly switchSourceProfileId: string | null;
   } | null>(null);
   const [session, setSession] = useState(0);
-  // A sign-in the dialog closed on before its row was listed: its picked color
-  // is written once the row is listed.
-  const pendingColor = useRef<{
-    readonly profileId: string;
-    readonly color: ProviderProfileAccentColor;
-  } | null>(null);
+  // A completed sign-in can close before its row is listed.
+  const pendingColors = useRef(new Map<string, ProviderProfileAccentColor>());
   const [pendingColorAsked, setPendingColorAsked] = useState(0);
   const colorWrite = useTeamProfileColor(() => {});
   const environmentId = source.kind === "pool" ? source.environmentId : null;
   const listedProviders = records?.providers;
   useEffect(() => {
-    const pending = pendingColor.current;
-    if (pending === null || environmentId === null) return;
-    const row = listedProviders
-      ?.find((provider) => provider.providerId === props.providerId)
-      ?.profiles.find((profile) => profile.profileId === pending.profileId);
-    if (row === undefined) return;
-    pendingColor.current = null;
-    if (row.accentColor === pending.color) return;
-    void colorWrite.save(
-      environmentId,
-      props.providerId,
-      pending.profileId,
-      pending.color,
-    );
+    if (environmentId === null || pendingColors.current.size === 0) return;
+    const profiles = listedProviders?.find(
+      (provider) => provider.providerId === props.providerId,
+    )?.profiles;
+    for (const row of profiles ?? []) {
+      const color = pendingColors.current.get(row.profileId);
+      if (color === undefined) continue;
+      pendingColors.current.delete(row.profileId);
+      if (row.accentColor !== color)
+        void colorWrite.save(
+          environmentId,
+          props.providerId,
+          row.profileId,
+          color,
+        );
+    }
   }, [
     pendingColorAsked,
     listedProviders,
@@ -172,7 +170,7 @@ export function TeamSyncedProviderProfiles(props: {
           onSelect={setPickedId}
           onCompletedUnlisted={(profileId, color) => {
             if (color === undefined) return;
-            pendingColor.current = { profileId, color };
+            pendingColors.current.set(profileId, color);
             setPendingColorAsked((asked) => asked + 1);
           }}
           onAddAsNew={() => startLogin(null, login.profile?.profileId ?? null)}

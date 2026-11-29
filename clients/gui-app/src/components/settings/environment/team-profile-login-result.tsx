@@ -323,7 +323,9 @@ function TeamNamedLoginResult(props: {
       />
     );
   if (profile === null)
-    return props.already && unlisted ? (
+    // A switch to an existing account needs its row for the Use confirmation.
+    // The team records subscription will deliver it when the list catches up.
+    return props.already && unlisted && props.switchSourceProfileId === null ? (
       <ResultFooter
         message="Sign-in did not finish. Retry when you are ready."
         onDone={props.onClose}
