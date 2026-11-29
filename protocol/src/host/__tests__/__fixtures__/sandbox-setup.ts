@@ -6,7 +6,6 @@ import type {
   SandboxSetupToolSwitch,
 } from "../../sandbox-setup";
 import type { ConnectionManifest } from "@traycer/protocol/framework/index";
-import type { SandboxSetupTaskStartedEvent } from "@traycer/protocol/persistence/epic/chat-events";
 import { z } from "zod";
 
 /** Catalog slice copied from Desktop 1.5.4 at the immutable release commit. */
@@ -24,6 +23,7 @@ export const desktop154SandboxSetupCatalog = {
 
 export const sandboxSetupEpicId = "epic-1";
 export const sandboxSetupChatId = "task-chat-1";
+export const sandboxSetupPreviousEpicId = "setup-epic-0";
 export const sandboxSetupSetupEpicId = "setup-epic-1";
 export const sandboxSetupRepository = { owner: "traycerai", repo: "traycer" };
 export const sandboxSetupVersionId = "11111111-1111-4111-8111-111111111111";
@@ -49,7 +49,7 @@ export const sandboxSetupOfferCards = {
     kind: "offer",
     repository: sandboxSetupRepository,
     originChatId: sandboxSetupChatId,
-    setupEpicId: sandboxSetupSetupEpicId,
+    setupEpicIds: [sandboxSetupPreviousEpicId, sandboxSetupSetupEpicId],
   },
 } satisfies Record<"unlinked" | "originOnly" | "linked", SandboxSetupTaskCard>;
 
@@ -116,25 +116,6 @@ export const sandboxSetupRecordTaskStartedRequest = {
   repository: sandboxSetupRepository,
 } satisfies SandboxSetupRecordTaskStartedRequest;
 
-export const sandboxSetupTaskStartedEvent = {
-  eventId: "event-task-started-1",
-  type: "sandboxSetup.taskStarted",
-  timestamp: 1_700_000_000_000,
-  clientActionId: null,
-  actor: null,
-  message: null,
-  turnId: null,
-  messageId: null,
-  queueItemId: null,
-  approvalId: null,
-  blockId: null,
-  severity: "info",
-  metadata: {
-    setupEpicId: sandboxSetupSetupEpicId,
-    repository: sandboxSetupRepository,
-  },
-} satisfies SandboxSetupTaskStartedEvent;
-
 export const sandboxSetupProposalStamp = {
   versionId: sandboxSetupVersionId,
   environmentId: sandboxSetupEnvironmentId,
@@ -174,7 +155,7 @@ export const sandboxSetupProposeToolCallCompleted = {
   sandboxSetupProposal: sandboxSetupProposalStamp,
 };
 
-/** Offer-card slice of the peer contract before originChatId existed. */
+/** Offer-card slice of the peer contract before setup links existed. */
 export const sandboxSetupOfferCardSchemaPreOriginChat = z.object({
   kind: z.literal("offer"),
   repository: z.object({

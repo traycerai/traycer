@@ -1,25 +1,38 @@
 import { defineRpcContract } from "@traycer/protocol/framework/index";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
-import {
-  sandboxSetupRepositorySchema as repositorySchema,
-  sandboxSetupTaskStartedMetadataSchema,
-} from "@traycer/protocol/persistence/epic/chat-events";
 import { z } from "zod";
+
+export const SANDBOX_SETUP_OFFER_LINK_LIMIT = 8;
+
+export const sandboxSetupRepositorySchema = lazySchema(() =>
+  z.strictObject({ owner: z.string().min(1), repo: z.string().min(1) }),
+);
+
+export const sandboxSetupOfferLinksSchema = lazySchema(() =>
+  z
+    .array(z.string().min(1))
+    .min(1)
+    .max(SANDBOX_SETUP_OFFER_LINK_LIMIT)
+    .refine(
+      (ids) => new Set(ids).size === ids.length,
+      "Setup tasks must be unique",
+    ),
+);
 
 const offerCardSchema = lazySchema(() =>
   z
     .object({
       kind: z.literal("offer"),
-      repository: repositorySchema,
+      repository: sandboxSetupRepositorySchema,
       /** The ordinary task chat that produced this offer, when it has one. */
       originChatId: z.string().min(1).optional(),
-      /** The latest task started from this chat's offer for this repository. */
-      setupEpicId: z.string().min(1).optional(),
+      /** Origin host's local links for this chat and repository, newest last. */
+      setupEpicIds: sandboxSetupOfferLinksSchema.optional(),
     })
     .refine(
-      ({ originChatId, setupEpicId }) =>
-        setupEpicId === undefined || originChatId !== undefined,
+      ({ originChatId, setupEpicIds }) =>
+        setupEpicIds === undefined || originChatId !== undefined,
       "An offer's setup task link requires its origin chat",
     ),
 );
@@ -28,7 +41,7 @@ const offerCardSchema = lazySchema(() =>
 const reviewCardSchema = lazySchema(() =>
   z.object({
     kind: z.literal("review"),
-    repository: repositorySchema,
+    repository: sandboxSetupRepositorySchema,
     versionId: z.uuid(),
   }),
 );
@@ -40,7 +53,7 @@ export type SandboxSetupTaskCard = z.infer<typeof taskCardSchema>;
 
 /** Checkout paths travel as ordinary Propose input. The account write takes repository identities. */
 export const sandboxSetupProposalRepositoriesToolInputSchema = lazySchema(() =>
-  z.array(repositorySchema.extend({ path: z.string().min(1) })),
+  z.array(sandboxSetupRepositorySchema.extend({ path: z.string().min(1) })),
 );
 export type SandboxSetupProposalRepositoriesToolInput = z.infer<
   typeof sandboxSetupProposalRepositoriesToolInputSchema
@@ -67,9 +80,11 @@ export type SandboxSetupToolSwitch = z.infer<
 
 /** Record the link from an offer's ordinary chat to the task it opened. */
 export const sandboxSetupRecordTaskStartedRequestSchema = lazySchema(() =>
-  sandboxSetupTaskStartedMetadataSchema.extend({
+  z.strictObject({
     epicId: z.string().min(1),
     chatId: z.string().min(1),
+    setupEpicId: z.string().min(1),
+    repository: sandboxSetupRepositorySchema,
   }),
 );
 export type SandboxSetupRecordTaskStartedRequest = z.infer<

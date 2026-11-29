@@ -122,7 +122,6 @@ import {
 import {
   openChatEventSchema,
   openChatEventSchemaPreProviderSelection,
-  openChatEventSchemaPreSandboxSetupTask,
   openChatSchema as openChatSchemaLive,
   openRuntimeEventSchema,
   openRuntimeEventSchemaPreSandboxSetupProposal,
@@ -174,7 +173,7 @@ import {
   chatTranscriptWindowSchemaPreProviderSelection,
   chatTranscriptWindowSchemaPreMessageDelivery,
   openChatRangeResponseSchema,
-  openChatRangeResponseSchemaPreSandboxSetupTask,
+  openChatRangeResponseSchemaPreSandboxSetupProposal,
   openChatRangeResponseSchemaPreFeedbackOrigin,
   openChatRangeResponseSchemaPreProviderSelection,
   openChatRangeResponseSchemaPreFeedbackDraft,
@@ -189,7 +188,7 @@ import {
   openChatTranscriptWindowSchemaPreConversation,
   openChatTranscriptWindowSchemaPreMcpApp,
   openChatTranscriptWindowSchema,
-  openChatTranscriptWindowSchemaPreSandboxSetupTask,
+  openChatTranscriptWindowSchemaPreSandboxSetupProposal,
   openChatTranscriptWindowSchemaPreFeedbackOrigin,
   openChatTranscriptWindowSchemaPreProviderSelection,
   openChatTranscriptWindowSchemaPreFeedbackDraft,
@@ -9016,14 +9015,14 @@ const openChatWindowedSnapshotSchemaPreAccountWait = lazySchema(() =>
 const openChatWindowedSnapshotSchemaPreQueuedWorktreeIntent = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreAccountWait.extend(accountWaitFields),
 );
-const openChatWindowedSnapshotSchemaPreSandboxSetupTask = lazySchema(() =>
+const openChatWindowedSnapshotSchemaPreSandboxSetupProposal = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreQueuedWorktreeIntent.extend({
     queue: openChatQueueStateSchema,
-    tail: openChatTranscriptWindowSchemaPreSandboxSetupTask,
+    tail: openChatTranscriptWindowSchemaPreSandboxSetupProposal,
   }),
 );
 export const openChatWindowedSnapshotSchema = lazySchema(() =>
-  openChatWindowedSnapshotSchemaPreSandboxSetupTask.extend({
+  openChatWindowedSnapshotSchemaPreSandboxSetupProposal.extend({
     tail: openChatTranscriptWindowSchema,
   }),
 );
@@ -9125,7 +9124,7 @@ const chatSubscribeCommonServerFrameSchemasOpenHarnessV143 =
 const chatSubscribeCommonServerFrameOptionsOpenHarnessV144 = {
   message: openUserMessageSchema,
   queue: openChatQueueStateSchemaPreQueuedWorktreeIntent,
-  event: openChatEventSchemaPreSandboxSetupTask,
+  event: openChatEventSchema,
   action: chatActionSchema,
   approval: chatApprovalStateSchema,
   fileEditApproval: chatFileEditApprovalStateSchema,
@@ -9149,12 +9148,6 @@ const chatSubscribeCommonServerFrameSchemasOpenHarnessV147 =
   buildChatSubscribeCommonServerFrameSchemas({
     ...chatSubscribeCommonServerFrameOptionsOpenHarnessV144,
     queue: openChatQueueStateSchema,
-  });
-const chatSubscribeCommonServerFrameSchemasOpenHarnessV148 =
-  buildChatSubscribeCommonServerFrameSchemas({
-    ...chatSubscribeCommonServerFrameOptionsOpenHarnessV144,
-    queue: openChatQueueStateSchema,
-    event: openChatEventSchema,
   });
 const chatSubscribeRangeServerFrameSchemaOpenHarnessV143 = lazySchema(() =>
   z.object({
@@ -9215,14 +9208,14 @@ const openChatSubscribeWindowedServerFrameSchemaPreAccountWait = lazySchema(
     z.discriminatedUnion("kind", [
       chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139.extend({
         snapshot: openChatWindowedSnapshotSchemaPreAccountWait.extend({
-          tail: openChatTranscriptWindowSchemaPreSandboxSetupTask,
+          tail: openChatTranscriptWindowSchemaPreSandboxSetupProposal,
         }),
       }),
       chatSubscribeSkeletonChunkServerFrameSchemaV119,
       chatSubscribeAccumulatedChangesServerFrameSchema,
       chatSubscribeIndexChangedServerFrameSchema,
       chatSubscribeRangeServerFrameSchemaOpenHarnessV143.extend({
-        range: openChatRangeResponseSchemaPreSandboxSetupTask,
+        range: openChatRangeResponseSchemaPreSandboxSetupProposal,
       }),
       chatSubscribeTurnStateChangedServerFrameSchemaV144,
       chatSubscribeManagedCommandsChangedServerFrameSchema,
@@ -9242,14 +9235,14 @@ const openChatSubscribeWindowedServerFrameSchemaPreQueuedWorktreeIntent =
     z.discriminatedUnion("kind", [
       chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139.extend({
         snapshot: openChatWindowedSnapshotSchemaPreQueuedWorktreeIntent.extend({
-          tail: openChatTranscriptWindowSchemaPreSandboxSetupTask,
+          tail: openChatTranscriptWindowSchemaPreSandboxSetupProposal,
         }),
       }),
       chatSubscribeSkeletonChunkServerFrameSchemaV119,
       chatSubscribeAccumulatedChangesServerFrameSchema,
       chatSubscribeIndexChangedServerFrameSchema,
       chatSubscribeRangeServerFrameSchemaOpenHarnessV143.extend({
-        range: openChatRangeResponseSchemaPreSandboxSetupTask,
+        range: openChatRangeResponseSchemaPreSandboxSetupProposal,
       }),
       chatSubscribeTurnStateChangedServerFrameSchemaV146,
       chatSubscribeManagedCommandsChangedServerFrameSchema,
@@ -9263,17 +9256,17 @@ const openChatSubscribeWindowedServerFrameSchemaPreQueuedWorktreeIntent =
       ),
     ]),
   );
-const openChatSubscribeWindowedServerFrameSchemaPreSandboxSetupTask =
+const openChatSubscribeWindowedServerFrameSchemaPreSandboxSetupProposal =
   lazySchema(() =>
     z.discriminatedUnion("kind", [
       chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139.extend({
-        snapshot: openChatWindowedSnapshotSchemaPreSandboxSetupTask,
+        snapshot: openChatWindowedSnapshotSchemaPreSandboxSetupProposal,
       }),
       chatSubscribeSkeletonChunkServerFrameSchemaV119,
       chatSubscribeAccumulatedChangesServerFrameSchema,
       chatSubscribeIndexChangedServerFrameSchema,
       chatSubscribeRangeServerFrameSchemaOpenHarnessV143.extend({
-        range: openChatRangeResponseSchemaPreSandboxSetupTask,
+        range: openChatRangeResponseSchemaPreSandboxSetupProposal,
       }),
       chatSubscribeTurnStateChangedServerFrameSchemaV146,
       chatSubscribeManagedCommandsChangedServerFrameSchema,
@@ -9304,7 +9297,7 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
-    ...chatSubscribeCommonServerFrameSchemasOpenHarnessV148,
+    ...chatSubscribeCommonServerFrameSchemasOpenHarnessV147,
     blockDeltaServerFrameSchema(openRuntimeEventSchema),
   ]),
 );
@@ -9595,7 +9588,7 @@ export const chatSubscribeV147 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 47 } as const,
   openRequestSchema: chatSubscribeV146.openRequestSchema,
   serverFrameSchema:
-    openChatSubscribeWindowedServerFrameSchemaPreSandboxSetupTask,
+    openChatSubscribeWindowedServerFrameSchemaPreSandboxSetupProposal,
   clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
 });
 /** Durable ordinary-task links and the stamp from a successful Propose. */

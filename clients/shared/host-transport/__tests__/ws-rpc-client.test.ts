@@ -15,6 +15,8 @@ import {
   defineRpcContract,
   defineUpgradePath,
   defineVersionedRpcRegistry,
+  SERVES_EVERY_INSTALLED_MAJOR,
+  splitConnectionManifest,
   UNARY_CAPABILITY_IDEMPOTENCY_KEY,
   type VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
@@ -69,6 +71,8 @@ import type {
 } from "@traycer/protocol/framework/ws-protocol";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
+import { hostRpcRegistry } from "@traycer/protocol/host/registry";
+import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import type { HostToken } from "@traycer-clients/shared/auth/host-token-store";
 import type {
   HostTokenMintFailure,
@@ -4072,43 +4076,19 @@ describe("WsRpcClient", () => {
     expect(sockets[0].socket.closed).toEqual({ code: 1000, reason: "ok" });
   });
 
-  it("throws E_HOST_UNSUPPORTED when an absent optional method declares unsupported", async () => {
-    const unsupportedV10 = defineRpcContract({
-      method: "host.syntheticUnsupported",
-      schemaVersion: { major: 1, minor: 0 } as const,
-      requestSchema: z.object({}),
-      responseSchema: z.object({ ok: z.boolean() }),
-    });
-    const unsupportedRegistry = defineFloorAwareVersionedRpcRegistry(
-      ["host.status"] as const,
-      {
-        "host.status": {
-          1: {
-            latestMinor: 0,
-            versions: {
-              0: { contract: statusV10, upgradeFromPreviousVersion: null },
-            },
-            downgradePathsFromLatest: {},
-          },
-        },
-        "host.syntheticUnsupported": {
-          degrade: { kind: "unsupported" },
-          1: {
-            latestMinor: 0,
-            versions: {
-              0: { contract: unsupportedV10, upgradeFromPreviousVersion: null },
-            },
-            downgradePathsFromLatest: {},
-          },
-        },
-      },
+  it("rejects sandbox setup against the released floor without dispatching", async () => {
+    const { manifest: releasedFloorManifest } = splitConnectionManifest(
+      hostRpcRegistry,
+      RELEASED_FLOOR_METHOD_NAMES,
+      SERVES_EVERY_INSTALLED_MAJOR,
     );
+
     const { factory, sockets } = makeFactory();
     const ctx = makeRequestContext("t");
     const client = new BoundWsRpcClient(
-      new WsRpcClient<typeof unsupportedRegistry>({
+      new WsRpcClient<typeof hostRpcRegistry>({
         clientIdentity: TEST_CLIENT_IDENTITY,
-        registry: unsupportedRegistry,
+        registry: hostRpcRegistry,
         requestId: () => "req-unsupported",
         webSocketFactory: factory,
         dialTimeoutMs: 1000,
@@ -4119,15 +4099,18 @@ describe("WsRpcClient", () => {
       authorityForBearer(ctx.credentials),
     );
 
-    const pending = client.request("host.syntheticUnsupported", {});
+    const pending = client.request("sandboxSetup.recordTaskStarted", {
+      epicId: "epic-1",
+      chatId: "chat-1",
+      setupEpicId: "setup-epic-1",
+      repository: { owner: "traycerai", repo: "traycer" },
+    });
     await flush();
     sockets[0].socket.fireOpen();
     await flush();
     sockets[0].socket.fireMessage({
       kind: "openAck",
-      manifest: {
-        "host.status": { major: 1, minor: 0 },
-      },
+      manifest: releasedFloorManifest,
     });
 
     await expect(pending).rejects.toSatisfy((error: unknown) => {

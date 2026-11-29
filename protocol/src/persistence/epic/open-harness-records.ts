@@ -31,7 +31,6 @@
 import {
   chatEventSchema,
   chatEventSchemaPreProviderSelection,
-  chatEventSchemaPreSandboxSetupTask,
 } from "@traycer/protocol/persistence/epic/chat-events";
 import { chatSchema } from "@traycer/protocol/persistence/epic/chat";
 import {
@@ -619,11 +618,6 @@ export const openMessageSchemaPreDelivery = lazySchema(() =>
 
 export const openChatEventSchema = lazySchema(() =>
   chatEventSchema.extend({
-    actor: openUserMessageSenderSchema.nullable(),
-  }),
-);
-export const openChatEventSchemaPreSandboxSetupTask = lazySchema(() =>
-  chatEventSchemaPreSandboxSetupTask.extend({
     actor: openUserMessageSenderSchema.nullable(),
   }),
 );

@@ -134,7 +134,6 @@ export {
   openAssistantMessageSchema,
   openChatEventSchema,
   openChatEventSchemaPreProviderSelection,
-  openChatEventSchemaPreSandboxSetupTask,
   openChatSchema,
   openContentBlockSchema,
   openHarnessIdSchema,

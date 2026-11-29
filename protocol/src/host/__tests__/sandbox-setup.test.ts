@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   buildConnectionManifest,
   checkCompatibility,
+  getRecordSchema,
   selectConnectionManifestForPeer,
   SERVES_EVERY_INSTALLED_MAJOR,
-  splitConnectionManifest,
 } from "@traycer/protocol/framework/index";
 import {
   buildStreamManifest,
@@ -24,15 +24,10 @@ import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
-import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   sandboxSetupRecordTaskStartedV10,
   sandboxSetupSubscribeV10,
 } from "../sandbox-setup";
-import {
-  chatEventSchema,
-  sandboxSetupTaskStartedEventSchema,
-} from "@traycer/protocol/persistence/epic/chat-events";
 import {
   contentBlockSchema,
   toolCallBlockSchema,
@@ -41,6 +36,7 @@ import {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { chatSchema } from "@traycer/protocol/persistence/epic/chat";
 import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
+import { persistenceRecordRegistry } from "@traycer/protocol/persistence/registry";
 import { z } from "zod";
 import {
   desktop154SandboxSetupCatalog,
@@ -48,13 +44,13 @@ import {
   sandboxSetupChatId,
   sandboxSetupEnvironmentId,
   sandboxSetupOfferCards,
+  sandboxSetupPreviousEpicId,
   sandboxSetupProposalStamp,
   sandboxSetupProposeToolCallCompleted,
   sandboxSetupProposeToolCallStarted,
   sandboxSetupRecordTaskStartedRequest,
   sandboxSetupRepository,
   sandboxSetupTaskFrames,
-  sandboxSetupTaskStartedEvent,
   sandboxSetupTaskSubscribeOpen,
   sandboxSetupSetupEpicId,
   sandboxSetupVersionId,
@@ -123,6 +119,56 @@ describe("sandbox setup task subscription", () => {
     ).toEqual(sandboxSetupTaskFrames.toolSwitch);
   });
 
+  it("accepts independent task links only on origin-linked offers", () => {
+    const linked = sandboxSetupOfferCards.linked;
+    const maximumLinks = {
+      ...linked,
+      setupEpicIds: Array.from({ length: 8 }, (_, index) => `setup-${index}`),
+    };
+
+    expect(linked.setupEpicIds).toEqual([
+      sandboxSetupPreviousEpicId,
+      sandboxSetupSetupEpicId,
+    ]);
+    expect(
+      sandboxSetupSubscribeV10.serverFrameSchema.parse(
+        sandboxSetupTaskFrames.linkedOffer,
+      ),
+    ).toEqual(sandboxSetupTaskFrames.linkedOffer);
+    expect(
+      sandboxSetupSubscribeV10.serverFrameSchema.safeParse({
+        kind: "task",
+        hasBinaryPayload: false,
+        state: { cards: [maximumLinks], toolSwitches: [] },
+      }).success,
+    ).toBe(true);
+
+    const invalidLinks = [
+      { ...linked, originChatId: undefined },
+      { ...linked, originChatId: "" },
+      { ...linked, setupEpicIds: [] },
+      { ...linked, setupEpicIds: [sandboxSetupPreviousEpicId, ""] },
+      {
+        ...linked,
+        setupEpicIds: [sandboxSetupSetupEpicId, sandboxSetupSetupEpicId],
+      },
+      {
+        ...linked,
+        setupEpicIds: Array.from({ length: 9 }, (_, index) => `setup-${index}`),
+      },
+    ];
+
+    for (const card of invalidLinks) {
+      expect(
+        sandboxSetupSubscribeV10.serverFrameSchema.safeParse({
+          kind: "task",
+          hasBinaryPayload: false,
+          state: { cards: [card], toolSwitches: [] },
+        }).success,
+      ).toBe(false);
+    }
+  });
+
   it("parses a review card without projecting author or chat identity", () => {
     expect(
       sandboxSetupSubscribeV10.serverFrameSchema.parse(
@@ -131,7 +177,7 @@ describe("sandbox setup task subscription", () => {
     ).toEqual(sandboxSetupTaskFrames.review);
   });
 
-  it("keeps originChatId optional for unlinked cards and old peers", () => {
+  it("keeps origin optional and strips task links for old peers", () => {
     const linked = sandboxSetupOfferCards.linked;
     const originOnly = sandboxSetupOfferCards.originOnly;
     const unlinked = sandboxSetupOfferCards.unlinked;
@@ -191,7 +237,10 @@ describe("sandbox setup task subscription", () => {
             {
               kind: "offer",
               repository: sandboxSetupRepository,
-              setupEpicId: sandboxSetupSetupEpicId,
+              setupEpicIds: [
+                sandboxSetupPreviousEpicId,
+                sandboxSetupSetupEpicId,
+              ],
             },
           ],
           toolSwitches: [],
@@ -206,7 +255,7 @@ describe("sandbox setup task subscription", () => {
           cards: [
             {
               ...linked,
-              setupEpicId: "",
+              setupEpicIds: [""],
             },
           ],
           toolSwitches: [],
@@ -243,24 +292,6 @@ describe("recording a started sandbox setup task", () => {
       sandboxSetupRecordTaskStartedV10.responseSchema.safeParse({
         ok: true,
         setupEpicId: "unexpected-response-field",
-      }).success,
-    ).toBe(false);
-  });
-
-  it("persists the typed event through the standard chat event parser", () => {
-    const event = sandboxSetupTaskStartedEventSchema.parse(
-      sandboxSetupTaskStartedEvent,
-    );
-
-    expect(event).toEqual(sandboxSetupTaskStartedEvent);
-    expect(chatEventSchema.parse(event)).toEqual(sandboxSetupTaskStartedEvent);
-    expect(
-      sandboxSetupTaskStartedEventSchema.safeParse({
-        ...sandboxSetupTaskStartedEvent,
-        metadata: {
-          ...sandboxSetupTaskStartedEvent.metadata,
-          chatId: "not-part-of-the-event",
-        },
       }).success,
     ).toBe(false);
   });
@@ -395,12 +426,37 @@ describe("sandbox setup proposal persistence stamp", () => {
 
     expectProposalRepositoriesEntry(reloadedCall.inputDetail);
     expect(reloadedCall.sandboxSetupProposal).toEqual(stamp);
+
+    const frozenEpicSchema = getRecordSchema(
+      persistenceRecordRegistry,
+      "epic",
+      "latest",
+    );
+    const frozenEpic = frozenEpicSchema.parse({
+      id: "epic-source-1",
+      title: "Sandbox setup",
+      isTitleEditedByUser: false,
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_001,
+      chats: { [persistedChat.id]: persistedChat },
+      artifacts: {},
+      deletedArtifacts: {},
+    });
+    const frozenMessage = frozenEpic.chats[persistedChat.id]?.messages[0];
+    if (frozenMessage?.role !== "assistant") {
+      throw new Error("expected the registered epic's assistant message");
+    }
+    const frozenCall = frozenMessage.blocks.find(
+      (block) => block.type === "tool_call",
+    );
+    if (frozenCall?.type !== "tool_call") {
+      throw new Error("expected the registered epic's Propose tool call");
+    }
+    expect(frozenCall).not.toHaveProperty("sandboxSetupProposal");
   });
 });
 
 describe("chat.subscribe@1.48 sandbox setup projection", () => {
-  const startedEvent = sandboxSetupTaskStartedEvent;
-
   function stampedToolCall(): unknown {
     return accumulatedProposalCall().call;
   }
@@ -429,9 +485,7 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
     };
   }
 
-  function snapshotFrame(
-    tailEvents: readonly unknown[],
-  ): Record<string, unknown> {
+  function snapshotFrame(): Record<string, unknown> {
     return {
       kind: "snapshot",
       hasBinaryPayload: false,
@@ -464,7 +518,7 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
         tail: {
           fromOrdinal: 0,
           messages: [assistantRow()],
-          events: tailEvents,
+          events: [],
         },
         derived: {
           latestAssistantUsage: null,
@@ -492,7 +546,7 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
         fromOrdinal: 0,
         rowIds: ["assistant-1"],
         messages: [assistantRow()],
-        events: [startedEvent],
+        events: [],
         reachedStart: true,
         reachedEnd: true,
       },
@@ -509,19 +563,6 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
       .parse(frame);
   }
 
-  function eventsFromSnapshot(frame: unknown): unknown[] {
-    return z
-      .object({
-        snapshot: z
-          .object({
-            tail: z.object({ events: z.array(z.unknown()) }).passthrough(),
-          })
-          .passthrough(),
-      })
-      .passthrough()
-      .parse(frame).snapshot.tail.events;
-  }
-
   function messagesFromFrame(frame: unknown): unknown[] {
     return z
       .object({
@@ -529,15 +570,6 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
       })
       .passthrough()
       .parse(frame).range.messages;
-  }
-
-  function eventsFromRange(frame: unknown): unknown[] {
-    return z
-      .object({
-        range: z.object({ events: z.array(z.unknown()) }).passthrough(),
-      })
-      .passthrough()
-      .parse(frame).range.events;
   }
 
   function hasProposalStamp(message: unknown): boolean {
@@ -549,9 +581,9 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
     return Object.hasOwn(block, "sandboxSetupProposal");
   }
 
-  it("keeps stamp and task event on 1.48 and removes them from 1.47 snapshot and range arrays", () => {
+  it("keeps the proposal stamp on 1.48 and projects ordinary blocks on 1.47", () => {
     const liveSnapshot = projectedFrame(
-      chatSubscribeV148.serverFrameSchema.parse(snapshotFrame([startedEvent])),
+      chatSubscribeV148.serverFrameSchema.parse(snapshotFrame()),
     );
     const liveRange = projectedFrame(
       chatSubscribeV148.serverFrameSchema.parse(rangeFrame()),
@@ -572,10 +604,30 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
 
     expect(currentSnapshot).toBe(liveSnapshot);
     expect(currentRange).toBe(liveRange);
-    expect(eventsFromSnapshot(currentSnapshot)).toEqual([startedEvent]);
-    expect(eventsFromRange(currentRange)).toEqual([startedEvent]);
-    expect(eventsFromSnapshot(projectedSnapshot)).toEqual([]);
-    expect(eventsFromRange(projectedRange)).toEqual([]);
+
+    const liveSnapshotMessages = z
+      .object({
+        snapshot: z
+          .object({
+            tail: z.object({ messages: z.array(z.unknown()) }).passthrough(),
+          })
+          .passthrough(),
+      })
+      .passthrough()
+      .parse(currentSnapshot).snapshot.tail.messages;
+    expect(hasProposalStamp(liveSnapshotMessages[0])).toBe(true);
+    const liveRangeMessages = messagesFromFrame(currentRange);
+    expect(hasProposalStamp(liveRangeMessages[0])).toBe(true);
+    expect(liveSnapshotMessages[0]).toMatchObject({
+      blocks: [
+        expect.objectContaining({ type: "tool_call", toolName: "Propose" }),
+      ],
+    });
+    expect(liveRangeMessages[0]).toMatchObject({
+      blocks: [
+        expect.objectContaining({ type: "tool_call", toolName: "Propose" }),
+      ],
+    });
 
     const projectedSnapshotMessages = z
       .object({
@@ -588,7 +640,18 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
       .passthrough()
       .parse(projectedSnapshot).snapshot.tail.messages;
     expect(hasProposalStamp(projectedSnapshotMessages[0])).toBe(false);
-    expect(hasProposalStamp(messagesFromFrame(projectedRange)[0])).toBe(false);
+    expect(projectedSnapshotMessages[0]).toMatchObject({
+      blocks: [
+        expect.objectContaining({ type: "tool_call", toolName: "Propose" }),
+      ],
+    });
+    const projectedRangeMessages = messagesFromFrame(projectedRange);
+    expect(hasProposalStamp(projectedRangeMessages[0])).toBe(false);
+    expect(projectedRangeMessages[0]).toMatchObject({
+      blocks: [
+        expect.objectContaining({ type: "tool_call", toolName: "Propose" }),
+      ],
+    });
     expect(
       chatSubscribeV147.serverFrameSchema.parse(projectedSnapshot),
     ).toEqual(projectedSnapshot);
@@ -597,15 +660,16 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
     );
   });
 
-  it("parses the task link beside a loaded chat tail without the start event", () => {
-    const loadedChat = chatSubscribeV148.serverFrameSchema.parse(
-      snapshotFrame([]),
-    );
+  it("parses task links beside a loaded chat tail without a transcript event", () => {
+    const loadedChat =
+      chatSubscribeV148.serverFrameSchema.parse(snapshotFrame());
     const taskFrame = sandboxSetupSubscribeV10.serverFrameSchema.parse(
       sandboxSetupTaskFrames.linkedOffer,
     );
 
-    expect(eventsFromSnapshot(loadedChat)).toEqual([]);
+    expect(loadedChat).toMatchObject({
+      snapshot: { tail: { events: [] } },
+    });
     expect(loadedChat).toMatchObject({
       chatId: sandboxSetupChatId,
       snapshot: { chat: { id: sandboxSetupChatId } },
@@ -617,28 +681,11 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
           {
             kind: "offer",
             originChatId: sandboxSetupChatId,
-            setupEpicId: sandboxSetupSetupEpicId,
+            setupEpicIds: [sandboxSetupPreviousEpicId, sandboxSetupSetupEpicId],
           },
         ],
       },
     });
-  });
-
-  it("rejects a new task event on a 1.47 eventAppended frame", () => {
-    const frame = projectedFrame(
-      chatSubscribeV148.serverFrameSchema.parse({
-        kind: "eventAppended",
-        hasBinaryPayload: false,
-        epicId: "epic-1",
-        chatId: "chat-1",
-        event: startedEvent,
-      }),
-    );
-
-    expect(() => projectChatServerFrameForVersion(frame, CHAT_V147)).toThrow(
-      "sandboxSetup.taskStarted requires chat.subscribe@1.48 or newer",
-    );
-    expect(projectChatServerFrameForVersion(frame, CHAT_V148)).toBe(frame);
   });
 
   it("keeps a stamped completion on 1.48 and projects it to an ordinary tool call on 1.47", () => {
@@ -781,19 +828,5 @@ describe("released compatibility and optional sandbox setup capability", () => {
         ],
       },
     });
-  });
-
-  it("keeps recordTaskStarted optional and outside the released host floor", () => {
-    const split = splitConnectionManifest(
-      hostRpcRegistry,
-      RELEASED_FLOOR_METHOD_NAMES,
-      SERVES_EVERY_INSTALLED_MAJOR,
-    );
-    const method = "sandboxSetup.recordTaskStarted";
-
-    expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
-    expect(split.manifest[method]).toBeUndefined();
-    expect(split.optionalManifest[method]).toEqual({ major: 1, minor: 0 });
-    expect(hostRpcRegistry[method].degrade).toEqual({ kind: "unsupported" });
   });
 });
