@@ -1,7 +1,8 @@
 import type { Editor } from "@tiptap/core";
-import type {
-  CommentThreadsStore,
-  DraftRange,
+import {
+  commentDraftEditorIdentity,
+  type CommentThreadsStore,
+  type DraftRange,
 } from "@/stores/comments/comment-threads-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 
@@ -29,16 +30,6 @@ export interface CommentDraftTarget {
   readonly tileId: string;
   readonly artifactId: string;
   readonly bodyDoc: DraftRange["bodyDoc"];
-}
-
-const editorIdentities = new WeakMap<Editor, symbol>();
-
-export function commentDraftEditorIdentity(editor: Editor): symbol {
-  const existing = editorIdentities.get(editor);
-  if (existing !== undefined) return existing;
-  const identity = Symbol();
-  editorIdentities.set(editor, identity);
-  return identity;
 }
 
 export function startCommentDraft(

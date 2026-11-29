@@ -19,7 +19,18 @@
  */
 import { create } from "zustand";
 import type { Doc } from "yjs";
+import type { Editor } from "@tiptap/core";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+
+const editorIdentities = new WeakMap<Editor, symbol>();
+
+export function commentDraftEditorIdentity(editor: Editor): symbol {
+  const existing = editorIdentities.get(editor);
+  if (existing !== undefined) return existing;
+  const identity = Symbol();
+  editorIdentities.set(editor, identity);
+  return identity;
+}
 
 export interface FlashThread {
   readonly threadId: string;

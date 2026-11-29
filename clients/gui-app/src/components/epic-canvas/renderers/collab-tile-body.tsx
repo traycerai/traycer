@@ -40,10 +40,7 @@ import {
 } from "@/lib/artifacts/node-display";
 import { consumeArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
-import {
-  commentDraftEditorIdentity,
-  startCommentDraft,
-} from "@/lib/comments/start-comment-draft";
+import { startCommentDraft } from "@/lib/comments/start-comment-draft";
 import {
   useChildIdsOf,
   useEpicArtifactBodyAvailability,
@@ -59,6 +56,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useRegisterTileFindAdapter } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import {
+  commentDraftEditorIdentity,
   useActiveThreadId,
   useCommentThreadsStore,
   useDraftRange,
@@ -414,7 +412,9 @@ function useOwnedDraftForBody(args: {
   const draft = useDraftRange(epicId);
   const ownedDraft = draftRangeOwnedByTile(draft, tileId, artifactId);
   const editorIdentity =
-    editor === null ? null : commentDraftEditorIdentity(editor);
+    editor === null || ownedDraft === null
+      ? null
+      : commentDraftEditorIdentity(editor);
   const needsValidation =
     ownedDraft !== null &&
     (ownedDraft.bodyDoc !== doc || ownedDraft.bodyEditor !== editorIdentity);
