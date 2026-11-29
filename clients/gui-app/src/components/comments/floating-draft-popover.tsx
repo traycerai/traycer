@@ -6,6 +6,7 @@ import {
   useEffectEvent,
   useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -86,6 +87,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   const setDraft = useCommentThreadsStore((s) => s.setDraft);
   const createThread = useCreateCommentThreadForClient(hostClient);
   const floatingRef = useRef<HTMLDialogElement | null>(null);
+  const [positionedEditor, setPositionedEditor] = useState<Editor | null>(null);
   const isDirtyRef = useRef(false);
   // Render into the pane's portal host so this kept-mounted composer (its typed
   // draft survives focus changes) is hidden with the pane instead of covering a
@@ -126,6 +128,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
     if (floating === null) return;
     const hide = () => {
       floating.style.visibility = "hidden";
+      setPositionedEditor(null);
     };
     if (editor.isDestroyed) hide();
     return observeMountedEditorView(editor, () => hide);
@@ -164,6 +167,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
           .then(({ x, y }) => {
             if (!active) return;
             floating.style.visibility = "visible";
+            setPositionedEditor(editor);
             floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
           })
           .catch(() => undefined);
@@ -303,6 +307,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         initialContent={null}
         placeholder="Start a thread…"
         focusOnMount
+        suppressMentionMenu={positionedEditor !== editor}
         submitLabel="Comment"
         isPending={createThread.isPending}
         onSubmit={handleSubmit}

@@ -1,8 +1,12 @@
-import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
+import {
+  mountedEditorView,
+  observeMountedEditorView,
+} from "@/editor-core/observe-mounted-editor-view";
 import type { EditorView } from "@tiptap/pm/view";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -69,6 +73,8 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
   const floatingRef = useRef<HTMLDivElement | null>(null);
   const [range, setRange] = useState({ from: snapshot.from, to: snapshot.to });
   const paneContainer = usePanePortalContainer();
+  const [openedView] = useState(() => mountedEditorView(editor));
+  const [positionedEditor, setPositionedEditor] = useState<Editor | null>(null);
 
   // Follow local and remote edits so the picker stays over the text it was
   // opened for; drop it when that text is gone - the excerpt the user froze
@@ -92,34 +98,58 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
     };
   }, [editor, onDone, range]);
 
+  const dismissPicker = useEffectEvent(onDone);
+
   useLayoutEffect(() => {
-    const floating = floatingRef.current;
-    if (floating === null) return;
-    const hide = () => {
-      floating.style.visibility = "hidden";
+    const view = mountedEditorView(editor);
+    const dom = view?.dom;
+    const host = dom?.parentNode ?? null;
+    if (view !== openedView || dom?.isConnected !== true || host === null) {
+      dismissPicker();
+      return;
+    }
+    let dismissed = false;
+    const closePicker = () => {
+      if (dismissed) return;
+      dismissed = true;
+      setPositionedEditor(null);
+      dismissPicker();
     };
-    if (editor.isDestroyed) hide();
-    return observeMountedEditorView(editor, () => hide);
-  }, [editor, paneContainer]);
+    // React EditorContent moves the ProseMirror DOM out of its host without
+    // calling Editor.unmount(). The detached picker must close on that path too.
+    const observer = new MutationObserver((records) => {
+      if (
+        records.some((record) => Array.from(record.removedNodes).includes(dom))
+      ) {
+        closePicker();
+      }
+    });
+    observer.observe(host, { childList: true });
+    editor.on("unmount", closePicker);
+    return () => {
+      observer.disconnect();
+      editor.off("unmount", closePicker);
+    };
+  }, [editor, openedView]);
 
   useLayoutEffect(() => {
     const floating = floatingRef.current;
     return observeMountedEditorView(editor, (view) => {
-      if (floating === null) return;
+      if (floating === null || view !== openedView) return;
       const virtualReference = {
         getBoundingClientRect: () => coordsRectFor(view, range.from, range.to),
       };
       let active = true;
       const reposition = () => {
-        if (!active) return;
+        if (!active || !view.dom.isConnected) return;
         void computePosition(virtualReference, floating, {
           placement: "bottom-start",
           middleware: [offset(4), flip(), shift({ padding: 8 })],
         })
           .then(({ x, y }) => {
-            if (!active) return;
-            floating.style.visibility = "visible";
+            if (!active || !view.dom.isConnected) return;
             floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+            setPositionedEditor(editor);
           })
           .catch(() => undefined);
       };
@@ -133,7 +163,7 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
       // draft: when the portal host settles, createPortal remounts the floating
       // node and `autoUpdate` has to bind to the live one.
     });
-  }, [editor, range, paneContainer]);
+  }, [editor, openedView, range, paneContainer]);
 
   const onOpenChange = useCallback(
     (open: boolean) => {
@@ -162,13 +192,15 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
       data-browser-overlay="artifact-quote-popover"
       className="absolute top-0 left-0 z-50"
     >
-      <ArtifactQuoteTargets
-        epicId={props.epicId}
-        viewTabId={props.viewTabId}
-        onSelectChat={selectChat}
-        onSelectNewChat={selectNewChat}
-        onOpenChange={onOpenChange}
-      />
+      {positionedEditor === editor ? (
+        <ArtifactQuoteTargets
+          epicId={props.epicId}
+          viewTabId={props.viewTabId}
+          onSelectChat={selectChat}
+          onSelectNewChat={selectNewChat}
+          onOpenChange={onOpenChange}
+        />
+      ) : null}
     </div>,
     paneContainer ?? document.body,
   );
