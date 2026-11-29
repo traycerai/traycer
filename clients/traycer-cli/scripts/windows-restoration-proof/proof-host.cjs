@@ -27,6 +27,14 @@ if (!/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(started)) {
   throw new Error("The disposable runtime creation time is unconfirmed");
 }
 
+const processIdentity = {
+  pid: process.pid,
+  processStartIdentity: `win32:${started}`,
+};
+const record = join(fixture.root, `runtime.${process.pid}.json`);
+writeFileSync(`${record}.tmp`, JSON.stringify(processIdentity), { flag: "wx" });
+renameSync(`${record}.tmp`, record);
+
 const server = createServer((request, response) => {
   if (request.url !== "/activity") {
     response.writeHead(404).end();
@@ -38,18 +46,14 @@ const server = createServer((request, response) => {
 server.listen(0, "127.0.0.1", () => {
   const { port } = server.address();
   const metadata = {
-    pid: process.pid,
+    ...processIdentity,
     hostId: "t18-disposable-host",
     version: fixture.hostVersion,
     websocketUrl: `ws://127.0.0.1:${port}/rpc`,
     startedAt: started,
-    processStartIdentity: `win32:${started}`,
   };
   const body = JSON.stringify(metadata);
   const temporary = `${fixture.pidFile}.${process.pid}.tmp`;
   writeFileSync(temporary, body, { flag: "wx" });
-  writeFileSync(join(fixture.root, `runtime.${process.pid}.json`), body, {
-    flag: "wx",
-  });
   renameSync(temporary, fixture.pidFile);
 });

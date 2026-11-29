@@ -89,23 +89,46 @@ if ($null -ne $task) {
     Stop-ScheduledTask -InputObject $task
     Unregister-ScheduledTask -InputObject $task -Confirm:$false
 }
-# Ending the task can leave its detached runtime holding the executable.
-$runtimeMarker = Join-Path $Root 'fixture-runtime.path'
-if (-not [IO.File]::Exists($runtimeMarker)) { return }
-$runtime = [IO.Path]::GetFullPath([IO.File]::ReadAllText($runtimeMarker))
-$rootPrefix = [IO.Path]::GetFullPath($Root) + [IO.Path]::DirectorySeparatorChar
-if (-not $runtime.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase) -or
-    [IO.Path]::GetFileName($runtime) -ine 'traycer-host.exe') {
-    throw 'The runtime cleanup path is outside the disposable fixture.'
-}
+# Task Scheduler can exit without joining detached descendants. The
+# supervisor must exit before the runtime so it cannot launch another one.
 $clock = [Diagnostics.Stopwatch]::StartNew()
-do {
-    $running = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='traycer-host.exe'" |
-        Where-Object { $_.ExecutablePath -and [string]::Equals($_.ExecutablePath, $runtime, [StringComparison]::OrdinalIgnoreCase) })
-    if ($running.Count -eq 0) { return }
-    foreach ($fixtureProcess in $running) {
-        Stop-ProofProcessInstance $fixtureProcess
+foreach ($role in @('supervisor', 'runtime', 'supervisor-wrapper')) {
+    $records = Get-ChildItem -LiteralPath $Root -Filter "$role.*.json" -File
+    foreach ($record in $records) {
+        if ($record.Name -cnotmatch "^$role\.([1-9][0-9]*)\.json$") {
+            throw "Invalid disposable process record: $($record.FullName)"
+        }
+        $processId = [int]$Matches[1]
+        $identity = [IO.File]::ReadAllText($record.FullName) | ConvertFrom-Json
+        if ($identity.pid -ne $processId -or
+            $identity.processStartIdentity -cnotmatch '^win32:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z)$') {
+            throw "Invalid disposable process identity: $($record.FullName)"
+        }
+        $created = [DateTimeOffset]::ParseExact(
+            $Matches[1], "yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal
+        ).UtcDateTime
+        try {
+            $process = [Diagnostics.Process]::GetProcessById($processId)
+        } catch [ArgumentException] {
+            continue
+        }
+        try {
+            try {
+                $null = $process.Handle
+                if ($process.HasExited -or $process.StartTime.ToUniversalTime() -ne $created) { continue }
+                $process.Kill()
+                $remaining = [Math]::Max(0, $proofProcessTerminationTimeoutMilliseconds - $clock.ElapsedMilliseconds)
+                if (-not $process.WaitForExit([int]$remaining)) { throw 'Exit was not observed before the teardown deadline.' }
+            } catch {
+                $stopFailure = $_
+                $exited = $false
+                try { $exited = $process.HasExited } catch {}
+                if (-not $exited) {
+                    throw "Could not stop fixture $role (PID $processId, created $created): $($stopFailure.Exception.Message)"
+                }
+            }
+        } finally {
+            $process.Dispose()
+        }
     }
-    Start-Sleep -Milliseconds 100
-} while ($clock.Elapsed.TotalSeconds -lt 10)
-throw "The disposable runtime is still present at $runtime"
+}

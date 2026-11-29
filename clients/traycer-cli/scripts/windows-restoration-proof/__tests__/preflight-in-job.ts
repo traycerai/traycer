@@ -62,6 +62,7 @@ printf '%s' '${startedAt}'
   const task = `\\Traycer\\Host-Dev-Restoreproof-${id}`;
   const taskXml = join(root, "task.xml");
   let runtime: ChildProcess | null = null;
+  const instances = new Map<number, ChildProcess>();
   const retired: Promise<void>[] = [];
   const retire = (): void => {
     const child = runtime;
@@ -93,7 +94,6 @@ printf '%s' '${startedAt}'
       } else if (basename(command).toLowerCase() === "powershell.exe") {
         const action = args[args.indexOf("-Action") + 1];
         if (action === "register") readFileSync(taskXml);
-        else if (action === "remove") retire();
         else throw new Error("Unexpected fixture task operation");
       } else {
         throw new Error(`Unexpected synchronous proof process ${command}`);
@@ -112,6 +112,9 @@ printf '%s' '${startedAt}'
       runtime = native.spawn(bun, [self, "runtime", installed], {
         stdio: "inherit",
       });
+      if (runtime.pid === undefined)
+        throw new Error("Missing fixture runtime PID");
+      instances.set(runtime.pid, runtime);
       const events: Record<string, string>[] = starting
         ? []
         : [
@@ -141,16 +144,22 @@ printf '%s' '${startedAt}'
           readFileSync(taskXml, "utf16le").replace(/^\uFEFF/u, ""),
           "utf8",
         ).toString("base64");
-      } else if (
-        command === "tasklist" &&
-        runtime?.pid !== undefined &&
-        args.includes(`PID eq ${runtime.pid}`)
-      ) {
-        stdout = `"fixture.exe","${runtime.pid}"`;
+      } else if (command === "tasklist") {
+        const pid = Number(
+          args.find((arg) => arg.startsWith("PID eq "))?.slice(7),
+        );
+        const child = instances.get(pid);
+        if (child === undefined)
+          throw new Error(`Unexpected fixture PID query ${pid}`);
+        stdout =
+          child.exitCode === null && child.signalCode === null
+            ? `"fixture.exe","${pid}"`
+            : "INFO: No tasks are running which match the specified criteria.";
       } else if (
         command === "powershell" &&
-        runtime?.pid !== undefined &&
-        args.some((arg) => arg.includes(String(runtime?.pid)))
+        [...instances.keys()].some((pid) =>
+          args.some((arg) => arg.includes(String(pid))),
+        )
       ) {
         stdout = startedAt;
       } else {

@@ -141,3 +141,74 @@ function Invoke-ProofProcess {
         $process.Dispose()
     }
 }
+
+function Get-ProofFileHolders([string[]] $Files) {
+    if ($Files.Count -eq 0) { return }
+    if (-not ('ProofFileHolders' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class ProofFileHolders {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ProcessInfo {
+        public int Pid;
+        public uint CreatedLow;
+        public uint CreatedHigh;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Application;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Service;
+        public uint Type;
+        public uint Status;
+        public uint Session;
+        [MarshalAs(UnmanagedType.Bool)] public bool Restartable;
+    }
+
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int RmStartSession(out uint session, uint flags, StringBuilder key);
+    [DllImport("rstrtmgr.dll", ExactSpelling = true)]
+    private static extern int RmEndSession(uint session);
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int RmRegisterResources(uint session, uint count,
+        [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPWStr)] string[] files,
+        uint appCount, IntPtr apps, uint serviceCount, IntPtr services);
+    [DllImport("rstrtmgr.dll", ExactSpelling = true)]
+    private static extern int RmGetList(uint session, out uint needed, ref uint count,
+        [In, Out] ProcessInfo[] processes, out uint reasons);
+
+    private static void Check(int result) {
+        if (result != 0) throw new Win32Exception(result);
+    }
+
+    public static string[] Find(string[] files) {
+        uint session;
+        Check(RmStartSession(out session, 0, new StringBuilder(33)));
+        try {
+            Check(RmRegisterResources(session, (uint)files.Length, files, 0, IntPtr.Zero, 0, IntPtr.Zero));
+            uint needed, reasons, count = 0;
+            int result = RmGetList(session, out needed, ref count, null, out reasons);
+            if (result != 234) {
+                Check(result);
+                return new string[0];
+            }
+            count = needed;
+            var processes = new ProcessInfo[count];
+            Check(RmGetList(session, out needed, ref count, processes, out reasons));
+            var names = new List<string>();
+            for (int i = 0; i < count; i++) {
+                var process = processes[i];
+                string name = String.IsNullOrEmpty(process.Service) ? process.Application : process.Service;
+                names.Add(String.Format("{0} (PID {1})", String.IsNullOrEmpty(name) ? "Process" : name, process.Pid));
+            }
+            return names.ToArray();
+        } finally {
+            RmEndSession(session);
+        }
+    }
+}
+'@
+    }
+    [ProofFileHolders]::Find($Files)
+}

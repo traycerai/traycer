@@ -156,7 +156,7 @@ function command(path: string, args: string[]): string {
   }
   return result.stdout;
 }
-function changeFixtureTask(action: "register" | "disable" | "remove"): void {
+function changeFixtureTask(action: "register" | "disable"): void {
   command(powershell, [
     "-NoProfile",
     "-NonInteractive",
@@ -756,17 +756,13 @@ export const proofRun = run()
     try {
       if (suspendedParent !== null) resumeFixtureHelper(suspendedParent);
     } finally {
-      try {
-        if (parent?.exitCode === null) parent.kill();
-        if (locker?.child.exitCode === null) {
-          signal("contend-lock");
-          signal("release-lock");
-        }
-        if (locker !== null && (await locker.done) !== 0)
-          throw new Error("The disposable lock holder did not release cleanly");
-      } finally {
-        if (ownsTask) changeFixtureTask("remove");
+      if (parent?.exitCode === null) parent.kill();
+      if (locker?.child.exitCode === null) {
+        signal("contend-lock");
+        signal("release-lock");
       }
+      if (locker !== null && (await locker.done) !== 0)
+        throw new Error("The disposable lock holder did not release cleanly");
     }
   })
   .catch((error: unknown) => {

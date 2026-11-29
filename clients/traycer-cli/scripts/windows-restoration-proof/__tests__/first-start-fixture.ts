@@ -141,10 +141,29 @@ if ($command -match '^"([^"]+)"[ ]+(.*)$') {
 } else {
   throw 'The fixture supervisor command has no executable and arguments.'
 }
+function Write-ProcessIdentity([string] $role, [Diagnostics.Process] $process) {
+  $root = [IO.Path]::GetDirectoryName($env:TRAYCER_PROOF_SUPERVISOR_STDERR)
+  $record = Join-Path $root "$role.$($process.Id).json"
+  $identity = 'win32:' + $process.StartTime.ToUniversalTime().ToString('o')
+  $json = @{ pid = $process.Id; processStartIdentity = $identity } | ConvertTo-Json -Compress
+  [IO.File]::WriteAllText("$record.tmp", $json)
+  [IO.File]::Move("$record.tmp", $record)
+}
+$wrapper = [Diagnostics.Process]::GetCurrentProcess()
+try { Write-ProcessIdentity 'supervisor-wrapper' $wrapper } finally { $wrapper.Dispose() }
 $process = Start-Process -FilePath $executable -ArgumentList $arguments -RedirectStandardError $env:TRAYCER_PROOF_SUPERVISOR_STDERR -NoNewWindow -PassThru
-$null = $process.Handle
-$process.WaitForExit()
-exit $process.ExitCode
+try {
+  $null = $process.Handle
+  Write-ProcessIdentity 'supervisor' $process
+  $process.WaitForExit()
+  exit $process.ExitCode
+} catch {
+  if (-not $process.HasExited) {
+    $process.Kill()
+    $null = $process.WaitForExit(5000)
+  }
+  throw
+} finally { $process.Dispose() }
 `;
   const encoded = Buffer.from(wrapper, "utf16le").toString("base64");
   const command = vbsString(

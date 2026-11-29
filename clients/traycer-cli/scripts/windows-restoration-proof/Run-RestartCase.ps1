@@ -42,7 +42,20 @@ try {
         & (Join-Path $kitPath 'Set-ProofTask.ps1') -Action resume -Root $root -RestartPid $restartPid -WaitForHelperExit
     }
     & (Join-Path $kitPath 'Set-ProofTask.ps1') -Action remove -Root $root
-    Remove-Item -LiteralPath $root -Recurse -Force
+    try {
+        Remove-Item -LiteralPath $root -Recurse -Force
+    } catch {
+        $removalFailure = $_
+        try {
+            $files = @(Get-ChildItem -LiteralPath $root -Recurse -File -Force |
+                ForEach-Object { $_.FullName })
+            $holders = @(Get-ProofFileHolders $files)
+            $description = if ($holders.Count -gt 0) { $holders -join ', ' } else { 'no file holder confirmed' }
+        } catch {
+            $description = "file holder lookup failed: $($_.Exception.Message)"
+        }
+        throw "Could not remove fixture $root ($description): $($removalFailure.Exception.Message)"
+    }
 } catch {
     if ($null -eq $caseFailure) { throw }
     [Console]::Error.WriteLine("Fixture cleanup failed for $root")

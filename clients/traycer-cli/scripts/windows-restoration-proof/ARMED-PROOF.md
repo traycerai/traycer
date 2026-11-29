@@ -44,7 +44,7 @@ A helper refusal or unconfirmed handoff, missing Logon marker, timed-out driver,
 
 ## Cleanup
 
-Each case uses a unique `%TEMP%\traycer-win-restore-<id>` home and a `\Traycer\Host-Dev-Restoreproof-<id>` task. The kit releases its fixture lock and resumes a helper it suspended. It disables, ends, and unregisters the identified fixture task, terminates remaining fixture runtimes by their exact executable path, waits for them to exit, and then removes the case home. It also removes the one-time Logon probe task and its temp directory, and deletes `\Traycer` only if the kit created the folder and it is empty. The downloaded ZIP, extracted kit, transcript, and any Windows event logs remain.
+Each case uses a unique `%TEMP%\traycer-win-restore-<id>` home and a `\Traycer\Host-Dev-Restoreproof-<id>` task. The kit releases its fixture lock and resumes a helper it suspended. It disables, ends, and unregisters the identified fixture task. It stops the recorded supervisors, runtimes, and launcher wrappers by PID and creation time, then removes the case home after their exits. If removal fails, the driver reports the file holders Windows can identify. It also removes the one-time Logon probe task and its temp directory, and deletes `\Traycer` only if the kit created the folder and it is empty. The downloaded ZIP, extracted kit, transcript, and any Windows event logs remain.
 
 If cleanup fails or you interrupt the command, use the exact fixture directory in that case's `Preparing` or `Fixture cleanup failed` line. Wait for the case driver to exit. From the kit folder, run:
 
