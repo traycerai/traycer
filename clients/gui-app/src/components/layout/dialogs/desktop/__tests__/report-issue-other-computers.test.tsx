@@ -43,7 +43,10 @@ import {
 import type { ExternalSession } from "@/lib/auth/auth-service";
 import { HostRuntimeProvider, type MessengerFactory } from "@/lib/host";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
-import { getHostBindingSnapshot } from "@/lib/host/runtime";
+import {
+  getHostBindingSnapshot,
+  subscribeHostBindingSnapshot,
+} from "@/lib/host/runtime";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   REPORT_OTHER_HOST_LOG_READ_TIMEOUT_MS,
@@ -58,7 +61,6 @@ import {
   bugIntentField,
   createRunnerHost,
   createSupportBridgeHarness,
-  flushDialogEffects,
   lastSubmittedForm,
   openManualReport,
   renderReportIssueDialog,
@@ -91,8 +93,6 @@ const disposeComputerFixtures: Array<() => void> = [];
 type ComputerRunnerHost = MockRunnerHost & {
   support: DesktopSupportBridge;
 };
-
-const COMPUTER_STARTUP_TIMEOUT_MS = 5_000;
 
 function createComputerRunnerHost(
   harness: SupportBridgeHarness,
@@ -356,31 +356,91 @@ function openSignedOutComputerDialog(args: {
   });
 }
 
+type PublishedBinding = HostRuntimeBinding<HostRpcRegistry>;
+
+function whenHostBinding(
+  predicate: (binding: PublishedBinding | null) => boolean,
+): Promise<PublishedBinding | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let unsubscribe = (): void => undefined;
+    const finish = (binding: PublishedBinding | null): void => {
+      if (settled || !predicate(binding)) {
+        return;
+      }
+      settled = true;
+      unsubscribe();
+      resolve(binding);
+    };
+    unsubscribe = subscribeHostBindingSnapshot(() => {
+      finish(getHostBindingSnapshot());
+    });
+    finish(getHostBindingSnapshot());
+  });
+}
+
+function whenDiscoveryConcluded(binding: PublishedBinding): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let dispose = (): void => undefined;
+    const finish = (): void => {
+      if (settled || !binding.directory.hasConcludedDiscovery()) {
+        return;
+      }
+      settled = true;
+      dispose();
+      resolve();
+    };
+    const subscription = binding.directory.onChange(() => {
+      finish();
+    });
+    dispose = () => {
+      subscription.dispose();
+    };
+    finish();
+  });
+}
+
+function whenDirectoryListsHost(
+  directory: PublishedBinding["directory"],
+  hostId: string,
+  accept: () => boolean,
+): Promise<void> {
+  return new Promise((resolve) => {
+    let dispose = (): void => undefined;
+    const subscription = directory.onChange((entries) => {
+      if (!accept() || !entries.some((entry) => entry.hostId === hostId)) {
+        return;
+      }
+      dispose();
+      resolve();
+    });
+    dispose = () => {
+      subscription.dispose();
+    };
+  });
+}
+
 async function mountComputerDialog(args: {
   readonly runnerHost: ComputerRunnerHost;
   readonly tail: OtherComputerTailHandler;
   readonly remoteFetcher: RemoteHostFetcher;
 }): Promise<MountedComputerDialog> {
   const mounted = await openComputerDialog(args);
-  await waitFor(
-    () => {
-      expect(getHostBindingSnapshot()).not.toBeNull();
-    },
-    { timeout: COMPUTER_STARTUP_TIMEOUT_MS },
-  );
+  await act(async () => {
+    await whenHostBinding((candidate) => candidate !== null);
+  });
   return mounted;
 }
 
 async function waitUntilDiscoveryConcluded(): Promise<void> {
-  await waitFor(
-    () => {
-      const binding = getHostBindingSnapshot();
-      if (binding === null || !binding.directory.hasConcludedDiscovery()) {
-        throw new Error("host directory has not concluded discovery");
-      }
-    },
-    { timeout: COMPUTER_STARTUP_TIMEOUT_MS },
-  );
+  const binding = getHostBindingSnapshot();
+  if (binding === null) {
+    throw new Error("host binding is not published");
+  }
+  await act(async () => {
+    await whenDiscoveryConcluded(binding);
+  });
 }
 
 async function renderReachableComputers(
@@ -421,28 +481,19 @@ async function renderHeldRegistry(
   const pending = new Promise<RemoteHostFetchOutcome>((resolve) => {
     resolveOutcome = resolve;
   });
-  let fetches = 0;
+  let markFetchStarted: () => void = () => undefined;
+  const fetchStarted = new Promise<void>((resolve) => {
+    markFetchStarted = resolve;
+  });
   const mounted = await mountComputerDialog({
     runnerHost,
     tail,
     remoteFetcher: () => {
-      fetches += 1;
+      markFetchStarted();
       return pending;
     },
   });
-  await waitFor(
-    () => {
-      const binding = getHostBindingSnapshot();
-      if (
-        binding === null ||
-        fetches === 0 ||
-        binding.directory.hasConcludedDiscovery()
-      ) {
-        throw new Error("registry fetch was not held");
-      }
-    },
-    { timeout: COMPUTER_STARTUP_TIMEOUT_MS },
-  );
+  await fetchStarted;
   return {
     ...mounted,
     release: (entries) => {
@@ -511,12 +562,9 @@ async function renderRestartableComputers(
       <RestartableHostRuntime messengerFactory={messengerFactory} />
     ),
   });
-  await waitFor(
-    () => {
-      expect(getHostBindingSnapshot()).not.toBeNull();
-    },
-    { timeout: COMPUTER_STARTUP_TIMEOUT_MS },
-  );
+  await act(async () => {
+    await whenHostBinding((candidate) => candidate !== null);
+  });
   await waitUntilDiscoveryConcluded();
   return {
     ...mounted,
@@ -539,19 +587,18 @@ function publishedAuth(): {
 async function waitForRestartedDiscovery(
   previous: HostRuntimeBinding<HostRpcRegistry>,
 ): Promise<void> {
-  await waitFor(
-    () => {
-      const binding = getHostBindingSnapshot();
-      if (
-        binding === null ||
-        binding === previous ||
-        !binding.directory.hasConcludedDiscovery()
-      ) {
-        throw new Error("restarted host directory has not concluded discovery");
-      }
-    },
-    { timeout: COMPUTER_STARTUP_TIMEOUT_MS },
-  );
+  const binding = await act(async () => {
+    const published = await whenHostBinding(
+      (candidate) => candidate !== null && candidate !== previous,
+    );
+    return published;
+  });
+  if (binding === null) {
+    throw new Error("host binding is not published");
+  }
+  await act(async () => {
+    await whenDiscoveryConcluded(binding);
+  });
 }
 
 async function submitEnabledReport(intent: string): Promise<void> {
@@ -811,7 +858,7 @@ describe("Report issue dialog — other computers' log tails", () => {
     const harness = manualBugHarness();
     openManualReport();
     renderReportIssueDialog(createRunnerHost(harness));
-    await flushDialogEffects();
+    await waitUntilReportPrepared();
 
     expect(screen.queryByText("Other computers' log tails")).toBeNull();
     expect(
@@ -1267,7 +1314,10 @@ describe("Report issue dialog — other computers' log tails", () => {
     ).not.toBeNull();
     expect(getHostBindingSnapshot()).toBeNull();
 
-    startup.release();
+    await act(async () => {
+      startup.release();
+      await whenHostBinding((candidate) => candidate !== null);
+    });
     await waitUntilDiscoveryConcluded();
     await openOtherComputerLogs();
 
@@ -1330,16 +1380,29 @@ describe("Report issue dialog — other computers' log tails", () => {
   it("keeps the row gone after the same person signs out and back in", async () => {
     const tailLine = "line frozen for user-1";
     const harness = manualBugHarness();
-    let fetches = 0;
     const runnerHost = createComputerRunnerHost(harness);
+    const listedComputer: RemoteHostFetchOutcome = {
+      kind: "hosts",
+      entries: [remoteEntry(OTHER_COMPUTER_HOST_ID, null)],
+    };
+    let holdReturningListing = false;
+    let markReturningFetchStarted: () => void = () => undefined;
+    const returningFetchStarted = new Promise<void>((resolve) => {
+      markReturningFetchStarted = resolve;
+    });
+    const releaseReturningListings: Array<
+      (outcome: RemoteHostFetchOutcome) => void
+    > = [];
     await mountComputerDialog({
       runnerHost,
       tail: hostTail([tailLine]),
       remoteFetcher: () => {
-        fetches += 1;
-        return Promise.resolve({
-          kind: "hosts",
-          entries: [remoteEntry(OTHER_COMPUTER_HOST_ID, null)],
+        if (!holdReturningListing) {
+          return Promise.resolve(listedComputer);
+        }
+        markReturningFetchStarted();
+        return new Promise((resolve) => {
+          releaseReturningListings.push(resolve);
         });
       },
     });
@@ -1347,7 +1410,6 @@ describe("Report issue dialog — other computers' log tails", () => {
     openManualReport();
     await openOtherComputerLogs();
     expect(await screen.findByText(tailLine)).not.toBeNull();
-    const listedFetches = fetches;
 
     const auth = publishedAuth();
     auth.applyExternalSession({ status: "signed-out" });
@@ -1356,13 +1418,28 @@ describe("Report issue dialog — other computers' log tails", () => {
       expect(screen.queryByText("Other computers' log tails")).toBeNull();
       expect(sendReportButton().hasAttribute("disabled")).toBe(false);
     });
+    await waitUntilDiscoveryConcluded();
 
+    holdReturningListing = true;
+    const binding = getHostBindingSnapshot();
+    if (binding === null) {
+      throw new Error("host binding is not published");
+    }
+    let acceptListing = false;
+    const listingApplied = whenDirectoryListsHost(
+      binding.directory,
+      OTHER_COMPUTER_HOST_ID,
+      () => acceptListing,
+    );
     auth.applyExternalSession(signedInSessionFor("user-1", "user-1-again"));
     expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-1");
-    await waitFor(() => {
-      if (fetches <= listedFetches) {
-        throw new Error("directory was not read again after signing back in");
+    await act(async () => {
+      await returningFetchStarted;
+      acceptListing = true;
+      for (const release of releaseReturningListings) {
+        release(listedComputer);
       }
+      await listingApplied;
     });
     expect(screen.queryByText("Other computers' log tails")).toBeNull();
     await submitEnabledReport("The same person signed back in");
@@ -1486,12 +1563,9 @@ describe("Report issue dialog — other computers' log tails", () => {
           entries: [remoteEntry(OTHER_COMPUTER_HOST_ID, null)],
         }),
     });
-    await waitFor(
-      () => {
-        expect(getHostBindingSnapshot()).not.toBeNull();
-      },
-      { timeout: COMPUTER_STARTUP_TIMEOUT_MS },
-    );
+    await act(async () => {
+      await whenHostBinding((candidate) => candidate !== null);
+    });
     await waitUntilDiscoveryConcluded();
     expect(await runnerHost.tokenStore.get()).toBeNull();
     expect(useAuthStore.getState().contextMetadata).toBeNull();
