@@ -44,9 +44,12 @@ import {
 import { readHostPidMetadataEvidence } from "../host/pid-metadata";
 import { readSupervisorRecordIn } from "../host/lifecycle-files";
 import {
+  earlierTeardownEvidenceUnavailable,
   exactTeardownProcess,
   incompleteTeardownEvidence,
+  rememberTeardownSuccessor,
   requireRecordedTeardownExit,
+  TeardownSuccessorSaveError,
 } from "../host/teardown-process-evidence";
 import {
   readServiceRegistrationOwnership,
@@ -334,6 +337,9 @@ export async function runHostUninstallWithAttempt(
       },
     );
   } catch (cause) {
+    if (cause instanceof TeardownSuccessorSaveError) {
+      throw earlierTeardownEvidenceUnavailable();
+    }
     if (cause instanceof HostTeardownProcessEvidenceError) {
       throw incompleteTeardownEvidence();
     }
@@ -545,8 +551,17 @@ async function runHostUninstallWithActuators(
       (!successorRead.answered ||
         (successor !== null &&
           observed.get(publishedProcessKey(successor)) !== "gone"))
-    )
+    ) {
+      if (successor !== null && receiptHome !== null) {
+        await rememberTeardownSuccessor(
+          ctx.environment,
+          receiptHome,
+          successor,
+          actuators.verifyMutationCapability,
+        );
+      }
       throw incompleteTeardownEvidence();
+    }
     if (guardedRemove) {
       if (!(await serviceTeardownSettled(label, "disable"))) {
         throw incompleteTeardownEvidence();
@@ -562,6 +577,14 @@ async function runHostUninstallWithActuators(
           (current.host !== null &&
             publishedProcessKey(current.host) !== provedPublication)
         ) {
+          if (current.host !== null && receiptHome !== null) {
+            await rememberTeardownSuccessor(
+              ctx.environment,
+              receiptHome,
+              current.host,
+              actuators.verifyMutationCapability,
+            );
+          }
           throw incompleteTeardownEvidence();
         }
       };

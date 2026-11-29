@@ -28,9 +28,10 @@ import {
   type LifecycleObserverState,
   type LifecycleRecordReads,
 } from "../lifecycle-observer";
-import type {
-  LifecycleTeardown,
-  TeardownAttemptResult,
+import {
+  TEARDOWN_SUCCESSOR_SAVE_FAILED,
+  type LifecycleTeardown,
+  type TeardownAttemptResult,
 } from "../lifecycle-teardown";
 import { hostHomeDir } from "../../store/paths";
 
@@ -1166,6 +1167,27 @@ describe("startLifecycleObserver", () => {
     // No observation happened: nothing was adopted or published.
     expect(r.published).toHaveLength(0);
     expect(r.reconfirmResults).toEqual([true]);
+  });
+
+  it("retries a failed evidence save without repeating its warning", async () => {
+    const r = rig({
+      initialAdopted: false,
+      mode: "linked",
+      presence: presenceRecord(10, "keep"),
+      liveness: "alive",
+      watchAvailable: true,
+      admission: "granted",
+      existence: "gone",
+    });
+    r.setCommitted(true);
+    r.teardownResults.push(
+      { kind: "retry", reason: TEARDOWN_SUCCESSOR_SAVE_FAILED },
+      { kind: "complete" },
+    );
+    await runTick(r);
+    await runTick(r);
+    expect(r.attempts.count).toBe(2);
+    expect(r.lines.filter((line) => line.level === "warn")).toEqual([]);
   });
 
   it("complete stops the observer and calls onTeardownComplete once, after the tick", async () => {

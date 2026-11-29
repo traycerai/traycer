@@ -45,6 +45,7 @@ import {
   readHostPidMetadata,
   readHostPidMetadataEvidence,
   samePublishedHostProcess,
+  type HostPidMetadata,
   type HostPidMetadataEvidence,
 } from "./pid-metadata";
 import {
@@ -76,6 +77,7 @@ import {
   earlierTeardownEvidenceUnavailable,
   exactTeardownProcess,
   incompleteTeardownEvidence,
+  rememberTeardownSuccessor,
   requireRecordedTeardownExit,
 } from "./teardown-process-evidence";
 import {
@@ -329,6 +331,8 @@ function parkFenceIncomplete(restart: boolean): Error {
 async function verifyTeardownPublication(
   environment: Environment,
   checked: HostPidMetadataEvidence,
+  hostHome: string,
+  verify: () => Promise<void>,
   incomplete: () => Error,
 ): Promise<void> {
   const current = await readHostPidMetadataEvidence(environment);
@@ -338,6 +342,17 @@ async function verifyTeardownPublication(
       (checked.kind !== "read" ||
         !samePublishedHostProcess(checked.metadata, current.metadata)))
   ) {
+    if (current.kind === "read") {
+      await rememberTeardownSuccessor(
+        environment,
+        hostHome,
+        {
+          pid: current.metadata.pid,
+          startIdentity: current.metadata.processStartIdentity,
+        },
+        verify,
+      );
+    }
     throw incomplete();
   }
 }
@@ -503,11 +518,26 @@ export async function withParkPreservingServiceTeardown(
           () => undefined,
         )) !== "gone")
     ) {
+      if (after.kind === "read") {
+        await rememberTeardownSuccessor(
+          label.environment,
+          hostHome,
+          {
+            pid: after.metadata.pid,
+            startIdentity: after.metadata.processStartIdentity,
+          },
+          verify,
+        );
+      }
       throw serviceTeardownIncomplete(label);
     }
     const verifyPublication = (): Promise<void> =>
-      verifyTeardownPublication(label.environment, after, () =>
-        serviceTeardownIncomplete(label),
+      verifyTeardownPublication(
+        label.environment,
+        after,
+        hostHome,
+        verify,
+        () => serviceTeardownIncomplete(label),
       );
     if (completeParkFence !== null) {
       await completeParkFence.advance(verifyPublication);
@@ -1117,7 +1147,21 @@ export function createLifecycleTeardownPlatform(): LifecycleTeardownPlatform {
                 verify,
               );
             };
-            const complete = async (): Promise<void> => {
+            const complete = async (
+              unconfirmed: HostPidMetadata | null,
+            ): Promise<void> => {
+              if (unconfirmed !== null) {
+                await rememberTeardownSuccessor(
+                  environment,
+                  hostHome,
+                  {
+                    pid: unconfirmed.pid,
+                    startIdentity: unconfirmed.processStartIdentity,
+                  },
+                  verify,
+                );
+                throw incompleteTeardownEvidence();
+              }
               await requireRecordedTeardownExit(
                 retained,
                 getPublishedProcessIdentityVerdict,
@@ -1136,12 +1180,23 @@ export function createLifecycleTeardownPlatform(): LifecycleTeardownPlatform {
                   () => undefined,
                 )) !== "gone"
               ) {
+                await rememberTeardownSuccessor(
+                  environment,
+                  hostHome,
+                  {
+                    pid: after.metadata.pid,
+                    startIdentity: after.metadata.processStartIdentity,
+                  },
+                  verify,
+                );
                 throw incompleteTeardownEvidence();
               }
               const verifyPublication = (): Promise<void> =>
                 verifyTeardownPublication(
                   environment,
                   after,
+                  hostHome,
+                  verify,
                   incompleteTeardownEvidence,
                 );
               if (finish !== null) {

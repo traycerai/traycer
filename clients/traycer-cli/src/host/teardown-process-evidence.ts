@@ -1,5 +1,11 @@
 import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
-import type { HostTeardownProcess } from "@traycer-clients/shared/host-lifecycle";
+import {
+  HostTeardownProcessEvidenceError,
+  rememberHostTeardownProcesses,
+  type HostTeardownProcess,
+} from "@traycer-clients/shared/host-lifecycle";
+import { createCliLogger } from "../logger";
+import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import {
   observePublishedProcess,
@@ -16,14 +22,47 @@ export function incompleteTeardownEvidence(): Error {
   });
 }
 
+const EARLIER_TEARDOWN_EVIDENCE_UNAVAILABLE =
+  "Traycer couldn't confirm an earlier host stop finished. Run 'traycer host restart', then try again.";
+
 export function earlierTeardownEvidenceUnavailable(): Error {
   return cliError({
     code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message:
-      "Traycer couldn't confirm an earlier host stop finished. Run 'traycer host restart', then try again.",
+    message: EARLIER_TEARDOWN_EVIDENCE_UNAVAILABLE,
     details: null,
     exitCode: 1,
   });
+}
+
+export class TeardownSuccessorSaveError extends HostTeardownProcessEvidenceError {
+  constructor(cause: HostTeardownProcessEvidenceError) {
+    super(EARLIER_TEARDOWN_EVIDENCE_UNAVAILABLE, cause);
+    this.name = "TeardownSuccessorSaveError";
+  }
+}
+
+/** A refused teardown may be retried after this publisher unlinks pid.json. */
+export async function rememberTeardownSuccessor(
+  environment: Environment,
+  hostHome: string,
+  published: PublishedProcess,
+  verify: () => Promise<void>,
+): Promise<void> {
+  if (!isProcessStartIdentity(published.startIdentity)) return;
+  try {
+    await rememberHostTeardownProcesses(
+      hostHome,
+      [{ pid: published.pid, startIdentity: published.startIdentity }],
+      verify,
+    );
+  } catch (cause) {
+    if (!(cause instanceof HostTeardownProcessEvidenceError)) throw cause;
+    createCliLogger(environment).warn(EARLIER_TEARDOWN_EVIDENCE_UNAVAILABLE, {
+      slot: environment,
+      errorClass: cause.name,
+    });
+    throw new TeardownSuccessorSaveError(cause);
+  }
 }
 
 export async function exactTeardownProcess(

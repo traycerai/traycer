@@ -27,6 +27,7 @@ import {
 } from "./lifecycle-files";
 import {
   LIFECYCLE_TEARDOWN_ADMISSION,
+  TEARDOWN_SUCCESSOR_SAVE_FAILED,
   type LifecycleTeardown,
   type TeardownAttemptResult,
 } from "./lifecycle-teardown";
@@ -609,6 +610,11 @@ export function startLifecycleObserver(
         lastRetryReason = null;
         return;
       case "retry":
+        if (result.reason === TEARDOWN_SUCCESSOR_SAVE_FAILED) {
+          // The failed receipt write already logged the recovery guidance.
+          lastRetryReason = result.reason;
+          return;
+        }
         if (result.reason !== lastRetryReason) {
           logger.warn(
             "Host lifecycle teardown step could not complete; retrying on the next tick",

@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -39,6 +40,7 @@ import { serviceLabelFor } from "../../service";
 import type { ServiceInstallArgs } from "../service-install";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import {
+  cliLogPath,
   hostHomeDir,
   hostInstallDir,
   hostPidMetadataPath,
@@ -67,6 +69,7 @@ const state = vi.hoisted(() => ({
     "current" | "dead" | "mismatch" | "indeterminate"
   >(),
   onUninstall: null as (() => void) | null,
+  receiptRenameError: null as Error | null,
   hostStopHandshake: "none" as "none" | "emulate" | "rpc",
   stopGateAuthorizations: 0,
   hostRpcFailure: null as Error | null,
@@ -83,6 +86,24 @@ const state = vi.hoisted(() => ({
     async (_label: unknown, _operation: unknown, _runner: unknown) => true,
   ),
 }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    rename: (...args: Parameters<typeof actual.rename>) => {
+      const [, target] = args;
+      if (
+        state.receiptRenameError !== null &&
+        typeof target === "string" &&
+        target.endsWith("teardown-processes.json")
+      ) {
+        return Promise.reject(state.receiptRenameError);
+      }
+      return actual.rename(...args);
+    },
+  };
+});
 
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
@@ -621,6 +642,7 @@ beforeEach(async () => {
   state.publishedProcessChecks = [];
   state.publishedProcessVerdicts.clear();
   state.onUninstall = null;
+  state.receiptRenameError = null;
   state.hostStopHandshake = "none";
   state.stopGateAuthorizations = 0;
   state.hostRpcFailure = null;
@@ -1192,11 +1214,11 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
     },
   );
 
-  it("keeps old receipt evidence when a successor appears during Disable", async () => {
+  it("retains a Disable successor even if it unpublishes before retry", async () => {
     useLinuxPlatform();
     const install = await seedInstall();
     const parkBytes = await seedAttempt("waiting-for-work", install);
-    const receiptBytes = writeTeardownProcesses([RETAINED_PROCESS]);
+    writeTeardownProcesses([RETAINED_PROCESS]);
     expect(existsSync(hostPidMetadataPath("production"))).toBe(false);
     state.trackPublishedExit = true;
     setProcessVerdict(RETAINED_PROCESS, "dead");
@@ -1215,8 +1237,8 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
     expect(state.actuatorCalls).toEqual(["uninstall"]);
     expect(await readHostTeardownProcesses(hostHomeDir("production"))).toEqual([
       RETAINED_PROCESS,
+      SUCCESSOR_PROCESS,
     ]);
-    expect(teardownProcessesBytes()).toBe(receiptBytes);
     expect(recordBytes()).toBe(parkBytes);
     expect(state.publishedProcessChecks).toContainEqual({
       pid: SUCCESSOR_PROCESS.pid,
@@ -1226,6 +1248,48 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
       pid: RETAINED_PROCESS.pid,
       startIdentity: RETAINED_PROCESS.startIdentity,
     });
+
+    state.onUninstall = null;
+    rmSync(hostPidMetadataPath("production"));
+    state.publishedProcessChecks = [];
+    await expect((await cliRoute("disable")).run()).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    });
+    expect(state.publishedProcessChecks).toContainEqual(SUCCESSOR_PROCESS);
+    expect(recordBytes()).toBe(parkBytes);
+  });
+
+  it("retains a successor published after Disable reads a stale post-stop PID", async () => {
+    useLinuxPlatform();
+    const parkBytes = await seedAttempt(
+      "waiting-for-work",
+      await seedInstall(),
+    );
+    state.trackPublishedExit = true;
+    setProcessVerdict(RETAINED_PROCESS, "dead");
+    setProcessVerdict(SUCCESSOR_PROCESS, "current");
+    publishPidMetadata({
+      pid: RETAINED_PROCESS.pid,
+      processStartIdentity: RETAINED_PROCESS.startIdentity,
+    });
+    state.linuxTeardownSettled.mockImplementationOnce(async () => {
+      state.afterTeardownProbe = () => {
+        publishPidMetadata({
+          pid: SUCCESSOR_PROCESS.pid,
+          processStartIdentity: SUCCESSOR_PROCESS.startIdentity,
+        });
+      };
+      return true;
+    });
+
+    await expect((await cliRoute("disable")).run()).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    });
+    expect(await readHostTeardownProcesses(hostHomeDir("production"))).toEqual([
+      RETAINED_PROCESS,
+      SUCCESSOR_PROCESS,
+    ]);
+    expect(recordBytes()).toBe(parkBytes);
   });
 
   it.each([
@@ -1356,34 +1420,83 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
     });
   });
 
-  it("full Remove leaves the install, park and proof when a successor publishes during registration proof", async () => {
-    useLinuxPlatform();
-    const install = await seedInstall();
-    const parkBytes = await seedAttempt("waiting-for-work", install);
-    const receiptBytes = writeTeardownProcesses([RETAINED_PROCESS]);
-    state.trackPublishedExit = true;
-    setProcessVerdict(RETAINED_PROCESS, "dead");
-    setProcessVerdict(SUCCESSOR_PROCESS, "current");
-    const entered = Promise.withResolvers<void>();
-    const settled = Promise.withResolvers<boolean>();
-    state.linuxTeardownSettled.mockImplementationOnce(() => {
-      entered.resolve();
-      return settled.promise;
-    });
+  it.each(["successor saved", "rename refused"] as const)(
+    "full Remove on a successor during registration proof (%s)",
+    async (outcome) => {
+      useLinuxPlatform();
+      const install = await seedInstall();
+      const parkBytes = await seedAttempt("waiting-for-work", install);
+      const receiptBytes = writeTeardownProcesses([RETAINED_PROCESS]);
+      state.trackPublishedExit = true;
+      setProcessVerdict(RETAINED_PROCESS, "dead");
+      setProcessVerdict(SUCCESSOR_PROCESS, "current");
+      const entered = Promise.withResolvers<void>();
+      const settled = Promise.withResolvers<boolean>();
+      state.linuxTeardownSettled.mockImplementationOnce(() => {
+        entered.resolve();
+        return settled.promise;
+      });
 
-    const removing = runFullHostRemove();
-    await entered.promise;
-    publishPidMetadata({
-      pid: SUCCESSOR_PROCESS.pid,
-      processStartIdentity: SUCCESSOR_PROCESS.startIdentity,
-    });
-    settled.resolve(true);
+      const removing = runFullHostRemove();
+      await entered.promise;
+      publishPidMetadata({
+        pid: SUCCESSOR_PROCESS.pid,
+        processStartIdentity: SUCCESSOR_PROCESS.startIdentity,
+      });
+      if (outcome === "rename refused") {
+        state.receiptRenameError = Object.assign(
+          new Error("fixture filesystem details must not be logged"),
+          { code: "EIO" },
+        );
+      }
+      settled.resolve(true);
 
-    await expect(removing).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    });
-    expect(existsSync(install.executablePath)).toBe(true);
-    expect(recordBytes()).toBe(parkBytes);
-    expect(teardownProcessesBytes()).toBe(receiptBytes);
-  });
+      await expect(removing).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        ...(outcome === "rename refused" && {
+          message:
+            "Traycer couldn't confirm an earlier host stop finished. Run 'traycer host restart', then try again.",
+        }),
+      });
+      expect(existsSync(install.executablePath)).toBe(true);
+      expect(recordBytes()).toBe(parkBytes);
+      if (outcome === "rename refused") {
+        expect(teardownProcessesBytes()).toBe(receiptBytes);
+        expect(
+          readdirSync(hostHomeDir("production")).filter(
+            (name) =>
+              name.startsWith("teardown-processes.json.") &&
+              name.endsWith(".tmp"),
+          ),
+        ).toEqual([]);
+        const rows = readFileSync(cliLogPath("production"), "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        expect(rows.filter((row) => row.level === "warn")).toEqual([
+          {
+            timestamp: expect.any(String),
+            level: "warn",
+            message:
+              "Traycer couldn't confirm an earlier host stop finished. Run 'traycer host restart', then try again.",
+            fields: {
+              slot: "production",
+              errorClass: "HostTeardownProcessEvidenceError",
+            },
+            error: null,
+          },
+        ]);
+        return;
+      }
+      expect(
+        await readHostTeardownProcesses(hostHomeDir("production")),
+      ).toEqual([RETAINED_PROCESS, SUCCESSOR_PROCESS]);
+      rmSync(hostPidMetadataPath("production"));
+      await expect(runFullHostRemove()).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      });
+      expect(existsSync(install.executablePath)).toBe(true);
+      expect(recordBytes()).toBe(parkBytes);
+    },
+  );
 });

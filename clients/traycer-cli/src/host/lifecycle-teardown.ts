@@ -17,6 +17,7 @@ import type {
 } from "../service/platforms/desktop-agent-shutdown";
 import type { PublishedProcessIdentityVerdict } from "../store/process-identity";
 import type { HostPidMetadata } from "./pid-metadata";
+import { TeardownSuccessorSaveError } from "./teardown-process-evidence";
 
 // The supervisor's own teardown of its own host (lifecycle mechanics, "The
 // teardown actuator (supervisor-owned stop)").
@@ -110,7 +111,9 @@ export interface LifecycleTeardownPlatform {
         endedAfterGuardedStop: boolean,
         onGuardedStop: () => void,
         stopAndFinish: (
-          completeParkFence: () => Promise<void>,
+          completeParkFence: (
+            unconfirmed: HostPidMetadata | null,
+          ) => Promise<void>,
         ) => Promise<TeardownAttemptResult>,
       ) => Promise<TeardownAttemptResult>,
     ) => Promise<TeardownAttemptResult>,
@@ -296,6 +299,7 @@ export function createLifecycleTeardown(
   // Step 7: confirm `pid.json`'s instance gone and purge it on an exact match.
   const confirmAndPurge = async (
     child: OwnedHostChild | null,
+    onUnconfirmedForeign: (record: HostPidMetadata) => void,
   ): Promise<TeardownAttemptResult> => {
     const record = await platform.readPidMetadata(environment);
     if (record === null) {
@@ -314,6 +318,7 @@ export function createLifecycleTeardown(
         // Our child's pid alive and wearing its identity contradicts the
         // ended handle - try again. A live FOREIGN host keeps its record.
         if (ours) return retry("host-survived");
+        onUnconfirmedForeign(record);
         logger.info(
           "Host lifecycle teardown left a foreign host record alone",
           {
@@ -326,6 +331,7 @@ export function createLifecycleTeardown(
         // Not proof. Our own ended child is proved gone by its handle; a
         // foreign record is never purged on a guess.
         if (!ours) {
+          onUnconfirmedForeign(record);
           logger.info(
             "Host lifecycle teardown left a foreign host record alone",
             { reason: "foreign-host-unverifiable", verdict },
@@ -361,7 +367,7 @@ export function createLifecycleTeardown(
         ) {
           // The enclosing stop holds the lock and may be waiting for this
           // supervisor to exit. It owns completion of its own stop.
-          return await confirmAndPurge(child);
+          return await confirmAndPurge(child, () => undefined);
         }
       }
       return await platform.withLock(
@@ -403,10 +409,13 @@ export function createLifecycleTeardown(
                 const failure = await stopLiveChild(child, verify);
                 if (failure !== null) return retry(failure);
               }
-              const result = await confirmAndPurge(child);
+              let unconfirmed: HostPidMetadata | null = null;
+              const result = await confirmAndPurge(child, (record) => {
+                unconfirmed = record;
+              });
               if (result.kind === "complete") {
                 try {
-                  await completeParkFence();
+                  await completeParkFence(unconfirmed);
                 } catch (cause) {
                   if (isServiceMutationAuthorityError(cause)) throw cause;
                   if (cause instanceof HostTeardownProcessEvidenceError) {
@@ -428,6 +437,8 @@ export function createLifecycleTeardown(
   return { committed: () => committed, attempt };
 }
 
+export const TEARDOWN_SUCCESSOR_SAVE_FAILED = "teardown-successor-save-failed";
+
 /**
  * A thrown step, as a bounded reason. The lock refusals come first because
  * they are the expected, self-clearing case: an update or activation owns
@@ -435,6 +446,9 @@ export function createLifecycleTeardown(
  */
 export function classifyTeardownFailure(cause: unknown): string {
   if (isServiceMutationAuthorityError(cause)) return "lock-lost";
+  if (cause instanceof TeardownSuccessorSaveError) {
+    return TEARDOWN_SUCCESSOR_SAVE_FAILED;
+  }
   if (cause instanceof HostTeardownProcessEvidenceError) {
     return "teardown-process-evidence-unavailable";
   }
