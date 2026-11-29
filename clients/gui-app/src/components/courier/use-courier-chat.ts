@@ -43,13 +43,14 @@ function taskChatRoleOf(s: OpenEpicState, chatId: string): TaskChatRole | null {
 
 /**
  * Whether this task's GUI chat is drawn as a conversation: a bot's chat or a
- * thread of one. A child agent's chat keeps the full transcript.
+ * thread of one. A child agent's chat keeps the full transcript, and so does
+ * any chat drawn with no task open.
  */
 export function useIsCourierChat(chatId: string): boolean {
-  return useEpicStore((s) => {
+  return useMaybeEpicStore((s) => {
     const role = taskChatRoleOf(s, chatId);
     return role === "bot" || role === "thread";
-  });
+  }, false);
 }
 
 /**
