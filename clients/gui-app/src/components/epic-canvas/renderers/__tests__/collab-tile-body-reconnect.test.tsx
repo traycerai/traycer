@@ -122,6 +122,7 @@ import {
   EpicSessionContext,
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
+import "@/lib/registries/epic-session-controller";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
 import {
@@ -1456,6 +1457,36 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     view.unmount();
   });
 
+  it("retires a hidden draft on sign-out after its tile unmounts while the epic stays open", async () => {
+    const args = await prepareLiveDraft("pool", "computer");
+    const staleText = args.originalText.replace("quoted ", "");
+    const { rig, view } = await mountReceivingTile(
+      args,
+      makeBodySeed("handover-seed", staleText),
+    );
+    expect(composerEditors()).toHaveLength(0);
+    expectRetainedComposerText({
+      draft: useCommentThreadsStore.getState().draftByEpicId[EPIC_ID] ?? null,
+      draftId: args.draft.draftId,
+      from: args.rangeStart,
+      to: args.rangeEnd,
+      quotedText: args.quote,
+    });
+
+    view.unmount();
+    expect(rig.handle.store.getState().epicId).toBe(EPIC_ID);
+    expect(
+      useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
+    ).toMatchObject({ draftId: args.draft.draftId });
+
+    useAuthStore.getState().setSignedOut();
+
+    expect(
+      useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
+    ).toBeUndefined();
+    expect(rig.handle.store.getState().epicId).toBe(EPIC_ID);
+  });
+
   it("tracks a remote insert before the quote independently of the editor selection and submits the shifted range", async () => {
     const args = await prepareBoundDraft();
     const insertText = "A remote prefix ";
@@ -1560,6 +1591,25 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       args.view.unmount();
     },
   );
+
+  it("retires a bound draft when a local edit changes the frozen quote", async () => {
+    const args = await prepareBoundDraft();
+
+    act(() => {
+      args.editor.commands.insertContentAt(args.rangeStart + 6, "-changed");
+    });
+
+    await waitFor(() => {
+      expect(
+        useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
+      ).toBeNull();
+      expect(composerEditors()).toHaveLength(0);
+    });
+    expect(
+      args.editor.state.doc.textBetween(args.rangeStart, args.rangeEnd),
+    ).not.toBe(args.quote);
+    args.view.unmount();
+  });
 
   it("retires the bound draft when a remote Yjs update deletes its paragraph", async () => {
     const args = await prepareBoundDraft();

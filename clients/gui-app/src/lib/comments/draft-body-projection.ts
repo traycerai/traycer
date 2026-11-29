@@ -18,16 +18,23 @@ export type DraftAnchor = Pick<
   "bodyDoc" | "bodyRelativeRange" | "from" | "to" | "quotedText"
 >;
 
-export function draftQuoteMatchesBody(
+type QuotedRange = Range & { readonly quotedText: string };
+
+export function draftRangeTextMatches(
   body: Node,
-  { from, to, quotedText }: Range & { readonly quotedText: string },
+  { from, to, quotedText }: QuotedRange,
 ): boolean {
   return (
-    quotedText.trim().length > 0 &&
     from >= 0 &&
     to > from &&
     to <= body.content.size &&
     body.textBetween(from, to, " ") === quotedText
+  );
+}
+
+export function draftQuoteMatchesBody(body: Node, range: QuotedRange): boolean {
+  return (
+    range.quotedText.trim().length > 0 && draftRangeTextMatches(body, range)
   );
 }
 
@@ -114,7 +121,14 @@ export function remapDraftAnchor(
 
   const from = transaction.mapping.map(draft.from, 1);
   const to = transaction.mapping.map(draft.to, -1);
-  if (from >= to) return null;
+  if (
+    !draftRangeTextMatches(editor.state.doc, {
+      from,
+      to,
+      quotedText: draft.quotedText,
+    })
+  )
+    return null;
   return {
     ...draft,
     from,

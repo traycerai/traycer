@@ -66,6 +66,7 @@ import {
   subagentOpenInitializedScopes,
   useSubagentOpenStore,
 } from "@/stores/chats/subagent-open-store";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { evictTileFindUi } from "@/stores/tile-find/tile-find-store";
 import { promoteChatTabPersistenceToDurable } from "@/stores/chats/chat-tab-persistence-eviction";
@@ -3840,6 +3841,12 @@ useEpicCanvasStore.subscribe((state) => {
     for (const [epicId, draft] of Object.entries(comments.draftByEpicId)) {
       if (draft !== null && removed.includes(draft.tileId)) {
         comments.clearDraft(epicId);
+      }
+    }
+    const anchored = useAnchoredDraftStore.getState();
+    for (const [epicId, draft] of Object.entries(anchored.byEpicId)) {
+      if (draft !== undefined && removed.includes(draft.tileId)) {
+        anchored.clearDraft(epicId, draft.draftId);
       }
     }
     removed.forEach((instanceId) => {

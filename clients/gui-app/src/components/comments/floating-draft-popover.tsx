@@ -20,6 +20,7 @@ import { type MarkdownArtifactKind } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { cn } from "@/lib/utils";
 import {
+  draftRangeTextMatches,
   remapDraftAnchor,
   type DraftAnchor,
 } from "@/lib/comments/draft-body-projection";
@@ -239,6 +240,11 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       )
         return;
 
+      if (!draftRangeTextMatches(editor.state.doc, current)) {
+        setDraft(epicId, null);
+        return;
+      }
+
       // Track the submitted anchor until acknowledgement, even after UI teardown.
       const submitted: { anchor: DraftAnchor | null } = { anchor: current };
       const mapSubmittedRange = ({
@@ -277,7 +283,10 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         useCommentThreadsStore.getState().draftByEpicId[epicId];
       if (currentDraft?.draftId === current.draftId) setDraft(epicId, null);
       if (editor.isDestroyed) return;
-      if (submitted.anchor !== null) {
+      if (
+        submitted.anchor !== null &&
+        draftRangeTextMatches(editor.state.doc, submitted.anchor)
+      ) {
         applyThreadAnchorMark(
           editor,
           submitted.anchor.from,
