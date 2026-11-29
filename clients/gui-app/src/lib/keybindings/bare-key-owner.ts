@@ -4,10 +4,7 @@
  * A bare letter is not a chord: nothing about `R` says which surface it belongs
  * to, so two overlays that both bind it at the window BOTH fire. `preventDefault`
  * does not help - it stops the browser's default action, not a sibling listener
- * on the same target. That is not hypothetical here: the folder-mapping picker
- * and the worktree owner hover card can be open in the same pane at once, and a
- * single `R` would refresh both, including one that deliberately does not defer
- * to text fields.
+ * on the same target.
  *
  * The rule is LAST REGISTERED WINS, which for overlays means the most recently
  * opened - the one the user is looking at. Registration order is mount order,
