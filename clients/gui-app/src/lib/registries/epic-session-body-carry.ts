@@ -117,11 +117,13 @@ export function reserveEpicSessionBodyCarry(
 ): BodyCarryReservation | null {
   const { epicId, userId } = successor;
   if (userId === null || successor.reserveBodyCarry === undefined) return null;
-  const inherited = registry.bodyCarrySources(epicId);
+  const inherited = registry
+    .bodyCarrySources(epicId)
+    .filter((source) => source.userId === userId);
   const previousHolds = registry.heldArtifactBodies(epicId);
+  const ownsOutgoing = outgoing !== null && outgoing.userId === userId;
   const crossesPool =
-    outgoing !== null &&
-    outgoing.userId === userId &&
+    ownsOutgoing &&
     (outgoing.hostId === POOL_HOST_ID || successor.hostId === POOL_HOST_ID);
 
   const heldBodies = crossesPool
@@ -130,10 +132,14 @@ export function reserveEpicSessionBodyCarry(
         new Set(previousHolds.map((body) => body.artifactId)),
       )
     : [];
+  // An intermediate successor can hold edits made against a placed carry
+  // while its predecessor still awaits coverage. Keep that tail on the next
+  // replacement, including one between computers.
+  const continuesCarry = crossesPool || inherited.length > 0;
   const keepsOutgoing =
-    crossesPool &&
+    ownsOutgoing &&
     (heldBodies.length > 0 ||
-      liveHandleHasUnsyncedEdits(outgoing.store.getState()));
+      (continuesCarry && liveHandleHasUnsyncedEdits(outgoing.store.getState())));
   const sources = keepsOutgoing ? [...inherited, outgoing] : inherited;
   const allHolds = [...previousHolds, ...heldBodies];
   if (sources.length === 0 && allHolds.length === 0) return null;
@@ -149,9 +155,7 @@ export function reserveEpicSessionBodyCarry(
   const scope =
     heldArtifactIds.size === 0 ? undefined : { exclude: heldArtifactIds };
   const placements = Promise.all(
-    sources
-      .filter((source) => source.userId === userId)
-      .map((source) => readSource(source, scope)),
+    sources.map((source) => readSource(source, scope)),
   ).then((bySource) => {
     const pending = bySource.flat();
     for (const { artifactId } of pending) {
