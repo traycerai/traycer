@@ -27,7 +27,7 @@ import {
   DRAFT_HEAD_SCHEMA_VERSION_V11,
 } from "@traycer/protocol/persistence/draft/version";
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
-import { holdPendingIngestImageHash } from "@/lib/composer/pending-ingest-image-roots";
+import type { ImageBlob } from "@/lib/attachments/image-bytes";
 import { putImageBytesAtHash } from "@/lib/composer/landing-image-store";
 import { stringValue } from "@/lib/composer/tiptap-json-content";
 import {
@@ -172,12 +172,9 @@ export async function flushAcceptedWholeDraftDeletes(
           mutationFn: async () => {
             if (
               currentDraftBlobOwnerId() !== userId ||
-              !pendingWholeDraftAcceptances(userId, proof.draftId).some(
-                (pending) => pending.key === proof.key,
-              )
+              !mayRetireAcceptedHead(proof)
             )
               return;
-            if (!mayRetireAcceptedHead(proof)) return;
             if (scopeId === undefined) {
               scopeId = null;
               const listed = await client.request("drafts.list", {});
@@ -230,8 +227,13 @@ function mayRetireAcceptedHead(proof: AcceptedWholeDraftReceipt): boolean {
     settleWholeDraftAcceptance(proof, "settled");
     return false;
   }
-  return !Object.values(usePendingSandboxSendStore.getState().sends).some(
-    (send) => send.returnRequested?.save?.draftId === draftId,
+  return (
+    pendingWholeDraftAcceptances(proof.userId, draftId).some(
+      (pending) => pending.key === proof.key,
+    ) &&
+    !Object.values(usePendingSandboxSendStore.getState().sends).some(
+      (send) => send.returnRequested?.save?.draftId === draftId,
+    )
   );
 }
 
@@ -419,27 +421,61 @@ export async function prepareUnsentWholeDraft(
   send: PendingSandboxSend,
   source: DraftImageByteTarget,
   requestedAt: number,
-  staging: { readonly stillCurrent: () => boolean; readonly holderId: string },
+  staging: {
+    readonly stillCurrent: () => boolean;
+    readonly seal: (head: DraftComposerHeadV11) => boolean;
+  },
 ): Promise<DraftComposerHeadV11 | null> {
-  const { stillCurrent, holderId } = staging;
   const images = await materializeInlineImages(portableContent(send.content));
-  if (!stillCurrent() || images.dropped > 0) return null;
+  if (!staging.stillCurrent() || images.dropped > 0) return null;
   const binding = await confirmedProfileBinding(send, source.hostId);
   const head = wholeHeadForSend(send, images.content, binding, requestedAt);
-  if (head === null) return null;
+  // The other window's collector can see the head as soon as a staged byte
+  // can exist in the shared partition.
+  if (head === null || !staging.stillCurrent() || !staging.seal(head))
+    return null;
+  return (await verifyUnsentWholeDraftImages(
+    head,
+    source,
+    images.bytesByHash,
+    staging.stillCurrent,
+  ))
+    ? head
+    : null;
+}
+
+export async function recoverSealedWholeDraftImages(
+  send: PendingSandboxSend,
+  head: DraftComposerHeadV11,
+  source: DraftImageByteTarget,
+  stillCurrent: () => boolean,
+): Promise<boolean> {
+  const images = await materializeInlineImages(send.content);
+  return verifyUnsentWholeDraftImages(
+    head,
+    source,
+    images.bytesByHash,
+    stillCurrent,
+  );
+}
+
+async function verifyUnsentWholeDraftImages(
+  head: DraftComposerHeadV11,
+  source: DraftImageByteTarget,
+  inline: ReadonlyMap<string, ImageBlob>,
+  stillCurrent: () => boolean,
+): Promise<boolean> {
   for (const hash of head.portable.blobHashes) {
-    holdPendingIngestImageHash(holderId, hash);
     const bytes =
-      images.bytesByHash.get(hash)?.bytes ??
-      (await resolveDraftImageBytes(hash, source));
+      inline.get(hash)?.bytes ?? (await resolveDraftImageBytes(hash, source));
     if (
       bytes === null ||
       !stillCurrent() ||
       !(await putImageBytesAtHash(hash, bytes))
     )
-      return null;
+      return false;
   }
-  return stillCurrent() ? head : null;
+  return stillCurrent();
 }
 
 export interface WholeDraftSaveResult {

@@ -19,6 +19,7 @@ import {
 } from "@/lib/drafts/draft-mirror-coordinator";
 import {
   pendingWholeDraftAcceptances,
+  recordWholeDraftAcceptance,
   submittedWholeDraftWitness,
   wholeDraftWasDeleted,
   resetLandingDraftRetirementsForTests,
@@ -33,6 +34,8 @@ import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import { fakeDraftStreamClient } from "./draft-mirror-test-stream";
 
 /**
@@ -173,6 +176,7 @@ function deleteRequests(): ReadonlyArray<unknown> {
 
 beforeEach(() => {
   window.localStorage.clear();
+  useInitialChatHandoffStore.setState({ handoffs: {} });
   resetLandingDraftRetirementsForTests();
   resetDraftMirrorCoordinatorForTests();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
@@ -260,4 +264,72 @@ describe("an accepted send's whole source draft", () => {
     expect(deleteRequests()).toEqual([]);
     expect(await installSource(FIRST_HEAD)).toBe(false);
   });
+  it.each(["ledger", "handoff"] as const)(
+    "settles the %s delete when projection admission first sees a different head",
+    async (proof) => {
+      await mockCloudHead(FIRST_HEAD, false);
+      expect(await installSource(FIRST_HEAD)).toBe(true);
+      const witness = sourceWitness();
+      if (proof === "ledger") {
+        expect(
+          recordWholeDraftAcceptance({
+            draftId: SOURCE_ID,
+            actionId: ACTION,
+            userId: USER,
+            witness,
+          }),
+        ).toBe(true);
+      } else {
+        const scope = { epicId: "epic", userId: USER, hostId: "computer" };
+        const handoff = useInitialChatHandoffStore.getState();
+        handoff.register({
+          ...scope,
+          chatId: "chat",
+          content: FIRST_HEAD.portable.content,
+          sourceWholeDraftId: SOURCE_ID,
+          sourceWholeDraftWitness: witness,
+          settings: PICKED_SETTINGS,
+          worktreeIntent: null,
+          placement: null,
+          clientActionId: ACTION,
+          messageId: "message",
+          createdAt: 1,
+        });
+        expect(handoff.markInitialTurnStarted(scope, "chat")).toBe(true);
+      }
+
+      const readingHead = Promise.withResolvers<void>();
+      const allowRead = Promise.withResolvers<void>();
+      const answerCloud = pool.request.getMockImplementation();
+      if (answerCloud === undefined) throw new Error("missing cloud fixture");
+      pool.request.mockImplementation(async (method, params) => {
+        if (method === "epic.resolveCloudChatHead") {
+          readingHead.resolve();
+          await allowRead.promise;
+        }
+        return answerCloud(method, params);
+      });
+      const deleting =
+        proof === "ledger"
+          ? flushAcceptedWholeDraftDeletes(SOURCE_ID, "drafts-scope")
+          : Promise.resolve();
+      try {
+        if (proof === "ledger")
+          await Promise.race([readingHead.promise, deleting]);
+        expect(await installSource(EDITED_HEAD)).toBe(true);
+        expect(wholeLandingDraft(SOURCE_ID)?.content).toEqual(
+          EDITED_HEAD.portable.content,
+        );
+        useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      } finally {
+        allowRead.resolve();
+        await deleting;
+      }
+
+      expect(pendingWholeDraftAcceptances(USER, SOURCE_ID)).toEqual([]);
+      await flushAcceptedWholeDraftDeletes(SOURCE_ID, "drafts-scope");
+      expect(deleteRequests()).toEqual([]);
+      expect(await installSource(FIRST_HEAD)).toBe(false);
+    },
+  );
 });

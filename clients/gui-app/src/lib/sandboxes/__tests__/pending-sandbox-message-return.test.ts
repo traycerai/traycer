@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
@@ -981,12 +982,13 @@ describe("where a new agent's returned message goes", () => {
     },
   );
 
-  it("keeps a native Cancel on its live sandbox when a pool is available", async () => {
+  it("keeps a native Cancel from a whole draft on its live sandbox", async () => {
     setMobileApp(true);
     const release = await ownedMessageSend({
       kind: "chat",
       parentId: null,
       placement: null,
+      sourceWholeDraftId: SHARED_WHOLE_SOURCE,
     });
     useStagedSandboxStore.getState().stage(pendingSendSurfaceKey(SEND_ID), {
       kind: "existing",
@@ -1132,4 +1134,104 @@ describe("where a new agent's returned message goes", () => {
     ]);
     owner.release();
   });
+});
+
+it("roots materialized return images before another web window can reclaim them", async () => {
+  vi.resetModules();
+  const writerImages = await import("@/lib/composer/landing-image-store");
+  const writerSend =
+    await import("@/stores/sandboxes/pending-sandbox-send-store");
+  const writerReturn = await import("@/lib/sandboxes/pending-sandbox-send");
+  const writerAuth = await import("@/stores/auth/auth-store");
+  writerAuth.useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: "user-1", userName: "U", email: "u@example.com" },
+      { userId: "user-1", username: "U" },
+      [],
+    );
+  const images = (
+    await Promise.all(
+      [new Uint8Array([21, 22, 23]), new Uint8Array([24, 25, 26])].map(
+        async (bytes) => ({ bytes, hash: await webCryptoSha256Hex(bytes) }),
+      ),
+    )
+  ).sort((a, b) => a.hash.localeCompare(b.hash));
+  const [first, second] = images;
+  await writerImages.putImage(new Uint8Array([27, 28, 29]));
+  const request = { kind: "chat", parentId: null, placement: null } as const;
+  writerSend.usePendingSandboxSendStore.getState().add(
+    pendingSend({
+      id: SEND_ID,
+      request,
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: images.map(({ bytes, hash }) => ({
+              type: "imageAttachment",
+              attrs: {
+                id: hash,
+                fileName: "image.png",
+                mimeType: "image/png",
+                b64content: btoa(String.fromCharCode(...bytes)),
+              },
+            })),
+          },
+        ],
+      },
+    }),
+  );
+
+  const writingSecond = Promise.withResolvers<void>();
+  const finishWriting = Promise.withResolvers<void>();
+  const realDigest = crypto.subtle.digest.bind(crypto.subtle);
+  let secondHashed = false;
+  const digest = vi
+    .spyOn(crypto.subtle, "digest")
+    .mockImplementation(async (algorithm, data) => {
+      const bytes = ArrayBuffer.isView(data)
+        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        : new Uint8Array(data);
+      if (bytes.join(",") === second.bytes.join(",")) {
+        if (secondHashed) {
+          writingSecond.resolve();
+          await finishWriting.promise;
+        }
+        secondHashed = true;
+      }
+      return realDigest(algorithm, data);
+    });
+  const returning = writerReturn.returnPendingSandboxMessage(
+    SEND_ID,
+    false,
+    false,
+    undefined,
+  );
+  try {
+    // Pause after the first durable image write, before the second one.
+    await Promise.race([writingSecond.promise, returning]);
+    expect(await writerImages.imageHashKeys()).toContain(first.hash);
+    expect(pool.mutate).not.toHaveBeenCalled();
+
+    // A fresh renderer has neither the writer's session bytes nor its staging
+    // holders. It reads the shared Web Storage and IndexedDB partitions.
+    vi.resetModules();
+    const otherStore = await import("@/lib/composer/landing-image-store");
+    const otherGc = await import("@/lib/composer/landing-image-gc");
+    expect(otherStore.sessionHashKeys()).toEqual([]);
+    otherGc.markLandingDraftsReady();
+    await otherGc.reconcile();
+    expect(await otherStore.imageHashKeys()).toEqual([first.hash]);
+    expect(
+      Array.from((await otherStore.getImageBytes(first.hash)) ?? []),
+    ).toEqual(Array.from(first.bytes));
+  } finally {
+    finishWriting.resolve();
+    await returning;
+    digest.mockRestore();
+  }
+  expect(await returning).toMatchObject({ kind: "landing-draft" });
+  expect(pool.upload).toHaveBeenCalledTimes(2);
 });

@@ -1,7 +1,3 @@
-import {
-  mintPendingIngestHolderId,
-  releasePendingIngestImageHashes,
-} from "@/lib/composer/pending-ingest-image-roots";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ContextType } from "@traycer/protocol/common/json-content-serializer";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -182,23 +178,18 @@ const MESSAGE_SEND = pendingSend({
 const always = (): boolean => true;
 
 async function save(send: PendingSandboxSend, stillCurrent: () => boolean) {
-  const holderId = mintPendingIngestHolderId("whole return test");
-  try {
-    const head = await prepareUnsentWholeDraft(
-      send,
-      NO_DRAFT_IMAGE_BYTE_TARGET,
-      1_000,
-      { stillCurrent, holderId },
-    );
-    if (head === null) return null;
-    return await saveUnsentWholeDraft(
-      { draftId: DRAFT_ID, head },
-      send.userId,
-      stillCurrent,
-    );
-  } finally {
-    releasePendingIngestImageHashes(holderId);
-  }
+  const head = await prepareUnsentWholeDraft(
+    send,
+    NO_DRAFT_IMAGE_BYTE_TARGET,
+    1_000,
+    { stillCurrent, seal: always },
+  );
+  if (head === null) return null;
+  return saveUnsentWholeDraft(
+    { draftId: DRAFT_ID, head },
+    send.userId,
+    stillCurrent,
+  );
 }
 
 beforeEach(() => {
