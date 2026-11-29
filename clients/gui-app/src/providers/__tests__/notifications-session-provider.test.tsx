@@ -139,6 +139,15 @@ const streamBindingOverrideState = vi.hoisted<StreamBindingOverrideState>(
   () => ({ ownerIdentity: null }),
 );
 
+const otherOriginTestState = vi.hoisted(() => ({
+  enabled: false,
+  entries: undefined as ReadonlyArray<HostDirectoryEntry> | undefined,
+  reachability: "reachable" as "reachable" | "unreachable",
+  lease: null as { readonly status: "dead" } | null,
+  version: null as SchemaVersion | null,
+  versionAfterStart: { major: 1, minor: 9 },
+}));
+
 const mockAuth = {
   onChange: vi.fn((_handler: (status: string) => void) => ({
     dispose: vi.fn(),
@@ -200,6 +209,7 @@ vi.mock("@/lib/host/stream-runtime-context", () => ({
     client: WsStreamClient<HostStreamRpcRegistry> | null,
     method: keyof HostStreamRpcRegistry & string,
   ) => {
+    if (otherOriginTestState.enabled) return otherOriginTestState.version;
     if (streamState.useClientSupport) {
       return client?.getMethodSchemaVersion(method) ?? null;
     }
@@ -295,6 +305,21 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     hostId === null
       ? hostState.client
       : (hostState.clientsById.get(hostId) ?? null),
+  useHostDirectoryEntryForHostId: (hostId: string) =>
+    otherOriginTestState.entries?.find((entry) => entry.hostId === hostId) ??
+    null,
+}));
+
+vi.mock("@/hooks/host/use-host-directory-reading", () => ({
+  useHostDirectoryReading: () => ({ entries: otherOriginTestState.entries }),
+}));
+
+vi.mock("@/hooks/agent/use-host-reachability", () => ({
+  useHostReachability: () => ({ status: otherOriginTestState.reachability }),
+}));
+
+vi.mock("@/hooks/host/use-host-lease", () => ({
+  useHostLease: () => otherOriginTestState.lease,
 }));
 
 vi.mock("@/hooks/host/use-host-client-for", () => ({
@@ -458,6 +483,7 @@ import {
   useAgentActivityStore,
 } from "@/stores/agent-activity-store";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
+import { OtherOriginCopyDeltaStreams } from "@/providers/other-origin-copy-delta-streams";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 
 function NotificationsSessionProvider(props: {
@@ -604,7 +630,11 @@ class MockWsStreamClient extends WsStreamClient<HostStreamRpcRegistry> {
     schemaVersion: SchemaVersion,
     params: ParamsOf<HostStreamRpcRegistry, Method>,
   ): IStreamSession {
-    return this.record(method, params, schemaVersion);
+    const session = this.record(method, params, schemaVersion);
+    if (otherOriginTestState.enabled && otherOriginTestState.version === null) {
+      otherOriginTestState.version = otherOriginTestState.versionAfterStart;
+    }
+    return session;
   }
 
   /** Overridden for the same reason; the params are read once, as at
@@ -1171,6 +1201,169 @@ function stageNotificationPartitionFloors(): void {
 }
 
 describe("<NotificationsSessionProvider />", () => {
+  it("opens and disposes an origin stream as reachability and lane serving change", async () => {
+    otherOriginTestState.enabled = true;
+    otherOriginTestState.entries = [
+      { ...mockRemoteHostEntry, hostId: "host-b" },
+    ];
+    const streamClient = new MockWsStreamClient();
+    streamState.client = streamClient;
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      version: 7,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+
+    const view = render(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.feed.subscribe",
+      );
+    });
+    const firstSession = streamClient.sessionFor(
+      "host.notifications.feed.subscribe",
+    );
+    firstSession.emitOpen();
+    firstSession.emitServerFrame({
+      kind: "copyDelta",
+      hasBinaryPayload: false,
+      rows: [
+        hostEntry({
+          id: "host-b-row",
+          epicId: "epic-b",
+          chatId: "chat-b",
+          severity: "needs_action",
+        }),
+      ],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 7,
+    });
+    expect(
+      useHostNotificationsStore.getState().otherOrigins["host-b"]?.byId,
+    ).toHaveProperty("host-b-row");
+
+    otherOriginTestState.reachability = "unreachable";
+    view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+
+    await waitFor(() => {
+      expect(firstSession.closeCount).toBe(1);
+      expect(
+        useHostNotificationsStore.getState().otherOrigins["host-b"],
+      ).toBeUndefined();
+    });
+  });
+
+  it("closes the origin stream and drops its slice when the cloud lane serves", async () => {
+    otherOriginTestState.enabled = true;
+    otherOriginTestState.entries = [
+      { ...mockRemoteHostEntry, hostId: "host-b" },
+    ];
+    const streamClient = new MockWsStreamClient();
+    streamState.client = streamClient;
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      version: 7,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+
+    const view = render(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.feed.subscribe",
+      );
+    });
+    const session = streamClient.sessionFor(
+      "host.notifications.feed.subscribe",
+    );
+    session.emitOpen();
+    session.emitServerFrame({
+      kind: "copyDelta",
+      hasBinaryPayload: false,
+      rows: [
+        hostEntry({
+          id: "host-b-row",
+          epicId: "epic-b",
+          chatId: "chat-b",
+          severity: "needs_action",
+        }),
+      ],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 7,
+    });
+
+    act(() => {
+      useCloudNotificationsStore.getState().setConnectionState("connected");
+    });
+    view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+
+    await waitFor(() => {
+      expect(session.closeCount).toBe(1);
+      expect(
+        useHostNotificationsStore.getState().otherOrigins["host-b"],
+      ).toBeUndefined();
+    });
+  });
+
+  it("does not open an origin stream for a host below feed.subscribe 1.9", () => {
+    otherOriginTestState.enabled = true;
+    otherOriginTestState.entries = [
+      { ...mockRemoteHostEntry, hostId: "host-b" },
+    ];
+    otherOriginTestState.version = { major: 1, minor: 8 };
+    const streamClient = new MockWsStreamClient();
+    streamState.client = streamClient;
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      version: 7,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+
+    expect(otherOriginTestState.version).toEqual({ major: 1, minor: 8 });
+    render(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+
+    expect(streamClient.subscribedMethods).not.toContain(
+      "host.notifications.feed.subscribe",
+    );
+    expect(streamClient.subscribedVersions).toEqual([]);
+    expect(
+      useHostNotificationsStore.getState().otherOrigins["host-b"],
+    ).toBeUndefined();
+    expect(
+      useHostNotificationsStore.getState().deltaOriginIds,
+    ).not.toHaveProperty("host-b");
+  });
+
+  it("opens a cold origin stream pinned at feed.subscribe 1.9 while its version is unknown", async () => {
+    otherOriginTestState.enabled = true;
+    otherOriginTestState.entries = [
+      { ...mockRemoteHostEntry, hostId: "host-b" },
+    ];
+    otherOriginTestState.version = null;
+    const streamClient = new MockWsStreamClient();
+    streamState.client = streamClient;
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      version: 7,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+
+    expect(otherOriginTestState.version).toBeNull();
+    render(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+
+    await waitFor(() => {
+      expect(streamClient.subscribedVersions).toEqual([{ major: 1, minor: 9 }]);
+    });
+    expect(otherOriginTestState.version).toEqual({ major: 1, minor: 9 });
+  });
+
   it("runs the directory that names a bot's arrivals alongside the feeds", async () => {
     const before = useStandaloneBotsStore.getState().directory;
 
@@ -1198,6 +1391,12 @@ describe("<NotificationsSessionProvider />", () => {
     servingHostFallbackState.hasLocalHost = null;
     servingHostFallbackState.boundHostId = null;
     streamBindingOverrideState.ownerIdentity = null;
+    otherOriginTestState.enabled = false;
+    otherOriginTestState.entries = undefined;
+    otherOriginTestState.reachability = "reachable";
+    otherOriginTestState.lease = null;
+    otherOriginTestState.version = { major: 1, minor: 9 };
+    otherOriginTestState.versionAfterStart = { major: 1, minor: 9 };
     mockAuth.onChange.mockClear();
     mockAuth.revalidateCurrentContext.mockClear();
     showNotificationMock.mockClear();
@@ -1219,6 +1418,10 @@ describe("<NotificationsSessionProvider />", () => {
 
   afterEach(() => {
     cleanup();
+    otherOriginTestState.enabled = false;
+    otherOriginTestState.entries = undefined;
+    otherOriginTestState.reachability = "reachable";
+    otherOriginTestState.lease = null;
     __resetNotificationsStoreForTests();
     __resetHostNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();

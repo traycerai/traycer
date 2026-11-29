@@ -18,6 +18,7 @@ import {
 import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import {
   ALL_NOTIFICATION_CATEGORIES,
   type NotificationCategory,
@@ -29,8 +30,10 @@ import {
 } from "@/stores/notifications/app-local-notifications-store";
 import {
   __resetHostNotificationsStoreForTests,
+  openHostNotificationsStream,
   useHostNotificationsStore,
   type HostNotificationFeedEntry,
+  type HostNotificationsCloudLane,
 } from "@/stores/notifications/host-notifications-store";
 import {
   cloudNotificationFeedId,
@@ -40,6 +43,7 @@ import {
   appLocalFeedId,
   globalFeedId,
   hostFeedId,
+  otherOriginFeedId,
   notificationBellAccessibleLabel,
   useAttentionNotificationIds,
   useMergedNotificationIds,
@@ -59,6 +63,12 @@ import {
 } from "@/stores/notifications/notifications-store";
 
 const reconnectEngine = createHostReconnectEngine();
+
+class NegotiatedCopyDeltaClient extends FakeStreamClient {
+  override getMethodSchemaVersion(): { readonly major: 1; readonly minor: 9 } {
+    return { major: 1, minor: 9 };
+  }
+}
 
 const notificationFeedModeRef = vi.hoisted(() => ({
   value: "local",
@@ -1084,6 +1094,136 @@ describe("cloud feed projection authority", () => {
     ]);
     expect(result.current.unreadCount).toBe(2);
     expect(result.current.bell).toEqual({ kind: "attention", count: 2 });
+  });
+
+  it("uses host B's copy delta to hide its copied approval from the bell and list", () => {
+    const copiedApproval = {
+      ...cloudPrompt("approval-b", 10),
+      originHostId: "host-b",
+    };
+    deliverCloud([copiedApproval], { unreadCount: 1, attentionCount: 1 });
+    cloudLaneReconnects();
+    useHostNotificationsStore.getState().setOriginReport("host-b", 7);
+    useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+      rows: [],
+      patches: [],
+      hiddenIds: ["approval-b"],
+      copyVersion: 7,
+    });
+
+    const { result } = renderCenter();
+
+    expect(result.current.ids).not.toContain("cloud:approval-b");
+    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.bell).toEqual({ kind: "clear" });
+  });
+
+  it("returns host B's copied row to the list and bell when its delta slice drops", () => {
+    const copiedFailure = {
+      ...cloudFailure("failure-copy", 20, null),
+      originHostId: "host-b",
+    };
+    deliverCloud([copiedFailure], { unreadCount: 1, attentionCount: 1 });
+    cloudLaneReconnects();
+    useHostNotificationsStore.getState().setOriginReport("host-b", 7);
+    useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+      rows: [],
+      patches: [],
+      hiddenIds: ["failure-copy"],
+      copyVersion: 7,
+    });
+
+    const { result } = renderCenter();
+    expect(result.current.ids).not.toContain("cloud:failure-copy");
+    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.bell).toEqual({ kind: "clear" });
+
+    act(() => {
+      useHostNotificationsStore.getState().dropOrigin("host-b");
+    });
+
+    expect(result.current.ids).toContain("cloud:failure-copy");
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("lists and counts a failure row from host B's accepted origin delta", () => {
+    deliverCloud([], { unreadCount: 0, attentionCount: 0 });
+    cloudLaneReconnects();
+    useHostNotificationsStore.getState().setOriginReport("host-b", 7);
+    useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+      rows: [hostFailure("failure-b", 20, null)],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 7,
+    });
+
+    const { result } = renderCenter();
+
+    expect(result.current.ids).toContain(
+      otherOriginFeedId("host-b", "failure-b"),
+    );
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("returns the notification host to the copy when its delta stream closes", () => {
+    const copiedPrompt = {
+      ...cloudPrompt("copy-approval-a", 10),
+      originHostId: mockLocalHostEntry.hostId,
+      entry: {
+        ...cloudPrompt("copy-approval-a", 10).entry,
+        resolvedAt: 30,
+      },
+    };
+    deliverCloud([copiedPrompt], { unreadCount: 0, attentionCount: 0 });
+    cloudLaneReconnects();
+    const lane: HostNotificationsCloudLane = {
+      serving: () => false,
+      copyVersion: () => 7,
+      subscribe: () => () => undefined,
+    };
+    const client = new NegotiatedCopyDeltaClient(true);
+    const close = openHostNotificationsStream(reconnectEngine, client, null, {
+      windowId: "projection-delta-loss",
+      now: () => 123,
+      displayChannelEmission: () => undefined,
+      onFeedFrame: () => undefined,
+      onPresenceChanged: () => undefined,
+      onStreamOpened: () => undefined,
+      cloudLane: lane,
+      role: {
+        kind: "notificationHost",
+        hostId: mockLocalHostEntry.hostId,
+      },
+    });
+    client.sessions[0].emit(
+      {
+        kind: "copyDelta",
+        hasBinaryPayload: false,
+        rows: [hostFailure("delta-failure-a", 20, null)],
+        patches: [],
+        hiddenIds: ["copy-approval-a"],
+        copyVersion: 7,
+      },
+      null,
+    );
+
+    const { result } = renderCenter();
+    expect(result.current.ids).toContain(hostFeedId("delta-failure-a"));
+    expect(result.current.unreadCount).toBe(1);
+
+    act(() => {
+      client.sessions[0].emitStatus("closed");
+    });
+
+    expect(result.current.ids).not.toContain(hostFeedId("delta-failure-a"));
+    expect(result.current.ids).toContain(
+      cloudNotificationFeedId("copy-approval-a"),
+    );
+    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.bell).toEqual({ kind: "clear" });
+    close();
   });
 
   it("counts a cold start's host rows from the delta for the replica page's version", () => {
