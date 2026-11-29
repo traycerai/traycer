@@ -3825,6 +3825,20 @@ describe("<SideTabStrip />", () => {
 
       expect(stoppedMark(row)).not.toBeNull();
     });
+
+    it("counts a bot and its waiting agent once before the task's chats load", async () => {
+      openEpicTabs(["Alpha"]);
+      seedNotifications([
+        approvalEntry("approval-1", "c-bot"),
+        approvalEntry("approval-2", "c-agent"),
+      ]);
+      const row = await selectedRow();
+      expect(row.textContent).toContain("1 needs you");
+
+      warmEpic("e-alpha", [BOT, AGENT]);
+
+      expect(row.textContent).toContain("1 needs you");
+    });
   });
 
   describe("New Task and the collapsed rail (F1, F7)", () => {

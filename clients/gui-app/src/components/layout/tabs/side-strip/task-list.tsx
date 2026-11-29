@@ -704,6 +704,8 @@ interface TaskAncestry {
   readonly epicId: string;
   readonly chats: ChatsSlice;
   readonly terminalAgents: TerminalAgentsSlice;
+  /** Whether the task's chat list has answered, so a chat it lacks is not one of its own. */
+  readonly chatsListed: boolean;
 }
 
 /** The selected task's ancestry, kept current as its chats and agents change. */
@@ -724,12 +726,17 @@ function useTaskAncestry(epicId: string | null): TaskAncestry | null {
     () => handle?.store.getState().tuiAgents ?? null,
     () => null,
   );
+  const chatsListed = useSyncExternalStore(
+    subscribe,
+    () => handle?.store.getState().chatRecordListAuthoritative ?? false,
+    () => false,
+  );
   return useMemo(
     () =>
       epicId === null || chats === null || terminalAgents === null
         ? null
-        : { epicId, chats, terminalAgents },
-    [chats, epicId, terminalAgents],
+        : { epicId, chats, terminalAgents, chatsListed },
+    [chats, chatsListed, epicId, terminalAgents],
   );
 }
 
@@ -737,8 +744,9 @@ function useTaskAncestry(epicId: string | null): TaskAncestry | null {
  * How many conversations wait on the person in each task: a bot or a thread
  * counts once however many requests it holds. In an open task a request from
  * an agent a bot or thread started counts as that conversation's, and one the
- * panel lists no conversation for (an archived bot's) counts for nothing; a
- * task whose session is not loaded counts each of its chats on its own.
+ * panel lists no conversation for (an archived bot's) counts for nothing.
+ * Requests from chats the task has not placed yet, as while it loads, count
+ * as one conversation together: any of them may be another's agent.
  */
 function needsYouConversationsByEpic(
   items: ReadonlyArray<NeedsYouItem>,
@@ -755,7 +763,8 @@ function needsYouConversationsByEpic(
         return;
       }
       const place = placeOf(chatId, lookup);
-      if (place.kind !== "hidden") conversations.add(place.id);
+      if (place.kind === "conversation") conversations.add(place.id);
+      if (place.kind === "unplaced") conversations.add(UNPLACED_CONVERSATION);
     });
     counts.set(epicId, conversations.size);
   }
@@ -800,16 +809,18 @@ type ChatPlace =
   | { readonly kind: "conversation"; readonly id: string }
   /** The panel lists no conversation it counts toward. */
   | { readonly kind: "hidden" }
-  /** The task's chats do not say where it belongs; `id` is as far as they lead. */
-  | { readonly kind: "unplaced"; readonly id: string };
+  /** The task's chats do not say where it belongs yet. */
+  | { readonly kind: "unplaced" };
 
 const HIDDEN: ChatPlace = { kind: "hidden" };
+const UNPLACED: ChatPlace = { kind: "unplaced" };
+
+/** The conversation every unplaced request counts toward, in one task. */
+const UNPLACED_CONVERSATION = "unplaced";
 
 function placeOf(chatId: string, lookup: ConversationLookup): ChatPlace {
   const { ancestry, census } = lookup;
-  if (ancestry === null || census === null) {
-    return { kind: "unplaced", id: chatId };
-  }
+  if (ancestry === null || census === null) return UNPLACED;
   const id = conversationOf(chatId, ancestry, census);
   const chats = ancestry.chats.byId;
   if (Object.hasOwn(chats, id)) {
@@ -817,9 +828,8 @@ function placeOf(chatId: string, lookup: ConversationLookup): ChatPlace {
       ? { kind: "conversation", id }
       : HIDDEN;
   }
-  return Object.hasOwn(ancestry.terminalAgents.byId, id)
-    ? HIDDEN
-    : { kind: "unplaced", id };
+  if (Object.hasOwn(ancestry.terminalAgents.byId, id)) return HIDDEN;
+  return ancestry.chatsListed ? HIDDEN : UNPLACED;
 }
 
 /**
@@ -872,7 +882,12 @@ function openTaskAncestry(epicId: string): TaskAncestry | null {
   const handle = getOpenEpicRegistry().peek(epicId);
   if (handle === null) return null;
   const state = handle.store.getState();
-  return { epicId, chats: state.chats, terminalAgents: state.tuiAgents };
+  return {
+    epicId,
+    chats: state.chats,
+    terminalAgents: state.tuiAgents,
+    chatsListed: state.chatRecordListAuthoritative,
+  };
 }
 
 /**
