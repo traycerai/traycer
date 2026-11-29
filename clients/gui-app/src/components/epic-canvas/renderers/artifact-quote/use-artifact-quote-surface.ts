@@ -3,6 +3,7 @@ import type { Editor } from "@tiptap/core";
 import type { MarkdownArtifactKind } from "@traycer/protocol/common/registry";
 
 import type { ArtifactQuoteAction } from "@/editor-core";
+import { readEditorOverlayAnchor } from "@/editor-core/editor-overlay-scope";
 
 import {
   snapshotArtifactQuote,
@@ -48,7 +49,9 @@ export function useArtifactQuoteSurface(args: {
     if (artifactKind === null || editor === null) return null;
     return {
       onStart: () => {
-        setSnapshot(snapshotArtifactQuote(editor.state));
+        readEditorOverlayAnchor(editor, () =>
+          setSnapshot(snapshotArtifactQuote(editor.state)),
+        );
       },
     };
   }, [artifactKind, editor]);
@@ -65,7 +68,11 @@ export function useArtifactQuoteSurface(args: {
     setSnapshot(null);
     // The picker took focus; give it back so the selection - still there -
     // gets its bubble bar again.
-    editor?.commands.focus(undefined, { scrollIntoView: false });
+    if (editor !== null) {
+      readEditorOverlayAnchor(editor, () =>
+        editor.commands.focus(undefined, { scrollIntoView: false }),
+      );
+    }
   }, [editor]);
 
   return { action, snapshot, isOpen: snapshot !== null, actions, dismiss };

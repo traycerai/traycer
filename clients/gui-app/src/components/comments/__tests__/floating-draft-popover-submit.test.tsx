@@ -24,8 +24,10 @@ import type {
 import type { HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
+import { epicCollaboratorsQueryKey } from "@/hooks/epics/epic-collaborators-query-key";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { FloatingDraftPopover } from "@/components/comments/floating-draft-popover";
+import { collaboratorEntry } from "@/lib/identity/__tests__/collaborator-fixture";
 import { ThreadAnchor } from "@/editor-core/extensions/thread-anchor";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -137,7 +139,12 @@ beforeEach(() => {
         },
         "epic.listCommentThreads": () => ({ threads: [] }),
         "epic.listCollaborators": () => ({
-          collaborators: [],
+          collaborators: [
+            collaboratorEntry("user-2", {
+              displayName: "Grace Hopper",
+              avatarUrl: "https://example.com/grace.png",
+            }),
+          ],
           collaboratorsAvailable: true,
         }),
       },
@@ -300,10 +307,15 @@ describe("<FloatingDraftPopover /> positioning lifecycle", () => {
 
     act(() => artifactEditor.unmount());
     act(() => artifactEditor.mount(artifactElement));
-    await waitFor(() => expect(positions).toHaveLength(2));
-    expect(document.querySelector('[data-slot="floating-draft-popover"]')).toBe(
-      floating,
-    );
+    await waitFor(() => {
+      expect(positions).toHaveLength(2);
+      expect(document.body.contains(floating)).toBe(false);
+    });
+    const replacement = await screen.findByRole("dialog", {
+      name: "New comment",
+    });
+    expect(replacement).not.toBe(floating);
+    expect(document.body.contains(replacement)).toBe(true);
 
     const oldPosition = positions.at(0);
     const currentPosition = positions.at(1);
@@ -320,7 +332,7 @@ describe("<FloatingDraftPopover /> positioning lifecycle", () => {
       await currentPosition.promise;
     });
     await waitFor(() => {
-      expect(floating.style.transform).toBe("translate3d(20px, 30px, 0)");
+      expect(replacement.style.transform).toBe("translate3d(20px, 30px, 0)");
     });
 
     await act(async () => {
@@ -333,7 +345,92 @@ describe("<FloatingDraftPopover /> positioning lifecycle", () => {
       });
       await oldPosition.promise;
     });
-    expect(floating.style.transform).toBe("translate3d(20px, 30px, 0)");
+    expect(document.body.contains(floating)).toBe(false);
+    expect(document.body.contains(replacement)).toBe(true);
+    expect(replacement.style.transform).toBe("translate3d(20px, 30px, 0)");
+  });
+
+  it("restores the pool's shared author text without reopening its mention list", async () => {
+    const persistedDraft = "Please review @Grace";
+    await renderPopover();
+
+    await waitFor(() => {
+      const data: unknown = queryClient.getQueryData(
+        epicCollaboratorsQueryKey(mockLocalHostEntry.hostId, EPIC_ID, "user-1"),
+      );
+      const collaboratorResponseLoaded =
+        typeof data === "object" &&
+        data !== null &&
+        "collaborators" in data &&
+        Array.isArray(data.collaborators) &&
+        data.collaborators.length === 1;
+      expect(collaboratorResponseLoaded).toBe(true);
+    });
+    const composer = composerEditorAt(0);
+    typeIntoEditor(composer, persistedDraft);
+    await screen.findByRole("option", { name: /Grace Hopper/ });
+    const initialListbox = screen.getByRole("listbox", {
+      name: "Mention collaborator",
+    });
+    const initialDialog = screen.getByRole("dialog", { name: "New comment" });
+    expect(composer.getText()).toBe(persistedDraft);
+
+    await waitFor(() => {
+      const draft = useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+      expect(draft?.composer?.dirty).toBe(true);
+      expect(JSON.stringify(draft?.composer?.content)).toContain(
+        persistedDraft,
+      );
+    });
+
+    act(() => artifactEditor.unmount());
+    await waitFor(() => {
+      expect(document.body.contains(initialDialog)).toBe(false);
+      expect(document.body.contains(initialListbox)).toBe(false);
+      expect(
+        document.body.querySelector('[data-slot="floating-draft-popover"]'),
+      ).toBeNull();
+      expect(document.body.querySelector('[role="listbox"]')).toBeNull();
+    });
+    const draftWhileDetached =
+      useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+    expect(draftWhileDetached?.draftId).toBe("draft-1");
+    expect(draftWhileDetached?.bodyDoc).toBe(bodyDoc);
+    expect(draftWhileDetached?.composer?.dirty).toBe(true);
+    expect(JSON.stringify(draftWhileDetached?.composer?.content)).toContain(
+      persistedDraft,
+    );
+
+    act(() => artifactEditor.mount(artifactElement));
+    const restoredDialog = await screen.findByRole("dialog", {
+      name: "New comment",
+    });
+    await waitFor(() => {
+      expect(composerEditorAt(0).getText()).toBe(persistedDraft);
+      expect(document.body.querySelector('[role="listbox"]')).toBeNull();
+    });
+    expect(document.body.contains(restoredDialog)).toBe(true);
+    const restoredComposer = composerEditorAt(0);
+    expect(restoredComposer.getText()).toBe(persistedDraft);
+
+    act(() => {
+      restoredComposer.view.dom.blur();
+      restoredComposer.view.focus();
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(restoredComposer.view.dom);
+    });
+    expect(document.body.querySelector('[role="listbox"]')).toBeNull();
+
+    typeIntoEditor(restoredComposer, " ");
+    await waitFor(() => {
+      expect(document.body.querySelector('[role="listbox"]')).toBeNull();
+    });
+    typeIntoEditor(restoredComposer, "@Grace");
+    await screen.findByRole("option", { name: /Grace Hopper/ });
+    expect(
+      screen.getByRole("listbox", { name: "Mention collaborator" }),
+    ).toBeTruthy();
   });
 });
 
