@@ -34,7 +34,7 @@ import {
   isEditableEventTarget,
 } from "@/lib/keybindings/editable-target";
 import {
-  isInsideArmedScreencastTile,
+  isInArmedScreencastInput,
   useScreencastArmedStore,
 } from "@/stores/screencast-armed-store";
 import {
@@ -376,7 +376,7 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
         event.stopPropagation();
         return true;
       }
-      if (!armedRef.current || !isInsideArmedScreencastTile(event.target)) {
+      if (!armedRef.current || !isInArmedScreencastInput(event.target)) {
         return false;
       }
       // The one exemption, and it is the streamed half of the reserved-chord

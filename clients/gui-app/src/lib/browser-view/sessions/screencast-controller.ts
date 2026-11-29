@@ -1086,7 +1086,14 @@ export function createScreencastController(options: {
   const onImeKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
     if (activeDialog !== null) return;
     if (event.nativeEvent.isComposing || composing) return;
-    if (activeArmEpoch === null) return;
+    if (activeArmEpoch === null) {
+      // Typing into the tab is reaching for it, as a press is, so ask for
+      // control. Focus left here by another device taking control, or by the
+      // window handing it back, has nothing else to re-arm it. This key itself
+      // goes nowhere; the ones after the grant reach the page.
+      armForGesture();
+      return;
+    }
     if (isScreencastPasteChord(event.nativeEvent)) {
       claimedLocalCodes.add(event.code);
       return;
@@ -1414,9 +1421,12 @@ export function createScreencastController(options: {
         if (composing) return;
         event.currentTarget.value = "";
         // A soft keyboard commits some text outside any composition: a space
-        // or punctuation after a word, an emoji, a suggestion. Its keydown is
+        // or punctuation after a word, an emoji. Its keydown is
         // `Unidentified`, so `onImeKeyDown` sent no char for it. A key that
         // did send one cancelled its keydown, which suppresses this event.
+        // A replacement (`insertReplacementText`) names text this input no
+        // longer holds, since it empties after every commit, so there is
+        // nothing on the page it could be said to replace.
         const native = event.nativeEvent;
         if (!(native instanceof InputEvent)) return;
         if (native.inputType !== "insertText") return;

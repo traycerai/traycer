@@ -156,6 +156,25 @@ function insertTextFrames(
   return stream.sentFrames.filter((frame) => frame.kind === "insertText");
 }
 
+function framesOfKind(
+  stream: FakeStreamSession,
+  kind: string,
+): Array<Record<string, unknown>> {
+  return stream.sentFrames.filter((frame) => frame.kind === kind);
+}
+
+/**
+ * Element blur, then the window blur, then focus back on the same element.
+ * Nothing here calls `blur()` or `focus()`, so `document.activeElement` stays
+ * inside the viewport and the restore record survives.
+ */
+function recordWindowRestore(element: HTMLElement): void {
+  element.dispatchEvent(new FocusEvent("blur"));
+  element.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+  window.dispatchEvent(new FocusEvent("blur"));
+  element.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+}
+
 describe("BrowserPeekTile", () => {
   beforeEach(() => {
     hookState.visible = true;
@@ -167,6 +186,9 @@ describe("BrowserPeekTile", () => {
   afterEach(() => {
     cleanup();
     hookState.streamClientFactory = null;
+    // The restore flag is module state. A pointer ends it so a later open in
+    // this file is not treated as the window handing focus back.
+    window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   });
 
   it("does not dispatch during render when the peek stream client identity churns", () => {
@@ -896,6 +918,42 @@ describe("BrowserPeekTile", () => {
     expect(screen.getByText("Reconnected dialog")).toBeTruthy();
   });
 
+  it("does not re-arm a fresh open when the window restored focus to the IME", () => {
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    armPeekTile(stream);
+    const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+    expect(document.activeElement).toBe(ime);
+    recordWindowRestore(ime);
+    fireEvent.focus(ime);
+    expect(framesOfKind(stream, "arm")).toEqual([
+      { kind: "arm", hasBinaryPayload: false, armEpoch: 1 },
+    ]);
+
+    act(() => {
+      stream.emitStatus("reconnecting");
+    });
+    act(() => {
+      stream.emitStatus("open");
+    });
+
+    // The reconnect above, with no window blur, is the case that still sends
+    // `arm` epoch 2. This reopen is the same open onto a retained focus.
+    expect(framesOfKind(stream, "arm")).toEqual([
+      { kind: "arm", hasBinaryPayload: false, armEpoch: 1 },
+    ]);
+  });
+
   it("sends one insertText frame for a local CJK composition and shows its indicator", () => {
     renderPeekTile(
       <BrowserPeekTile
@@ -1041,6 +1099,63 @@ describe("BrowserPeekTile", () => {
       expect.objectContaining({ type: "char", key: "a", code: "KeyA" }),
     ]);
     expect(insertTextFrames(stream)).toEqual([]);
+  });
+
+  it("arms on the first key after a restore left the IME focused and unarmed, and drops that key", () => {
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    armPeekTile(stream);
+    const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+    act(() => {
+      stream.emit(
+        {
+          kind: "revoked",
+          hasBinaryPayload: false,
+          armEpoch: 1,
+          cause: "stolen",
+        },
+        null,
+      );
+    });
+    recordWindowRestore(ime);
+    fireEvent.focus(ime);
+    expect(framesOfKind(stream, "arm")).toEqual([
+      { kind: "arm", hasBinaryPayload: false, armEpoch: 1 },
+    ]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    expect(framesOfKind(stream, "arm")).toEqual([
+      { kind: "arm", hasBinaryPayload: false, armEpoch: 1 },
+      { kind: "arm", hasBinaryPayload: false, armEpoch: 2 },
+    ]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+
+    fireEvent.keyDown(ime, { key: "b", code: "KeyB" });
+    expect(framesOfKind(stream, "arm")).toHaveLength(2);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 2 },
+        null,
+      );
+    });
+    fireEvent.keyDown(ime, { key: "c", code: "KeyC" });
+    expect(framesOfKind(stream, "keyboard")).toEqual([
+      expect.objectContaining({ type: "rawKeyDown", key: "c", code: "KeyC" }),
+      expect.objectContaining({ type: "char", key: "c", code: "KeyC" }),
+    ]);
   });
 
   it("does not keep a screencast subscription while the tile is hidden", () => {

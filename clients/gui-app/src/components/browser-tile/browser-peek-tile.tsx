@@ -47,7 +47,7 @@ import {
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import { cn } from "@/lib/utils";
 import {
-  SCREENCAST_ARMED_TILE_ATTRIBUTE,
+  SCREENCAST_ARMED_INPUT_ATTRIBUTE,
   useScreencastArmedStore,
 } from "@/stores/screencast-armed-store";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
@@ -283,7 +283,6 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
         viewport.onInteraction(event);
       }}
       onKeyDownCapture={viewport.onInteraction}
-      {...(inputOwnerId === null ? {} : SCREENCAST_ARMED_TILE_ATTRIBUTE)}
       data-testid={`browser-peek-tile-${node.instanceId}`}
     >
       {coarsePointer ? (
@@ -379,6 +378,9 @@ function ScreencastPeekSurface(props: {
       <input
         ref={imeInputRef}
         aria-label="Browser IME input"
+        {...(session.armedEpoch === null
+          ? {}
+          : SCREENCAST_ARMED_INPUT_ATTRIBUTE)}
         autoComplete="off"
         disabled={props.showStartPage}
         className="pointer-events-none absolute left-0 top-0 size-px opacity-0"

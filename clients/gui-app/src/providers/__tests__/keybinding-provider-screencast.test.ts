@@ -12,7 +12,7 @@ import { registerLeaderScope } from "@/lib/keybindings/leader-scope";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import {
-  SCREENCAST_ARMED_TILE_ATTRIBUTE,
+  SCREENCAST_ARMED_INPUT_ATTRIBUTE,
   useScreencastArmedStore,
 } from "@/stores/screencast-armed-store";
 import type { TabStripItem } from "@/stores/tabs/layout";
@@ -93,7 +93,9 @@ function dispatchTargetKey(
 
 /** The attribute is the store's. A hand-written name would miss a rename. */
 function markArmedTile(tile: HTMLElement): void {
-  for (const [name, value] of Object.entries(SCREENCAST_ARMED_TILE_ATTRIBUTE)) {
+  for (const [name, value] of Object.entries(
+    SCREENCAST_ARMED_INPUT_ATTRIBUTE,
+  )) {
     tile.setAttribute(name, value);
     return;
   }

@@ -25,19 +25,18 @@ interface ScreencastArmedState {
 }
 
 /**
- * Marks the armed tile's root. The app skips its own actions only for a key
- * pressed inside it, because only there does the tile forward what it does not
- * claim to the page. A key pressed anywhere else reaches no page, so the app
- * keeps it, while the tile stays armed.
+ * Marks the armed tile's page input, the hidden IME field that forwards keys
+ * to the page. The app skips its own actions only for a key pressed there,
+ * because only there does the tile send what it does not claim to the page. A
+ * key pressed anywhere else, the tile's own address field included, reaches no
+ * page, so the app keeps it, while the tile stays armed.
  */
-export const SCREENCAST_ARMED_TILE_ATTRIBUTE = {
+export const SCREENCAST_ARMED_INPUT_ATTRIBUTE = {
   "data-screencast-armed": "",
 } as const;
 
-/** Whether a key event started inside the armed streamed tile. */
-export function isInsideArmedScreencastTile(
-  target: EventTarget | null,
-): boolean {
+/** Whether a key event started in an armed tile's page input. */
+export function isInArmedScreencastInput(target: EventTarget | null): boolean {
   return (
     target instanceof Element &&
     target.closest("[data-screencast-armed]") !== null

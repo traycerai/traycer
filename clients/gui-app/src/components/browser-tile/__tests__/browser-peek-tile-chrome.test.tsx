@@ -1,5 +1,6 @@
 import "../../../../__tests__/test-browser-apis";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { createMemoryHistory } from "@tanstack/react-router";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -15,10 +16,18 @@ import {
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
+import { getDefaultBindings } from "@/lib/keybindings/actions";
+import type { KeybindingRouterSource } from "@/lib/keybindings/router-adapter";
+import { isMac } from "@/lib/keybindings/platform";
+import { KeybindingProvider } from "@/providers/keybinding-provider";
+import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import {
-  SCREENCAST_ARMED_TILE_ATTRIBUTE,
+  SCREENCAST_ARMED_INPUT_ATTRIBUTE,
   useScreencastArmedStore,
 } from "@/stores/screencast-armed-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import type { OpenSettingsModalOpts } from "@/stores/tabs/system-overlay-types";
+import type { SettingsSectionId } from "@/lib/settings-sections";
 
 const toast = vi.hoisted(() => vi.fn());
 
@@ -123,10 +132,39 @@ async function flushMacrotask(): Promise<void> {
 }
 
 function armedTileAttributeName(): string {
-  for (const name of Object.keys(SCREENCAST_ARMED_TILE_ATTRIBUTE)) {
+  for (const name of Object.keys(SCREENCAST_ARMED_INPUT_ATTRIBUTE)) {
     return name;
   }
   throw new Error("expected armed tile attribute");
+}
+
+function historyRouter(): KeybindingRouterSource {
+  const history = createMemoryHistory({ initialEntries: ["/"] });
+  const navigate: KeybindingRouterSource["navigate"] = () => Promise.resolve();
+  return {
+    get state() {
+      return { location: { pathname: history.location.pathname } };
+    },
+    history,
+    navigate,
+  };
+}
+
+function historyChord(): KeyboardEventInit {
+  if (isMac()) return { code: "KeyY", key: "y", metaKey: true, ctrlKey: false };
+  return { code: "KeyY", key: "y", metaKey: false, ctrlKey: true };
+}
+
+function dispatchChord(target: HTMLElement, init: KeyboardEventInit): void {
+  act(() => {
+    target.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      }),
+    );
+  });
 }
 
 function armPeekTile(stream: FakeStreamSession): void {
@@ -166,18 +204,21 @@ describe("BrowserPeekTile toolbar chrome", () => {
     const tile = screen.getByTestId(
       `browser-peek-tile-${PEEK_NODE.instanceId}`,
     );
+    const ime = screen.getByRole("textbox", { name: "Browser IME input" });
     const armedAttribute = armedTileAttributeName();
 
     expect(screen.queryByText("Controlling")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Release control" }),
     ).toBeNull();
+    expect(ime.hasAttribute(armedAttribute)).toBe(false);
     expect(tile.hasAttribute(armedAttribute)).toBe(false);
 
     armPeekTile(stream);
     await flushMacrotask();
 
-    expect(tile.hasAttribute(armedAttribute)).toBe(true);
+    expect(ime.hasAttribute(armedAttribute)).toBe(true);
+    expect(tile.hasAttribute(armedAttribute)).toBe(false);
     expect(screen.getByText("Controlling")).not.toBeNull();
     const release = screen.getByRole("button", { name: "Release control" });
     expect(release.textContent).toBe("Release");
@@ -189,6 +230,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
     expect(
       screen.queryByRole("button", { name: "Release control" }),
     ).toBeNull();
+    expect(ime.hasAttribute(armedAttribute)).toBe(false);
     expect(tile.hasAttribute(armedAttribute)).toBe(false);
     expect(framesOfKind(stream, "disarm")).toEqual([
       {
@@ -197,6 +239,53 @@ describe("BrowserPeekTile toolbar chrome", () => {
         armEpoch: 1,
       },
     ]);
+  });
+
+  it("fires a bound app chord from the address field and skips it from the armed IME", async () => {
+    window.localStorage.clear();
+    useKeybindingStore.setState({ bindings: getDefaultBindings() });
+    const openHistory = vi.fn();
+    setSystemTabModalApi({
+      active: null,
+      openSettings: (_opts: OpenSettingsModalOpts) => undefined,
+      openHistory,
+      close: () => undefined,
+      setSection: (_section: SettingsSectionId) => undefined,
+      promoteToTab: () => undefined,
+      isOverlayActive: () => false,
+    });
+    try {
+      renderPeekTile(
+        <KeybindingProvider router={historyRouter()}>
+          <BrowserPeekTile
+            scope={{ kind: "epic", epicId: "epic-1" }}
+            visible={hookState.visible}
+            onConvertToPip={() => {}}
+            onRequestNewTab={null}
+            onRequestCloseTab={null}
+            node={PEEK_NODE}
+            completeMeans="ended"
+          />
+        </KeybindingProvider>,
+      );
+      const stream = liveStream();
+      armPeekTile(stream);
+      await flushMacrotask();
+      expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+      expect(getDefaultBindings()["app.history.open"]).toBe("mod+y");
+
+      const chord = historyChord();
+      dispatchChord(addressInput(), chord);
+      expect(openHistory).toHaveBeenCalledTimes(1);
+
+      dispatchChord(
+        screen.getByRole("textbox", { name: "Browser IME input" }),
+        chord,
+      );
+      expect(openHistory).toHaveBeenCalledTimes(1);
+    } finally {
+      setSystemTabModalApi(null);
+    }
   });
 
   it("toasts once per unsupportedInteraction feature", () => {

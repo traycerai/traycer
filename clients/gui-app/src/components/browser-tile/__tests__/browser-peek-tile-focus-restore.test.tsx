@@ -143,12 +143,52 @@ function revokeArm(stream: FakeStreamSession): void {
   });
 }
 
+/**
+ * A blur dispatched on `window` has `target === currentTarget`. The listener
+ * treats that as the window itself losing focus. Shadowing `target` onto the
+ * global `window` makes the two differ, and the listener ignores the event.
+ */
 function blurWindow(): void {
   window.dispatchEvent(new FocusEvent("blur"));
 }
 
+/**
+ * Blink blurs the focused element before the window. That `focusout` arrives
+ * before a record exists, so it must not be what ends one. Dispatching the
+ * events leaves `document.activeElement` where it is; `element.blur()` would
+ * move it and end the record the window blur is about to take.
+ */
+function blurWindowWhileFocused(element: HTMLElement): void {
+  element.dispatchEvent(new FocusEvent("blur"));
+  element.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+  blurWindow();
+}
+
 function endRestoreWindow(): void {
   window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+}
+
+/**
+ * The address field's focus handler calls `focus()` on itself. That native
+ * move focusouts the IME, so the focusout listener would end the record even
+ * if the listener under test were gone. Holding `focus()` back leaves the
+ * record in place.
+ */
+function suppressNativeFocus(run: () => void): void {
+  const focusSpy = vi
+    .spyOn(HTMLElement.prototype, "focus")
+    .mockImplementation(() => undefined);
+  // `focusAddress` also `select()`s, and jsdom's select focuses the control
+  // without going through `HTMLElement.prototype.focus`.
+  const selectSpy = vi
+    .spyOn(HTMLInputElement.prototype, "select")
+    .mockImplementation(() => undefined);
+  try {
+    run();
+  } finally {
+    selectSpy.mockRestore();
+    focusSpy.mockRestore();
+  }
 }
 
 /**
@@ -188,6 +228,13 @@ describe("window focus restore", () => {
     input.focus();
     blurWindow();
     expect(isWindowFocusRestore(input)).toBe(true);
+
+    // A record is not "any element". Nothing here moves focus, so the record
+    // is still the input; another element is not the window handing it back.
+    const other = document.createElement("button");
+    document.body.append(other);
+    expect(isWindowFocusRestore(other)).toBe(false);
+    expect(isWindowFocusRestore(input)).toBe(true);
   });
 });
 
@@ -215,34 +262,86 @@ describe("BrowserPeekTile focus restore", () => {
     expect(armFrames(stream)).toHaveLength(1);
     expect(document.activeElement).toBe(ime);
 
-    blurWindow();
-    ime.blur();
-    ime.focus();
+    blurWindowWhileFocused(ime);
+    // Already focused, so a native `focus()` would not fire. The browser still
+    // delivers `focus` when the window returns to the same element.
+    fireEvent.focus(ime);
 
     expect(armFrames(stream)).toHaveLength(1);
     expect(claimCount()).toBe(0);
   });
 
+  it("arms when focus returns to the IME after a focusin on another element", () => {
+    const { stream, ime } = armThenRelease();
+    blurWindowWhileFocused(ime);
+    const address = screen.getByRole("textbox", { name: "Browser address" });
+    // `focusin` alone. The address handler would otherwise `focus()` itself
+    // and focusout the IME, ending the record through the other listener.
+    suppressNativeFocus(() => {
+      address.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    });
+    expect(document.activeElement).toBe(ime);
+    fireEvent.focus(ime);
+
+    expect(armFrames(stream)).toHaveLength(2);
+  });
+
+  it("arms when the recorded IME loses focus and is focused again", () => {
+    const { stream, ime } = armThenRelease();
+    blurWindowWhileFocused(ime);
+    fireEvent.focus(ime);
+    expect(armFrames(stream)).toHaveLength(1);
+
+    // jsdom's `blur()` focuses the document: `focusout` on the element, and
+    // no `focusin`. Only the focusout listener can end the record.
+    ime.blur();
+    ime.focus();
+
+    expect(armFrames(stream)).toHaveLength(2);
+  });
+
   it("arms and claims Fit on the next real focus after a pointer ends the restore", () => {
     const { stream, ime } = armThenRelease();
-    blurWindow();
-    ime.blur();
+    blurWindowWhileFocused(ime);
     // On the body, not the overlay: the tile's own pointer handler would arm
     // by itself and hide whether this press closed the restore window.
+    // Blurring the IME here would end the record through `focusout` instead.
     document.body.dispatchEvent(
       new PointerEvent("pointerdown", { bubbles: true }),
     );
-    ime.focus();
+    fireEvent.focus(ime);
 
     expect(armFrames(stream)).toHaveLength(2);
     expect(claimCount()).toBeGreaterThan(0);
   });
 
-  it("claims Fit when focus moves to the address field after the window blurred", () => {
-    const { stream } = armThenRelease();
-    blurWindow();
+  it("arms on the next real focus after a key ends the restore", () => {
+    const { stream, ime } = armThenRelease();
+    blurWindowWhileFocused(ime);
+    // On the body, not the IME. A keydown there would arm through the unarmed
+    // key path and hide whether this key closed the restore window.
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        bubbles: true,
+        key: "a",
+        code: "KeyA",
+      }),
+    );
+    fireEvent.focus(ime);
 
-    screen.getByRole("textbox", { name: "Browser address" }).focus();
+    expect(armFrames(stream)).toHaveLength(2);
+  });
+
+  it("claims Fit when focus moves to the address field after the window blurred", () => {
+    const { stream, ime } = armThenRelease();
+    blurWindowWhileFocused(ime);
+
+    // `fireEvent.focus` is a `focusin`. The address handler also calls
+    // `focus()` and `select()`; holding those back keeps the IME from being
+    // focusout as a side effect of that handler.
+    suppressNativeFocus(() => {
+      fireEvent.focus(screen.getByRole("textbox", { name: "Browser address" }));
+    });
 
     expect(claimCount()).toBeGreaterThan(0);
     expect(armFrames(stream)).toHaveLength(1);
@@ -279,11 +378,10 @@ describe("BrowserPeekTile focus restore", () => {
     expect(document.activeElement).toBe(overlay);
     expect(armFrames(stream)).toHaveLength(0);
 
-    blurWindow();
-    overlay.blur();
+    blurWindowWhileFocused(overlay);
     focusSpy.mockRestore();
     reportViewport.mockClear();
-    overlay.focus();
+    fireEvent.focus(overlay);
 
     expect(document.activeElement).toBe(overlay);
     expect(armFrames(stream)).toHaveLength(0);

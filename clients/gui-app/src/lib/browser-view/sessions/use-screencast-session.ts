@@ -28,6 +28,7 @@ import {
   toastScreencastUnsupportedInteraction,
 } from "@/components/epic-canvas/renderers/use-screencast-tile-chrome";
 import { bytesToBase64 } from "@/lib/composer/image-base64";
+import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-restore";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { isMac } from "@/lib/keybindings/platform";
@@ -634,7 +635,12 @@ export function useScreencastSession(
         if (knownViewport !== null) {
           send({ kind: "viewport", hasBinaryPayload: false, ...knownViewport });
         }
-        if (viewportRef.current?.contains(document.activeElement) === true) {
+        // A focus the window only handed back (an unlock or app switch, with
+        // the stream lost meanwhile) is not someone reaching for the tab.
+        if (
+          viewportRef.current?.contains(document.activeElement) === true &&
+          !isWindowFocusRestore(document.activeElement)
+        ) {
           send({
             kind: "arm",
             hasBinaryPayload: false,
