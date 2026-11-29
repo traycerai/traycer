@@ -37,6 +37,7 @@ import {
 } from "@traycer/protocol/host/epic/subscribe";
 import {
   ARTIFACT_SUBSCRIBE_READ_ONLY_BODY_MINOR,
+  ARTIFACT_SUBSCRIBE_SEED_COVERAGE_MINOR,
   artifactSubscribeClientFrameSchemaV10,
   artifactSubscribeOpenRequestSchemaV10,
   artifactSubscribeSeedOfferSchema,
@@ -89,11 +90,11 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // artifact kinds) and `@1.4` (anchor fields on comment thread records),
     // `epic.status.subscribe` grew `@1.1` and `@1.2` after `@1.0` shipped, and
     // `artifact.subscribe` grew `@1.1` for `bodySync`, `@1.2` for `bodyMoved`,
-    // and `@1.3` for the optional read-only body mark. All keep `@1.0` installed.
+    // `@1.3` for the optional read-only mark and `@1.4` for seed coverage.
     for (const [method, latestMinor] of [
       ["epic.state.subscribe", 6],
       ["epic.status.subscribe", 2],
-      ["artifact.subscribe", 3],
+      ["artifact.subscribe", 4],
     ] as const) {
       const majorLine = hostStreamRpcRegistry[method][1];
       expect(majorLine.latestMinor).toBe(latestMinor);
@@ -112,11 +113,11 @@ describe("registry shape: the epic lane surface installs at the versions the spl
       EPIC_STATUS_ARTIFACT_SYNC_MINOR,
     );
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(
-      ARTIFACT_SUBSCRIBE_READ_ONLY_BODY_MINOR,
+      ARTIFACT_SUBSCRIBE_SEED_COVERAGE_MINOR,
     );
   });
 
-  it("adds the optional readOnly mark to only the artifact.subscribe@1.3 doc frame", () => {
+  it("adds the optional readOnly mark in artifact.subscribe@1.3", () => {
     const unmarkedDocFrame = {
       kind: "doc",
       authorityEpoch: "epoch-1",
@@ -200,7 +201,9 @@ describe("registry shape: the epic lane surface installs at the versions the spl
       }),
     ).toThrow();
     expect(
-      hostStreamRpcRegistry["artifact.subscribe"][1].versions[3]?.contract,
+      hostStreamRpcRegistry["artifact.subscribe"][1].versions[
+        ARTIFACT_SUBSCRIBE_READ_ONLY_BODY_MINOR
+      ]?.contract,
     ).toBe(artifactSubscribeV13);
     expect(
       hostStreamRpcRegistry["artifact.subscribe"][1].versions[2]?.contract,
