@@ -15,11 +15,11 @@ import {
 } from "@/stores/task-bots/working-agents-open-store";
 
 /**
- * Above a bot's message box while agents it started are working: one line,
- * "Working with N agents", that opens a list of them between itself and the
- * box. Each row names the agent and what it is doing, opens the agent's tile
- * beside this chat, and, from a Stop shown while the row is hovered or holds
- * focus, stops it with everything it started.
+ * Above a bot's message box while it works: one line, "Working", or while
+ * agents it started work, "Working with N agents", which opens a list of them
+ * between itself and the box. Each row names the agent and what it is doing,
+ * opens the agent's tile beside this chat, and, from a Stop shown while the
+ * row is hovered or holds focus, stops it with everything it started.
  */
 export function CourierWorkingLine(props: {
   readonly epicId: string;
@@ -38,6 +38,23 @@ export function CourierWorkingLine(props: {
     openAgentTile(agent, event, sideChatPlacementForTile(viewTabId, chatId));
   };
   const count = agents.length;
+  if (count === 0) {
+    return (
+      <div className="flex flex-col pb-2" data-testid="courier-working-line">
+        <span
+          role="status"
+          className="flex w-fit items-center gap-1 px-1.5 py-0.5 text-ui-xs font-medium text-primary"
+        >
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant="typing"
+          />
+          Working
+        </span>
+      </div>
+    );
+  }
   return (
     <div
       className="flex flex-col gap-2 pb-2"

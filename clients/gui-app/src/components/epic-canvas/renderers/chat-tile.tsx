@@ -2,6 +2,7 @@ import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rp
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { CourierDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import {
   ChatGreetingHeader,
@@ -1388,6 +1389,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     () => ({ tabId: view.viewTabId, instanceId: view.node.instanceId }),
     [view.node.instanceId, view.viewTabId],
   );
+  const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
   useMarkCourierChatSeen({
     chatId: view.node.id,
     visible: view.surfaceVisible,
@@ -2086,10 +2088,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                 taskId={view.currentEpicId}
                 chatId={view.node.id}
                 sessionHostId={hostId}
-                hasMessages={courierHasMessages(
-                  view.messages,
-                  view.transcriptWindow,
-                )}
+                hasMessages={hasMessages}
                 tile={threadTile}
               />
               {/* A flex CONTAINER (not just an item): ChatSessionMessagesSurface's
@@ -2156,6 +2155,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                       </CourierWorkingContext>
                     </CourierJudgingApprovalsContext>
                   </TranscriptQueuePauseReasonSupportContext>
+                  <CourierDetailedViewToggle
+                    chatId={view.node.id}
+                    hasMessages={hasMessages}
+                  />
                   {/*
                    * SurfaceActivityProvider narrows catalog/provider query subscriptions
                    * to the one focused pane+tab. A visible split partner keeps rendering
@@ -2197,34 +2200,38 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                           <QueuedMessageStagesContext
                             value={view.lower.queueStages}
                           >
-                            <ChatLowerInteractionSurfaces
-                              epicId={view.currentEpicId}
-                              viewTabId={view.viewTabId}
-                              chatId={view.node.id}
-                              hostId={hostId}
-                              runtime={view.lower.runtime}
-                              access={view.lower.access}
-                              turn={view.lower.turn}
-                              interview={view.lower.interview}
-                              approvals={view.lower.approvals}
-                              queue={view.lower.queue}
-                              composer={view.lower.composer}
-                              todo={view.todo}
-                              restoreContext={view.restoreContext}
-                              providerFallback={view.lower.fallback}
-                              backgroundItems={view.lower.backgroundItems}
-                              backgroundStopPendingTaskIds={
-                                view.lower.backgroundStopPendingTaskIds
-                              }
-                              backgroundStopAllPending={
-                                view.lower.backgroundStopAllPending
-                              }
-                              backgroundSessionStopPending={
-                                view.lower.backgroundSessionStopPending
-                              }
-                              onBackgroundItemClick={scrollToBackgroundItem}
-                              subagentView={subagentDockView}
-                            />
+                            {/* The working line above the box reads the
+                                same "bot is working" as the conversation. */}
+                            <CourierWorkingContext value={courierWorking}>
+                              <ChatLowerInteractionSurfaces
+                                epicId={view.currentEpicId}
+                                viewTabId={view.viewTabId}
+                                chatId={view.node.id}
+                                hostId={hostId}
+                                runtime={view.lower.runtime}
+                                access={view.lower.access}
+                                turn={view.lower.turn}
+                                interview={view.lower.interview}
+                                approvals={view.lower.approvals}
+                                queue={view.lower.queue}
+                                composer={view.lower.composer}
+                                todo={view.todo}
+                                restoreContext={view.restoreContext}
+                                providerFallback={view.lower.fallback}
+                                backgroundItems={view.lower.backgroundItems}
+                                backgroundStopPendingTaskIds={
+                                  view.lower.backgroundStopPendingTaskIds
+                                }
+                                backgroundStopAllPending={
+                                  view.lower.backgroundStopAllPending
+                                }
+                                backgroundSessionStopPending={
+                                  view.lower.backgroundSessionStopPending
+                                }
+                                onBackgroundItemClick={scrollToBackgroundItem}
+                                subagentView={subagentDockView}
+                              />
+                            </CourierWorkingContext>
                           </QueuedMessageStagesContext>
                         </SurfaceActivityProvider>
                       </div>

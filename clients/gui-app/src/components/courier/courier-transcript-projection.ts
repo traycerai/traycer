@@ -311,12 +311,14 @@ function projectRow(
   const segments = row.segments.flatMap((segment) =>
     projectSegment(segment, row, decision.keptTextIds),
   );
+  // A turn with nothing to show is not drawn, running or not: the line above
+  // the message box says the bot is working.
+  if (segments.length === 0) return null;
   const runState = row.segments.some((segment) =>
     waitsOnPerson(segment, decision.judging),
   )
     ? null
     : row.runState;
-  if (segments.length === 0 && runState === null) return null;
   const unchanged =
     runState === row.runState &&
     segments.length === row.segments.length &&
