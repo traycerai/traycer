@@ -228,8 +228,9 @@ export function useSandboxSetupDecline(
       enabled: reads && auth !== null && userId !== null,
       // The offer is drawn only under Settings that said on, so a failed
       // first read must recover on its own; once it has any answer, only
-      // mount and a setup write read it again.
+      // mount, focus and a setup write read it again.
       refetchInterval: (query) => sandboxSetupReadInterval(query, () => false),
+      refetchOnWindowFocus: true,
     }),
   );
 }

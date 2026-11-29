@@ -196,20 +196,24 @@ export class SandboxSetupBuildsReadError extends Error {
   }
 }
 
+/** A 401 is an expired bearer, which the next read's fresh token clears. */
 function statusCanPass(status: number): boolean {
-  return status >= 500 || status === 429;
+  return status >= 500 || status === 401 || status === 408 || status === 429;
 }
 
 /**
  * Whether a failed setup read can pass when sent again unchanged: no answer
- * came (a network failure or an abort), or the service answered a 5xx or 429.
- * Any other answer, or one the app cannot parse, would be the same again, so
- * a setup read stops its interval on it (`sandboxSetupReadInterval`).
+ * came (a network failure or an abort), or the service answered a 401, 408,
+ * 429 or 5xx. Builds' `unauthorized` (a 401 or 403 it does not tell apart)
+ * can pass too. Any other answer, or one the app cannot parse, would be the
+ * same again, so a setup read stops its interval on it
+ * (`sandboxSetupReadInterval`).
  */
 export function sandboxSetupReadFailureCanPass(error: unknown): boolean {
   if (error instanceof SandboxSetupBuildsReadError) {
     const { failure } = error;
-    if (failure.kind === "no-response") return true;
+    if (failure.kind === "no-response" || failure.kind === "unauthorized")
+      return true;
     return failure.kind === "refused" && statusCanPass(failure.status);
   }
   if (error instanceof SandboxSetupAccountError)

@@ -2528,6 +2528,28 @@ describe("sandbox setup Settings through failed checks", () => {
     client.clear();
   });
 
+  it("shows Settings that said on again on the next poll after one poll is answered 401, with no focus and no refetch", async () => {
+    const client = appClientOnFakeTime();
+    renderSettings(client);
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+
+    // An expired bearer, as after a laptop sleep: the poll and its retry.
+    state.accountResponses.set("settings", {
+      status: 401,
+      body: { statusCode: 401 },
+    });
+    await oneFailedPoll();
+    expect(screen.getByText("Could not load setup.")).toBeTruthy();
+
+    state.accountResponses.delete("settings");
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await settle();
+    expect(screen.getByRole("heading", { name: "Setup" })).toBeTruthy();
+    expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
   it("stops polling a held builds list once a later read fails in a way that cannot pass, and reads it again on focus", async () => {
     const client = appClientOnFakeTime();
     renderSettings(client);
@@ -2552,6 +2574,33 @@ describe("sandbox setup Settings through failed checks", () => {
     await settle();
     expect(state.buildListCalls).toHaveLength(afterFailure + 1);
     expect(screen.queryByText("Could not load setup.")).toBeNull();
+    client.clear();
+  });
+
+  it("reads the setup offer's decline again on focus once a failure that cannot pass has stopped it", async () => {
+    state.fixOpenerAvailable = true;
+    state.accountResponses.set("read-decline", {
+      status: 403,
+      body: { statusCode: 403, code: "setup_not_on_team" },
+    });
+    const client = appClientOnFakeTime();
+    renderOffer(client, 4);
+    const declineReads = () =>
+      state.accountCalls.filter((call) => call.operation === "read-decline")
+        .length;
+    // The first read and its single retry, then no poll.
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(declineReads()).toBe(2);
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
+
+    state.accountResponses.set("read-decline", offerReply(4, false));
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await settle();
+    expect(declineReads()).toBe(3);
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
     client.clear();
   });
 
