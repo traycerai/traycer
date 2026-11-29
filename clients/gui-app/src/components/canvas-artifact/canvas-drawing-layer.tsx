@@ -22,7 +22,7 @@ export function CanvasDrawingLayer({
   };
   return (
     <div
-      className="absolute inset-0 cursor-crosshair touch-none"
+      className="pointer-events-auto absolute inset-0 cursor-crosshair touch-none"
       aria-label={`Draw ${tool}`}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
