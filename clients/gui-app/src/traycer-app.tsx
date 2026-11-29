@@ -1,3 +1,4 @@
+import { WindowReloadProvider } from "@/components/layout/bridges/window-reload-provider";
 import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends";
 import { ThemeEditorHost } from "@/components/settings/themes/theme-editor-host";
 import { ChatUsageDialog } from "@/components/chat/chat-usage-dialog";
@@ -231,38 +232,40 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
           <QueryClientProvider client={queryClient}>
             <ThemeProvider>
               <TooltipProvider>
-                <KeybindingProvider router={router}>
-                  <DesktopZoomController />
-                  <ReportIssueDialogHost />
-                  <Toaster />
-                  <ThemeEditorHost />
-                  <HostRuntimeProvider
-                    registry={props.registry}
-                    messengerFactory={props.messengerFactory ?? null}
-                    invalidator={null}
-                    requestId={null}
-                    remoteFetcher={props.remoteFetcher}
-                    fallback={hostRuntimeFallback}
-                  >
-                    {/* Above the error boundary and the router: an admission
+                <WindowReloadProvider>
+                  <KeybindingProvider router={router}>
+                    <DesktopZoomController />
+                    <ReportIssueDialogHost />
+                    <Toaster />
+                    <ThemeEditorHost />
+                    <HostRuntimeProvider
+                      registry={props.registry}
+                      messengerFactory={props.messengerFactory ?? null}
+                      invalidator={null}
+                      requestId={null}
+                      remoteFetcher={props.remoteFetcher}
+                      fallback={hostRuntimeFallback}
+                    >
+                      {/* Above the error boundary and the router: an admission
                         that clears a refusal is heard while the error screen
                         is up, for as long as the runtime lives. */}
-                    <DoorClearStatusRead />
-                    <HostCompatibilityProvider>
-                      <HostReadinessControllerProvider
-                        onConfigureShell={configureShell}
-                        onOpenSettings={openSettings}
-                      >
-                        <RootErrorBoundary
-                          router={router}
-                          crashTelemetry={props.runnerHost.crashTelemetry}
+                      <DoorClearStatusRead />
+                      <HostCompatibilityProvider>
+                        <HostReadinessControllerProvider
+                          onConfigureShell={configureShell}
+                          onOpenSettings={openSettings}
                         >
-                          <TraycerAuthenticatedRuntime router={router} />
-                        </RootErrorBoundary>
-                      </HostReadinessControllerProvider>
-                    </HostCompatibilityProvider>
-                  </HostRuntimeProvider>
-                </KeybindingProvider>
+                          <RootErrorBoundary
+                            router={router}
+                            crashTelemetry={props.runnerHost.crashTelemetry}
+                          >
+                            <TraycerAuthenticatedRuntime router={router} />
+                          </RootErrorBoundary>
+                        </HostReadinessControllerProvider>
+                      </HostCompatibilityProvider>
+                    </HostRuntimeProvider>
+                  </KeybindingProvider>
+                </WindowReloadProvider>
               </TooltipProvider>
             </ThemeProvider>
             {ReactQueryDevtools === null ? null : (

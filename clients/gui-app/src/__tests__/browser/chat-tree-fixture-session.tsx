@@ -111,6 +111,7 @@ export function createFixtureMessengerFactory(input: {
           epics: {},
           chats: {},
           complete: true,
+          copyDelta: null,
         }),
         "epic.getTaskContexts": () => ({ tasks: {} }),
         ...ROW_QUERY_HANDLERS,

@@ -11,6 +11,7 @@ import {
   type HostNotificationsSurface,
 } from "@traycer/protocol/host/notifications/contracts";
 import { toCanonicalJsonSchema } from "@traycer/protocol/framework/json-schema-fingerprint";
+import { FEEDBACK_DRAFTED_ENTRY } from "./notification-kind-test-fixtures";
 
 /**
  * Cross-surface conformance: for EVERY registered serving path and EVERY
@@ -330,19 +331,7 @@ const REPRESENTATIVE_ENTRIES: Readonly<
     },
   },
   "feedback.drafted": {
-    ...ENTRY_BASE,
-    kind: "feedback.drafted",
-    severity: "needs_action",
-    outcome: null,
-    resolvedAt: null,
-    payload: {
-      kind: "feedback_draft",
-      epicId: "epic-1",
-      chatId: "chat-1",
-      chatTitle: "Chat",
-      taskTitle: "Task",
-      blockId: "block-1",
-    },
+    ...FEEDBACK_DRAFTED_ENTRY,
   },
   "host.operation.finished": {
     ...ENTRY_BASE,
@@ -408,7 +397,45 @@ const SERVING_PATHS: Readonly<Record<string, ServingPath>> = {
       summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
     }),
   },
+  // Rows ride an answer from `@1.3` on (`copyDelta.rows`); the versions
+  // before it carry no entry (`ENTRYLESS_VERSIONS`).
+  "host.notifications.indicatorState": {
+    registry: "rpc",
+    embed: (entry) => ({
+      epics: {},
+      chats: {},
+      complete: true,
+      copyDelta: {
+        rows: [entry],
+        patches: [],
+        hiddenIds: [],
+        copyVersion: 1,
+      },
+    }),
+  },
 };
+
+/**
+ * The installed versions whose wire has no place for an entry, by design:
+ * an `indicatorState` answer before `@1.3` carries no rows. Its parse strips
+ * an embedded entry, so it says nothing about representability, and the
+ * matrix leaves it out - asserting it really is entry-less. Any other version
+ * without a place for an entry stays in the matrix and fails it.
+ */
+const ENTRYLESS_VERSIONS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  "host.notifications.indicatorState": ["1.0", "1.1", "1.2"],
+};
+
+function isEntrylessVersion(
+  method: string,
+  major: number,
+  minor: number,
+): boolean {
+  return (
+    Object.hasOwn(ENTRYLESS_VERSIONS, method) &&
+    ENTRYLESS_VERSIONS[method].includes(`${major}.${minor}`)
+  );
+}
 
 // ---- registry introspection --------------------------------------------- //
 
@@ -457,14 +484,16 @@ function carriesNotificationEntries(contract: unknown): boolean {
   const schemas = Object.entries(contract as Record<string, unknown>).filter(
     ([, value]) => value instanceof z.ZodType,
   );
-  return schemas.some(([, schema]) => {
-    const dump = JSON.stringify(
-      toCanonicalJsonSchema(schema as z.ZodType, { unrepresentable: "any" }),
-    );
-    return ALL_HOST_NOTIFICATION_KINDS.some((kind) =>
-      dump.includes(`"${kind}"`),
-    );
-  });
+  return schemas.some(([, schema]) =>
+    schemaCarriesNotificationEntries(schema as z.ZodType),
+  );
+}
+
+function schemaCarriesNotificationEntries(schema: z.ZodType): boolean {
+  const dump = JSON.stringify(
+    toCanonicalJsonSchema(schema, { unrepresentable: "any" }),
+  );
+  return ALL_HOST_NOTIFICATION_KINDS.some((kind) => dump.includes(`"${kind}"`));
 }
 
 function detectedEntryCarryingMethods(): string[] {
@@ -520,6 +549,13 @@ describe("notification kind ↔ surface conformance", () => {
         method,
         path,
       )) {
+        if (isEntrylessVersion(method, major, minor)) {
+          expect(
+            schemaCarriesNotificationEntries(wireSchema),
+            `${method}@${major}.${minor} is listed as entry-less but its wire carries entries`,
+          ).toBe(false);
+          continue;
+        }
         const visible = visibleHostNotificationKinds(surface, {
           major,
           minor,

@@ -8,15 +8,21 @@ import type {
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import {
+  HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR,
   hostNotificationsFeedSubscribeV15,
   hostNotificationsSubscribeClientFrameSchema,
   hostNotificationsSubscribeClientFrameSchemaV15,
-  hostNotificationsSubscribeServerFrameSchemaV19,
+  hostNotificationsSubscribeClientFrameSchemaV19,
+  hostNotificationsSubscribeServerFrameSchemaV110,
   type HostNotificationCloudEntryV28,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
-  type HostNotificationsSubscribeServerFrameV19,
-  type HostNotificationsSummaryV19,
+  type HostNotificationsCopyDeltaFrameV19,
+  type HostNotificationsCopyDeltaV19,
+  type HostNotificationsSubscribeClientFrameV15,
+  type HostNotificationsSubscribeClientFrameV19,
+  type HostNotificationsSubscribeServerFrameV110,
+  type HostNotificationsSummaryV110,
 } from "@traycer/protocol/host/notifications/contracts";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import {
@@ -29,6 +35,8 @@ import {
   type HostReconnectEngine,
 } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { compareFeedIdAscending } from "@/lib/notifications/notification-lifecycle";
+import { notificationSummaryContribution } from "@/lib/notifications/dropped-notification-kinds";
+import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-gate";
 
 export const HOST_NOTIFICATIONS_INITIAL_ATTENTION_LIMIT = 50;
 export const HOST_NOTIFICATIONS_INITIAL_RECENT_LIMIT = 50;
@@ -43,28 +51,72 @@ export const HOST_NOTIFICATIONS_INITIAL_RECENT_LIMIT = 50;
 export const HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS = 5_000;
 
 /**
- * The feed parses against the NEWEST frame union (`@1.9`), not a released one.
- * Stream versions negotiate to `min(client, host)` per method, so a GUI built
- * from this protocol tree lands on `@1.9` against a host built from it too -
- * and parsing those frames with an older schema would reject any row of a
- * kind that union added (hook removals at `@1.7`, environments at `@1.6`, secrets at
- * `@1.4`), which this store treats as connection corruption and answers with
- * a reconnect into a snapshot carrying the same row, and would strip the
- * summary's per-kind counts (`@1.9`). Against an older host the negotiated
- * version drops back, and every older minor's frames are strict subsets of
- * this union and still parse.
+ * The feed parses against the NEWEST frame union (`@1.10`), not a released
+ * one. Stream versions negotiate to `min(client, host)` per method, so a GUI
+ * built from this protocol tree lands on `@1.10` against a host built from it
+ * too - and parsing those frames with an older schema would reject any row of
+ * a kind that union added (hook removals at `@1.7`, environments at `@1.6`,
+ * secrets at `@1.4`), which this store treats as connection corruption and
+ * answers with a reconnect into a snapshot carrying the same row, and would
+ * strip the summary's per-kind counts (`@1.10`). Against an older host the
+ * negotiated version drops back, and every older minor's frames are strict
+ * subsets of this union and still parse.
  */
 export type HostNotificationFeedEntry = HostNotificationCloudEntryV28;
 
 export type HostNotificationsFeedFrame = Extract<
-  HostNotificationsSubscribeServerFrameV19,
+  HostNotificationsSubscribeServerFrameV110,
   | { readonly kind: "snapshot" }
   | { readonly kind: "partitionSnapshot" }
   | { readonly kind: "upserted" }
   | { readonly kind: "readStateChanged" }
   | { readonly kind: "removed" }
   | { readonly kind: "cleared" }
+  | { readonly kind: "copyDelta" }
 >;
+
+/**
+ * What a `copyDelta` frame leaves beside the rows (`feed.subscribe@1.9`):
+ * while the reader's cloud lane does not serve and it reported its copy's
+ * feed version, the host sends only what may differ from that copy. `byId`
+ * then holds exactly the delta's `rows` - rows the copy cannot hold, by their
+ * local wire ids - and the copy ids it hides or patches stay here. The merged
+ * set is in `host-copy-delta.ts`.
+ */
+export interface HostNotificationsCopyDelta {
+  /** Copy entry ids the copy must not show. */
+  readonly hiddenIds: ReadonlySet<string>;
+  /** Newer markers for rows the copy holds, by copy entry id. */
+  readonly patches: ReadonlyMap<
+    string,
+    { readonly readAt: number | null; readonly resolvedAt: number | null }
+  >;
+  /** The copy's feed version the delta was computed against. */
+  readonly copyVersion: number;
+}
+
+/**
+ * A wire copy delta's hides and patches as the store holds them, for the feed
+ * frame and for another host's `indicatorState` answer alike: every reader
+ * of a copy joins a delta through the one conversion.
+ */
+export function copyDeltaOfWire(
+  wire: Pick<
+    HostNotificationsCopyDeltaV19,
+    "hiddenIds" | "patches" | "copyVersion"
+  >,
+): HostNotificationsCopyDelta {
+  return {
+    hiddenIds: new Set(wire.hiddenIds),
+    patches: new Map(
+      wire.patches.map((patch) => [
+        patch.entryId,
+        { readAt: patch.readAt, resolvedAt: patch.resolvedAt },
+      ]),
+    ),
+    copyVersion: wire.copyVersion,
+  };
+}
 
 /** Request lifecycle for one paginated projection. Whether more can be
  * loaded is carried by the track's cursor (`null` = exhausted), not here. */
@@ -84,7 +136,7 @@ interface HostNotificationsState {
   readonly byId: Readonly<Record<string, HostNotificationFeedEntry>>;
   /** `null` means the exact host contribution is unknown: never derive a
    * composite count from `byId`, which is only ever a partial window. */
-  readonly summary: HostNotificationsSummaryV19 | null;
+  readonly summary: HostNotificationsSummaryV110 | null;
   readonly attentionCursor: HostNotificationsAttentionCursor | null;
   readonly recentCursor: HostNotificationsChronologicalCursor | null;
   readonly unreadRecentCursor: HostNotificationsChronologicalCursor | null;
@@ -103,6 +155,16 @@ interface HostNotificationsState {
    * (upsert/read-state/removal). Page requests capture it; a response whose
    * captured value no longer matches is discarded outright. */
   readonly liveLifecycleRevision: number;
+  /** `null` while the host serves a snapshot projection (as released): the
+   * empty partition while the lane serves, the complete origin otherwise. */
+  readonly copyDelta: HostNotificationsCopyDelta | null;
+  /**
+   * The copy version this stream last reported to a host that serves copy
+   * deltas, while saying its lane does not serve (or that the host should
+   * decide): the version a delta must carry before its rows count. `null`
+   * when nothing was reported, the lane serves, or the host is older.
+   */
+  readonly copyReport: number | null;
 
   applySnapshot: (snapshot: {
     readonly attention: {
@@ -113,12 +175,20 @@ interface HostNotificationsState {
       readonly entries: ReadonlyArray<HostNotificationFeedEntry>;
       readonly nextCursor: HostNotificationsChronologicalCursor | null;
     };
-    readonly summary: HostNotificationsSummaryV19;
+    readonly summary: HostNotificationsSummaryV110;
   }) => void;
+  /** Replaces the rows with the delta's, whole: it is sent unpaged and again
+   * on every change. */
+  applyCopyDelta: (
+    frame: Pick<
+      HostNotificationsCopyDeltaFrameV19,
+      "rows" | "patches" | "hiddenIds" | "copyVersion"
+    >,
+  ) => void;
   applyUpsertFrame: (
     entry: HostNotificationFeedEntry,
     removedIds: ReadonlyArray<string>,
-    summary: HostNotificationsSummaryV19,
+    summary: HostNotificationsSummaryV110,
   ) => void;
   applyReadStateFrame: (
     ids: ReadonlyArray<string>,
@@ -126,12 +196,12 @@ interface HostNotificationsState {
       readonly readAt: number | null;
       readonly resolvedAt: number | null;
       readonly removedIds: ReadonlyArray<string>;
-      readonly summary: HostNotificationsSummaryV19;
+      readonly summary: HostNotificationsSummaryV110;
     },
   ) => void;
   applyRemovalFrame: (
     removedIds: ReadonlyArray<string>,
-    summary: HostNotificationsSummaryV19,
+    summary: HostNotificationsSummaryV110,
   ) => void;
   markReadLocally: (
     ids: ReadonlyArray<string>,
@@ -283,6 +353,8 @@ function initialState(): Pick<
   | "connectionStatus"
   | "snapshotEpoch"
   | "liveLifecycleRevision"
+  | "copyDelta"
+  | "copyReport"
 > {
   return {
     byId: {},
@@ -297,7 +369,26 @@ function initialState(): Pick<
     connectionStatus: "connecting",
     snapshotEpoch: 0,
     liveLifecycleRevision: 0,
+    copyDelta: null,
+    copyReport: null,
   };
+}
+
+/** The summary of exactly `entries`: what a delta's rows count. */
+function summaryOfEntries(
+  entries: ReadonlyArray<HostNotificationFeedEntry>,
+): HostNotificationsSummaryV110 {
+  let unreadCount = 0;
+  let attentionCount = 0;
+  for (const entry of entries) {
+    const counted = notificationSummaryContribution(
+      entry,
+      EVERY_SEVERITY_COUNTED,
+    );
+    unreadCount += counted.unread;
+    attentionCount += counted.attention;
+  }
+  return { unreadCount, attentionCount };
 }
 
 export const useHostNotificationsStore = create<HostNotificationsState>()(
@@ -319,6 +410,28 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
         recentStatus: "idle",
         unreadRecentStatus: "idle",
         snapshotEpoch: state.snapshotEpoch + 1,
+        copyDelta: null,
+      }));
+    },
+
+    // A new snapshot epoch and a new lifecycle revision, as a snapshot: the
+    // rows are replaced whole, so no page response or optimistic write taken
+    // against the previous rows may land on these. Nothing pages: the delta
+    // is complete, so every cursor is exhausted.
+    applyCopyDelta: (frame) => {
+      set((state) => ({
+        byId: mergeById({}, frame.rows),
+        summary: summaryOfEntries(frame.rows),
+        attentionCursor: null,
+        recentCursor: null,
+        unreadRecentCursor: null,
+        unreadRecentHasLoadedOnce: true,
+        attentionStatus: "idle",
+        recentStatus: "idle",
+        unreadRecentStatus: "idle",
+        snapshotEpoch: state.snapshotEpoch + 1,
+        liveLifecycleRevision: state.liveLifecycleRevision + 1,
+        copyDelta: copyDeltaOfWire(frame),
       }));
     },
 
@@ -490,12 +603,16 @@ export const useHostNotificationsStore = create<HostNotificationsState>()(
 
 /**
  * The cloud notification lane as the host's local feed needs to hear of it:
- * whether it is delivering this client's cloud rows right now. Only a lane
- * served by a peer other than this host (the server pool) is reported - the
- * host observes its own relay.
+ * whether it is delivering this client's cloud rows right now, and the feed
+ * version of the copy this client shows.
  */
 export interface HostNotificationsCloudLane {
-  readonly serving: () => boolean;
+  /** Whether a lane served by a peer other than this host (the server pool)
+   * delivers; `null` when this host serves the lane itself and observes its
+   * own relay. */
+  readonly serving: () => boolean | null;
+  /** The shown copy's feed version (`CloudNotificationsState.copyVersion`). */
+  readonly copyVersion: () => number | null;
   readonly subscribe: (listener: () => void) => () => void;
 }
 
@@ -520,7 +637,7 @@ export function openHostNotificationsStream(
     readonly onFeedFrame: (frame: HostNotificationsFeedFrame) => void;
     readonly onPresenceChanged: (frame: HostNotificationPresenceFrame) => void;
     readonly onStreamOpened: () => void;
-    /** `null` when this host serves the cloud lane itself. */
+    /** `null` reports nothing about the cloud lane. */
     readonly cloudLane: HostNotificationsCloudLane | null;
   },
 ): () => void {
@@ -529,7 +646,7 @@ export function openHostNotificationsStream(
   let streamOpen = false;
   let lastSentPresenceKey: string | null = null;
   let lastNotifiedPresenceKey: string | null = null;
-  let lastSentCloudLaneServing: boolean | null = null;
+  let lastSentCloudLaneKey: string | null = null;
 
   // A terminal close ("closed" + fatalError) DISPOSES the transport session:
   // `requestReconnect` and wake-time `forceReconnect` are both no-ops on it,
@@ -586,9 +703,18 @@ export function openHostNotificationsStream(
 
   // Tells the host whether the cloud lane it does not run is delivering, so
   // its local view serves the empty partition exactly while that lane
-  // carries the cloud rows - and the complete one otherwise. Sent on open and
-  // on every change; a host below `@1.5` cannot parse the frame and keeps
-  // deciding on its own relay.
+  // carries the cloud rows - and otherwise, at `@1.9`, only what may differ
+  // from the copy at `copyVersion` (`copyDelta`), or the complete projection
+  // without one. A lane the host runs itself reports `serving: null` (decide
+  // by your relay) with the copy version, at `@1.9` only. Sent on open and
+  // whenever either changes; a host below `@1.9` hears `serving` alone, and
+  // one below `@1.5` cannot parse the frame and keeps deciding on its own
+  // relay.
+  // What a delta must carry before its rows count (`copyReport`).
+  const setCopyReport = (copyReport: number | null): void => {
+    if (useHostNotificationsStore.getState().copyReport === copyReport) return;
+    useHostNotificationsStore.setState({ copyReport });
+  };
   const emitCloudLanePresence = (force: boolean): void => {
     const lane = options.cloudLane;
     const session = currentSession;
@@ -602,18 +728,43 @@ export function openHostNotificationsStream(
       negotiated.major !== floor.major ||
       negotiated.minor < floor.minor
     ) {
+      setCopyReport(null);
       return;
     }
     const serving = lane.serving();
-    if (!force && serving === lastSentCloudLaneServing) return;
-    const parsed = hostNotificationsSubscribeClientFrameSchemaV15.safeParse({
-      kind: "cloudLanePresence",
-      hasBinaryPayload: false,
-      serving,
-    });
-    if (!parsed.success) return;
-    lastSentCloudLaneServing = serving;
-    session.sendClientFrame(parsed.data, null);
+    let frame:
+      | HostNotificationsSubscribeClientFrameV15
+      | HostNotificationsSubscribeClientFrameV19;
+    if (negotiated.minor >= HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR) {
+      const copyVersion = lane.copyVersion();
+      const parsed = hostNotificationsSubscribeClientFrameSchemaV19.safeParse({
+        kind: "cloudLanePresence",
+        hasBinaryPayload: false,
+        serving,
+        copyVersion,
+      });
+      if (!parsed.success) {
+        setCopyReport(null);
+        return;
+      }
+      frame = parsed.data;
+      setCopyReport(serving === true ? null : copyVersion);
+    } else {
+      setCopyReport(null);
+      // Below `@1.9` a lane this host observes itself has nothing to report.
+      if (serving === null) return;
+      const parsed = hostNotificationsSubscribeClientFrameSchemaV15.safeParse({
+        kind: "cloudLanePresence",
+        hasBinaryPayload: false,
+        serving,
+      });
+      if (!parsed.success) return;
+      frame = parsed.data;
+    }
+    const key = JSON.stringify(frame);
+    if (!force && key === lastSentCloudLaneKey) return;
+    lastSentCloudLaneKey = key;
+    session.sendClientFrame(frame, null);
   };
   const unsubscribeCloudLane =
     options.cloudLane?.subscribe(() => emitCloudLanePresence(false)) ?? null;
@@ -649,15 +800,15 @@ export function openHostNotificationsStream(
         reconnect();
         return;
       }
-      // The `@1.9` union, deliberately: zod STRIPS unknown keys and rejects
-      // unknown discriminants, so parsing through `@1.8` would drop the
-      // summary's `bySeverity`, through `@1.4` would reject the
-      // environments rows this client negotiates for, through `@1.3` the
-      // secrets rows, and through `@1.2` the
-      // `partitionSnapshot` frame too. The superset parses every minor the
-      // client can be served.
+      // The `@1.10` union, deliberately: zod STRIPS unknown keys and rejects
+      // unknown discriminants, so parsing through `@1.9` would drop the
+      // summary's `bySeverity`, through `@1.8` would reject the
+      // `copyDelta` frame, through `@1.4` the environments rows this client
+      // negotiates for, through `@1.3` the secrets rows, and through `@1.2`
+      // the `partitionSnapshot` frame too. The superset parses every minor
+      // the client can be served.
       const parsed =
-        hostNotificationsSubscribeServerFrameSchemaV19.safeParse(envelope);
+        hostNotificationsSubscribeServerFrameSchemaV110.safeParse(envelope);
       if (!parsed.success) {
         reconnect();
         return;
@@ -672,6 +823,11 @@ export function openHostNotificationsStream(
           // init can still terminate the session after `open`, and resetting
           // there would pin the reopen backoff at its floor through an
           // init-failure loop.
+          reopenScheduler.resetBackoff();
+          options.onFeedFrame(frame);
+          return;
+        case "copyDelta":
+          useHostNotificationsStore.getState().applyCopyDelta(frame);
           reopenScheduler.resetBackoff();
           options.onFeedFrame(frame);
           return;
@@ -809,7 +965,7 @@ export function selectHostNotificationUnreadRecentHasLoadedOnce(
  * `summary` field doc. Never derive this from `byId`. */
 export function selectHostNotificationSummary(
   state: HostNotificationsState,
-): HostNotificationsSummaryV19 | null {
+): HostNotificationsSummaryV110 | null {
   return state.summary;
 }
 

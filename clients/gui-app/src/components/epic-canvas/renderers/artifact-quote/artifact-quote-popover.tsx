@@ -1,12 +1,19 @@
 import {
+  observeEditorOverlay,
+  onEditorOverlayDetach,
+  useEditorOverlayAttachment,
+} from "@/editor-core/editor-overlay-scope";
+import { EditorOverlayPortal } from "@/editor-core/editor-overlay-portal";
+import type { EditorView } from "@tiptap/pm/view";
+import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 import {
   autoUpdate,
   computePosition,
@@ -67,13 +74,15 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
   const floatingRef = useRef<HTMLDivElement | null>(null);
   const [range, setRange] = useState({ from: snapshot.from, to: snapshot.to });
   const paneContainer = usePanePortalContainer();
+  const attachment = useEditorOverlayAttachment(editor);
+  const [positionedEditor, setPositionedEditor] = useState<Editor | null>(null);
 
   // Follow local and remote edits so the picker stays over the text it was
   // opened for; drop it when that text is gone - the excerpt the user froze
   // would otherwise be sent from nowhere in particular. Re-subscribed per
   // remap so the handler always maps from the range it last produced.
-  useEffect(() => {
-    const handleTransaction = (event: { transaction: Transaction }) => {
+  const handleTransaction = useEffectEvent(
+    (event: { transaction: Transaction }) => {
       if (!event.transaction.docChanged) return;
       const from = event.transaction.mapping.map(range.from, 1);
       const to = event.transaction.mapping.map(range.to, -1);
@@ -83,33 +92,51 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
       }
       if (from === range.from && to === range.to) return;
       setRange({ from, to });
-    };
-    editor.on("transaction", handleTransaction);
-    return () => {
-      editor.off("transaction", handleTransaction);
-    };
-  }, [editor, onDone, range]);
+    },
+  );
+  useEffect(
+    () =>
+      observeEditorOverlay(editor, (current) =>
+        current.on("transaction", handleTransaction),
+      ),
+    [editor],
+  );
+
+  const dismissPicker = useEffectEvent(onDone);
+  useLayoutEffect(() => onEditorOverlayDetach(editor, dismissPicker), [editor]);
 
   useLayoutEffect(() => {
     const floating = floatingRef.current;
-    if (floating === null) return;
+    if (floating === null || attachment === null) return;
     const virtualReference = {
-      getBoundingClientRect: () => coordsRectFor(editor, range.from, range.to),
+      getBoundingClientRect: () =>
+        attachment.read((view) => coordsRectFor(view, range.from, range.to)) ??
+        new DOMRect(),
     };
+    let active = true;
     const reposition = () => {
+      if (!active || attachment.read(() => true) !== true) return;
       void computePosition(virtualReference, floating, {
         placement: "bottom-start",
         middleware: [offset(4), flip(), shift({ padding: 8 })],
-      }).then(({ x, y }) => {
-        floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
-      });
+      })
+        .then(({ x, y }) => {
+          if (!active || attachment.read(() => true) !== true) return;
+          floating.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+          setPositionedEditor(editor);
+        })
+        .catch(() => undefined);
     };
     reposition();
-    return autoUpdate(virtualReference, floating, reposition);
+    const stopAutoUpdate = autoUpdate(virtualReference, floating, reposition);
+    return () => {
+      active = false;
+      stopAutoUpdate();
+    };
     // `paneContainer` is a dependency for the same reason as in the comment
     // draft: when the portal host settles, createPortal remounts the floating
     // node and `autoUpdate` has to bind to the live one.
-  }, [editor, range, paneContainer]);
+  }, [editor, attachment, range, paneContainer]);
 
   const onOpenChange = useCallback(
     (open: boolean) => {
@@ -131,22 +158,28 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
 
   if (typeof document === "undefined") return null;
 
-  return createPortal(
-    <div
-      ref={floatingRef}
-      data-slot="artifact-quote-popover"
-      data-browser-overlay="artifact-quote-popover"
-      className="absolute top-0 left-0 z-50"
+  return (
+    <EditorOverlayPortal
+      editor={editor}
+      container={paneContainer ?? document.body}
     >
-      <ArtifactQuoteTargets
-        epicId={props.epicId}
-        viewTabId={props.viewTabId}
-        onSelectChat={selectChat}
-        onSelectNewChat={selectNewChat}
-        onOpenChange={onOpenChange}
-      />
-    </div>,
-    paneContainer ?? document.body,
+      <div
+        ref={floatingRef}
+        data-slot="artifact-quote-popover"
+        data-browser-overlay="artifact-quote-popover"
+        className="absolute top-0 left-0 z-50"
+      >
+        {positionedEditor === editor ? (
+          <ArtifactQuoteTargets
+            epicId={props.epicId}
+            viewTabId={props.viewTabId}
+            onSelectChat={selectChat}
+            onSelectNewChat={selectNewChat}
+            onOpenChange={onOpenChange}
+          />
+        ) : null}
+      </div>
+    </EditorOverlayPortal>
   );
 }
 
@@ -211,16 +244,17 @@ function ArtifactQuoteTargets(props: {
  * the live selection without a real DOM ref. Falls back to the editor's box if
  * the positions are not currently paintable.
  */
-function coordsRectFor(editor: Editor, from: number, to: number): DOMRect {
+function coordsRectFor(view: EditorView, from: number, to: number): DOMRect {
+  if (view.isDestroyed) return new DOMRect();
   try {
-    const start = editor.view.coordsAtPos(from);
-    const end = editor.view.coordsAtPos(to);
+    const start = view.coordsAtPos(from);
+    const end = view.coordsAtPos(to);
     const left = Math.min(start.left, end.left);
     const right = Math.max(start.right, end.right);
     const top = Math.min(start.top, end.top);
     const bottom = Math.max(start.bottom, end.bottom);
     return new DOMRect(left, top, right - left, bottom - top);
   } catch {
-    return editor.view.dom.getBoundingClientRect();
+    return view.dom.getBoundingClientRect();
   }
 }

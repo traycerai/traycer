@@ -7,7 +7,7 @@ import { providersListResponseSchema } from "@traycer/protocol/host/provider-sch
 import { rateLimitUsageResponseSchemaV40 } from "@traycer/protocol/host/rate-limit/schemas";
 import { createResourcesStore } from "@/stores/resources/resources-store";
 import { resourcesRegistry } from "@/stores/resources/resources-registry";
-import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsIndicatorStateResponseV13 } from "@traycer/protocol/host/notifications/contracts";
 import type { HostRpcRegistry, MessengerFactory } from "@/lib/host";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
@@ -151,10 +151,11 @@ export const harnessMessengerFactory: MessengerFactory<HostRpcRegistry> = ({
         previousExit: null,
       }),
       "host.notifications.indicatorState":
-        (): HostNotificationsIndicatorStateResponse => ({
+        (): HostNotificationsIndicatorStateResponseV13 => ({
           epics: {},
           chats: {},
           complete: true,
+          copyDelta: null,
         }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
       "providers.list": () => HARNESS_PROVIDERS,

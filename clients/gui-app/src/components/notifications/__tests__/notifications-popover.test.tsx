@@ -1065,6 +1065,72 @@ describe("NotificationsPopover", () => {
     expect(screen.queryByText("You're all caught up")).toBeNull();
   });
 
+  it("shows reconnecting, not unavailable, over the rows a reconnect kept", async () => {
+    notificationFeedMode.value = "cloud";
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-cloud", null)],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+      version: 1,
+    });
+    useCloudNotificationsStore.getState().retainRowsForNewSession();
+    useCloudNotificationsStore.getState().setConnectionState("connecting");
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+
+    renderRouter(router);
+
+    expect(await screen.findByTestId("notification-entry")).toBeDefined();
+    const status = screen.getByTestId("notifications-feed-status");
+    expect(status.textContent).toContain("Reconnecting to cloud notifications");
+    expect(status.textContent).not.toContain("unavailable");
+  });
+
+  it("shows loading, not reconnecting, while a new session connects over an empty list", async () => {
+    notificationFeedMode.value = "cloud";
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      version: 1,
+    });
+    useCloudNotificationsStore.getState().retainRowsForNewSession();
+    useCloudNotificationsStore.getState().setConnectionState("connecting");
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+
+    renderRouter(router);
+
+    const status = await screen.findByTestId("notifications-feed-status");
+    expect(status.textContent).toContain("Loading notifications");
+  });
+
+  it("shows unavailable while the relay is reconnecting with nothing to show", async () => {
+    notificationFeedMode.value = "cloud";
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+
+    renderRouter(router);
+
+    const status = await screen.findByTestId("notifications-feed-status");
+    expect(status.textContent).toContain("Cloud notifications unavailable");
+    expect(screen.queryByTestId("notification-entry")).toBeNull();
+  });
+
   it("keeps the last cloud snapshot visible while showing reconnecting", async () => {
     notificationFeedMode.value = "cloud";
     useCloudNotificationsStore.getState().applySnapshot({
@@ -1683,7 +1749,43 @@ describe("NotificationsPopover", () => {
     fireEvent.click(await screen.findByTestId("notifications-clear-all"));
 
     expect(
-      screen.getByText(/except the cloud ones/, { exact: false }),
+      screen.getByText(
+        "This permanently clears every notification except the cloud ones, which stay in the list. Clear all again once the cloud feed is connected and has loaded to remove them.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("says the cloud rows a reconnect kept survive Clear all until a snapshot arrives", async () => {
+    // Without a snapshot the cloud leg has no version to name and sends
+    // nothing, whatever the connection says, and nothing queues it for later.
+    notificationFeedMode.value = "cloud";
+    bindHostClient();
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-cloud-kept", null)],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
+      version: 7,
+    });
+    useCloudNotificationsStore.getState().retainRowsForNewSession();
+    useCloudNotificationsStore.getState().setConnectionState("connected");
+    applyHostSnapshot([hostDone("entry-local", 100, null)], {
+      unreadCount: 1,
+      attentionCount: 0,
+    });
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+
+    fireEvent.click(await screen.findByTestId("notifications-clear-all"));
+
+    expect(
+      screen.getByText(
+        "This permanently clears every notification except the cloud ones, which stay in the list. Clear all again once the cloud feed is connected and has loaded to remove them.",
+      ),
     ).toBeDefined();
   });
 
@@ -1775,8 +1877,8 @@ describe("NotificationsPopover", () => {
     expect(
       screen.getByText(
         "This permanently clears every notification except the cloud ones " +
-          "and notifications retained from an unavailable host. The cloud " +
-          "feed is disconnected, so those stay in the list.",
+          "and notifications retained from an unavailable host. Those stay " +
+          "in the list.",
       ),
     ).toBeDefined();
   });
@@ -3209,11 +3311,19 @@ describe("NotificationsPopover", () => {
       version: 9,
     });
     useCloudNotificationsStore.getState().setConnectionState("reconnecting");
-    // Older than the cloud copy's newest row from this host: retention's
-    // leftover, which the list does not show.
+    // Retention's leftover in the host's opening projection. The copy's
+    // version is reported, and the delta for it carries no host row, so the
+    // list does not show it.
     applyHostSnapshot([hostDone("stale-host", 100, null)], {
       unreadCount: 1,
       attentionCount: 0,
+    });
+    useHostNotificationsStore.setState({ copyReport: 9 });
+    useHostNotificationsStore.getState().applyCopyDelta({
+      rows: [],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 9,
     });
     const captured: TargetCapture = {
       epicId: null,
@@ -3483,4 +3593,82 @@ describe("NotificationsPopover", () => {
       expect(screen.queryByText("Needs attention")).toBeNull();
     });
   });
+});
+
+describe("listed unread Mark all read gates", () => {
+  function openInvitation(id: string): () => void {
+    return openNotificationsStream(
+      reconnectEngine,
+      (callbacks) => {
+        seedEntries(callbacks, [
+          {
+            id,
+            createdAt: 10,
+            readAt: null,
+            event: {
+              kind: NOTIFICATION_EVENT_TYPES.INVITED,
+              epicId: "epic-invited",
+              actorName: "Alice",
+            },
+          },
+        ]);
+        return { applyUpdate: () => undefined, close: () => undefined };
+      },
+      null,
+    );
+  }
+
+  function renderPopover(): void {
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+  }
+
+  it.each(["local", "cloud"] as const)(
+    "enables Mark all read for only an unread invitation in %s mode",
+    async (mode) => {
+      notificationFeedMode.value = mode;
+      if (mode === "cloud") {
+        useCloudNotificationsStore.getState().applySnapshot({
+          rows: [],
+          summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+          version: 1,
+        });
+      }
+      const close = openInvitation(`invite-${mode}`);
+      renderPopover();
+
+      const buttons = await screen.findAllByTestId<HTMLButtonElement>(
+        "notifications-mark-all-read",
+      );
+      expect(buttons.every((button) => !button.disabled)).toBe(true);
+      close();
+    },
+  );
+
+  it.each(["local", "cloud"] as const)(
+    "enables Mark all read for only an unread app-local row in %s mode",
+    async (mode) => {
+      notificationFeedMode.value = mode;
+      if (mode === "cloud") {
+        useCloudNotificationsStore.getState().applySnapshot({
+          rows: [],
+          summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+          version: 1,
+        });
+      }
+      seedUnreadAppLocal(`app-local-${mode}`);
+      renderPopover();
+
+      const buttons = await screen.findAllByTestId<HTMLButtonElement>(
+        "notifications-mark-all-read",
+      );
+      expect(buttons.every((button) => !button.disabled)).toBe(true);
+    },
+  );
 });

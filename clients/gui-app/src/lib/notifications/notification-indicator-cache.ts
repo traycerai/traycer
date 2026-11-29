@@ -1,12 +1,15 @@
 import type { QueryClient, QueryFilters } from "@tanstack/react-query";
-import type { HostNotificationsEntityRef } from "@traycer/protocol/host/notifications/contracts";
-import type { HostNotificationsIndicatorStateRequest } from "@traycer/protocol/host/notifications/contracts";
+import {
+  hostNotificationsIndicatorState,
+  type HostNotificationsEntityRef,
+  type HostNotificationsIndicatorStateRequestV13,
+} from "@traycer/protocol/host/notifications/contracts";
 import { notificationsQueryKeys } from "@/lib/query-keys";
 
 export interface NotificationIndicatorReadCanceller {
   cancelActiveRead(
     method: "host.notifications.indicatorState",
-    params: HostNotificationsIndicatorStateRequest,
+    params: HostNotificationsIndicatorStateRequestV13,
   ): void;
 }
 
@@ -162,25 +165,18 @@ export function clearNotificationIndicatorCaches(
   });
 }
 
+/**
+ * The request a cached read was issued with, whole. The coordinator keys an
+ * active read by the request's every field, so a cancel names the same `home`,
+ * `chatEpicIds` and `copyVersion` the read carried, or it misses that read.
+ */
 function indicatorRequestFromQueryKey(
   queryKey: readonly unknown[],
-): HostNotificationsIndicatorStateRequest | null {
-  const request = queryKey[3];
-  if (!isRecord(request)) return null;
-  const epicIds = copyStringArray(request.epicIds);
-  const chatIds = copyStringArray(request.chatIds);
-  if (epicIds === null || chatIds === null) return null;
-  return { epicIds, chatIds };
-}
-
-function copyStringArray(value: unknown): string[] | null {
-  if (
-    !Array.isArray(value) ||
-    !value.every((entry) => typeof entry === "string")
-  ) {
-    return null;
-  }
-  return [...value];
+): HostNotificationsIndicatorStateRequestV13 | null {
+  const parsed = hostNotificationsIndicatorState.requestSchema.safeParse(
+    queryKey[3],
+  );
+  return parsed.success ? parsed.data : null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

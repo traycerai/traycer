@@ -17,6 +17,7 @@ import type {
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateRequestV11,
   HostNotificationsIndicatorStateResponse,
+  HostNotificationsIndicatorStateResponseV13,
 } from "@traycer/protocol/host/notifications/contracts";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -34,6 +35,10 @@ import {
   cloudNotificationFeedId,
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
+import {
+  __resetHostNotificationsStoreForTests,
+  useHostNotificationsStore,
+} from "@/stores/notifications/host-notifications-store";
 import {
   __resetAppLocalNotificationsStoreForTests,
   useAppLocalNotificationsStore,
@@ -184,6 +189,20 @@ function createHarness(
   return createHarnessAnswering(hostResponse, () => hostResponse);
 }
 
+/** An `@1.2`-shaped answer as an `@1.3` host gives it to a client that
+ * reports no copy. */
+function withoutCopyDelta(
+  response:
+    | HostNotificationsIndicatorStateResponse
+    | Promise<HostNotificationsIndicatorStateResponse>,
+):
+  | HostNotificationsIndicatorStateResponseV13
+  | Promise<HostNotificationsIndicatorStateResponseV13> {
+  return response instanceof Promise
+    ? response.then((settled) => ({ ...settled, copyDelta: null }))
+    : { ...response, copyDelta: null };
+}
+
 /** A harness whose host answers each request through `answer`, for a case
  * where the requests of one surface are not answered alike. */
 function createHarnessAnswering(
@@ -220,7 +239,7 @@ function createHarnessAnswering(
         "host.notifications.indicatorState": (params) => {
           requestCount.value += 1;
           requests.push(params);
-          return answer(params);
+          return withoutCopyDelta(answer(params));
         },
         "host.notifications.cloudFeed.markRead": (params) => {
           cloudMarkRead.calls.push(params.entryId);
@@ -514,6 +533,7 @@ async function expectSingleLocalIndicatorRequest(
       {
         epicIds: input.epicIds,
         chatIds: input.chatIds,
+        copyVersion: null,
         home: "local",
       },
     ]);
@@ -541,6 +561,7 @@ afterEach(() => {
   hostClientRef.current = null;
   feedMode.value = "cloud";
   useCloudNotificationsStore.getState().reset();
+  __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
@@ -1411,5 +1432,85 @@ describe("ordinary and Activity notification indicator observers over one key", 
 
     expect(aloneReads).toBe(1);
     expect(beside.hostIndicators.requestCount.value).toBe(aloneReads);
+  });
+});
+
+describe("notification host indicators while its copy delta is shown", () => {
+  it("keeps the host answer fork-only and attests a delta approval while cloud is stale", async () => {
+    const hostAnswer: HostNotificationsIndicatorStateResponse = {
+      epics: {},
+      chats: {
+        [CHAT_ID]: {
+          pendingApproval: false,
+          pendingInterview: false,
+          pendingFork: true,
+          unreadFailure: false,
+          unreadDone: false,
+          unreadCount: 0,
+        },
+      },
+      complete: true,
+    };
+    const harness = createHarness(hostAnswer);
+    applyCloudSnapshot([], 7);
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    const entry = cloudApproval({
+      entryId: "host-approval",
+      originHostId: CONNECTED_HOST_ID,
+      readAt: null,
+      resolvedAt: null,
+    }).entry;
+    useHostNotificationsStore.getState().applyCopyDelta({
+      rows: [entry],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 7,
+    });
+    useHostNotificationsStore.setState({ copyReport: 7 });
+
+    function PositiveProbe(): ReactNode {
+      const state = useNotificationIndicatorsWithFreshness({
+        hostId: null,
+        epicIds: [],
+        chatIds: [CHAT_ID],
+        enabled: true,
+      });
+      const positive =
+        state.hostPositiveIndicators.byOriginHostId?.[CONNECTED_HOST_ID]?.chats[
+          CHAT_ID
+        ];
+      return (
+        <span data-testid="host-positive">
+          {[
+            positive?.pendingFork ? "pendingFork" : "",
+            positive?.pendingApproval ? "pendingApproval" : "",
+          ]
+            .filter((flag) => flag.length > 0)
+            .join(",")}
+        </span>
+      );
+    }
+
+    renderSurface(harness, {
+      epicIds: [],
+      chatIds: [CHAT_ID],
+      children: (
+        <>
+          <IndicatorProbe entity={ENTITY} testId="chat" />
+          <PositiveProbe />
+        </>
+      ),
+    });
+
+    await waitFor(() => {
+      expect(harness.hostIndicators.requestCount.value).toBe(1);
+      expect(indicatorText("chat")).toBe("pendingFork,pendingApproval");
+      expect(indicatorText("host-positive")).toBe(
+        "pendingFork,pendingApproval",
+      );
+    });
+    expect(useCloudNotificationsStore.getState().connectionState).toBe(
+      "reconnecting",
+    );
   });
 });

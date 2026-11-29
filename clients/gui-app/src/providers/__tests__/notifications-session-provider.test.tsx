@@ -49,6 +49,7 @@ import {
   type HostNotificationsCloudFeedRow,
   type HostNotificationsCloudFeedRowV17,
   type HostNotificationsIndicatorStateResponse,
+  type HostNotificationsIndicatorStateResponseV13,
   type HostNotificationsMarkReadRequest,
   type HostNotificationsSubscribeClientFrame,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -839,7 +840,9 @@ function createHostClient(
         // coordinator releasing the read, which is exactly the effect the
         // canceller-binding case below measures.
         "host.notifications.indicatorState": () =>
-          new Promise<HostNotificationsIndicatorStateResponse>(() => undefined),
+          new Promise<HostNotificationsIndicatorStateResponseV13>(
+            () => undefined,
+          ),
       },
     }),
     findHostById: (hostId) =>
@@ -1038,7 +1041,9 @@ function createBotHostClient(
           answers.requests.push(params);
           const held = answers.held;
           answers.held = null;
-          return held ?? answers.response;
+          return held === null
+            ? { ...answers.response, copyDelta: null }
+            : held.then((response) => ({ ...response, copyDelta: null }));
         },
       },
     }),
@@ -1121,14 +1126,17 @@ function indicatorKey(
   {
     readonly epicIds: ReadonlyArray<string>;
     readonly chatIds: ReadonlyArray<string>;
+    readonly copyVersion: null;
   },
   string,
 ] {
+  // The request the hook sends, whole: an active read is released by the
+  // exact request it carries.
   return [
     "host",
     mockLocalHostEntry.hostId,
     "host.notifications.indicatorState",
-    { epicIds: [epicId], chatIds: [chatId] },
+    { epicIds: [epicId], chatIds: [chatId], copyVersion: null },
     "notifications:indicator-state:alice@example.com",
   ];
 }
@@ -1973,7 +1981,7 @@ describe("<NotificationsSessionProvider />", () => {
     });
   });
 
-  it("drops a cloud snapshot across an A to null to A binding cycle", async () => {
+  it("keeps the cloud rows, without ownership, across an A to null to A binding cycle", async () => {
     const queryClient = new QueryClient();
     const streamClient = new MockWsStreamClient();
     hostState.id = mockLocalHostEntry.hostId;
@@ -2017,9 +2025,11 @@ describe("<NotificationsSessionProvider />", () => {
     await waitFor(() => {
       const cloud = useCloudNotificationsStore.getState();
       expect(cloud.hasSnapshot).toBe(false);
-      expect(cloud.rows).toEqual({});
+      expect(Object.keys(cloud.rows)).toEqual([
+        cloudNotificationFeedId("entry-a"),
+      ]);
       expect(cloud.version).toBeNull();
-      expect(cloud.connectionState).toBe("unavailable");
+      expect(cloud.connectionState).toBe("reconnecting");
     });
 
     act(() => {
@@ -2124,13 +2134,28 @@ describe("<NotificationsSessionProvider />", () => {
     expect(showNotificationMock).not.toHaveBeenCalled();
   });
 
-  it("drops cloud ownership when the websocket client is replaced", async () => {
+  it("keeps every row, without cloud ownership, when the same host's websocket client is replaced", async () => {
     const queryClient = new QueryClient();
     const firstClient = new MockWsStreamClient();
     const replacementClient = new MockWsStreamClient();
     hostState.id = mockLocalHostEntry.hostId;
     streamState.client = firstClient;
     streamState.cloudFeedSupport = "supported";
+    useHostNotificationsStore.getState().applySnapshot({
+      attention: { entries: [], nextCursor: null },
+      recent: {
+        entries: [
+          hostEntry({
+            id: "retained-local-row",
+            epicId: "epic-local",
+            chatId: "chat-local",
+            severity: "done",
+          }),
+        ],
+        nextCursor: null,
+      },
+      summary: { unreadCount: 1, attentionCount: 0 },
+    });
 
     const view = render(
       <QueryClientProvider client={queryClient}>
@@ -2172,11 +2197,18 @@ describe("<NotificationsSessionProvider />", () => {
         "host.notifications.cloudFeed.subscribe",
         "host.notifications.feed.subscribe",
       ]);
+      // The list stays as it was until the replacement's snapshots land, and
+      // none of it is authoritative: no bulk gesture can name the old feed.
       const cloud = useCloudNotificationsStore.getState();
       expect(cloud.hasSnapshot).toBe(false);
-      expect(cloud.rows).toEqual({});
+      expect(Object.keys(cloud.rows)).toEqual([
+        cloudNotificationFeedId("entry-a"),
+      ]);
       expect(cloud.version).toBeNull();
       expect(cloud.connectionState).toBe("connecting");
+      expect(
+        useHostNotificationsStore.getState().byId["retained-local-row"],
+      ).toBeDefined();
     });
   });
 
@@ -3913,7 +3945,7 @@ describe("<NotificationsSessionProvider />", () => {
           // before the canceller was ever consulted - measuring nothing.
           const read = notificationClient.request(
             "host.notifications.indicatorState",
-            { epicIds: ["epic-a"], chatIds: ["chat-a"] },
+            { epicIds: ["epic-a"], chatIds: ["chat-a"], copyVersion: null },
           );
           void read.then(
             () => {

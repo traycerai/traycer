@@ -1,18 +1,37 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
-  HostNotificationsIndicatorStateRequestV11,
+  HostRpcError,
+  RequiredHostMethodVersion,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import type {
+  HostNotificationsCopyDeltaV19,
+  HostNotificationsIndicatorState,
+  HostNotificationsIndicatorStateRequestV13,
   HostNotificationsIndicatorStateResponse,
+  HostNotificationsIndicatorStateResponseV13,
 } from "@traycer/protocol/host/notifications/contracts";
-import { HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP } from "@traycer/protocol/host/notifications/contracts";
+import {
+  HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP,
+  HOST_NOTIFICATIONS_INDICATOR_COPY_DELTA_MINOR,
+} from "@traycer/protocol/host/notifications/contracts";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import {
+  useHostNegotiatedMethodVersion,
+  type NegotiatedMethodVersion,
+} from "@/hooks/host/use-host-negotiated-method-version";
+import { useNotificationsServingHostId } from "@/hooks/host/use-notifications-serving-host-entry";
 import { useNotificationResolveHostId } from "@/hooks/notifications/use-notification-host";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { NOTIFICATIONS_PARTITIONED_INDICATOR_STATE_MINOR } from "@/lib/notifications/notification-feed-mode";
 import { notificationsQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  selectCloudLaneServing,
+  useCloudNotificationsStore,
+} from "@/stores/notifications/cloud-notifications-store";
 
 /** No answer yet: nothing held, and not known to be the whole origin. */
 const EMPTY_INDICATOR_STATE: HostNotificationsIndicatorStateResponse = {
@@ -56,8 +75,44 @@ export interface UseHostNotificationIndicatorsArgs {
   readonly enabled: boolean;
 }
 
+/**
+ * How a host's answer stands against this client's cloud copy
+ * (`indicatorState@1.3`; `other-host-copy-delta.ts`):
+ *
+ * - `released`: the request named no copy - the copy is served, this is the
+ *   notification host (its feed stream carries the delta), the host is below
+ *   `@1.3`, or the surface is not mixed. The answer folds as released.
+ * - `awaiting`: the request named the copy's version and not every request
+ *   has answered with the delta for it yet. None of this host's rows count
+ *   until it has; its answer gives `pendingFork` alone.
+ * - `delta`: every request answered with the delta for that version, each
+ *   with the entities it asked about.
+ */
+export type HostCopyDeltaReading =
+  | { readonly kind: "released" }
+  | { readonly kind: "awaiting" }
+  | {
+      readonly kind: "delta";
+      readonly parts: ReadonlyArray<HostCopyDeltaPart>;
+    };
+
+/**
+ * One request's delta and the entities it asked about. The requests are
+ * separate reads of that host, so two of them can see it either side of a
+ * change; each part holds only for its own entities, read whole from it.
+ */
+export interface HostCopyDeltaPart {
+  readonly epicIds: ReadonlyArray<string>;
+  readonly chatIds: ReadonlyArray<string>;
+  readonly delta: HostNotificationsCopyDeltaV19;
+}
+
+const COPY_RELEASED: HostCopyDeltaReading = { kind: "released" };
+const COPY_AWAITING: HostCopyDeltaReading = { kind: "awaiting" };
+
 export interface HostNotificationIndicatorsQuery {
   readonly data: HostNotificationsIndicatorStateResponse;
+  readonly copy: HostCopyDeltaReading;
   /** Every requested chunk has returned an answer in the current query. */
   readonly hasAnswer: boolean;
   readonly isPending: boolean;
@@ -74,8 +129,14 @@ export interface HostNotificationIndicatorsQuery {
 }
 
 /** {@link HostNotificationIndicatorsQuery} minus the field this hook adds
- * around `useHostQueries`, whose `combine` only sees the query results. */
-type CombinedIndicatorResults = Omit<HostNotificationIndicatorsQuery, "hostId">;
+ * around `useHostQueries`, whose `combine` only sees the query results, plus
+ * whether every request has its own answer (`useHeldForks`). */
+type CombinedIndicatorResults = Omit<
+  HostNotificationIndicatorsQuery,
+  "hostId"
+> & {
+  readonly answered: boolean;
+};
 
 /**
  * One surface-level indicator observer. The visible ids are canonicalized and
@@ -100,15 +161,30 @@ export function useHostNotificationIndicators(
   const resolvedHostId = args.hostId ?? notificationHostId;
   const client = useHostClientForHostId(resolvedHostId);
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const copyVersion = useReportedCopyVersion({
+    client,
+    resolvedHostId,
+    home: args.home,
+  });
   const requests = useMemo(
     () =>
-      indicatorRequests(
-        args.epicIds,
-        args.chatIds,
-        args.chatEpicIds ?? {},
-        args.home,
-      ),
-    [args.epicIds, args.chatIds, args.chatEpicIds, args.home],
+      indicatorRequests({
+        epicIds: args.epicIds,
+        chatIds: args.chatIds,
+        chatEpicIds: args.chatEpicIds ?? {},
+        home: args.home,
+        copyVersion,
+      }),
+    [args.epicIds, args.chatIds, args.chatEpicIds, args.home, copyVersion],
+  );
+  const forkScope = useMemo(
+    () => forkScopeIdentity(resolvedHostId, userId, requests),
+    [resolvedHostId, userId, requests],
+  );
+  const [lastForks, setLastForks] = useState<LastForks | null>(null);
+  const held = useMemo(
+    () => (lastForks?.scope === forkScope ? heldForksOf(lastForks) : null),
+    [lastForks, forkScope],
   );
   const combined = useHostQueries<
     HostRpcRegistry,
@@ -135,16 +211,14 @@ export function useHostNotificationIndicators(
     // read pays nothing. Refusing costs the refresh, not the data: TanStack
     // keeps the last good response and retries, so the visible failure is a
     // stale dot rather than a confidently wrong one.
-    requiredHostMethodVersion: () =>
-      args.home === undefined
-        ? null
-        : {
-            method: "host.notifications.indicatorState",
-            version: {
-              major: 1,
-              minor: NOTIFICATIONS_PARTITIONED_INDICATOR_STATE_MINOR,
-            },
-          },
+    //
+    // A request naming the copy's version is held to `@1.3` the same way: a
+    // peer that came back below it would strip the version and answer for
+    // the whole origin, upgraded to `copyDelta: null`, and that answer would
+    // sit cached under the versioned request beside its siblings' deltas. The
+    // handshake's version then moves the read to a request naming none.
+    requiredHostMethodVersion: (request) =>
+      indicatorVersionFloor(request.params, args.home),
     options: {
       enabled: args.enabled && userId !== null,
       ...(args.freshnessMode === "activity"
@@ -153,10 +227,19 @@ export function useHostNotificationIndicators(
     },
     combine: (
       results: Array<
-        UseQueryResult<HostNotificationsIndicatorStateResponse, HostRpcError>
+        UseQueryResult<HostNotificationsIndicatorStateResponseV13, HostRpcError>
       >,
     ) => ({
-      data: mergeIndicatorResponses(results),
+      data: mergeIndicatorResponses(
+        results.map(
+          (result, index) =>
+            result.data ?? heldForkAnswer(held, requests[index]),
+        ),
+      ),
+      copy: combinedCopyReading(results, requests, copyVersion),
+      answered:
+        results.length > 0 &&
+        results.every((result) => result.data !== undefined),
       hasAnswer:
         results.length > 0 &&
         results.every(
@@ -174,24 +257,241 @@ export function useHostNotificationIndicators(
       },
     }),
   });
+  // Recorded while rendering, React's pattern for state that follows a
+  // render's own values: it changes only when an answer's open forks do, and
+  // the re-render it schedules reads no other request's answer than this one.
+  const answeredForks = combined.answered
+    ? openForksSignature(combined.data)
+    : null;
+  if (
+    answeredForks !== null &&
+    (lastForks?.scope !== forkScope || lastForks.signature !== answeredForks)
+  ) {
+    setLastForks({ scope: forkScope, signature: answeredForks });
+  }
   return useMemo(
-    () => ({ ...combined, hostId: resolvedHostId }),
+    () => ({
+      data: combined.data,
+      copy: combined.copy,
+      hasAnswer: combined.hasAnswer,
+      isPending: combined.isPending,
+      isFetching: combined.isFetching,
+      error: combined.error,
+      refetch: combined.refetch,
+      hostId: resolvedHostId,
+    }),
     [combined, resolvedHostId],
   );
 }
 
-export function indicatorRequests(
-  epicIds: ReadonlyArray<string>,
-  chatIds: ReadonlyArray<string>,
-  chatEpicIds: Readonly<Record<string, string>>,
+/**
+ * The open forks of the last answer every request gave, for the same host,
+ * user and entities. A request that has no answer of its own yet - the copy's
+ * version moved, or the lane began or stopped serving, so the request names
+ * a different version - keeps showing them: fork truth is on that host's
+ * notice board, not in the copy, and nothing else stands in for it while the
+ * host is slow or unreachable. Only `pendingFork` is held; every other flag,
+ * and any delta, waits for the new answer.
+ */
+interface LastForks {
+  readonly scope: string;
+  /** `openForksSignature` of that answer. */
+  readonly signature: string;
+}
+
+interface HeldForks {
+  readonly epicIds: ReadonlySet<string>;
+  readonly chatIds: ReadonlySet<string>;
+}
+
+/** The host, user and requested entities, without the copy's version. */
+function forkScopeIdentity(
+  hostId: string | null,
+  userId: string | null,
+  requests: ReadonlyArray<HostNotificationsIndicatorStateRequestV13>,
+): string {
+  return JSON.stringify([
+    hostId,
+    userId,
+    requests.map((request) => [
+      request.epicIds,
+      request.chatIds,
+      request.home ?? null,
+      request.chatEpicIds ?? null,
+    ]),
+  ]);
+}
+
+/** The ids an answer shows an open fork on, as a comparable string. */
+function openForksSignature(
+  data: HostNotificationsIndicatorStateResponse,
+): string {
+  return JSON.stringify([openForkIds(data.epics), openForkIds(data.chats)]);
+}
+
+function heldForksOf(last: LastForks): HeldForks {
+  const [epicIds, chatIds] = JSON.parse(last.signature) as [
+    ReadonlyArray<string>,
+    ReadonlyArray<string>,
+  ];
+  return { epicIds: new Set(epicIds), chatIds: new Set(chatIds) };
+}
+
+function openForkIds(
+  records: HostNotificationsIndicatorStateResponse["epics"],
+): ReadonlyArray<string> {
+  return Object.entries(records)
+    .filter(([, state]) => state.pendingFork)
+    .map(([id]) => id)
+    .sort((left, right) => left.localeCompare(right));
+}
+
+const HELD_FORK_STATE: HostNotificationsIndicatorState = {
+  pendingApproval: false,
+  pendingInterview: false,
+  pendingFork: true,
+  unreadFailure: false,
+  unreadDone: false,
+  unreadCount: null,
+};
+
+/** One request's stand-in answer from `held`: its entities' open forks, and
+ * not known to be the whole origin. */
+function heldForkAnswer(
+  held: HeldForks | null,
+  request: HostNotificationsIndicatorStateRequestV13 | undefined,
+): HostNotificationsIndicatorStateResponse | undefined {
+  if (held === null || request === undefined) return undefined;
+  return {
+    epics: heldForkRecords(request.epicIds, held.epicIds),
+    chats: heldForkRecords(request.chatIds, held.chatIds),
+    complete: null,
+  };
+}
+
+function heldForkRecords(
+  ids: ReadonlyArray<string>,
+  openForks: ReadonlySet<string>,
+): HostNotificationsIndicatorStateResponse["epics"] {
+  return Object.fromEntries(
+    ids.filter((id) => openForks.has(id)).map((id) => [id, HELD_FORK_STATE]),
+  );
+}
+
+/** `@1.1` for a selected request, `@1.3` for one naming the copy's version. */
+function indicatorVersionFloor(
+  params: HostNotificationsIndicatorStateRequestV13,
   home: "local" | undefined,
-): ReadonlyArray<HostNotificationsIndicatorStateRequestV11> {
+): RequiredHostMethodVersion | null {
+  if (params.copyVersion !== null) {
+    return {
+      method: "host.notifications.indicatorState",
+      version: {
+        major: 1,
+        minor: HOST_NOTIFICATIONS_INDICATOR_COPY_DELTA_MINOR,
+      },
+    };
+  }
+  if (home === undefined) return null;
+  return {
+    method: "host.notifications.indicatorState",
+    version: {
+      major: 1,
+      minor: NOTIFICATIONS_PARTITIONED_INDICATOR_STATE_MINOR,
+    },
+  };
+}
+
+/**
+ * The copy version a read of `resolvedHostId` reports (`indicatorState@1.3`):
+ * the cloud copy's feed version while that copy is not served
+ * (`selectCloudLaneServing`), to a host other than the notification host
+ * that negotiated `@1.3`, from a mixed-mode surface. `null` otherwise, and
+ * the host answers as released.
+ *
+ * The notification host is left out because its feed stream already carries
+ * the delta (`cloudLanePresence.copyVersion`), and its answer then gives
+ * `pendingFork` alone. A host whose negotiation is not known yet is asked
+ * without one, and is asked again with one once its handshake records
+ * `@1.3`.
+ */
+function useReportedCopyVersion(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly resolvedHostId: string | null;
+  readonly home: "local" | undefined;
+}): number | null {
+  const servingHostId = useNotificationsServingHostId();
+  const negotiated = useHostNegotiatedMethodVersion(
+    input.client,
+    "host.notifications.indicatorState",
+  );
+  const staleCopyVersion = useCloudNotificationsStore((state) =>
+    selectCloudLaneServing(state) ? null : state.copyVersion,
+  );
+  const reports =
+    input.home === "local" &&
+    input.resolvedHostId !== null &&
+    input.resolvedHostId !== servingHostId &&
+    offersCopyDelta(negotiated);
+  return reports ? staleCopyVersion : null;
+}
+
+function offersCopyDelta(version: NegotiatedMethodVersion): boolean {
+  if (version === null || version === false) return false;
+  return (
+    version.major === 1 &&
+    version.minor >= HOST_NOTIFICATIONS_INDICATOR_COPY_DELTA_MINOR
+  );
+}
+
+/** Every request answered for `copyVersion`: their deltas, each with its
+ * own request's entities. */
+function combinedCopyReading(
+  results: ReadonlyArray<
+    UseQueryResult<HostNotificationsIndicatorStateResponseV13, HostRpcError>
+  >,
+  requests: ReadonlyArray<HostNotificationsIndicatorStateRequestV13>,
+  copyVersion: number | null,
+): HostCopyDeltaReading {
+  if (copyVersion === null || results.length === 0) return COPY_RELEASED;
+  const parts: HostCopyDeltaPart[] = [];
+  for (const [index, result] of results.entries()) {
+    // No answer, or one without the delta for this version, is not an
+    // answer for it. A request naming a version reaches only a `@1.3` peer
+    // (`indicatorVersionFloor`), which always answers it with a delta.
+    const delta = result.data?.copyDelta ?? null;
+    const request = requests.at(index);
+    if (
+      delta === null ||
+      delta.copyVersion !== copyVersion ||
+      request === undefined
+    ) {
+      return COPY_AWAITING;
+    }
+    parts.push({ epicIds: request.epicIds, chatIds: request.chatIds, delta });
+  }
+  return { kind: "delta", parts };
+}
+
+export function indicatorRequests({
+  epicIds,
+  chatIds,
+  chatEpicIds,
+  home,
+  copyVersion,
+}: {
+  readonly epicIds: ReadonlyArray<string>;
+  readonly chatIds: ReadonlyArray<string>;
+  readonly chatEpicIds: Readonly<Record<string, string>>;
+  readonly home: "local" | undefined;
+  readonly copyVersion: number | null;
+}): ReadonlyArray<HostNotificationsIndicatorStateRequestV13> {
   const epicChunks = chunkIds(epicIds);
   const chatChunks = chunkIds(chatIds);
   const request = (
     epicChunk: ReadonlyArray<string> | undefined,
     chatChunk: ReadonlyArray<string> | undefined,
-  ): HostNotificationsIndicatorStateRequestV11 => {
+  ): HostNotificationsIndicatorStateRequestV13 => {
     const chatIdsForRequest = [...(chatChunk ?? [])];
     const chatEpicIdsForRequest = Object.fromEntries(
       chatIdsForRequest.flatMap((chatId) => {
@@ -207,6 +507,7 @@ export function indicatorRequests(
     return {
       epicIds: [...(epicChunk ?? [])],
       chatIds: chatIdsForRequest,
+      copyVersion,
       ...(home === undefined ? {} : { home }),
       ...(Object.keys(chatEpicIdsForRequest).length === 0
         ? {}
@@ -247,16 +548,12 @@ function chunkIds(
 }
 
 function mergeIndicatorResponses(
-  results: ReadonlyArray<
-    UseQueryResult<HostNotificationsIndicatorStateResponse, HostRpcError>
-  >,
+  answers: ReadonlyArray<HostNotificationsIndicatorStateResponse | undefined>,
 ): HostNotificationsIndicatorStateResponse {
-  const responses = results
-    .map((result) => result.data)
-    .filter(
-      (response): response is HostNotificationsIndicatorStateResponse =>
-        response !== undefined,
-    );
+  const responses = answers.filter(
+    (response): response is HostNotificationsIndicatorStateResponse =>
+      response !== undefined,
+  );
   if (responses.length === 0) return EMPTY_INDICATOR_STATE;
   return {
     epics: responses.reduce(
@@ -269,7 +566,7 @@ function mergeIndicatorResponses(
         mergeEntityIndicatorStates(combined, response.chats),
       EMPTY_INDICATOR_STATE.chats,
     ),
-    complete: combinedCompleteness(results),
+    complete: combinedCompleteness(answers),
   };
 }
 
@@ -278,12 +575,10 @@ function mergeIndicatorResponses(
  * known zeros. A partition among them makes them a partition, and otherwise
  * it is unknown. */
 function combinedCompleteness(
-  results: ReadonlyArray<
-    UseQueryResult<HostNotificationsIndicatorStateResponse, HostRpcError>
-  >,
+  answers: ReadonlyArray<HostNotificationsIndicatorStateResponse | undefined>,
 ): boolean | null {
-  if (results.some((result) => result.data?.complete === false)) return false;
-  if (results.every((result) => result.data?.complete === true)) return true;
+  if (answers.some((answer) => answer?.complete === false)) return false;
+  if (answers.every((answer) => answer?.complete === true)) return true;
   return null;
 }
 

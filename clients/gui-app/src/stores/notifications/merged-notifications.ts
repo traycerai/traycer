@@ -64,8 +64,18 @@ import {
 import {
   cloudNotificationFeedId,
   useCloudNotificationsStore,
-  type CloudNotificationsState,
 } from "@/stores/notifications/cloud-notifications-store";
+import {
+  appliedCopyDeltaOf,
+  copyRowUnderDelta,
+  entriesContribution,
+  hostRowsInMergedSet,
+  hostPlaneReadingOf,
+  mergedCopyDeltaContribution,
+  useNotificationHostPlane,
+  type NotificationContribution,
+  type NotificationHostPlane,
+} from "@/stores/notifications/host-copy-delta";
 import { requestCloudEntityRead } from "@/lib/notifications/cloud-entity-read-driver";
 import { noteNotificationFeedConfirmedWrite } from "@/lib/view-replica/notification-feed-replica";
 import {
@@ -85,15 +95,13 @@ import {
   useNotificationUnreadCount,
   useNotificationsStore,
 } from "@/stores/notifications/notifications-store";
-import {
-  isUnreadGlobalAttention,
-  severityForGlobalEvent,
-} from "@/lib/notifications/global-notification-severity";
+import { severityForGlobalEvent } from "@/lib/notifications/global-notification-severity";
 import {
   EVERY_SEVERITY_COUNTED,
-  useCountedNotificationSeverities,
+  notificationCountsTowardUnread,
   type CountedNotificationSeverities,
-} from "@/stores/notifications/counted-notification-severities-store";
+} from "@/lib/notifications/notification-count-gate";
+import { useCountedNotificationSeverities } from "@/stores/notifications/counted-notification-severities-store";
 import {
   formatHostNotificationPresentation,
   isBotConversationAttention,
@@ -106,7 +114,6 @@ import {
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
   type HostNotificationsCloudFeedRowV18,
-  type HostNotificationsCloudFeedSummary,
   type HostNotificationsCloudFeedEntryRequest,
   type HostNotificationsEntityRef,
   HOST_NOTIFICATIONS_HOME_ORDER,
@@ -117,10 +124,7 @@ import {
   secretsNotificationDetail,
   type SecretsNotificationDetail,
 } from "@/lib/notifications/secrets-notification-detail";
-import {
-  isDroppedNotification,
-  notificationSummaryContribution,
-} from "@/lib/notifications/dropped-notification-kinds";
+import { isDroppedNotification } from "@/lib/notifications/dropped-notification-kinds";
 
 export type MergedNotificationSource =
   | "host"
@@ -334,8 +338,7 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
   const globalEntries = useNotificationEntries();
   const hostById = useHostNotificationsStore((state) => state.byId);
   const appLocalById = useAppLocalNotificationsStore((state) => state.byId);
-  const cloudRows = useCloudNotificationsStore((state) => state.rows);
-  const keepCloudModeHostEntry = useCloudModeHostEntryFilter();
+  const plane = useNotificationHostPlane();
   return useMemo(() => {
     const globalEntriesById = new Map(
       globalEntries.map((entry) => [entry.id, entry]),
@@ -351,20 +354,22 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
       // compared, and nothing here reads them. App-local failure rows and
       // global notices are this machine's client-side state - no host or
       // cloud feed can reproduce them - so they ride in the local lane beside
-      // the host rows `useCloudModeHostEntryFilter` keeps.
+      // the host rows. The copy and the host plane are one row set
+      // (`host-copy-delta.ts`): the copy under the host's delta, plus the
+      // host rows that set takes.
       const rows: MergedNotificationRow[] = [
         ...hostIds
           .filter(
             (id) =>
               isShownHostEntry(hostById[id]) &&
-              keepCloudModeHostEntry(hostById[id]),
+              hostRowsInMergedSet(plane.reading),
           )
           .map((id) =>
             rowFromHostEntryForOrigin(hostById[id], notificationHostId),
           ),
         ...appLocalIds.map((id) => rowFromAppLocalEntry(appLocalById[id])),
         ...orderedGlobalEntries.map((entry) => rowFromGlobalEntry(entry)),
-        ...Object.values(cloudRows)
+        ...Object.values(plane.copyRows)
           .filter(
             (row): row is HostNotificationsCloudFeedRowV18 => row !== undefined,
           )
@@ -388,7 +393,7 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
     return rows;
   }, [
     feedMode,
-    cloudRows,
+    plane,
     hostIds,
     hostById,
     appLocalIds,
@@ -396,7 +401,6 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
     globalIds,
     globalEntries,
     notificationHostId,
-    keepCloudModeHostEntry,
   ]);
 }
 
@@ -563,10 +567,10 @@ function rowFromLocalFeedId(input: {
   readonly hostOriginId: string | null;
 }): MergedNotificationRow | null {
   // Mode gates ONCE, at the top: every local-plane source renders in both
-  // real modes now - host rows as the host plane the list keeps
-  // (`useCloudModeHostEntryFilter` in cloud mode), app-local and global rows
-  // because no host or cloud feed can reproduce them - so the only mode with
-  // nothing to say is upgrade-required.
+  // real modes now - host rows as the host plane beside the cloud copy in
+  // cloud mode, app-local and global rows because no host or cloud feed can
+  // reproduce them - so the only mode with nothing to say is
+  // upgrade-required.
   if (input.feedMode === "upgrade-required") return null;
   switch (input.parsed.source) {
     case "host":
@@ -608,72 +612,130 @@ function isShownHostEntry(entry: HostNotificationFeedEntry): boolean {
 }
 
 /**
- * Which host-plane entries a cloud-mode surface lists and counts. While the
- * HOST's own cloud lane serves the person it serves an empty partition; while
- * that lane does not, it serves its complete origin projection
- * (`traycer-host/src/domain/notifications/AGENTS.md`, "Mode and fallback"):
- * rows the painted cloud copy already holds, rows the cloud's retention has
- * since removed, and rows made after the cloud copy was taken. Only the last
- * are news. This client's own lane says nothing about the host's (a pool
- * build reads the cloud from the pool), so the rule is the same whether or
- * not it delivers.
+ * What the host plane and the cloud copy add to a cloud-mode count, from the
+ * one row set the list shows (`host-copy-delta.ts`).
  *
- * With cloud rows painted, a host entry is kept only when the cloud rows do
- * not hold it and it is newer than anything the cloud copy can know, on a
- * host's clock, never this client's: newer than the newest cloud row from
- * the same host, or, with none, than the newest cloud row from any origin.
- * Retention removes the oldest insertions first, so every row it removed is
- * older than the rows it kept. With no cloud row at all there is no bound:
- * retention trims only above its cap, so no host row can be one it removed.
- * With nothing from the cloud painted, the host plane is the whole feed.
+ * The copy part is the copy's summary moved by every row the accepted delta
+ * hides or patches (none while the reading is not `delta`). The host part
+ * follows how the host plane reads:
+ *
+ * - `delta`: every listed host row - the delta's rows, which the copy cannot
+ *   hold;
+ * - `awaiting`: nothing - the previous frame's rows are not the delta's;
+ * - `released` (an older host, or nothing reported): the host summary, as
+ *   released. A disconnect nulls it while its rows stay listed, so the listed
+ *   rows are counted from the entries then.
  */
-function cloudModeHostEntryFilter(input: {
-  readonly cloudPainted: boolean;
-  readonly cloudRows: CloudNotificationsState["rows"];
-  readonly servingHostId: string | null;
-}): (entry: HostNotificationFeedEntry) => boolean {
-  if (!input.cloudPainted) return () => true;
-  let newestFromServingHost: number | null = null;
-  let newestFromAnyOrigin: number | null = null;
-  for (const row of Object.values(input.cloudRows)) {
-    if (row === undefined) continue;
-    const at = row.entry.updatedAt;
-    if (newestFromAnyOrigin === null || at > newestFromAnyOrigin) {
-      newestFromAnyOrigin = at;
-    }
-    if (
-      row.originHostId === input.servingHostId &&
-      (newestFromServingHost === null || at > newestFromServingHost)
-    ) {
-      newestFromServingHost = at;
-    }
+function cloudModeContribution(input: {
+  readonly cloudSummary: NotificationContribution | null;
+  readonly cloudRows: NotificationHostPlane["copyRows"];
+  readonly plane: NotificationHostPlane;
+  readonly hostSummary: NotificationContribution | null;
+  readonly counted: CountedNotificationSeverities;
+}): NotificationContribution {
+  const { plane, counted } = input;
+  const hostEntries = Object.values(plane.hostById);
+  const listed = (entry: HostNotificationFeedEntry): boolean =>
+    isShownHostEntry(entry) && hostRowsInMergedSet(plane.reading);
+  const copy = mergedCopyDeltaContribution({
+    copyRows: input.cloudRows,
+    copyBase: input.cloudSummary ?? { unread: 0, attention: 0 },
+    delta: plane.appliedDelta,
+    deltaEntries: [],
+    keep: () => true,
+    counted,
+  });
+  if (plane.reading !== "released" || input.hostSummary === null) {
+    const host = entriesContribution(hostEntries, listed, counted);
+    return {
+      unread: copy.unread + host.unread,
+      attention: copy.attention + host.attention,
+    };
   }
-  const bound = newestFromServingHost ?? newestFromAnyOrigin;
-  const { cloudRows } = input;
-  return (entry) =>
-    cloudRows[cloudNotificationFeedId(entry.id)] === undefined &&
-    (bound === null || entry.updatedAt > bound);
+  return {
+    unread: copy.unread + input.hostSummary.unread,
+    attention: copy.attention + input.hostSummary.attention,
+  };
 }
 
-function useCloudModeHostEntryFilter(): (
-  entry: HostNotificationFeedEntry,
-) => boolean {
-  const servingHostId = useNotificationResolveHostId();
-  // "Painted" on main: the store holds a summary, from a snapshot or a
-  // replica seed.
-  const cloudPainted = useCloudNotificationsStore(
-    (state) => state.summary !== null,
-  );
+/** `cloudModeContribution` among the kinds `counted` admits. */
+function useCloudModeContribution(
+  counted: CountedNotificationSeverities,
+): NotificationContribution {
+  const cloudSummary = useCloudNotificationsStore((state) => state.summary);
   const cloudRows = useCloudNotificationsStore((state) => state.rows);
+  const plane = useNotificationHostPlane();
+  const hostSummary = useShownHostNotificationSummary(counted);
   return useMemo(
-    () => cloudModeHostEntryFilter({ cloudPainted, cloudRows, servingHostId }),
-    [cloudPainted, cloudRows, servingHostId],
+    () =>
+      cloudModeContribution({
+        cloudSummary:
+          cloudSummary === null
+            ? null
+            : {
+                unread: cloudSummary.unreadCount,
+                attention: cloudSummary.attentionCount,
+              },
+        cloudRows,
+        plane,
+        hostSummary,
+        counted,
+      }),
+    [cloudSummary, cloudRows, plane, hostSummary, counted],
   );
 }
 
-interface NotificationCounts {
-  readonly unread: number;
-  readonly attention: number;
+/** Unread rows the list shows, by source. */
+export interface ListedNotificationUnreadCounts {
+  readonly cloud: number;
+  readonly host: number;
+  readonly appLocal: number;
+  readonly global: number;
+}
+
+/**
+ * The unread rows the merged list shows, by source: what Mark all can act
+ * on. Not a count - it takes every listed unread row, invitations and
+ * app-local rows included, which the count gate leaves out
+ * (`notificationCountsTowardUnread`), so Mark all stays enabled beside any
+ * unread row.
+ */
+export function useListedNotificationUnreadCounts(): ListedNotificationUnreadCounts {
+  const rows = useMergedNotificationRows();
+  return useMemo(() => {
+    const counts = { cloud: 0, host: 0, appLocal: 0, global: 0 };
+    for (const row of rows) {
+      if (row.readAt !== null) continue;
+      switch (row.source) {
+        case "cloud":
+          counts.cloud += 1;
+          break;
+        case "host":
+          counts.host += 1;
+          break;
+        case "app-local":
+          counts.appLocal += 1;
+          break;
+        case "global":
+          counts.global += 1;
+          break;
+      }
+    }
+    return counts;
+  }, [rows]);
+}
+
+/** What the host summary counts for held rows the merged list drops, among
+ * the kinds `counted` admits. */
+function droppedHostSummaryContribution(
+  hostById: Readonly<Record<string, HostNotificationFeedEntry>>,
+  counted: CountedNotificationSeverities,
+): NotificationContribution {
+  return entriesContribution(
+    Object.values(hostById),
+    (entry) => isDroppedNotification(entry, null),
+    counted,
+  );
 }
 
 const HOST_NOTIFICATION_SEVERITIES: ReadonlyArray<HostNotificationSeverity> = [
@@ -688,105 +750,28 @@ function narrowsSeverities(counted: CountedNotificationSeverities): boolean {
   return HOST_NOTIFICATION_SEVERITIES.some((severity) => !counted[severity]);
 }
 
-/** What the shown host entries `keep` admits add to a count, among the kinds
- * `counted` admits. */
-function listedHostContribution(
-  hostById: Readonly<Record<string, HostNotificationFeedEntry>>,
-  keep: (entry: HostNotificationFeedEntry) => boolean,
+/** How many of the Notifications room's unread entries the count gate admits
+ * among the kinds `counted` admits. Only an invitation is attention-grade, and
+ * the gate never admits one, so the room lights a quiet dot at most. */
+function useCountedRoomUnreadCount(
   counted: CountedNotificationSeverities,
-): NotificationCounts {
-  let unread = 0;
-  let attention = 0;
-  for (const entry of Object.values(hostById)) {
-    if (!isShownHostEntry(entry) || !keep(entry)) continue;
-    if (!counted[entry.severity]) continue;
-    const contribution = notificationSummaryContribution(entry);
-    unread += contribution.unread;
-    attention += contribution.attention;
-  }
-  return { unread, attention };
-}
-
-/**
- * What the host plane adds to a cloud-mode count: the shown entries
- * `useCloudModeHostEntryFilter` keeps whose kind `counted` admits, counted
- * from the entries themselves so the count is the list. The host summary
- * covers the whole origin projection, and a disconnect nulls it while the rows
- * stay listed.
- */
-function useCloudModeHostContribution(
-  counted: CountedNotificationSeverities,
-): NotificationCounts {
-  const keep = useCloudModeHostEntryFilter();
-  const hostById = useHostNotificationsStore((state) => state.byId);
-  return useMemo(
-    () => listedHostContribution(hostById, keep, counted),
-    [hostById, keep, counted],
-  );
-}
-
-/** The unread host rows a cloud-mode list shows: the Mark-all gate's host leg. */
-export function useCloudModeHostNotificationUnreadCount(): number {
-  return useCloudModeHostContribution(EVERY_SEVERITY_COUNTED).unread;
-}
-
-/** What the host summary counts for held rows the merged list drops, among
- * the kinds `counted` admits. */
-function droppedHostSummaryContribution(
-  hostById: Readonly<Record<string, HostNotificationFeedEntry>>,
-  counted: CountedNotificationSeverities,
-): NotificationCounts {
-  let unread = 0;
-  let attention = 0;
-  for (const entry of Object.values(hostById)) {
-    if (!isDroppedNotification(entry, null)) continue;
-    if (!counted[entry.severity]) continue;
-    const contribution = notificationSummaryContribution(entry);
-    unread += contribution.unread;
-    attention += contribution.attention;
-  }
-  return { unread, attention };
-}
-
-/**
- * The cloud summary less the held rows whose kind `counted` leaves out. The
- * summary also counts unread entries this client keeps no row for (kinds it
- * cannot render); having no severity to read, they stay counted.
- */
-function countedCloudSummary(
-  summary: HostNotificationsCloudFeedSummary,
-  rows: CloudNotificationsState["rows"],
-  counted: CountedNotificationSeverities,
-): NotificationCounts {
-  let unread = summary.unreadCount;
-  let attention = summary.attentionCount;
-  if (narrowsSeverities(counted)) {
-    for (const row of Object.values(rows)) {
-      if (row === undefined || counted[row.entry.severity]) continue;
-      const contribution = notificationSummaryContribution(row.entry);
-      unread -= contribution.unread;
-      attention -= contribution.attention;
-    }
-  }
-  return { unread: Math.max(0, unread), attention: Math.max(0, attention) };
-}
-
-/** The Notifications room's unread rows whose kind `counted` admits, and the
- * invitations among them. */
-function useCountedGlobalContribution(
-  counted: CountedNotificationSeverities,
-): NotificationCounts {
+): number {
   const entries = useNotificationEntries();
   return useMemo(() => {
     let unread = 0;
-    let attention = 0;
     for (const entry of entries) {
       if (entry.readAt !== null) continue;
-      if (!counted[severityForGlobalEvent(entry.event)]) continue;
+      if (
+        !notificationCountsTowardUnread(
+          { plane: "room", event: entry.event },
+          counted,
+        )
+      ) {
+        continue;
+      }
       unread += 1;
-      if (isUnreadGlobalAttention(entry)) attention += 1;
     }
-    return { unread, attention };
+    return unread;
   }, [entries, counted]);
 }
 
@@ -823,7 +808,22 @@ export function useMergedNotificationRow(
   const globalEntry = useNotificationEntryById(
     parsed?.source === "global" ? parsed.sourceId : "",
   );
-  const cloudRow = useCloudNotificationsStore((state) => state.rows[feedId]);
+  const copyRow = useCloudNotificationsStore((state) => state.rows[feedId]);
+  // Under the accepted copy delta: the row as `useMergedNotificationRows`
+  // lists it, hidden or with patched markers.
+  const currentCopyVersion = useCloudNotificationsStore(
+    (state) => state.copyVersion,
+  );
+  const copyDelta = useHostNotificationsStore((state) =>
+    appliedCopyDeltaOf(state, currentCopyVersion),
+  );
+  const cloudRow = useMemo(
+    () =>
+      copyRow === undefined
+        ? undefined
+        : (copyRowUnderDelta(copyRow, copyDelta) ?? undefined),
+    [copyRow, copyDelta],
+  );
   if (parsed === null) return null;
   if (parsed.source === "cloud") {
     return rowFromCloudFeedId({ feedMode, cloudRow });
@@ -846,12 +846,12 @@ export function useMergedNotificationRow(
  * host.
  *
  * With a kind switched off, it is the summary's counts for the kinds
- * `counted` admits. A host too old to count by kind gives its totals, every
- * kind included.
+ * `counted` admits (`bySeverity`). A host whose summary has no per-kind
+ * counts gives its totals, every kind included.
  */
 function useShownHostNotificationSummary(
   counted: CountedNotificationSeverities,
-): NotificationCounts | null {
+): NotificationContribution | null {
   const rawHostSummary = useHostNotificationsStore(
     selectHostNotificationSummary,
   );
@@ -891,28 +891,27 @@ function useShownHostNotificationSummary(
  * The unread count every surface shows. App-local rows are listed but never
  * counted: they are one device's own state, which no other device and no
  * closed-phone count can see, and the count is the same number everywhere.
- * Every kind counts here, whatever Settings → Alerts switches off: this is
- * the list's count, behind Mark all read.
+ * Every kind counts here, whatever Settings → Alerts switches off: it is the
+ * list's count, behind Mark all read.
  */
 export function useMergedNotificationUnreadCount(): number {
   const feedMode = useNotificationFeedMode();
   const hostSummary = useShownHostNotificationSummary(EVERY_SEVERITY_COUNTED);
   const hostById = useHostNotificationsStore((state) => state.byId);
-  const cloudHost = useCloudModeHostContribution(EVERY_SEVERITY_COUNTED);
+  const cloudMode = useCloudModeContribution(EVERY_SEVERITY_COUNTED);
   const globalUnread = useNotificationUnreadCount();
-  const cloudSummary = useCloudNotificationsStore((state) => state.summary);
-  // Every count is the rows listed: with nothing from the cloud painted the
-  // filter keeps every shown host row, and a disconnect that nulls the host
-  // summary leaves its rows listed, so they are counted from the entries.
+  // A disconnect that nulls the host summary leaves its rows listed, so they
+  // are counted from the entries.
   const listedHostUnread = useMemo(
     () =>
-      listedHostContribution(hostById, () => true, EVERY_SEVERITY_COUNTED)
-        .unread,
+      entriesContribution(
+        Object.values(hostById),
+        isShownHostEntry,
+        EVERY_SEVERITY_COUNTED,
+      ).unread,
     [hostById],
   );
-  if (feedMode === "cloud") {
-    return (cloudSummary?.unreadCount ?? 0) + cloudHost.unread + globalUnread;
-  }
+  if (feedMode === "cloud") return cloudMode.unread + globalUnread;
   if (feedMode === "upgrade-required") return 0;
   return (hostSummary?.unread ?? listedHostUnread) + globalUnread;
 }
@@ -931,11 +930,10 @@ export type NotificationBellState =
  * present a stale/understated count as exact" invariant.
  *
  * Attention is the count of what needs the person: the serving feed's
- * summary (in cloud mode, plus the host rows the cloud copy cannot hold yet,
- * `useCloudModeHostContribution`) and the Notifications room's unread
- * invitations (`severityForGlobalEvent`) - a task shared with them that
- * nothing else announces. App-local rows are listed but not counted. Every
- * other collaboration row is unread activity, the quiet dot.
+ * summary (in cloud mode, the cloud copy and the host plane as one row set,
+ * `cloudModeContribution`). Invitations and app-local rows are listed but not
+ * counted (`notificationCountsTowardUnread`). Every other collaboration row is
+ * unread activity, the quiet dot.
  *
  * `unknown` RENDERS DISTINGUISHABLY from `clear` - `s5-parity-gaps` gap 3,
  * and `s5-status-truthfulness`'s class rule.
@@ -954,35 +952,33 @@ export type NotificationBellState =
  * rather than by suppressing the state.
  *
  * Only the kinds switched on in Settings → Alerts on this device count
- * (`useCountedNotificationSeverities`), in every contribution; a row of a kind
- * that is off is still listed, unread, and lights nothing. A bot's answer
- * follows the switch of its own severity.
+ * (`useCountedNotificationSeverities`), in every term: a row of a kind that
+ * is off is still listed, unread, and lights nothing. A bot's answer follows
+ * the switch of its own severity.
  */
 export function useNotificationBellState(): NotificationBellState {
   const feedMode = useNotificationFeedMode();
   const counted = useCountedNotificationSeverities();
   // The cloud store's summary already leaves the dropped kinds out.
   const hostSummary = useShownHostNotificationSummary(counted);
-  const cloudHost = useCloudModeHostContribution(counted);
-  const global = useCountedGlobalContribution(counted);
+  const cloudMode = useCloudModeContribution(counted);
+  const roomUnread = useCountedRoomUnreadCount(counted);
   const cloudSummary = useCloudNotificationsStore((state) => state.summary);
-  const cloudRows = useCloudNotificationsStore((state) => state.rows);
   if (feedMode === "cloud") {
     if (cloudSummary === null) return { kind: "unknown" };
-    const cloud = countedCloudSummary(cloudSummary, cloudRows, counted);
-    const attention = cloud.attention + cloudHost.attention + global.attention;
-    if (attention > 0) {
-      return { kind: "attention", count: attention };
+    if (cloudMode.attention > 0) {
+      return { kind: "attention", count: cloudMode.attention };
     }
-    return cloud.unread + cloudHost.unread + global.unread > 0
+    return cloudMode.unread + roomUnread > 0
       ? { kind: "quietDot" }
       : { kind: "clear" };
   }
   if (feedMode === "upgrade-required") return { kind: "clear" };
   if (hostSummary === null) return { kind: "unknown" };
-  const attention = hostSummary.attention + global.attention;
-  if (attention > 0) return { kind: "attention", count: attention };
-  return hostSummary.unread + global.unread > 0
+  if (hostSummary.attention > 0) {
+    return { kind: "attention", count: hostSummary.attention };
+  }
+  return hostSummary.unread + roomUnread > 0
     ? { kind: "quietDot" }
     : { kind: "clear" };
 }
@@ -1024,16 +1020,23 @@ export function useNotificationCenterHostState(): NotificationCenterHostState {
   const feedMode = useNotificationFeedMode();
   const localSummary = useHostNotificationsStore(selectHostNotificationSummary);
   const cloudSummary = useCloudNotificationsStore((state) => state.summary);
+  const currentCopyVersion = useCloudNotificationsStore(
+    (state) => state.copyVersion,
+  );
+  const awaitingCopyDelta = useHostNotificationsStore(
+    (state) => hostPlaneReadingOf(state, currentCopyVersion) === "awaiting",
+  );
   // In cloud mode the host plane can still add rows the cloud copy cannot
-  // hold yet, so a null in either lane makes the unified center partial
-  // rather than pretending the other lane is complete truth.
+  // hold yet, so a null in either lane - or a host plane whose delta for the
+  // reported copy has not arrived - makes the unified center partial rather
+  // than pretending the other lane is complete truth.
   const summary = feedMode === "cloud" ? cloudSummary : localSummary;
   return {
     hostLabel: hostEntry?.label ?? null,
     isPartial:
       notificationHostId === null ||
       summary === null ||
-      (feedMode === "cloud" && localSummary === null),
+      (feedMode === "cloud" && (localSummary === null || awaitingCopyDelta)),
   };
 }
 

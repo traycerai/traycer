@@ -1,21 +1,11 @@
 import { create } from "zustand";
-import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/contracts";
+import {
+  EVERY_SEVERITY_COUNTED,
+  type CountedNotificationSeverities,
+} from "@/lib/notifications/notification-count-gate";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-
-/** Per kind of notification: whether its unread rows light the bell. */
-export type CountedNotificationSeverities = Readonly<
-  Record<HostNotificationSeverity, boolean>
->;
-
-/** Every kind counts: the unread count and the Mark-all gate, which follow
- * the list rather than the switches. */
-export const EVERY_SEVERITY_COUNTED: CountedNotificationSeverities = {
-  needs_action: true,
-  failure: true,
-  done: true,
-  info: true,
-};
 
 /**
  * The phone's Push switches, as `usePushSeveritySwitches` draws them, for the
@@ -39,6 +29,13 @@ export function useCountedNotificationSeverities(): CountedNotificationSeveritie
   const hasPush = (useRunnerHostOrNull()?.pushPermission ?? null) !== null;
   const notify = useSettingsStore((state) => state.notificationNotify);
   const pushDelivers = usePushCountedSeveritiesStore((state) => state.delivers);
+  const pushUserId = usePushCountedSeveritiesStore((state) => state.userId);
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   if (!hasPush) return notify;
-  return pushDelivers ?? EVERY_SEVERITY_COUNTED;
+  // Another account's set is not this account's answer, even in the commit
+  // before the reader clears it.
+  if (pushDelivers === null || pushUserId !== userId) {
+    return EVERY_SEVERITY_COUNTED;
+  }
+  return pushDelivers;
 }

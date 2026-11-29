@@ -28,7 +28,7 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   HostNotificationEntryV23,
-  HostNotificationsSummaryV19,
+  HostNotificationsSummaryV110,
 } from "@traycer/protocol/host/notifications/contracts";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -502,7 +502,7 @@ describe("SideStripNavRows", () => {
             failure: { unread: 0, attention: 0 },
             done: { unread: 0, attention: 0 },
           },
-        } satisfies HostNotificationsSummaryV19,
+        } satisfies HostNotificationsSummaryV110,
       });
     });
     renderStrip("left");
@@ -534,7 +534,7 @@ describe("SideStripNavRows", () => {
             failure: { unread: 0, attention: 0 },
             done: { unread: 0, attention: 0 },
           },
-        } satisfies HostNotificationsSummaryV19,
+        } satisfies HostNotificationsSummaryV110,
       });
     });
     renderStrip("left");

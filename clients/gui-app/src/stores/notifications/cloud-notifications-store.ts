@@ -15,6 +15,7 @@ import {
   isDroppedNotification,
   notificationSummaryContribution,
 } from "@/lib/notifications/dropped-notification-kinds";
+import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-gate";
 import { countsTowardEntityUnread } from "@/lib/notifications/unread-count";
 import {
   isReopenableHostStreamClose,
@@ -45,10 +46,28 @@ export interface CloudNotificationsState {
   /** The cloud's per-user change sequence, as of the last snapshot. This is
    * what a bulk mutation names as the feed the user was looking at. */
   readonly version: number | null;
+  /**
+   * The feed version of the copy these rows are, whatever painted them: a
+   * live snapshot's `version`, or the `sourceGeneration` a replica seed was
+   * stored with. `null` while no copy is shown or its version is unknown.
+   * Rows kept for a new relay session keep it: they are still that copy.
+   * The host's local feed hears it (`cloudLanePresence.copyVersion`) so that,
+   * while this lane does not serve, it sends only what may differ from this
+   * copy (`copyDelta`). Unlike `version` it is never what a bulk mutation names.
+   */
+  readonly copyVersion: number | null;
   /** A cloud feed is authoritative only after this session has received a
    * complete snapshot. Until then an in-progress retry must not masquerade as
    * a usable feed. */
   readonly hasSnapshot: boolean;
+  /**
+   * Where the painted `rows` and `summary` came from. `live` rows were a
+   * relay snapshot, this session's or one before a reconnect kept them;
+   * `replica` rows were seeded from the replica tier. A replica seed never
+   * overwrites live rows, which are at least as new, and revoking the seed
+   * drops only rows it painted.
+   */
+  readonly paintedFrom: "none" | "replica" | "live";
   /** Increments whenever ownership changes, so a late command from an old
    * host/session cannot change the replacement session's presentation. */
   readonly sessionEpoch: number;
@@ -86,15 +105,18 @@ export interface CloudNotificationsState {
    * snapshot. A no-op once a snapshot landed. It leaves `hasSnapshot` false
    * and `version` null, so the seeded rows are never authoritative: no bulk
    * mutation names them, they raise no arrival, and the first snapshot
-   * replaces them wholesale.
+   * replaces them wholesale. `sourceGeneration` is the feed version the page
+   * was stored with, and becomes `copyVersion`.
    */
   seedFromReplica(input: {
     readonly accountId: string;
     readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV18>;
     readonly summary: HostNotificationsCloudFeedSummary;
+    readonly sourceGeneration: number | null;
   }): void;
-  /** The replica no longer admits its page: drop the rows it seeded. A live
-   * snapshot, once held, is the feed's own and stays. */
+  /** The replica no longer admits its page: drop the rows it seeded, and the
+   * copy version with them. A live snapshot, once held, is the feed's own
+   * and stays. */
   revokeReplicaSeed(): void;
   /** Optimistic set-once marker application. A later authoritative snapshot
    * reconciles the row, but the common successful mutation never waits on a
@@ -116,6 +138,13 @@ export interface CloudNotificationsState {
    * row that is gone has nothing left to converge on. */
   clearEntityReadRetries(entryIds: ReadonlyArray<string>): void;
   setConnectionState(state: CloudNotificationsConnectionState): void;
+  /**
+   * Starts a new relay session for the same account and keeps the painted rows
+   * until its first snapshot replaces them. The rows stop being authoritative,
+   * exactly as `reset` leaves them, so no bulk mutation names them and the
+   * next snapshot raises no arrivals.
+   */
+  retainRowsForNewSession(): void;
   reset(): void;
 }
 
@@ -222,7 +251,10 @@ function rowKey(
 
 /** The relay summary's `attentionCount` predicate (the seam's `needsAttention`). */
 function isUnreadAttention(row: HostNotificationsCloudFeedRowV18): boolean {
-  return notificationSummaryContribution(row.entry).attention === 1;
+  return (
+    notificationSummaryContribution(row.entry, EVERY_SEVERITY_COUNTED)
+      .attention === 1
+  );
 }
 
 function isDroppedCloudRow(row: HostNotificationsCloudFeedRowV18): boolean {
@@ -245,7 +277,10 @@ function keptCloudFeed(input: {
       rows.push(row);
       continue;
     }
-    const counted = notificationSummaryContribution(row.entry);
+    const counted = notificationSummaryContribution(
+      row.entry,
+      EVERY_SEVERITY_COUNTED,
+    );
     totalCount -= 1;
     unreadCount -= counted.unread;
     attentionCount -= counted.attention;
@@ -273,8 +308,10 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     rows: {},
     summary: null,
     version: null,
+    copyVersion: null,
     connectionState: "unavailable",
     hasSnapshot: false,
+    paintedFrom: "none",
     sessionEpoch: 0,
     accountId: null,
     entityReadSucceeded: new Set<string>(),
@@ -301,8 +338,10 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           rows,
           summary: kept.summary,
           version: input.version,
+          copyVersion: input.version,
           connectionState: "connected",
           hasSnapshot: true,
+          paintedFrom: "live",
         };
       });
       return arrivals;
@@ -310,7 +349,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     seedFromReplica: (input) => {
       set((state) => {
         if (
-          state.hasSnapshot ||
+          state.paintedFrom === "live" ||
           (state.accountId !== null && state.accountId !== input.accountId)
         )
           return state;
@@ -322,15 +361,16 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           accountId: input.accountId,
           rows,
           summary: kept.summary,
+          copyVersion: input.sourceGeneration,
+          paintedFrom: "replica",
         };
       });
     },
     revokeReplicaSeed: () => {
       set((state) =>
-        state.hasSnapshot ||
-        (state.summary === null && Object.keys(state.rows).length === 0)
-          ? state
-          : { rows: {}, summary: null },
+        state.paintedFrom === "replica"
+          ? { rows: {}, summary: null, copyVersion: null, paintedFrom: "none" }
+          : state,
       );
     },
     markReadLocally: (entryId, readAt) =>
@@ -435,20 +475,26 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         for (const entryId of entryIds) delete retries[entryId];
         return { entityReadRetries: retries };
       }),
-    setConnectionState: (connectionState) =>
+    setConnectionState: (connectionState) => set({ connectionState }),
+    retainRowsForNewSession: () => {
       set((state) => ({
-        connectionState:
-          connectionState === "reconnecting" && !state.hasSnapshot
-            ? "unavailable"
-            : connectionState,
-      })),
+        version: null,
+        connectionState: "reconnecting",
+        hasSnapshot: false,
+        sessionEpoch: state.sessionEpoch + 1,
+        entityReadSucceeded: new Set<string>(),
+        entityReadRetries: {},
+      }));
+    },
     reset: () => {
       set((state) => ({
         rows: {},
         summary: null,
         version: null,
+        copyVersion: null,
         connectionState: "unavailable",
         hasSnapshot: false,
+        paintedFrom: "none",
         sessionEpoch: state.sessionEpoch + 1,
         accountId: null,
         // View-consumption bookkeeping is relay-session scoped, like every
