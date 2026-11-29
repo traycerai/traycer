@@ -87,8 +87,21 @@ export function TaskPanelArtifactsTab(props: {
       <PanelGroupHeading
         label="Artifacts"
         count={entries.length}
-        add={null}
-        end={<TaskArtifactsActions epicId={props.epicId} tabId={tabId} />}
+        add={
+          tabId === null ? null : (
+            <TreePanelActions
+              epicId={props.epicId}
+              tabId={tabId}
+              panelId="artifacts"
+              addLabel="Add artifact"
+              menuTestId="task-panel-add-artifact-menu"
+              triggerTestId="task-panel-add-artifact"
+              itemTestId={(type) => `task-panel-add-artifact-${type}`}
+              excludeTypes={ARTIFACT_PANEL_EXCLUDED_TYPES}
+            />
+          )
+        }
+        end={<TaskArtifactsMoreMenu epicId={props.epicId} />}
       />
       {entries.length === 0 ? (
         <PanelEmpty
@@ -121,68 +134,51 @@ export function TaskPanelArtifactsTab(props: {
   );
 }
 
-/** Adding an artifact, the deleted ones, and clearing what is unread. */
-function TaskArtifactsActions(props: {
-  readonly epicId: string;
-  readonly tabId: string | null;
-}): ReactNode {
-  const { epicId, tabId } = props;
+/** The deleted artifacts, and clearing what is unread. */
+function TaskArtifactsMoreMenu(props: { readonly epicId: string }): ReactNode {
+  const { epicId } = props;
   const unread = useUnreadArtifactReadTargets(epicId);
   const markRead = useArtifactReadStateStore((state) => state.markRead);
   const placement = useColumnOverlayPlacement("row");
   return (
-    <>
-      {tabId === null ? null : (
-        <TreePanelActions
-          epicId={epicId}
-          tabId={tabId}
-          panelId="artifacts"
-          addLabel="Add artifact"
-          menuTestId="task-panel-add-artifact-menu"
-          triggerTestId="task-panel-add-artifact"
-          itemTestId={(type) => `task-panel-add-artifact-${type}`}
-          excludeTypes={ARTIFACT_PANEL_EXCLUDED_TYPES}
-        />
-      )}
-      <DropdownMenu>
-        <TooltipWrapper
-          label="More artifact actions"
-          side="bottom"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="muted"
-              size="icon-sm"
-              aria-label="More artifact actions"
-              data-testid="task-panel-artifacts-more"
-            >
-              <MoreHorizontal />
-            </Button>
-          </DropdownMenuTrigger>
-        </TooltipWrapper>
-        <DropdownMenuContent
-          side={placement?.side ?? "bottom"}
-          align={placement?.align ?? "end"}
-          sideOffset={8}
-        >
-          <DeletedArtifactsOpenMenuItem epicId={epicId} />
-          <DropdownMenuItem
-            disabled={unread.length === 0}
-            onSelect={() => {
-              for (const artifact of unread) {
-                markRead(epicId, artifact.id, artifact.updatedAt);
-              }
-            }}
+    <DropdownMenu>
+      <TooltipWrapper
+        label="More artifact actions"
+        side="bottom"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="muted"
+            size="icon-sm"
+            aria-label="More artifact actions"
+            data-testid="task-panel-artifacts-more"
           >
-            <CheckCheck className="size-4" />
-            Mark all as read
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </>
+            <MoreHorizontal />
+          </Button>
+        </DropdownMenuTrigger>
+      </TooltipWrapper>
+      <DropdownMenuContent
+        side={placement?.side ?? "bottom"}
+        align={placement?.align ?? "end"}
+        sideOffset={8}
+      >
+        <DeletedArtifactsOpenMenuItem epicId={epicId} />
+        <DropdownMenuItem
+          disabled={unread.length === 0}
+          onSelect={() => {
+            for (const artifact of unread) {
+              markRead(epicId, artifact.id, artifact.updatedAt);
+            }
+          }}
+        >
+          <CheckCheck className="size-4" />
+          Mark all as read
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

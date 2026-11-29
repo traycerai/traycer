@@ -272,6 +272,7 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   BrowsersPanelActions,
+  BrowsersPanelAdd,
   BrowsersPanelBody,
 } from "@/components/epic-canvas/sidebar/epic-browser-sidebar";
 import {
@@ -509,13 +510,16 @@ export interface LeftPanelHeaderSlotProps extends LeftPanelSlotProps {
 
 export interface LeftPanelDefinition extends LeftPanelMetadataDefinition {
   readonly Body: ComponentType<LeftPanelSlotProps>;
+  /** The header's add control, which a heading puts right after its title. */
+  readonly Add: ComponentType<LeftPanelHeaderSlotProps> | null;
+  /** The header's other controls, at its far end. */
   readonly Actions: ComponentType<LeftPanelHeaderSlotProps> | null;
   readonly Subtitle: ComponentType<LeftPanelSlotProps> | null;
 }
 
 type LeftPanelSlots = Pick<
   LeftPanelDefinition,
-  "Body" | "Actions" | "Subtitle"
+  "Body" | "Add" | "Actions" | "Subtitle"
 >;
 
 interface LeftPanelModeSlots {
@@ -527,6 +531,7 @@ const emptyLoadingSlots = (
   Body: ComponentType<LeftPanelSlotProps>,
 ): LeftPanelSlots => ({
   Body,
+  Add: null,
   Actions: null,
   Subtitle: null,
 });
@@ -535,6 +540,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   chats: {
     live: {
       Body: ChatsPanelBody,
+      Add: null,
       Actions: ChatsPanelActions,
       Subtitle: null,
     },
@@ -543,7 +549,8 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   terminals: {
     live: {
       Body: TerminalsPanelBody,
-      Actions: TerminalsPanelActions,
+      Add: TerminalsPanelActions,
+      Actions: null,
       Subtitle: null,
     },
     loading: emptyLoadingSlots(TerminalsLoadingPanelBody),
@@ -551,6 +558,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   browsers: {
     live: {
       Body: BrowsersPanelBody,
+      Add: BrowsersPanelAdd,
       Actions: BrowsersPanelActions,
       Subtitle: null,
     },
@@ -559,7 +567,8 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   simulators: {
     live: {
       Body: SimulatorsPanelBody,
-      Actions: SimulatorsPanelActions,
+      Add: SimulatorsPanelActions,
+      Actions: null,
       Subtitle: null,
     },
     loading: emptyLoadingSlots(GenericLoadingPanelBody),
@@ -567,6 +576,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   artifacts: {
     live: {
       Body: ArtifactsPanelBody,
+      Add: null,
       Actions: ArtifactsPanelActions,
       Subtitle: null,
     },
@@ -575,6 +585,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   "git-diff": {
     live: {
       Body: GitDiffPanelBody,
+      Add: null,
       Actions: GitDiffPanelActions,
       Subtitle: null,
     },
@@ -583,6 +594,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   "pull-requests": {
     live: {
       Body: PrPanelBody,
+      Add: null,
       Actions: null,
       Subtitle: null,
     },
@@ -591,6 +603,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   "file-tree": {
     live: {
       Body: FileTreePanelBody,
+      Add: null,
       Actions: null,
       Subtitle: null,
     },
@@ -599,6 +612,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   sharing: {
     live: {
       Body: SharingPanelBody,
+      Add: null,
       Actions: null,
       Subtitle: null,
     },
@@ -607,6 +621,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   comments: {
     live: {
       Body: CommentsPanelBody,
+      Add: null,
       Actions: CommentsPanelActions,
       Subtitle: CommentsPanelSubtitle,
     },

@@ -39,6 +39,7 @@ import {
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   BrowsersPanelActions,
+  BrowsersPanelAdd,
   BrowsersPanelBody,
 } from "@/components/epic-canvas/sidebar/epic-browser-sidebar";
 import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
@@ -1023,6 +1024,7 @@ describe("BrowsersPanelBody", () => {
     render(
       wrapper(
         <>
+          <BrowsersPanelAdd epicId="epic-1" tabId="view-tab-1" />
           <BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />
           <BrowsersPanelBody epicId="epic-1" tabId="view-tab-1" />
         </>,
@@ -1618,9 +1620,7 @@ describe("BrowsersPanelActions", () => {
       (hostId: string, run: (state: BrowserSessionsState) => Promise<void>) =>
         run({ ...sessionsState.value, hostId }),
     );
-    render(
-      wrapper(<BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />),
-    );
+    render(wrapper(<BrowsersPanelAdd epicId="epic-1" tabId="view-tab-1" />));
 
     await user.click(screen.getByRole("button", { name: "Add browser" }));
     await user.click(screen.getByRole("menuitem", { name: /Work Mac/ }));
@@ -1644,9 +1644,7 @@ describe("BrowsersPanelActions", () => {
 
   it("suggests the task's device first in the picker", async () => {
     const user = userEvent.setup();
-    render(
-      wrapper(<BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />),
-    );
+    render(wrapper(<BrowsersPanelAdd epicId="epic-1" tabId="view-tab-1" />));
 
     await user.click(screen.getByRole("button", { name: "Add browser" }));
 

@@ -50,6 +50,20 @@ import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 export const BROWSERS_PANEL_ID = "browsers";
 const FOLLOW_TASK_HOST_VALUE = "browser-follow-task-host";
 
+/** The Browsers header's add control. */
+export function BrowsersPanelAdd(props: LeftPanelSlotProps) {
+  return (
+    <BrowserCreatePicker
+      epicId={props.epicId}
+      tabId={props.tabId}
+      onOpened={null}
+      testId="epic-browsers-panel-add"
+      trigger="icon"
+    />
+  );
+}
+
+/** The Browsers header's other controls: search, and the filter. */
 export function BrowsersPanelActions(props: LeftPanelSlotProps) {
   const searchOpen = usePanelHeaderSearchOpen(props.tabId, BROWSERS_PANEL_ID);
   const openSearch = usePanelHeaderSearchStore((state) => state.openSearch);
@@ -71,13 +85,6 @@ export function BrowsersPanelActions(props: LeftPanelSlotProps) {
           <Search className="size-4" aria-hidden />
         </Button>
       )}
-      <BrowserCreatePicker
-        epicId={props.epicId}
-        tabId={props.tabId}
-        onOpened={null}
-        testId="epic-browsers-panel-add"
-        trigger="icon"
-      />
       <BrowserOfflineFilter
         epicId={props.epicId}
         tabId={props.tabId}

@@ -55,7 +55,11 @@ export function TaskPanelSection(props: {
           <PanelGroupHeading
             label={props.label ?? panel.title}
             count={null}
-            add={null}
+            add={
+              panel.Add === null ? null : (
+                <panel.Add epicId={epicId} tabId={tabId} mode="normal" />
+              )
+            }
             end={
               panel.Actions === null ? null : (
                 <panel.Actions epicId={epicId} tabId={tabId} mode="normal" />
