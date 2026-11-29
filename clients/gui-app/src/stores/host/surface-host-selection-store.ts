@@ -101,6 +101,15 @@ export function landingDraftOwnSurfaceKey(draftId: string): string {
   return `${LANDING_DRAFT_OWN_SURFACE_PREFIX}${draftId}`;
 }
 
+/** The draft a {@link landingDraftOwnSurfaceKey} names, or `null` for any other key. */
+export function landingDraftIdOfOwnSurfaceKey(
+  surfaceKey: string,
+): string | null {
+  return surfaceKey.startsWith(LANDING_DRAFT_OWN_SURFACE_PREFIX)
+    ? surfaceKey.slice(LANDING_DRAFT_OWN_SURFACE_PREFIX.length)
+    : null;
+}
+
 /**
  * The pin a sandbox handed to a staging surface is written to. A stage under
  * a landing draft's own key ({@link landingDraftOwnSurfaceKey}) is a setup

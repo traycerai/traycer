@@ -5,13 +5,16 @@ import {
   MutationObserver as QueryMutationObserver,
   type QueryClient,
 } from "@tanstack/react-query";
-import type {
-  SandboxControlFailure,
-  SandboxWakeOutcome,
-  SandboxCreateFetchResult,
+import {
+  SANDBOX_VERB_FETCH_TIMEOUT_MS,
+  type SandboxControlFailure,
+  type SandboxLifecycleVerbFetchResult,
+  type SandboxWakeOutcome,
+  type SandboxCreateFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
+  SANDBOX_REFUSAL_CODE_FROZEN,
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
   SANDBOX_REFUSAL_CODE_NOT_FOUND,
   SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
@@ -55,12 +58,19 @@ import {
 } from "@traycer/protocol/host/sandbox-settings";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import {
+  landingDraftIdOfOwnSurfaceKey,
   stagedSandboxPinSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
+  landingDraftOpen,
+  watchLandingDraftOpen,
+} from "@/stores/home/landing-draft-owner-watch";
+import {
   handoffOwnerLive,
+  holdHandoffOwner,
+  onHandoffOwnerGone,
   readStagedSandbox,
   useStagedSandboxStore,
   type StagedSandbox,
@@ -173,6 +183,8 @@ export async function runStagedSandbox(
     .begin(surfaceKey, freshCreate, deps.now(), request.resume);
   if (clientRequestId === null) return;
   running.set(surfaceKey, clientRequestId);
+  if (landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null)
+    ownStageDeps.set(surfaceKey, deps);
   try {
     await drivePreparedRun(
       { surfaceKey, clientRequestId, ...request },
@@ -182,6 +194,8 @@ export async function runStagedSandbox(
     );
   } finally {
     if (running.get(surfaceKey) === clientRequestId) running.delete(surfaceKey);
+    if (readStagedSandbox(surfaceKey) === null) ownStageDeps.delete(surfaceKey);
+    void releaseOrphanedOwnStage(surfaceKey);
   }
 }
 
@@ -524,7 +538,10 @@ async function startTarget(
   };
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
   const result = await createSandbox(request, deps);
-  if (!stillCurrent(surfaceKey, clientRequestId)) return null;
+  if (!stillCurrent(surfaceKey, clientRequestId)) {
+    if (result.kind === "ok") keepCancelledCreate(run, result.accepted);
+    return null;
+  }
   if (result.kind !== "ok") {
     fail(
       surfaceKey,
@@ -699,6 +716,29 @@ interface SandboxSettlement {
   readonly clientRequestId: string;
   readonly started: StartedSandbox;
   readonly deps: StagedSandboxRunDeps;
+}
+
+/**
+ * A Cancel pressed while the create was on its way leaves the stage `staged`
+ * under the same key: it keeps the sandbox the server accepted, as a Cancel
+ * after the answer does, so the next send names it again and a release
+ * stops it.
+ */
+function keepCancelledCreate(
+  run: StagedRun,
+  accepted: { readonly sandboxId: string; readonly hostId: string },
+): void {
+  const stage = readStagedSandbox(run.surfaceKey);
+  if (
+    stage === null ||
+    stage.phase !== "staged" ||
+    stage.clientRequestId !== run.clientRequestId
+  )
+    return;
+  useStagedSandboxStore.getState().report(run.surfaceKey, {
+    createdSandboxId: accepted.sandboxId,
+    createdHostId: accepted.hostId,
+  });
 }
 
 /**
@@ -924,3 +964,168 @@ function handOff(
   }
   useStagedSandboxStore.getState().report(surfaceKey, { phase: "handoff" });
 }
+
+/**
+ * The deps of the last run on each landing draft's own stage, kept while the
+ * key holds a stage: only a stage some run started can fail or name a
+ * sandbox, and its release stops that sandbox with them.
+ */
+const ownStageDeps = new Map<string, StagedSandboxRunDeps>();
+const releasingOwnStages = new Set<string>();
+
+/**
+ * A setup draft's own stage is drawn, with its Stop, only by that draft's
+ * composer. Once the draft is gone (closed, or moved to another window) a
+ * stage it leaves behind is released here, from whichever comes last, the
+ * draft leaving or its run ending. While a run is on its way for the key
+ * nothing is decided: a create it sent may still answer with a sandbox, even
+ * after a Cancel, and every way the run ends calls this again. A sandbox this
+ * stage created, which failed, stopped short or was cancelled, is stopped as
+ * the line's Stop would, once it is up; then the entry is removed. An
+ * existing sandbox the stage only picked or woke is never stopped: it may
+ * carry the person's other tasks. A healthy run hands off and pins the window
+ * as any send's does.
+ */
+async function releaseOrphanedOwnStage(surfaceKey: string): Promise<void> {
+  const draftId = landingDraftIdOfOwnSurfaceKey(surfaceKey);
+  if (draftId === null || ownStageDraftOpen(surfaceKey, draftId)) return;
+  const stage = readStagedSandbox(surfaceKey);
+  if (stage === null) {
+    ownStageDeps.delete(surfaceKey);
+    return;
+  }
+  if (
+    stagedRunActive(surfaceKey) ||
+    !ownStageReleasable(stage) ||
+    releasingOwnStages.has(surfaceKey)
+  )
+    return;
+  const createdSandboxId =
+    stage.target.kind === "new" ? stage.createdSandboxId : null;
+  const deps = ownStageDeps.get(surfaceKey);
+  if (createdSandboxId === null || deps === undefined) {
+    useStagedSandboxStore.getState().clear(surfaceKey);
+    ownStageDeps.delete(surfaceKey);
+    return;
+  }
+  releasingOwnStages.add(surfaceKey);
+  try {
+    const { clientRequestId } = stage;
+    const orphaned = (): boolean => {
+      const current = readStagedSandbox(surfaceKey);
+      return (
+        current !== null &&
+        current.clientRequestId === clientRequestId &&
+        !stagedRunActive(surfaceKey) &&
+        ownStageReleasable(current) &&
+        !ownStageDraftOpen(surfaceKey, draftId)
+      );
+    };
+    await stopOrphanedSandbox(createdSandboxId, orphaned, deps);
+    if (orphaned()) {
+      useStagedSandboxStore.getState().clear(surfaceKey);
+      ownStageDeps.delete(surfaceKey);
+    }
+  } finally {
+    releasingOwnStages.delete(surfaceKey);
+  }
+}
+
+/**
+ * Whether the release stands down: the draft's tab is open in this window,
+ * its composer mounted or not. An open draft no composer holds is held here
+ * with no mount, so its later close still reaches the release, and a later
+ * mount draws the same entry.
+ */
+function ownStageDraftOpen(surfaceKey: string, draftId: string): boolean {
+  if (!landingDraftOpen(draftId)) return false;
+  if (!handoffOwnerLive(surfaceKey, draftId))
+    holdHandoffOwner(surfaceKey, draftId, watchLandingDraftOpen(draftId))();
+  return true;
+}
+
+/**
+ * Whether a stage left this way is the release's to end: it is staged, or it
+ * failed. Whether a run is still on its way is `stagedRunActive`'s to say.
+ */
+function ownStageReleasable(stage: StagedSandbox): boolean {
+  return stage.phase === "staged" || stage.failure !== null;
+}
+
+/**
+ * Stops the sandbox once its row reads awake: the server stops only an awake
+ * row, so one still booting when the budget ran out is waited for, under a
+ * fresh budget, while the stage stays orphaned. A row that is resting or
+ * ended has nothing to stop.
+ */
+async function stopOrphanedSandbox(
+  sandboxId: string,
+  orphaned: () => boolean,
+  deps: StagedSandboxRunDeps,
+): Promise<void> {
+  const deadline = deps.now() + STAGED_CREATE_BUDGET_MS;
+  while (deps.now() < deadline) {
+    if (!orphaned()) return;
+    const response = await deps.queryClient
+      .fetchQuery({
+        ...sandboxListQueryOptions(deps.auth, deps.userId, true),
+        staleTime: 0,
+      })
+      .catch(() => undefined);
+    if (!orphaned()) return;
+    if (response !== undefined && response !== null) {
+      const row =
+        response.sandboxes.find((item) => item.id === sandboxId) ?? null;
+      if (row === null || !sandboxMayBeUp(row)) return;
+      if (row.state === "awake") {
+        const answer = await deps.auth.runSandboxVerb(
+          sandboxId,
+          "stop",
+          null,
+          SANDBOX_VERB_FETCH_TIMEOUT_MS,
+        );
+        if (!stopAnswerRetries(answer)) return;
+      }
+    }
+    await deps.sleep(POLL_INTERVAL_MS);
+  }
+}
+
+/** Whether the row is awake or still coming up, so a stop may be owed. */
+function sandboxMayBeUp(row: SandboxSummary): boolean {
+  switch (row.state) {
+    case "awake":
+    case "creating":
+    case "resuming":
+    case "starting":
+      return true;
+    case "suspending":
+    case "suspended":
+    case "stopping":
+    case "stopped":
+    case "destroying":
+    case "destroyed":
+    case "failed":
+    case "released":
+      return false;
+  }
+}
+
+/**
+ * Whether a stop's answer leaves the sandbox up for another try: the row
+ * moved under it, or the control plane did not answer. A stop that took, a
+ * row that is gone or frozen, and any other refusal end the release.
+ */
+function stopAnswerRetries(answer: SandboxLifecycleVerbFetchResult): boolean {
+  if (answer.kind === "network-error") return true;
+  if (answer.kind !== "refused") return false;
+  return (
+    answer.code !== SANDBOX_REFUSAL_CODE_NOT_FOUND &&
+    answer.code !== SANDBOX_REFUSAL_CODE_FROZEN &&
+    (answer.status === 409 || answer.status >= 500)
+  );
+}
+
+onHandoffOwnerGone((surfaceKey) => {
+  void releaseOrphanedOwnStage(surfaceKey);
+});
