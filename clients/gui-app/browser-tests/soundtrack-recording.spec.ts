@@ -62,7 +62,7 @@ interface Recorded {
   readonly clockDuringSuspensionSeconds: number;
   readonly clockToSuspension: {
     readonly fromCapture: number;
-    readonly fromListening: number;
+    readonly fromFirstFrame: number;
   } | null;
   readonly stopTookMs: number | null;
   readonly firstFrameStall: {
@@ -101,9 +101,9 @@ const AFTER_PLAY_SECONDS = 1.3;
 const SUSPENSION_TOLERANCE_SECONDS = 0.3;
 // The audio clock stands still while the context is suspended.
 const CLOCK_DURING_SUSPENSION_MAX_SECONDS = 0.1;
-// The clock moves a render quantum at a time, 2.7 ms at 48 kHz, so a reading
-// can sit a quantum or two off one made beside it.
-const CLOCK_READ_TOLERANCE_SECONDS = 0.01;
+// The audio clock moves a whole render quantum at a time: Web Audio renders
+// 128 frames per quantum, so two readings of it differ in whole quanta.
+const RENDER_QUANTUM_FRAMES = 128;
 // Well under the capture's own 2 s grace for a stop it never hears back from,
 // with room for a loaded machine.
 const STOP_WITHIN_MS = 1500;
@@ -465,13 +465,17 @@ for (const quality of QUALITIES) {
     expect(durationSeconds).toBeGreaterThan(PAUSE.afterSeconds);
     const span = recorded.clockToSuspension;
     if (span === null) throw new Error("No suspension after the start");
-    // From the first frame, which comes between the capture being asked for and
-    // the recording listening, to the suspension.
-    expect(durationSeconds).toBeGreaterThan(
-      span.fromListening - CLOCK_READ_TOLERANCE_SECONDS,
+    // From the worklet's first frame to the suspension, read off the same
+    // clock: the recording holds every frame between the two. The first frame
+    // comes once the audio thread has taken up the capture, which can be
+    // after the recording reports listening, and never before the capture was
+    // asked for.
+    const quantumSeconds = RENDER_QUANTUM_FRAMES / recorded.sampleRate;
+    expect(Math.abs(durationSeconds - span.fromFirstFrame)).toBeLessThanOrEqual(
+      quantumSeconds,
     );
-    expect(durationSeconds).toBeLessThan(
-      span.fromCapture + CLOCK_READ_TOLERANCE_SECONDS,
+    expect(durationSeconds).toBeLessThanOrEqual(
+      span.fromCapture + quantumSeconds,
     );
   });
 
