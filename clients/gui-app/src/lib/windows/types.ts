@@ -195,10 +195,14 @@ export type DesktopMenuCommandId =
   | "epic.closeTab"
   | "window.closeWindow"
   | "view.findInPage"
+  | "view.reload"
+  | "view.forceReload"
+  | "view.cancelReload"
   | "view.findNext"
   | "view.findPrevious";
 
 export interface DesktopMenuCommandPayload {
+  readonly reloadRequestId?: string;
   readonly command: DesktopMenuCommandId;
   readonly windowId: string;
 }
@@ -507,6 +511,17 @@ export interface DesktopPrivateDiagnostics {
 }
 
 export interface DesktopMenuBridge {
+  requestWindowReload?(ignoreCache: boolean): Promise<void>;
+  setWindowReloadDialogAvailable?(available: boolean): void;
+  onWindowReloadCommand?(
+    handler: (payload: DesktopMenuCommandPayload) => void,
+  ): {
+    dispose(): void;
+  };
+  respondToWindowReload?(
+    requestId: string,
+    decision: "confirm" | "cancel",
+  ): Promise<void>;
   onCommand(handler: (payload: DesktopMenuCommandPayload) => void): {
     dispose(): void;
   };

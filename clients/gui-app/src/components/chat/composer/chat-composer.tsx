@@ -835,10 +835,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
   }, [toolbarStore, draftHasText, draftHasImages, requestPrestart]);
   const harnessId = useStore(toolbarStore, (s) => s.selection.harnessId);
   const profileId = useStore(toolbarStore, (s) => s.selection.profileId);
-  // Connection-level auth gate for the selected provider, scoped to the tab's
-  // host. When the provider CLI is signed out it blocks send and mounts the
-  // re-auth banner above the composer; a doomed turn can't start. Off for a
-  // resting sandbox's chat, whose turn runs on the sandbox's own sign-in.
   const reauthGate = useProviderReauthGate(
     harnessId,
     profileId,
@@ -875,7 +871,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   });
   const { sendBlocked, sendBlockedHint } = resolveSendBlock({
     workspaceDisabledHint: workspaceAvailability.disabledHint,
-    signedOut: reauthGate.signedOut,
+    profileMissing: reauthGate.reason === "profile_missing",
     packPreparingHint: agentRunGate.hint,
     packBlocked: agentRunGate.blocked,
     profileDisabled: profileEligibility.disabled,
@@ -1178,7 +1174,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
         chatId={taskId}
         providersList={profileEligibility.providersList}
         wait={accountWait}
-        client={runHostClient}
         hostId={tabHostId}
         toolbarStore={toolbarStore}
         canAct={fallbackControlsCanAct(sendDisabled)}
@@ -1467,7 +1462,7 @@ interface CanSubmitDraftArgs {
  */
 function resolveSendBlock(args: {
   readonly workspaceDisabledHint: string | null;
-  readonly signedOut: boolean;
+  readonly profileMissing: boolean;
   readonly packPreparingHint: string | null;
   readonly packBlocked: boolean;
   readonly profileDisabled: boolean;
@@ -1481,21 +1476,16 @@ function resolveSendBlock(args: {
     sendBlocked:
       args.sendDisabled === true ||
       args.profileDisabled ||
-      args.signedOut ||
+      args.profileMissing ||
       args.packBlocked,
     sendBlockedHint: resolveSendBlockedHint(args),
   };
 }
 
-/**
- * Priority mirrors severity: the workspace gate (can't run anywhere), then the
- * signed-out gate (the reauth banner has the full story), then the managed-pack
- * gate (self-resolving — it says so, and ranks below the two the user must act
- * on), then the caller's reason (connection loss / view-only access).
- */
+/** Show workspace and profile refusals before pack or caller hints. */
 function resolveSendBlockedHint(args: {
   readonly workspaceDisabledHint: string | null;
-  readonly signedOut: boolean;
+  readonly profileMissing: boolean;
   readonly profileDisabled: boolean;
   readonly packPreparingHint: string | null;
   readonly sendDisabled: boolean | undefined;
@@ -1505,7 +1495,7 @@ function resolveSendBlockedHint(args: {
   if (args.profileDisabled) {
     return "Profile disabled — enable it or choose another profile";
   }
-  if (args.signedOut) return SIGNED_OUT_SEND_HINT;
+  if (args.profileMissing) return SIGNED_OUT_SEND_HINT;
   if (args.packPreparingHint !== null) return args.packPreparingHint;
   if (args.sendDisabled === true) return args.sendDisabledHint ?? null;
   return null;

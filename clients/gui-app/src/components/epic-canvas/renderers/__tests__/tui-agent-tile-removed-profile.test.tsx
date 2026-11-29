@@ -1,14 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { RenderResult } from "@testing-library/react";
-import { StrictMode, useEffect, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -26,11 +19,6 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { __resetAppLocalNotificationsStoreForTests } from "@/stores/notifications/app-local-notifications-store";
 import { createAppQueryClient } from "@/lib/query-client";
-import {
-  armTerminalAgentContinueProfile,
-  consumeTerminalAgentContinueProfile,
-} from "@/stores/terminals/terminal-agent-continue-profile";
-
 const testHostEntry = { ...mockLocalHostEntry, hostId: "test-host" };
 const forkInventory = providersListResponseSchema.parse({
   providers: [
@@ -79,36 +67,18 @@ const hooks = vi.hoisted(() => {
 const tileState = vi.hoisted(() => {
   let origin: "registry" | "cloud" = "registry";
   let harnessSessionId: string | null = "session-1";
-  let forkProfileSupported = true;
-  let bindingState: "success" | "error" | "pending" = "success";
-  let reachability: "reachable" | "unreachable" = "reachable";
   return {
     origin: () => origin,
     harnessSessionId: () => harnessSessionId,
-    forkProfileSupported: () => forkProfileSupported,
-    bindingState: () => bindingState,
-    reachability: () => reachability,
     setOrigin: (next: "registry" | "cloud") => {
       origin = next;
     },
     setHarnessSessionId: (next: string | null) => {
       harnessSessionId = next;
     },
-    setForkProfileSupported: (next: boolean) => {
-      forkProfileSupported = next;
-    },
-    setBindingState: (next: "success" | "error" | "pending") => {
-      bindingState = next;
-    },
-    setReachability: (next: "reachable" | "unreachable") => {
-      reachability = next;
-    },
     reset: () => {
       origin = "registry";
       harnessSessionId = "session-1";
-      forkProfileSupported = true;
-      bindingState = "success";
-      reachability = "reachable";
     },
   };
 });
@@ -253,16 +223,7 @@ vi.mock("@/stores/epics/canvas/store", () => ({
 }));
 
 vi.mock("@/hooks/worktree/use-worktree-get-binding-query", () => ({
-  useWorktreeGetBinding: () => {
-    const bindingState = tileState.bindingState();
-    const bindingSucceeded = bindingState === "success";
-    return {
-      data: bindingSucceeded ? { binding: null } : undefined,
-      isSuccess: bindingSucceeded,
-      isError: bindingState === "error",
-      isPending: bindingState === "pending",
-    };
-  },
+  useWorktreeGetBinding: () => ({ data: { binding: null }, isSuccess: true }),
 }));
 
 vi.mock(
@@ -274,7 +235,7 @@ vi.mock(
       >();
     return {
       ...actual,
-      useTuiForkProfileSupported: () => tileState.forkProfileSupported(),
+      useTuiForkProfileSupported: () => true,
     };
   },
 );
@@ -287,7 +248,7 @@ vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => {
   return {
     ...actual,
     useHostReachability: (): HostReachability => ({
-      status: tileState.reachability(),
+      status: "reachable",
       hostLabel: "Computer",
       unavailability: null,
       basis: "directory",
@@ -295,14 +256,6 @@ vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => {
     }),
   };
 });
-
-vi.mock("@/components/home/pickers/harness-model-picker", () => ({
-  HarnessModelPicker: () => <div data-testid="fork-harness-model-picker" />,
-}));
-
-vi.mock("@/components/home/pickers/agent-mode-toggle", () => ({
-  AgentModeToggle: () => null,
-}));
 
 vi.mock("../terminal-grid-measure-probe", () => ({
   TerminalGridMeasureProbe: ({
@@ -426,52 +379,10 @@ function renderTile(): RenderResult {
   return renderWithProviders(tileNode());
 }
 
-function renderStrictTile(): RenderResult {
-  return renderWithProviders(strictTileNode());
-}
-
-function strictTileNode(): ReactNode {
-  return <StrictMode>{tileNode()}</StrictMode>;
-}
-
-function renderStrictDuplicateTiles(): RenderResult {
-  return renderWithProviders(
-    <StrictMode>
-      {tileNode()}
-      {tileNode()}
-    </StrictMode>,
-  );
-}
-
 function renderWithClient(): RenderResult {
   const fixture = buildClient("terminal.create", "RPC_ERROR");
   clientSlot.set(fixture.client);
   return renderTile();
-}
-
-function armMatchingRequest(): number {
-  return armTerminalAgentContinueProfile("test-host", "epic-test", "agent-1");
-}
-
-function clearContinueProfileRequest(
-  hostId: string,
-  epicId: string,
-  agentId: string,
-): void {
-  const cleanupRequestId = armTerminalAgentContinueProfile(
-    hostId,
-    epicId,
-    agentId,
-  );
-  consumeTerminalAgentContinueProfile(cleanupRequestId);
-}
-
-function noContinueDialog(): void {
-  expect(
-    screen.queryByRole("heading", {
-      name: "Continue under another profile",
-    }),
-  ).toBeNull();
 }
 
 describe("<TuiAgentTile /> removed-profile refusals", () => {
@@ -487,11 +398,6 @@ describe("<TuiAgentTile /> removed-profile refusals", () => {
       reportIssueAvailable: false,
       reportIssueContext: null,
     });
-    clearContinueProfileRequest("test-host", "epic-test", "agent-1");
-    clearContinueProfileRequest("other-host", "epic-test", "agent-1");
-    clearContinueProfileRequest("test-host", "other-epic", "agent-1");
-    clearContinueProfileRequest("test-host", "epic-test", "other-agent");
-    clearContinueProfileRequest("test-host", "epic-test", "another-agent");
   });
 
   afterAll(() => {
@@ -511,8 +417,6 @@ describe("<TuiAgentTile /> removed-profile refusals", () => {
     vi.doUnmock("@/hooks/worktree/use-worktree-get-binding-query");
     vi.doUnmock("@/hooks/agent/use-tui-fork-profile-support");
     vi.doUnmock("@/hooks/agent/use-host-reachability");
-    vi.doUnmock("@/components/home/pickers/harness-model-picker");
-    vi.doUnmock("@/components/home/pickers/agent-mode-toggle");
     vi.doUnmock("../terminal-grid-measure-probe");
   });
 
@@ -585,154 +489,9 @@ describe("<TuiAgentTile /> removed-profile refusals", () => {
     expect(methods).toContain("agent.tui.prepareLaunch");
   });
 
-  it("opens the existing Continue dialog for one matching ready request", async () => {
-    renderWithClient();
-    expect(
-      screen.getByRole("button", { name: "Fork" }).hasAttribute("disabled"),
-    ).toBe(false);
-
-    let requestId = 0;
-    await act(async () => {
-      requestId = armMatchingRequest();
-      await Promise.resolve();
-    });
-
-    expect(
-      await screen.findByRole("heading", {
-        name: "Continue under another profile",
-      }),
-    ).toBeTruthy();
-    expect(consumeTerminalAgentContinueProfile(requestId)).toBe(false);
-  });
-
-  it("preserves another agent's queued request while this tile consumes its own", async () => {
-    clientSlot.set(buildClient("terminal.create", "RPC_ERROR").client);
-    const oldOtherRequestId = armTerminalAgentContinueProfile(
-      "test-host",
-      "epic-test",
-      "another-agent",
-    );
-    const newerOtherRequestId = armTerminalAgentContinueProfile(
-      "test-host",
-      "epic-test",
-      "another-agent",
-    );
-    const requestId = armMatchingRequest();
-    renderTile();
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(
-      await screen.findByRole("heading", {
-        name: "Continue under another profile",
-      }),
-    ).toBeTruthy();
-    expect(consumeTerminalAgentContinueProfile(oldOtherRequestId)).toBe(false);
-    expect(consumeTerminalAgentContinueProfile(newerOtherRequestId)).toBe(true);
-    expect(consumeTerminalAgentContinueProfile(requestId)).toBe(false);
-  });
-
-  it.each([
-    {
-      target: "host",
-      hostId: "other-host",
-      epicId: "epic-test",
-      agentId: "agent-1",
-    },
-    {
-      target: "epic",
-      hostId: "test-host",
-      epicId: "other-epic",
-      agentId: "agent-1",
-    },
-    {
-      target: "agent",
-      hostId: "test-host",
-      epicId: "epic-test",
-      agentId: "other-agent",
-    },
-  ])(
-    "does not consume a request with a mismatched $target",
-    async ({ hostId, epicId, agentId }) => {
-      clientSlot.set(buildClient("terminal.create", "RPC_ERROR").client);
-      const requestId = armTerminalAgentContinueProfile(
-        hostId,
-        epicId,
-        agentId,
-      );
-      renderTile();
-      await act(async () => {
-        await Promise.resolve();
-      });
-
-      noContinueDialog();
-      expect(consumeTerminalAgentContinueProfile(requestId)).toBe(true);
-    },
-  );
-
-  it("consumes a matching request once across strict duplicate views and remount", async () => {
-    clientSlot.set(buildClient("terminal.create", "RPC_ERROR").client);
-    const requestId = armMatchingRequest();
-    renderStrictDuplicateTiles();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(
-      await screen.findByRole("heading", {
-        name: "Continue under another profile",
-      }),
-    ).toBeTruthy();
-    expect(
-      screen.getAllByRole("heading", {
-        name: "Continue under another profile",
-      }).length,
-    ).toBe(1);
-    expect(consumeTerminalAgentContinueProfile(requestId)).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    await waitFor(noContinueDialog);
-
-    await act(async () => {
-      cleanup();
-      await Promise.resolve();
-    });
-    renderStrictTile();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    noContinueDialog();
-  });
-
-  it("does not auto-open after an unsupported request is consumed", async () => {
-    tileState.setForkProfileSupported(false);
-    const rendered = renderWithClient();
-    const trigger = screen.getByRole("button", { name: "More fork options" });
-    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
-    fireEvent.click(trigger);
-    const continueItem = await screen.findByRole("menuitem", {
-      name: /^Continue under another profile…/,
-    });
-    expect(continueItem.getAttribute("aria-disabled")).toBe("true");
-
-    let requestId = 0;
-    await act(async () => {
-      requestId = armMatchingRequest();
-      await Promise.resolve();
-    });
-    noContinueDialog();
-    expect(consumeTerminalAgentContinueProfile(requestId)).toBe(false);
-
-    tileState.setForkProfileSupported(true);
-    await act(async () => {
-      rendered.rerender(tileNode());
-      await Promise.resolve();
-    });
-    noContinueDialog();
-  });
-
-  it("keeps the fork controls disabled without a harness session", async () => {
+  it("keeps the fork controls disabled without a harness session", () => {
     tileState.setHarnessSessionId(null);
-    const rendered = renderWithClient();
+    renderWithClient();
     expect(
       screen.getByRole("button", { name: "Fork" }).hasAttribute("disabled"),
     ).toBe(true);
@@ -741,166 +500,13 @@ describe("<TuiAgentTile /> removed-profile refusals", () => {
         .getByRole("button", { name: "More fork options" })
         .hasAttribute("disabled"),
     ).toBe(true);
-
-    let requestId = 0;
-    await act(async () => {
-      requestId = armMatchingRequest();
-      await Promise.resolve();
-    });
-    noContinueDialog();
-    expect(consumeTerminalAgentContinueProfile(requestId)).toBe(false);
-
-    tileState.setHarnessSessionId("session-1");
-    await act(async () => {
-      rendered.rerender(tileNode());
-      await Promise.resolve();
-    });
-    noContinueDialog();
   });
 
-  it("keeps cloud terminal agents without fork controls or auto-open", async () => {
+  it("keeps cloud terminal agents without fork controls", () => {
     tileState.setOrigin("cloud");
-    const rendered = renderWithClient();
+    renderWithClient();
     expect(
       screen.queryByRole("button", { name: "More fork options" }),
     ).toBeNull();
-
-    let requestId = 0;
-    await act(async () => {
-      requestId = armMatchingRequest();
-      await Promise.resolve();
-    });
-    noContinueDialog();
-    expect(consumeTerminalAgentContinueProfile(requestId)).toBe(false);
-
-    tileState.setOrigin("registry");
-    await act(async () => {
-      rendered.rerender(tileNode());
-      await Promise.resolve();
-    });
-    noContinueDialog();
-  });
-
-  it("consumes a request delivered while the tile has no toolbar", async () => {
-    tileState.setReachability("unreachable");
-    const rendered = renderTile();
-    expect(
-      screen.queryByTestId("terminal-agent-pre-launch-toolbar"),
-    ).toBeNull();
-
-    let requestId = 0;
-    await act(async () => {
-      requestId = armMatchingRequest();
-      await Promise.resolve();
-    });
-    noContinueDialog();
-    expect(consumeTerminalAgentContinueProfile(requestId)).toBe(false);
-
-    tileState.setReachability("reachable");
-    clientSlot.set(buildClient("terminal.create", "RPC_ERROR").client);
-    await act(async () => {
-      rendered.rerender(tileNode());
-      await Promise.resolve();
-    });
-    noContinueDialog();
-  });
-
-  it("does not auto-open after a failed folder binding later resolves", async () => {
-    tileState.setBindingState("error");
-    const rendered = renderWithClient();
-    expect(
-      screen.getByRole("button", { name: "Fork" }).hasAttribute("disabled"),
-    ).toBe(true);
-
-    let requestId = 0;
-    await act(async () => {
-      requestId = armMatchingRequest();
-      await Promise.resolve();
-    });
-    noContinueDialog();
-    expect(consumeTerminalAgentContinueProfile(requestId)).toBe(false);
-
-    tileState.setBindingState("success");
-    await act(async () => {
-      rendered.rerender(tileNode());
-      await Promise.resolve();
-    });
-    noContinueDialog();
-  });
-
-  it("holds a request through pending binding and opens when binding succeeds", async () => {
-    tileState.setBindingState("pending");
-    clientSlot.set(buildClient("terminal.create", "RPC_ERROR").client);
-    const requestId = armMatchingRequest();
-    const rendered = renderStrictTile();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(
-      screen.getByRole("button", { name: "Fork" }).hasAttribute("disabled"),
-    ).toBe(true);
-
-    noContinueDialog();
-
-    await act(async () => {
-      tileState.setBindingState("success");
-      rendered.rerender(strictTileNode());
-      await Promise.resolve();
-    });
-    expect(
-      await screen.findByRole("heading", {
-        name: "Continue under another profile",
-      }),
-    ).toBeTruthy();
-    expect(consumeTerminalAgentContinueProfile(requestId)).toBe(false);
-  });
-
-  it("clears a pending request when binding fails and never opens on later success", async () => {
-    tileState.setBindingState("pending");
-    const rendered = renderWithClient();
-    let requestId = 0;
-    await act(async () => {
-      requestId = armMatchingRequest();
-      await Promise.resolve();
-    });
-    noContinueDialog();
-
-    await act(async () => {
-      tileState.setBindingState("error");
-      rendered.rerender(tileNode());
-      await Promise.resolve();
-    });
-    noContinueDialog();
-    expect(consumeTerminalAgentContinueProfile(requestId)).toBe(false);
-
-    await act(async () => {
-      tileState.setBindingState("success");
-      rendered.rerender(tileNode());
-      await Promise.resolve();
-    });
-    noContinueDialog();
-  });
-
-  it("clears a pending request when the tile unmounts before binding settles", async () => {
-    tileState.setBindingState("pending");
-    const rendered = renderWithClient();
-    let requestId = 0;
-    await act(async () => {
-      requestId = armMatchingRequest();
-      await Promise.resolve();
-    });
-    noContinueDialog();
-
-    await act(async () => {
-      rendered.unmount();
-      await Promise.resolve();
-    });
-    expect(consumeTerminalAgentContinueProfile(requestId)).toBe(false);
-    await act(async () => {
-      tileState.setBindingState("success");
-      renderTile();
-      await Promise.resolve();
-    });
-    noContinueDialog();
   });
 });

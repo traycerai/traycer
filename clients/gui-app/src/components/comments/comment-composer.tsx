@@ -1,6 +1,8 @@
 import type { SharedCommentComposerDraft } from "./canvas-comment-drafts";
 import {
   useCallback,
+  useEffectEvent,
+  useLayoutEffect,
   useEffect,
   useImperativeHandle,
   useMemo,
@@ -13,6 +15,14 @@ import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Placeholder } from "@tiptap/extensions";
 import Mention from "@tiptap/extension-mention";
+import { PluginKey } from "@tiptap/pm/state";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { exitSuggestion } from "@tiptap/suggestion";
+import { mountedEditorView } from "@/editor-core/observe-mounted-editor-view";
+import {
+  editorOverlayAttachment,
+  onEditorOverlayDetach,
+} from "@/editor-core/editor-overlay-scope";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -23,12 +33,13 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 import { useMentionCollaboratorsForClient } from "@/hooks/comments/use-mention-collaborators";
 import {
-  MentionSuggestionList,
+  CommentMentionPortal,
   type MentionSuggestionListHandle,
 } from "./collaborator-mention-suggestion";
 import { filterCollaborators, useStableCollaboratorRef } from "./mention-utils";
 
 const MAX_MENTION_RESULTS = 8;
+const commentMentionPluginKey = new PluginKey("comment-mention");
 
 interface MentionAttrs {
   readonly id: string | null;
@@ -182,6 +193,9 @@ export function CommentComposer(props: CommentComposerProps) {
   // would see a stale `suggestionState`. Mirror it in a ref so Escape can
   // distinguish "close suggestion popup" from "cancel composer".
   const suggestionActiveRef = useRef(false);
+  // Focusing restored draft text can move the caret into an old @query.
+  // That text matches the plugin pattern but belongs to a dismissed picker.
+  const inactiveMentionDoc = useRef<ProseMirrorNode | null>(null);
 
   useEffect(() => {
     onSubmitRef.current = onSubmit;
@@ -215,26 +229,38 @@ export function CommentComposer(props: CommentComposerProps) {
         deleteTriggerWithBackspace: true,
         suggestion: {
           char: "@",
+          pluginKey: commentMentionPluginKey,
           allowSpaces: false,
+          allow: ({ editor, state }) =>
+            editorOverlayAttachment(editor) !== null &&
+            inactiveMentionDoc.current?.eq(state.doc) !== true,
           items: ({ query }) =>
             filterCollaborators(collaboratorsRef.current, query, {
               maxResults: MAX_MENTION_RESULTS,
             }).slice(),
           render: () => ({
             onStart(p) {
-              if (submittingRef.current) return;
+              const attachment = editorOverlayAttachment(p.editor);
+              if (submittingRef.current || attachment === null) return;
               setSuggestionState({
                 items: p.items,
-                command: p.command,
-                clientRect: p.clientRect ?? null,
+                command: (attrs) => {
+                  attachment.read(() => p.command(attrs));
+                },
+                clientRect: () =>
+                  attachment.read(() => p.clientRect?.() ?? null),
               });
             },
             onUpdate(p) {
-              if (submittingRef.current) return;
+              const attachment = editorOverlayAttachment(p.editor);
+              if (submittingRef.current || attachment === null) return;
               setSuggestionState({
                 items: p.items,
-                command: p.command,
-                clientRect: p.clientRect ?? null,
+                command: (attrs) => {
+                  attachment.read(() => p.command(attrs));
+                },
+                clientRect: () =>
+                  attachment.read(() => p.clientRect?.() ?? null),
               });
             },
             onKeyDown(p) {
@@ -301,6 +327,7 @@ export function CommentComposer(props: CommentComposerProps) {
         },
       },
       onUpdate({ editor: e }) {
+        inactiveMentionDoc.current = null;
         setHasUserEdits(true);
         sharedDraftRef.current?.onChange(e.getJSON(), e.isEmpty);
       },
@@ -310,6 +337,21 @@ export function CommentComposer(props: CommentComposerProps) {
     // collaborator data without a teardown.
     [],
   );
+
+  const dismissMentionMenu = useEffectEvent(() => {
+    const view = editor === null ? null : mountedEditorView(editor);
+    if (view !== null) {
+      inactiveMentionDoc.current = view.state.doc;
+      exitSuggestion(view, commentMentionPluginKey);
+    }
+    suggestionActiveRef.current = false;
+    setSuggestionState(null);
+  });
+  useLayoutEffect(() => {
+    if (editor === null) return;
+    inactiveMentionDoc.current = editor.state.doc;
+    return onEditorOverlayDetach(editor, dismissMentionMenu);
+  }, [editor]);
 
   const isEmpty = useEditorState({
     editor,
@@ -443,7 +485,8 @@ export function CommentComposer(props: CommentComposerProps) {
         </Button>
       </div>
       {suggestionState === null ? null : (
-        <MentionSuggestionList
+        <CommentMentionPortal
+          editor={editor}
           ref={suggestionHandleRef}
           items={suggestionState.items}
           command={(attrs) => {
