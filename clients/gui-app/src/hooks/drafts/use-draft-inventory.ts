@@ -47,6 +47,8 @@ function subscribeSessionEpoch(onStoreChange: () => void): () => void {
   const stopMirror = subscribeDraftMirrorSessions(invalidate);
   const stopDirectory = subscribeAnyHostRowChanged(invalidate);
   const stopTransport = subscribeRemoteSessionReadiness(invalidate);
+  // The owner can disconnect after render and before these listeners are attached.
+  invalidate();
   return () => {
     stopMirror();
     stopDirectory();

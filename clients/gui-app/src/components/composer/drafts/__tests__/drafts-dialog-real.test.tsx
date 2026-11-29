@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { useLayoutEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -286,12 +287,13 @@ function setPoolRows(rows: ReadonlyArray<PoolDraftRow>): void {
   for (const listener of poolDrafts.listeners) listener();
 }
 
-function mountDrafts(): QueryClient {
+function mountDrafts(sibling: ReactNode): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   render(
     <QueryClientProvider client={queryClient}>
+      {sibling}
       <DraftsDialog
         entryPoint="menu"
         hostId={POOL_HOST_ID}
@@ -305,6 +307,24 @@ function mountDrafts(): QueryClient {
 
 function listedOwnRow(text: string): DraftDocument {
   return ownerRow(text, 10);
+}
+
+function installOwnerDirectory(): () => void {
+  const listeners = new Set<() => void>();
+  installHostConnectionRegistrySource({
+    directory: {
+      findById: findOwnerEntry,
+      onDirectoryChanged: (listener) => {
+        listeners.add(listener);
+        return { dispose: () => void listeners.delete(listener) };
+      },
+    },
+    leases: null,
+  });
+  return () => {
+    ownerDirectory.dialable = false;
+    for (const listener of listeners) listener();
+  };
 }
 
 async function openPoolDraft(row: PoolDraftRow): Promise<HTMLElement> {
@@ -353,31 +373,41 @@ describe("avatar Drafts with a live owner computer", () => {
     ownerDirectory.dialable = true;
     owner.rows = [listedOwnRow(ownerText)];
     setPoolRows([cloud]);
-    const queryClient = mountDrafts();
+    const queryClient = mountDrafts(null);
     mountOwnerMirror(queryClient);
     await screen.findByRole("option", { name: new RegExp(ownerText) });
 
-    const listeners = new Set<() => void>();
     act(() => {
-      installHostConnectionRegistrySource({
-        directory: {
-          findById: findOwnerEntry,
-          onDirectoryChanged: (listener) => {
-            listeners.add(listener);
-            return { dispose: () => void listeners.delete(listener) };
-          },
-        },
-        leases: null,
-      });
-      ownerDirectory.dialable = false;
-      for (const listener of listeners) listener();
+      const disconnectOwner = installOwnerDirectory();
+      disconnectOwner();
     });
     expect(screen.getByRole("option").textContent).toContain(cloud.row.preview);
 
     act(() => setPoolRows([]));
     expect(screen.queryByRole("option")).toBeNull();
     cleanup();
-    mountDrafts();
+    mountDrafts(null);
+
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
+      typed(ownerText),
+    );
+  });
+
+  it("drops the owner row when it disconnects between render and subscription", async () => {
+    const ownerText = "text kept when the owner disconnects during open";
+    ownerDirectory.dialable = true;
+    owner.rows = [listedOwnRow(ownerText)];
+    mountOwnerMirror(mountDrafts(null));
+    await screen.findByRole("option", { name: new RegExp(ownerText) });
+    cleanup();
+
+    const disconnectOwner = installOwnerDirectory();
+    function DisconnectOnMount() {
+      useLayoutEffect(disconnectOwner, []);
+      return null;
+    }
+    mountDrafts(<DisconnectOnMount />);
 
     expect(screen.queryByRole("option")).toBeNull();
     expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
@@ -396,7 +426,7 @@ describe("avatar Drafts with a live owner computer", () => {
       content: row.row.content,
       selection: null,
     });
-    const queryClient = mountDrafts();
+    const queryClient = mountDrafts(null);
     const editor = await openPoolDraft(row);
 
     owner.rows = [listedOwnRow(ownerText)];
@@ -459,7 +489,7 @@ describe("avatar Drafts with a live owner computer", () => {
       content: row.row.content,
       selection: null,
     });
-    const queryClient = mountDrafts();
+    const queryClient = mountDrafts(null);
     const detail = await openPoolDraft(row);
     expect(detail.getAttribute("contenteditable")).toBe("false");
     fireEvent.click(screen.getByRole("button", { name: "Drafts" }));
