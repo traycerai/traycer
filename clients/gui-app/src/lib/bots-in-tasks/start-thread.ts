@@ -496,12 +496,18 @@ function openUnwrittenNewBot(
   return null;
 }
 
-/** A loaded conversation with nothing in it and nothing waiting to be sent. */
+/**
+ * A loaded conversation with nothing in it, nothing waiting to be sent and
+ * nothing of this window's on its way to the host: a send or a chosen reply
+ * shows in `messages` only once the host has it.
+ */
 export function isUnwritten(state: ChatSessionState): boolean {
   return (
     state.snapshotLoaded &&
     state.messages.length === 0 &&
     state.transcriptWindow.rowCount === 0 &&
-    state.queue.items.length === 0
+    state.queue.items.length === 0 &&
+    state.pendingUserMessages.length === 0 &&
+    Object.keys(state.pendingActions).length === 0
   );
 }
