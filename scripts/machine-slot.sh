@@ -6,6 +6,9 @@
 #                                                     hold a slot until this
 #                                                     shell exits
 #
+# In the `tests` pool, a command that is a `vitest run` naming no test file is
+# refused with exit 2 before it queues (machine_slot__vitest_run_names_nothing).
+#
 # WHY: a type-check holds its whole program resident (gui-app ~4.7 GB cold,
 # traycer-host ~3.9 GB), and nx's --parallel only bounds ONE invocation. With
 # agents committing from several worktrees at once, those peaks add up across
@@ -82,6 +85,19 @@
 # exactly this with orphans). Here the holder watches its parent pid and
 # exits within 0.2 s of the parent, and the kernel drops the flock when the
 # holder dies, so SIGKILL and OOM kills cannot strand a slot either.
+#
+# A holder killed by a signal while its caller still waits (a stray kill)
+# holds no slot file, and its ticket's flock dies with it, so the caller
+# starts a fresh holder for the rest of its wait and queues again at the back,
+# rather than running its command without a slot. A holder that exits on its
+# own without a status (a bug in it) is not restarted: the command runs
+# without a slot, so a broken holder cannot loop. Once a slot is held, the
+# command is already running; if its holder is then killed, the command runs
+# on without the slot (nothing can take the slot back without stopping it).
+#
+# The holder's source is read from stdin (`python3 -`), not passed with -c, so
+# its command line names no word of its code: `pkill -f <word>` aimed at
+# something else cannot match every holder on the machine.
 #
 # The wait is bounded (TRAYCER_MACHINE_SLOT_TIMEOUT seconds, default 1800).
 # On timeout the command runs anyway with a warning. That is the behaviour
@@ -217,6 +233,7 @@ machine_slot_acquire() {
     fi
 
     local slots admit meminfo dir timeout status_file status holder
+    local started_at remaining exit_code
     slots="$(machine_slot__count "$2")"
     admit=1
     if machine_slot__explicit "$2"; then
@@ -228,17 +245,20 @@ machine_slot_acquire() {
     case "$timeout" in '' | *[!0-9]*) timeout=1800 ;; esac
     [ "${#timeout}" -gt 6 ] && timeout=1800
 
-    if ! status_file="$(mktemp "${dir}/traycer-slot-status.XXXXXX" 2>/dev/null)"; then
-        echo "machine-slot: cannot create a status file in '${dir}'; running without a slot." >&2
-        return 0
-    fi
+    started_at=$SECONDS
+    remaining="$timeout"
+    while :; do
+        if ! status_file="$(mktemp "${dir}/traycer-slot-status.XXXXXX" 2>/dev/null)"; then
+            echo "machine-slot: cannot create a status file in '${dir}'; running without a slot." >&2
+            return 0
+        fi
 
-    # The holder's parent must be THIS shell, so it is started directly rather
-    # than from a subshell or a command substitution, and it is TOLD that
-    # parent ($$) rather than reading os.getppid() at startup: a shell killed
-    # while python is still starting has already reparented it to pid 1, and a
-    # holder that adopted 1 as its parent would hold the slot until reboot.
-    python3 -c '
+        # The holder's parent must be THIS shell, so it is started directly rather
+        # than from a subshell or a command substitution, and it is TOLD that
+        # parent ($$) rather than reading os.getppid() at startup: a shell killed
+        # while python is still starting has already reparented it to pid 1, and a
+        # holder that adopted 1 as its parent would hold the slot until reboot.
+        python3 - "$dir" "$name" "$slots" "$remaining" "$status_file" "$$" "$admit" "$meminfo" <<'MACHINE_SLOT_HOLDER' >/dev/null &
 import atexit, errno, fcntl, os, random, sys, time
 
 directory, name, slots, timeout, status_file, parent, admit, meminfo = sys.argv[1:9]
@@ -532,24 +552,41 @@ report("held")
 # Hold until the shell that asked for the slot is gone.
 while os.getppid() == parent:
     time.sleep(0.2)
-' "$dir" "$name" "$slots" "$timeout" "$status_file" "$$" "$admit" "$meminfo" </dev/null >/dev/null &
-    holder=$!
+MACHINE_SLOT_HOLDER
+        holder=$!
 
-    # Poll rather than block on a pipe: a holder that dies before reporting
-    # must not wedge this shell.
-    status=""
-    while :; do
-        if [ -s "$status_file" ]; then
-            read -r status <"$status_file" || true
-            break
+        # Poll rather than block on a pipe: a holder that dies before reporting
+        # must not wedge this shell.
+        status=""
+        while :; do
+            if [ -s "$status_file" ]; then
+                read -r status <"$status_file" || true
+                break
+            fi
+            if ! kill -0 "$holder" 2>/dev/null; then
+                [ -s "$status_file" ] && read -r status <"$status_file"
+                break
+            fi
+            sleep 0.2
+        done
+        rm -f "$status_file" "$status_file.tmp"
+
+        # No status: the holder died first. A signal (a stray kill) leaves no slot
+        # and no ticket behind, so wait again for whatever time is left.
+        if [ -z "$status" ]; then
+            exit_code=0
+            wait "$holder" 2>/dev/null || exit_code=$?
+            if [ "$exit_code" -gt 128 ]; then
+                remaining=$((timeout - (SECONDS - started_at)))
+                if [ "$remaining" -gt 0 ]; then
+                    echo "machine-slot: the '${name}' slot holder was killed by signal $((exit_code - 128)) while waiting; queueing again." >&2
+                    continue
+                fi
+                status="timeout"
+            fi
         fi
-        if ! kill -0 "$holder" 2>/dev/null; then
-            [ -s "$status_file" ] && read -r status <"$status_file"
-            break
-        fi
-        sleep 0.2
+        break
     done
-    rm -f "$status_file" "$status_file.tmp"
 
     case "$status" in
         held)
@@ -571,6 +608,33 @@ while os.getppid() == parent:
     return 0
 }
 
+# True when the command is a `vitest run` that names nothing to test: the word
+# `vitest` (or a path ending in /vitest) directly followed by `run`, and no
+# later argument that is non-empty and does not start with `-`. Such a run is
+# the whole suite. The check fails open, never refusing a run that names a file:
+#   - an option's value counts as a file, so `vitest run --config x` passes;
+#   - a command inside one `sh -c` string is not looked into;
+#   - `vitest` without `run` (watch mode) is not checked.
+machine_slot__vitest_run_names_nothing() {
+    local after_vitest=0 in_run=0 arg
+    for arg in "$@"; do
+        if [ "$in_run" = 1 ]; then
+            case "$arg" in
+                '' | -*) ;;
+                *) return 1 ;;
+            esac
+        elif [ "$after_vitest" = 1 ] && [ "$arg" = run ]; then
+            in_run=1
+        else
+            case "$arg" in
+                vitest | */vitest) after_vitest=1 ;;
+                *) after_vitest=0 ;;
+            esac
+        fi
+    done
+    [ "$in_run" = 1 ]
+}
+
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     set -euo pipefail
     if [ "$#" -lt 3 ]; then
@@ -580,6 +644,12 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     slot_name="$1"
     slot_count="$2"
     shift 2
+    # The `tests` pool takes one test file per run. Refused before it queues,
+    # so a refused run takes no slot and starts no holder.
+    if [ "$slot_name" = tests ] && machine_slot__vitest_run_names_nothing "$@"; then
+        echo "machine-slot: refusing a \`vitest run\` that names no test file in the 'tests' pool: it would run the whole suite in one slot. Name a test file." >&2
+        exit 2
+    fi
     machine_slot_acquire "$slot_name" "$slot_count"
     # Not exec: this shell must outlive the command, because the holder is
     # released when this shell exits.
