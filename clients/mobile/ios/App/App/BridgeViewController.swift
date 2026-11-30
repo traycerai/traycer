@@ -32,6 +32,7 @@ class BridgeViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(VoiceAudioPlugin())
         bridge?.registerPluginInstance(DeviceDictationPlugin())
         bridge?.registerPluginInstance(AppBadgePlugin())
+        bridge?.registerPluginInstance(PushRegistrationSenderPlugin())
         installSandboxGuards()
         forwardStatusBarTaps()
         forwardQuoteRequests()

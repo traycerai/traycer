@@ -26,10 +26,6 @@ import {
   type RemoteHostFetchOutcome,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { StoredCredentials } from "@traycer-clients/shared/platform/runner-host";
-import {
-  registerDevicePushTokenViaHttp,
-  removeDevicePushTokenViaHttp,
-} from "@traycer-clients/shared/auth/push-token-fetcher";
 import { startNativeKeyboardBridge } from "./native-keyboard-bridge";
 import {
   buildDevHostDiscovery,
@@ -64,6 +60,10 @@ import {
   MobilePushRegistration,
   pushRegistrationTarget,
 } from "../push-registration";
+import {
+  nativePushTokenCalls,
+  PushRegistrationSender,
+} from "../push-registration-sender";
 
 /**
  * OS push exists only inside the native shells - the dev web entry has no
@@ -88,8 +88,9 @@ function buildPushRegistration(
     authnBaseUrl,
     platform: target.platform,
     environment: target.environment,
-    registerToken: registerDevicePushTokenViaHttp,
-    removeToken: removeDevicePushTokenViaHttp,
+    // Native sends every push-token call, so the latest Push switch set
+    // still reaches authn after the app leaves the foreground.
+    ...nativePushTokenCalls(PushRegistrationSender),
   });
 }
 

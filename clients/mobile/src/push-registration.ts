@@ -50,6 +50,7 @@ import type {
   DevicePushPlatform,
   PushTokenFetchResult,
   RegisterDevicePushTokenFn,
+  RegisterDevicePushTokenInput,
   RemoveDevicePushTokenFn,
 } from "@traycer-clients/shared/auth/push-token-fetcher";
 
@@ -151,6 +152,25 @@ export interface SystemResumeSource {
   onSystemResumed(handler: (event: SystemResumeEvent) => void): Disposable;
 }
 
+/** A registration for the native sender to hold (see `StagePushRegistrationFn`). */
+export interface StagedPushRegistration {
+  readonly bearer: string;
+  readonly input: RegisterDevicePushTokenInput;
+}
+
+/**
+ * Gives the native sender the latest registration authn is not known to hold
+ * (`null`: nothing). It keeps only the latest, in memory, sends nothing while
+ * the app is in the foreground, and sends it itself when the app goes to the
+ * background, after any request already on the wire: the native layer, unlike
+ * this WebView, keeps running there (`push-registration-sender.ts`).
+ * Fire-and-forget: it must not wait on anything before reaching native.
+ */
+export type StagePushRegistrationFn = (
+  authnBaseUrl: string,
+  staged: StagedPushRegistration | null,
+) => void;
+
 export interface PushRegistrationTarget {
   readonly platform: DevicePushPlatform;
   readonly environment: DevicePushEnvironment;
@@ -193,6 +213,13 @@ export interface MobilePushRegistrationOptions {
   readonly environment: DevicePushEnvironment;
   readonly registerToken: RegisterDevicePushTokenFn;
   readonly removeToken: RemoveDevicePushTokenFn;
+  /**
+   * The native background send (see `StagePushRegistrationFn`). The phone
+   * shells always pass it, together with `registerToken`/`removeToken` from
+   * the same native sender so every request shares one queue; without it
+   * nothing is staged.
+   */
+  readonly stageRegistration?: StagePushRegistrationFn;
 }
 
 export class MobilePushRegistration {
@@ -236,6 +263,24 @@ export class MobilePushRegistration {
   private registrationInFlight = false;
   /** The pending scheduled re-registration, if one is waiting. */
   private scheduledRegistrationTimer: number | null = null;
+  /**
+   * The login and provider token of the last registration authn accepted for
+   * the current login, until sign-out. While the phone still has that pair, a
+   * send only updates a row authn already holds for it, which is what lets
+   * the native background send skip the permission read (see `stageWanted`).
+   * A first registration, a new provider token or another account's login
+   * goes the permission-gated way.
+   */
+  private heldRow: { readonly userId: string; readonly token: string } | null =
+    null;
+  /** What was last staged with the native sender (see `stageWanted`). */
+  private lastStagedKey: string | null = null;
+  /**
+   * A quick resume found a send still on the wire, so its retry of a set
+   * authn is not known to hold had nothing to do. If that send then fails for
+   * the same login, one gated retry follows (`retryAfterResumeIfAsked`).
+   */
+  private resumeRetryAsked = false;
   private userId: string | null = null;
   private clickHandler: ((payload: unknown) => void) | null = null;
   private readonly pendingClicks: unknown[] = [];
@@ -294,6 +339,69 @@ export class MobilePushRegistration {
   }
 
   /**
+   * Hands the native sender the registration the phone wants and authn is not
+   * known to hold, or nothing, so that it reaches authn even if the app
+   * leaves the foreground before this file sends it: the OS may freeze this
+   * WebView, timers and all, until the next foreground, and meanwhile the
+   * closed phone would keep receiving, and counting on its icon, the kinds
+   * just switched off. The native layer sends what is staged when the app
+   * goes to the background, after any request already on the wire, and
+   * nothing while it stays in the foreground, where this file's coalesced
+   * send owns the timing (see `StagePushRegistrationFn`).
+   *
+   * Staged only for a login and provider token authn has accepted before
+   * (`holdsCurrentRow`), because that send skips the permission read: it is
+   * never a first registration or a rebind to another login. (A row authn
+   * pruned since would be recreated, as a resume repair would recreate it.)
+   * Updating the muted set of that pair is harmless even if permission was
+   * revoked since, as the OS shows nothing it delivers. Called on every
+   * change to what is wanted or known; an unchanged answer is not re-sent.
+   */
+  private stageWanted(): void {
+    const stage = this.options.stageRegistration;
+    if (stage === undefined) return;
+    const bearer = this.bearerToken;
+    const userId = this.userId;
+    const token = this.deviceToken;
+    let staged: StagedPushRegistration | null = null;
+    let stagedKey: string | null = null;
+    if (
+      bearer !== null &&
+      userId !== null &&
+      token !== null &&
+      this.holdsCurrentRow()
+    ) {
+      const mutedSeverities = readMutedSeverities(userId);
+      const key = registrationKey(userId, token, mutedSeverities);
+      if (key !== this.lastRegisteredKey) {
+        staged = {
+          bearer,
+          input: {
+            token,
+            platform: this.options.platform,
+            environment: this.options.environment,
+            mutedSeverities,
+          },
+        };
+        stagedKey = `${bearer}\n${key}`;
+      }
+    }
+    if (stagedKey === this.lastStagedKey) return;
+    this.lastStagedKey = stagedKey;
+    stage(this.options.authnBaseUrl, staged);
+  }
+
+  /** Whether authn holds a row for the current login and provider token. */
+  private holdsCurrentRow(): boolean {
+    const held = this.heldRow;
+    return (
+      held !== null &&
+      held.userId === this.userId &&
+      held.token === this.deviceToken
+    );
+  }
+
+  /**
    * What the OS currently says, mapped to the shared three-state vocabulary.
    * A LOCAL read: `checkPermissions` never prompts, so the Settings row can
    * poll it as often as it likes.
@@ -338,8 +446,20 @@ export class MobilePushRegistration {
     if (
       this.lastResumeRevalidationAt !== null &&
       now - this.lastResumeRevalidationAt < RESUME_REVALIDATION_INTERVAL_MS
-    )
+    ) {
+      // Not due for a provider refresh, but a set authn is not known to hold
+      // (a send that failed, perhaps in the background) goes now, through
+      // the permission-gated path. With the key matching it sends nothing,
+      // and with no provider token it waits for the next refresh. A send
+      // still on the wire is left to settle, and retried once if it fails.
+      if (this.deviceToken === null) return;
+      if (this.registrationInFlight) {
+        this.resumeRetryAsked = true;
+        return;
+      }
+      await this.registerIfGranted(true, false);
       return;
+    }
     this.lastResumeRevalidationAt = now;
     await this.registerIfGranted(true, true);
   }
@@ -361,6 +481,7 @@ export class MobilePushRegistration {
     this.registrationRevision += 1;
     this.deviceToken = null;
     this.lastRegisteredKey = null;
+    this.stageWanted();
     this.setRegistrationState("failed");
     reportPushRegistrationFailure(reason);
   }
@@ -371,6 +492,7 @@ export class MobilePushRegistration {
     this.registrationRevision += 1;
     this.lastRegisteredKey = null;
     this.deviceToken = null;
+    this.stageWanted();
     this.setRegistrationState("pending");
     this.providerRegistrationTimer = window.setTimeout(() => {
       this.failProviderRegistration("provider-timeout");
@@ -416,9 +538,12 @@ export class MobilePushRegistration {
    * send. The send goes through the same narrow path as a late grant, so it
    * happens only while signed in with permission granted; otherwise the set
    * waits in storage and the next registration (a grant, a sign-in) carries
-   * it. A failed send is logged and left as a key mismatch, which the next
-   * foreground resume retries. A storage failure rejects instead: the person
-   * at the row has to learn their choice was not kept.
+   * it. The new set is also staged with the native sender at once, with no
+   * delay, so it still reaches authn if the app leaves the foreground before
+   * the scheduled send runs (see `stageWanted`). A failed send is logged and
+   * left as a key mismatch, which the next foreground resume retries. A
+   * storage failure rejects instead: the person at the row has to learn their
+   * choice was not kept.
    */
   async setMutedSeverities(
     userId: string,
@@ -431,6 +556,7 @@ export class MobilePushRegistration {
       mutedSeveritiesStorageKey(userId),
       JSON.stringify(normalizeMutedSeverities(set)),
     );
+    this.stageWanted();
     this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS);
   }
 
@@ -468,6 +594,7 @@ export class MobilePushRegistration {
       if (credentials === null) return;
       this.bearerToken = credentials.token;
       this.userId = credentials.user.id;
+      this.stageWanted();
 
       let permission = await this.options.plugin.checkPermissions();
       if (
@@ -525,6 +652,7 @@ export class MobilePushRegistration {
       }
       this.bearerToken = credentials.token;
       this.userId = credentials.user.id;
+      this.stageWanted();
       // A repair asks the provider again too: an address pruned after
       // BadDeviceToken may need replacing, not just uploading again.
       if (refresh || this.deviceToken === null) {
@@ -612,6 +740,8 @@ export class MobilePushRegistration {
         this.setRegistrationState("failed");
       }
       reportPushRegistrationFailure("upload-error");
+      this.stageWanted();
+      this.retryAfterResumeIfAsked(bearer, revision);
       return;
     } finally {
       this.registrationInFlight = false;
@@ -633,19 +763,42 @@ export class MobilePushRegistration {
         this.setRegistrationState("failed");
       }
       reportPushRegistrationFailure(result.kind);
+      this.stageWanted();
+      this.retryAfterResumeIfAsked(bearer, revision);
       return;
     }
+    this.resumeRetryAsked = false;
     // Record the key only if this login is still the current one: a sign-out
     // that landed during the HTTP round trip already cleared the guard, and
     // restoring it here would make the NEXT sign-in of this same user skip
     // registering a row the sign-out just removed.
     if (this.bearerToken === bearer && revision === this.registrationRevision) {
       this.lastRegisteredKey = key;
+      this.heldRow = { userId, token };
       if (this.wantedRegistrationKey() === key)
         this.setRegistrationState("registered");
     }
+    // A held row may now allow staging, and a set authn now holds is unstaged.
+    this.stageWanted();
     const wantedKey = this.wantedRegistrationKey();
     if (wantedKey !== null && wantedKey !== this.lastRegisteredKey) {
+      this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS);
+    }
+  }
+
+  /**
+   * A failed send that a quick resume found on the wire (`resumeRetryAsked`)
+   * gets one more try through the scheduled send, if the login that sent it
+   * is still current. The intent is spent either way, so failures never loop.
+   */
+  private retryAfterResumeIfAsked(bearer: string, revision: number): void {
+    const asked = this.resumeRetryAsked;
+    this.resumeRetryAsked = false;
+    if (
+      asked &&
+      this.bearerToken === bearer &&
+      revision === this.registrationRevision
+    ) {
       this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS);
     }
   }
@@ -697,6 +850,9 @@ export class MobilePushRegistration {
     this.expiredBearerHold = null;
     this.userId = null;
     this.lastRegisteredKey = null;
+    this.heldRow = null;
+    this.resumeRetryAsked = false;
+    this.stageWanted();
     // The stored set stays for this account's next sign-in, which sends it.
     this.cancelScheduledRegistration();
     if (bearer === null || token === null) return;
