@@ -1,7 +1,6 @@
 import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/contracts";
 import {
   NOTIFICATION_EVENT_TYPES,
-  type NotificationEntry,
   type NotificationEvent,
 } from "@traycer/protocol/notifications/notification-entry";
 
@@ -21,13 +20,4 @@ export function severityForGlobalEvent(
   return event.kind === NOTIFICATION_EVENT_TYPES.INVITED
     ? "needs_action"
     : "info";
-}
-
-/** Whether a room entry is unread and attention-grade. Counts read it only
- * behind the count gate. */
-export function isUnreadGlobalAttention(entry: NotificationEntry): boolean {
-  return (
-    entry.readAt === null &&
-    severityForGlobalEvent(entry.event) === "needs_action"
-  );
 }

@@ -2588,12 +2588,12 @@ describe("MobileRunnerHost", () => {
       const changes: number[] = [];
       pushPermission.onChange(() => changes.push(1));
 
-      await pushPermission.setMutedSeverities(["info"]);
+      await pushPermission.setMutedSeverities("user-1", ["info"]);
 
       expect(changes).toEqual([1]);
-      await expect(pushPermission.getMutedSeverities()).resolves.toEqual([
-        "info",
-      ]);
+      await expect(
+        pushPermission.getMutedSeverities("user-1"),
+      ).resolves.toEqual(["info"]);
     });
 
     it("fires onChange when the login session changes - the muted set is per account", async () => {
