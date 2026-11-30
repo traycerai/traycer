@@ -74,12 +74,10 @@ the merge run once it reaches `main`. Pull requests from forks and bots, and
 into any other branch, run every check; watch them with
 `gh pr checks --watch` and fix what they report.
 
-**CI does not run on a branch by default.** Check what you can locally with
-the narrow checks above (one package's `build` for packaging); everything
-else runs on the merge. Dispatch a workflow on a branch
-(`gh workflow run <workflow> --ref <branch>`) sparingly: only when a check is
-actually needed before the merge and no local check covers it, and name the
-reason in the pull request.
+**Never manually trigger a CI test or check workflow, replay a CI shard, or
+rerun CI.** Use the narrow local checks above and watch the automatic runs on
+the merge to `main` and on pull requests where CI runs. Follow the existing
+rules for deploy and release workflows.
 
 **Every push to `main` starts a run of every workflow, and each runs what the
 push reaches.** `pre-commit.yml` narrows with `nx affected`;

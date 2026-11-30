@@ -11,7 +11,7 @@ name: Browser regressions
 # ruleset requires, and held every PR for about 30 minutes. Here they run as
 # their own workflow, sharded, and only when a change touches what they
 # depend on (the `changes` job's list): a PR or a push to main that does not
-# skips them. Run workflow on the Actions tab runs them regardless.
+# skips them.
 #
 # `browser regressions` (the last job) is the required check on `main`. It
 # always reports, so a PR that skips the suite is not held waiting for it,
