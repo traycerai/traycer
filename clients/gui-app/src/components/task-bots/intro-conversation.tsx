@@ -1,7 +1,7 @@
 import { use, useMemo, useRef, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierBubbleLine } from "@/components/courier/courier-bubble-actions";
-import { COURIER_BOT_FILL } from "@/components/courier/courier-cards";
+import { COURIER_BOT_OUTLINE } from "@/components/courier/courier-cards";
 import { OptionKey } from "@/components/courier/courier-pending-cards";
 import {
   courierClockLabel,
@@ -49,7 +49,7 @@ export function IntroDraftHero(props: {
       <span
         className={cn(
           "flex items-center gap-2 self-center rounded-full py-1.5 pr-3.5 pl-2.5 text-ui font-medium text-foreground",
-          COURIER_BOT_FILL,
+          COURIER_BOT_OUTLINE,
         )}
       >
         {factory ? (
@@ -222,11 +222,11 @@ function IntroBubble(props: { readonly script: IntroScript }): ReactNode {
     // share rather than a reply's share of it.
     <div
       className={cn(
-        "w-fit min-w-0 max-w-full rounded-2xl px-3.75 py-2.5 [overflow-wrap:anywhere]",
-        COURIER_BOT_FILL,
+        "w-fit min-w-0 max-w-full rounded-4xl px-4 py-3 [overflow-wrap:anywhere]",
+        COURIER_BOT_OUTLINE,
       )}
     >
-      <p className="m-0 text-ui leading-7 text-foreground">
+      <p className="m-0 text-ui leading-normal text-foreground">
         {`${hello} ${props.script.greeting}`}
       </p>
     </div>
@@ -252,8 +252,8 @@ function IntroChoices(props: {
     <div
       data-testid="intro-choices"
       className={cn(
-        "flex w-full flex-col gap-0.5 rounded-2xl px-3 pt-4 pb-2.5",
-        COURIER_BOT_FILL,
+        "flex w-full flex-col gap-0.5 rounded-4xl px-3 pt-4 pb-2.5",
+        COURIER_BOT_OUTLINE,
       )}
     >
       <h3 className="m-0 px-1.5 pb-2 text-ui font-semibold text-foreground">

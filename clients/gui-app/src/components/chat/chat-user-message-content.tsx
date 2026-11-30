@@ -26,7 +26,10 @@ import { splitPromptIntoComposerSegments } from "@/lib/composer/segments";
 import type { Attachment, MentionAttachment } from "@/lib/composer/types";
 import { basenameOfPath } from "@/lib/path";
 import { cn } from "@/lib/utils";
-import { COURIER_PERSON_FILL } from "@/components/courier/courier-cards";
+import {
+  COURIER_PERSON_FILL,
+  COURIER_TAP_RING,
+} from "@/components/courier/courier-cards";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
   EpicArtifactIcon,
@@ -247,8 +250,10 @@ export function UserMessageBubble({
     return (
       <div
         className={cn(
-          "rounded-2xl px-4 py-3 text-ui leading-normal text-foreground [overflow-wrap:anywhere]",
+          // The transparent line sets its text in by as much as the bot's.
+          "rounded-4xl border border-transparent px-4 py-3 text-ui leading-normal text-foreground [overflow-wrap:anywhere]",
           COURIER_PERSON_FILL,
+          COURIER_TAP_RING,
         )}
       >
         {children}
