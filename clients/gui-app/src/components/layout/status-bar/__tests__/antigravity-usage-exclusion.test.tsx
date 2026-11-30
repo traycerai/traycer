@@ -1,10 +1,10 @@
 /**
  * Antigravity stays out of GUI usage even when the host still reports it as
- * eligible. The poll walks the real configured-provider list, and the status
- * bar draws the real windowed cluster. Only the host boundary is doubled.
+ * eligible. The real windowed cluster reads the supported providers on the
+ * host's configured polling cadence.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { focusManager, type QueryClient } from "@tanstack/react-query";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -58,7 +58,6 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { StatusBarRateLimitCluster } from "@/components/layout/status-bar/status-bar-rate-limit-cluster";
-import { RateLimitPollProvider } from "@/providers/rate-limit-poll-provider";
 
 const HOST_ID = "mock-local";
 
@@ -137,18 +136,6 @@ function eligibleProvider(
   };
 }
 
-function requestedProviders(
-  calledProviderIds: ReadonlyArray<ProviderId | undefined>,
-): string[] {
-  return [
-    ...new Set(
-      calledProviderIds.filter(
-        (providerId): providerId is ProviderId => providerId !== undefined,
-      ),
-    ),
-  ].sort();
-}
-
 function callCounts(
   calledProviderIds: ReadonlyArray<ProviderId | undefined>,
 ): Record<string, number> {
@@ -201,29 +188,6 @@ describe("Antigravity is excluded from GUI usage", () => {
     providerStates = [];
     __resetProviderRateLimitFetchesForTests();
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-  });
-
-  it("skips Antigravity in the poll walk while the other ephemeral providers are still fetched", async () => {
-    const harness = createUsageHarness();
-    providerStates = [
-      eligibleProvider("antigravity"),
-      eligibleProvider("codex"),
-      eligibleProvider("claude-code"),
-      eligibleProvider("opencode"),
-    ];
-
-    render(<RateLimitPollProvider />, {
-      wrapper: (props) => (
-        <Wrapper client={harness.queryClient}>{props.children}</Wrapper>
-      ),
-    });
-
-    await waitFor(() =>
-      expect(requestedProviders(harness.calledProviderIds)).toEqual([
-        "claude-code",
-        "codex",
-      ]),
-    );
   });
 
   it("hides Antigravity and polls OpenCode on the table's fixed cadence", async () => {

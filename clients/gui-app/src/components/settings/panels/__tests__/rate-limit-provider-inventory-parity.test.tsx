@@ -284,6 +284,31 @@ function providersResponse(oldHost: boolean): ProvidersListResponse {
   });
 }
 
+function legacyAntigravityResponse(): ProvidersListResponse {
+  const response = providersResponse(true);
+  return providersListResponseSchema.parse({
+    ...response,
+    providers: [
+      ...response.providers,
+      providerFixture("antigravity", true, [
+        profileFixture({
+          profileId: "legacy-antigravity-profile",
+          label: "Google account",
+          fields: {
+            rateLimitStatus: "hard_limit",
+            usageUpdatedAt: 1_800_000_000_000,
+            identity: {
+              email: "google@example.test",
+              tier: "Google AI Pro",
+              accountUuid: null,
+            },
+          },
+        }),
+      ]),
+    ],
+  });
+}
+
 interface Harness {
   readonly queryClient: QueryClient;
   readonly runnerHost: MockRunnerHost;
@@ -951,6 +976,40 @@ async function mountInventoryConsumers(
 }
 
 describe("provider inventory shared by Usage and Settings", () => {
+  it("excludes a legacy Antigravity usage report from the real popover and polling", async () => {
+    const response = legacyAntigravityResponse();
+    const { harness, popover } = await mountInventoryConsumers(response);
+
+    expect(
+      popover.querySelector('[data-usage-provider-id="antigravity"]'),
+    ).toBeNull();
+    expect(
+      popover.querySelector('[data-usage-provider-id="opencode"]'),
+    ).not.toBeNull();
+    expect(harness.rateLimitUsageRequests).not.toContain("antigravity");
+  });
+
+  it("keeps Antigravity on Profiles in Settings without hiding the host plan tier", async () => {
+    const { settings } = await mountInventoryConsumers(
+      legacyAntigravityResponse(),
+    );
+    const user = userEvent.setup();
+    const antigravity = settingsProviderRail(settings).get("antigravity");
+    if (antigravity === undefined) {
+      throw new Error("Settings did not render the Antigravity provider.");
+    }
+    await user.click(antigravity.button);
+
+    const profilesTab = await screen.findByRole("tab", { name: "Profiles" });
+    await user.click(profilesTab);
+    expect(
+      within(settings).queryByText("Rate limits", { exact: true }),
+    ).toBeNull();
+    expect(
+      within(settings).getByText("Google AI Pro", { exact: true }),
+    ).toBeTruthy();
+  });
+
   it("renders all reporting inventory rows from the shared host response", async () => {
     const response = providersResponse(false);
     const qwen = requireProvider(response, "qwen");

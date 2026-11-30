@@ -121,9 +121,7 @@ export function rateLimitFetchLane(
 function isRateLimitProviderAvailableForUsage(
   state: ProviderCliState,
 ): boolean {
-  if (!state.enabled) return false;
-  if (state.availabilityPending) return false;
-  return isProviderUsageAllowed(state.providerId);
+  return state.enabled && !state.availabilityPending;
 }
 
 function hasUsableCredential(status: ProviderAuthStatus): boolean {

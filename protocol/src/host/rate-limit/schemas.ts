@@ -468,9 +468,8 @@ const antigravityRateLimitWindowSchema = lazySchema(() =>
   }),
 );
 
-// Compatibility arm for older hosts that report Antigravity usage. Current
-// hosts answer Antigravity usage requests with `unsupported_provider`, and
-// the GUI does not request Antigravity usage.
+// Compatibility arm for older hosts that report Antigravity usage. The GUI
+// no longer requests these readings, and released peers still decode them.
 //
 // Older replies keep model groups in provider order and sort each group's
 // windows from shortest to longest, with unknown durations last.

@@ -3294,15 +3294,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       released client decodes through one
       `.catch(DEFAULT_PROVIDER_NATIVE_CAPABILITIES)` over the WHOLE object - an
       id an older client cannot parse fails the enum and drops that entire
-      object, silently taking MCP/Plugins/Skills with it. So `general` displays
-      as **"CLI & Args"** and `usage` as **"Profiles & Limits"** while both ids
-      stay put. The old "General" named nothing about its contents, which is
-      what the rename fixes.
-      **`usage` reads "Profiles & Limits" on every provider**
-      (`PROVIDER_TAB_LABELS`), as the design names it, though managed profiles
-      exist for `claude-code`, `codex`, `grok` and `antigravity` only: on the
-      other providers the tab holds usage limits alone. The ID never varies;
-      this is presentation.
+      object, silently taking MCP/Plugins/Skills with it. `general` displays
+      as **"CLI & Args"**. `usage` displays as **"Profiles & Limits"**
+      (`PROVIDER_TAB_LABELS`). Antigravity uses the same `usage` ID with the
+      label **"Profiles"** because `isProviderUsageAllowed` excludes it.
     - **`account` is CLIENT-ONLY and deliberately not in the wire enum.** It is
       derived from `state.apiKey.supported` alone. The API key and the
       profile/limits surfaces answer different questions ("how does this
