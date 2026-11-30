@@ -61,7 +61,6 @@ function resting(
   state: "suspended" | "stopped",
   options: {
     readonly team: boolean;
-    readonly wakeChangesPayer: boolean;
   },
 ): ChatSandboxState {
   return {
@@ -75,7 +74,6 @@ function resting(
     configuration: options.team
       ? { kind: "team", teamId: "team-a", teamName: "Acme" }
       : { kind: "personal" },
-    wakeChangesPayer: options.wakeChangesPayer,
   };
 }
 
@@ -129,7 +127,7 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
       render(
         <ChatSandboxFooter
           line={lineOf(
-            resting(state, { team: false, wakeChangesPayer: false }),
+            resting(state, { team: false }),
           )}
         />,
       );
@@ -142,7 +140,7 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
     const { unmount } = render(
       <ChatSandboxFooter
         line={lineOf(
-          resting("suspended", { team: true, wakeChangesPayer: true }),
+          resting("suspended", { team: true }),
         )}
       />,
     );
@@ -157,7 +155,7 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
     render(
       <ChatSandboxFooter
         line={lineOf(
-          resting("suspended", { team: true, wakeChangesPayer: false }),
+          resting("suspended", { team: true }),
         )}
       />,
     );
@@ -171,7 +169,7 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
     render(
       <ChatSandboxFooter
         line={lineOf(
-          resting("stopped", { team: false, wakeChangesPayer: false }),
+          resting("stopped", { team: false }),
         )}
       />,
     );
@@ -187,7 +185,7 @@ describe("<ChatSandboxFooter /> a frozen sandbox", () => {
   const FROZEN_AT = Date.UTC(2026, 9, 20, 6, 21);
 
   function frozen(team: boolean): ChatSandboxState {
-    const base = resting("suspended", { team, wakeChangesPayer: false });
+    const base = resting("suspended", { team });
     if (base.kind !== "resting") throw new Error("expected a resting state");
     return {
       ...base,
@@ -216,7 +214,7 @@ describe("<ChatSandboxFooter /> a frozen sandbox", () => {
   });
 
   it("omits the removal paragraph when the server sent no frozenAt", () => {
-    const base = resting("suspended", { team: false, wakeChangesPayer: false });
+    const base = resting("suspended", { team: false });
     if (base.kind !== "resting") throw new Error("expected a resting state");
     render(
       <ChatSandboxFooter
@@ -252,16 +250,12 @@ describe("<ChatSandboxFooter /> a frozen sandbox", () => {
     };
     render(<ChatSandboxFooter line={lineOf(state)} />);
 
-    const payerLine = sandboxFrozenCause(
-      state.sandbox,
-      {
-        kind: "team",
-        teamId: "team-a",
-        teamName: "Acme",
-        environmentId: "team-a",
-      },
-      "viewer",
-    );
+    const payerLine = sandboxFrozenCause({
+      kind: "team",
+      teamId: "team-a",
+      teamName: "Acme",
+      environmentId: "team-a",
+    });
     const paragraph = screen.getByText(payerLine);
     expect(paragraph.className).toContain("wrap-anywhere");
     expect(paragraph.parentElement?.className).toContain("flex-col");
@@ -304,10 +298,7 @@ describe("<ChatSandboxFooter /> an awake sandbox that cannot be reached", () => 
 });
 
 describe("<ChatSandboxFooter /> no footer line", () => {
-  const unresolved = resting("suspended", {
-    team: true,
-    wakeChangesPayer: false,
-  });
+  const unresolved = resting("suspended", { team: true });
 
   it.each([
     ["none", { kind: "none" }],
