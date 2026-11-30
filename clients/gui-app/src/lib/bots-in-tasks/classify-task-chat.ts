@@ -231,7 +231,7 @@ export function classifyTaskChat(
 
 /**
  * Whether a row is a bot that may be offered what only a bot has (a new
- * thread, the factory contact, a tab of its own when the task opens): a bot
+ * thread, a tab of its own when the task opens): a bot
  * whose role does not rest on a parent this task has not shown yet, which
  * may still turn out to be its own chat.
  */

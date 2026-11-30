@@ -1,4 +1,8 @@
 import type {
+  TaskAppearance,
+  TaskKind,
+} from "@traycer/protocol/host/epic/task-kind";
+import type {
   AccessType,
   ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -17,8 +21,24 @@ const SHARED_HEADING = "Shared with me";
 
 export type TaskListBucket = "personal" | "team" | "local";
 
-/** Colours a row may name. */
-export type TaskListBadgeColor = NonNullable<ListTaskLight["badgeColor"]>;
+/** The factory tile colours the app draws, in the order new factories take them. */
+export const TASK_LIST_BADGE_COLORS = [
+  "blue",
+  "green",
+  "amber",
+  "purple",
+  "pink",
+  "red",
+] as const;
+
+export type TaskListBadgeColor = (typeof TASK_LIST_BADGE_COLORS)[number];
+
+/** The look a factory with tile `color` is saved with; this build draws no mascot. */
+export function factoryAppearance(
+  color: TaskListBadgeColor | null,
+): TaskAppearance | null {
+  return color === null ? null : { color, mascot: null };
+}
 
 export interface TaskListEnvironmentOption {
   readonly id: string;
@@ -29,22 +49,15 @@ export interface TaskListEnvironmentOption {
   readonly label: string;
 }
 
-/**
- * One list row, already reduced to the fields grouping reads.
- *
- * `kind` is required and may be `undefined`: a row from a host that predates
- * it has none, and an absent kind is a task. A factory is only a row that says so.
- */
+/** One list row, already reduced to the fields grouping reads. */
 export interface TaskListGroupInput {
   readonly id: string;
   readonly taskType: "epic" | "phase";
   readonly title: string;
   readonly recentAt: number;
-  readonly kind: "task" | "factory" | undefined;
-  /** None when the row does not name one. Not drawn by the list itself. */
+  readonly kind: TaskKind;
+  /** None when the row names no colour the app draws. Not drawn by the list itself. */
   readonly badgeColor: TaskListBadgeColor | null;
-  /** The chat a row points at, when it names one. Not drawn by the list itself. */
-  readonly contactChatId: string | null;
   readonly ownerEnvironmentId: string | undefined;
   readonly accessType: AccessType | undefined;
   readonly permissionUserId: string | undefined;
@@ -265,7 +278,6 @@ export function groupInputInEnvironment(input: {
     recentAt: 0,
     kind: input.kind,
     badgeColor: null,
-    contactChatId: null,
     ownerEnvironmentId: team ? environment.id : undefined,
     accessType: accessTypeIn(environment.bucket),
     permissionUserId: personal && viewerId !== null ? viewerId : undefined,
@@ -386,17 +398,22 @@ function groupInputFromPhase(
   };
 }
 
+/**
+ * The row as the app reads it. A row from a host or server that predates the
+ * kind has none, and an absent kind is a task; a colour the app has no tile
+ * for draws as none.
+ */
 function rowFields(task: ListTaskLight): {
-  readonly kind: "task" | "factory" | undefined;
+  readonly kind: TaskKind;
   readonly badgeColor: TaskListBadgeColor | null;
-  readonly contactChatId: string | null;
   readonly ownerEnvironmentId: string | undefined;
   readonly homeLocal: boolean;
 } {
+  const color = task.appearance?.color ?? null;
   return {
-    kind: task.kind,
-    badgeColor: task.badgeColor ?? null,
-    contactChatId: nonEmpty(task.contactChatId),
+    kind: task.kind ?? "task",
+    badgeColor:
+      TASK_LIST_BADGE_COLORS.find((drawn) => drawn === color) ?? null,
     ownerEnvironmentId: task.ownerEnvironmentId,
     homeLocal: task.home === "local",
   };

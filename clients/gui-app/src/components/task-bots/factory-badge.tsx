@@ -41,12 +41,3 @@ export function FactoryBadge(props: {
     </svg>
   );
 }
-
-/** Marks the bot a factory's people talk to, after that bot's name: a chip tinted in the accent. */
-export function FactoryPocMarker(): ReactNode {
-  return (
-    <span className="shrink-0 rounded-sm bg-primary/15 px-1.5 text-ui-xs font-semibold tracking-wider text-primary">
-      POC
-    </span>
-  );
-}

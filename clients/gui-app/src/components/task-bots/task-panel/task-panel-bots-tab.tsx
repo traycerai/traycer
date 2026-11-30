@@ -8,8 +8,6 @@ import {
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
-import { FactoryPocMarker } from "@/components/task-bots/factory-badge";
-import { useFactoryContactChatId } from "@/components/task-bots/listed-task";
 import {
   addBotAction,
   botStartsThreads,
@@ -70,7 +68,6 @@ export function TaskPanelBotsTab(props: {
   const { epicId } = props;
   const addBot = addBotAction;
   const region = usePanelNodeReveal<HTMLDivElement>(props.bots);
-  const contactChatId = useFactoryContactChatId(epicId);
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   return (
@@ -102,7 +99,6 @@ export function TaskPanelBotsTab(props: {
             sessionHostId={props.sessionHostId}
             bot={bot}
             front={bot.chat.id === props.frontBotId}
-            contact={bot.chat.id === contactChatId}
             showArchived={showArchived}
           />
         ))
@@ -251,8 +247,6 @@ function TaskBotBlock(props: {
   readonly sessionHostId: string;
   readonly bot: TaskBotSummary;
   readonly front: boolean;
-  /** The bot a factory's people talk to. */
-  readonly contact: boolean;
   /** Whether the task's archive view is showing what was removed. */
   readonly showArchived: boolean;
 }): ReactNode {
@@ -290,7 +284,6 @@ function TaskBotBlock(props: {
           sessionHostId={props.sessionHostId}
           bot={bot}
           filled={botRowFilled}
-          contact={props.contact}
           line={line}
           startsThreads={startsThreads}
           revealed={revealed}
@@ -334,7 +327,6 @@ function TaskBotRow(props: {
   readonly bot: TaskBotSummary;
   /** Whether the row draws the in-front fill itself, outside a filled block. */
   readonly filled: boolean;
-  readonly contact: boolean;
   readonly line: string;
   readonly startsThreads: boolean;
   readonly revealed: boolean;
@@ -372,7 +364,6 @@ function TaskBotRow(props: {
           >
             {displayTitle(bot.chat.title, "bot")}
           </button>
-          {props.contact ? <FactoryPocMarker /> : null}
         </div>
         {bot.state.kind === "working" ? (
           <TooltipWrapper

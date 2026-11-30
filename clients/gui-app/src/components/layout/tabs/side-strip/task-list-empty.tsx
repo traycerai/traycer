@@ -114,10 +114,6 @@ export function FactoryExplainerDialog(props: {
           </DialogDescription>
         </DialogHeader>
         <ul className="flex list-disc flex-col gap-1.5 ps-5 text-ui-sm text-muted-foreground">
-          <ExplainerPoint lead="One bot to talk to.">
-            Each factory has a contact bot. Message it to change what the
-            factory does.
-          </ExplainerPoint>
           <ExplainerPoint lead="It tells you when it needs you.">
             A factory that is waiting on you shows a mark here and in
             notifications.

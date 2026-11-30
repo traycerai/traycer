@@ -1,4 +1,4 @@
-import { epicSetTaskKindV10, epicSetTaskStatusLineV10 } from "./epic/task-kind";
+import { epicSetTaskKindV10 } from "./epic/task-kind";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
 import {
   epicCreateV14,
@@ -900,10 +900,12 @@ import {
   epicGetTaskContextsV12,
   epicGetTaskContextsV13,
   epicGetTaskContextsV14,
+  epicGetTaskContextsV15,
   epicGetTaskContextsUpgradeV10ToV11,
   epicGetTaskContextsUpgradeV11ToV12,
   epicGetTaskContextsUpgradeV12ToV13,
   epicGetTaskContextsUpgradeV13ToV14,
+  epicGetTaskContextsUpgradeV14ToV15,
   epicGrantAccessV10,
   epicGrantAccessV11,
   epicGrantAccessUpgradeV10ToV11,
@@ -9156,19 +9158,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "epic.setTaskStatusLine": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicSetTaskStatusLineV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "epic.setPinned": {
     1: {
       // `@1.1`'s `home` is an ADDED OPTIONAL KEY, not value growth over a
@@ -9211,9 +9200,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     1: {
       // @1.1's new row-union values are projection-gated in host dispatch:
       // a v1.0 caller receives its released nullable rows, never a union arm.
-      // @1.3's local-home list and @1.4's activity map are siblings; older
-      // peers' frozen response schemas strip these optional keys.
-      latestMinor: 4,
+      // @1.3's local-home list, @1.4's activity map and @1.5's kind map are
+      // siblings; older peers' frozen response schemas strip these optional
+      // keys.
+      latestMinor: 5,
       versions: {
         0: {
           contract: epicGetTaskContextsV10,
@@ -9235,6 +9225,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         4: {
           contract: epicGetTaskContextsV14,
           upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV13ToV14,
+        },
+        5: {
+          contract: epicGetTaskContextsV15,
+          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV14ToV15,
         },
       },
       downgradePathsFromLatest: {},

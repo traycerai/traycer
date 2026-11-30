@@ -100,9 +100,8 @@ export function startNewBot(taskId: string): void {
 }
 
 /**
- * Ask whether `taskId` should become a factory or, for a factory, which bot
- * its people talk to. The dialog is drawn by the task's own surface, once the
- * task is open.
+ * Ask whether `taskId` should become a factory. The dialog is drawn by the
+ * task's own surface, once the task is open.
  */
 export function openFactoryOffer(taskId: string): void {
   currentActions()?.openTask(taskId);
@@ -137,16 +136,6 @@ export function makeTaskAFactoryAction(
   row: TaskListGroupInput,
 ): (() => void) | null {
   if (!factoryOfferApplies(row)) return null;
-  return () => {
-    openFactoryOffer(row.id);
-  };
-}
-
-/** The row's "Change contact", for a factory; `null` for any other task. */
-export function changeFactoryContactAction(
-  row: TaskListGroupInput,
-): (() => void) | null {
-  if (row.kind !== "factory") return null;
   return () => {
     openFactoryOffer(row.id);
   };

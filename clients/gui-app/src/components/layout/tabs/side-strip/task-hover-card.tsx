@@ -14,11 +14,7 @@ import { useTaskListInDrawer } from "./task-list-in-drawer";
 import { NeedsYouDot, WorkingDots } from "./task-list-row";
 import type { SideTabRowClose } from "./side-tab-row";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
-import {
-  FactoryBadge,
-  FactoryPocMarker,
-} from "@/components/task-bots/factory-badge";
-import { useFactoryContactChatId } from "@/components/task-bots/listed-task";
+import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import {
   addBotAction,
   botStartsThreads,
@@ -355,7 +351,6 @@ function TaskCardView(props: {
       isThreadUnread(readState, thread.chat),
   ).length;
   const addBot = addBotAction;
-  const contactChatId = useFactoryContactChatId(task.id);
   const openPanel = (view: "bots" | "threads"): void => {
     task.onOpen();
     showTaskPanel(task.id, view, null);
@@ -404,7 +399,6 @@ function TaskCardView(props: {
         <CardBotRow
           key={bot.chat.id}
           bot={bot}
-          contact={bot.chat.id === contactChatId}
           startsThreads={
             bot.settled
               ? botStartsThreads(bot.chat.hostId, props.sessionHostId)
@@ -480,8 +474,6 @@ function CardCloseButton(props: { readonly task: TaskCardTask }): ReactNode {
 
 function CardBotRow(props: {
   readonly bot: TaskBotSummary;
-  /** The bot a factory's people talk to. */
-  readonly contact: boolean;
   readonly startsThreads: boolean;
   readonly word: string;
   readonly onOpen: () => void;
@@ -514,7 +506,6 @@ function CardBotRow(props: {
           <span className="min-w-0 truncate text-ui-sm text-foreground">
             {displayTitle(bot.chat.title, "bot")}
           </span>
-          {props.contact ? <FactoryPocMarker /> : null}
         </span>
         <span
           className={cn(

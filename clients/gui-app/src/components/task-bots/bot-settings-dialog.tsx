@@ -8,7 +8,6 @@ import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance
 import { CHAT_MEMORY_MAX_BYTES } from "@traycer/protocol/host/epic/chat-memory";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { chatRow } from "@/components/task-bots/chat-rows";
-import { useListedTask } from "@/components/task-bots/listed-task";
 import { MascotEditor } from "@/components/task-bots/mascot-editor";
 import {
   closeBotSettings,
@@ -33,13 +32,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -54,7 +46,6 @@ import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutati
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appearance-mutation";
 import { useEpicSetChatMemory } from "@/hooks/epic/use-epic-set-chat-memory-mutation";
-import { useEpicSetTaskKind } from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import {
   useHostClientForHostId,
   useHostDirectoryEntryForHostId,
@@ -69,7 +60,6 @@ import {
   botsForPane,
   censusOf,
   classifiableChat,
-  settledBotsForPane,
   taskArtifactIds,
 } from "@/lib/bots-in-tasks";
 import { persistChatRunSettings } from "@/lib/chats/chat-run-settings-write-queue";
@@ -902,11 +892,8 @@ function useBotChatIds(botChatId: string): ReadonlyArray<string> {
   );
 }
 
-/**
- * The task's active bots as `pick` reads them: {@link botsForPane} for every
- * bot, {@link settledBotsForPane} for those that may take a bot's duties.
- */
-function useTaskBots(pick: typeof botsForPane): ReadonlyArray<ChatProjection> {
+/** The task's active bots, as {@link botsForPane} reads them. */
+function useTaskBots(): ReadonlyArray<ChatProjection> {
   const chats = useEpicStore((state) => state.chats);
   const terminalAgentIds = useEpicStore((state) => state.tuiAgents.allIds);
   const artifacts = useEpicStore((state) => state.artifacts);
@@ -920,8 +907,8 @@ function useTaskBots(pick: typeof botsForPane): ReadonlyArray<ChatProjection> {
     const records = chats.allIds
       .filter((id) => Object.hasOwn(chats.byId, id))
       .map((id) => classifiableChat(chats.byId[id]));
-    return pick(records, census).map((bot) => chats.byId[bot.id]);
-  }, [artifacts, chats, deletedArtifacts, pick, terminalAgentIds]);
+    return botsForPane(records, census).map((bot) => chats.byId[bot.id]);
+  }, [artifacts, chats, deletedArtifacts, terminalAgentIds]);
 }
 
 /**
@@ -930,7 +917,7 @@ function useTaskBots(pick: typeof botsForPane): ReadonlyArray<ChatProjection> {
  * shared before this edit stays.
  */
 function useNameTakenByOtherBot(bot: ChatProjection, name: string): boolean {
-  const bots = useTaskBots(botsForPane);
+  const bots = useTaskBots();
   const trimmed = name.trim();
   if (trimmed.length === 0 || trimmed === bot.title) return false;
   const wanted = trimmed.toLowerCase();
@@ -954,7 +941,7 @@ function ArchiveBotButton(props: {
   readonly onArchive: () => void;
 }): ReactNode {
   const supported = useArchiveSupported(props.hostId);
-  const last = useTaskBots(botsForPane).length < 2;
+  const last = useTaskBots().length < 2;
   const button = (
     <Button
       type="button"
@@ -989,46 +976,13 @@ function ArchiveConfirm(props: {
 }): ReactNode {
   const { epicId, chat, hostId } = props;
   const chatIds = useBotChatIds(chat.id);
-  const last = useTaskBots(botsForPane).length < 2;
-  const settledBots = useTaskBots(settledBotsForPane);
+  const last = useTaskBots().length < 2;
   const archiveChats = useEpicArchiveChats();
-  const listed = useListedTask(epicId);
-  // A factory's contact goes only once another bot is its contact.
-  const contactOf =
-    listed !== null &&
-    listed.kind === "factory" &&
-    listed.contactChatId === chat.id
-      ? listed
-      : null;
-  const isContact = contactOf !== null;
-  // Only a settled bot takes over as the contact.
-  const others = settledBots.filter((bot) => bot.id !== chat.id);
-  const [picked, setPicked] = useState<string | null>(null);
-  const replacement = others.some((bot) => bot.id === picked) ? picked : null;
-  const sessionHostId = useEpicSessionHostId();
-  const hostCanSetContact = useHostSupportsMethod(
-    sessionHostId,
-    "epic.setTaskKind",
-  );
-  const setTaskKind = useEpicSetTaskKind("Couldn't change the contact.");
-  const blocked =
-    isContact &&
-    (replacement === null || !hostCanSetContact || sessionHostId === null);
   // Threads first, and the bot only once every thread is archived: a thread
   // whose archive is refused keeps its bot, and with it this Archive.
   const archiveBot = useMutation<boolean>({
     mutationKey: epicMutationKeys.removeBot(),
     mutationFn: async () => {
-      if (contactOf !== null) {
-        if (replacement === null || sessionHostId === null) return false;
-        await setTaskKind.mutateAsync({
-          hostId: sessionHostId,
-          epicId,
-          kind: "factory",
-          badgeColor: contactOf.badgeColor,
-          contactChatId: replacement,
-        });
-      }
       const threadIds = chatIds.filter((chatId) => chatId !== chat.id);
       const archived = new Set<string>();
       const archive = async (ids: ReadonlyArray<string>): Promise<void> => {
@@ -1062,26 +1016,7 @@ function ArchiveConfirm(props: {
         {archiveBot.data === false
           ? `Couldn't archive ${displayTitle(chat.title, "bot")}. Try again.`
           : `Archive ${displayTitle(chat.title, "bot")}? Its threads go with it. You can restore it from the panel's menu, Show archived bots.`}
-        {isContact ? " Who do people talk to instead?" : null}
       </span>
-      {isContact ? (
-        <Select
-          value={replacement ?? ""}
-          onValueChange={setPicked}
-          disabled={archiveBot.isPending}
-        >
-          <SelectTrigger size="sm" aria-label="Who people talk to instead">
-            <SelectValue placeholder="Pick a bot" />
-          </SelectTrigger>
-          <SelectContent>
-            {others.map((bot) => (
-              <SelectItem key={bot.id} value={bot.id}>
-                {displayTitle(bot.title, "bot")}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      ) : null}
       <Button
         type="button"
         variant="ghost"
@@ -1095,7 +1030,7 @@ function ArchiveConfirm(props: {
         type="button"
         variant="destructive"
         size="sm"
-        disabled={last || blocked || archiveBot.isPending}
+        disabled={last || archiveBot.isPending}
         onClick={() => archiveBot.mutate()}
       >
         Archive

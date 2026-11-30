@@ -52,8 +52,7 @@ export interface OpenTaskFacts {
  * What the reads already held say about the open tasks: the task list's
  * loaded pages, which other surfaces load too and which this never pages
  * further, and for an open task they do not name a read of those ids alone.
- * Only the list's rows say whether a task is a factory, its badge and its
- * status line; a task read by id is a task until a list page names it.
+ * A list page's row wins over a read by id.
  */
 export function useOpenTaskFacts(
   openEpicIds: readonly string[],

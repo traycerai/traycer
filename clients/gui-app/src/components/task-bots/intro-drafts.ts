@@ -311,8 +311,7 @@ export function introDraftNames(
 
 /**
  * The task a marked draft was sent as now exists. Its first chat keeps the
- * greeting above its first message. A factory draft makes it a factory, with
- * that chat as the factory's contact.
+ * greeting above its first message. A factory draft makes it a factory.
  */
 export function landIntroDraft(input: {
   readonly draftId: string;
@@ -334,7 +333,6 @@ export function landIntroDraft(input: {
     hostId: input.hostId,
     epicId: input.epicId,
     badgeColor: landedBadgeColor(intro),
-    contactChatId: input.chatId,
   });
 }
 
@@ -367,7 +365,6 @@ export function landIntroDraftWithoutChat(input: {
     hostId: input.hostId,
     epicId: input.epicId,
     badgeColor: landedBadgeColor(intro),
-    contactChatId: null,
   });
 }
 

@@ -13,6 +13,7 @@ import {
   listTasksResponseSchemaPre16,
   listTasksResponseSchemaPre17,
   listTasksResponseSchemaPre19,
+  listTasksResponseSchemaPre111,
 } from "@traycer/protocol/host/epic/unary-schemas";
 
 /**
@@ -33,13 +34,13 @@ import {
  * protocol package.
  */
 describe("epic.listTasks instance identity", () => {
-  // The LATEST installed minor, which `@1.10` now is - bump alongside
+  // The LATEST installed minor, which `@1.11` now is - bump alongside
   // `latestMinor` in the registry. The index is spelled rather than derived
   // because the invariant is about the canonical contract specifically; a
   // derived lookup would keep passing while silently pointing at whatever
   // happened to be last.
   const hostContract =
-    hostRpcRegistry["epic.listTasks"][1].versions[10].contract;
+    hostRpcRegistry["epic.listTasks"][1].versions[11].contract;
 
   it("host request schema is the canonical listTasksRequestSchema instance", () => {
     expect(hostContract.requestSchema).toBe(listTasksRequestSchema);
@@ -47,6 +48,32 @@ describe("epic.listTasks instance identity", () => {
 
   it("host response schema is the canonical listTasksResponseSchema instance", () => {
     expect(hostContract.responseSchema).toBe(listTasksResponseSchema);
+  });
+
+  it("keeps the 1.10 response frozen before the task kind and look", () => {
+    const v110 = hostRpcRegistry["epic.listTasks"][1].versions[10].contract;
+    expect(v110.responseSchema).toBe(listTasksResponseSchemaPre111);
+    const page = {
+      tasks: [
+        {
+          epic: null,
+          phase: null,
+          kind: "factory",
+          appearance: {
+            color: "a-colour-no-client-draws-yet",
+            mascot: { kind: "mascot", shape: "owl" },
+          },
+        },
+      ],
+      hasMore: false,
+    };
+    expect(listTasksResponseSchemaPre111.parse(page).tasks[0]).toEqual({
+      epic: null,
+      phase: null,
+    });
+    expect(listTasksResponseSchema.parse(page).tasks[0]).toEqual(
+      page.tasks[0],
+    );
   });
 
   it("keeps the 1.8 response frozen before the owning-environment key", () => {

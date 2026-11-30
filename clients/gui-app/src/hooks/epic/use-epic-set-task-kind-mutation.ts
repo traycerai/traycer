@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import type { SetTaskKindRequest } from "@traycer/protocol/host/epic/task-kind";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
@@ -50,7 +51,8 @@ function readsTask(queryKey: readonly unknown[], epicId: string): boolean {
 
 /**
  * `epic.setTaskKind`, sent to the host that serves the task. `failure` is the
- * toast a refused write shows.
+ * toast a refused write shows; a write the cloud did not save changed
+ * nothing, so its toast asks for the same press again.
  */
 export function useEpicSetTaskKind(failure: string) {
   const binding = useHostBinding();
@@ -68,17 +70,20 @@ export function useEpicSetTaskKind(failure: string) {
   >({
     client: clientForVariables,
     method: "epic.setTaskKind",
-    mapVariables: ({ epicId, kind, badgeColor, contactChatId }) => ({
+    mapVariables: ({ epicId, kind, appearance }) => ({
       epicId,
       kind,
-      badgeColor,
-      contactChatId,
+      appearance,
     }),
     options: {
       onSuccess: (_data, variables) => {
         invalidateTaskListsAfterKindChange(queryClient, variables.epicId);
       },
       onError: (error) => {
+        if (error.code === "E_WRITE_NOT_APPLIED") {
+          toast.error(`${failure} Try again.`);
+          return;
+        }
         toastFromHostError(error, failure);
       },
     },

@@ -68,9 +68,3 @@ export function useNextFactoryBadgeColor(): TaskListBadgeColor {
     rows.filter((row) => row.kind === "factory").map((row) => row.badgeColor),
   );
 }
-
-/** The bot a factory's people talk to; `null` for a task that is not a factory. */
-export function useFactoryContactChatId(taskId: string): string | null {
-  const row = useListedTask(taskId);
-  return row !== null && row.kind === "factory" ? row.contactChatId : null;
-}
