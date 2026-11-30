@@ -2344,9 +2344,14 @@ export function createEpicReplicaRuntime(
       if (
         disposed ||
         installedArm !== "lanes" ||
-        docGuid === null ||
-        roomsSink.read().artifactRooms.readOnlyByArtifactId?.[docKey] === true
+        docGuid === null
       ) {
+        return "refused";
+      }
+      if (roomsSink.read().artifactRooms.readOnlyByArtifactId?.[docKey] === true) {
+        if (completion === undefined && attachment !== undefined) {
+          tier.noteRefusedReadOnlyEdit(docKey, attachment);
+        }
         return "refused";
       }
       // The outgoing held editor keeps its live binding after detaching.
