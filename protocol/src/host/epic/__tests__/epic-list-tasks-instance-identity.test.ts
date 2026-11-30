@@ -71,9 +71,7 @@ describe("epic.listTasks instance identity", () => {
       epic: null,
       phase: null,
     });
-    expect(listTasksResponseSchema.parse(page).tasks[0]).toEqual(
-      page.tasks[0],
-    );
+    expect(listTasksResponseSchema.parse(page).tasks[0]).toEqual(page.tasks[0]);
   });
 
   it("keeps the 1.8 response frozen before the owning-environment key", () => {

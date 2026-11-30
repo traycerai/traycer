@@ -412,8 +412,7 @@ function rowFields(task: ListTaskLight): {
   const color = task.appearance?.color ?? null;
   return {
     kind: task.kind ?? "task",
-    badgeColor:
-      TASK_LIST_BADGE_COLORS.find((drawn) => drawn === color) ?? null,
+    badgeColor: TASK_LIST_BADGE_COLORS.find((drawn) => drawn === color) ?? null,
     ownerEnvironmentId: task.ownerEnvironmentId,
     homeLocal: task.home === "local",
   };
