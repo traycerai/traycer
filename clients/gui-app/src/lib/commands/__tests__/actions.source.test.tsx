@@ -229,7 +229,7 @@ describe("actionsSource", () => {
           (row) => row.id === "action:app.tabs.vertical.collapse",
         );
         expect(item).toBeDefined();
-        expect(item?.label).toBe("Collapse vertical tabs");
+        expect(item?.label).toBe("Collapse the task list");
       },
     );
 

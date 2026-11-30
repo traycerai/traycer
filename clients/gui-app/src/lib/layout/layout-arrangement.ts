@@ -651,16 +651,6 @@ export function liveAgentsInStrip(
   return placement !== "top" && !stripCollapsed && view === "activity";
 }
 
-/**
- * The palette's "Toggle vertical tabs" command: `top` becomes `left`,
- * the shipped side for a vertical strip; either side becomes `top`.
- */
-export function toggleVerticalTabs(
-  placement: TabStripPlacement,
-): TabStripPlacement {
-  return placement === "top" ? "left" : "top";
-}
-
 // ── Reordering ──────────────────────────────────────────────────────────────
 
 /**
