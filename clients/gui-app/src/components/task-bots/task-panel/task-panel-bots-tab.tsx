@@ -321,7 +321,13 @@ function TaskBotBlock(props: {
   );
 }
 
-/** The bot's own row: its mascot, name and state, with the gear and + at the end. */
+/**
+ * The bot's own row: its mascot, name and state, with the gear and + at the
+ * end. The name is the row's one open control, and its overlay covers the
+ * whole row, so a press anywhere that is not another control opens the bot.
+ * Every other control comes after the name and is positioned, so it paints
+ * above that overlay and keeps its own press.
+ */
 function TaskBotRow(props: {
   readonly epicId: string;
   readonly sessionHostId: string;
@@ -359,7 +365,7 @@ function TaskBotRow(props: {
         <div className="flex min-w-0 items-center gap-1.5">
           <button
             type="button"
-            className="min-w-0 truncate rounded-sm text-start text-ui-sm text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50"
             onClick={() => {
               openBotTab(epicId, bot.chat, props.sessionHostId);
             }}
@@ -378,7 +384,7 @@ function TaskBotRow(props: {
             <button
               type="button"
               aria-label={`${line}: show these agents`}
-              className="-mx-1 flex w-fit max-w-full min-w-0 items-center gap-1.5 truncate rounded-sm px-1 text-start text-ui-xs text-muted-foreground outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+              className="relative -mx-1 flex w-fit max-w-full min-w-0 items-center gap-1.5 truncate rounded-sm px-1 text-start text-ui-xs text-muted-foreground outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
               onClick={() => {
                 openBotAgents(epicId, bot.chat, props.sessionHostId);
               }}

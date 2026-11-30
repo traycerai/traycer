@@ -1,0 +1,204 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
+
+// A bot's row in the task panel opens the bot wherever it is pressed, except
+// on the gear, the plus and a working bot's state link, which keep their own
+// actions. Hit testing and focus order are the claims, so every press is real
+// input by coordinates. The fixture is the real `TaskPanelBotsTab` over one
+// idle bot and one working bot.
+
+const IDLE_BOT_ID = "bot-row-idle";
+const WORKING_BOT_ID = "bot-row-working";
+const IDLE_BOT_NAME = "Release helper";
+
+interface BotRowProbe {
+  readonly openedBotIds: () => ReadonlyArray<string>;
+  readonly settingsOpenFor: () => string | null;
+  readonly agentsOpenFor: (chatId: string) => boolean;
+  readonly clickedControls: () => ReadonlyArray<string>;
+  readonly reset: () => void;
+}
+
+declare global {
+  interface Window {
+    __botRowProbe?: BotRowProbe;
+  }
+}
+
+test.use(layoutEditorUse());
+
+const getPage = sharedPage({
+  path: fixture("task-panel-bot-row"),
+  ready: "window.__botRowProbe?.ready === true",
+  errorsGlobal: null,
+});
+
+test.beforeEach(async () => {
+  const page = getPage();
+  await page.evaluate(() => window.__botRowProbe?.reset());
+  await expect(rowOf(page, IDLE_BOT_ID)).toBeVisible();
+  await nextFrames(page, 2);
+});
+
+function rowOf(page: Page, chatId: string): Locator {
+  return page.locator(
+    `[data-testid="task-panel-bot-row"][data-chat-id="${chatId}"]`,
+  );
+}
+
+function openedBotIds(page: Page): Promise<ReadonlyArray<string>> {
+  return page.evaluate(() => window.__botRowProbe?.openedBotIds() ?? []);
+}
+
+function settingsOpenFor(page: Page): Promise<string | null> {
+  return page.evaluate(() => window.__botRowProbe?.settingsOpenFor() ?? null);
+}
+
+function agentsOpenFor(page: Page, chatId: string): Promise<boolean> {
+  return page.evaluate(
+    (id) => window.__botRowProbe?.agentsOpenFor(id) ?? false,
+    chatId,
+  );
+}
+
+function clickedControls(page: Page): Promise<ReadonlyArray<string>> {
+  return page.evaluate(() => window.__botRowProbe?.clickedControls() ?? []);
+}
+
+/** A real press at the centre of `target`, after the pointer rests on `row`. */
+async function clickWhileHovering(
+  page: Page,
+  row: Locator,
+  target: Locator,
+): Promise<void> {
+  const rowCentre = await centreOf(row);
+  await page.mouse.move(rowCentre.x, rowCentre.y);
+  const point = await centreOf(target);
+  await page.mouse.click(point.x, point.y);
+}
+
+test("a click at the idle bot's mascot opens the bot", async () => {
+  const page = getPage();
+  const point = await centreOf(page.getByTestId(`bot-mascot-${IDLE_BOT_ID}`));
+  await page.mouse.click(point.x, point.y);
+  await expect.poll(() => openedBotIds(page)).toEqual([IDLE_BOT_ID]);
+});
+
+test("a click at the idle bot's state line opens the bot", async () => {
+  const page = getPage();
+  const point = await centreOf(
+    rowOf(page, IDLE_BOT_ID).getByText(/^Idle/, { exact: false }),
+  );
+  await page.mouse.click(point.x, point.y);
+  await expect.poll(() => openedBotIds(page)).toEqual([IDLE_BOT_ID]);
+});
+
+test("a click on the idle row's empty space opens the bot", async () => {
+  const page = getPage();
+  const row = rowOf(page, IDLE_BOT_ID);
+  const rowBox = await row.boundingBox();
+  const nameBox = await row
+    .getByRole("button", { name: IDLE_BOT_NAME, exact: true })
+    .boundingBox();
+  const gearBox = await row
+    .getByRole("button", { name: "Bot settings", exact: true })
+    .boundingBox();
+  if (rowBox === null || nameBox === null || gearBox === null) {
+    throw new Error("the idle row, its name or its gear has no layout box");
+  }
+  const x = Math.round((nameBox.x + nameBox.width + gearBox.x) / 2);
+  const y = Math.round(rowBox.y + rowBox.height / 2);
+  expect(x, "a gap between the name and the gear").toBeGreaterThan(
+    nameBox.x + nameBox.width + 8,
+  );
+  await page.mouse.move(x, y);
+  await page.mouse.click(x, y);
+  await expect.poll(() => openedBotIds(page)).toEqual([IDLE_BOT_ID]);
+});
+
+test("a click at the idle bot's name opens the bot", async () => {
+  const page = getPage();
+  const point = await centreOf(
+    rowOf(page, IDLE_BOT_ID).getByRole("button", {
+      name: IDLE_BOT_NAME,
+      exact: true,
+    }),
+  );
+  await page.mouse.click(point.x, point.y);
+  await expect.poll(() => openedBotIds(page)).toEqual([IDLE_BOT_ID]);
+});
+
+test("a click at the gear opens the bot's settings and not the bot", async () => {
+  const page = getPage();
+  const row = rowOf(page, IDLE_BOT_ID);
+  await clickWhileHovering(
+    page,
+    row,
+    row.getByRole("button", { name: "Bot settings", exact: true }),
+  );
+  await expect.poll(() => settingsOpenFor(page)).toBe(IDLE_BOT_ID);
+  await nextFrames(page, 2);
+  expect(await openedBotIds(page)).toEqual([]);
+});
+
+test("a click at the plus does not open the bot", async () => {
+  const page = getPage();
+  const row = rowOf(page, IDLE_BOT_ID);
+  const plus = row.getByRole("button", { name: "New thread", exact: true });
+  await expect(plus).toHaveCount(1);
+  await clickWhileHovering(page, row, plus);
+  await expect
+    .poll(async () => (await clickedControls(page)).at(-1))
+    .toBe("New thread");
+  await nextFrames(page, 2);
+  expect(await openedBotIds(page)).toEqual([]);
+});
+
+test("a click at a working bot's state link marks its agents open", async () => {
+  const page = getPage();
+  const link = rowOf(page, WORKING_BOT_ID).getByRole("button", {
+    name: /show these agents$/,
+  });
+  await expect(link).toContainText("Working");
+  const point = await centreOf(link);
+  await page.mouse.click(point.x, point.y);
+  await expect.poll(() => agentsOpenFor(page, WORKING_BOT_ID)).toBe(true);
+  expect(await agentsOpenFor(page, IDLE_BOT_ID)).toBe(false);
+});
+
+test("Tab reaches the idle bot's open control, then its gear, then its plus", async () => {
+  const page = getPage();
+  const row = rowOf(page, IDLE_BOT_ID);
+  await page.getByRole("button", { name: "Add a bot", exact: true }).focus();
+
+  await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveAccessibleName(IDLE_BOT_NAME);
+  await expect(row.locator(":focus")).toHaveCount(1);
+  const ring = await page.evaluate(() => {
+    const focused = document.activeElement;
+    const rowElement = focused?.closest('[data-testid="task-panel-bot-row"]');
+    if (!(focused instanceof HTMLElement) || !(rowElement instanceof Element)) {
+      return null;
+    }
+    const overlay = getComputedStyle(focused, "::before");
+    return {
+      shadow: overlay.boxShadow,
+      width: Number.parseFloat(overlay.width),
+      rowWidth: rowElement.getBoundingClientRect().width,
+    };
+  });
+  expect(ring, "the focused control sits in the idle row").not.toBeNull();
+  expect(ring?.shadow, "the focus ring is drawn").not.toBe("none");
+  expect(ring?.width, "the ring spans the whole row").toBeCloseTo(
+    ring?.rowWidth ?? 0,
+    0,
+  );
+
+  await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveAccessibleName("Bot settings");
+
+  await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveAccessibleName("New thread");
+});
