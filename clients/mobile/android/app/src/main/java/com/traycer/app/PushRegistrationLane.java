@@ -42,16 +42,18 @@ import java.util.concurrent.Executors;
  * the process running until that is resolved: in the foreground until the
  * web layer's own send is accepted, once the app has left until the staged
  * request has been tried. A job the OS stops while the app is away is
- * scheduled again; jobs alternate between two ids, so a job that is finishing
- * never hides the need for the next one. The staged request, bearer
- * included, is kept in memory and never written to storage.
+ * scheduled again. Every new job gets a fresh id, so a job that is still on
+ * its way out of the scheduler never hides the need for the next one. The
+ * staged request, bearer included, is kept in memory and never written to
+ * storage.
  */
 final class PushRegistrationLane {
 
     /** The web layer's own limit for these calls (PUSH_TOKEN_FETCH_TIMEOUT_MS). */
     private static final int TIMEOUT_MS = 10_000;
-    private static final int KEEP_ALIVE_JOB_ID = 0x7052_5331;
-    private static final int OTHER_KEEP_ALIVE_JOB_ID = 0x7052_5332;
+    /** Keep-alive job ids roll through [base, base + span): one fresh id per job. */
+    private static final int KEEP_ALIVE_JOB_ID_BASE = 0x7052_5000;
+    private static final int KEEP_ALIVE_JOB_ID_SPAN = 1024;
     private static final String TAG = "PushRegistrationLane";
 
     private static PushRegistrationLane instance;
@@ -89,11 +91,13 @@ final class PushRegistrationLane {
     /** The id of the job holding the process, or -1. */
     private int heldJobId = -1;
     /**
-     * The id the next keep-alive job is scheduled under. A job leaving by any
-     * path retires its id, so work that lands while that job is still on its
-     * way out is covered by a job under the other id.
+     * The id of the keep-alive job that covers the lane now (scheduled or
+     * running and not leaving), or -1. A job leaving by any path retires it,
+     * and the next job gets a fresh id, so work that lands while the old one
+     * is still on its way out of the scheduler is covered by a job of its own.
      */
-    private int keepAliveJobId = KEEP_ALIVE_JOB_ID;
+    private int activeJobId = -1;
+    private int jobCounter;
 
     private PushRegistrationLane(Context context) {
         this.context = context;
@@ -178,12 +182,12 @@ final class PushRegistrationLane {
     }
 
     /**
-     * Job `jobId` is leaving: the next job goes under the other id, and is
+     * Job `jobId` is leaving: it no longer covers the lane, and a fresh job is
      * asked for now if the lane still needs a hold. Called holding this.
      */
     private void retire(int jobId) {
-        if (keepAliveJobId != jobId) return;
-        keepAliveJobId = jobId == KEEP_ALIVE_JOB_ID ? OTHER_KEEP_ALIVE_JOB_ID : KEEP_ALIVE_JOB_ID;
+        if (activeJobId != jobId) return;
+        activeJobId = -1;
         if (holdNeeded()) keepAlive();
     }
 
@@ -260,21 +264,29 @@ final class PushRegistrationLane {
         finish.run();
     }
 
-    /** Schedules the keep-alive job unless it is already scheduled or running. Called holding this. */
+    /**
+     * Schedules a keep-alive job under a fresh id unless the active one is
+     * still scheduled or running. Called holding this.
+     */
     private void keepAlive() {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        if (scheduler == null || scheduler.getPendingJob(keepAliveJobId) != null) return;
+        if (scheduler == null) return;
+        if (activeJobId != -1 && scheduler.getPendingJob(activeJobId) != null) return;
+        int jobId = KEEP_ALIVE_JOB_ID_BASE + (jobCounter++ % KEEP_ALIVE_JOB_ID_SPAN);
+        activeJobId = jobId;
         ComponentName service = new ComponentName(context, PushRegistrationJobService.class);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                JobInfo expedited = new JobInfo.Builder(keepAliveJobId, service).setExpedited(true).build();
+                JobInfo expedited = new JobInfo.Builder(jobId, service).setExpedited(true).build();
                 if (scheduler.schedule(expedited) == JobScheduler.RESULT_SUCCESS) return;
             }
-            JobInfo regular = new JobInfo.Builder(keepAliveJobId, service).setOverrideDeadline(0).build();
+            JobInfo regular = new JobInfo.Builder(jobId, service).setOverrideDeadline(0).build();
             if (scheduler.schedule(regular) != JobScheduler.RESULT_SUCCESS) {
+                activeJobId = -1;
                 Log.w(TAG, "keep-alive job refused");
             }
         } catch (RuntimeException error) {
+            activeJobId = -1;
             // A refused schedule: the lane still runs for as long as the OS
             // lets the process run, and the next start of work asks again.
             Log.w(TAG, "keep-alive job not scheduled", error);
