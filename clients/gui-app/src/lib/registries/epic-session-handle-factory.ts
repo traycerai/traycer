@@ -447,11 +447,12 @@ export function createEpicSessionHandle(
       accounting,
       projection: projection.handlers,
       body: {
-        applyDocUpdate: (docKey, update, docGuid) => {
-          bodyTarget?.applyDocUpdate(docKey, update, docGuid);
+        onWorkerLost: () => bodyTarget?.onWorkerLost?.(),
+        applyDocUpdate: (docKey, update, docGuid, attachment) => {
+          bodyTarget?.applyDocUpdate(docKey, update, docGuid, attachment);
         },
-        applyAwareness: (docKey, frame, docGuid) => {
-          bodyTarget?.applyAwareness(docKey, frame, docGuid);
+        applyAwareness: (docKey, frame, docGuid, attachment) => {
+          bodyTarget?.applyAwareness(docKey, frame, docGuid, attachment);
         },
       },
       epicId,

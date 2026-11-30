@@ -35,6 +35,10 @@ import {
   type ArtifactBodyTakeoverSeed,
   type RuntimeWorkerCallRequest,
   type ArtifactBodyReplaySource,
+  type AttachmentId,
+  type HoldId,
+  type OwedSource,
+  type WriteBinding,
   type ArtifactBodySeedMode,
   type EpicMutation,
   type EpicMutationResult,
@@ -53,7 +57,6 @@ import {
   createWorkerStreamClient,
   type WorkerStreamClientHandle,
 } from "@traycer-clients/shared/replica-runtime/worker/worker-stream-client";
-import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
 import type { RuntimeEnvironment } from "@traycer-clients/shared/replica-runtime/runtime-environment";
 import { createWorkerRuntimeEnvironment } from "../worker-runtime-environment";
 import { createWorkerAccountingPort } from "./worker-accounting-port";
@@ -88,6 +91,8 @@ export interface EpicRuntimeWorkerCore {
   materializeBody(
     artifactId: string,
     sourceDocGuid: string | null,
+    binding: WriteBinding | undefined,
+    previousHold: HoldId | undefined,
   ): Promise<ArtifactBodyMaterialization | null>;
   /**
    * Take an artifact body's encoded state back and settle it.
@@ -97,13 +102,7 @@ export interface EpicRuntimeWorkerCore {
    * which an edit exists nowhere. `accepted: false` tells the main thread to
    * keep the doc.
    */
-  demoteBody(input: {
-    readonly docKey: string;
-    readonly generation: number;
-    /** What the caller materialized at; a moved identity is refused. */
-    readonly docGuid: string;
-    readonly update: Uint8Array;
-  }): Promise<{
+  demoteBody(input: RuntimeWorkerCallRequest<"body/demote">): Promise<{
     readonly accepted: boolean;
     readonly settledBytes: number;
     /** WHY, when refused. `null` when accepted. Shared with `body/release`. */
@@ -126,7 +125,7 @@ export interface EpicRuntimeWorkerCore {
   ): ArtifactBodyCarryManifest;
   updateBody(
     input: RuntimeWorkerCallRequest<"body/update">,
-  ): Promise<{ readonly outcome: SendOutcome }>;
+  ): Promise<RuntimeWorkerCallResponse<"body/update">>;
   /**
    * One metadata mutation against the replica and its optimistic overlay.
    *
@@ -155,7 +154,11 @@ export interface EpicRuntimeWorkerCore {
   /**
    * Let go of a forward-only body. Settles nothing; see `body/release`.
    */
-  releaseBody(docKey: string): {
+  releaseBody(
+    docKey: string,
+    binding: WriteBinding | undefined,
+    hold: HoldId | undefined,
+  ): {
     readonly released: boolean;
     readonly reason: "not-held" | "newer-generation" | "pinned" | null;
   };
@@ -229,6 +232,9 @@ export interface ArtifactBodyMaterialization {
   /** The room's known remote peers. See the protocol field for the ordering. */
   readonly awarenessFrames: readonly Uint8Array[];
   readonly replay?: ArtifactBodyReplaySource;
+  readonly hold?: HoldId;
+  readonly attachment?: AttachmentId;
+  readonly sources?: readonly OwedSource[];
 }
 
 export interface EpicRuntimeWorkerHost {
@@ -275,17 +281,20 @@ export interface EpicRuntimeWorkerHost {
    * sequences interleave into an order that drops deliveries as stale.
    */
   publishProjection(value: unknown): void;
+  dirtyProjectionRevision?(): number;
   /** Push a resident body's update to main's live doc (`body/doc-in`). */
   publishBodyDocUpdate(
     docKey: string,
     update: Uint8Array,
     docGuid: string | null,
+    attachment: AttachmentId | undefined,
   ): void;
   /** Push a remote presence frame for one body (`body/awareness-in`). */
   publishBodyAwareness(
     docKey: string,
     frame: Uint8Array,
     docGuid: string | null,
+    attachment: AttachmentId | undefined,
   ): void;
   /**
    * Runs `listener` when the bootstrap lands, BEFORE `ready` is emitted.
@@ -332,6 +341,7 @@ export function startEpicRuntimeWorkerHost(
   let stopped = false;
   const bootstrapListeners = new Set<(facts: RuntimeWorkerBootstrap) => void>();
   let projectionRevision = 0;
+  let dirtyProjectionRevision = 0;
 
   /**
    * Answer a release. Split out so the handler can stay a one-liner that is
@@ -339,7 +349,9 @@ export function startEpicRuntimeWorkerHost(
    * never awaits, which is what makes the ordering argument on `body/release`
    * hold: once invoked it completes without interleaving.
    */
-  function releaseBodyReply(request: { readonly docKey: string }): {
+  function releaseBodyReply(
+    request: RuntimeWorkerCallRequest<"body/release">,
+  ): {
     value: {
       readonly released: boolean;
       readonly reason: "not-held" | "newer-generation" | "pinned" | null;
@@ -355,7 +367,9 @@ export function startEpicRuntimeWorkerHost(
         transfer: NO_TRANSFER,
       };
     }
-    return { value: core.releaseBody(request.docKey), transfer: NO_TRANSFER };
+    const { docKey, binding, hold } = request;
+    const value = core.releaseBody(docKey, binding, hold);
+    return { value, transfer: NO_TRANSFER };
   }
 
   const handlers: RuntimeWorkerCallHandlers = {
@@ -384,12 +398,15 @@ export function startEpicRuntimeWorkerHost(
       };
     },
     "body/materialize": async (request) => {
+      const { artifactId, sourceDocGuid, binding, previousHold } = request;
       const held =
         core === null
           ? null
           : await core.materializeBody(
-              request.artifactId,
-              request.sourceDocGuid,
+              artifactId,
+              sourceDocGuid,
+              binding,
+              previousHold,
             );
       if (held === null) {
         // No core, or no body for that artifact. Both reach the main thread as
@@ -420,6 +437,7 @@ export function startEpicRuntimeWorkerHost(
         return {
           value: {
             docKey: held.docKey,
+            ...(held.hold === undefined ? {} : { hold: held.hold }),
             update: null,
             docGuid: null,
             seedMode: "full",
@@ -439,6 +457,11 @@ export function startEpicRuntimeWorkerHost(
           hostStateVector: held.hostStateVector,
           awarenessFrames: held.awarenessFrames,
           ...(held.replay === undefined ? {} : { replay: held.replay }),
+          ...(held.hold === undefined ? {} : { hold: held.hold }),
+          ...(held.attachment === undefined
+            ? {}
+            : { attachment: held.attachment }),
+          ...(held.sources === undefined ? {} : { sources: held.sources }),
         },
         transfer: prepared.transfer,
       };
@@ -480,6 +503,9 @@ export function startEpicRuntimeWorkerHost(
               kind: "dropped",
               reason: "runtime worker holds no replica",
             },
+            ...(request.binding === undefined
+              ? {}
+              : { admission: { kind: "refused" as const } }),
           },
           transfer: NO_TRANSFER,
         };
@@ -753,30 +779,51 @@ export function startEpicRuntimeWorkerHost(
     accounting: accounting.port,
     bootstrapFacts: () => bootstrap,
     main: bridge,
-    publishBodyDocUpdate(docKey, update, docGuid): void {
+    publishBodyDocUpdate(docKey, update, docGuid, attachment): void {
       if (stopped) return;
       const encoded = takeBytesForTransfer(update);
       bridge.emit(
-        { kind: "body/doc-in", docKey, docGuid, update: encoded.bytes },
+        {
+          kind: "body/doc-in",
+          docKey,
+          docGuid,
+          update: encoded.bytes,
+          ...(attachment === undefined ? {} : { attachment }),
+        },
         encoded.transfer,
       );
     },
-    publishBodyAwareness(docKey, frame, docGuid): void {
+    publishBodyAwareness(docKey, frame, docGuid, attachment): void {
       if (stopped) return;
       const encoded = takeBytesForTransfer(frame);
       bridge.emit(
-        { kind: "body/awareness-in", docKey, docGuid, frame: encoded.bytes },
+        {
+          kind: "body/awareness-in",
+          docKey,
+          docGuid,
+          frame: encoded.bytes,
+          ...(attachment === undefined ? {} : { attachment }),
+        },
         encoded.transfer,
       );
     },
     publishProjection(value): void {
       if (stopped) return;
       projectionRevision += 1;
+      if (
+        typeof value === "object" &&
+        value !== null &&
+        Object.hasOwn(value, "isDirty") &&
+        typeof Reflect.get(value, "isDirty") === "boolean"
+      ) {
+        dirtyProjectionRevision = projectionRevision;
+      }
       bridge.emit(
         { kind: "projection", revision: projectionRevision, value },
         NO_TRANSFER,
       );
     },
+    dirtyProjectionRevision: () => dirtyProjectionRevision,
     onBootstrap(listener): () => void {
       bootstrapListeners.add(listener);
       return () => bootstrapListeners.delete(listener);

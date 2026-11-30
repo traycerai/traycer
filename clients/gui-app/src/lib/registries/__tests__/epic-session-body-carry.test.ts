@@ -160,7 +160,9 @@ function createHandle(
       ? {}
       : {
           pinBodyCarry: (_signal: AbortSignal) => ({
+            binding: "fixture-binding",
             manifest: Promise.resolve(manifest),
+            isBindingCurrent: () => true,
             isCurrent: () => true,
           }),
         }),

@@ -18,6 +18,16 @@ import {
   yXmlFragmentToProseMirrorRootNode,
 } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
+import type {
+  BodyTarget,
+  CutId,
+  OwedSource,
+  ReplayCompletion,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  OwedRendererEdit,
+  StagedBodySettlement,
+} from "./named-body-obligations";
 import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
 
 type ArtifactBodyReplayPlacement =
@@ -95,6 +105,164 @@ export function stageArtifactBodyReplay(
     base.destroy();
     local.destroy();
   }
+}
+
+function groupRendererEdits(
+  target: BodyTarget,
+  sources: readonly OwedSource[],
+  edits: readonly OwedRendererEdit[],
+) {
+  const cuts = new Set(sources.map((source) => source.cutId));
+  const cutByAttachment = new Map(
+    sources.flatMap((source) =>
+      source.sourceAttachment === undefined
+        ? []
+        : [[source.sourceAttachment, source.cutId] as const],
+    ),
+  );
+  const legacyCuts = new Map(
+    sources
+      .filter((source) => source.sourceAttachment === undefined)
+      .map((source) => [source.sourceDocGuid, source.cutId]),
+  );
+  const tailByCut = new Map<CutId, OwedRendererEdit[]>();
+  const native: OwedRendererEdit[] = [];
+  for (const edit of edits) {
+    if (edit.source.attachment === target.attachment) {
+      native.push(edit);
+      continue;
+    }
+    const cut =
+      cutByAttachment.get(edit.source.attachment) ??
+      legacyCuts.get(edit.source.docGuid);
+    if (cut === undefined) {
+      // The worker can admit the cut before the renderer gets its receipt.
+      // A current grant lists every cut still owed to this target. Do not
+      // replay a known submitted tail if its source was omitted, but keep
+      // holding its bytes and dirty guard until the exact receipt arrives.
+      if (edit.priorCut !== null && !cuts.has(edit.priorCut)) continue;
+      throw new Error(
+        "The worker did not retain the body basis for a local edit",
+      );
+    }
+    const tail = tailByCut.get(cut) ?? [];
+    tail.push(edit);
+    tailByCut.set(cut, tail);
+  }
+  return { tailByCut, native };
+}
+
+function previousPlacementFor(
+  source: OwedSource,
+  previous: StagedBodySettlement | null,
+): Uint8Array | null {
+  if (previous === null || previous.completion.placement.kind !== "write")
+    return null;
+  const target = previous.completion.target;
+  if (target.docGuid !== source.sourceDocGuid) return null;
+  if (
+    source.sourceAttachment !== undefined &&
+    source.sourceAttachment !== target.attachment
+  )
+    return null;
+  const bytes = previous.completion.placement.carriedUpdate;
+  return bytes === undefined ? previous.update : bytes;
+}
+
+function stageOriginalBodyCuts(
+  key: string,
+  fresh: Y.Doc,
+  sources: readonly OwedSource[],
+  input: Readonly<{
+    tailByCut: ReadonlyMap<CutId, readonly OwedRendererEdit[]>;
+    previous: StagedBodySettlement | null;
+  }>,
+) {
+  const updates: Uint8Array[] = [];
+  const rendererUpdates: NonNullable<
+    ReplayCompletion["rendererUpdates"]
+  >[number][] = [];
+  for (const source of sources) {
+    const tail = input.tailByCut.get(source.cutId) ?? [];
+    const priorBytes = previousPlacementFor(source, input.previous);
+    const authored =
+      priorBytes === null
+        ? source
+        : {
+            ...source,
+            baseUpdate: Y.mergeUpdates([source.baseUpdate, priorBytes]),
+            localUpdate: Y.mergeUpdates([source.localUpdate, priorBytes]),
+          };
+    const raw = tail.map((edit) => edit.update);
+    const placed = stageArtifactBodyReplay(key, fresh, authored, raw);
+    if (placed.kind === "unplaced")
+      throw new Error("Could not place the owed body changes");
+    if (placed.update !== null) updates.push(placed.update);
+    if (raw.length > 0) {
+      rendererUpdates.push({
+        cutId: source.cutId,
+        sequences: tail.map((edit) => edit.sequence),
+        update: raw.length === 1 ? raw[0] : Y.mergeUpdates(raw),
+        ...(priorBytes === null ? {} : { basisUpdate: priorBytes }),
+      });
+    }
+  }
+  return {
+    carriedUpdate: updates.length === 0 ? null : Y.mergeUpdates(updates),
+    rendererUpdates,
+  };
+}
+
+/** Place the immutable lineage cuts in authorship order in one detached seed. */
+export function stageBodyObligation(input: {
+  readonly key: string;
+  readonly fresh: Y.Doc;
+  readonly target: BodyTarget;
+  readonly sources: readonly OwedSource[];
+  readonly edits: readonly OwedRendererEdit[];
+  readonly previous: StagedBodySettlement | null;
+}): StagedBodySettlement | null {
+  const { key, fresh, target, sources, edits, previous } = input;
+  const { tailByCut, native } = groupRendererEdits(target, sources, edits);
+  if (sources.length === 0 && native.length === 0) return null;
+  const { carriedUpdate, rendererUpdates } = stageOriginalBodyCuts(
+    key,
+    fresh,
+    sources,
+    { tailByCut, previous },
+  );
+  for (const edit of native) Y.applyUpdate(fresh, edit.update);
+  const update = mergePlacementAndNativeEdits(carriedUpdate, native);
+  const completion: ReplayCompletion = {
+    id: crypto.randomUUID(),
+    target,
+    sources: sources.map((source) => ({
+      cutId: source.cutId,
+      throughLocalSequence: source.includedLocalSequence,
+    })),
+    rendererSequences: [
+      ...rendererUpdates.flatMap(({ sequences }) => sequences),
+      ...native.map(({ sequence }) => sequence),
+    ],
+    rendererUpdates,
+    placement:
+      update.byteLength === 0
+        ? {
+            kind: "equal",
+            comparedViewSnapshot: Y.encodeSnapshot(Y.snapshot(fresh)),
+          }
+        : { kind: "write", ...(native.length === 0 ? {} : { carriedUpdate }) },
+  };
+  return { update, completion };
+}
+
+function mergePlacementAndNativeEdits(
+  carried: Uint8Array | null,
+  native: readonly OwedRendererEdit[],
+): Uint8Array {
+  if (native.length === 0) return carried ?? new Uint8Array();
+  const updates = native.map((edit) => edit.update);
+  return Y.mergeUpdates(carried === null ? updates : [carried, ...updates]);
 }
 
 function mergeCanvasReplayOrder(

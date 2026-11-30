@@ -35,15 +35,24 @@ import type {
   PendingChatCreationCloudRow,
 } from "../../pending-chat-creations";
 import type {
+  Admission,
+  AttachmentId,
+  BodyTarget,
+  HoldId,
+  OwedSource,
   RuntimeWorkerCallRequest,
+  RuntimeWorkerCallResponse,
+  WriteBinding,
   ArtifactBodyCarryManifest,
   ArtifactBodyTakeoverSeed,
   ArtifactBodyReplaySource,
   RuntimeCommand,
   RuntimeWriteAdoptionRequest,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import { bodyReplayClaim } from "@traycer-clients/shared/replica-runtime/worker/body-replay-claim";
 import type { EpicWriteCommandIntent } from "../epic-write-command";
 import type { EpicRuntimeCorePorts } from "./epic-runtime-core";
+import type { ArtifactBodyMaterialization } from "./epic-runtime-worker-host";
 
 export interface EpicRuntimeCorePortSource {
   /** Synchronous and local: whether the root replica holds these bytes now. */
@@ -68,11 +77,20 @@ export interface EpicRuntimeCorePortSource {
   acquireBodyLease(artifactId: string): () => void;
   bodyDocKey(artifactId: string): string | null;
   encodeColdState(docKey: string): ArtifactRoomColdState | null;
+  bodyAttachment?(docKey: string): AttachmentId | null;
+  noteOfferedAttachment?(docKey: string, attachment: AttachmentId): void;
+  bodyWriteEpoch?(): number;
+  dirtyProjectionRevision?(): number;
+  readOwedSources?(docKey: string): readonly OwedSource[];
+  admitBodyUpdate?(
+    input: RuntimeWorkerCallRequest<"body/update">,
+  ): Admission["kind"];
   readBodyTakeoverSeed?(
     input: RuntimeWorkerCallRequest<"body/takeover-seed">,
   ): Promise<ArtifactBodyTakeoverSeed | null>;
   acceptBodyCarry?(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
+    currentTarget: boolean,
   ): Promise<boolean>;
   readBodyCarryManifest?(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
@@ -248,11 +266,13 @@ export interface EpicRuntimeBodyReturnLeg {
     docKey: string,
     update: Uint8Array,
     docGuid: string | null,
+    attachment: AttachmentId | undefined,
   ) => void;
   readonly onAwareness: (
     docKey: string,
     frame: Uint8Array,
     docGuid: string | null,
+    attachment: AttachmentId | undefined,
   ) => void;
 }
 
@@ -268,6 +288,202 @@ export function buildEpicRuntimeCorePorts(
    * list.
    */
   const heldLeases = new Map<string, () => void>();
+
+  interface NamedHold {
+    readonly id: HoldId;
+    readonly attachment: AttachmentId | null;
+    readonly docGuid: string | null;
+    readonly receipts: Map<
+      string,
+      Readonly<{
+        claim: string;
+        admission: Exclude<Admission, { kind: "refused" }>;
+      }>
+    >;
+  }
+
+  const namedHolds = new Map<string, NamedHold>();
+  const retiredBindings = new Set<WriteBinding>();
+  let binding: WriteBinding | undefined;
+  let writeEpoch = source.bodyWriteEpoch?.() ?? 0;
+
+  function releaseBodyDemand(docKey: string): void {
+    detachBodyObserver(docKey);
+    const release = heldLeases.get(docKey) ?? awaitingDemand.get(docKey);
+    heldLeases.delete(docKey);
+    awaitingDemand.delete(docKey);
+    namedHolds.delete(docKey);
+    release?.();
+  }
+
+  function refreshWriteBinding(): void {
+    const currentEpoch = source.bodyWriteEpoch?.() ?? 0;
+    if (currentEpoch === writeEpoch) return;
+    writeEpoch = currentEpoch;
+    if (binding !== undefined) retiredBindings.add(binding);
+    binding = undefined;
+    for (const docKey of namedHolds.keys()) releaseBodyDemand(docKey);
+  }
+
+  function matchesBodyBinding(expected: WriteBinding): boolean {
+    refreshWriteBinding();
+    return expected === binding;
+  }
+
+  function establishBodyBinding(requested: WriteBinding): boolean {
+    refreshWriteBinding();
+    if (binding !== undefined) return requested === binding;
+    if (retiredBindings.has(requested)) return false;
+    binding = requested;
+    return true;
+  }
+
+  function matchesBodyTarget(
+    docKey: string,
+    expected: WriteBinding,
+    target: BodyTarget,
+  ): boolean {
+    if (!matchesBodyBinding(expected)) return false;
+    const held = namedHolds.get(docKey);
+    return (
+      held?.id === target.hold &&
+      held.docGuid === target.docGuid &&
+      held.attachment === target.attachment &&
+      source.bodyAttachment?.(docKey) === target.attachment
+    );
+  }
+
+  function grantNamedHold(
+    docKey: string,
+    docGuid: string | null,
+    attachment: AttachmentId | null,
+  ): HoldId {
+    const id = crypto.randomUUID();
+    // Materialize is admitted synchronously in private-port order. The new
+    // grant supersedes the former one even if its reply is still in flight.
+    namedHolds.set(docKey, { id, docGuid, attachment, receipts: new Map() });
+    if (attachment !== null) source.noteOfferedAttachment?.(docKey, attachment);
+    return id;
+  }
+
+  function endHoldRefusal(
+    docKey: string,
+    expectedBinding: WriteBinding | undefined,
+    hold: HoldId | undefined,
+  ): "not-held" | "newer-generation" | null {
+    const held = namedHolds.get(docKey);
+    if (expectedBinding === undefined)
+      return held === undefined ? null : "newer-generation";
+    if (!matchesBodyBinding(expectedBinding)) return "newer-generation";
+    if (held === undefined) return "not-held";
+    return held.id === hold ? null : "newer-generation";
+  }
+
+  function discardBodyBinding(
+    payload: RuntimeCommand & { kind: "discard-unsynced-edits" },
+  ): void {
+    const { previousBinding, nextBinding } = payload.payload;
+    if (previousBinding === undefined && nextBinding === undefined) {
+      refreshWriteBinding();
+      if (binding === undefined) source.discardUnsyncedEdits();
+      return;
+    }
+    if (
+      typeof previousBinding !== "string" ||
+      previousBinding.length === 0 ||
+      typeof nextBinding !== "string" ||
+      nextBinding.length === 0 ||
+      previousBinding === nextBinding ||
+      retiredBindings.has(nextBinding) ||
+      !establishBodyBinding(previousBinding)
+    ) {
+      return;
+    }
+    retiredBindings.add(previousBinding);
+    binding = nextBinding;
+    source.discardUnsyncedEdits();
+    writeEpoch = source.bodyWriteEpoch?.() ?? 0;
+    for (const docKey of namedHolds.keys()) releaseBodyDemand(docKey);
+  }
+
+  function refuseUpdate(
+    reason: string,
+  ): RuntimeWorkerCallResponse<"body/update"> {
+    return {
+      outcome: { kind: "dropped", reason },
+      admission: { kind: "refused" },
+    };
+  }
+
+  function acceptUpdate(
+    admission: Exclude<Admission, { kind: "refused" }>,
+  ): RuntimeWorkerCallResponse<"body/update"> {
+    return { outcome: { kind: "sent" }, admission };
+  }
+
+  function matchesLocalEdit(
+    input: RuntimeWorkerCallRequest<"body/update">,
+  ): boolean {
+    if (input.binding === undefined || !matchesBodyBinding(input.binding))
+      return false;
+    const held = namedHolds.get(input.docKey);
+    return (
+      input.docGuid !== null &&
+      input.attachment !== undefined &&
+      held?.docGuid === input.docGuid &&
+      held.attachment === input.attachment
+    );
+  }
+
+  function admitBodyUpdate(
+    input: RuntimeWorkerCallRequest<"body/update">,
+  ): RuntimeWorkerCallResponse<"body/update"> {
+    const { binding: expected, completion, docKey } = input;
+    if (expected === undefined) {
+      return namedHolds.has(docKey)
+        ? refuseUpdate("artifact body update is missing its write binding")
+        : { outcome: source.sendBodyUpdate(input) };
+    }
+    if (
+      completion === undefined
+        ? !matchesLocalEdit(input)
+        : !matchesBodyTarget(docKey, expected, completion.target)
+    ) {
+      return refuseUpdate("artifact body grant was superseded");
+    }
+    const receipts = namedHolds.get(docKey)?.receipts;
+    const claim =
+      completion === undefined
+        ? undefined
+        : bodyReplayClaim(completion, input.update);
+    const previous =
+      completion === undefined ? undefined : receipts?.get(completion.id);
+    if (previous !== undefined) {
+      return previous.claim === claim
+        ? acceptUpdate(previous.admission)
+        : refuseUpdate("artifact body completion names a different cut");
+    }
+    const admission = admitNamedEdit(input);
+    if (admission.kind === "refused") {
+      return refuseUpdate("artifact body update could not be admitted");
+    }
+    if (completion !== undefined && claim !== undefined) {
+      receipts?.set(completion.id, { claim, admission });
+    }
+    return acceptUpdate(admission);
+  }
+
+  function admitNamedEdit(
+    input: RuntimeWorkerCallRequest<"body/update">,
+  ): Admission {
+    const ownership = source.admitBodyUpdate?.(input);
+    if (ownership === "authority-covered") return { kind: ownership };
+    if (ownership !== "worker-owned") return { kind: "refused" };
+    const dirtyRevision = source.dirtyProjectionRevision?.() ?? 0;
+    return dirtyRevision > 0
+      ? { kind: ownership, dirtyRevision }
+      : { kind: "refused" };
+  }
 
   /**
    * The return-leg observers per resident docKey - doc AND presence, behind
@@ -331,7 +547,11 @@ export function buildEpicRuntimeCorePorts(
    * cannot miss an update in between - Yjs emits synchronously - and costs a
    * no-op swap when the doc did not change.
    */
-  function attachBodyObserver(docKey: string, docGuid: string | null): void {
+  function attachBodyObserver(
+    docKey: string,
+    docGuid: string | null,
+    attachment: AttachmentId | undefined,
+  ): void {
     detachBodyObserver(docKey);
     let attached = true;
     const detachDoc = source.observeBodyDoc(docKey, (update) => {
@@ -350,10 +570,11 @@ export function buildEpicRuntimeCorePorts(
       // The copy belongs HERE and not inside `takeBytesForTransfer`: this is
       // the point where non-ownership is known, and teaching the helper to
       // copy always would tax every legitimate transfer to pay for this one.
-      returnLeg.onDocUpdate(docKey, update.slice(), docGuid);
+      returnLeg.onDocUpdate(docKey, update.slice(), docGuid, attachment);
     });
     const detachAwareness = source.observeBodyAwareness(docKey, (frame) => {
-      if (attached) returnLeg.onAwareness(docKey, frame, docGuid);
+      if (!attached) return;
+      returnLeg.onAwareness(docKey, frame, docGuid, attachment);
     });
     bodyObservers.set(docKey, () => {
       attached = false;
@@ -418,6 +639,110 @@ export function buildEpicRuntimeCorePorts(
       return;
     }
     heldLeases.set(docKey, release);
+  }
+
+  function materializeBody(
+    artifactId: string,
+    sourceDocGuid: string | null,
+    expectedBinding: WriteBinding | undefined,
+  ): ArtifactBodyMaterialization | null {
+    if (
+      expectedBinding !== undefined &&
+      (source.bodyDocKey(artifactId) === null ||
+        !establishBodyBinding(expectedBinding))
+    ) {
+      return null;
+    }
+    // The lease materializes a held body or establishes demand for its seed.
+    const release = source.acquireBodyLease(artifactId);
+    const docKey = source.bodyDocKey(artifactId);
+    if (docKey === null) {
+      release();
+      return null;
+    }
+    const attachment =
+      expectedBinding === undefined
+        ? null
+        : (source.bodyAttachment?.(docKey) ?? null);
+    const cold =
+      expectedBinding === undefined || attachment !== null
+        ? source.encodeColdState(docKey)
+        : null;
+    if (cold === null)
+      return materializeWithoutNamedSeed(docKey, release, expectedBinding);
+
+    attachBodyObserver(docKey, cold.docGuid, attachment ?? undefined);
+    holdResidentLease(docKey, release);
+    return {
+      docKey,
+      ...cold,
+      awarenessFrames: source.encodeBodyPeerAwareness(docKey),
+      ...materializationEvidence(
+        docKey,
+        cold.docGuid,
+        sourceDocGuid,
+        attachment,
+      ),
+    };
+  }
+
+  function materializeWithoutNamedSeed(
+    docKey: string,
+    release: () => void,
+    expectedBinding: WriteBinding | undefined,
+  ): ArtifactBodyMaterialization {
+    const forwardOnly = source.encodeForwardOnly(docKey);
+    if (forwardOnly !== null) {
+      namedHolds.delete(docKey);
+      attachBodyObserver(docKey, null, undefined);
+      holdResidentLease(docKey, release);
+      return {
+        docKey,
+        update: forwardOnly,
+        docGuid: null,
+        seedMode: "full",
+        hostStateVector: null,
+        awarenessFrames: source.encodeBodyPeerAwareness(docKey),
+      };
+    }
+    holdAwaitingDemand(docKey, release);
+    if (expectedBinding !== undefined) detachBodyObserver(docKey);
+    const hold =
+      expectedBinding === undefined
+        ? undefined
+        : grantNamedHold(docKey, null, null);
+    return {
+      docKey,
+      ...(hold === undefined ? {} : { hold }),
+      update: null,
+      docGuid: null,
+      seedMode: "full",
+      hostStateVector: null,
+      awarenessFrames: [],
+    };
+  }
+
+  function materializationEvidence(
+    docKey: string,
+    docGuid: string,
+    sourceDocGuid: string | null,
+    attachment: AttachmentId | null,
+  ): Pick<
+    ArtifactBodyMaterialization,
+    "hold" | "attachment" | "sources" | "replay"
+  > {
+    if (attachment !== null) {
+      return {
+        attachment,
+        hold: grantNamedHold(docKey, docGuid, attachment),
+        sources: source.readOwedSources?.(docKey) ?? [],
+      };
+    }
+    const replay =
+      sourceDocGuid === docGuid
+        ? null
+        : source.readBodyReplaySource(docKey, sourceDocGuid, docGuid);
+    return replay === null ? {} : { replay };
   }
 
   /** Cancellable waits, by the caller's id. Closure state, not module state. */
@@ -485,87 +810,45 @@ export function buildEpicRuntimeCorePorts(
     bodies: {
       readTakeoverSeed: (input) =>
         source.readBodyTakeoverSeed?.(input) ?? Promise.resolve(null),
-      acceptCarry: (input) =>
-        source.acceptBodyCarry?.(input) ?? Promise.resolve(false),
+      acceptCarry: (input) => {
+        const { artifactId, binding: expected, target, docGuid } = input;
+        if (!matchesBodyBinding(expected) || target.docGuid !== docGuid) {
+          return Promise.resolve(false);
+        }
+        const currentTarget = matchesBodyTarget(artifactId, expected, target);
+        return (
+          source.acceptBodyCarry?.(input, currentTarget) ??
+          Promise.resolve(false)
+        );
+      },
       readCarryManifest: (input) =>
         source.readBodyCarryManifest?.(input) ?? {
           bodies: [],
           complete: false,
         },
-      materialize: (artifactId, sourceDocGuid) => {
-        // LEASE FIRST. Everything below reads state that only exists because
-        // of it - see `acquireBodyLease`.
-        const release = source.acquireBodyLease(artifactId);
-        const docKey = source.bodyDocKey(artifactId);
-        if (docKey === null) {
-          release();
-          return Promise.resolve(null);
+      materialize: (artifactId, sourceDocGuid, expectedBinding) =>
+        Promise.resolve(
+          materializeBody(artifactId, sourceDocGuid, expectedBinding),
+        ),
+      settle: (input) => {
+        const { docKey, binding: expectedBinding, hold } = input;
+        const reason = endHoldRefusal(docKey, expectedBinding, hold);
+        if (reason !== null) {
+          return Promise.resolve({ accepted: false, settledBytes: 0, reason });
         }
-        const cold = source.encodeColdState(docKey);
-        if (cold === null) {
-          // No COLD state, but the room may still be materialized with no
-          // stated identity - the `@1` arm, whose snapshots claim none by
-          // design. Serve those FORWARD-ONLY: real bytes, `docGuid: null`, and
-          // the lease bridge never posts a demote for them. Refusing here
-          // instead would take the whole `@1` arm dark, since its bodies
-          // reached editors by reference before the relocation and have no
-          // other way across now.
-          const live = source.encodeForwardOnly(docKey);
-          if (live !== null) {
-            attachBodyObserver(docKey, null);
-            holdResidentLease(docKey, release);
-            return Promise.resolve({
-              docKey,
-              update: live,
-              docGuid: null,
-              seedMode: "full" as const,
-              hostStateVector: null,
-              awarenessFrames: source.encodeBodyPeerAwareness(docKey),
-            });
-          }
-        }
-        // No bytes on either path. This is AWAITING SEED, not not-held, and the
-        // difference is the whole defect: on the lane arm the lease taken above
-        // IS the `artifact.subscribe` open, so releasing here closes the
-        // subscription that was about to deliver these bytes - and nothing ever
-        // retries, because the tile's effect keys on a docKey that does not
-        // move. Every body on that arm was unreachable.
-        //
-        // The demand is RETAINED instead, and main re-calls when the
-        // projection says this artifact is ready
-        // (`retryAwaitingBodies`). `null` is still not empty bytes: a
-        // zero-length update applies cleanly and yields an empty document, so
-        // the answer states no bytes rather than handing over none.
-        if (cold === null) {
-          holdAwaitingDemand(docKey, release);
+        const held = namedHolds.get(docKey);
+        if (
+          held !== undefined &&
+          (held.docGuid !== input.docGuid ||
+            held.attachment === null ||
+            held.attachment !== source.bodyAttachment?.(docKey))
+        ) {
           return Promise.resolve({
-            docKey,
-            update: null,
-            docGuid: null,
-            seedMode: "full" as const,
-            hostStateVector: null,
-            awarenessFrames: [],
+            accepted: false,
+            settledBytes: 0,
+            reason: "newer-generation",
           });
         }
-        attachBodyObserver(docKey, cold.docGuid);
-        holdResidentLease(docKey, release);
-        const replay =
-          sourceDocGuid !== cold.docGuid
-            ? source.readBodyReplaySource(docKey, sourceDocGuid, cold.docGuid)
-            : null;
-        return Promise.resolve({
-          docKey,
-          update: cold.update,
-          docGuid: cold.docGuid,
-          seedMode: cold.seedMode,
-          hostStateVector: cold.hostStateVector,
-          // The room's peers ride the response, so main installs the doc and
-          // applies presence in one step - see the protocol's field.
-          awarenessFrames: source.encodeBodyPeerAwareness(docKey),
-          ...(replay === null ? {} : { replay }),
-        });
-      },
-      settle: (input) => {
         const settlement = source.settleColdState(
           input.docKey,
           input.update,
@@ -578,15 +861,7 @@ export function buildEpicRuntimeCorePorts(
         // behaviour is still identical for all three, so nothing branches on
         // it; it crosses so the seam is readable when one arrives where
         // another was expected.
-        if (settlement.accepted) {
-          detachBodyObserver(input.docKey);
-          // Released ONLY on acceptance, and that asymmetry is the contract: a
-          // refusal means the main thread KEEPS its live doc, so the demand and
-          // the tier lease that doc stands on are still in use. Releasing on a
-          // refusal would unsubscribe a body the user still has open.
-          heldLeases.get(input.docKey)?.();
-          heldLeases.delete(input.docKey);
-        }
+        if (settlement.accepted) releaseBodyDemand(docKey);
         return Promise.resolve(
           settlement.accepted
             ? {
@@ -602,46 +877,20 @@ export function buildEpicRuntimeCorePorts(
         );
       },
       heldDocKeys: () => [...heldLeases.keys()],
-      release: (docKey) => {
-        // REFUSED while the tier still pins this room. A forward-only body has
-        // no settle to be refused, so this is the only channel its pins have -
-        // and without it main releases a room the tier considers occupied.
+      release: (docKey, expectedBinding, hold) => {
+        const reason = endHoldRefusal(docKey, expectedBinding, hold);
+        if (reason !== null) return { released: false, reason };
         if (source.isBodyPinned(docKey)) {
-          return { released: false, reason: "pinned" as const };
+          return { released: false, reason: "pinned" };
         }
-        // The FORWARD-ONLY lifecycle's terminator, and the twin of the
-        // `settlement.accepted` branch above rather than a second way into it.
-        //
-        // It deliberately touches NOTHING that path touches beyond these two
-        // maps: no settlement is recorded, no bytes are read, no generation is
-        // compared. A body has exactly one of the two lifecycles - identity-
-        // named bodies settle their bytes back, forward-only bodies release
-        // their hold - decided by whether its seed stated an identity, and the
-        // two must not learn about each other.
-        //
-        // IDEMPOTENT: `Map.get` on an absent key is `undefined` and both
-        // deletes are no-ops, so a release that races a re-acquire or arrives
-        // twice after a reconnect costs nothing. That is load-bearing rather
-        // than defensive - this is a fire-and-forget event, so the sender has
-        // no answer to deduplicate on.
-        detachBodyObserver(docKey);
-        heldLeases.get(docKey)?.();
-        heldLeases.delete(docKey);
-        // The AWAITING half of the same terminator. A consumer that unmounts
-        // while its body is still waiting for a seed sends this release like
-        // any other, and the demand retained for it is the only thing holding
-        // that subscription open - so it comes off here or it never does, and
-        // the tab stays subscribed to a body nobody is looking at for the rest
-        // of the session. Disjoint from `heldLeases` by construction, so at
-        // most one of these two lines does anything.
-        awaitingDemand.get(docKey)?.();
-        awaitingDemand.delete(docKey);
+        releaseBodyDemand(docKey);
         return { released: true, reason: null };
       },
       applyAwareness: (docKey, frame, localClientId, docGuid) => {
         source.applyBodyAwareness(docKey, frame, localClientId, docGuid);
       },
       sendUpdate: (input) => Promise.resolve(source.sendBodyUpdate(input)),
+      admitUpdate: admitBodyUpdate,
     },
     mutations: {
       /**
@@ -762,6 +1011,10 @@ export function buildEpicRuntimeCorePorts(
           applyRecordPlaneCommand(source, command);
           return;
         }
+        if (command.kind === "discard-unsynced-edits") {
+          discardBodyBinding(command);
+          return;
+        }
         if (isControlCommand(command)) {
           applyControlCommand(source, command);
           return;
@@ -770,19 +1023,8 @@ export function buildEpicRuntimeCorePorts(
       },
     },
     releaseAllBodyHolds: () => {
-      const detachers = [...bodyObservers.values()];
-      // Cleared BEFORE detaching, so a detach that re-enters cannot see a
-      // half-emptied map - the same ordering `cancelAll` uses.
-      bodyObservers.clear();
-      for (const detach of detachers) detach();
-      // Retained demand is the OTHER thing a teardown leaves behind, and it is
-      // invisible to the loop above: an awaiting body has no observer to
-      // detach, by design, so a corner that only walked `bodyObservers` would
-      // skip exactly the entries this map exists to hold. Same order, same
-      // reason.
-      const awaited = [...awaitingDemand.values()];
-      awaitingDemand.clear();
-      for (const release of awaited) release();
+      const held = [...heldLeases.keys(), ...awaitingDemand.keys()];
+      for (const docKey of held) releaseBodyDemand(docKey);
     },
     root: {
       encode: () => source.encodeRootState(),
@@ -831,7 +1073,6 @@ type ControlCommand = Extract<
     kind:
       | "republish-records-for-current-user"
       | "reproject-for-viewer-change"
-      | "discard-unsynced-edits"
       | "request-fresh-snapshot"
       | "retry-migration";
   }
@@ -840,7 +1081,7 @@ type ControlCommand = Extract<
 /** Whatever the two families above do not claim. */
 type ArgumentCommand = Exclude<
   RuntimeCommand,
-  RecordPlaneCommand | ControlCommand
+  RecordPlaneCommand | ControlCommand | { kind: "discard-unsynced-edits" }
 >;
 
 /**
@@ -877,7 +1118,6 @@ function isControlCommand(command: RuntimeCommand): command is ControlCommand {
   switch (command.kind) {
     case "republish-records-for-current-user":
     case "reproject-for-viewer-change":
-    case "discard-unsynced-edits":
     case "request-fresh-snapshot":
     case "retry-migration":
       return true;
@@ -943,9 +1183,6 @@ function applyControlCommand(
       return;
     case "reproject-for-viewer-change":
       source.reprojectForViewerChange();
-      return;
-    case "discard-unsynced-edits":
-      source.discardUnsyncedEdits();
       return;
     case "request-fresh-snapshot":
       source.requestFreshSnapshot();

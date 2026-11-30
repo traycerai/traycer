@@ -2,6 +2,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import type {
   ArtifactBodyCarryManifest,
   ArtifactBodyTakeoverSeed,
+  WriteBinding,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { appLogger } from "@/lib/logger";
 import { seedCoversOutgoingBody } from "@/stores/epics/open-epic/runtime/artifact-seed-coverage";
@@ -43,21 +44,34 @@ type BodyCapture = ArtifactBodyCarryManifest["bodies"][number];
 
 const settledBodyCuts = new WeakMap<OpenEpicStoreHandle, Map<string, number>>();
 
-function bodyCutKey(capture: BodyCapture): string {
-  return JSON.stringify([capture.artifactId, capture.source.sourceDocGuid]);
+function bodyCutKey(binding: WriteBinding, capture: BodyCapture): string {
+  return JSON.stringify(
+    capture.cutId === undefined
+      ? [binding, capture.artifactId, capture.source.sourceDocGuid]
+      : [binding, capture.artifactId, "cut", capture.cutId],
+  );
 }
 
 function isUncovered(
   source: OpenEpicStoreHandle,
+  binding: WriteBinding,
   capture: BodyCapture,
 ): boolean {
-  const last = settledBodyCuts.get(source)?.get(bodyCutKey(capture));
+  const last = settledBodyCuts.get(source)?.get(bodyCutKey(binding, capture));
   return last === undefined || last < capture.source.includedLocalSequence;
 }
 
-function markCovered(source: OpenEpicStoreHandle, capture: BodyCapture): void {
+function markCovered(
+  source: OpenEpicStoreHandle,
+  binding: WriteBinding,
+  capture: BodyCapture,
+): void {
   const previous = settledBodyCuts.get(source) ?? new Map<string, number>();
-  previous.set(bodyCutKey(capture), capture.source.includedLocalSequence);
+  const key = bodyCutKey(binding, capture);
+  previous.set(
+    key,
+    Math.max(previous.get(key) ?? 0, capture.source.includedLocalSequence),
+  );
   settledBodyCuts.set(source, previous);
 }
 
@@ -66,6 +80,8 @@ function holdMountedBodies(
   alreadyHeld: ReadonlySet<string>,
 ): HeldArtifactBody[] {
   const readRequirements = outgoing.readBodySeedRequirements;
+  const binding = outgoing.getBodyWriteBinding?.();
+  const ownsBinding = () => outgoing.getBodyWriteBinding?.() === binding;
   const mounted = (outgoing.mountedBodyIds?.() ?? []).filter(
     (id) => !alreadyHeld.has(id),
   );
@@ -86,8 +102,8 @@ function holdMountedBodies(
   const state = outgoing.store.getState();
   for (const artifactId of mounted) {
     if (state.getArtifactFragment(artifactId) === null) continue;
-    const sourceDocGuid = outgoing.mountedBodyDocGuid?.(artifactId) ?? null;
-    if (sourceDocGuid === null) continue;
+    const source = outgoing.mountedBodyTarget?.(artifactId) ?? null;
+    if (source === null) continue;
     const lease = state.acquireResidentArtifactBodyLease(
       artifactId,
       "immediate",
@@ -96,14 +112,18 @@ function holdMountedBodies(
     held.push({
       artifactId,
       source: outgoing,
-      requirement: requirements.then(
-        (captured) =>
+      ownsBinding,
+      requirement: requirements.then((captured) => {
+        if (!ownsBinding()) return null;
+        return (
           captured?.find(
             (cut) =>
               cut.artifactId === artifactId &&
-              cut.sourceDocGuid === sourceDocGuid,
-          ) ?? null,
-      ),
+              cut.sourceDocGuid === source.docGuid &&
+              cut.sourceAttachment === source.attachment,
+          ) ?? null
+        );
+      }),
       release: lease.release,
     });
   }
@@ -203,11 +223,17 @@ export function reserveEpicSessionBodyCarry(
     readonly manifest: ArtifactBodyCarryManifest;
     readonly cut: OpenEpicBodyCarryPin;
   } | null> {
+    let binding: WriteBinding | undefined;
     for (;;) {
       const cut = source.pinBodyCarry?.(abort.signal, scope);
-      if (cut === undefined) return null;
+      if (
+        cut === undefined ||
+        (binding !== undefined && cut.binding !== binding)
+      )
+        return null;
+      binding = cut.binding;
       const manifest = await cut.manifest;
-      if (!ownsSource(source)) return null;
+      if (!ownsSource(source) || !cut.isBindingCurrent()) return null;
       if (cut.isCurrent()) return { manifest, cut };
     }
   }
@@ -221,7 +247,7 @@ export function reserveEpicSessionBodyCarry(
       if (captured === null) return [];
       const { manifest, cut } = captured;
       const outstanding = manifest.bodies.filter((body) =>
-        isUncovered(source, body),
+        isUncovered(source, cut.binding, body),
       );
       const pending = outstanding.filter(
         ({ artifactId }) => scope?.exclude?.has(artifactId) !== true,
@@ -242,8 +268,8 @@ export function reserveEpicSessionBodyCarry(
         artifactId: capture.artifactId,
         source: capture.source,
         covered: () => {
-          if (!ownsSource(source)) return;
-          markCovered(source, capture);
+          if (!ownsSource(source) || !cut.isBindingCurrent()) return;
+          markCovered(source, cut.binding, capture);
           markArtifactPlacementCovered(capture.artifactId);
           remaining -= 1;
           retireWhenCovered();
@@ -266,7 +292,9 @@ export function reserveEpicSessionBodyCarry(
     if (
       captured !== null &&
       captured.manifest.complete &&
-      !captured.manifest.bodies.some((body) => isUncovered(source, body)) &&
+      !captured.manifest.bodies.some((body) =>
+        isUncovered(source, captured.cut.binding, body),
+      ) &&
       captured.cut.isCurrent() &&
       ownsSource(source)
     ) {
@@ -301,6 +329,7 @@ export function reserveEpicSessionBodyCarry(
       }
       const ownsCut = () =>
         ownsSuccessor() &&
+        body.ownsBinding() &&
         registry.heldArtifactBody(epicId, artifactId) === body &&
         cuts.every(({ captured }) => captured?.cut.isCurrent() === true);
       const retireSources = () => {
@@ -315,23 +344,25 @@ export function reserveEpicSessionBodyCarry(
         }
       };
       let remaining = 0;
-      const captures = cuts.flatMap(({ source, captured }) =>
-        (captured?.manifest.bodies ?? [])
-          .filter((capture) => isUncovered(source, capture))
+      const captures = cuts.flatMap(({ source, captured }) => {
+        if (captured === null) return [];
+        const { cut, manifest } = captured;
+        return manifest.bodies
+          .filter((capture) => isUncovered(source, cut.binding, capture))
           .map((capture) => ({
             artifactId,
             source: capture.source,
             covered: () => {
-              if (!ownsSource(source)) return;
-              markCovered(source, capture);
+              if (!ownsSource(source) || !cut.isBindingCurrent()) return;
+              markCovered(source, cut.binding, capture);
               remaining -= 1;
               if (installation.done) {
                 markArtifactPlacementCovered(artifactId);
                 if (remaining === 0) retireSources();
               }
             },
-          })),
-      );
+          }));
+      });
       remaining = captures.length;
       const adopted = await place(artifactId, seed, captures, {
         ownsCut,
@@ -400,7 +431,7 @@ export function reserveEpicSessionBodyCarry(
         registry.heldArtifactBody(epicId, artifactId) === body
       ) {
         const seed = await nextSeed;
-        if (seed === null || !ownsSuccessor()) return;
+        if (seed === null || !ownsSuccessor() || !body.ownsBinding()) return;
         if (seedCoversOutgoingBody(requirement, seed.receipt, seed.update)) {
           if ((await joinHeldBody(body, seed, place, seal)) !== "retry") return;
         }

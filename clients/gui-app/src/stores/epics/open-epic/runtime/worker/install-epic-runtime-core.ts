@@ -123,9 +123,16 @@ export function epicRuntimeCorePortSourceOf(
       runtime.acquireArtifactBodyLease(artifactId),
     bodyDocKey: (artifactId) => runtime.getArtifactBodyDocKey(artifactId),
     encodeColdState: (docKey) => runtime.encodeArtifactBodyColdState(docKey),
+    bodyAttachment: (docKey) => runtime.getArtifactBodyAttachment(docKey),
+    noteOfferedAttachment: (docKey, attachment) =>
+      runtime.noteOfferedArtifactBodyAttachment(docKey, attachment),
+    bodyWriteEpoch: () => runtime.getArtifactBodyWriteEpoch(),
+    admitBodyUpdate: (input) => runtime.admitArtifactBodyUpdate(input),
+    readOwedSources: (docKey) => runtime.readArtifactBodyOwedSources(docKey),
     readBodyTakeoverSeed: (input) =>
       runtime.readArtifactBodyTakeoverSeed(input),
-    acceptBodyCarry: (input) => runtime.acceptArtifactBodyCarry(input),
+    acceptBodyCarry: (input, currentTarget) =>
+      runtime.acceptArtifactBodyCarry(input, currentTarget),
     readBodyCarryManifest: (input) =>
       runtime.readArtifactBodyCarryManifest(input),
     readBodyReplaySource: (docKey, sourceDocGuid, targetDocGuid) =>
@@ -295,19 +302,26 @@ export function installEpicRuntimeCore(
 
     host.installCore(
       createEpicRuntimeWorkerCore(
-        buildEpicRuntimeCorePorts(epicRuntimeCorePortSourceOf(runtime), {
-          onDocUpdate: (docKey, update, docGuid) => {
-            // The return leg: a resident body's updates go to main's live
-            // doc. No origin filter on this side - see `observeBodyDoc`.
-            host.publishBodyDocUpdate(docKey, update, docGuid);
+        buildEpicRuntimeCorePorts(
+          {
+            ...epicRuntimeCorePortSourceOf(runtime),
+            dirtyProjectionRevision: () =>
+              host.dirtyProjectionRevision?.() ?? 0,
           },
-          onAwareness: (docKey, frame, docGuid) => {
-            // Presence's return leg. The filter that matters here already
-            // ran at the source (`observeBodyAwareness` drops what main
-            // relayed in), so this is a straight forward.
-            host.publishBodyAwareness(docKey, frame, docGuid);
+          {
+            onDocUpdate: (docKey, update, docGuid, attachment) => {
+              // The return leg: a resident body's updates go to main's live
+              // doc. No origin filter on this side - see `observeBodyDoc`.
+              host.publishBodyDocUpdate(docKey, update, docGuid, attachment);
+            },
+            onAwareness: (docKey, frame, docGuid, attachment) => {
+              // Presence's return leg. The filter that matters here already
+              // ran at the source (`observeBodyAwareness` drops what main
+              // relayed in), so this is a straight forward.
+              host.publishBodyAwareness(docKey, frame, docGuid, attachment);
+            },
           },
-        }),
+        ),
       ),
     );
 
