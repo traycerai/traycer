@@ -32,7 +32,10 @@ export function screencastHistoryKey(
   };
 }
 
-/** Editing keys whose `code` is their `key` on every layout and under any modifier. */
+/**
+ * Editing keys whose `key` is the same on every layout and under any
+ * modifier, each of which is also a canonical `code`.
+ */
 const NAMED_EDITING_KEYS: ReadonlySet<string> = new Set([
   "Backspace",
   "Tab",
