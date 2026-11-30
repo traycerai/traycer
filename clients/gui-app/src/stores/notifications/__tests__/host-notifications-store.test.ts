@@ -2728,6 +2728,83 @@ describe("openHostNotificationsStream cloud lane presence", () => {
     closeNone();
   });
 
+  function openOrigin(
+    client: MockWsStreamClient,
+    cloudLane: HostNotificationsCloudLane,
+  ): () => void {
+    return openHostNotificationsStream(reconnectEngine, client, null, {
+      windowId: "window-origin-report",
+      now: () => 123,
+      displayChannelEmission: () => undefined,
+      onFeedFrame: () => undefined,
+      onPresenceChanged: () => undefined,
+      onStreamOpened: () => undefined,
+      cloudLane,
+      role: {
+        kind: "otherOrigin",
+        hostId: "host-b",
+        onNotServed: () => undefined,
+      },
+    });
+  }
+
+  // A pinned subscribe re-sends its session's request on every attach, so
+  // a session opened at 7 would attach at 7 after the copy moved to 8.
+  it.each([
+    { state: "attaching", attached: false },
+    { state: "attached", attached: true },
+  ])(
+    "re-opens another origin's stream at the copy version that changed while $state",
+    ({ attached }) => {
+      const client = new MockWsStreamClient();
+      client.negotiatedVersion = { major: 1, minor: 9 };
+      const lane = laneOf(false, 7);
+      const close = openOrigin(client, lane.lane);
+      const first = client.sessions[0];
+      first.sendClientFrame = () => undefined;
+      if (attached) first.emitOpen();
+
+      lane.setCopyVersion(8);
+
+      expect(first.closed).toBe(true);
+      expect(client.subscribedVersions).toEqual([
+        { major: 1, minor: 9 },
+        { major: 1, minor: 9 },
+      ]);
+      expect(client.lastSubscribeParams).toMatchObject({
+        cloudLanePresence: { serving: false, copyVersion: 8 },
+      });
+      close();
+    },
+  );
+
+  it("keeps another origin's stream for an unchanged report, and asks a host that does not serve it nothing more", () => {
+    const client = new MockWsStreamClient();
+    client.negotiatedVersion = { major: 1, minor: 9 };
+    const lane = laneOf(false, 7);
+    const close = openOrigin(client, lane.lane);
+    const first = client.sessions[0];
+
+    lane.setCopyVersion(7);
+    expect(client.subscribeCount).toBe(1);
+    expect(first.closed).toBe(false);
+
+    first.emitClosed({
+      kind: "fatalError",
+      signInVerdict: null,
+      details: {
+        code: "STREAM_METHOD_NOT_FOUND",
+        reason: "host closed the stream",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    });
+    lane.setCopyVersion(8);
+
+    expect(client.subscribeCount).toBe(1);
+    close();
+  });
+
   it("stops listening to the lane on dispose", () => {
     const client = new LaneStreamClient();
     const lane = laneOf(true, null);

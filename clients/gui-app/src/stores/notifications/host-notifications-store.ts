@@ -962,15 +962,6 @@ export function openHostNotificationsStream(
         }, HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS)
       : null;
 
-  // Tells the host whether the cloud lane it does not run is delivering, so
-  // its local view serves the empty partition exactly while that lane
-  // carries the cloud rows - and otherwise, at `@1.9`, only what may differ
-  // from the copy at `copyVersion` (`copyDelta`), or the complete projection
-  // without one. A lane the host runs itself reports `serving: null` (decide
-  // by your relay) with the copy version, at `@1.9` only. Sent on open and
-  // whenever either changes; a host below `@1.9` hears `serving` alone, and
-  // one below `@1.5` cannot parse the frame and keeps deciding on its own
-  // relay.
   // What a delta must carry before its rows count, and whether the host now
   // leaves this stream out of its per-user lane answer (`HostCopyReport`).
   const setReport = (report: HostCopyReport): void => {
@@ -1061,15 +1052,26 @@ export function openHostNotificationsStream(
     if (origin !== null && copyVersion === null) return null;
     return { serving: origin !== null ? false : lane.serving(), copyVersion };
   };
-  // Read again before every subscribe, a reconnect's included, so the host
-  // places the stream in its lane answer by the report as it stands
-  // (`cloudLanePresence`, `@1.9`; an older host's contract strips it).
+  // The report as it stands, so the host places the stream in its lane
+  // answer by it at attach (`cloudLanePresence`, `@1.9`; an older host's
+  // contract strips it). The notification host's subscribe reads it before
+  // every declaration, a reconnect's included. Another origin's pinned
+  // subscribe takes it once per session (`openedOriginReport`).
   const openRequest = (): HostNotificationsSubscribeOpenRequestV19 => ({
     initialAttentionLimit: HOST_NOTIFICATIONS_INITIAL_ATTENTION_LIMIT,
     initialRecentLimit: HOST_NOTIFICATIONS_INITIAL_RECENT_LIMIT,
     cloudLanePresence:
       options.cloudLane === null ? null : lanePresenceV19(options.cloudLane),
   });
+  // Tells the host whether the cloud lane it does not run is delivering, so
+  // its local view serves the empty partition exactly while that lane
+  // carries the cloud rows - and otherwise, at `@1.9`, only what may differ
+  // from the copy at `copyVersion` (`copyDelta`), or the complete projection
+  // without one. A lane the host runs itself reports `serving: null` (decide
+  // by your relay) with the copy version, at `@1.9` only. Sent on open and
+  // whenever either changes; a host below `@1.9` hears `serving` alone, and
+  // one below `@1.5` cannot parse the frame and keeps deciding on its own
+  // relay.
   const emitCloudLanePresence = (force: boolean): void => {
     const lane = options.cloudLane;
     const session = currentSession;
@@ -1086,8 +1088,43 @@ export function openHostNotificationsStream(
     lastSentCloudLaneKey = key;
     session.sendClientFrame(frame, null);
   };
+  // Another origin's pinned subscribe carries the report its session was
+  // opened with into every attach, a reconnect's included. A changed report
+  // therefore re-opens a session that is attaching or attached; a closed
+  // one reopens, if it does, with the report as it stands then.
+  let openedOriginReport: HostNotificationsCloudLanePresenceV19 | null = null;
+  let currentSessionClosed = false;
+  const reopenOriginForReport = (): boolean => {
+    const session = currentSession;
+    const lane = options.cloudLane;
+    if (
+      origin === null ||
+      lane === null ||
+      session === null ||
+      currentSessionClosed
+    ) {
+      return false;
+    }
+    const report = lanePresenceV19(lane);
+    if (
+      report === null ||
+      (openedOriginReport !== null &&
+        report.serving === openedOriginReport.serving &&
+        report.copyVersion === openedOriginReport.copyVersion)
+    ) {
+      return false;
+    }
+    currentSession = null;
+    streamOpen = false;
+    session.close();
+    openSession();
+    return true;
+  };
   const unsubscribeCloudLane =
-    options.cloudLane?.subscribe(() => emitCloudLanePresence(false)) ?? null;
+    options.cloudLane?.subscribe(() => {
+      if (reopenOriginForReport()) return;
+      emitCloudLanePresence(false);
+    }) ?? null;
 
   // A stream frame that fails the contract-specific schema is a
   // connection-integrity failure: the exact summary can no longer be
@@ -1113,10 +1150,12 @@ export function openHostNotificationsStream(
       );
     }
     if (wsStreamClient.subscribeAtVersion === undefined) return null;
+    const request = openRequest();
+    openedOriginReport = request.cloudLanePresence;
     return wsStreamClient.subscribeAtVersion(
       "host.notifications.feed.subscribe",
       { major: 1, minor: HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR },
-      openRequest(),
+      request,
     );
   }
 
@@ -1125,6 +1164,7 @@ export function openHostNotificationsStream(
     const session = subscribeFeed();
     if (session === null) return;
     currentSession = session;
+    currentSessionClosed = false;
     session.onServerFrame((envelope, binaryPayload) => {
       // A superseded session (replaced by a reopen) must not touch the
       // replica or the status projection its successor now owns.
@@ -1212,6 +1252,7 @@ export function openHostNotificationsStream(
     });
     session.onStatusChange((status, reason, _retryCause, continuity) => {
       if (currentSession !== session) return;
+      currentSessionClosed = status === "closed";
       if (origin !== null) {
         onOriginStatus(origin, status, reason);
         return;
