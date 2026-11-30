@@ -1437,16 +1437,6 @@ describe("HostOverviewPanel — the bound methods' cli-failed and dispatch-indet
         expected: "host-a is already installing an update.",
         releasesLatch: false,
       },
-      {
-        label: "cli-refreshing",
-        response: {
-          outcome: "cli-failed" as const,
-          reason: "cli-refreshing" as const,
-        },
-        expected:
-          "This computer is updating its Traycer CLI. Try again in a minute.",
-        releasesLatch: true,
-      },
     ];
 
     for (const scenario of scenarios) {
@@ -2506,15 +2496,12 @@ describe("HostOverviewPanel — reason vocabularies are partitioned per wire fie
   /**
    * The `cli-failed` arm's partition, over the CLOSED tuple.
    *
-   * Closed, unlike the indeterminate field: all four are host-minted by name,
+   * Closed, unlike the indeterminate field: all three are host-minted by name,
    * so no fallback row is needed here to be honest — though the arm keeps its
    * generic sentence, because a host newer than this client is still a thing
    * that can happen and the type is not a wire guarantee.
    */
-  const RENDERED_CLI_FAILED: ReadonlySet<string> = new Set([
-    "cli-too-old",
-    "cli-refreshing",
-  ]);
+  const RENDERED_CLI_FAILED: ReadonlySet<string> = new Set(["cli-too-old"]);
 
   const DIAGNOSTIC_ONLY_CLI_FAILED: ReadonlyMap<string, string> = new Map([
     [

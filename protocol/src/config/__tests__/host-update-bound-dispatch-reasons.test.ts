@@ -145,12 +145,11 @@ describe("narrowKnownIndeterminateDispatchReason", () => {
 });
 
 describe("HOST_UPDATE_CLI_FAILED_REASONS", () => {
-  it("is closed at exactly four host-minted reasons", () => {
+  it("is closed at exactly three host-minted reasons", () => {
     expect([...HOST_UPDATE_CLI_FAILED_REASONS]).toEqual([
       "cli-unavailable",
       "cli-too-old",
       "spawn-failed",
-      "cli-refreshing",
     ]);
   });
 
@@ -166,11 +165,9 @@ describe("HOST_UPDATE_CLI_FAILED_REASONS", () => {
           return "the CLI predates the bound options";
         case "spawn-failed":
           return "the spawn itself failed";
-        case "cli-refreshing":
-          return "the host is replacing its CLI";
       }
     };
-    expect(HOST_UPDATE_CLI_FAILED_REASONS.map(describeFailure)).toHaveLength(4);
+    expect(HOST_UPDATE_CLI_FAILED_REASONS.map(describeFailure)).toHaveLength(3);
   });
 
   it("narrows without stripping - the closure suffix cannot reach this arm", () => {

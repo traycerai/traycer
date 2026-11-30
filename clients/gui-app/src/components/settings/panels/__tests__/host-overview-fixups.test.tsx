@@ -56,10 +56,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
-import {
-  resetHostServiceWriteLatchesForTest,
-  useHostServiceWriteLatchStore,
-} from "@/components/settings/panels/host-service-write-latch-store";
+import { resetHostServiceWriteLatchesForTest } from "@/components/settings/panels/host-service-write-latch-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import {
@@ -293,49 +290,6 @@ describe("<HostSettingsPanel /> Overview updates region — sticky vs transient 
     expect(screen.getByTestId("host-overview-updates")).toBeTruthy();
     expect(screen.getByTestId("host-overview-update-check")).toBeTruthy();
     expect(screen.getByTestId("host-overview-version-picker")).toBeTruthy();
-  });
-
-  it("cli-refreshing on install shows the refresh copy and releases the accepted latch", async () => {
-    const fixture = buildOverviewHostFixture({
-      hostId: "host-a",
-      isLocalMachine: true,
-      hostVersion: "1.5.0",
-      overrideHandlers: {
-        "host.update.check": () =>
-          Promise.resolve({
-            outcome: "ok" as const,
-            effectiveIncludePreReleases: false,
-            includePreReleasesSource: "stable-default" as const,
-            manifest: updateCheckManifest("1.6.0"),
-          }),
-        "host.update.install": () =>
-          Promise.resolve({
-            outcome: "cli-failed" as const,
-            reason: "cli-refreshing" as const,
-            storeFloor: null,
-          }),
-      },
-    });
-    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
-    hostBindingMock.current = { hostClient: fixture.client };
-    scopeOverrides.current = scopeFrom("host-a", fixture);
-    renderPanel();
-    await selectHostOverviewTab("updates");
-
-    fireEvent.click(await waitForButton("Check now"));
-    fireEvent.click(await waitForButton(/^Install \d/));
-
-    await waitFor(() => {
-      expect(
-        screen.getByTestId("host-overview-version-install-refused").textContent,
-      ).toBe(
-        "This computer is updating its Traycer CLI. Try again in a minute.",
-      );
-      expect(
-        useHostServiceWriteLatchStore.getState().byHost["host-a"]
-          ?.updateInstallAcceptedAt ?? null,
-      ).toBeNull();
-    });
   });
 });
 
