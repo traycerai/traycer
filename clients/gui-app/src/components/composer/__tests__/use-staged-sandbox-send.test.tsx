@@ -80,7 +80,10 @@ import {
   autoSizingCatalogueWithRegions,
   autoSizingScalarNoRatesCatalogue,
 } from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
-import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import {
+  landingDraftOwnSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
   userSubscription,
@@ -1983,7 +1986,7 @@ describe("openLandingStagedTerminal", () => {
     });
     const runner = vi.fn();
 
-    expect(openLandingStagedTerminal(SURFACE, runner)).toEqual({
+    expect(openLandingStagedTerminal(SURFACE, SURFACE, runner)).toEqual({
       kind: "taken",
     });
 
@@ -2000,7 +2003,7 @@ describe("openLandingStagedTerminal", () => {
     stageCreated("applying", { kind: "settings", code: "settings" });
     const runner = vi.fn();
 
-    expect(openLandingStagedTerminal(SURFACE, runner)).toEqual({
+    expect(openLandingStagedTerminal(SURFACE, SURFACE, runner)).toEqual({
       kind: "awake",
       hostId: NEW_HOST,
     });
@@ -2014,6 +2017,49 @@ describe("openLandingStagedTerminal", () => {
     expect(useSurfaceHostSelectionStore.getState().selections[SURFACE]).toBe(
       NEW_HOST,
     );
+  });
+
+  it("pins the window, not the draft's own surface, for a sandbox staged under a draft's own key", () => {
+    const ownKey = landingDraftOwnSurfaceKey("draft-1");
+    const windowKey = "composer:window";
+    useStagedSandboxStore.getState().stage(ownKey, {
+      kind: "new",
+      configuration: { kind: "personal" },
+      shape: {
+        os: "linux",
+        cpus: 2,
+        memoryMb: 4096,
+        diskMb: null,
+        region: "us-east",
+        idleMinutes: 30,
+        destroyAfterRestingMinutes: 10_080,
+      },
+      name: "api-refactor",
+      wakeString: null,
+    });
+    useStagedSandboxStore.getState().begin(ownKey, false, Date.now(), false);
+    useStagedSandboxStore.getState().report(ownKey, {
+      createdSandboxId: "sbx-1",
+      createdHostId: NEW_HOST,
+      step: "applying",
+      stepAt: Date.now(),
+      failure: { kind: "settings", code: "settings" },
+    });
+    const runner = vi.fn();
+
+    expect(openLandingStagedTerminal(ownKey, windowKey, runner)).toEqual({
+      kind: "awake",
+      hostId: NEW_HOST,
+    });
+
+    const { selections } = useSurfaceHostSelectionStore.getState();
+    expect(selections[windowKey]).toBe(NEW_HOST);
+    expect(selections[ownKey]).toBeUndefined();
+    expect(useLandingPanelStore.getState().terminalRequest).toEqual({
+      surfaceKey: windowKey,
+      hostId: NEW_HOST,
+      landingPageId: null,
+    });
   });
 
   it("wakes the staged host with the landing terminal gesture", async () => {
@@ -2033,7 +2079,9 @@ describe("openLandingStagedTerminal", () => {
     const runner = latestRunner;
     if (runner === null) throw new Error("expected the staged sandbox runner");
 
-    expect(openLandingStagedTerminal(SURFACE, runner).kind).toBe("taken");
+    expect(openLandingStagedTerminal(SURFACE, SURFACE, runner).kind).toBe(
+      "taken",
+    );
 
     await waitFor(() => {
       expect(mocks.startSandboxWake).toHaveBeenCalledWith(

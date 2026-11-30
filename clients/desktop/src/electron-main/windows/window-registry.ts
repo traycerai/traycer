@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import type { BrowserWindow } from "electron";
 import type { WindowSummary } from "../../ipc-contracts/window-types";
+import { appIconBadgeWindows } from "./app-icon-badge-windows";
 import { MruTracker } from "./mru-tracker";
 
 export interface CreateWindowRequest {
@@ -229,6 +230,7 @@ export class WindowRegistry<
     }
     if (!record.window.isVisible()) {
       record.window.show();
+      appIconBadgeWindows.shown(windowId);
     }
     record.window.focus();
     this.mru.touch(windowId);

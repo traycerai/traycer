@@ -610,7 +610,39 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     expect(useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]).toBeNull();
   });
 
-  it("keeps a newer draft when an earlier, dismissed draft's create is acknowledged", async () => {
+  it("keeps the saving draft's composer frozen when it remounts while its create is in flight", async () => {
+    floatingUiHarness.autoUpdate.mockReturnValue(() => undefined);
+    await renderPopover();
+    const original = composerEditorAt(0);
+    typeIntoEditor(original, "saving comment");
+
+    fireEvent.click(submitButton());
+    await waitFor(() => {
+      expect(creates).toHaveLength(1);
+    });
+
+    act(() => artifactEditor.unmount());
+    await waitFor(() => {
+      expect(
+        document.body.querySelector('[data-slot="floating-draft-popover"]'),
+      ).toBeNull();
+    });
+    act(() => artifactEditor.mount(artifactElement));
+    await screen.findByRole("dialog", { name: "New comment" });
+
+    const remounted = composerEditorAt(0);
+    expect(remounted).not.toBe(original);
+    expect(remounted.isEditable).toBe(false);
+    expect(submitButton().hasAttribute("disabled")).toBe(true);
+    expect(remounted.getText()).toBe("saving comment");
+
+    createAt(0).answer.resolve({ threadId: "thread-1" });
+    await waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith("thread-1");
+    });
+  });
+
+  async function openDraftWhileFirstCreateIsInFlight(): Promise<void> {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     await renderPopover();
     typeIntoEditor(composerEditorAt(0), "old comment");
@@ -618,7 +650,6 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     await waitFor(() => {
       expect(creates).toHaveLength(1);
     });
-
     // Dismiss the pending draft, then start another one on "world".
     fireEvent.click(screen.getByRole("button", { name: /^Cancel/ }));
     await waitFor(() => {
@@ -636,7 +667,73 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
       });
     });
     await screen.findByRole("button", { name: /^Comment/ });
+  }
+
+  async function sendNewDraft(): Promise<void> {
+    typeIntoEditor(composerEditorAt(0), "new comment");
+    expect(submitButton().hasAttribute("disabled")).toBe(false);
+    pressCtrlEnter();
+    await waitFor(() => {
+      expect(creates).toHaveLength(2);
+    });
+  }
+
+  it("sends a draft opened after a cancelled one while the earlier create is in flight", async () => {
+    await openDraftWhileFirstCreateIsInFlight();
+    await sendNewDraft();
+    expect(createAt(1).request.quotedText).toBe("world");
+    expect(JSON.stringify(createAt(1).request.content)).toContain(
+      "new comment",
+    );
+
+    createAt(0).answer.resolve({ threadId: "thread-1" });
+    await waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith("thread-1");
+    });
+    await settle();
+    expect(composerEditorAt(0).isEditable).toBe(false);
+    expect(submitButton().hasAttribute("disabled")).toBe(true);
+    expect(
+      useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
+    ).toMatchObject({ quotedText: "world" });
+
+    createAt(1).answer.resolve({ threadId: "thread-2" });
+    await waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith("thread-2");
+    });
+    expect(paintedAnchors()).toEqual([
+      { threadId: "thread-1", text: "commentable" },
+      { threadId: "thread-2", text: "world" },
+    ]);
+    expect(useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]).toBeNull();
+  });
+
+  it("keeps the earlier anchor and the newer draft's retirement when the newer create is acknowledged first", async () => {
+    await openDraftWhileFirstCreateIsInFlight();
+    await sendNewDraft();
+
+    createAt(1).answer.resolve({ threadId: "thread-2" });
+    await waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith("thread-2");
+    });
+    expect(useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]).toBeNull();
+    expect(paintedAnchors()).toEqual([{ threadId: "thread-2", text: "world" }]);
+
+    createAt(0).answer.resolve({ threadId: "thread-1" });
+    await waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith("thread-1");
+    });
+    expect(paintedAnchors()).toEqual([
+      { threadId: "thread-1", text: "commentable" },
+      { threadId: "thread-2", text: "world" },
+    ]);
+    expect(useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]).toBeNull();
+  });
+
+  it("keeps a newer draft when an earlier, dismissed draft's create is acknowledged", async () => {
+    await openDraftWhileFirstCreateIsInFlight();
     const newEditor = composerEditorAt(0);
+    expect(newEditor.isEditable).toBe(true);
     typeIntoEditor(newEditor, "new comment");
 
     createAt(0).answer.resolve({ threadId: "thread-1" });

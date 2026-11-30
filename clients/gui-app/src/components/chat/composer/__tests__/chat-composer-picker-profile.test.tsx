@@ -209,9 +209,8 @@ vi.mock("@/hooks/providers/use-fallback-policy-query", () => ({
 vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
   const { createStore } = await import("zustand");
   const store = createStore<{
-    accountWait: null;
     chat: { routing: "policy" | "hold" } | null;
-  }>(() => ({ accountWait: null, chat: null }));
+  }>(() => ({ chat: null }));
   captured.publishRouting = (routing) => {
     store.setState({ chat: routing === null ? null : { routing } });
   };

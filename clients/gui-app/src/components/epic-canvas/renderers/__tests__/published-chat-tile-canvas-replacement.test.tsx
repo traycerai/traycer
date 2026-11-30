@@ -8,7 +8,7 @@ import {
 } from "./published-chat-tile-test-support";
 
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   chatSubscribeV17,
   chatSubscribeV18,
@@ -19,6 +19,7 @@ import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-t
 import { readReadyDurablePoolHandshake } from "@traycer-clients/shared/host-transport/remote/create-remote-transport";
 import { type ReadyPoolSessionFixture } from "@traycer-clients/shared/host-transport/remote/__tests__/ready-session-fixture";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
+import * as cloudChatReader from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -312,6 +313,8 @@ describe("TabGroupView with the live and published chat renderers", () => {
         ]);
       };
 
+      const read = vi.spyOn(cloudChatReader, "readCloudChat");
+      onTestFinished(() => read.mockRestore());
       const poolBBeforeA =
         arrival === "B ready first" ? await makePoolBReady() : null;
       expectNoEarlySubscribe(poolBBeforeA);
@@ -326,7 +329,15 @@ describe("TabGroupView with the live and published chat renderers", () => {
           ownerUserId: "u-1",
         });
       });
-      await waitFor(() => expect(cloudPartRequests.length).toBeGreaterThan(0));
+      const readResult = read.mock.results.at(0);
+      if (readResult?.type !== "return") {
+        throw new Error("expected the published copy read to start");
+      }
+      // The part requests follow Web Crypto verification of the head.
+      await act(async () => {
+        await readResult.value;
+      });
+      expect(cloudPartRequests.length).toBeGreaterThan(0);
       expect(await screen.findByText("here is the change")).not.toBeNull();
       expectOrdinaryFailure(undefined, poolRefusalReason);
 

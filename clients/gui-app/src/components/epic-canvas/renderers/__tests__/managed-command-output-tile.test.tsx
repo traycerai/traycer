@@ -101,7 +101,10 @@ vi.mock(
  */
 const derivedRelaunch: { value: boolean | null } = { value: null };
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => null,
   // The app-default reader. Every test below exercises the bound-host path
   // instead; a test that read THIS value would prove nothing about the tile,

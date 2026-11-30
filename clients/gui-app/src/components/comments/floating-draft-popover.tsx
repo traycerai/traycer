@@ -373,9 +373,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
           placeholder="Start a thread…"
           focusOnMount
           submitLabel="Comment"
-          isPending={
-            createThread.isPending || ownedDraft.composer?.pending === true
-          }
+          isPending={ownedDraft.composer?.pending === true}
           onSubmit={handleSubmit}
           onCancel={() => dismiss(false)}
           leadingActions={null}
