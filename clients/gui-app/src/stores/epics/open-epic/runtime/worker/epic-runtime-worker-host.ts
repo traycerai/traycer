@@ -228,6 +228,7 @@ export interface ArtifactBodyMaterialization {
   readonly attachment?: AttachmentId;
   readonly sources?: readonly OwedSource[];
   readonly settledCompletions?: readonly SettledBodyCompletion[];
+  readonly workerOwesBodyWork?: true;
 }
 
 export interface EpicRuntimeWorkerHost {
@@ -451,6 +452,9 @@ export function startEpicRuntimeWorkerHost(
           ...(held.attachment === undefined
             ? {}
             : { attachment: held.attachment }),
+          ...(held.attachment !== undefined && held.workerOwesBodyWork === true
+            ? { workerOwesBodyWork: held.workerOwesBodyWork }
+            : {}),
           ...(held.sources === undefined ? {} : { sources: held.sources }),
         },
         transfer: prepared.transfer,
