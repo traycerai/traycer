@@ -169,6 +169,15 @@ function endRestoreWindow(): void {
 }
 
 /**
+ * Android's WebView, on an app switch or a lock, fires only this: no window
+ * blur or focus, no focusout or focusin, and `activeElement` stays put.
+ */
+function setDocumentVisibility(state: DocumentVisibilityState): void {
+  vi.spyOn(Document.prototype, "visibilityState", "get").mockReturnValue(state);
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+/**
  * The address field's focus handler calls `focus()` on itself. That native
  * move focusouts the IME, so the focusout listener would end the record even
  * if the listener under test were gone. Holding `focus()` back leaves the
@@ -214,6 +223,20 @@ function liveStream(): FakeStreamSession {
 describe("window focus restore", () => {
   afterEach(() => {
     endRestoreWindow();
+    vi.restoreAllMocks();
+  });
+
+  it("records the focused element when the document hides, not when it shows", () => {
+    const input = document.createElement("input");
+    document.body.append(input);
+    input.focus();
+    endRestoreWindow();
+
+    setDocumentVisibility("visible");
+    expect(isWindowFocusRestore(input)).toBe(false);
+
+    setDocumentVisibility("hidden");
+    expect(isWindowFocusRestore(input)).toBe(true);
   });
 
   it("records only a blur whose target is the window", () => {
@@ -269,6 +292,41 @@ describe("BrowserPeekTile focus restore", () => {
 
     expect(armFrames(stream)).toHaveLength(1);
     expect(claimCount()).toBe(0);
+  });
+
+  it("does not arm or claim Fit when the stream reopens after the document hid and showed again", () => {
+    const { stream, ime } = armThenRelease();
+    expect(armFrames(stream)).toHaveLength(1);
+
+    setDocumentVisibility("hidden");
+    act(() => {
+      stream.emitStatus("reconnecting");
+    });
+    setDocumentVisibility("visible");
+    act(() => {
+      stream.emitStatus("open");
+    });
+
+    expect(document.activeElement).toBe(ime);
+    expect(armFrames(stream)).toHaveLength(1);
+    expect(claimCount()).toBe(0);
+  });
+
+  it("arms and claims Fit on a real press after the document hid and showed again", () => {
+    const { stream, ime } = armThenRelease();
+    setDocumentVisibility("hidden");
+    setDocumentVisibility("visible");
+    fireEvent.focus(ime);
+    expect(armFrames(stream)).toHaveLength(1);
+
+    // On the body, not the overlay, as in the window-blur case above.
+    document.body.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true }),
+    );
+    fireEvent.focus(ime);
+
+    expect(armFrames(stream)).toHaveLength(2);
+    expect(claimCount()).toBeGreaterThan(0);
   });
 
   it("arms when focus returns to the IME after a focusin on another element", () => {
