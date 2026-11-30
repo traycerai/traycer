@@ -1614,6 +1614,89 @@ describe("outbound body updates — the transport's ANSWER decides whether bytes
 });
 
 describe("atomic named body admission", () => {
+  it("retains one exact read-only basis until the replay batch is covered", () => {
+    const { tier, sent } = createHarness();
+    trackTierDisposal(tier);
+    const room = "read-only-basis";
+    const docGuid = "same-guid";
+    const seed = makeSnapshotBytes("body");
+    const reseed = () =>
+      tier.applySnapshot({
+        artifactRoomId: room,
+        snapshotBytes: seed.bytes,
+        hostStateVectorBase64: seed.hostStateVectorBase64,
+        seed: "full",
+        docGuid,
+      });
+    tier.acquireSync(room);
+    reseed();
+    const live = requireHotEntry(tier, room);
+    const initialAttachment = tier.statedAttachment(room);
+    if (initialAttachment === null) throw new Error("expected an attachment");
+    tier.noteOfferedAttachment(room, initialAttachment);
+
+    reseed();
+    expect(tier.readOwedSources(room)).toEqual([]);
+    const sourceAttachment = tier.statedAttachment(room);
+    if (sourceAttachment === null) throw new Error("expected an attachment");
+    tier.noteOfferedAttachment(room, sourceAttachment);
+    tier.noteRefusedReadOnlyEdit(room, initialAttachment);
+    tier.noteRefusedReadOnlyEdit(room, sourceAttachment);
+    tier.noteRefusedReadOnlyEdit(room, sourceAttachment);
+
+    reseed();
+    const target = requireHotEntry(tier, room);
+    const targetAttachment = tier.statedAttachment(room);
+    if (targetAttachment === null) throw new Error("expected an attachment");
+    expect(target).toBe(live);
+    expect(targetAttachment).not.toBe(sourceAttachment);
+    const sources = tier.readOwedSources(room);
+    expect(sources).toHaveLength(1);
+    const source = sources.at(0);
+    if (source === undefined) throw new Error("expected a retained basis");
+    expect(source.sourceAttachment).toBe(sourceAttachment);
+    expect(source.baseUpdate).toEqual(seed.bytes);
+    expect(source.localUpdate).toEqual(seed.bytes);
+    expect(tier.hasDivergence()).toBe(false);
+    expect(sent).toHaveLength(0);
+
+    const editor = new Y.Doc();
+    try {
+      Y.applyUpdate(editor, source.baseUpdate);
+      const basis = Y.encodeStateVector(editor);
+      const body = editor.getText("body");
+      body.insert(body.length, " queued edit");
+      const update = Y.encodeStateAsUpdate(editor, basis);
+      expect(
+        tier.admitReplay(
+          room,
+          {
+            id: "read-only-replay",
+            target: { docGuid, attachment: targetAttachment, hold: "hold" },
+            sources: [
+              {
+                cutId: source.cutId,
+                throughLocalSequence: source.includedLocalSequence,
+              },
+            ],
+            rendererSequences: [1],
+            rendererUpdates: [{ cutId: source.cutId, sequences: [1], update }],
+            placement: { kind: "write" },
+          },
+          update,
+        ),
+      ).toBe("worker-owned");
+      expect(sent).toHaveLength(1);
+      expect(tier.hasDivergence()).toBe(true);
+
+      tier.applyCoverage(room, encodeDocStateVectorBase64(editor), docGuid);
+      expect(tier.readOwedSources(room)).toEqual([]);
+      expect(tier.hasDivergence()).toBe(false);
+    } finally {
+      editor.destroy();
+    }
+  });
+
   it.each(["ordinary", "replay"])(
     "refuses a mixed %s update without integrating or queuing any part",
     (kind) => {

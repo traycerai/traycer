@@ -184,6 +184,8 @@ export interface ArtifactRoomReplicaEntry {
   localWriteRevision: number;
   readonly lineageId: string;
   sourceAttachment: AttachmentId | null;
+  /** A refused ordinary update still belongs to this offered attachment. */
+  needsReadOnlyEditBasis: boolean;
   readonly pendingReplays: Map<string, PendingBodyReplay>;
   readonly carryWaiters: Map<(covered: boolean) => void, Uint8Array>;
   carryAdmission: BodyCarryAdmission | null;
@@ -616,6 +618,7 @@ export interface ArtifactRoomTier {
    */
   statedAttachment(artifactRoomId: string): AttachmentId | null;
   noteOfferedAttachment(artifactRoomId: string, attachment: AttachmentId): void;
+  noteRefusedReadOnlyEdit(artifactRoomId: string, attachment: AttachmentId): void;
   writeEpoch(): number;
   readOwedSources(artifactRoomId: string): readonly OwedSource[];
   admitLocalEdit(
@@ -1495,6 +1498,7 @@ export function createArtifactRoomTier(
     cancelCarryWaiters(entry);
     releaseCarryBaseline(entry);
     entry.carryAdmission = null;
+    entry.needsReadOnlyEditBasis = false;
     entry.offeredUpdate = null;
     entry.pendingReplays.clear();
     clearPendingRoomUpdates(entry);
@@ -1534,6 +1538,12 @@ export function createArtifactRoomTier(
   ): ArtifactRoomReplicaEntry {
     const existing = replicas.get(artifactRoomId);
     if (existing !== undefined) return existing;
+    const entry = createReplica(artifactRoomId);
+    replicas.set(artifactRoomId, entry);
+    return entry;
+  }
+
+  function createReplica(artifactRoomId: string): ArtifactRoomReplicaEntry {
     const replicaDoc = new Y.Doc();
     const replicaAwareness = new Awareness(replicaDoc);
     const docUpdateHandler = (update: Uint8Array, origin: unknown): void => {
@@ -1647,7 +1657,7 @@ export function createArtifactRoomTier(
     };
     replicaDoc.on("update", docUpdateHandler);
     replicaAwareness.on("update", awarenessUpdateHandler);
-    const entry: ArtifactRoomReplicaEntry = {
+    return {
       doc: replicaDoc,
       awareness: replicaAwareness,
       relayedLocalClientId: null,
@@ -1664,6 +1674,7 @@ export function createArtifactRoomTier(
       localWriteRevision: 0,
       lineageId: crypto.randomUUID(),
       sourceAttachment: attachmentByRoom.get(artifactRoomId) ?? null,
+      needsReadOnlyEditBasis: false,
       pendingReplays: new Map(),
       carryWaiters: new Map(),
       carryAdmission: null,
@@ -1672,8 +1683,53 @@ export function createArtifactRoomTier(
       latestHostStateVectorBase64: null,
       hotBytesSinceSettle: 0,
     };
-    replicas.set(artifactRoomId, entry);
-    return entry;
+  }
+
+  function detachReplicaObservers(entry: ArtifactRoomReplicaEntry): void {
+    entry.doc.off("update", entry.docUpdateHandler);
+    entry.awareness.off("update", entry.awarenessUpdateHandler);
+    entry.awareness.destroy();
+  }
+
+  function archiveReplica(
+    artifactRoomId: string,
+    docGuid: string,
+    entry: ArtifactRoomReplicaEntry,
+    encodedBytes: number | undefined,
+  ): void {
+    const cuts =
+      replacedBodies.get(artifactRoomId) ?? new Map<CutId, ArchivedBody>();
+    const cutId = liveCutId(entry);
+    cuts.set(cutId, {
+      cutId,
+      docGuid,
+      entry,
+      throughLocalSequence: entry.lastLocalSequence,
+      budgetId: cutId,
+      rendererTails: [],
+      rendererBases: [],
+    });
+    replacedBodies.set(artifactRoomId, cuts);
+    budget?.settle(
+      replayHolderKey(artifactRoomId, cutId),
+      encodedBytes ?? measureReplicaBytes(entry),
+    );
+  }
+
+  function archiveReadOnlyEditBasis(artifactRoomId: string, docGuid: string): void {
+    const live = replicas.get(artifactRoomId);
+    if (live === undefined || !live.needsReadOnlyEditBasis) return;
+    live.needsReadOnlyEditBasis = false;
+    // The renderer still owns the refused edit. Its exact attachment needs
+    // the view it edited against when the next seed reuses this live replica.
+    // Base and local are equal here, since the queued worker work stays live.
+    const update = Y.encodeStateAsUpdate(live.doc);
+    const basis = createReplica(artifactRoomId);
+    detachReplicaObservers(basis);
+    basis.sourceAttachment = live.sourceAttachment;
+    basis.lastLocalSequence = live.lastLocalSequence;
+    Y.applyUpdate(basis.doc, update);
+    archiveReplica(artifactRoomId, docGuid, basis, update.byteLength);
   }
 
   function destroyReplica(
@@ -1683,9 +1739,7 @@ export function createArtifactRoomTier(
     const entry = replicas.get(artifactRoomId);
     if (entry === undefined) return;
     cancelCarryWaiters(entry);
-    entry.doc.off("update", entry.docUpdateHandler);
-    entry.awareness.off("update", entry.awarenessUpdateHandler);
-    entry.awareness.destroy();
+    detachReplicaObservers(entry);
     replicas.delete(artifactRoomId);
     const docGuid = docGuidByRoom.get(artifactRoomId);
     if (
@@ -1695,18 +1749,6 @@ export function createArtifactRoomTier(
         hasLocalWork(entry) ||
         entry.carryAdmission !== null)
     ) {
-      const cuts =
-        replacedBodies.get(artifactRoomId) ?? new Map<CutId, ArchivedBody>();
-      const cutId = liveCutId(entry);
-      cuts.set(cutId, {
-        cutId,
-        docGuid,
-        entry,
-        throughLocalSequence: entry.lastLocalSequence,
-        budgetId: cutId,
-        rendererTails: [],
-        rendererBases: [],
-      });
       if (
         !hasLocalWork(entry) &&
         entry.carryBaseline === null &&
@@ -1719,11 +1761,7 @@ export function createArtifactRoomTier(
       // Past placements are represented by their original cuts. Keep their
       // bytes in this body's baseline so any edits authored here retain context.
       entry.pendingReplays.clear();
-      replacedBodies.set(artifactRoomId, cuts);
-      budget?.settle(
-        replayHolderKey(artifactRoomId, cutId),
-        measureReplicaBytes(entry),
-      );
+      archiveReplica(artifactRoomId, docGuid, entry, undefined);
     } else {
       disposeReplaySource(entry);
     }
@@ -2511,6 +2549,13 @@ export function createArtifactRoomTier(
       }
     },
 
+    noteRefusedReadOnlyEdit(artifactRoomId, attachment) {
+      const entry = replicas.get(artifactRoomId);
+      if (entry?.sourceAttachment === attachment) {
+        entry.needsReadOnlyEditBasis = true;
+      }
+    },
+
     writeEpoch: () => writeEpoch,
 
     readReplaySource(artifactRoomId, sourceDocGuid) {
@@ -2886,6 +2931,7 @@ export function createArtifactRoomTier(
       }
       const hadPrior = replicas.has(artifactRoomId);
       if (docGuid !== null) {
+        archiveReadOnlyEditBasis(artifactRoomId, docGuid);
         docGuidByRoom.set(artifactRoomId, docGuid);
         attachmentByRoom.set(artifactRoomId, crypto.randomUUID());
       }
