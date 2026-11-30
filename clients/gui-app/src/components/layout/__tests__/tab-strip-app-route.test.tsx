@@ -272,8 +272,8 @@ vi.mock("@/components/layout/root-landing-page", () => ({
 }));
 
 function resetStores(): void {
-  // The header strip these cases navigate from: the shipped left strip is
-  // side-tab-strip.test.tsx.s subject.
+  // A saved top placement, which the desktop draws as the left task list these
+  // cases navigate from.
   useLayoutStore.setState({
     ...DEFAULT_LAYOUT_SNAPSHOT,
     arrangement: {
@@ -400,18 +400,5 @@ describe("app route tab-strip navigation", () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe(`/draft/${draftId}`);
     });
-  });
-  it("draws the header's own hairline baseline", async () => {
-    const epicTabId = useEpicCanvasStore
-      .getState()
-      .openEpicTab("epic-current", "Current Epic");
-    renderAppAt(`/epics/epic-current/${epicTabId}`);
-    await screen.findByTestId("epic-route-session-body");
-
-    const headerClassTokens = screen
-      .getByTestId("app-header")
-      .className.split(/\s+/);
-    expect(headerClassTokens).toContain("after:bg-border/90");
-    expect(headerClassTokens).toContain("after:h-px");
   });
 });
