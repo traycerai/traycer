@@ -247,7 +247,7 @@ export function UserMessageBubble({
     return (
       <div
         className={cn(
-          "rounded-2xl px-3.75 py-2.5 text-ui leading-7 text-foreground [overflow-wrap:anywhere]",
+          "rounded-2xl px-4 py-3 text-ui leading-normal text-foreground [overflow-wrap:anywhere]",
           COURIER_PERSON_FILL,
         )}
       >

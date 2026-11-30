@@ -36,7 +36,11 @@ import {
   CourierPullRequestCardsContext,
   useCourierThreadMarks,
 } from "@/components/courier/courier-thread-context";
-import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
+import {
+  courierSegmentKey,
+  type CourierThreadMarks,
+} from "@/components/courier/courier-thread-marks";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   ChatMessage,
   type ChatMessageActions,
@@ -66,7 +70,10 @@ import { useFullscreenPinnedRowKeys } from "@/lib/sandbox/overlay-owner";
 import { ChatTranscriptPlaceholderRow } from "./chat-transcript-placeholder-row";
 import type { ChatTranscriptRowHeightMemory } from "./chat-transcript-row-height-memory";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
-import type { TranscriptRowPart } from "@/stores/chats/assistant-turn-parts";
+import {
+  assistantTurnPartLastSegment,
+  type TranscriptRowPart,
+} from "@/stores/chats/assistant-turn-parts";
 import {
   useChatTimelineFollowLatch,
   type ChatTimelineFollowLatch,
@@ -1100,12 +1107,59 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 });
 
 /**
- * The gap below a row of a bot's conversation: a run's end stands apart, and
- * anything else, a split turn's inner boundary included, is the `gap-2` the
- * turn has between items when it is drawn whole. A run never ends mid-turn.
+ * What a row of a bot's conversation ends on: a bubble's line showing nothing
+ * at rest, which opens over the gap below it; a bubble's time; or anything
+ * else. The person's line shows at rest while a delete waits for its confirm.
  */
-function courierRowBottomPaddingClassName(endsRun: boolean): string {
-  return endsRun ? "pb-4.5" : "pb-2";
+type CourierRowEnding = "closed-line" | "time" | "other";
+
+function courierRowEnding(input: {
+  readonly message: ChatMessageModel;
+  readonly part: TranscriptRowPart | null;
+  readonly marks: CourierThreadMarks;
+  readonly actions: ChatMessageActions | null;
+}): CourierRowEnding {
+  const { message, actions } = input;
+  if (message.role === "user") {
+    const followed =
+      actions?.type === "user" &&
+      (actions.confirmingDelete ||
+        actions.deliveryPhase !== null ||
+        actions.editing !== null);
+    return followed ? "other" : "closed-line";
+  }
+  if (message.role !== "assistant" || message.runState !== null) {
+    return "other";
+  }
+  const last = assistantTurnPartLastSegment(message.segments, input.part);
+  if (
+    last === undefined ||
+    last.kind !== "text" ||
+    last.browserSession !== undefined
+  ) {
+    return "other";
+  }
+  const time = input.marks.botBubbleTime.get(
+    courierSegmentKey(message.id, last.id),
+  );
+  return time?.shown === true ? "time" : "closed-line";
+}
+
+/**
+ * The gap below a row of a bot's conversation: a run's end, or a time shown
+ * after a pause, stands apart, and anything else, a split turn's inner
+ * boundary included, is the `gap-2` the turn has between items when it is
+ * drawn whole. A run never ends mid-turn. Off a phone, a row ending on a
+ * closed line keeps the line's height instead, for the line to open in: a
+ * list item paints nothing outside its own box.
+ */
+function courierRowBottomPaddingClassName(
+  endsRun: boolean,
+  ending: CourierRowEnding,
+  phone: boolean,
+): string {
+  if (ending === "closed-line" && !phone) return "pb-6.5";
+  return endsRun || ending === "time" ? "pb-4.5" : "pb-2";
 }
 
 /** Above the first message the person had not seen when the chat came on screen. */
@@ -1127,8 +1181,8 @@ const COURIER_CARD_RUN_TIME_CLASSNAME =
 /**
  * One row of a bot's conversation: the reading column, the day separator that
  * opens a day, the pull requests its turn opened that no bubble followed, and
- * the time under a run of cards it ends. A row inside a run sits 8px from the
- * next; a run's last row 18px.
+ * the time under a run of cards it ends, at the gap below it that
+ * {@link courierRowBottomPaddingClassName} gives.
  *
  * The column is the message box's: the reading width caps the row's content
  * box, inside the same 1rem gutter the box keeps from the pane's edges, so
@@ -1150,6 +1204,8 @@ function CourierTimelineRow({
   const ctx = use(ChatTimelineRowCtx);
   const pullRequestCards = use(CourierPullRequestCardsContext);
   const readingWidth = useReadingWidthStyle();
+  // A phone's line opens in place, growing its row while it is open.
+  const phone = useIsMobileViewport();
   if (ctx === null) {
     throw new Error("ChatTimelineRow must render inside ChatTimeline");
   }
@@ -1159,6 +1215,11 @@ function CourierTimelineRow({
   const pullRequests = midTurn
     ? undefined
     : pullRequestCards?.byMessageId.get(message.id);
+  const actions = ctx.getMessageActions(message);
+  const ending =
+    pullRequests === undefined && cardRunTime === null
+      ? courierRowEnding({ message, part, marks, actions })
+      : "other";
   return (
     <div
       data-message-id={message.id}
@@ -1166,7 +1227,11 @@ function CourierTimelineRow({
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
         "mx-auto box-content flex w-[calc(100%-2rem)] flex-col rounded-lg px-4 transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
-        courierRowBottomPaddingClassName(marks.runEnd.has(rowKey)),
+        courierRowBottomPaddingClassName(
+          marks.runEnd.has(rowKey),
+          ending,
+          phone,
+        ),
         readingWidth.className,
         highlightRow && CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
         chatTimelineRowSizeHintClassName(message.role),
@@ -1181,7 +1246,7 @@ function CourierTimelineRow({
       {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
       <ChatMessage
         message={message}
-        actions={ctx.getMessageActions(message)}
+        actions={actions}
         backgroundToolBlockIds={ctx.backgroundToolBlockIds}
         nextStepActions={ctx.nextStepActions}
         part={part}

@@ -443,6 +443,33 @@ function SlackMessageDisplayView({
   );
 }
 
+/**
+ * A sent message's content as its bubble shows it; in a bot's conversation its
+ * lines and paragraphs sit as close as the bot's.
+ */
+function UserMessageDisplayBody(props: {
+  readonly message: ChatMessageModel;
+  readonly displayContent: JsonContent | null;
+}): ReactNode {
+  const courierSkin = useCourierSkin();
+  if (props.displayContent === null) {
+    return (
+      <ChatUserMessageContent
+        content={props.message.content}
+        attachments={props.message.attachments}
+      />
+    );
+  }
+  return (
+    <ComposerContentRenderer
+      content={props.displayContent}
+      variant={undefined}
+      className={courierSkin ? "gap-2 leading-normal" : undefined}
+      testId={undefined}
+    />
+  );
+}
+
 function UserMessageDisplayView({
   message,
   actions,
@@ -477,20 +504,9 @@ function UserMessageDisplayView({
     () => userMessageDisplayContent(message),
     [message],
   );
-  const body =
-    displayContent !== null ? (
-      <ComposerContentRenderer
-        content={displayContent}
-        variant={undefined}
-        className={undefined}
-        testId={undefined}
-      />
-    ) : (
-      <ChatUserMessageContent
-        content={message.content}
-        attachments={message.attachments}
-      />
-    );
+  const body = (
+    <UserMessageDisplayBody message={message} displayContent={displayContent} />
+  );
 
   const profileProvenance = useTombstonedProfileLabel(message.sessionAnchor);
   // Present whenever `profileProvenance` is (the resolver only returns a
@@ -674,7 +690,7 @@ function UserMessageCourierLine(
   return (
     <>
       {scope === null ? null : (
-        <div className="mt-1 flex max-w-[86%] min-w-0 self-end">
+        <div className="mt-2 flex max-w-[86%] min-w-0 self-end empty:hidden">
           <CourierThreadChip
             scope={scope}
             anchorId={props.messageId}
