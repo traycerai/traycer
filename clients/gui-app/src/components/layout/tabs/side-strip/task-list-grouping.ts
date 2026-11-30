@@ -55,7 +55,11 @@ export interface TaskListGroupInput {
   readonly taskType: "epic" | "phase";
   readonly title: string;
   readonly recentAt: number;
-  readonly kind: TaskKind;
+  /**
+   * None until a read names the kind. The row then draws as a task, and no
+   * change of kind is offered on it.
+   */
+  readonly kind: TaskKind | null;
   /** None when the row names no colour the app draws. Not drawn by the list itself. */
   readonly badgeColor: TaskListBadgeColor | null;
   readonly ownerEnvironmentId: string | undefined;
@@ -264,7 +268,7 @@ export interface TaskListPlacementTarget {
 export function groupInputInEnvironment(input: {
   readonly id: string;
   readonly title: string;
-  readonly kind: "task" | "factory";
+  readonly kind: TaskKind | null;
   readonly environment: TaskListPlacementTarget;
   readonly viewerId: string | null;
 }): TaskListGroupInput {
@@ -400,18 +404,17 @@ function groupInputFromPhase(
 
 /**
  * The row as the app reads it. A row from a host or server that predates the
- * kind has none, and an absent kind is a task; a colour the app has no tile
- * for draws as none.
+ * kind names none; a colour the app has no tile for draws as none.
  */
 function rowFields(task: ListTaskLight): {
-  readonly kind: TaskKind;
+  readonly kind: TaskKind | null;
   readonly badgeColor: TaskListBadgeColor | null;
   readonly ownerEnvironmentId: string | undefined;
   readonly homeLocal: boolean;
 } {
   const color = task.appearance?.color ?? null;
   return {
-    kind: task.kind ?? "task",
+    kind: task.kind ?? null,
     badgeColor: TASK_LIST_BADGE_COLORS.find((drawn) => drawn === color) ?? null,
     ownerEnvironmentId: task.ownerEnvironmentId,
     homeLocal: task.home === "local",

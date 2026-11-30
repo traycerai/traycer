@@ -120,11 +120,12 @@ export function closeFactoryOffer(): void {
 }
 
 /**
- * Whether a task can become a factory at all. A factory cannot be a task kept
- * only on this computer, which the host refuses, nor a phase.
+ * Whether a task can become a factory at all: only a row a read names a task.
+ * A factory cannot be a task kept only on this computer, which the host
+ * refuses, nor a phase.
  */
 export function factoryOfferApplies(row: TaskListGroupInput): boolean {
-  return row.kind !== "factory" && !row.homeLocal && row.taskType === "epic";
+  return row.kind === "task" && !row.homeLocal && row.taskType === "epic";
 }
 
 /**

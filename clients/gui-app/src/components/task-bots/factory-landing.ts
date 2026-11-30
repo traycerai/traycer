@@ -39,6 +39,8 @@ const RETRIED_CODES: ReadonlySet<string> = new Set([
   "E_INVALID_ARGUMENT",
   "E_WRITE_NOT_APPLIED",
 ]);
+/** The task is gone or the person may no longer change it: never sent again. */
+const REFUSED_CODE = "FORBIDDEN";
 
 /**
  * How long a landing a reload interrupted is still finished when its task
@@ -123,16 +125,23 @@ export function useResumedFactoryLanding(epicId: string): void {
   }, [epicId]);
 }
 
-/** Write `epicId`'s landing, once at a time, and forget it once written. */
+/** Write `epicId`'s landing, once at a time, and forget it once written or refused. */
 async function writeFactoryLanding(epicId: string): Promise<void> {
   const landing = readLanding(epicId);
   if (landing === null || writing.has(epicId)) return;
   writing.add(epicId);
   try {
     const outcome = await writeFactoryKind(landing);
-    if (outcome === "failed") offerFactoryRetry(epicId);
-    if (outcome !== "written") return;
-    toast.dismiss(retryToastId(epicId));
+    if (outcome === "silent") return;
+    if (outcome === "failed") {
+      offerFactoryRetry(epicId);
+      return;
+    }
+    if (outcome === "refused") {
+      toast.error(FACTORY_KIND_FAILED, { id: retryToastId(epicId) });
+    } else {
+      toast.dismiss(retryToastId(epicId));
+    }
     deleteLanding(epicId);
   } finally {
     writing.delete(epicId);
@@ -142,7 +151,7 @@ async function writeFactoryLanding(epicId: string): Promise<void> {
 /** Sent from outside any component: the draft that sent the task is gone. */
 async function writeFactoryKind(
   landing: FactoryLanding,
-): Promise<"written" | "failed" | "silent"> {
+): Promise<"written" | "refused" | "failed" | "silent"> {
   const deadline = Date.now() + CLOUD_HOME_WAIT_MS;
   for (let attempt = 0; ; attempt += 1) {
     const client = resolveNamedHostClient(
@@ -161,6 +170,7 @@ async function writeFactoryKind(
     } catch (caught) {
       const error = toHostRpcError(caught, "epic.setTaskKind");
       if (isSilentHostError(error)) return "silent";
+      if (error.code === REFUSED_CODE) return "refused";
       if (!RETRIED_CODES.has(error.code) || Date.now() >= deadline) {
         return "failed";
       }

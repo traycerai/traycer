@@ -1,18 +1,54 @@
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { toast } from "sonner";
+import type { TaskKindFacts } from "@traycer/protocol/host/epic/task-kind";
 import {
   GET_TASK_CONTEXTS_MAX_IDS,
   type GetTaskContextsResponse,
   type ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+} from "@/components/ui/dropdown-menu";
+import {
+  groupInputFromTask,
+  groupTaskList,
+  taskListEnvironments,
+} from "@/components/layout/tabs/side-strip/task-list-grouping";
+import {
+  taskListTabRows,
+  useOpenTaskFacts,
+} from "@/components/layout/tabs/side-strip/task-list-tab-rows";
+import { FactoryBadge } from "@/components/task-bots/factory-badge";
+import { landFactory } from "@/components/task-bots/factory-landing";
+import {
+  FactoryMenuItem,
+  FactoryOfferDialogMount,
+} from "@/components/task-bots/factory-offer-dialog";
+import { useListedTask } from "@/components/task-bots/listed-task";
+import {
+  makeTaskAFactoryAction,
+  useFactoryOfferStore,
+} from "@/components/task-bots/new-conversation-actions";
 import { useEpicGetTaskContexts } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const HOST_ID = "host-test";
 const USER_ID = "user-test";
 const OTHER_USER_ID = "user-other";
+const TAB_ID = "tab-1";
 
 const request = vi.fn();
 const mockHostClient = {
@@ -26,6 +62,41 @@ const mockHostClient = {
 vi.mock("@/lib/host", () => ({
   useHostClient: () => mockHostClient,
   useHostRuntimeClient: () => mockHostClient,
+  useHostBinding: () => null,
+}));
+vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  resolveNamedHostClient: () => mockHostClient,
+}));
+
+const listPage = vi.hoisted((): { tasks: ListTaskLight[] } => ({ tasks: [] }));
+const openTask = vi.hoisted(() => ({ epicId: "", session: {} }));
+
+// The task list's loaded pages: only what a case puts on them.
+vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
+  useCloudEpicTasksQuery: () => ({
+    tasks: listPage.tasks,
+    currentUserId: USER_ID,
+    hostId: HOST_ID,
+  }),
+}));
+vi.mock("@/providers/use-open-epic-handle", () => ({
+  useOpenEpicHandle: () => ({ epicId: openTask.epicId, hostId: HOST_ID }),
+}));
+vi.mock("@/hooks/host/use-host-supports-method", () => ({
+  useHostSupportsMethod: () => true,
+}));
+vi.mock("@/components/epic-canvas/view-tab-context", () => ({
+  useEpicViewTabId: () => TAB_ID,
+}));
+vi.mock("@/lib/registries/epic-session-registry", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getOpenEpicRegistry: () => ({
+    subscribe: () => () => undefined,
+    peek: (epicId: string) =>
+      epicId === openTask.epicId ? openTask.session : null,
+  }),
+  getEpicSessionHandleHostId: () => HOST_ID,
 }));
 
 vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
@@ -294,5 +365,332 @@ describe("useEpicGetTaskContexts", () => {
       withoutActivity.result.current.tasksById.get("epic-without-activity")
         ?.recentAt,
     ).toBeUndefined();
+  });
+});
+
+describe("a task the list reads by id", () => {
+  const FACTORY_ID = "epic-factory";
+  const TASK_ID = "epic-task";
+  const UNSTATED_ID = "epic-unstated";
+  const LOCAL_ID = "epic-local";
+  const FACTS: Readonly<Record<string, TaskKindFacts>> = {
+    [FACTORY_ID]: {
+      kind: "factory",
+      appearance: { color: "green", mascot: null },
+    },
+    [TASK_ID]: { kind: "task" },
+    [LOCAL_ID]: { kind: "task" },
+  };
+  const MAKE_FACTORY = "Make this task a factory";
+
+  /** The host's answer: every id found, each with the kind its row names. */
+  function answer(taskIds: readonly string[]): GetTaskContextsResponse {
+    const tasks: GetTaskContextsResponse["tasks"] = {};
+    const taskKindByTaskId: Record<string, TaskKindFacts> = {};
+    for (const id of taskIds) {
+      tasks[id] = { status: "found", task: listTaskLight(id, id) };
+      if (Object.hasOwn(FACTS, id)) taskKindByTaskId[id] = FACTS[id];
+    }
+    return {
+      tasks,
+      taskKindByTaskId,
+      localHomedTaskIds: taskIds.filter((id) => id === LOCAL_ID),
+    };
+  }
+
+  function answerRequest(
+    method: string,
+    params: unknown,
+  ): Promise<GetTaskContextsResponse> {
+    if (method !== "epic.getTaskContexts") {
+      return Promise.reject(new Error(`unexpected method: ${method}`));
+    }
+    return Promise.resolve(answer((params as { taskIds: string[] }).taskIds));
+  }
+
+  function refused(code: "FORBIDDEN" | "E_WRITE_NOT_APPLIED"): HostRpcError {
+    return new HostRpcError({
+      code,
+      message: "Not saved",
+      requestId: "req-kind",
+      method: "epic.setTaskKind",
+      fatalDetails: null,
+    });
+  }
+
+  function setTaskKindCalls(): number {
+    return request.mock.calls.filter(
+      ([method]) => method === "epic.setTaskKind",
+    ).length;
+  }
+
+  function wrapper({ children }: { readonly children: ReactNode }): ReactNode {
+    return createElement(makeWrapper(new QueryClient()), null, children);
+  }
+
+  /** What the task's own read says it is, beside the panel's menu. */
+  function ReadKind(props: { readonly taskId: string }): ReactNode {
+    const row = useListedTask(props.taskId);
+    return (
+      <span data-testid="read-kind">
+        {row === null
+          ? "unread"
+          : `${row.kind ?? "unstated"}:${String(row.homeLocal)}`}
+      </span>
+    );
+  }
+
+  function renderPanelMenu(taskId: string): void {
+    openTask.epicId = taskId;
+    render(
+      <DropdownMenu open>
+        <DropdownMenuContent>
+          <ReadKind taskId={taskId} />
+          <FactoryMenuItem />
+        </DropdownMenuContent>
+      </DropdownMenu>,
+      { wrapper },
+    );
+  }
+
+  function renderOffer(taskId: string): void {
+    openTask.epicId = taskId;
+    useFactoryOfferStore.setState({ target: { taskId, tabId: TAB_ID } });
+    render(<FactoryOfferDialogMount epicId={taskId} />, { wrapper });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: USER_ID, userName: "U", email: "u@example.com" },
+        { userId: USER_ID, username: "U" },
+        [],
+      );
+    listPage.tasks = [];
+    useFactoryOfferStore.setState({ target: null });
+    request.mockImplementation(answerRequest);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    useAuthStore.getState().setSignedOut();
+  });
+
+  it("puts a factory no loaded page names under Factories, in its colour", async () => {
+    const { result } = renderHook(() => useOpenTaskFacts([FACTORY_ID]), {
+      wrapper,
+    });
+    await waitFor(() => {
+      expect(result.current.byId.get(FACTORY_ID)?.kind).toBe("factory");
+    });
+    const model = groupTaskList({
+      rows: [...result.current.byId.values()],
+      environments: taskListEnvironments([], "Ada's Mac"),
+      viewerId: USER_ID,
+      tickedIds: new Set(),
+      openTaskId: FACTORY_ID,
+    });
+    expect(
+      model.categories.map((category) => [
+        category.kind,
+        category.sections.flatMap((section) =>
+          section.rows.map((row) => row.id),
+        ),
+      ]),
+    ).toEqual([
+      ["factory", [FACTORY_ID]],
+      ["task", []],
+    ]);
+    expect(result.current.byId.get(FACTORY_ID)?.badgeColor).toBe("green");
+  });
+
+  it("takes a factory's kind from its own read when a loaded page lists it without one", async () => {
+    listPage.tasks = [listTaskLight(FACTORY_ID, FACTORY_ID)];
+    const { result } = renderHook(() => useOpenTaskFacts([FACTORY_ID]), {
+      wrapper,
+    });
+    await waitFor(() => {
+      expect(result.current.byId.get(FACTORY_ID)?.kind).toBe("factory");
+    });
+    expect(result.current.byId.get(FACTORY_ID)?.badgeColor).toBe("green");
+  });
+
+  it("offers no conversion on a tab no read has answered yet", () => {
+    const tab = {
+      kind: "epic",
+      id: "tab-unread",
+      epicId: "epic-unread",
+      hostId: null,
+      route: "/epics/epic-unread",
+      name: "Unread",
+      icon: null,
+      canClose: true,
+      canDuplicate: true,
+      canOpenInNewWindow: true,
+    } as const;
+    const rows = taskListTabRows({
+      stripRows: [
+        {
+          itemId: "item-unread",
+          stripIndex: 0,
+          memberOffset: 0,
+          groupStart: null,
+          group: null,
+          hidden: false,
+        },
+      ],
+      items: [{ kind: "tab", id: "item-unread", tab }],
+      facts: new Map(),
+      introDrafts: [],
+      environments: taskListEnvironments([], "Ada's Mac"),
+      tickedIds: new Set(),
+      viewerId: USER_ID,
+    });
+    expect(rows.map((row) => [row.id, makeTaskAFactoryAction(row)])).toEqual([
+      ["epic-unread", null],
+    ]);
+  });
+
+  it("offers no conversion on a factory a loaded page lists without its kind", async () => {
+    listPage.tasks = [listTaskLight(FACTORY_ID, FACTORY_ID)];
+    renderPanelMenu(FACTORY_ID);
+    await waitFor(() => {
+      expect(screen.getByTestId("read-kind").textContent).toBe("factory:false");
+    });
+    expect(screen.queryByRole("menuitem", { name: MAKE_FACTORY })).toBeNull();
+  });
+
+  it("offers no conversion while a task's kind is only an absence", async () => {
+    renderPanelMenu(UNSTATED_ID);
+    await waitFor(() => {
+      expect(screen.getByTestId("read-kind").textContent).toBe(
+        "unstated:false",
+      );
+    });
+    expect(screen.queryByRole("menuitem", { name: MAKE_FACTORY })).toBeNull();
+  });
+
+  it("offers no conversion on a task kept only on this computer", async () => {
+    renderPanelMenu(LOCAL_ID);
+    await waitFor(() => {
+      expect(screen.getByTestId("read-kind").textContent).toBe("task:true");
+    });
+    expect(screen.queryByRole("menuitem", { name: MAKE_FACTORY })).toBeNull();
+  });
+
+  it("offers conversion on a task whose read names it a task", async () => {
+    renderPanelMenu(TASK_ID);
+    await waitFor(() => {
+      expect(screen.getByTestId("read-kind").textContent).toBe("task:false");
+    });
+    expect(screen.getByRole("menuitem", { name: MAKE_FACTORY })).toBeTruthy();
+  });
+
+  it("keeps an open offer from converting a task that reads as a factory", async () => {
+    let answerRead: (response: GetTaskContextsResponse) => void = () =>
+      undefined;
+    request.mockImplementation((method: string) =>
+      method === "epic.getTaskContexts"
+        ? new Promise<GetTaskContextsResponse>((resolve) => {
+            answerRead = resolve;
+          })
+        : Promise.reject(new Error(`unexpected method: ${method}`)),
+    );
+    renderOffer(FACTORY_ID);
+    const confirm = await screen.findByRole("button", {
+      name: "Make it a factory",
+    });
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+
+    act(() => {
+      answerRead(answer([FACTORY_ID]));
+    });
+    await screen.findByText("This task is already a factory.");
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(confirm);
+    expect(setTaskKindCalls()).toBe(0);
+  });
+
+  it("closes the offer with a plain message when the conversion is refused", async () => {
+    const toastError = vi.spyOn(toast, "error");
+    request.mockImplementation((method: string, params: unknown) =>
+      method === "epic.setTaskKind"
+        ? Promise.reject(refused("FORBIDDEN"))
+        : answerRequest(method, params),
+    );
+    renderOffer(TASK_ID);
+    const confirm = await screen.findByRole("button", {
+      name: "Make it a factory",
+    });
+    await waitFor(() => {
+      expect(confirm.hasAttribute("disabled")).toBe(false);
+    });
+    fireEvent.click(confirm);
+
+    await waitFor(() => {
+      expect(useFactoryOfferStore.getState().target).toBeNull();
+    });
+    expect(toastError.mock.calls).toEqual([
+      ["Couldn't make this task a factory."],
+    ]);
+    expect(setTaskKindCalls()).toBe(1);
+  });
+
+  it("never sends a refused new factory's kind again, and offers no Try again", async () => {
+    vi.useFakeTimers();
+    const toastError = vi.spyOn(toast, "error");
+    request.mockImplementation(() => Promise.reject(refused("FORBIDDEN")));
+    landFactory({
+      hostId: HOST_ID,
+      epicId: "epic-landing-refused",
+      badgeColor: "green",
+    });
+    await vi.advanceTimersByTimeAsync(200_000);
+
+    expect(setTaskKindCalls()).toBe(1);
+    expect(toastError.mock.calls).toHaveLength(1);
+    expect(toastError.mock.calls[0]?.[1]).not.toHaveProperty("action");
+  });
+
+  it("sends a new factory's kind again when the cloud did not save it", async () => {
+    vi.useFakeTimers();
+    const toastError = vi.spyOn(toast, "error");
+    request
+      .mockImplementationOnce(() =>
+        Promise.reject(refused("E_WRITE_NOT_APPLIED")),
+      )
+      .mockImplementationOnce(() => Promise.resolve({}));
+    landFactory({
+      hostId: HOST_ID,
+      epicId: "epic-landing-unsaved",
+      badgeColor: "green",
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(setTaskKindCalls()).toBe(2);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("draws a colour it has no art for as the unset tile, and a known one in its own", () => {
+    const fillOf = (color: string): string | null => {
+      const row = groupInputFromTask({
+        ...listTaskLight(FACTORY_ID, FACTORY_ID),
+        kind: "factory",
+        appearance: { color, mascot: null },
+      });
+      const { container, unmount } = render(
+        <FactoryBadge color={row?.badgeColor ?? null} className={undefined} />,
+      );
+      const fill =
+        container.querySelector("rect")?.getAttribute("fill") ?? null;
+      unmount();
+      return fill;
+    };
+    expect(fillOf("a-colour-added-later")).toBe("#7d8582");
+    expect(fillOf("green")).toBe("#3fa66a");
   });
 });

@@ -51,8 +51,9 @@ export interface OpenTaskFacts {
 /**
  * What the reads already held say about the open tasks: the task list's
  * loaded pages, which other surfaces load too and which this never pages
- * further, and for an open task they do not name a read of those ids alone.
- * A list page's row wins over a read by id.
+ * further, and a read by id of each open task those pages do not name or
+ * name without a kind. A list page's row wins over a read by id, except that
+ * a kind the read names fills a listed row that has none.
  */
 export function useOpenTaskFacts(
   openEpicIds: readonly string[],
@@ -69,28 +70,41 @@ export function useOpenTaskFacts(
     }
     return map;
   }, [tasksQuery.tasks]);
-  const unlistedKey = openEpicIds.filter((id) => !listed.has(id)).join("\n");
-  const unlisted = useMemo(
-    () => (unlistedKey.length === 0 ? [] : unlistedKey.split("\n")),
-    [unlistedKey],
+  const readKey = openEpicIds
+    .filter((id) => (listed.get(id)?.kind ?? null) === null)
+    .join("\n");
+  const readIds = useMemo(
+    () => (readKey.length === 0 ? [] : readKey.split("\n")),
+    [readKey],
   );
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const contexts = useEpicGetTaskContexts(unlisted, tasksQuery.currentUserId, {
+  const contexts = useEpicGetTaskContexts(readIds, tasksQuery.currentUserId, {
     enabled: cloudAuthorized,
   });
   const byId = useMemo(() => {
     if (contexts.tasksById.size === 0) return listed;
     const map = new Map(listed);
     for (const [id, task] of contexts.tasksById) {
-      if (map.has(id) || hiddenTaskId(task) !== null) continue;
+      if (hiddenTaskId(task) !== null) continue;
       const row = groupInputFromTask(task);
       if (row === null) continue;
-      map.set(
-        id,
-        contexts.localHomedTaskIds.has(id) ? { ...row, homeLocal: true } : row,
-      );
+      const listedRow = map.get(id);
+      if (listedRow === undefined) {
+        map.set(
+          id,
+          contexts.localHomedTaskIds.has(id)
+            ? { ...row, homeLocal: true }
+            : row,
+        );
+      } else if (listedRow.kind === null && row.kind !== null) {
+        map.set(id, {
+          ...listedRow,
+          kind: row.kind,
+          badgeColor: row.badgeColor,
+        });
+      }
     }
     return map;
   }, [contexts.localHomedTaskIds, contexts.tasksById, listed]);
@@ -188,7 +202,7 @@ function factsOf(
     return groupInputInEnvironment({
       id: tab.epicId,
       title: tab.name,
-      kind: "task",
+      kind: null,
       environment: sources.personal ?? PERSONAL_TARGET,
       viewerId,
     });
@@ -210,7 +224,7 @@ function factsOf(
   return groupInputInEnvironment({
     id: tab.id,
     title: tab.name,
-    kind: "task",
+    kind: null,
     environment: sources.fallback ?? PERSONAL_TARGET,
     viewerId,
   });

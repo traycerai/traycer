@@ -180,10 +180,16 @@ function combineTaskContextResults(
     for (const [taskId, resolution] of Object.entries(result.data.tasks)) {
       resolutionsById.set(taskId, resolution);
       if (isFoundTaskContext(resolution)) {
-        tasksById.set(
-          taskId,
-          withSiblingFacts(resolution.task, taskId, result.data),
-        );
+        // The frozen row cannot carry activity (`@1.4`) or kind and look
+        // (`@1.5`), so they come in sibling maps; put back on the row, a
+        // context row reads like a list row. A fact the host did not send is
+        // left off.
+        const recentAt = result.data.recentAtByTaskId?.[taskId];
+        tasksById.set(taskId, {
+          ...resolution.task,
+          ...(recentAt === undefined ? {} : { recentAt }),
+          ...result.data.taskKindByTaskId?.[taskId],
+        });
       }
     }
     for (const taskId of result.data.localHomedTaskIds ?? []) {
@@ -209,27 +215,6 @@ function combineTaskContextResults(
           (error): error is HostRpcError =>
             error !== null && error.code !== "E_HOST_UNSUPPORTED",
         ) ?? null,
-  };
-}
-
-/**
- * `task` with the facts `@1.4` (activity) and `@1.5` (kind and look) carry in
- * sibling maps, because the frozen row cannot carry them, put back on it so a
- * context row reads like a list row. A fact the host did not send (an older
- * host) is left off, and a row without a kind reads as a plain task.
- */
-function withSiblingFacts(
-  task: ListTaskLight,
-  taskId: string,
-  response: GetTaskContextsResponse,
-): ListTaskLight {
-  const recentAt = response.recentAtByTaskId?.[taskId];
-  const kind = response.taskKindByTaskId?.[taskId];
-  if (recentAt === undefined && kind === undefined) return task;
-  return {
-    ...task,
-    ...(recentAt === undefined ? {} : { recentAt }),
-    ...kind,
   };
 }
 

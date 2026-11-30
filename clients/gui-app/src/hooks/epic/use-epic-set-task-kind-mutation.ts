@@ -49,12 +49,15 @@ function readsTask(queryKey: readonly unknown[], epicId: string): boolean {
   );
 }
 
+const SET_TASK_KIND_FAILED = "Couldn't make this task a factory.";
+
 /**
- * `epic.setTaskKind`, sent to the host that serves the task. `failure` is the
- * toast a refused write shows; a write the cloud did not save changed
- * nothing, so its toast asks for the same press again.
+ * `epic.setTaskKind`, sent to the host that serves the task. A write the
+ * cloud did not save changed nothing, so its toast asks for the same press
+ * again; a task that is gone or the person may no longer change
+ * (`FORBIDDEN`) gets the plain message.
  */
-export function useEpicSetTaskKind(failure: string) {
+export function useEpicSetTaskKind() {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const clientForVariables = useCallback(
@@ -80,11 +83,15 @@ export function useEpicSetTaskKind(failure: string) {
         invalidateTaskListsAfterKindChange(queryClient, variables.epicId);
       },
       onError: (error) => {
-        if (error.code === "E_WRITE_NOT_APPLIED") {
-          toast.error(`${failure} Try again.`);
+        if (error.code === "FORBIDDEN") {
+          toast.error(SET_TASK_KIND_FAILED);
           return;
         }
-        toastFromHostError(error, failure);
+        if (error.code === "E_WRITE_NOT_APPLIED") {
+          toast.error(`${SET_TASK_KIND_FAILED} Try again.`);
+          return;
+        }
+        toastFromHostError(error, SET_TASK_KIND_FAILED);
       },
     },
   });

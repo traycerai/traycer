@@ -12,7 +12,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { factoryAppearance } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import {
+  factoryAppearance,
+  type TaskListGroupInput,
+} from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { useEpicSetTaskKind } from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
@@ -75,9 +78,11 @@ export function FactoryMenuItem(): ReactNode {
 /**
  * What a factory is, offered for one open task. Confirming makes the task a
  * factory in place: it keeps its title and its bots, moves under Factories
- * and stays open.
+ * and stays open. It confirms only while the task's own read names it a task
+ * that can become one, and closes once the task is refused.
  */
 function FactoryOfferDialog(props: { readonly taskId: string }): ReactNode {
+  const row = useListedTask(props.taskId);
   const environmentBadgeColor = useListedTaskFactoryBadgeColor(props.taskId);
   const loadedBadgeColor = useNextFactoryBadgeColor();
   const badgeColor = environmentBadgeColor ?? loadedBadgeColor;
@@ -85,8 +90,8 @@ function FactoryOfferDialog(props: { readonly taskId: string }): ReactNode {
   const taskHostId =
     session === null ? null : getEpicSessionHandleHostId(session);
   const hostCanMake = useHostSupportsMethod(taskHostId, "epic.setTaskKind");
-  const setTaskKind = useEpicSetTaskKind("Couldn't make this task a factory.");
-  const blocker = offerBlocker(session !== null, hostCanMake);
+  const setTaskKind = useEpicSetTaskKind();
+  const blocker = offerBlocker(row, session !== null, hostCanMake);
   return (
     <Dialog
       open
@@ -138,7 +143,12 @@ function FactoryOfferDialog(props: { readonly taskId: string }): ReactNode {
                   kind: "factory",
                   appearance: factoryAppearance(badgeColor),
                 },
-                { onSuccess: closeFactoryOffer },
+                {
+                  onSuccess: closeFactoryOffer,
+                  onError: (error) => {
+                    if (error.code === "FORBIDDEN") closeFactoryOffer();
+                  },
+                },
               );
             }}
           >
@@ -158,8 +168,14 @@ function FactoryOfferDialog(props: { readonly taskId: string }): ReactNode {
 }
 
 /** Why the task cannot be made a factory from here, or `null`. */
-function offerBlocker(open: boolean, hostCanMake: boolean): string | null {
-  if (!open) return "Opening this task…";
+function offerBlocker(
+  row: TaskListGroupInput | null,
+  open: boolean,
+  hostCanMake: boolean,
+): string | null {
+  if (!open || row === null) return "Opening this task…";
+  if (row.kind === "factory") return "This task is already a factory.";
+  if (!factoryOfferApplies(row)) return "This task can't become a factory.";
   if (!hostCanMake) return "This task's computer can't make factories yet.";
   return null;
 }
