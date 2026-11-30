@@ -38,8 +38,6 @@ interface UseElectronTabChromeArgs {
   readonly capabilities: TileChromeCapabilities;
   readonly annotation: BrowserAnnotationSessionController | null;
   readonly statusUrl: string;
-  /** The page is loading, as the toolbar's spinner shows it. */
-  readonly loading: boolean;
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
   readonly zoomPercent: number;
@@ -71,7 +69,6 @@ export function useElectronTabChrome(
     capabilities,
     annotation,
     statusUrl,
-    loading,
     canGoBack,
     canGoForward,
     zoomPercent,
@@ -82,7 +79,7 @@ export function useElectronTabChrome(
   const [certificateProceeding, setCertificateProceeding] = useState(false);
 
   const liveUrl = statusUrl.length > 0 ? statusUrl : initialUrl;
-  const draft = useAddressDraft(liveUrl, loading);
+  const draft = useAddressDraft(liveUrl);
   const addressValue = draft.addressValue;
 
   useEffect(() => {

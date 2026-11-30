@@ -19,9 +19,10 @@ import {
  * - A navigation landing under the caret (an agent driving the page, a
  *   redirect) never rewrites typed text. One landing while the field is left
  *   discards the leftover text, and the field shows where the page now is.
- * - A SUBMITTED address is shown until the navigation it started ends: the
- *   page lands on an address, which the field then shows, or stops loading
- *   where it was (a reload, a download, an address with no page to show).
+ * - A SUBMITTED address is shown until the next navigation lands, then gives
+ *   way to where the page actually landed. Leaving the field also ends it: a
+ *   submit that never moves the page (a reload, a download, an address with
+ *   no page to show) would otherwise hold it there.
  * - A field the user has not edited follows the page, focused or not. While
  *   focused it is selected whenever it shows a new address, so typing still
  *   replaces what is shown.
@@ -30,7 +31,8 @@ interface AddressDraft {
   readonly value: string;
   /**
    * `typed` waits on the user (Escape, or a navigation once the field is
-   * left); `submitted` waits on the navigation it started to end.
+   * left); `submitted` waits on the navigation it started, or the field
+   * being left.
    */
   readonly origin: "typed" | "submitted";
 }
@@ -54,16 +56,13 @@ export interface AddressDraftController {
   readonly focusAddress: () => void;
   readonly onAddressChange: (value: string) => void;
   readonly onAddressFocusChange: (focused: boolean) => void;
-  /** Holds `url` in the field until the navigation it started ends. */
+  /** Holds `url` in the field until the next navigation lands or the field is left. */
   readonly onAddressSubmitted: (url: string) => void;
   /** Discards the draft (Escape); `null` while there is none to discard. */
   readonly onAddressRevert: (() => void) | null;
 }
 
-export function useAddressDraft(
-  liveUrl: string,
-  pageLoading: boolean,
-): AddressDraftController {
+export function useAddressDraft(liveUrl: string): AddressDraftController {
   const [draft, setDraft] = useState<AddressDraft | null>(null);
   const [focused, setFocused] = useState(false);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
@@ -77,19 +76,11 @@ export function useAddressDraft(
     input.select();
   }, []);
 
-  const [seenPage, setSeenPage] = useState({
-    url: liveUrl,
-    loading: pageLoading,
-  });
-  if (seenPage.url !== liveUrl || seenPage.loading !== pageLoading) {
-    setSeenPage({ url: liveUrl, loading: pageLoading });
-    const pageMoved = seenPage.url !== liveUrl;
-    const loadEnded = seenPage.loading && !pageLoading;
-    const draftEnds =
-      draft?.origin === "typed"
-        ? pageMoved && !focused
-        : draft?.origin === "submitted" && (pageMoved || loadEnded);
-    if (draftEnds) setDraft(null);
+  const [seenLiveUrl, setSeenLiveUrl] = useState(liveUrl);
+  if (seenLiveUrl !== liveUrl) {
+    setSeenLiveUrl(liveUrl);
+    const typingOverTheNavigation = focused && draft?.origin === "typed";
+    if (draft !== null && !typingOverTheNavigation) setDraft(null);
   }
 
   // Runs after commit, when the field already holds the page's address: the
@@ -108,7 +99,11 @@ export function useAddressDraft(
     onAddressChange: (value: string) => {
       setDraft({ origin: "typed", value });
     },
-    onAddressFocusChange: setFocused,
+    onAddressFocusChange: (nextFocused: boolean) => {
+      setFocused(nextFocused);
+      if (nextFocused) return;
+      setDraft((current) => (current?.origin === "submitted" ? null : current));
+    },
     onAddressSubmitted: (url: string) => {
       setDraft({ origin: "submitted", value: url });
     },

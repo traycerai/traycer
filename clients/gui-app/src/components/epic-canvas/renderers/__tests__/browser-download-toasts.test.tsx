@@ -96,7 +96,6 @@ function DownloadToastHook(props: {
     capabilities: PRIMARY_TILE_CHROME_CAPABILITIES,
     annotation: null,
     statusUrl: "",
-    loading: false,
     canGoBack: false,
     canGoForward: false,
     zoomPercent: 100,

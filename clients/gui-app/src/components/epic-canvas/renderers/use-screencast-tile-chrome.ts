@@ -80,7 +80,7 @@ export function useScreencastTileChrome(
     onReload,
   } = args;
   const liveUrl = navState.url.length > 0 ? navState.url : initialUrl;
-  const draft = useAddressDraft(liveUrl, navState.loading);
+  const draft = useAddressDraft(liveUrl);
   const addressValue = draft.addressValue;
   const navigateToUrl = (url: string): void => {
     draft.onAddressSubmitted(url);

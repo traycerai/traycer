@@ -13,7 +13,7 @@ afterEach(() => {
 describe("useAddressDraft", () => {
   it("shows the live url until the field is touched", () => {
     const { result, rerender } = renderHook(
-      (liveUrl: string) => useAddressDraft(liveUrl, false),
+      (liveUrl: string) => useAddressDraft(liveUrl),
       { initialProps: URL_A },
     );
     expect(result.current.addressValue).toBe(URL_A);
@@ -23,7 +23,7 @@ describe("useAddressDraft", () => {
 
   it("keeps a focused draft across a navigation and after the field is left", () => {
     const { result, rerender } = renderHook(
-      (liveUrl: string) => useAddressDraft(liveUrl, false),
+      (liveUrl: string) => useAddressDraft(liveUrl),
       { initialProps: URL_A },
     );
 
@@ -46,7 +46,7 @@ describe("useAddressDraft", () => {
 
   it("holds a submitted draft until the next navigation lands", () => {
     const { result, rerender } = renderHook(
-      (liveUrl: string) => useAddressDraft(liveUrl, false),
+      (liveUrl: string) => useAddressDraft(liveUrl),
       { initialProps: URL_A },
     );
 
@@ -60,23 +60,21 @@ describe("useAddressDraft", () => {
     expect(result.current.addressValue).toBe(URL_B);
   });
 
-  it("keeps a submitted address when the field is left", () => {
+  it("shows the live url when a submitted address is left", () => {
     const { result } = renderHook(
-      (liveUrl: string) => useAddressDraft(liveUrl, false),
-      {
-        initialProps: URL_A,
-      },
+      (liveUrl: string) => useAddressDraft(liveUrl),
+      { initialProps: URL_A },
     );
 
     act(() => {
       result.current.onAddressSubmitted(TYPED);
       result.current.onAddressFocusChange(false);
     });
-    expect(result.current.addressValue).toBe(TYPED);
+    expect(result.current.addressValue).toBe(URL_A);
   });
 
   it("focuses and selects the registered field on demand (Cmd+L)", () => {
-    const { result } = renderHook(() => useAddressDraft(URL_A, false));
+    const { result } = renderHook(() => useAddressDraft(URL_A));
     const input = document.createElement("input");
     input.value = URL_A;
     document.body.appendChild(input);
