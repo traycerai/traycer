@@ -114,6 +114,7 @@ export function proofLauncher(opts: {
   readonly supervisorStderr: string;
   readonly powerShellPath: string;
   readonly holdFirstSupervisorExit: boolean;
+  readonly supervisorExitTimeoutMs: number;
 }): Buffer {
   const production = buildWindowsHiddenHostLauncherBytes(opts.cli, opts.label);
   const source = production.toString("utf16le");
@@ -150,8 +151,51 @@ function Write-ProcessIdentity([string] $role, [Diagnostics.Process] $process) {
   [IO.File]::WriteAllText("$record.tmp", $json)
   [IO.File]::Move("$record.tmp", $record)
 }
+function Write-CimProcessIdentity([string] $role, $process) {
+  $root = [IO.Path]::GetDirectoryName($env:TRAYCER_PROOF_SUPERVISOR_STDERR)
+  $record = Join-Path $root "$role.$([int]$process.ProcessId).json"
+  $created = $process.CreationDate.ToUniversalTime().ToString('o')
+  $json = @{ pid = [int]$process.ProcessId; processStartIdentity = 'win32:' + $created } | ConvertTo-Json -Compress
+  [IO.File]::WriteAllText("$record.tmp", $json)
+  [IO.File]::Move("$record.tmp", $record)
+}
+function Stop-DisposableProcessTree([Diagnostics.Process] $process) {
+  if ($process.HasExited) { return }
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+  $info = [Diagnostics.ProcessStartInfo]::new($taskkill, "/PID $($process.Id) /T /F")
+  $info.UseShellExecute = $false
+  $info.CreateNoWindow = $true
+  $terminator = [Diagnostics.Process]::Start($info)
+  try {
+    if (-not $terminator.WaitForExit([Math]::Max(0, 10000 - $clock.ElapsedMilliseconds))) {
+      $terminator.Kill()
+      $remaining = [Math]::Max(0, 10000 - $clock.ElapsedMilliseconds)
+      if ($remaining -gt 0) { $null = $terminator.WaitForExit([int]$remaining) }
+      throw 'The fixture process-tree terminator exceeded its deadline.'
+    }
+    if ($terminator.ExitCode -ne 0) {
+      throw "taskkill could not terminate the fixture process tree (exit $($terminator.ExitCode))."
+    }
+  } finally { $terminator.Dispose() }
+  $remaining = [Math]::Max(0, 10000 - $clock.ElapsedMilliseconds)
+  if ($remaining -le 0 -or -not $process.WaitForExit([int]$remaining)) {
+    throw 'The fixture process tree remained active after termination.'
+  }
+}
 $wrapper = [Diagnostics.Process]::GetCurrentProcess()
-try { Write-ProcessIdentity 'supervisor-wrapper' $wrapper } finally { $wrapper.Dispose() }
+try {
+  Write-ProcessIdentity 'supervisor-wrapper' $wrapper
+  if ($env:TRAYCER_PROOF_HOLD_FIRST_SUPERVISOR_EXIT -eq '1') {
+    $wrapperCim = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($wrapper.Id)" -OperationTimeoutSec 3
+    if ($null -eq $wrapperCim) { throw 'The held proof wrapper process could not be identified.' }
+    $launcherCim = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$([int]$wrapperCim.ParentProcessId)" -OperationTimeoutSec 3
+    if ($null -eq $launcherCim -or $launcherCim.Name -ne 'wscript.exe') {
+      throw 'The generated VBS launcher was not the held proof wrapper parent.'
+    }
+    Write-CimProcessIdentity 'task-launcher' $launcherCim
+  }
+} finally { $wrapper.Dispose() }
 $root = [IO.Path]::GetDirectoryName($env:TRAYCER_PROOF_SUPERVISOR_STDERR)
 $firstRun = $false
 if ($env:TRAYCER_PROOF_HOLD_FIRST_SUPERVISOR_EXIT -eq '1') {
@@ -165,22 +209,25 @@ $process = Start-Process -FilePath $executable -ArgumentList $arguments -Redirec
 try {
   $null = $process.Handle
   Write-ProcessIdentity 'supervisor' $process
-  $process.WaitForExit()
+  if (-not $process.WaitForExit(${opts.supervisorExitTimeoutMs})) {
+    Stop-DisposableProcessTree $process
+    throw 'The disposable supervisor exceeded the row-specific exit bound.'
+  }
   if ($firstRun) {
     [IO.File]::WriteAllText((Join-Path $root 'first-supervisor-exited'), [DateTime]::UtcNow.ToString('o'))
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    while (-not [IO.File]::Exists((Join-Path $root 'release-first-wrapper')) -and $clock.Elapsed.TotalSeconds -lt 90) {
+    while (-not [IO.File]::Exists((Join-Path $root 'release-first-wrapper')) -and $clock.Elapsed.TotalSeconds -lt 180) {
       Start-Sleep -Milliseconds 50
     }
     if (-not [IO.File]::Exists((Join-Path $root 'release-first-wrapper'))) {
-      throw 'The disposable first-wrapper barrier was not released.'
+      [IO.File]::WriteAllText((Join-Path $root 'first-wrapper-barrier-expired'), [DateTime]::UtcNow.ToString('o'))
+      throw 'The disposable first-wrapper barrier expired before fixture release.'
     }
   }
   exit $process.ExitCode
 } catch {
   if (-not $process.HasExited) {
-    $process.Kill()
-    $null = $process.WaitForExit(5000)
+    Stop-DisposableProcessTree $process
   }
   throw
 } finally { $process.Dispose() }

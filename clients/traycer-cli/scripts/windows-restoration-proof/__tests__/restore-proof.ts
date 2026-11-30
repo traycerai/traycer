@@ -126,6 +126,12 @@ const powershell = join(
   "powershell.exe",
 );
 const whoami = join(windows, "System32", "whoami.exe");
+const fixtureUserSid = command(whoami, ["/user", "/fo", "csv", "/nh"]).match(
+  /S-1(?:-\d+){3,}/,
+)?.[0];
+if (fixtureUserSid === undefined) {
+  throw new Error("The ordinary Windows principal was not confirmed");
+}
 const label = serviceLabelFor("dev");
 const task = windowsTaskName(label);
 if (!task.endsWith(id) || task !== flag("--task"))
@@ -153,13 +159,27 @@ process.env.TMP = scratch;
 const stagedCli = join(root, "staged-traycer.exe");
 
 function command(path: string, args: string[]): string {
+  return commandWithTimeout(path, args, 25_000);
+}
+
+function commandWithTimeout(
+  path: string,
+  args: string[],
+  timeoutMs: number,
+): string {
   const result = spawnSync(path, args, {
     encoding: "utf8",
     windowsHide: true,
-    timeout: 25_000,
+    timeout: Math.max(1, timeoutMs),
   });
   if (result.status !== 0) {
-    const detail = result.error?.message ?? result.stderr.trim();
+    const detail = [
+      result.error?.message,
+      result.stdout.trim() ? `stdout: ${result.stdout.trim()}` : undefined,
+      result.stderr.trim() ? `stderr: ${result.stderr.trim()}` : undefined,
+    ]
+      .filter((part): part is string => part !== undefined)
+      .join("; ");
     throw new Error(
       `Disposable command ${path} failed (exit ${result.status}): ${detail}`,
     );
@@ -233,14 +253,17 @@ function signal(name: string): void {
 async function waitFor<T>(
   explanation: string,
   timeoutMs: number,
-  observe: () => T | null | Promise<T | null>,
+  observe: (remainingMs: number) => T | null | Promise<T | null>,
 ): Promise<T> {
   const end = performance.now() + timeoutMs;
   do {
-    const value = await observe();
-    if (performance.now() >= end) break;
+    const remainingMs = end - performance.now();
+    if (remainingMs < 1_000) break;
+    const value = await observe(remainingMs);
     if (value !== null) return value;
-    await delay(50);
+    const remainingAfterObservation = end - performance.now();
+    if (remainingAfterObservation <= 0) break;
+    await delay(Math.min(50, remainingAfterObservation));
   } while (performance.now() < end);
   throw new Error(`Timed out waiting for ${explanation}`);
 }
@@ -270,8 +293,10 @@ interface LimitedObserverResult {
 
 interface TaskInstanceAncestryProof {
   readonly exactLauncherActionOnHostToEnginePath: boolean;
+  readonly taskLauncherIdentityMatches: boolean;
   readonly productionPinEligible: boolean;
   readonly exactWrapperParentAction: boolean;
+  readonly parsedLauncherArguments: readonly string[];
   readonly rawUnquotedExecutableMatches: boolean;
   readonly rawQuotedExecutableMatches: boolean;
   readonly engineReachedOnHostPath: boolean;
@@ -302,6 +327,13 @@ function parseScheduledTaskSnapshot(output: string): ScheduledTaskSnapshot {
   return { taskState: parsed.taskState, instances };
 }
 
+function isStringArray(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.every((item: unknown) => typeof item === "string")
+  );
+}
+
 function parseLimitedObserverResult(output: string): LimitedObserverResult {
   const parsed: unknown = JSON.parse(output);
   if (
@@ -327,17 +359,19 @@ function psLiteral(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
-function runPowerShell(script: string): string {
-  const encoded = Buffer.from(script, "utf16le").toString("base64");
-  return command(powershell, [
-    "-NoProfile",
-    "-NonInteractive",
-    "-EncodedCommand",
-    encoded,
-  ]);
+function runPowerShell(script: string, timeoutMs: number | undefined): string {
+  const encodedScript = Buffer.from(
+    `$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\r\n${script}`,
+    "utf16le",
+  ).toString("base64");
+  return commandWithTimeout(
+    powershell,
+    ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodedScript],
+    timeoutMs ?? 25_000,
+  );
 }
 
-function taskSnapshot(): ScheduledTaskSnapshot {
+function taskSnapshot(timeoutMs: number | undefined): ScheduledTaskSnapshot {
   const taskLeaf = task.split("\\").at(-1);
   if (taskLeaf === undefined || taskLeaf === "") {
     throw new Error("The disposable task name is invalid");
@@ -353,14 +387,17 @@ for ($index = 1; $index -le $collection.Count; $index++) {
   $instance = $collection.Item($index)
   $items.Add(@{ guid = [string]$instance.InstanceGuid; enginePid = [int]$instance.EnginePID })
 }
+$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::Out.Write((ConvertTo-Json -InputObject @{ taskState = [int]$registered.State; instances = $items.ToArray() } -Compress -Depth 4))
 `;
-  return parseScheduledTaskSnapshot(runPowerShell(script));
+  return parseScheduledTaskSnapshot(runPowerShell(script, timeoutMs));
 }
 
 interface ScheduledTaskPrincipalSnapshot {
   readonly logonType: number;
   readonly runLevel: number;
+  readonly userMatches: boolean;
+  readonly multipleInstances: number;
 }
 
 function taskPrincipalSnapshot(): ScheduledTaskPrincipalSnapshot {
@@ -373,19 +410,33 @@ $ErrorActionPreference = 'Stop'
 $scheduler = New-Object -ComObject 'Schedule.Service'
 $scheduler.Connect()
 $registered = $scheduler.GetFolder('\\Traycer').GetTask(${psLiteral(taskLeaf)})
-[Console]::Out.Write("$([int]$registered.Definition.Principal.LogonType),$([int]$registered.Definition.Principal.RunLevel)")
+$userId = [string]$registered.Definition.Principal.UserId
+try {
+  if ($userId -match '^S-1-') { $userSid = [Security.Principal.SecurityIdentifier]::new($userId).Value }
+  else { $userSid = ([Security.Principal.NTAccount]::new($userId)).Translate([Security.Principal.SecurityIdentifier]).Value }
+} catch { $userSid = '' }
+$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+[Console]::Out.Write((ConvertTo-Json -InputObject @{ logonType = [int]$registered.Definition.Principal.LogonType; runLevel = [int]$registered.Definition.Principal.RunLevel; userMatches = ([string]::Equals($userSid, ${psLiteral(fixtureUserSid)}, [StringComparison]::OrdinalIgnoreCase)); multipleInstances = [int]$registered.Definition.Settings.MultipleInstances } -Compress))
 `;
-  const values = runPowerShell(script).trim().split(",");
-  const logonType = Number(values[0]);
-  const runLevel = Number(values[1]);
+  const parsed: unknown = JSON.parse(runPowerShell(script, undefined));
   if (
-    values.length !== 2 ||
-    !Number.isSafeInteger(logonType) ||
-    !Number.isSafeInteger(runLevel)
+    !isJsonObject(parsed) ||
+    typeof parsed.logonType !== "number" ||
+    !Number.isSafeInteger(parsed.logonType) ||
+    typeof parsed.runLevel !== "number" ||
+    !Number.isSafeInteger(parsed.runLevel) ||
+    typeof parsed.userMatches !== "boolean" ||
+    typeof parsed.multipleInstances !== "number" ||
+    !Number.isSafeInteger(parsed.multipleInstances)
   ) {
     throw new Error("The registered task principal was not readable");
   }
-  return { logonType, runLevel };
+  return {
+    logonType: parsed.logonType,
+    runLevel: parsed.runLevel,
+    userMatches: parsed.userMatches,
+    multipleInstances: parsed.multipleInstances,
+  };
 }
 
 function taskXmlElementValue(xml: string, element: string): string | null {
@@ -397,22 +448,32 @@ function taskXmlElementValue(xml: string, element: string): string | null {
 }
 
 function readFixtureProcessIdentity(role: string): FixtureProcessIdentity {
-  const pattern = new RegExp(`^${role}\\.([1-9][0-9]*)\\.json$`, "u");
-  const matches = readdirSync(root).filter((name) => pattern.test(name));
-  if (matches.length !== 1) {
+  const identities = readFixtureProcessIdentities(role);
+  if (identities.length !== 1) {
     throw new Error(`The fixture did not record exactly one ${role} process`);
   }
-  const file = join(root, matches[0] ?? "");
-  const value: unknown = JSON.parse(readFileSync(file, "utf8"));
-  if (
-    !isRecord(value) ||
-    typeof value.pid !== "number" ||
-    !Number.isSafeInteger(value.pid) ||
-    typeof value.processStartIdentity !== "string"
-  ) {
-    throw new Error(`The fixture ${role} identity is invalid`);
+  const identity = identities[0];
+  if (identity === undefined) {
+    throw new Error(`The fixture did not record a ${role} process`);
   }
-  return { pid: value.pid, processStartIdentity: value.processStartIdentity };
+  return identity;
+}
+
+function readFixtureProcessIdentities(role: string): FixtureProcessIdentity[] {
+  const pattern = new RegExp(`^${role}\\.([1-9][0-9]*)\\.json$`, "u");
+  const files = readdirSync(root).filter((name) => pattern.test(name));
+  return files.map((name) => {
+    const value: unknown = JSON.parse(readFileSync(join(root, name), "utf8"));
+    if (
+      !isRecord(value) ||
+      typeof value.pid !== "number" ||
+      !Number.isSafeInteger(value.pid) ||
+      typeof value.processStartIdentity !== "string"
+    ) {
+      throw new Error(`The fixture ${role} identity is invalid`);
+    }
+    return { pid: value.pid, processStartIdentity: value.processStartIdentity };
+  });
 }
 
 function fixtureProcessRecordCount(role: string): number {
@@ -463,6 +524,7 @@ function taskInstanceAncestry(
   capturedGuid: string,
   enginePid: number,
   definitionSha256: string,
+  launcher: FixtureProcessIdentity,
   wrapper: FixtureProcessIdentity,
   supervisor: FixtureProcessIdentity,
   runtime: ServingRuntime,
@@ -477,15 +539,14 @@ function taskInstanceAncestry(
   const script = `
 $ErrorActionPreference = 'Stop'
 function Get-ExactProcess([int] $Id) {
-  Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$Id" -OperationTimeoutSec 15
+  Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$Id" -OperationTimeoutSec 3
 }
-function Test-RecordedStart([int] $ProcessId, [string] $Identity) {
+function Test-RecordedStart($Process, [int] $ProcessId, [string] $Identity) {
   $match = [regex]::Match($Identity, '^win32:(.+)$')
   if (-not $match.Success) { return $false }
   $expected = [DateTimeOffset]::Parse($match.Groups[1].Value).UtcDateTime
-  $listed = Get-ExactProcess $ProcessId
-  if ($null -eq $listed) { return $false }
-  return [Math]::Abs(($listed.CreationDate.ToUniversalTime() - $expected).TotalMilliseconds) -lt 1
+  if ($null -eq $Process -or [int]$Process.ProcessId -ne $ProcessId -or $null -eq $Process.CreationDate) { return $false }
+  return [Math]::Abs(($Process.CreationDate.ToUniversalTime() - $expected).TotalMilliseconds) -lt 1
 }
 $scheduler = New-Object -ComObject 'Schedule.Service'
 $scheduler.Connect()
@@ -548,14 +609,23 @@ if ($null -eq $wrapperProcess -or $wrapperProcess.Name -ne 'powershell.exe') {
   throw 'The recorded fixture wrapper is not the expected PowerShell process.'
 }
 $wrapperParent = Get-ExactProcess ([int]$wrapperProcess.ParentProcessId)
+$taskLauncher = Get-ExactProcess ${launcher.pid}
+$taskLauncherIdentityMatches = ($null -ne $taskLauncher -and $taskLauncher.Name -eq 'wscript.exe' -and (Test-RecordedStart $taskLauncher ${launcher.pid} ${psLiteral(launcher.processStartIdentity)}))
 $wrapperParentActionMatches = $false
+$parsedLauncherArguments = @()
 $rawUnquotedExecutableMatches = $false
 $rawQuotedExecutableMatches = $false
 if ($null -ne $wrapperParent -and $null -ne $wrapperParent.CreationDate -and $wrapperParent.CreationDate -lt $wrapperProcess.CreationDate) {
-  $wrapperParentActionMatches = Test-ExactLauncherAction $wrapperParent $expectedLauncher $expectedCommandLine
+  try {
+    $wrapperParentActionMatches = ([int]$wrapperParent.ProcessId -eq ${launcher.pid} -and $taskLauncherIdentityMatches -and (Test-ExactLauncherAction $wrapperParent $expectedLauncher $expectedCommandLine))
+    $parsedLauncherArguments = Get-CommandLineArguments ([string]$wrapperParent.CommandLine)
+  } catch {
+    [Console]::Error.WriteLine("Launcher argv observation failed: $($_.Exception.Message)")
+  }
   $rawUnquotedExecutableMatches = [string]::Equals([string]$wrapperParent.CommandLine, $expectedCommandLine, [StringComparison]::OrdinalIgnoreCase)
   $rawQuotedExecutableMatches = [string]::Equals([string]$wrapperParent.CommandLine, $expectedQuotedCommandLine, [StringComparison]::OrdinalIgnoreCase)
 }
+[Console]::Error.WriteLine("Launcher argv observation: launcherPid=${launcher.pid}; launcherIdentity=$taskLauncherIdentityMatches; args=$((ConvertTo-Json -InputObject ([string[]]$parsedLauncherArguments) -Compress)); rawUnquoted=$rawUnquotedExecutableMatches; rawQuoted=$rawQuotedExecutableMatches; exactAction=$wrapperParentActionMatches")
 $launcherPidOnHostPath = 0
 $current = Get-ExactProcess ${runtime.pid}
 if ($null -eq $current -or $current.ExecutablePath -ne ${psLiteral(installedExe)}) {
@@ -564,7 +634,7 @@ if ($null -eq $current -or $current.ExecutablePath -ne ${psLiteral(installedExe)
 $lineage = [Collections.Generic.HashSet[int]]::new()
 $engineDepth = -1
 $launcherDepth = -1
-for ($depth = 0; $depth -lt 16 -and $null -ne $current; $depth++) {
+for ($depth = 0; $depth -lt 12 -and $null -ne $current; $depth++) {
   if ($null -eq $current.CreationDate -or -not $lineage.Add([int]$current.ProcessId)) {
     throw 'The host-to-engine process ancestry was incomplete or repeated.'
   }
@@ -574,13 +644,13 @@ for ($depth = 0; $depth -lt 16 -and $null -ne $current; $depth++) {
   if ([int]$current.ProcessId -eq ${supervisor.pid} -and $current.CommandLine.IndexOf(${psLiteral(liveCli)}, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
     throw 'The recorded supervisor command changed.'
   }
-  if ([int]$current.ProcessId -eq ${runtime.pid} -and -not (Test-RecordedStart ${runtime.pid} ${psLiteral(runtime.processStartIdentity)})) {
+  if ([int]$current.ProcessId -eq ${runtime.pid} -and -not (Test-RecordedStart $current ${runtime.pid} ${psLiteral(runtime.processStartIdentity)})) {
     throw 'The recorded runtime process identity changed.'
   }
-  if ([int]$current.ProcessId -eq ${wrapper.pid} -and -not (Test-RecordedStart ${wrapper.pid} ${psLiteral(wrapper.processStartIdentity)})) {
+  if ([int]$current.ProcessId -eq ${wrapper.pid} -and -not (Test-RecordedStart $current ${wrapper.pid} ${psLiteral(wrapper.processStartIdentity)})) {
     throw 'The recorded wrapper process identity changed.'
   }
-  if ([int]$current.ProcessId -eq ${supervisor.pid} -and -not (Test-RecordedStart ${supervisor.pid} ${psLiteral(supervisor.processStartIdentity)})) {
+  if ([int]$current.ProcessId -eq ${supervisor.pid} -and -not (Test-RecordedStart $current ${supervisor.pid} ${psLiteral(supervisor.processStartIdentity)})) {
     throw 'The recorded supervisor process identity changed.'
   }
   if (Test-ExactLauncherAction $current $expectedLauncher $expectedCommandLine) {
@@ -591,6 +661,7 @@ for ($depth = 0; $depth -lt 16 -and $null -ne $current; $depth++) {
   if ([int]$current.ProcessId -eq ${enginePid}) {
     $engineDepth = $depth
   }
+  if ($engineDepth -ge 0 -and $launcherDepth -ge 0 -and $lineage.Contains(${wrapper.pid}) -and $lineage.Contains(${supervisor.pid}) -and $lineage.Contains(${runtime.pid})) { break }
   $parentId = [int]$current.ParentProcessId
   if ($parentId -le 0) { break }
   $parent = Get-ExactProcess $parentId
@@ -599,25 +670,28 @@ for ($depth = 0; $depth -lt 16 -and $null -ne $current; $depth++) {
   $current = $parent
 }
 $engineReached = $engineDepth -ge 0
+[Console]::Error.WriteLine("Host-to-engine observation: EnginePID=${enginePid}; engineReached=$engineReached; engineDepth=$engineDepth; launcherDepth=$launcherDepth; wrapperReached=$($lineage.Contains(${wrapper.pid})); supervisorReached=$($lineage.Contains(${supervisor.pid})); runtimeReached=$($lineage.Contains(${runtime.pid})); nodes=$($lineage.Count)")
 if (-not $lineage.Contains(${runtime.pid}) -or -not $lineage.Contains(${wrapper.pid}) -or -not $lineage.Contains(${supervisor.pid})) {
   throw 'The recorded host, supervisor, and wrapper were not on one process ancestry.'
 }
 $engineRelation = if (${enginePid} -eq ${runtime.pid}) { 'host' } elseif (${enginePid} -eq ${supervisor.pid}) { 'supervisor' } elseif (${enginePid} -eq ${wrapper.pid}) { 'wrapper' } elseif ($wrapperParentActionMatches -and ${enginePid} -eq [int]$wrapperParent.ProcessId) { 'wscript' } elseif ($wrapperParentActionMatches -and ${enginePid} -eq [int]$wrapperParent.ParentProcessId) { 'wscript-parent' } elseif ($engineReached) { 'ancestor' } else { 'outside-host-ancestry' }
 $engine = Get-ExactProcess ${enginePid}
 if ($null -eq $engine) { throw 'The scheduler engine process disappeared before the task reread.' }
-$engineIsWrapperParent = [int]$engine.ProcessId -eq [int](Get-ExactProcess ${wrapper.pid}).ParentProcessId
+$engineIsWrapperParent = [int]$engine.ProcessId -eq [int]$wrapperProcess.ParentProcessId
 $engineIsLauncherParent = $wrapperParentActionMatches -and [int]$engine.ProcessId -eq [int]$wrapperParent.ParentProcessId
 $currentInstances = $registered.GetInstances(0)
 if ([int]$registered.State -ne 4 -or $currentInstances.Count -ne 1 -or [Guid]::Parse($currentInstances.Item(1).InstanceGuid) -ne [Guid]::Parse(${psLiteral(capturedGuid)}) -or [int]$currentInstances.Item(1).EnginePID -ne ${enginePid}) {
   throw 'The captured running instance changed after ancestry verification.'
 }
-[Console]::Out.Write((ConvertTo-Json -InputObject @{ exactLauncherActionOnHostToEnginePath = ($engineReached -and $launcherDepth -ge 0 -and $launcherDepth -le $engineDepth); exactWrapperParentAction = $wrapperParentActionMatches; rawUnquotedExecutableMatches = $rawUnquotedExecutableMatches; rawQuotedExecutableMatches = $rawQuotedExecutableMatches; engineReachedOnHostPath = $engineReached; engineRelation = $engineRelation; engineIsWrapper = (${enginePid} -eq ${wrapper.pid}); engineIsWrapperParent = $engineIsWrapperParent; engineIsLauncherParent = $engineIsLauncherParent; taskDefinitionUnchanged = $true; sameInstanceReRead = $true } -Compress))
+[Console]::Out.Write((ConvertTo-Json -InputObject @{ exactLauncherActionOnHostToEnginePath = ($engineReached -and $launcherDepth -ge 0 -and $launcherDepth -le $engineDepth); taskLauncherIdentityMatches = $taskLauncherIdentityMatches; exactWrapperParentAction = $wrapperParentActionMatches; parsedLauncherArguments = [string[]]$parsedLauncherArguments; rawUnquotedExecutableMatches = $rawUnquotedExecutableMatches; rawQuotedExecutableMatches = $rawQuotedExecutableMatches; engineReachedOnHostPath = $engineReached; engineRelation = $engineRelation; engineIsWrapper = (${enginePid} -eq ${wrapper.pid}); engineIsWrapperParent = $engineIsWrapperParent; engineIsLauncherParent = $engineIsLauncherParent; taskDefinitionUnchanged = $true; sameInstanceReRead = $true } -Compress))
 `;
-  const parsed: unknown = JSON.parse(runPowerShell(script));
+  const parsed: unknown = JSON.parse(runPowerShell(script, 45_000));
   if (
     !isJsonObject(parsed) ||
     typeof parsed.exactLauncherActionOnHostToEnginePath !== "boolean" ||
+    typeof parsed.taskLauncherIdentityMatches !== "boolean" ||
     typeof parsed.exactWrapperParentAction !== "boolean" ||
+    !isStringArray(parsed.parsedLauncherArguments) ||
     typeof parsed.rawUnquotedExecutableMatches !== "boolean" ||
     typeof parsed.rawQuotedExecutableMatches !== "boolean" ||
     typeof parsed.engineReachedOnHostPath !== "boolean" ||
@@ -633,8 +707,13 @@ if ([int]$registered.State -ne 4 -or $currentInstances.Count -ne 1 -or [Guid]::P
   return {
     exactLauncherActionOnHostToEnginePath:
       parsed.exactLauncherActionOnHostToEnginePath,
-    productionPinEligible: parsed.exactLauncherActionOnHostToEnginePath,
+    taskLauncherIdentityMatches: parsed.taskLauncherIdentityMatches,
+    productionPinEligible:
+      parsed.exactLauncherActionOnHostToEnginePath &&
+      parsed.taskLauncherIdentityMatches &&
+      parsed.exactWrapperParentAction,
     exactWrapperParentAction: parsed.exactWrapperParentAction,
+    parsedLauncherArguments: parsed.parsedLauncherArguments,
     rawUnquotedExecutableMatches: parsed.rawUnquotedExecutableMatches,
     rawQuotedExecutableMatches: parsed.rawQuotedExecutableMatches,
     engineReachedOnHostPath: parsed.engineReachedOnHostPath,
@@ -648,19 +727,38 @@ if ([int]$registered.State -ne 4 -or $currentInstances.Count -ne 1 -or [Guid]::P
 }
 
 function observeLimitedTaskStop(): LimitedObserverResult {
-  const output = command(powershell, [
-    "-NoProfile",
-    "-NonInteractive",
-    "-ExecutionPolicy",
-    "Bypass",
-    "-File",
-    join(dirname(cli), "Set-ProofTask.ps1"),
-    "-Action",
-    "observe-limited-stop",
-    "-Root",
-    root,
-  ]);
-  return parseLimitedObserverResult(output);
+  const resultPath = join(root, "limited-observer-result.json");
+  rmSync(resultPath, { force: true });
+  try {
+    const output = commandWithTimeout(
+      powershell,
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        join(dirname(cli), "Set-ProofTask.ps1"),
+        "-Action",
+        "observe-limited-stop",
+        "-Root",
+        root,
+      ],
+      45_000,
+    );
+    return parseLimitedObserverResult(output);
+  } catch (cause) {
+    if (existsSync(resultPath)) {
+      const durable = parseLimitedObserverResult(
+        readFileSync(resultPath, "utf8"),
+      );
+      console.log(
+        `Limited observer durable native result retained after command failure: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+      return durable;
+    }
+    throw cause;
+  }
 }
 
 function stopCapturedTaskInstance(): void {
@@ -684,19 +782,26 @@ function stopCapturedTaskInstance(): void {
 async function waitForTaskReady(
   timeoutMs: number,
 ): Promise<ScheduledTaskSnapshot> {
-  return waitFor("the disposable task to reach READY", timeoutMs, () => {
-    const snapshot = taskSnapshot();
-    return snapshot.taskState === 3 && snapshot.instances.length === 0
-      ? snapshot
-      : null;
-  });
+  return waitFor(
+    "the disposable task to reach READY",
+    timeoutMs,
+    (remainingMs) => {
+      const snapshot = taskSnapshot(Math.min(25_000, remainingMs));
+      return snapshot.taskState === 3 && snapshot.instances.length === 0
+        ? snapshot
+        : null;
+    },
+  );
 }
 
 async function waitForFixtureProcessExit(
   identity: FixtureProcessIdentity,
 ): Promise<void> {
-  await waitFor("the captured fixture wrapper to exit", 15_000, () => {
-    const script = `
+  await waitFor(
+    "the captured fixture wrapper to exit",
+    15_000,
+    (remainingMs) => {
+      const script = `
 $process = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=${identity.pid}" -OperationTimeoutSec 15
 if ($null -eq $process) { [Console]::Out.Write('gone'); return }
 $identity = [regex]::Match('${identity.processStartIdentity}', '^win32:(.+)$')
@@ -705,19 +810,25 @@ $expected = [DateTimeOffset]::Parse($identity.Groups[1].Value).UtcDateTime
 $same = [Math]::Abs(($process.CreationDate.ToUniversalTime() - $expected).TotalMilliseconds) -lt 1
 [Console]::Out.Write($(if ($same) { 'same' } else { 'replaced' }))
 `;
-    const result = runPowerShell(script).trim();
-    return result === "gone" || result === "replaced" ? true : null;
-  });
+      const result = runPowerShell(
+        script,
+        Math.min(25_000, remainingMs),
+      ).trim();
+      return result === "gone" || result === "replaced" ? true : null;
+    },
+  );
 }
 
 interface HeldTaskInvocation {
   readonly captured: ScheduledInstanceSnapshot;
+  readonly launcher: FixtureProcessIdentity;
   readonly wrapper: FixtureProcessIdentity;
-  readonly ancestry: TaskInstanceAncestryProof;
+  readonly ancestry: TaskInstanceAncestryProof | null;
 }
 
 async function holdTaskInvocation(
   incumbent: ServingRuntime,
+  requireAncestry: boolean,
 ): Promise<HeldTaskInvocation> {
   const xml = await registrationXml();
   const registeredAction = parseWindowsTaskExecAction(xml);
@@ -742,7 +853,7 @@ async function holdTaskInvocation(
   const expectedComLogonType = mode === "Boot" ? 2 : 3;
   const expectedComRunLevel = mode === "Boot" ? 1 : 0;
   console.log(
-    `Registered proof principal: XML LogonType=${actualLogonType ?? "omitted"}; XML RunLevel=${actualRunLevel ?? "omitted"}; COM LogonType=${principal.logonType}; COM RunLevel=${principal.runLevel}`,
+    `Registered proof principal: XML LogonType=${actualLogonType ?? "omitted"}; XML RunLevel=${actualRunLevel ?? "omitted"}; COM LogonType=${principal.logonType}; COM RunLevel=${principal.runLevel}; COM UserId matches runner SID=${principal.userMatches}; COM MultipleInstances=${principal.multipleInstances === 2 ? "IgnoreNew" : principal.multipleInstances}`,
   );
   if (
     !/<UseUnifiedSchedulingEngine>\s*true\s*<\/UseUnifiedSchedulingEngine>/u.test(
@@ -754,35 +865,58 @@ async function holdTaskInvocation(
     );
   }
   if (
-    actualLogonType !== expectedLogonType ||
+    (actualLogonType !== expectedLogonType &&
+      !(
+        actualLogonType === null && principal.logonType === expectedComLogonType
+      )) ||
     (actualRunLevel !== expectedRunLevel &&
       !(
-        mode === "Logon" &&
-        actualRunLevel === null &&
-        principal.runLevel === 0
+        actualRunLevel === null && principal.runLevel === expectedComRunLevel
       )) ||
     principal.logonType !== expectedComLogonType ||
-    principal.runLevel !== expectedComRunLevel
+    principal.runLevel !== expectedComRunLevel ||
+    !principal.userMatches ||
+    principal.multipleInstances !== 2 ||
+    taskXmlElementValue(xml, "MultipleInstancesPolicy") !== "IgnoreNew" ||
+    /<RestartOnFailure(?:\s|>)/u.test(xml)
   ) {
     throw new Error(
-      "The isolated task principal did not retain its proof defaults",
+      "The registered task did not retain the proof principal and IgnoreNew settings without automatic restart",
     );
   }
-  const original = await waitFor(
-    "the unique running disposable task instance",
-    15_000,
-    () => {
-      const snapshot = taskSnapshot();
-      return snapshot.taskState === 4 && snapshot.instances.length === 1
-        ? snapshot
-        : null;
-    },
-  );
+  const lastTaskSnapshot: {
+    current: ScheduledTaskSnapshot | null;
+  } = { current: null };
+  let original: ScheduledTaskSnapshot;
+  try {
+    original = await waitFor(
+      "the unique running disposable task instance",
+      15_000,
+      (remainingMs) => {
+        const snapshot = taskSnapshot(Math.min(25_000, remainingMs));
+        lastTaskSnapshot.current = snapshot;
+        return snapshot.taskState === 4 && snapshot.instances.length === 1
+          ? snapshot
+          : null;
+      },
+    );
+  } catch (cause) {
+    if (
+      !(cause instanceof Error) ||
+      !cause.message.startsWith("Timed out waiting for")
+    ) {
+      throw cause;
+    }
+    throw new Error(
+      `The disposable Scheduler task did not expose one RUNNING instance within its 15-second poll budget: last State=${lastTaskSnapshot.current?.taskState ?? "unreadable"}; visible instances=${JSON.stringify(lastTaskSnapshot.current?.instances ?? "unreadable")}; first wrapper started=${existsSync(join(root, "first-wrapper-started"))}; supervisor records=${fixtureProcessRecordCount("supervisor")}; first supervisor exited=${existsSync(join(root, "first-supervisor-exited"))}`,
+    );
+  }
   const captured = original.instances[0];
   if (
     captured === undefined ||
     !/^\{[0-9a-fA-F-]{36}\}$/u.test(captured.guid) ||
-    !Number.isSafeInteger(captured.enginePid)
+    !Number.isSafeInteger(captured.enginePid) ||
+    captured.enginePid <= 0
   ) {
     throw new Error(
       "The running disposable task did not expose one exact instance",
@@ -790,6 +924,9 @@ async function holdTaskInvocation(
   }
   await waitFor("the first proof wrapper to start", 15_000, () =>
     existsSync(join(root, "first-wrapper-started")) ? true : null,
+  );
+  await waitFor("the generated WScript launcher identity", 15_000, () =>
+    fixtureProcessRecordCount("task-launcher") === 1 ? true : null,
   );
   await waitFor("the first proof supervisor identity", 15_000, () =>
     fixtureProcessRecordCount("supervisor") === 1 ? true : null,
@@ -799,50 +936,61 @@ async function holdTaskInvocation(
     JSON.stringify({ guid: captured.guid, enginePid: captured.enginePid }),
     { flag: "wx" },
   );
+  const launcher = readFixtureProcessIdentity("task-launcher");
   const wrapper = readFixtureProcessIdentity("supervisor-wrapper");
-  const supervisor = readFixtureProcessIdentity("supervisor");
-  const ancestry = taskInstanceAncestry(
-    captured.guid,
-    captured.enginePid,
-    createHash("sha256").update(xml, "utf8").digest("hex"),
-    wrapper,
-    supervisor,
-    incumbent,
-  );
-  if (ancestry.exactWrapperParentAction !== true) {
-    throw new Error(
-      "The exact generated launcher action did not parent the fixture wrapper",
+  let ancestry: TaskInstanceAncestryProof | null = null;
+  if (requireAncestry) {
+    const supervisor = readFixtureProcessIdentity("supervisor");
+    ancestry = taskInstanceAncestry(
+      captured.guid,
+      captured.enginePid,
+      createHash("sha256").update(xml, "utf8").digest("hex"),
+      launcher,
+      wrapper,
+      supervisor,
+      incumbent,
     );
+    writeFileSync(
+      join(root, "instance-binding-proof.json"),
+      JSON.stringify({
+        guid: captured.guid,
+        enginePid: captured.enginePid,
+        unifiedSchedulingEngine: true,
+        launcherPid: launcher.pid,
+        wrapperPid: wrapper.pid,
+        supervisorPid: supervisor.pid,
+        runtimePid: incumbent.pid,
+        exactLauncherActionOnHostToEnginePath:
+          ancestry.exactLauncherActionOnHostToEnginePath,
+        taskLauncherIdentityMatches: ancestry.taskLauncherIdentityMatches,
+        productionPinEligible: ancestry.productionPinEligible,
+        parsedLauncherArguments: ancestry.parsedLauncherArguments,
+        rawUnquotedExecutableMatches: ancestry.rawUnquotedExecutableMatches,
+        rawQuotedExecutableMatches: ancestry.rawQuotedExecutableMatches,
+        engineReachedOnHostPath: ancestry.engineReachedOnHostPath,
+        engineRelation: ancestry.engineRelation,
+        engineIsWrapper: ancestry.engineIsWrapper,
+        engineIsWrapperParent: ancestry.engineIsWrapperParent,
+        engineIsLauncherParent: ancestry.engineIsLauncherParent,
+      }),
+      { flag: "wx" },
+    );
+    console.log(
+      `Task-instance ancestry before Stop eligibility: exact launcher on host-to-EnginePID path=${ancestry.exactLauncherActionOnHostToEnginePath}; recorded WScript identity=${ancestry.taskLauncherIdentityMatches}; exact wrapper-parent action=${ancestry.exactWrapperParentAction}; production pin eligible=${ancestry.productionPinEligible}; parsed launcher argv=${JSON.stringify(ancestry.parsedLauncherArguments)}; raw unquoted executable=${ancestry.rawUnquotedExecutableMatches}; raw quoted executable=${ancestry.rawQuotedExecutableMatches}; EnginePID relation=${ancestry.engineRelation}`,
+    );
+    if (ancestry.exactWrapperParentAction !== true) {
+      throw new Error(
+        "The exact generated launcher action did not parent the fixture wrapper",
+      );
+    }
   }
-  writeFileSync(
-    join(root, "instance-binding-proof.json"),
-    JSON.stringify({
-      guid: captured.guid,
-      enginePid: captured.enginePid,
-      unifiedSchedulingEngine: true,
-      wrapperPid: wrapper.pid,
-      supervisorPid: supervisor.pid,
-      runtimePid: incumbent.pid,
-      exactLauncherActionOnHostToEnginePath:
-        ancestry.exactLauncherActionOnHostToEnginePath,
-      productionPinEligible: ancestry.productionPinEligible,
-      rawUnquotedExecutableMatches: ancestry.rawUnquotedExecutableMatches,
-      rawQuotedExecutableMatches: ancestry.rawQuotedExecutableMatches,
-      engineReachedOnHostPath: ancestry.engineReachedOnHostPath,
-      engineRelation: ancestry.engineRelation,
-      engineIsWrapper: ancestry.engineIsWrapper,
-      engineIsWrapperParent: ancestry.engineIsWrapperParent,
-      engineIsLauncherParent: ancestry.engineIsLauncherParent,
-    }),
-    { flag: "wx" },
-  );
 
   await stopFixtureRuntime(incumbent);
   await waitForFixtureRuntimeExit(incumbent);
   await waitFor("the first supervisor exit marker", 30_000, () =>
     existsSync(join(root, "first-supervisor-exited")) ? true : null,
   );
-  const held = taskSnapshot();
+  const held = taskSnapshot(25_000);
   if (
     held.taskState !== 4 ||
     held.instances.length !== 1 ||
@@ -853,11 +1001,19 @@ async function holdTaskInvocation(
       "The held task no longer exposes the captured running instance",
     );
   }
-  return { captured, wrapper, ancestry };
+  return { captured, launcher, wrapper, ancestry };
 }
 
 async function runInstanceGuidProof(incumbent: ServingRuntime): Promise<void> {
-  const { captured, wrapper, ancestry } = await holdTaskInvocation(incumbent);
+  const { captured, launcher, wrapper, ancestry } = await holdTaskInvocation(
+    incumbent,
+    true,
+  );
+  if (ancestry === null || !ancestry.productionPinEligible) {
+    throw new Error(
+      "The exact task instance was not bound to the host through its registered launcher and EnginePID ancestry",
+    );
+  }
 
   let observer: LimitedObserverResult = {
     tokenLimited: false,
@@ -868,12 +1024,12 @@ async function runInstanceGuidProof(incumbent: ServingRuntime): Promise<void> {
   };
   try {
     observer = await observeLimitedTaskStop();
-  } catch {
+  } catch (cause) {
     console.log(
-      "Limited observer unavailable: its disposable InteractiveToken task did not return a result",
+      `Limited observer unavailable: ${cause instanceof Error ? cause.message : String(cause)}`,
     );
   }
-  let stopResult = observer.stopAttempted && observer.stopAllowed;
+  const limitedStopSucceeded = observer.stopAttempted && observer.stopAllowed;
   if (observer.taskRunning && !observer.instanceVisible) {
     console.log(
       "Limited observer fail-closed: task State was RUNNING, exact instance was not visible, Stop was not attempted",
@@ -887,28 +1043,38 @@ async function runInstanceGuidProof(incumbent: ServingRuntime): Promise<void> {
       "Limited observer could see the exact instance but Task Scheduler denied Stop",
     );
   }
-  if (!stopResult) {
-    const current = taskSnapshot();
+  if (!limitedStopSucceeded) {
+    const current = taskSnapshot(25_000);
     if (
       current.taskState === 4 &&
       current.instances.length === 1 &&
-      current.instances[0]?.guid === captured.guid
+      current.instances[0]?.guid === captured.guid &&
+      current.instances[0]?.enginePid === captured.enginePid
     ) {
       stopCapturedTaskInstance();
-      stopResult = true;
     } else {
       signal("release-first-wrapper");
+      throw new Error(
+        "The captured task instance was not available for an exact Stop after the host exited",
+      );
     }
   }
-  if (stopResult) {
-    signal("release-first-wrapper");
-    await waitForFixtureProcessExit(wrapper);
-  } else {
-    console.log(
-      "Exact instance Stop unavailable: the held instance was not visible to the proof caller; the fixture wrapper was released to drain naturally",
-    );
+  try {
+    await waitForTaskReady(15_000);
+  } catch (cause) {
+    try {
+      signal("release-first-wrapper");
+      await waitForFixtureProcessExit(wrapper);
+    } catch (cleanupCause) {
+      throw new AggregateError(
+        [cause, cleanupCause],
+        "The exact task instance did not retire before release and wrapper cleanup also failed",
+      );
+    }
+    throw cause;
   }
-  await waitForTaskReady(15_000);
+  signal("release-first-wrapper");
+  await waitForFixtureProcessExit(wrapper);
 
   const schtasks = join(windows, "System32", "schtasks.exe");
   command(schtasks, ["/Run", "/TN", task]);
@@ -920,8 +1086,8 @@ async function runInstanceGuidProof(incumbent: ServingRuntime): Promise<void> {
   const replacementTask = await waitFor(
     "the replacement task instance",
     15_000,
-    () => {
-      const snapshot = taskSnapshot();
+    (remainingMs) => {
+      const snapshot = taskSnapshot(Math.min(25_000, remainingMs));
       return snapshot.taskState === 4 && snapshot.instances.length === 1
         ? snapshot
         : null;
@@ -932,6 +1098,7 @@ async function runInstanceGuidProof(incumbent: ServingRuntime): Promise<void> {
     replacement.processStartIdentity === incumbent.processStartIdentity ||
     replacementTask.instances[0]?.guid === captured.guid ||
     runtimePids().length !== 2 ||
+    fixtureProcessRecordCount("task-launcher") !== 2 ||
     fixtureProcessRecordCount("supervisor-wrapper") !== 2 ||
     fixtureProcessRecordCount("supervisor") !== 2
   ) {
@@ -958,18 +1125,20 @@ async function runInstanceGuidProof(incumbent: ServingRuntime): Promise<void> {
   await waitForTaskReady(15_000);
   const readyDrainMs = Math.round(performance.now() - readyDrainStarted);
   console.log(
-    `PASS exact task-instance stop (${stopResult ? "observed" : "unavailable; natural drain"}); Limited token=${observer.tokenLimited}; task RUNNING=${observer.taskRunning}; exact GUID visible=${observer.instanceVisible}; Stop attempted=${observer.stopAttempted}; Stop allowed=${observer.stopAllowed}; one /Run; distinct ready runtime; exact launcher on host-to-EnginePID path=${ancestry.exactLauncherActionOnHostToEnginePath}; production pin eligible=${ancestry.productionPinEligible}; raw unquoted executable=${ancestry.rawUnquotedExecutableMatches}; raw quoted executable=${ancestry.rawQuotedExecutableMatches}; EnginePID relation=${ancestry.engineRelation}; equals wrapper=${ancestry.engineIsWrapper}; equals wrapper parent=${ancestry.engineIsWrapperParent}; equals wscript parent=${ancestry.engineIsLauncherParent}; normal READY drain ${readyDrainMs} ms`,
+    `PASS native task-instance Stop capability on this image (${mode}); WScript PID=${launcher.pid}; WScript identity=${ancestry.taskLauncherIdentityMatches}; Limited token=${observer.tokenLimited}; exact GUID visible=${observer.instanceVisible}; Stop attempted=${observer.stopAttempted}; Stop allowed=${observer.stopAllowed}; selected route=${limitedStopSucceeded ? "Limited observer" : "elevated exact-instance Stop"}; one /Run; distinct ready runtime; production pin eligible=${ancestry.productionPinEligible}; parsed launcher argv=${JSON.stringify(ancestry.parsedLauncherArguments)}; raw unquoted executable=${ancestry.rawUnquotedExecutableMatches}; raw quoted executable=${ancestry.rawQuotedExecutableMatches}; EnginePID relation=${ancestry.engineRelation}; normal READY drain ${readyDrainMs} ms; this is native capability coverage, not CLI exact-stop integration`,
   );
 }
 
 async function runOrdinaryRecoveryRunningProof(
   incumbent: ServingRuntime,
 ): Promise<void> {
-  const { captured } = await holdTaskInvocation(incumbent);
+  const { captured } = await holdTaskInvocation(incumbent, false);
   let invocationReleased = false;
   await proveOrdinaryRecoveryWithRunningTask({
     label,
-    taskIsRunning: async () => taskSnapshot().taskState === 4,
+    captured,
+    originalRuntime: incumbent,
+    snapshotTask: async (timeoutMs) => taskSnapshot(timeoutMs),
     releaseInvocation: async () => {
       if (invocationReleased) {
         throw new Error(
@@ -980,8 +1149,20 @@ async function runOrdinaryRecoveryRunningProof(
       signal("release-first-wrapper");
     },
     runtimeCount: () => runtimePids().length,
+    launcherCount: () => fixtureProcessRecordCount("task-launcher"),
+    launcherIdentities: () => readFixtureProcessIdentities("task-launcher"),
+    wrapperCount: () => fixtureProcessRecordCount("supervisor-wrapper"),
+    wrapperIdentities: () => readFixtureProcessIdentities("supervisor-wrapper"),
+    supervisorIdentities: () => readFixtureProcessIdentities("supervisor"),
+    waitForSuccessorSupervisor: async (initialPids) =>
+      waitFor("the successor supervisor process record", 30_000, () => {
+        const identity = readFixtureProcessIdentities("supervisor").find(
+          (candidate) => !initialPids.has(candidate.pid),
+        );
+        return identity ?? null;
+      }),
     waitForReadySuccessor: async () => {
-      await waitFor("the ordinary recovery ready successor", 30_000, () =>
+      return waitFor("the ordinary recovery ready successor", 30_000, () =>
         serving(incumbent.pid),
       );
     },
@@ -990,8 +1171,8 @@ async function runOrdinaryRecoveryRunningProof(
   const successor = await waitFor(
     "the ordinary recovery exact successor task instance",
     15_000,
-    () => {
-      const snapshot = taskSnapshot();
+    (remainingMs) => {
+      const snapshot = taskSnapshot(Math.min(25_000, remainingMs));
       return snapshot.taskState === 4 && snapshot.instances.length === 1
         ? snapshot
         : null;
@@ -1026,14 +1207,44 @@ function fixtureProcess(
   binary: string,
   args: string[],
   observeLine: ((line: string) => void) | null,
+  timeoutMs: number,
 ): { child: ChildProcess; done: Promise<number | null> } {
   const child = spawn(binary, args, {
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
   const done = new Promise<number | null>((resolveExit, reject) => {
-    child.once("error", reject);
-    child.once("close", resolveExit);
+    const timeout = setTimeout(() => {
+      const pid = child.pid;
+      const result =
+        pid === undefined
+          ? null
+          : spawnSync(
+              join(windows, "System32", "taskkill.exe"),
+              ["/PID", String(pid), "/T", "/F"],
+              { encoding: "utf8", timeout: 10_000, windowsHide: true },
+            );
+      const diagnostic =
+        result?.error?.message ?? (result?.stderr ?? "").trim();
+      const cleanupError =
+        result?.status === 0
+          ? undefined
+          : `process-tree cleanup failed: ${diagnostic || `taskkill exited ${String(result?.status ?? "no PID")}`}`;
+      if (cleanupError !== undefined) child.kill();
+      reject(
+        new Error(
+          `Disposable process exceeded its ${timeoutMs}ms bound${cleanupError === undefined ? "" : `; ${cleanupError}`}`,
+        ),
+      );
+    }, timeoutMs);
+    child.once("error", (error: Error) => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+    child.once("close", (code: number | null) => {
+      clearTimeout(timeout);
+      resolveExit(code);
+    });
   });
   void done.catch(() => undefined);
   let partial = "";
@@ -1075,7 +1286,23 @@ function fixtureProcess(
 }
 
 function runCli(args: string[], observeLine: ((line: string) => void) | null) {
-  return fixtureProcess(liveCli, args, observeLine);
+  return fixtureProcess(liveCli, args, observeLine, proofCaseTimeoutMs());
+}
+
+function proofCaseTimeoutMs(): number {
+  if (proofCase === "in-job") return 330_000;
+  if (proofCase === "instance-guid" || proofCase === "ordinary-running") {
+    return 240_000;
+  }
+  if (proofCase === "busy-release") return 780_000;
+  if (
+    proofCase === "busy-deadline" ||
+    proofCase === "disabled" ||
+    proofCase === "receipt"
+  ) {
+    return 780_000;
+  }
+  return 240_000;
 }
 
 interface ServingRuntime {
@@ -1115,8 +1342,33 @@ async function waitForFixtureRuntimeExit(
 
 async function registrationXml(): Promise<string> {
   const result = await queryScheduledTaskXml(task);
-  if (result.kind !== "xml")
-    throw new Error(`The registered task XML was not readable: ${result.kind}`);
+  if (result.kind !== "xml") {
+    const taskLeaf = task.split("\\").at(-1);
+    let nativeOutput = "not captured";
+    if (taskLeaf !== undefined && taskLeaf !== "") {
+      const script = `
+$ErrorActionPreference = 'Stop'
+try {
+  $scheduler = New-Object -ComObject 'Schedule.Service'
+  $scheduler.Connect()
+  $registered = $scheduler.GetFolder('\\Traycer').GetTask(${psLiteral(taskLeaf)})
+  [Console]::Out.Write([string]$registered.Xml)
+} catch {
+  [Console]::Error.WriteLine($_.Exception.ToString())
+  exit 1
+}
+`;
+      try {
+        nativeOutput = runPowerShell(script, undefined);
+      } catch (cause) {
+        nativeOutput = cause instanceof Error ? cause.message : String(cause);
+      }
+    }
+    const reason = result.kind === "failed" ? result.reason : "task absent";
+    throw new Error(
+      `The registered task XML was not readable (${reason}); native query output: ${nativeOutput}`,
+    );
+  }
   return result.xml;
 }
 
@@ -1232,11 +1484,6 @@ async function prepareTask(): Promise<void> {
     }),
   );
   await writeAndCheckProofInstall(installedExe);
-  const user = command(whoami, ["/user", "/fo", "csv", "/nh"]).match(
-    /S-1(?:-\d+){3,}/,
-  )?.[0];
-  if (user === undefined)
-    throw new Error("The ordinary Windows principal was not confirmed");
   const argumentsForCli = {
     command: liveCli,
     args: commands.supervisor,
@@ -1261,17 +1508,32 @@ async function prepareTask(): Promise<void> {
         holdPreparedSupervisorExit === "true" ||
         proofCase === "instance-guid" ||
         proofCase === "ordinary-running",
+      supervisorExitTimeoutMs: Math.max(1_000, proofCaseTimeoutMs() - 20_000),
     }),
   );
   const taskXmlPath = join(root, "task.xml");
-  const taskXml = buildScheduledTaskXml(
+  const generatedTaskXml = buildScheduledTaskXml(
     {
       label,
       cli: argumentsForCli,
       windowsBootRunLevel: mode === "Boot" ? "HighestAvailable" : null,
     },
-    user,
+    fixtureUserSid,
     true,
+  );
+  const restartBlocks = [
+    ...generatedTaskXml.matchAll(
+      /<RestartOnFailure>[\s\S]*?<\/RestartOnFailure>/gu,
+    ),
+  ];
+  if (restartBlocks.length !== 1) {
+    throw new Error(
+      "The generated proof task restart policy was not identifiable",
+    );
+  }
+  const taskXml = generatedTaskXml.replace(
+    /<RestartOnFailure>[\s\S]*?<\/RestartOnFailure>/u,
+    "",
   );
   writeFileSync(taskXmlPath, `\uFEFF${taskXml}`, "utf16le");
 }
@@ -1347,6 +1609,7 @@ async function run(): Promise<void> {
         task,
       ],
       null,
+      proofCaseTimeoutMs(),
     );
     await waitFor("the external holder to be ready to contend", 15_000, () =>
       existsSync(join(root, "lock-holder-ready")) ? true : null,

@@ -27,6 +27,8 @@ if ($Action -in @('observe-limited-stop', 'observe-instance', 'stop-instance')) 
     $captured = [IO.File]::ReadAllText($capturedPath) | ConvertFrom-Json
     try {
         $expectedGuid = [Guid]::ParseExact([string]$captured.guid, 'B')
+        $expectedEnginePid = [int]$captured.enginePid
+        if ($expectedEnginePid -le 0) { throw 'Invalid EnginePID' }
     } catch {
         throw 'The captured disposable task instance is invalid.'
     }
@@ -42,7 +44,12 @@ if ($Action -in @('observe-limited-stop', 'observe-instance', 'stop-instance')) 
                 $matching += $instance
             }
         }
-        if ($instances.Count -ne 1 -or $matching.Count -ne 1) {
+        if (
+            $registered.State -ne 4 -or
+            $instances.Count -ne 1 -or
+            $matching.Count -ne 1 -or
+            [int]$matching[0].EnginePID -ne $expectedEnginePid
+        ) {
             throw 'The captured task instance is no longer the one running instance.'
         }
         $matching[0].Stop()
@@ -89,7 +96,11 @@ public static class ProofTokenElevation {
                 $matching += $instance
             }
         }
-        $result.instanceVisible = ($instances.Count -eq 1 -and $matching.Count -eq 1)
+        $result.instanceVisible = (
+            $instances.Count -eq 1 -and
+            $matching.Count -eq 1 -and
+            [int]$matching[0].EnginePID -eq $expectedEnginePid
+        )
         if ($result.tokenLimited -and $result.taskRunning -and $result.instanceVisible) {
             $result.stopAttempted = $true
             try {
@@ -217,10 +228,27 @@ if ($null -ne $task) {
     Stop-ScheduledTask -InputObject $task
     Unregister-ScheduledTask -InputObject $task -Confirm:$false
 }
+if ($Action -eq 'remove') {
+    $observerName = "Restoreproof-Limited-$id"
+    $observerDescription = "Traycer restoreproof limited observer $id"
+    try {
+        $observer = Get-ScheduledTask -TaskPath $taskPath -TaskName $observerName -ErrorAction Stop
+    } catch {
+        if ($_.FullyQualifiedErrorId -notmatch '^CmdletizationQuery_NotFound(?:_Task(?:Name|Path))?,Get-ScheduledTask$') { throw }
+        $observer = $null
+    }
+    if ($null -ne $observer) {
+        if ($observer.Description -cne $observerDescription) {
+            throw 'The limited observer task could not be identified for cleanup.'
+        }
+        Stop-ScheduledTask -InputObject $observer -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -InputObject $observer -Confirm:$false
+    }
+}
 # Task Scheduler can exit without joining detached descendants. The
 # supervisor must exit before the runtime so it cannot launch another one.
 $clock = [Diagnostics.Stopwatch]::StartNew()
-foreach ($role in @('supervisor', 'runtime', 'supervisor-wrapper')) {
+foreach ($role in @('supervisor', 'runtime', 'supervisor-wrapper', 'task-launcher')) {
     $records = Get-ChildItem -LiteralPath $Root -Filter "$role.*.json" -File
     foreach ($record in $records) {
         if ($record.Name -cnotmatch "^$role\.([1-9][0-9]*)\.json$") {
@@ -243,10 +271,10 @@ foreach ($role in @('supervisor', 'runtime', 'supervisor-wrapper')) {
         try {
             try {
                 $null = $process.Handle
-                if ($process.HasExited -or $process.StartTime.ToUniversalTime() -ne $created) { continue }
-                $process.Kill()
+                if ($process.HasExited -or -not (Test-ProofProcessCreationTime $process $created)) { continue }
                 $remaining = [Math]::Max(0, $proofProcessTerminationTimeoutMilliseconds - $clock.ElapsedMilliseconds)
-                if (-not $process.WaitForExit([int]$remaining)) { throw 'Exit was not observed before the teardown deadline.' }
+                if ($remaining -le 0) { throw 'The fixture teardown deadline expired before process-tree termination.' }
+                Stop-ProofProcessTree $process ([int]$remaining)
             } catch {
                 $stopFailure = $_
                 $exited = $false
