@@ -141,6 +141,11 @@ function settled(role: TaskChatRole): TaskChatReading {
  * parent rule; a stated `threadOf` is a thread before the parent rules; then
  * a parent among this task's artifacts is an artifact chat.
  *
+ * With the origin unknown or not stated, a chat an agent created
+ * (`creatorIsAgent`) is an agent's, under any parent or none, as the host
+ * reads it: a parent this task has not shown may be a same-task agent's chat
+ * that has not arrived.
+ *
  * With `creatorOrigin` stated it decides the rest: a person's chat, or one
  * another task's agent started, is a bot; a same-task agent's is a child,
  * whether or not its parent has arrived; a chat nobody recorded the creator
@@ -149,9 +154,8 @@ function settled(role: TaskChatRole): TaskChatReading {
  *
  * Without it, the reading that predates the fact: a parent that is neither a
  * chat nor a terminal agent of this task is a bot (a task another task's
- * agent started names that agent's chat); a child of a chat (or, when
- * `creatorIsAgent` is true, of a terminal agent) is an agent; everything
- * else is a bot, including a top-level chat whose parent is null.
+ * agent started names that agent's chat); a child of a chat is an agent;
+ * everything else is a bot, including a top-level chat whose parent is null.
  *
  * With the artifacts unknown, a parent this task holds no chat or terminal
  * agent under reads as an artifact unless an agent created the chat: people
@@ -166,19 +170,21 @@ function readTaskChat(
   if (record.threadOf !== null) return settled("thread");
   const parentId = record.parentId;
   const origin = record.creatorOrigin;
+  const agentWithoutOrigin =
+    (origin === null || origin === "unknown") && record.creatorIsAgent === true;
   if (parentId === null) {
-    return settled(origin === "agent" ? "agent" : "bot");
+    return settled(origin === "agent" || agentWithoutOrigin ? "agent" : "bot");
   }
   const parentInTask =
     census.chatIds.has(parentId) || census.terminalAgentIds.has(parentId);
   if (!parentInTask && isArtifactParent(record, parentId, census)) {
     return settled("artifact-chat");
   }
+  if (agentWithoutOrigin) return settled("agent");
   if (origin !== null) return readByOrigin(origin, parentInTask);
   if (!parentInTask) return { role: "bot", parentUnresolved: true };
   const parentIsChat = census.chatIds.has(parentId);
   if (record.creatorIsAgent === null && parentIsChat) return settled("agent");
-  if (record.creatorIsAgent === true) return settled("agent");
   return settled("bot");
 }
 

@@ -123,6 +123,22 @@ const OPEN_CASES: ReadonlyArray<Case> = [
     role: "bot",
     settled: false,
   },
+  {
+    name: "unknown, by an agent, foreign parent",
+    source: {
+      creatorOrigin: "unknown",
+      creatorIsAgent: true,
+      parentId: FOREIGN,
+    },
+    role: "agent",
+    settled: false,
+  },
+  {
+    name: "unknown, by an agent, no parent",
+    source: { creatorOrigin: "unknown", creatorIsAgent: true },
+    role: "agent",
+    settled: false,
+  },
   // creatorOrigin absent (created before the fact)
   {
     name: "pre-fact person, top level",
@@ -157,9 +173,16 @@ const OPEN_CASES: ReadonlyArray<Case> = [
   {
     name: "pre-fact agent, parent missing",
     source: { creatorIsAgent: true, parentId: FOREIGN },
-    role: "bot",
+    role: "agent",
     settled: false,
   },
+  {
+    name: "pre-fact agent, top level",
+    source: { creatorIsAgent: true },
+    role: "agent",
+    settled: false,
+  },
+
   {
     name: "pre-fact chat on a live artifact",
     source: { creatorIsAgent: false, parentId: LIVE_ARTIFACT },
