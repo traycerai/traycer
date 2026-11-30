@@ -1,28 +1,38 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { defineRpcContract } from "@traycer/protocol/framework/versioned-rpc";
-import { chatAppearanceMarkSchema } from "./chat-appearance";
 
 export const taskKindSchema = z.enum(["task", "factory"]);
 export type TaskKind = z.infer<typeof taskKindSchema>;
 
 /**
- * A task's or factory's look: the colour its tile is drawn in and the mascot
- * it carries.
- *
- * Every value is a NAME the GUI draws from, and every name is an open bounded
- * string rather than an enum, so a newer client adding a colour or a mascot
- * shape never makes an older reader refuse the row the look rides in. A
- * client draws the names it has art for and takes any other as unset. The
- * server stores the value as written.
+ * A task's or factory's look: a JSON object that only the GUI interprets. The
+ * host and the cloud store and carry it as written, every key kept; a GUI
+ * draws the names it has art for (its `color` and `mascot`) and takes any
+ * other value as unset.
  */
 export const taskAppearanceSchema = lazySchema(() =>
-  z.object({
-    color: z.string().min(1).max(32).nullable(),
-    mascot: chatAppearanceMarkSchema.nullable(),
-  }),
+  z.record(z.string(), z.unknown()),
 );
 export type TaskAppearance = z.infer<typeof taskAppearanceSchema>;
+
+/**
+ * The longest look a write may carry, serialized: far above any look a GUI
+ * draws, and inside the cloud's text column.
+ */
+const TASK_APPEARANCE_MAX_JSON_LENGTH = 4096;
+
+/**
+ * A task's kind and look as one answer carries them. `appearance` is absent
+ * where the answer says nothing about the look.
+ */
+export const taskKindFactsSchema = lazySchema(() =>
+  z.object({
+    kind: taskKindSchema,
+    appearance: taskAppearanceSchema.nullable().optional(),
+  }),
+);
+export type TaskKindFacts = z.infer<typeof taskKindFactsSchema>;
 
 /**
  * `epic.setTaskKind@1.0`: sets a cloud task's kind and its look together;
@@ -32,7 +42,15 @@ export const setTaskKindRequestSchema = lazySchema(() =>
   z.object({
     epicId: z.string().min(1),
     kind: taskKindSchema,
-    appearance: taskAppearanceSchema.nullable(),
+    appearance: taskAppearanceSchema
+      .refine(
+        (look) =>
+          JSON.stringify(look).length <= TASK_APPEARANCE_MAX_JSON_LENGTH,
+        {
+          message: `appearance is over ${String(TASK_APPEARANCE_MAX_JSON_LENGTH)} characters`,
+        },
+      )
+      .nullable(),
   }),
 );
 export type SetTaskKindRequest = z.infer<typeof setTaskKindRequestSchema>;

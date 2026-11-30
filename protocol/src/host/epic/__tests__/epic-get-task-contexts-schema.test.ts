@@ -157,7 +157,10 @@ describe("epic.getTaskContexts", () => {
 
   it("adds `taskKindByTaskId` at `@1.5` while `@1.4` strips it", () => {
     const beforeKind = {
-      tasks: { "epic-1": { status: "found", task: createListTaskLight() } },
+      tasks: {
+        "epic-1": { status: "found", task: createListTaskLight() },
+        "epic-2": { status: "found", task: createListTaskLight() },
+      },
       recentAtByTaskId: { "epic-1": 1234 },
     };
     const response = {
@@ -168,8 +171,10 @@ describe("epic.getTaskContexts", () => {
           appearance: {
             color: "a-colour-this-client-never-drew",
             mascot: null,
+            pattern: { stripes: 3 },
           },
         },
+        "epic-2": { kind: "task" },
       },
     };
     expect(getTaskContextsResponseSchema.parse(response)).toEqual(response);
@@ -186,9 +191,9 @@ describe("epic.getTaskContexts", () => {
       tasks: { "epic-1": { status: "found", task: createListTaskLight() } },
       recentAtByTaskId: { "epic-1": 1234 },
     });
-    const upgraded = epicGetTaskContextsUpgradeV14ToV15.upgradeResponse(answer);
-    expect(upgraded).toEqual(answer);
-    expect(upgraded.taskKindByTaskId).toBeUndefined();
+    expect(epicGetTaskContextsUpgradeV14ToV15.upgradeResponse(answer)).toEqual(
+      answer,
+    );
   });
 
   it("round-trips a request within the id cap", () => {

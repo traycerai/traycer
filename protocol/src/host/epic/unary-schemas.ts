@@ -1,4 +1,4 @@
-import { taskAppearanceSchema, taskKindSchema } from "./task-kind";
+import { taskKindFactsSchema } from "./task-kind";
 import {
   chatRunSettingsSchema,
   chatRunSettingsSchemaPreProfileBinding,
@@ -1188,14 +1188,12 @@ export const listTaskLightSchemaPre111 = lazySchema(() =>
 
 /**
  * `epic.listTasks@1.11`: whether the task is a plain task or a factory, and its
- * look. Optional because a host or server that predates the keys omits them;
- * an absent `kind` reads as `task` and an absent `appearance` as none.
+ * look. Optional because a host or server that predates the keys omits them:
+ * an absent `kind` is not known (a reader draws the row as a task and offers
+ * no change of kind), and an absent `appearance` is none.
  */
 export const listTaskLightSchema = lazySchema(() =>
-  listTaskLightSchemaPre111.extend({
-    kind: taskKindSchema.optional(),
-    appearance: taskAppearanceSchema.nullable().optional(),
-  }),
+  listTaskLightSchemaPre111.extend(taskKindFactsSchema.partial().shape),
 );
 export type ListTaskLight = z.infer<typeof listTaskLightSchema>;
 
@@ -1740,23 +1738,14 @@ export const getTaskContextsResponseSchemaPre15 = lazySchema(() =>
   }),
 );
 
-/** A found task's kind and look, as the `epic.listTasks@1.11` row carries them. */
-export const taskContextKindSchema = lazySchema(() =>
-  z.object({
-    kind: taskKindSchema,
-    appearance: taskAppearanceSchema.nullable(),
-  }),
-);
-export type TaskContextKind = z.infer<typeof taskContextKindSchema>;
-
 /**
  * `@1.5` carries each found task's kind and look beside the frozen context
- * rows. Absent on an older host's answer, and for a task the host could not
- * say: both read as a plain task.
+ * rows, as the `epic.listTasks@1.11` row carries them. No entry - an older
+ * host's answer, or a row that named no kind - leaves the kind unknown.
  */
 export const getTaskContextsResponseSchema = lazySchema(() =>
   getTaskContextsResponseSchemaPre15.extend({
-    taskKindByTaskId: z.record(z.string(), taskContextKindSchema).optional(),
+    taskKindByTaskId: z.record(z.string(), taskKindFactsSchema).optional(),
   }),
 );
 export type GetTaskContextsResponse = z.infer<
