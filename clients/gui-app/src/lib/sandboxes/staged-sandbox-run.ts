@@ -100,7 +100,15 @@ export interface StagedSandboxRunDeps {
   readonly readSettings: (
     hostId: string,
   ) => Promise<EnvironmentStatusResponseV11 | "unsupported" | null>;
-  readonly auth: AuthService;
+  readonly auth: Pick<
+    AuthService,
+    | "createSandbox"
+    | "getSandboxCatalogue"
+    | "getSandboxSessionGeneration"
+    | "getTeamEnvironment"
+    | "listSandboxes"
+    | "runSandboxVerb"
+  >;
   readonly directory: HostDirectoryService;
   /** Tells the shell this account's host fleet changed (`requestFleetRefresh`). */
   readonly refreshFleet: () => void;
@@ -143,7 +151,7 @@ interface SandboxSession {
 
 function sandboxSessionCurrent(
   session: SandboxSession,
-  auth: AuthService,
+  auth: Pick<AuthService, "getSandboxSessionGeneration">,
 ): boolean {
   return (
     settledForStartingAccount(session) &&

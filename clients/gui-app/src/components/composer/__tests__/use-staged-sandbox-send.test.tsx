@@ -208,7 +208,11 @@ vi.mock("@/lib/host", () => ({
       createSandbox: mocks.createSandbox,
       listSandboxes: mocks.listSandboxes,
       getSandboxCatalogue: mocks.getSandboxCatalogue,
-    },
+      getTeamEnvironment: () =>
+        Promise.reject(new Error("Unexpected team environment request")),
+      runSandboxVerb: () =>
+        Promise.reject(new Error("Unexpected sandbox lifecycle request")),
+    } satisfies StagedSandboxRunDeps["auth"],
     directory: { refresh: () => Promise.resolve(), findById: mocks.findById },
   }),
 }));
