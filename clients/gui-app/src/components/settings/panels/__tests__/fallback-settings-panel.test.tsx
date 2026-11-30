@@ -36,6 +36,11 @@ import {
   HostTransportFailureError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  ABANDONED_SAVE_MESSAGE,
+  abandonedSaveError,
+  saveTransportFailure,
+} from "@/lib/environment/__tests__/settings-save-failure-fixtures";
 
 /**
  * Full-panel coverage for the two failure kinds and the reset path -
@@ -5400,5 +5405,69 @@ describe("FallbackSettingsPanel - R5: the populated-list footer restore is gated
     expect(
       screen.getByRole("button", { name: "Restore the default tiers" }),
     ).not.toBeNull();
+  });
+});
+
+describe("FallbackSettingsPanel - a draft save that was never sent leaves the page as it was", () => {
+  const LOST_CONTACT = "Lost contact with this host before it answered.";
+  const UNCONFIRMED = "We haven't confirmed whether they were saved.";
+  const MAY_OR_MAY_NOT = "may or may not have been saved";
+
+  it("draws no failure and no read-back when the sign-in the edit was made on ended before the send, and keeps the typed value", async () => {
+    fallbackMocks.queryData = respond(policy({ enabled: true }));
+    fallbackMocks.setMutateAsync.mockRejectedValueOnce(
+      abandonedSaveError("providers.fallbackPolicy.set"),
+    );
+    renderPanel();
+
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Route automatically" }),
+    );
+    await waitFor(() =>
+      expect(fallbackMocks.setMutateAsync).toHaveBeenCalledTimes(1),
+    );
+    await flushHostReplies();
+
+    expect(screen.queryByTestId("fallback-host-error")).toBeNull();
+    const text = document.body.textContent;
+    expect(text).not.toContain(ABANDONED_SAVE_MESSAGE);
+    expect(text).not.toContain(LOST_CONTACT);
+    expect(text).not.toContain(UNCONFIRMED);
+    expect(text).not.toContain(MAY_OR_MAY_NOT);
+    // The draft stays as typed: it is not reverted to the saved value, and
+    // nothing re-reads the host to settle a save that never went out.
+    expect(
+      screen
+        .getByRole("switch", { name: "Route automatically" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+    expect(fallbackMocks.refetchMock).not.toHaveBeenCalled();
+    expect(fallbackMocks.setMutateAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it("control: a transport failure of the same save still reports that it has not been confirmed", async () => {
+    fallbackMocks.queryData = respond(policy({ enabled: true }));
+    fallbackMocks.setMutateAsync.mockRejectedValueOnce(
+      saveTransportFailure("providers.fallbackPolicy.set"),
+    );
+    let answerReadBack: (result: FallbackRefetchResult) => void = () =>
+      undefined;
+    fallbackMocks.refetchMock.mockReturnValueOnce(
+      new Promise<FallbackRefetchResult>((resolve) => {
+        answerReadBack = resolve;
+      }),
+    );
+    renderPanel();
+
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Route automatically" }),
+    );
+
+    const notice = await screen.findByTestId("fallback-host-error");
+    expect(notice.textContent).toContain(
+      "haven't confirmed whether they were saved",
+    );
+    answerReadBack({ isSuccess: false, data: fallbackMocks.queryData });
+    await flushHostReplies();
   });
 });
