@@ -103,6 +103,10 @@ try {
         $failures.Add($logonFailure)
     }
     try { Invoke-Driver $bootCase 'Boot' } catch { $failures.Add("$bootCase Boot") }
+    if (-not $InJobFallback) {
+        try { Invoke-Driver 'instance-guid' 'Boot' } catch { $failures.Add('instance-guid Boot') }
+        try { Invoke-Driver 'ordinary-running' 'Boot' } catch { $failures.Add('ordinary-running Boot') }
+    }
     if ($failures.Count -gt 0) { throw ($failures -join '; ') }
 } finally {
     if ($createdTaskFolder) {

@@ -8,8 +8,8 @@ $proofLogonDriverTimeoutMilliseconds = $proofCaseTimeoutMilliseconds + $proofPro
 $proofBootDriverTimeoutMilliseconds = $proofLogonDriverTimeoutMilliseconds + $proofBootPrepareTimeoutMilliseconds + $proofProcessExitAllowanceMilliseconds
 $proofLogonProbeTimeoutSeconds = 15
 $proofLauncherProbeTimeoutSeconds = 45
-$proofArmedLogonCases = @('cold', 'legacy', 'busy-release', 'busy-deadline', 'disabled', 'receipt')
-$proofArmedDriversMilliseconds = $proofArmedLogonCases.Count * ($proofLogonDriverTimeoutMilliseconds + $proofProcessExitAllowanceMilliseconds) + $proofBootDriverTimeoutMilliseconds + $proofProcessExitAllowanceMilliseconds
+$proofArmedLogonCases = @('cold', 'legacy', 'busy-release', 'busy-deadline', 'disabled', 'receipt', 'instance-guid', 'ordinary-running')
+$proofArmedDriversMilliseconds = $proofArmedLogonCases.Count * ($proofLogonDriverTimeoutMilliseconds + $proofProcessExitAllowanceMilliseconds) + 3 * ($proofBootDriverTimeoutMilliseconds + $proofProcessExitAllowanceMilliseconds)
 $proofHostedResultTimeoutSeconds = $proofLauncherProbeTimeoutSeconds + $proofLogonProbeTimeoutSeconds +
     [Math]::Ceiling(($proofArmedDriversMilliseconds + $proofDriverSchedulerAllowanceMilliseconds) / 1000)
 

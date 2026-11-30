@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory)] [ValidateSet('register', 'disable', 'remove', 'suspend', 'resume')] [string] $Action,
+    [Parameter(Mandatory)] [ValidateSet('register', 'disable', 'remove', 'suspend', 'resume', 'observe-limited-stop', 'observe-instance', 'stop-instance')] [string] $Action,
     [Parameter(Mandatory)] [string] $Root,
     [int] $RestartPid,
     [switch] $WaitForHelperExit
@@ -15,6 +15,134 @@ $id = [IO.File]::ReadAllText((Join-Path $Root 'fixture.id'))
 if ($id -cnotmatch '^[a-f0-9]{32}$' -or
     [IO.Path]::GetFileName($Root) -cne "traycer-win-restore-$id") {
     throw 'The disposable scheduler fixture path is invalid.'
+}
+if ($Action -in @('observe-limited-stop', 'observe-instance', 'stop-instance')) {
+    $taskName = "Host-Dev-Restoreproof-$id"
+    $taskFolder = '\Traycer'
+    $taskPath = '\Traycer\'
+    $capturedPath = Join-Path $Root 'captured-instance.json'
+    if (-not [IO.File]::Exists($capturedPath)) {
+        throw 'The captured disposable task instance is missing.'
+    }
+    $captured = [IO.File]::ReadAllText($capturedPath) | ConvertFrom-Json
+    try {
+        $expectedGuid = [Guid]::ParseExact([string]$captured.guid, 'B')
+    } catch {
+        throw 'The captured disposable task instance is invalid.'
+    }
+    if ($Action -eq 'stop-instance') {
+        $scheduler = New-Object -ComObject 'Schedule.Service'
+        $scheduler.Connect()
+        $registered = $scheduler.GetFolder($taskFolder).GetTask($taskName)
+        $instances = $registered.GetInstances(0)
+        $matching = @()
+        for ($index = 1; $index -le $instances.Count; $index++) {
+            $instance = $instances.Item($index)
+            if ([Guid]::Parse($instance.InstanceGuid) -eq $expectedGuid) {
+                $matching += $instance
+            }
+        }
+        if ($instances.Count -ne 1 -or $matching.Count -ne 1) {
+            throw 'The captured task instance is no longer the one running instance.'
+        }
+        $matching[0].Stop()
+        [Console]::Out.Write('stopped')
+        return
+    }
+    if ($Action -eq 'observe-instance') {
+        if (-not ('ProofTokenElevation' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+public static class ProofTokenElevation {
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(IntPtr token, int informationClass,
+        out int information, int informationLength, out int returnLength);
+    public static int GetType(IntPtr token) {
+        int value, returned;
+        if (!GetTokenInformation(token, 18, out value, sizeof(int), out returned))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        return value;
+    }
+}
+'@
+        }
+        $result = @{
+            tokenLimited = $false
+            taskRunning = $false
+            instanceVisible = $false
+            stopAttempted = $false
+            stopAllowed = $false
+        }
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $result.tokenLimited = ([ProofTokenElevation]::GetType($identity.Token) -eq 3)
+        $scheduler = New-Object -ComObject 'Schedule.Service'
+        $scheduler.Connect()
+        $registered = $scheduler.GetFolder($taskFolder).GetTask($taskName)
+        $result.taskRunning = ($registered.State -eq 4)
+        $instances = $registered.GetInstances(0)
+        $matching = @()
+        for ($index = 1; $index -le $instances.Count; $index++) {
+            $instance = $instances.Item($index)
+            if ([Guid]::Parse($instance.InstanceGuid) -eq $expectedGuid) {
+                $matching += $instance
+            }
+        }
+        $result.instanceVisible = ($instances.Count -eq 1 -and $matching.Count -eq 1)
+        if ($result.tokenLimited -and $result.taskRunning -and $result.instanceVisible) {
+            $result.stopAttempted = $true
+            try {
+                $matching[0].Stop()
+                $result.stopAllowed = $true
+            } catch {
+                $errorCode = $_.Exception
+                if ($errorCode.InnerException) { $errorCode = $errorCode.InnerException }
+                if ($errorCode.HResult -notin @([int]0x80070005, [int]0x8004130B)) {
+                    throw
+                }
+            }
+        }
+        $resultPath = Join-Path $Root 'limited-observer-result.json'
+        $temporary = "$resultPath.tmp"
+        [IO.File]::WriteAllText($temporary, (ConvertTo-Json -InputObject $result -Compress), [Text.UTF8Encoding]::new($false))
+        [IO.File]::Move($temporary, $resultPath)
+        return
+    }
+    $observerName = "Restoreproof-Limited-$id"
+    $observerDescription = "Traycer restoreproof limited observer $id"
+    $principalName = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $scriptLiteral = "'" + $PSCommandPath.Replace("'", "''") + "'"
+    $rootLiteral = "'" + $Root.Replace("'", "''") + "'"
+    $observerScript = "& $scriptLiteral -Action observe-instance -Root $rootLiteral"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($observerScript))
+    $powerShell = Join-Path $PSHOME 'powershell.exe'
+    $observerAction = New-ScheduledTaskAction -Execute $powerShell -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
+    $observerTrigger = New-ScheduledTaskTrigger -AtLogOn -User $principalName
+    $observerPrincipal = New-ScheduledTaskPrincipal -UserId $principalName -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskPath $taskPath -TaskName $observerName -Description $observerDescription -Action $observerAction -Trigger $observerTrigger -Principal $observerPrincipal | Out-Null
+    try {
+        $observer = Get-ScheduledTask -TaskPath $taskPath -TaskName $observerName
+        if ($observer.Description -cne $observerDescription -or
+            $observer.Principal.LogonType -ne 'Interactive' -or
+            $observer.Principal.RunLevel -ne 'Limited') {
+            throw 'The limited observer task principal was not retained.'
+        }
+        Start-ScheduledTask -TaskPath $taskPath -TaskName $observerName
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $resultPath = Join-Path $Root 'limited-observer-result.json'
+        while (-not [IO.File]::Exists($resultPath) -and $clock.Elapsed.TotalSeconds -lt 20) {
+            Start-Sleep -Milliseconds 50
+        }
+        if (-not [IO.File]::Exists($resultPath)) {
+            throw 'The limited observer did not report its result.'
+        }
+        [Console]::Out.Write([IO.File]::ReadAllText($resultPath))
+    } finally {
+        try { Stop-ScheduledTask -TaskPath $taskPath -TaskName $observerName -ErrorAction SilentlyContinue } catch { }
+        Unregister-ScheduledTask -TaskPath $taskPath -TaskName $observerName -Confirm:$false -ErrorAction SilentlyContinue
+    }
+    return
 }
 if ($Action -in @('suspend', 'resume')) {
     if ($RestartPid -le 0) { throw 'A disposable restart process is required.' }

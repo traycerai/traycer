@@ -36,6 +36,11 @@ writeFileSync(`${record}.tmp`, JSON.stringify(processIdentity), { flag: "wx" });
 renameSync(`${record}.tmp`, record);
 
 const server = createServer((request, response) => {
+  if (request.method === "POST" && request.url === "/proof-stop") {
+    response.writeHead(202, { Connection: "close" }).end();
+    server.close(() => process.exit(0));
+    return;
+  }
   if (request.url !== "/activity") {
     response.writeHead(404).end();
     return;
