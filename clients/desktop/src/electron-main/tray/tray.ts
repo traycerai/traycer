@@ -348,6 +348,19 @@ export class DesktopTrayController {
   }
 
   setEpics(epics: readonly DesktopTrayEpic[]): void {
+    if (
+      epics.length === this.epics.length &&
+      epics.every((epic, index) => {
+        const previous = this.epics[index];
+        return (
+          previous?.epicId === epic.epicId &&
+          previous.title === epic.title &&
+          previous.subtitle === epic.subtitle
+        );
+      })
+    ) {
+      return;
+    }
     this.epics = epics;
     this.rebuildMenu();
   }
@@ -358,6 +371,17 @@ export class DesktopTrayController {
   }
 
   setPresentation(presentation: DesktopTrayPresentation): void {
+    const previous = this.presentation;
+    if (
+      previous.authStatus === presentation.authStatus &&
+      previous.account?.name === presentation.account?.name &&
+      previous.account?.email === presentation.account?.email &&
+      previous.canCheckForUpdates === presentation.canCheckForUpdates &&
+      previous.hostUpdateAvailableVersion ===
+        presentation.hostUpdateAvailableVersion
+    ) {
+      return;
+    }
     this.presentation = presentation;
     this.rebuildMenu();
   }
