@@ -80,6 +80,7 @@ export async function rememberTeardownSuccessor(
 export async function exactTeardownProcess(
   published: PublishedProcess,
   probe: ProbeProcessExited,
+  unconfirmed: () => Error,
 ): Promise<HostTeardownProcess | null> {
   if (isProcessStartIdentity(published.startIdentity)) {
     return { pid: published.pid, startIdentity: published.startIdentity };
@@ -90,19 +91,20 @@ export async function exactTeardownProcess(
   ) {
     return null;
   }
-  throw incompleteTeardownEvidence();
+  throw unconfirmed();
 }
 
 export async function requireRecordedTeardownExit(
   retained: readonly HostTeardownProcess[],
   probe: ProbeProcessExited,
+  unconfirmed: () => Error,
 ): Promise<void> {
   for (const process of retained) {
     if (
       (await observePublishedProcess(probe, process, () => undefined)) !==
       "gone"
     ) {
-      throw incompleteTeardownEvidence();
+      throw unconfirmed();
     }
   }
 }

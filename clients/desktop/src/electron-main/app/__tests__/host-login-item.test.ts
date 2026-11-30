@@ -1105,7 +1105,7 @@ describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (
     getLoginItemSettings.mockReturnValue({ status: "not-registered" });
 
     await expect(
-      unregisterHostLoginItemGuarded(async () => true),
+      unregisterHostLoginItemGuarded(async () => true, true),
     ).resolves.toBe(true);
 
     expect(existsSync(legacyCliManifestPath())).toBe(false);
@@ -1143,7 +1143,7 @@ describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (
     // which lands inside `removeCliLabelManifest`'s own `mutationAllowed`
     // check, since the manifest is present and readable.
     await expect(
-      unregisterHostLoginItemGuarded(countingRevalidator(4)),
+      unregisterHostLoginItemGuarded(countingRevalidator(4), true),
     ).resolves.toBe(false);
 
     // The earlier edges already ran (this is authority lost MID-teardown,
@@ -1171,7 +1171,7 @@ describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (
           .mockReturnValueOnce({ status: "not-registered" });
 
         await expect(
-          unregisterHostLoginItemGuarded(async () => true),
+          unregisterHostLoginItemGuarded(async () => true, true),
         ).resolves.toBe(false);
       } finally {
         chmodSync(agentsDir, 0o755);
@@ -1203,7 +1203,7 @@ describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (
           .mockReturnValueOnce({ status: "not-registered" });
 
         await expect(
-          unregisterHostLoginItemGuarded(async () => true),
+          unregisterHostLoginItemGuarded(async () => true, true),
         ).resolves.toBe(false);
         expect(setLoginItemSettings).not.toHaveBeenCalled();
       } finally {
@@ -1224,7 +1224,7 @@ describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (
       .mockReturnValueOnce({ status: "not-registered" });
 
     await expect(
-      unregisterHostLoginItemGuarded(async () => true),
+      unregisterHostLoginItemGuarded(async () => true, true),
     ).resolves.toBe(false);
 
     expect(existsSync(legacyCliManifestPath())).toBe(true);
@@ -1235,7 +1235,7 @@ describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (
     getLoginItemSettings.mockReturnValue({ status: "not-registered" });
 
     await expect(
-      unregisterHostLoginItemGuarded(async () => true),
+      unregisterHostLoginItemGuarded(async () => true, true),
     ).resolves.toBe(true);
 
     expect(existsSync(legacyCliManifestPath())).toBe(false);
@@ -1257,7 +1257,7 @@ describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (
     });
 
     await expect(
-      unregisterHostLoginItemGuarded(async () => true),
+      unregisterHostLoginItemGuarded(async () => true, true),
     ).resolves.toBe(false);
 
     // Only the one throwing call - the primary clear's failure short-
@@ -1278,7 +1278,7 @@ describe("unregisterHostLoginItemGuarded - CLI LaunchAgent manifest retirement (
       });
 
     await expect(
-      unregisterHostLoginItemGuarded(async () => true),
+      unregisterHostLoginItemGuarded(async () => true, true),
     ).resolves.toBe(false);
 
     expect(setLoginItemSettings).toHaveBeenCalledTimes(2);
@@ -2795,7 +2795,7 @@ describe("unregisterHostLoginItemGuarded - removable-state entry guard", () => {
       .mockReturnValueOnce({ status: "requires-approval" });
 
     await expect(
-      unregisterHostLoginItemGuarded(async () => true),
+      unregisterHostLoginItemGuarded(async () => true, true),
     ).resolves.toBe(true);
 
     // Not merely "returned true": the SMAppService record was actually cleared.
@@ -2809,7 +2809,7 @@ describe("unregisterHostLoginItemGuarded - removable-state entry guard", () => {
       .mockReturnValueOnce({ status: "requires-approval" }); // snapshot: legacy
 
     await expect(
-      unregisterHostLoginItemGuarded(async () => true),
+      unregisterHostLoginItemGuarded(async () => true, true),
     ).resolves.toBe(true);
     expect(setLoginItemSettings).toHaveBeenCalled();
   });
@@ -2827,7 +2827,7 @@ describe("unregisterHostLoginItemGuarded - removable-state entry guard", () => {
       .mockReturnValueOnce({ status: "not-found" });
 
     await expect(
-      unregisterHostLoginItemGuarded(async () => true),
+      unregisterHostLoginItemGuarded(async () => true, true),
     ).resolves.toBe(true);
     // Only the legacy label's clear ran — the primary leg has nothing to
     // clear under `not-found` and is skipped, not attempted-and-ignored.
@@ -2847,7 +2847,7 @@ describe("unregisterHostLoginItemGuarded - removable-state entry guard", () => {
         .mockReturnValue({ status: finalStatus });
 
       await expect(
-        unregisterHostLoginItemGuarded(async () => true),
+        unregisterHostLoginItemGuarded(async () => true, true),
       ).resolves.toBe(false);
       expect(setLoginItemSettings).toHaveBeenCalledTimes(2);
     },
@@ -3088,7 +3088,7 @@ describe("registerHostLoginItem / unregisterHostLoginItemGuarded - launchctl boo
       .mockReturnValueOnce({ status: "not-registered" }); // snapshot: legacy
 
     await expect(
-      unregisterHostLoginItemGuarded(async () => true),
+      unregisterHostLoginItemGuarded(async () => true, true),
     ).resolves.toBe(false);
     // A TEARDOWN must not report success over an unproven bootout: the
     // primary bootout's failure short-circuits before either SMAppService
@@ -3108,13 +3108,26 @@ describe("registerHostLoginItem / unregisterHostLoginItemGuarded - launchctl boo
       .mockReturnValueOnce({ status: "not-registered" }); // snapshot: legacy
 
     await expect(
-      unregisterHostLoginItemGuarded(async () => true),
+      unregisterHostLoginItemGuarded(async () => true, true),
     ).resolves.toBe(false);
     // The legacy bootout's failure short-circuits before either
     // SMAppService clear runs.
     expect(setLoginItemSettings).not.toHaveBeenCalled();
     // Both bootouts ran: primary succeeded, legacy failed.
     expect(spawnStub).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the released unregister result when no waiting update needs registration proof", async () => {
+    const spawnStub = scriptBootoutExits([3, 3]);
+    const readJob = vi.fn(async () => agentJobLoadedPrintResult());
+    overrideAgentPrintRunnerForTests(readJob);
+    getLoginItemSettings.mockReturnValue({ status: "not-registered" });
+
+    await expect(
+      unregisterHostLoginItemGuarded(async () => true, false),
+    ).resolves.toBe(true);
+    expect(spawnStub).toHaveBeenCalledTimes(2);
+    expect(readJob).not.toHaveBeenCalled();
   });
 
   it("refuses completion when final launchd evidence shows the legacy job still loaded", async () => {
@@ -3128,7 +3141,7 @@ describe("registerHostLoginItem / unregisterHostLoginItemGuarded - launchctl boo
     overrideAgentPrintRunnerForTests(readJob);
 
     await expect(
-      unregisterHostLoginItemGuarded(async () => true),
+      unregisterHostLoginItemGuarded(async () => true, true),
     ).resolves.toBe(false);
     expect(spawnStub).toHaveBeenCalledTimes(2);
     expect(

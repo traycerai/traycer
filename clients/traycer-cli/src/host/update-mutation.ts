@@ -61,7 +61,10 @@ import {
   type WindowsServiceController,
 } from "../service/platforms/windows";
 import { WINDOWS_RESTORE_UNCONFIRMED } from "../service/windows-task-restoration";
-import { linuxServiceTeardownSettled } from "../service/platforms/linux";
+import {
+  linuxPlainStopFailure,
+  linuxServiceTeardownSettled,
+} from "../service/platforms/linux";
 import { macosServiceTeardownSettled } from "../service/platforms/macos";
 import {
   getPublishedProcessIdentityVerdict,
@@ -81,12 +84,7 @@ import {
   rememberTeardownSuccessor,
   requireRecordedTeardownExit,
 } from "./teardown-process-evidence";
-import {
-  isStopIntentFresh,
-  readStopIntent,
-  writeStopIntent,
-} from "./stop-intent";
-import { assertNotInsideHostUnit } from "./cgroup-relocation";
+import { isStopIntentFresh, readStopIntent } from "./stop-intent";
 import type { ForegroundHostRun } from "./foreground-host-run";
 import { readSupervisorRecord } from "./lifecycle-files";
 import type { Environment } from "../runner/environment";
@@ -297,7 +295,15 @@ async function captureParkFence(
   ) {
     return null;
   }
-  if (state.kind !== "valid") throw parkFenceIncomplete(false);
+  if (state.kind !== "valid") {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+      message:
+        "host update attempt state cannot be verified; refusing a competing mutation",
+      details: { reason: options.reason, recordKind: state.kind },
+      exitCode: 1,
+    });
+  }
   const expected = attemptIdentityOf(state.value);
   return {
     refuseUnguardedStop: () =>
@@ -358,20 +364,6 @@ async function verifyTeardownPublication(
   }
 }
 
-async function waitForAddressedProcess(
-  pid: number,
-  startIdentity: string | null,
-): Promise<boolean> {
-  return (
-    (await waitForPublishedProcessExit(
-      getPublishedProcessIdentityVerdict,
-      { pid, startIdentity },
-      () => reportBoundedWait("waiting for the host service to stop"),
-      () => undefined,
-    )) === "gone"
-  );
-}
-
 /** A successful stop must fence older continuations before its lock releases. */
 export async function withParkPreservingServiceTeardown(
   capability: UpdateMutationCapability,
@@ -388,27 +380,17 @@ export async function withParkPreservingServiceTeardown(
     options,
     operation === "stop",
   );
+  if (busyGate === "if-idle") await assertHostIdleForStop(label.environment);
+  if (completeParkFence === null) return teardown();
+
   const verify = (): Promise<void> =>
     requireCliUpdateMutationCapability(capability, options);
   const hostHome = capability.hostHomeDir;
   try {
-    const prior = await readHostTeardownProcesses(hostHome).catch(
-      (cause: unknown) => {
-        if (
-          completeParkFence === null &&
-          cause instanceof HostTeardownProcessEvidenceError
-        )
-          return null;
-        throw cause;
-      },
-    );
-    if (busyGate === "if-idle") await assertHostIdleForStop(label.environment);
-    if (completeParkFence === null && (prior === null || prior.length === 0))
-      return teardown();
-
+    await readHostTeardownProcesses(hostHome);
     const before = await readHostPidMetadataEvidence(label.environment);
     const supervisor = await readSupervisorRecord(label.environment);
-    const guarded = completeParkFence !== null && operation === "stop";
+    const guarded = operation === "stop";
     if (
       guarded &&
       (before.kind !== "read" || before.metadata.processStartIdentity === null)
@@ -432,6 +414,7 @@ export async function withParkPreservingServiceTeardown(
           startIdentity: before.metadata.processStartIdentity,
         },
         getPublishedProcessIdentityVerdict,
+        incompleteTeardownEvidence,
       );
       if (exact !== null) addressed.push(exact);
     }
@@ -442,6 +425,7 @@ export async function withParkPreservingServiceTeardown(
       const exact = await exactTeardownProcess(
         supervisor.record,
         getPublishedProcessIdentityVerdict,
+        incompleteTeardownEvidence,
       );
       if (exact !== null) addressed.push(exact);
     }
@@ -462,26 +446,30 @@ export async function withParkPreservingServiceTeardown(
       );
     } else {
       await apply();
-      if (force && process.platform === "darwin" && before.kind === "absent") {
-        // The normal macOS Force actuator only knows pid.json. The exact
-        // receipt supplies its missing target on this unparked retry.
-        await assertNotInsideHostUnit();
-        await verify();
-        if ((await writeStopIntent(label.environment, "stop")) === null) {
-          throw serviceTeardownIncomplete(label);
-        }
-      } else {
-        await teardown();
-      }
-      if (force) {
-        await forceStopRecordedTeardownProcesses(capability, options, retained);
-      }
+      await teardown();
     }
     // A removed pid.json does not settle a previous or this invocation's stop.
-    for (const process of addressed) {
-      if (
-        !(await waitForAddressedProcess(process.pid, process.startIdentity))
-      ) {
+    for (const addressedProcess of addressed) {
+      const exit = await waitForPublishedProcessExit(
+        getPublishedProcessIdentityVerdict,
+        addressedProcess,
+        () => reportBoundedWait("waiting for the host service to stop"),
+        () => undefined,
+      );
+      if (exit !== "gone") {
+        if (
+          process.platform === "linux" &&
+          operation === "stop" &&
+          !force &&
+          exit === "live" &&
+          before.kind === "read" &&
+          before.metadata.pid === addressedProcess.pid
+        ) {
+          throw linuxPlainStopFailure(label, "stop", {
+            kind: "running",
+            pid: addressedProcess.pid,
+          });
+        }
         throw serviceTeardownIncomplete(label);
       }
     }
@@ -495,6 +483,7 @@ export async function withParkPreservingServiceTeardown(
           ),
       ),
       getPublishedProcessIdentityVerdict,
+      incompleteTeardownEvidence,
     );
     if (!(await serviceTeardownSettled(label, operation))) {
       throw serviceTeardownIncomplete(label);
@@ -540,11 +529,7 @@ export async function withParkPreservingServiceTeardown(
         verify,
         () => serviceTeardownIncomplete(label),
       );
-    if (completeParkFence !== null) {
-      await completeParkFence.advance(verifyPublication);
-    } else {
-      await verifyPublication();
-    }
+    await completeParkFence.advance(verifyPublication);
     await clearHostTeardownProcesses(hostHome, retained, verify);
   } catch (cause) {
     if (cause instanceof HostTeardownProcessEvidenceError) {
@@ -1086,22 +1071,10 @@ export function createLifecycleTeardownPlatform(): LifecycleTeardownPlatform {
             onGuardedStop,
             stopAndFinish,
           ) => {
-            const prior = await readHostTeardownProcesses(hostHome).catch(
-              (cause: unknown) => {
-                if (
-                  finish === null &&
-                  cause instanceof HostTeardownProcessEvidenceError
-                )
-                  return null;
-                throw cause;
-              },
-            );
-            if (finish === null && (prior === null || prior.length === 0)) {
-              return stopAndFinish(async () => {});
-            }
+            if (finish === null) return stopAndFinish(async () => {});
+            await readHostTeardownProcesses(hostHome);
             const before = await readHostPidMetadataEvidence(environment);
             if (
-              finish !== null &&
               !endedAfterGuardedStop &&
               (before.kind !== "read" ||
                 before.metadata.processStartIdentity === null)
@@ -1122,6 +1095,7 @@ export function createLifecycleTeardownPlatform(): LifecycleTeardownPlatform {
                   startIdentity: before.metadata.processStartIdentity,
                 },
                 getPublishedProcessIdentityVerdict,
+                incompleteTeardownEvidence,
               );
               if (exact !== null) addressed.push(exact);
             }
@@ -1136,6 +1110,7 @@ export function createLifecycleTeardownPlatform(): LifecycleTeardownPlatform {
                   startIdentity: readProcessStartIdentity(child.pid),
                 },
                 getPublishedProcessIdentityVerdict,
+                incompleteTeardownEvidence,
               );
               if (exact !== null) addressed.push(exact);
             }
@@ -1165,6 +1140,7 @@ export function createLifecycleTeardownPlatform(): LifecycleTeardownPlatform {
               await requireRecordedTeardownExit(
                 retained,
                 getPublishedProcessIdentityVerdict,
+                incompleteTeardownEvidence,
               );
               const after = await readHostPidMetadataEvidence(environment);
               if (after.kind === "unreadable")
@@ -1199,18 +1175,10 @@ export function createLifecycleTeardownPlatform(): LifecycleTeardownPlatform {
                   verify,
                   incompleteTeardownEvidence,
                 );
-              if (finish !== null) {
-                await finish.advance(verifyPublication);
-              } else {
-                await verifyPublication();
-              }
+              await finish.advance(verifyPublication);
               await clearHostTeardownProcesses(hostHome, retained, verify);
             };
-            if (
-              finish !== null &&
-              !endedAfterGuardedStop &&
-              before.kind === "read"
-            ) {
+            if (!endedAfterGuardedStop && before.kind === "read") {
               return withGuardedHostStop(
                 environment,
                 before.metadata,

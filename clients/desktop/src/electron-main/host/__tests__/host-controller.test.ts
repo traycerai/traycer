@@ -7486,7 +7486,7 @@ describe("parked update teardown fences", () => {
     expect(await parkedSequence()).toBe(9);
   });
 
-  it("leaves an unreadable receipt alone when Disable has no park to preserve", async () => {
+  it("keeps the released native Disable result without a waiting update", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     vi.mocked(unregisterHostLoginItemGuarded).mockImplementation((guard) =>
       guard(),
@@ -7494,8 +7494,9 @@ describe("parked update teardown fences", () => {
     const { rootDir } = getHostFsLayout("production");
     mkdirSync(rootDir, { recursive: true });
     const receiptPath = join(rootDir, "teardown-processes.json");
-    const unsupported = '{"v":2,"processes":[]}';
-    writeFileSync(receiptPath, unsupported);
+    const retained =
+      '{"v":1,"processes":[{"pid":12345,"startIdentity":"linux:boot-a 4242"}]}';
+    writeFileSync(receiptPath, retained);
 
     await expect(
       newController("production").deregisterService(),
@@ -7503,8 +7504,11 @@ describe("parked update teardown fences", () => {
       kind: "ok",
       value: { registered: false },
     });
-    expect(unregisterHostLoginItemGuarded).toHaveBeenCalledOnce();
-    expect(readFileSync(receiptPath, "utf8")).toBe(unsupported);
+    expect(unregisterHostLoginItemGuarded).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Function),
+      false,
+    );
+    expect(readFileSync(receiptPath, "utf8")).toBe(retained);
   });
 
   it("Disable waits for the exact published host to exit, then advances the park before success", async () => {

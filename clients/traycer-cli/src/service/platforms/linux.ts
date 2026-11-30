@@ -655,6 +655,24 @@ async function confirmPlainStop(
     : { kind: "running", pid: after.metadata.pid };
 }
 
+/** The plain-stop refusal is shared by the adapter and the park's exit check. */
+export function linuxPlainStopFailure(
+  label: ServiceLabel,
+  operation: "stop" | "restart",
+  confirmed: Exclude<PlainStopConfirmation, { readonly kind: "stopped" }>,
+): Error {
+  const pid = confirmed.kind === "running" ? confirmed.pid : null;
+  return cliError({
+    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    message:
+      pid === null
+        ? `host ${operation}: could not confirm the host stopped, because its pid record is unreadable. Run 'traycer host status' to check, or re-run with --force to stop it anyway (running terminal sessions and in-flight agent work will be killed).`
+        : `host ${operation}: the host (pid=${pid}) is still running after the stop request; stop did not take effect. Re-run with --force to stop it anyway (running terminal sessions and in-flight agent work will be killed).`,
+    details: { unit: unitName(label), pid },
+    exitCode: 1,
+  });
+}
+
 async function stopService(
   label: ServiceLabel,
   run: ProcessRunner,
@@ -699,21 +717,8 @@ async function stopService(
     // `TimeoutStopSec` kill has landed on a unit-managed host), and if it is
     // still there, say so and name the one stop that ends it.
     const confirmed = await confirmPlainStop(before, label.environment);
-    if (confirmed.kind === "running") {
-      throw cliError({
-        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-        message: `host ${operation}: the host (pid=${confirmed.pid}) is still running after the stop request; stop did not take effect. Re-run with --force to stop it anyway (running terminal sessions and in-flight agent work will be killed).`,
-        details: { unit: unitName(label), pid: confirmed.pid },
-        exitCode: 1,
-      });
-    }
-    if (confirmed.kind === "unconfirmed") {
-      throw cliError({
-        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-        message: `host ${operation}: could not confirm the host stopped, because its pid record is unreadable. Run 'traycer host status' to check, or re-run with --force to stop it anyway (running terminal sessions and in-flight agent work will be killed).`,
-        details: { unit: unitName(label), pid: null },
-        exitCode: 1,
-      });
+    if (confirmed.kind !== "stopped") {
+      throw linuxPlainStopFailure(label, operation, confirmed);
     }
     return;
   }

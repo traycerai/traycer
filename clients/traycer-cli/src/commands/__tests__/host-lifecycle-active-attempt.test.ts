@@ -961,50 +961,59 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
     },
   );
 
-  it("leaves the parked attempt and installed bytes unchanged when Disable returns with its host alive", async () => {
-    useLinuxPlatform();
-    const install = await seedInstall();
-    const beforeBytes = await seedAttempt("waiting-for-work", install);
-    const originalExecutable = readFileSync(install.executablePath, "utf8");
-    publishPidMetadata({});
-    state.trackPublishedExit = true;
-    state.publishedPid = PUBLISHED_PID;
-    state.publishedStartIdentity = PUBLISHED_START_IDENTITY;
-    const firstProbe = Promise.withResolvers<void>();
-    state.afterTeardownProbe = () => firstProbe.resolve();
-    vi.useFakeTimers({
-      toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
-    });
+  it.each([
+    [
+      "stop",
+      `host stop: the host (pid=${PUBLISHED_PID}) is still running after the stop request; stop did not take effect. Re-run with --force to stop it anyway (running terminal sessions and in-flight agent work will be killed).`,
+    ],
+    ["disable", "Could not confirm that the host stopped. Retry the command."],
+  ] as const)(
+    "keeps the waiting update and installed bytes intact when %s leaves the host alive",
+    async (routeName, message) => {
+      useLinuxPlatform();
+      const install = await seedInstall();
+      const beforeBytes = await seedAttempt("waiting-for-work", install);
+      const originalExecutable = readFileSync(install.executablePath, "utf8");
+      publishPidMetadata({});
+      state.trackPublishedExit = true;
+      state.publishedPid = PUBLISHED_PID;
+      state.publishedStartIdentity = PUBLISHED_START_IDENTITY;
+      const firstProbe = Promise.withResolvers<void>();
+      state.afterTeardownProbe = () => firstProbe.resolve();
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+      });
 
-    const disable = (await cliRoutes()).find(
-      (route) => route.name === "disable",
-    );
-    if (disable === undefined) throw new Error("service disable route missing");
-    const outcome = disable.run().then(
-      (value) => ({ kind: "resolved" as const, value }),
-      (error: unknown) => ({ kind: "rejected" as const, error }),
-    );
-    await firstProbe.promise;
-    expect(state.processExited).toBe(false);
-    expect(state.actuatorCalls).toEqual(["uninstall"]);
+      const route = await cliRoute(routeName);
+      if (routeName === "stop") state.hostStopHandshake = "emulate";
+      const outcome = route.run().then(
+        (value) => ({ kind: "resolved" as const, value }),
+        (error: unknown) => ({ kind: "rejected" as const, error }),
+      );
+      await firstProbe.promise;
+      expect(state.processExited).toBe(false);
+      expect(state.actuatorCalls).toEqual([route.actuator]);
 
-    await vi.advanceTimersByTimeAsync(HOST_EXIT_WAIT_MS);
-    const result = await outcome;
+      await vi.advanceTimersByTimeAsync(HOST_EXIT_WAIT_MS);
+      const result = await outcome;
 
-    expect(result.kind).toBe("rejected");
-    if (result.kind !== "rejected") {
-      throw new Error("disable unexpectedly accepted a live published host");
-    }
-    expect(result.error).toMatchObject({
-      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    });
-    expect(recordBytes()).toBe(beforeBytes);
-    expect(readFileSync(install.executablePath, "utf8")).toBe(
-      originalExecutable,
-    );
-    expect(state.actuatorCalls).toEqual(["uninstall"]);
-    expect(state.linuxTeardownSettled).not.toHaveBeenCalled();
-  });
+      expect(result.kind).toBe("rejected");
+      if (result.kind !== "rejected") {
+        throw new Error("stop unexpectedly accepted a live published host");
+      }
+      expect(result.error).toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        message,
+        exitCode: 1,
+      });
+      expect(recordBytes()).toBe(beforeBytes);
+      expect(readFileSync(install.executablePath, "utf8")).toBe(
+        originalExecutable,
+      );
+      expect(state.actuatorCalls).toEqual([route.actuator]);
+      expect(state.linuxTeardownSettled).not.toHaveBeenCalled();
+    },
+  );
 
   it("advances a parked attempt when Disable finds no published host process", async () => {
     useLinuxPlatform();
@@ -1032,26 +1041,50 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
     });
   });
 
-  it.each(["stop", "disable"] as const)(
-    "keeps the legacy %s route working when no durable update attempt exists",
-    async (routeName) => {
+  it.each([
+    ["stop", "requested stop for service 'ai.traycer.host'"],
+    ["force-stop", "force-stopped service 'ai.traycer.host'"],
+    ["if-idle-stop", "requested stop for service 'ai.traycer.host'"],
+    ["disable", "service 'ai.traycer.host' deregistered"],
+  ] as const)(
+    "keeps the released %s result without a waiting update, even with earlier stop evidence",
+    async (routeName, human) => {
       useLinuxPlatform();
       await seedInstall();
-      const route = (await cliRoutes()).find(
-        (candidate) => candidate.name === routeName,
-      );
-      if (route === undefined) throw new Error(`${routeName} route missing`);
+      const retained = writeTeardownProcesses([RETAINED_PROCESS]);
+      state.trackPublishedExit = true;
+      setProcessVerdict(RETAINED_PROCESS, "current");
+      const route = await cliRoute(routeName);
 
-      await route.run();
-
+      await expect(route.run()).resolves.toMatchObject({ human, exitCode: 0 });
       expect(state.actuatorCalls).toEqual([route.actuator]);
       expect(state.publishedProcessChecks).toEqual([]);
       expect(state.linuxTeardownSettled).not.toHaveBeenCalled();
-      expect(await readUpdateAttemptRecord(hostHomeDir("production"))).toEqual({
-        kind: "absent",
-      });
+      expect(teardownProcessesBytes()).toBe(retained);
     },
   );
+
+  it("keeps the released Remove refusal for a surviving host without a waiting update", async () => {
+    useLinuxPlatform();
+    const install = await seedInstall();
+    const retained = writeTeardownProcesses([RETAINED_PROCESS]);
+    state.onUninstall = () => publishPidMetadata({});
+    state.trackPublishedExit = true;
+    setProcessVerdict(
+      { pid: PUBLISHED_PID, startIdentity: PUBLISHED_START_IDENTITY },
+      "current",
+    );
+
+    await expect(runFullHostRemove()).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+      message:
+        "host uninstall: the host did not stop, so its install was kept. If it is not responding, run 'traycer host uninstall --all --force' to stop it and remove the install (running terminal sessions and in-flight agent work will be killed).",
+      exitCode: 1,
+    });
+    expect(existsSync(install.executablePath)).toBe(true);
+    expect(teardownProcessesBytes()).toBe(retained);
+    expect(state.linuxTeardownSettled).not.toHaveBeenCalled();
+  });
 
   it.each([
     ["waiting-for-work", "waiting-for-work"],
@@ -1308,7 +1341,10 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
       setProcessVerdict(RETAINED_PROCESS, "current");
 
       await expect(runFullHostRemove()).rejects.toMatchObject({
-        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        message:
+          "host uninstall: the host did not stop, so its install was kept. If it is not responding, run 'traycer host uninstall --all --force' to stop it and remove the install (running terminal sessions and in-flight agent work will be killed).",
+        exitCode: 1,
       });
 
       expect(state.actuatorCalls).toEqual(["uninstall", "stop"]);
@@ -1351,7 +1387,8 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
       setProcessVerdict(RETAINED_PROCESS, "current");
 
       await expect(runFullHostRemove()).rejects.toMatchObject({
-        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        exitCode: 1,
       });
       expect(recordBytes()).toBe(parkBytes);
       expect(teardownProcessesBytes()).toBe(
@@ -1463,7 +1500,11 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
       settled.resolve(true);
 
       await expect(removing).rejects.toMatchObject({
-        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        code:
+          outcome === "successor saved"
+            ? CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING
+            : CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        exitCode: 1,
         ...(outcome !== "successor saved" && {
           message:
             "Traycer couldn't confirm an earlier host stop finished. Run 'traycer host restart', then try again.",
@@ -1506,7 +1547,8 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
       ).toEqual([RETAINED_PROCESS, SUCCESSOR_PROCESS]);
       rmSync(hostPidMetadataPath("production"));
       await expect(runFullHostRemove()).rejects.toMatchObject({
-        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+        exitCode: 1,
       });
       expect(existsSync(install.executablePath)).toBe(true);
       expect(recordBytes()).toBe(parkBytes);

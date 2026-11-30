@@ -1374,19 +1374,27 @@ describe.each(PACKAGED_MAC_TEARDOWN_ROUTES)(
       }
     });
 
-    it("admits a matching activation park, preserves its bytes, and orders full uninstall after unregister", async () => {
+    it("advances only the matching activation park sequence and orders full uninstall after unregister", async () => {
       usePackagedMacHost();
-      const expectedBytes = await seedTeardownAttempt(
+      const previousBytes = await seedTeardownAttempt(
         "matching-activation-park",
       );
+      const previous: unknown = JSON.parse(previousBytes);
+      if (previous === null || typeof previous !== "object") {
+        throw new Error("fixture update attempt is not a record");
+      }
+      const expected = { ...previous, sequence: 8 };
       const events: string[] = [];
-      vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(async () => {
-        events.push("unregister");
-        return true;
-      });
+      const attemptsAtUninstall: string[] = [];
+      vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(
+        async (revalidate, confirmRegistrationAbsent) => {
+          events.push("unregister");
+          return confirmRegistrationAbsent && (await revalidate());
+        },
+      );
       vi.mocked(streamBundledTraycerCliJson).mockImplementation(
         async (opts) => {
-          expect(teardownAttemptBytes()).toBe(expectedBytes);
+          attemptsAtUninstall.push(teardownAttemptBytes());
           events.push(opts.args.join(" "));
           return {
             data: { removedInstallDir: true, serviceUninstalled: true },
@@ -1406,8 +1414,12 @@ describe.each(PACKAGED_MAC_TEARDOWN_ROUTES)(
       expect(streamBundledTraycerCliJson).toHaveBeenCalledTimes(
         submitsFullUninstall ? 1 : 0,
       );
-      if (!submitsFullUninstall) {
-        expect(teardownAttemptBytes()).toBe(expectedBytes);
+      if (submitsFullUninstall) {
+        expect(
+          attemptsAtUninstall.map((bytes): unknown => JSON.parse(bytes)),
+        ).toEqual([expected]);
+      } else {
+        expect(JSON.parse(teardownAttemptBytes())).toEqual(expected);
       }
       if (routeName === "removeTraycer") {
         expect(await isHostRemovedByUser()).toBe(true);
@@ -1419,12 +1431,18 @@ describe.each(PACKAGED_MAC_TEARDOWN_ROUTES)(
 describe("packaged macOS registration over a durable update attempt", () => {
   it("completes the Disable → explicit Register pair over a matching activation park", async () => {
     usePackagedMacHost();
-    const expectedBytes = await seedTeardownAttempt("matching-activation-park");
+    const previousBytes = await seedTeardownAttempt("matching-activation-park");
+    const previous: unknown = JSON.parse(previousBytes);
+    if (previous === null || typeof previous !== "object") {
+      throw new Error("fixture update attempt is not a record");
+    }
     const events: string[] = [];
-    vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(async () => {
-      events.push("unregister");
-      return true;
-    });
+    vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(
+      async (revalidate, confirmRegistrationAbsent) => {
+        events.push("unregister");
+        return confirmRegistrationAbsent && (await revalidate());
+      },
+    );
     vi.mocked(registerHostLoginItem).mockImplementation(async () => {
       events.push("register");
       return "enabled";
@@ -1438,7 +1456,10 @@ describe("packaged macOS registration over a durable update attempt", () => {
     expect(enabled, JSON.stringify(enabled)).toMatchObject({ kind: "ok" });
     expect(events).toEqual(["unregister", "register"]);
     expect(waitForHostReady).toHaveBeenCalled();
-    expect(teardownAttemptBytes()).toBe(expectedBytes);
+    expect(JSON.parse(teardownAttemptBytes())).toEqual({
+      ...previous,
+      sequence: 8,
+    });
   });
 
   it.each(["active-applying", "mismatched-activation-park"] as const)(

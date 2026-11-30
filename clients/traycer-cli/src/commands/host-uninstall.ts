@@ -347,6 +347,25 @@ export async function runHostUninstallWithAttempt(
   }
 }
 
+function hostUninstallDidNotStop(
+  args: HostUninstallArgs,
+  ctx: RunHostUninstallContext,
+  liveness: LivenessObservation,
+  serviceUninstalled: boolean,
+): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+    message: `host uninstall: the host did not stop, so its install was kept. If it is not responding, run ${args.all ? "'traycer host uninstall --all --force'" : "'traycer host uninstall --force'"} to stop it and remove the install (running terminal sessions and in-flight agent work will be killed).`,
+    details: {
+      environment: ctx.environment,
+      hostStillRunning: liveness === "live" ? true : null,
+      removedInstallDir: false,
+      serviceDeregistrationRequested: serviceUninstalled,
+    },
+    exitCode: 1,
+  });
+}
+
 async function runHostUninstallWithActuators(
   args: HostUninstallArgs,
   ctx: RunHostUninstallContext,
@@ -371,48 +390,56 @@ async function runHostUninstallWithActuators(
   const published = entryRead.host;
   const receiptHome = receiptAuthority?.hostHome ?? null;
   let overPark = false;
+  const unconfirmedStop = (observed: LivenessObservation): Error =>
+    args.force
+      ? incompleteTeardownEvidence()
+      : hostUninstallDidNotStop(args, ctx, observed, serviceUninstalled);
   let retirement: {
     readonly home: string;
     readonly processes: readonly HostTeardownProcess[];
   } | null = null;
   if (receiptHome !== null) {
-    const prior = await readHostTeardownProcesses(receiptHome).catch(
-      (cause: unknown) => {
-        if (cause instanceof HostTeardownProcessEvidenceError) return null;
-        throw cause;
-      },
-    );
     const attempt = await readUpdateAttemptRecord(receiptHome);
     overPark = attempt.kind === "valid" && isParkedPhase(attempt.value.phase);
-    if (prior !== null && (prior.length > 0 || overPark)) {
-      if (!entryRead.answered) throw incompleteTeardownEvidence();
-      const supervisor = await readSupervisorRecordIn(receiptHome);
-      if (supervisor.kind === "invalid" || supervisor.kind === "unreadable") {
-        throw incompleteTeardownEvidence();
+    if (overPark) {
+      const prior = await readHostTeardownProcesses(receiptHome).catch(
+        (cause: unknown) => {
+          if (cause instanceof HostTeardownProcessEvidenceError) return null;
+          throw cause;
+        },
+      );
+      if (prior !== null) {
+        if (!entryRead.answered) throw unconfirmedStop("unknown");
+        const supervisor = await readSupervisorRecordIn(receiptHome);
+        if (supervisor.kind === "invalid" || supervisor.kind === "unreadable") {
+          throw unconfirmedStop("unknown");
+        }
+        const addressed: HostTeardownProcess[] = [];
+        if (published !== null) {
+          const exact = await exactTeardownProcess(
+            published,
+            deps.probeProcessExited,
+            () => unconfirmedStop("unknown"),
+          );
+          if (exact !== null) addressed.push(exact);
+        }
+        if (supervisor.kind === "valid") {
+          const exact = await exactTeardownProcess(
+            supervisor.record,
+            deps.probeProcessExited,
+            () => unconfirmedStop("unknown"),
+          );
+          if (exact !== null) addressed.push(exact);
+        }
+        retirement = {
+          home: receiptHome,
+          processes: await rememberHostTeardownProcesses(
+            receiptHome,
+            addressed,
+            actuators.verifyMutationCapability,
+          ),
+        };
       }
-      const addressed: HostTeardownProcess[] = [];
-      if (published !== null) {
-        const exact = await exactTeardownProcess(
-          published,
-          deps.probeProcessExited,
-        );
-        if (exact !== null) addressed.push(exact);
-      }
-      if (supervisor.kind === "valid") {
-        const exact = await exactTeardownProcess(
-          supervisor.record,
-          deps.probeProcessExited,
-        );
-        if (exact !== null) addressed.push(exact);
-      }
-      retirement = {
-        home: receiptHome,
-        processes: await rememberHostTeardownProcesses(
-          receiptHome,
-          addressed,
-          actuators.verifyMutationCapability,
-        ),
-      };
     }
   }
   let liveness: LivenessObservation = "unknown";
@@ -545,7 +572,7 @@ async function runHostUninstallWithActuators(
     liveness = successorRead.answered
       ? foldObservedLiveness(observed.values())
       : "unknown";
-    const guardedRemove = args.all && (overPark || retirement !== null);
+    const guardedRemove = args.all && overPark;
     if (
       (guardedRemove || retirement !== null) &&
       (!successorRead.answered ||
@@ -560,7 +587,7 @@ async function runHostUninstallWithActuators(
           actuators.verifyMutationCapability,
         );
       }
-      throw incompleteTeardownEvidence();
+      throw unconfirmedStop(liveness);
     }
     if (guardedRemove) {
       if (!(await serviceTeardownSettled(label, "disable"))) {
@@ -585,7 +612,7 @@ async function runHostUninstallWithActuators(
               actuators.verifyMutationCapability,
             );
           }
-          throw incompleteTeardownEvidence();
+          throw unconfirmedStop("unknown");
         }
       };
       registrationClear = true;
@@ -662,17 +689,7 @@ async function runHostUninstallWithActuators(
       ) {
         throw stopError;
       }
-      throw cliError({
-        code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
-        message: `host uninstall: the host did not stop, so its install was kept. If it is not responding, run ${args.all ? "'traycer host uninstall --all --force'" : "'traycer host uninstall --force'"} to stop it and remove the install (running terminal sessions and in-flight agent work will be killed).`,
-        details: {
-          environment: ctx.environment,
-          hostStillRunning: liveness === "live" ? true : null,
-          removedInstallDir: false,
-          serviceDeregistrationRequested: serviceUninstalled,
-        },
-        exitCode: 1,
-      });
+      throw hostUninstallDidNotStop(args, ctx, liveness, serviceUninstalled);
     }
   }
   // The boundary re-read, on BOTH paths now: `published` describes the child
@@ -692,6 +709,7 @@ async function runHostUninstallWithActuators(
     await requireRecordedTeardownExit(
       retirement.processes,
       deps.probeProcessExited,
+      () => unconfirmedStop("unknown"),
     );
   }
   const verifyRemoval = async (): Promise<void> => {

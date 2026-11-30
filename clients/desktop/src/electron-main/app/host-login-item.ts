@@ -1252,7 +1252,7 @@ async function clearPendingLoginItemRevision(
  */
 export function unregisterHostLoginItem(): Promise<void> {
   return withHostLoginItemRegistrationLock(async () => {
-    await unregisterHostLoginItemUnserialized(undefined);
+    await unregisterHostLoginItemUnserialized(undefined, false);
   });
 }
 
@@ -1264,14 +1264,19 @@ export function unregisterHostLoginItem(): Promise<void> {
  */
 export async function unregisterHostLoginItemGuarded(
   revalidateBeforeBootout: () => Promise<boolean>,
+  confirmRegistrationAbsent: boolean,
 ): Promise<boolean> {
   return withHostLoginItemRegistrationLock(async () => {
-    return unregisterHostLoginItemUnserialized(revalidateBeforeBootout);
+    return unregisterHostLoginItemUnserialized(
+      revalidateBeforeBootout,
+      confirmRegistrationAbsent,
+    );
   });
 }
 
 async function unregisterHostLoginItemUnserialized(
   revalidateBeforeMutation: (() => Promise<boolean>) | undefined,
+  confirmRegistrationAbsent: boolean,
 ): Promise<boolean> {
   const priorRegistration = await snapshotLoginItemRegistration();
   if (!(await canBeginRegistrationRemoval(priorRegistration))) {
@@ -1377,10 +1382,11 @@ async function unregisterHostLoginItemUnserialized(
     return false;
   }
   if (
-    (process.platform === "darwin" &&
+    confirmRegistrationAbsent &&
+    ((process.platform === "darwin" &&
       (await readHostLaunchdJobs()) !== "neither-loaded") ||
-    !hostLoginItemRegistrationAbsent(HOST_SERVICE_NAME) ||
-    !hostLoginItemRegistrationAbsent(LEGACY_HOST_SERVICE_NAME)
+      !hostLoginItemRegistrationAbsent(HOST_SERVICE_NAME) ||
+      !hostLoginItemRegistrationAbsent(LEGACY_HOST_SERVICE_NAME))
   ) {
     log.warn(
       "[host-login-item] could not confirm the host registration was removed",

@@ -199,21 +199,31 @@ export async function unregisterHostLoginItemWithAttempt(
     read.kind === "valid" && read.value.execution === "parked"
       ? attemptIdentityOf(read.value)
       : null;
-  let addressed: readonly HostTeardownProcess[] = [];
-  let receiptAvailable = true;
+  if (park === null) {
+    const ran = await unregisterHostLoginItemGuarded(async () => {
+      const verdict = await verifyUpdateMutationCapability(
+        capability,
+        hostHomeDir,
+      );
+      return verdict.kind === "live";
+    }, false);
+    await verify();
+    if (!ran) throw new DesktopAttemptCapabilityError("indeterminate");
+    return "unregistered";
+  }
+
+  let addressed: readonly HostTeardownProcess[];
   try {
     addressed = await readHostTeardownProcesses(hostHomeDir);
   } catch (err) {
     if (!(err instanceof HostTeardownProcessEvidenceError)) throw err;
-    if (park !== null) return "exit-evidence-unavailable";
-    receiptAvailable = false;
+    return "exit-evidence-unavailable";
   }
   const remember = async (target: RestartTargetPublished): Promise<boolean> => {
     if (target.kind === "absent") return true;
     if (target.kind === "unreadable" || target.startIdentity === null) {
-      return park === null;
+      return false;
     }
-    if (!receiptAvailable) return true;
     try {
       addressed = await rememberHostTeardownProcesses(
         hostHomeDir,
@@ -227,8 +237,7 @@ export async function unregisterHostLoginItemWithAttempt(
         slot,
         errorClass: err.name,
       });
-      receiptAvailable = false;
-      return park === null;
+      return false;
     }
   };
   let before: RestartTargetPublished = { kind: "absent" };
@@ -264,7 +273,7 @@ export async function unregisterHostLoginItemWithAttempt(
       hostHomeDir,
     );
     return finalVerdict.kind === "live";
-  });
+  }, true);
   await verify();
   if (exitEvidenceUnavailable) return "exit-evidence-unavailable";
   if (!ran && !intentPublished) {
@@ -298,7 +307,7 @@ export async function unregisterHostLoginItemWithAttempt(
   // A Linked supervisor can delegate its fence before the login-item removal
   // settles. Retain exit evidence until the park has durably advanced.
   let parkFenced = false;
-  if (stopped && park !== null) {
+  if (stopped) {
     const fenced = await advanceParkSequenceWithCapability(capability, park);
     if (fenced.kind === "refused") {
       log.warn("[host-controller] teardown could not fence the parked update", {
@@ -310,9 +319,8 @@ export async function unregisterHostLoginItemWithAttempt(
     }
   }
   if (
-    (park === null || parkFenced) &&
+    parkFenced &&
     publicationSettled &&
-    receiptAvailable &&
     proof.remaining.length < addressed.length
   ) {
     try {
@@ -324,7 +332,7 @@ export async function unregisterHostLoginItemWithAttempt(
       );
     } catch (err) {
       if (!(err instanceof HostTeardownProcessEvidenceError)) throw err;
-      if (park !== null) stopped = false;
+      stopped = false;
     }
   }
   await verify();
