@@ -1109,6 +1109,7 @@ interface DirtyComputerBodyRigOptions {
   readonly sourceGuid: string;
   readonly sourceClientId: number;
   readonly sourceEdit?: string | null;
+  readonly sourceTextRuns?: readonly string[];
 }
 
 interface DirtyComputerBodyRig {
@@ -1265,11 +1266,14 @@ async function openDirtyComputerBodyRig(
   await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(1));
   const sourceLane = sourceSession.bodyLanes.at(0);
   assertTestFixture(sourceLane, "expected the outgoing computer body lane");
-  const sourceSeed = paragraphBodyDoc(
-    artifactId,
-    "published words",
-    sourceClientId,
-  );
+  const sourceSeed =
+    options.sourceTextRuns === undefined
+      ? paragraphBodyDoc(artifactId, "published words", sourceClientId)
+      : paragraphBodyDocWithTextRuns(
+          artifactId,
+          options.sourceTextRuns,
+          sourceClientId,
+        );
   onTestFinished(() => sourceSeed.destroy());
   deliverArtifactDoc(sourceLane, sourceEpoch, sourceGuid, sourceSeed);
   const sourceWorker = spy.workers.at(0);
@@ -1724,6 +1728,24 @@ function paragraphBodyDoc(
   return doc;
 }
 
+function paragraphBodyDocWithTextRuns(
+  artifactId: string,
+  textRuns: readonly string[],
+  clientId: number,
+): Y.Doc {
+  const doc = new Y.Doc();
+  doc.clientID = clientId;
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(
+    0,
+    textRuns.map((text) => new Y.XmlText(text)),
+  );
+  doc
+    .getXmlFragment(artifactBodyFragmentName(artifactId))
+    .insert(0, [paragraph]);
+  return doc;
+}
+
 function bodyDocWithUnsupportedElement(
   artifactId: string,
   text: readonly string[],
@@ -1743,6 +1765,25 @@ function appendArtifactParagraph(fragment: Y.XmlFragment, text: string): void {
   const paragraph = new Y.XmlElement("paragraph");
   paragraph.insert(0, [new Y.XmlText(text)]);
   fragment.insert(fragment.length, [paragraph]);
+}
+
+function appendArtifactHeading(fragment: Y.XmlFragment, text: string): void {
+  const heading = new Y.XmlElement("heading");
+  heading.setAttribute("level", "1");
+  heading.insert(0, [new Y.XmlText(text)]);
+  fragment.insert(fragment.length, [heading]);
+}
+
+function appendArtifactSchemaInvalidHeading(
+  fragment: Y.XmlFragment,
+  text: string,
+): void {
+  const heading = new Y.XmlElement("heading");
+  heading.setAttribute("level", "1");
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText(text)]);
+  heading.insert(0, [paragraph]);
+  fragment.insert(fragment.length, [heading]);
 }
 
 function replaceFirstArtifactParagraphText(
@@ -8329,6 +8370,299 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       await successor.worker.flush();
     });
     expect(successor.firstLane.updates).toEqual([authorizedWrite]);
+  });
+
+  it("keeps a malformed same-GUID seed unchanged when a held carry cannot be staged", async () => {
+    const rig = await openDirtyComputerBodyRig({
+      epicId: "epic-carry-malformed-held-heading",
+      tabId: "tab-carry-malformed-held-heading",
+      artifactId: "spec-carry-malformed-held-heading",
+      sourceEpoch: "carry-malformed-heading-source-epoch",
+      sourceGuid: "carry-malformed-heading-source-guid",
+      sourceClientId: 891,
+      sourceEdit: null,
+    });
+    const sourceFragment = rig.sourceHandle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(sourceFragment, "expected the source base paragraph");
+    const sourceDoc = sourceFragment.doc;
+    assertTestFixture(sourceDoc, "expected the source Y.Doc");
+    const sourceBaseUpdate = Y.encodeStateAsUpdate(sourceDoc);
+    appendArtifactHeading(sourceFragment, "local heading");
+    const sourceWorker = rig.spy.workers.at(0);
+    assertTestFixture(sourceWorker, "expected the source runtime worker");
+    await act(async () => {
+      await sourceWorker.flush();
+    });
+    expect(JSON.stringify(sourceFragment.toJSON())).toContain("local heading");
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+
+    const targetEpoch = "carry-malformed-heading-target-epoch";
+    const targetGuid = "carry-malformed-heading-same-guid";
+    const admissionGatePromise =
+      gateNextRuntimeWorkerBodyCarryAdmissionSequence(rig.spy, []);
+    const successor = await openPoolCarrySuccessor(rig, targetEpoch);
+    assertHeldBodyAtTakeover(rig);
+
+    const malformedSeed = new Y.Doc();
+    malformedSeed.clientID = 892;
+    Y.applyUpdate(malformedSeed, sourceBaseUpdate);
+    appendArtifactSchemaInvalidHeading(
+      malformedSeed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+      "local heading",
+    );
+    onTestFinished(() => malformedSeed.destroy());
+    deliverArtifactDoc(
+      successor.firstLane,
+      targetEpoch,
+      targetGuid,
+      malformedSeed,
+    );
+    await successor.worker.flush();
+    const admissionGate = await admissionGatePromise;
+    await waitFor(() => {
+      const state = successor.handle.store.getState();
+      expect(state.artifactRooms.docGuidByArtifactId?.[rig.artifactId]).toBe(
+        targetGuid,
+      );
+      expect(state.getArtifactBodyAvailability(rig.artifactId)).toBe("ready");
+    });
+
+    const beforeFragment = successor.handle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(beforeFragment, "expected the clean-installed seed");
+    const beforeDoc = beforeFragment.doc;
+    assertTestFixture(beforeDoc, "expected the resident destination Y.Doc");
+    const beforeFragmentJson = beforeFragment.toJSON();
+    const beforeBytes = Y.encodeStateAsUpdate(beforeDoc);
+    const beforeStateVector = encodeDocStateVectorBase64(beforeDoc);
+    expect(
+      JSON.stringify(
+        beforeDoc
+          .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
+          .toJSON(),
+      ),
+    ).toContain("local heading");
+
+    const pinController = new AbortController();
+    onTestFinished(() => pinController.abort());
+    const sourcePin = rig.sourceHandle.pinBodyCarry?.(pinController.signal, {
+      artifactId: rig.artifactId,
+    });
+    assertTestFixture(sourcePin, "expected a pinned source carry");
+    const sourceManifest = await sourcePin.manifest;
+    const pinnedSource = sourceManifest.bodies.find(
+      (body) => body.artifactId === rig.artifactId,
+    );
+    assertTestFixture(pinnedSource, "expected the pinned heading source");
+    let coveredCount = 0;
+    const generation =
+      successor.handle.store.getState().artifactRooms
+        .bodyGenerationByArtifactId?.[rig.artifactId];
+    assertTestFixture(generation, "expected the installed body generation");
+    const placementPromise = successor.handle.placeHeldBodyCarry?.(
+      rig.artifactId,
+      {
+        generation,
+        docGuid: targetGuid,
+        update: Y.encodeStateAsUpdate(beforeDoc),
+        receipt: undefined,
+      },
+      [
+        {
+          artifactId: rig.artifactId,
+          source: pinnedSource.source,
+          covered: () => {
+            coveredCount += 1;
+          },
+        },
+      ],
+      {
+        ownsCut: () => true,
+        adopt: (publish) => {
+          publish();
+          return true;
+        },
+      },
+    );
+    assertTestFixture(placementPromise, "expected the held carry route");
+    expect(await placementPromise).toBe(false);
+    await successor.worker.flush();
+
+    const afterFragment = successor.handle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    expect(afterFragment).toBe(beforeFragment);
+    expect(afterFragment?.doc).toBe(beforeDoc);
+    expect(afterFragment?.toJSON()).toEqual(beforeFragmentJson);
+    expect(Array.from(Y.encodeStateAsUpdate(beforeDoc))).toEqual(
+      Array.from(beforeBytes),
+    );
+    expect(encodeDocStateVectorBase64(beforeDoc)).toBe(beforeStateVector);
+    expect(admissionGate.observedRequests()).toEqual([]);
+    expect(successor.session.bodyLanes.flatMap((lane) => lane.updates)).toEqual(
+      [],
+    );
+    expect(coveredCount).toBe(0);
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+      rig.sourceHandle,
+    );
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+    ).toMatchObject({
+      artifactId: rig.artifactId,
+      source: rig.sourceHandle,
+    });
+  });
+
+  it("preserves adjacent XmlText siblings while a held heading is placed in another block", async () => {
+    const rig = await openDirtyComputerBodyRig({
+      epicId: "epic-carry-heading-adjacent-text-siblings",
+      tabId: "tab-carry-heading-adjacent-text-siblings",
+      artifactId: "spec-carry-heading-adjacent-text-siblings",
+      sourceEpoch: "carry-heading-adjacent-source-epoch",
+      sourceGuid: "carry-heading-adjacent-source-guid",
+      sourceClientId: 893,
+      sourceEdit: null,
+      sourceTextRuns: ["incoming ", "characters"],
+    });
+    const sourceFragment = rig.sourceHandle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(sourceFragment, "expected the source base paragraph");
+    const sourceDoc = sourceFragment.doc;
+    assertTestFixture(sourceDoc, "expected the source Y.Doc");
+    const sourceBaseUpdate = Y.encodeStateAsUpdate(sourceDoc);
+    appendArtifactHeading(sourceFragment, "local heading");
+    const sourceWorker = rig.spy.workers.at(0);
+    assertTestFixture(sourceWorker, "expected the source runtime worker");
+    await act(async () => {
+      await sourceWorker.flush();
+    });
+    expect(JSON.stringify(sourceFragment.toJSON())).toContain("local heading");
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+
+    const targetEpoch = "carry-heading-adjacent-target-epoch";
+    const targetGuid = "carry-heading-adjacent-target-guid";
+    const admissionGatePromise =
+      gateNextRuntimeWorkerBodyCarryAdmissionSequence(rig.spy, [
+        { point: "reply", admission: "prepare", docGuidFilter: targetGuid },
+        { point: "request", admission: "commit", docGuidFilter: targetGuid },
+      ]);
+    const successor = await openPoolCarrySuccessor(rig, targetEpoch);
+    assertHeldBodyAtTakeover(rig);
+
+    const cleanSeed = new Y.Doc();
+    cleanSeed.clientID = 894;
+    Y.applyUpdate(cleanSeed, sourceBaseUpdate);
+    onTestFinished(() => cleanSeed.destroy());
+    deliverArtifactDoc(successor.firstLane, targetEpoch, targetGuid, cleanSeed);
+    await successor.worker.flush();
+    const admissionGate = await admissionGatePromise;
+    await waitFor(() => {
+      expect(
+        successor.handle.store
+          .getState()
+          .getArtifactBodyAvailability(rig.artifactId),
+      ).toBe("ready");
+    });
+
+    const initialFragment = successor.handle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(
+      initialFragment,
+      "expected the installed split-text body",
+    );
+    const initialDoc = initialFragment.doc;
+    assertTestFixture(initialDoc, "expected the installed destination Y.Doc");
+    const initialParagraph = initialDoc
+      .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
+      .get(0);
+    if (!(initialParagraph instanceof Y.XmlElement)) {
+      throw new Error("expected the destination paragraph");
+    }
+    const initialSiblings = initialParagraph.toArray();
+    expect(initialSiblings).toHaveLength(2);
+    expect(initialSiblings[0]).toBeInstanceOf(Y.XmlText);
+    expect(initialSiblings[1]).toBeInstanceOf(Y.XmlText);
+    const initialSiblingJson = initialSiblings.map((sibling) =>
+      sibling.toJSON(),
+    );
+    expect(initialSiblingJson).toEqual(["incoming ", "characters"]);
+
+    const prepare = await admissionGate.waitUntilHeld(0);
+    expect(prepare.admission).toBe("prepare");
+    expect(prepare.docGuid).toBe(targetGuid);
+    expect(prepare.update).not.toBeNull();
+    expect(successor.firstLane.updates).toHaveLength(0);
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+      rig.sourceHandle,
+    );
+
+    admissionGate.release(0);
+    await successor.worker.flush();
+    const commit = await admissionGate.waitUntilHeld(1);
+    expect(commit.admission).toBe("commit");
+    expect(commit.docGuid).toBe(targetGuid);
+    expect(commit.update).not.toBeNull();
+    expect(successor.firstLane.updates).toHaveLength(0);
+    admissionGate.release(1);
+    await successor.worker.flush();
+
+    await waitFor(() => expect(successor.firstLane.updates).toHaveLength(1));
+    const placedUpdate = successor.firstLane.updates.at(0);
+    assertTestFixture(placedUpdate, "expected the held heading write");
+    expect(placedUpdate.docGuid).toBe(targetGuid);
+    const hostAfter = new Y.Doc();
+    Y.applyUpdate(hostAfter, Y.encodeStateAsUpdate(cleanSeed));
+    Y.applyUpdate(hostAfter, placedUpdate.update);
+    onTestFinished(() => hostAfter.destroy());
+    const hostFragment = hostAfter.getXmlFragment(
+      artifactBodyFragmentName(rig.artifactId),
+    );
+    const hostParagraph = hostFragment.get(0);
+    if (!(hostParagraph instanceof Y.XmlElement)) {
+      throw new Error("expected the host paragraph after placement");
+    }
+    expect(hostParagraph.toArray().map((sibling) => sibling.toJSON())).toEqual(
+      initialSiblingJson,
+    );
+    const finalFragment = successor.handle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    expect(finalFragment).toBe(initialFragment);
+    const finalParagraph = initialDoc
+      .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
+      .get(0);
+    if (!(finalParagraph instanceof Y.XmlElement)) {
+      throw new Error("expected the resident paragraph after placement");
+    }
+    const finalSiblings = finalParagraph.toArray();
+    expect(finalSiblings).toHaveLength(2);
+    expect(finalSiblings[0]).toBe(initialSiblings[0]);
+    expect(finalSiblings[1]).toBe(initialSiblings[1]);
+    expect(finalSiblings.map((sibling) => sibling.toJSON())).toEqual(
+      initialSiblingJson,
+    );
+    const placedHeading = hostFragment.get(1);
+    if (!(placedHeading instanceof Y.XmlElement)) {
+      throw new Error("expected the separately placed heading block");
+    }
+    expect(placedHeading.nodeName).toBe("heading");
+    expect(placedHeading.toArray().map((child) => child.toJSON())).toEqual([
+      "local heading",
+    ]);
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+      rig.sourceHandle,
+    );
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
+    expect(successor.session.bodyLanes.flatMap((lane) => lane.updates)).toEqual(
+      [placedUpdate],
+    );
   });
 
   it("a late cancel for an earlier reservation cannot revoke a later attempt on the same attachment", async () => {
