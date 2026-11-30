@@ -14055,14 +14055,14 @@ export function approvalDecisionsInFlight(
   pendingActions: ChatSessionState["pendingActions"],
   acceptedActions: ChatSessionState["acceptedActions"],
 ): ReadonlySet<string> {
-  const ids = new Set<string>();
+  const approvalIds = new Set<string>();
   for (const action of [
     ...Object.values(pendingActions),
     ...Object.values(acceptedActions),
   ]) {
-    if (action.approvalId !== undefined) ids.add(action.approvalId);
+    if (action.approvalId !== undefined) approvalIds.add(action.approvalId);
   }
-  return ids;
+  return approvalIds;
 }
 
 // The client action id of an in-flight (pending) or accepted-but-unresolved

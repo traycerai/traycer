@@ -54,6 +54,8 @@ const PRIVATE_COLLECTION_DECISIONS = {
   byAction: "temporary draft handoff dedupe map",
   running: "temporary background-work projection",
   pending: "temporary interview projection",
+  approvalIds:
+    "temporary projection of the approvals with a decision in flight; the chat tile memoizes it, the store never keeps it",
   EMPTY_COLD_REWRITTEN_IDS: "shared immutable empty singleton",
   EMPTY_UNCONFIRMED_SEND_ACTION_IDS: "shared immutable empty singleton",
   NO_SWEPT_ACTION_IDS: "shared immutable empty singleton",
