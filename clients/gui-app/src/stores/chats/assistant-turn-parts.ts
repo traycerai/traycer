@@ -199,6 +199,18 @@ export function assistantTurnPartCuts(
   return assistantTurnPartPlan(segments).cuts;
 }
 
+/** The last segment one part of a turn draws; for a turn drawn whole, its last. */
+export function assistantTurnPartLastSegment(
+  segments: ReadonlyArray<MessageSegment>,
+  part: TranscriptRowPart | null,
+): MessageSegment | undefined {
+  const range =
+    part === null
+      ? undefined
+      : assistantTurnPartPlan(segments).ranges[part.index];
+  return segments[(range?.to ?? segments.length) - 1];
+}
+
 /**
  * The list key of one part. Part 0 keeps the ROW's key, so an unsplit turn and
  * every scroll anchor saved before this existed name the same thing they always

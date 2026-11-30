@@ -38,13 +38,39 @@ function reportCopyError(): void {
 const HOVER_REVEAL =
   "opacity-0 transition-opacity group-hover/courier-bubble:opacity-100 group-focus-within/courier-bubble:opacity-100";
 
+/** Shown while its bubble is hovered or holds focus or one of its menus is open. */
+const OPEN_ON_POINT =
+  "pointer-events-none opacity-0 transition-opacity group-hover/courier-bubble:pointer-events-auto group-hover/courier-bubble:opacity-100 group-focus-within/courier-bubble:pointer-events-auto group-focus-within/courier-bubble:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100";
+
+/** A phone's line at a finger's height while its bubble holds focus or one of its menus is open. */
+const GROW_ON_TAP =
+  "group-focus-within/courier-bubble:h-8 has-data-[state=open]:h-8";
+
+/**
+ * No room while its bubble holds no focus and none of its menus is open. Its
+ * buttons stay in the tab order, so tabbing into one opens it.
+ */
+const OPEN_ON_TAP = cn(
+  "h-0 overflow-hidden group-focus-within/courier-bubble:mt-0.5 group-focus-within/courier-bubble:overflow-visible has-data-[state=open]:mt-0.5 has-data-[state=open]:overflow-visible",
+  GROW_ON_TAP,
+);
+
+const LINE =
+  "flex max-w-full min-w-0 shrink-0 items-center gap-1.5 px-1 text-ui-xs text-muted-foreground tabular-nums";
+
 /**
  * The line under a bubble, inside the `group/courier-bubble` element that
  * holds both: its time and its actions, beside each other on the bubble's
- * side. Its height is kept whether or not anything in it shows, so nothing
- * moves on hover and nothing covers the message. The time shows while
- * `time.shown`, the actions while `actionsShown`, and both while the bubble is
- * hovered or holds focus or one of its menus is open.
+ * side. The time shows while `time.shown`, the actions while `actionsShown`,
+ * and both while the bubble is hovered or holds focus or one of its menus is
+ * open.
+ *
+ * Only a line that shows something at rest takes room under its bubble. Any
+ * other opens over the gap below the bubble, on a band of the chat's own
+ * ground as wide as the column that hides whatever the next item puts there,
+ * so nothing moves on hover and nothing covers the message; the row that ends
+ * on it keeps that gap as tall as the line. On a phone it opens on a tap
+ * instead, in place, growing its row while it is open.
  */
 export function CourierBubbleLine(props: {
   readonly side: "bot" | "person";
@@ -52,18 +78,77 @@ export function CourierBubbleLine(props: {
   readonly actions: ReactNode;
   readonly actionsShown: boolean;
 }): ReactNode {
-  const { time, actions } = props;
-  // A phone's actions are a finger's size, and the line keeps their height.
   const phone = useIsMobileViewport();
+  const atRest = props.actionsShown || props.time?.shown === true;
+  if (phone && !atRest && props.actions === null) return null;
+  const person = props.side === "person";
+  const content = (
+    <CourierBubbleLineContent
+      time={props.time}
+      actions={props.actions}
+      actionsShown={props.actionsShown}
+    />
+  );
+  if (atRest || phone) {
+    return (
+      <div
+        data-testid="courier-bubble-line"
+        className={cn(
+          LINE,
+          person ? "flex-row-reverse self-end" : "self-start",
+          inFlowLineRoom({
+            atRest,
+            fingerSized: phone && props.actions !== null,
+            actionsShown: props.actionsShown,
+          }),
+        )}
+      >
+        {content}
+      </div>
+    );
+  }
   return (
-    <div
-      data-testid="courier-bubble-line"
-      className={cn(
-        "mt-0.5 flex max-w-full min-w-0 shrink-0 items-center gap-1.5 px-1 text-ui-xs text-muted-foreground tabular-nums",
-        phone && actions !== null ? "h-8" : "h-6",
-        props.side === "person" ? "flex-row-reverse self-end" : "self-start",
-      )}
-    >
+    <div className="relative h-0 w-full">
+      <div
+        data-testid="courier-bubble-line"
+        className={cn(
+          LINE,
+          // Its controls take the in-flow line's place; the band reaches a
+          // little lower, over the descenders of a line of text below it.
+          "absolute inset-x-0 top-0 z-10 h-7.5 bg-background pt-0.5 pb-1",
+          person && "flex-row-reverse",
+          OPEN_ON_POINT,
+        )}
+      >
+        {content}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The room an in-flow line takes: none on a phone until it opens, else the
+ * time's height, and a phone's actions are a finger's size, so its line takes
+ * their height while they show.
+ */
+function inFlowLineRoom(input: {
+  readonly atRest: boolean;
+  readonly fingerSized: boolean;
+  readonly actionsShown: boolean;
+}): string {
+  if (!input.atRest) return OPEN_ON_TAP;
+  if (!input.fingerSized) return "mt-0.5 h-6";
+  return input.actionsShown ? "mt-0.5 h-8" : cn("mt-0.5 h-6", GROW_ON_TAP);
+}
+
+function CourierBubbleLineContent(props: {
+  readonly time: CourierBubbleTime | null;
+  readonly actions: ReactNode;
+  readonly actionsShown: boolean;
+}): ReactNode {
+  const { time, actions } = props;
+  return (
+    <>
       {time === null ? null : (
         <span className={cn("shrink-0", time.shown ? null : HOVER_REVEAL)}>
           {time.label}
@@ -74,15 +159,13 @@ export function CourierBubbleLine(props: {
           data-testid="courier-bubble-actions"
           className={cn(
             "flex items-center gap-0.5",
-            props.actionsShown
-              ? null
-              : "pointer-events-none opacity-0 transition-opacity group-hover/courier-bubble:pointer-events-auto group-hover/courier-bubble:opacity-100 group-focus-within/courier-bubble:pointer-events-auto group-focus-within/courier-bubble:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100",
+            props.actionsShown ? null : OPEN_ON_POINT,
           )}
         >
           {actions}
         </div>
       )}
-    </div>
+    </>
   );
 }
 

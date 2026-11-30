@@ -86,8 +86,8 @@ export const COURIER_PERSON_FILL = "bg-foreground/12";
  * click or tap, not from Tab: holding focus is what shows the actions in the
  * line under it where there is no hover.
  *
- * Inline code is one box, so a path moves to the next line whole and is split
- * only when it alone is wider than the bubble.
+ * Its text is set closer than the transcript's prose, and its inline code is
+ * a tint inside the sentence (`[data-courier-bubble]` in `index.css`).
  */
 export function CourierBotBubble(props: {
   readonly focusable: boolean;
@@ -95,9 +95,10 @@ export function CourierBotBubble(props: {
 }) {
   return (
     <div
+      data-courier-bubble=""
       tabIndex={props.focusable ? -1 : undefined}
       className={cn(
-        "w-fit min-w-0 max-w-[86%] rounded-2xl px-3.75 py-2.5 outline-none [overflow-wrap:anywhere] [&_:not(pre)>code]:inline-block [&_:not(pre)>code]:max-w-full [&_:not(pre)>code]:leading-normal",
+        "w-fit min-w-0 max-w-[86%] rounded-2xl px-4 py-3 outline-none [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
         COURIER_BOT_FILL,
         // The outline brightens while the bubble's actions show.
         props.focusable &&
