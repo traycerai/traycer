@@ -693,7 +693,7 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
         await expect((await cliRoute("stop")).run()).rejects.toMatchObject({
           code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
           message:
-            "Traycer couldn't finish pausing the pending host update. Run 'traycer host restart', then try again.",
+            "Traycer couldn't confirm an earlier host stop finished. Run 'traycer host restart', then try again.",
         });
       } finally {
         setRenameHook(null);

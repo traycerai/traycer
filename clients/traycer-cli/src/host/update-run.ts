@@ -1742,7 +1742,10 @@ async function assertOriginBoundPark(
     await settlement.refused(reason);
     throw cliError({
       code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
-      message: "The parked host update changed before it could resume.",
+      message:
+        current.kind === "valid" && current.value.execution === "active"
+          ? "a host update attempt is in progress"
+          : "The pending host update changed before it could resume.",
       details: { reason },
       exitCode: 1,
     });
@@ -1765,7 +1768,7 @@ async function refuseUpdateOrigin(
   await settlement.refused(reason);
   throw cliError({
     code: CLI_ERROR_CODES.HOST_NOT_RUNNING,
-    message: "The host that requested this update is no longer running.",
+    message: "The host changed before the update could start.",
     details: { reason },
     exitCode: args.intent === null ? 75 : 1,
   });

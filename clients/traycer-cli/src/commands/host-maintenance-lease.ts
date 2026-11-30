@@ -925,7 +925,7 @@ async function executeAction(
           );
           if (evidence.kind === "absent") return null;
           if (evidence.kind !== "read") {
-            throw new Error("Could not read host pid metadata");
+            throw new Error("Could not read host information");
           }
           return {
             pid: evidence.metadata.pid,

@@ -13,10 +13,13 @@ import {
   type PublishedProcess,
 } from "./published-process-exit";
 
+export const HOST_STOP_NOT_CONFIRMED_MESSAGE =
+  "Could not confirm that the host stopped. Retry the command.";
+
 export function incompleteTeardownEvidence(): Error {
   return cliError({
     code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message: "Could not confirm that the host stopped. Retry the command.",
+    message: HOST_STOP_NOT_CONFIRMED_MESSAGE,
     details: null,
     exitCode: 1,
   });

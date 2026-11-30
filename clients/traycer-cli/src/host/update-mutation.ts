@@ -75,6 +75,7 @@ import {
 } from "./published-process-exit";
 import {
   earlierTeardownEvidenceUnavailable,
+  HOST_STOP_NOT_CONFIRMED_MESSAGE,
   exactTeardownProcess,
   incompleteTeardownEvidence,
   rememberTeardownSuccessor,
@@ -318,11 +319,11 @@ async function captureParkFence(
 }
 
 function parkFenceIncomplete(restart: boolean): Error {
+  if (restart) return earlierTeardownEvidenceUnavailable();
   return cliError({
     code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message: restart
-      ? "Traycer couldn't finish pausing the pending host update. Run 'traycer host restart', then try again."
-      : "Could not finish pausing the pending host update. Retry the command.",
+    message:
+      "Could not finish pausing the pending host update. Retry the command.",
     details: null,
     exitCode: 1,
   });
@@ -586,8 +587,7 @@ export async function serviceTeardownSettled(
 function serviceTeardownIncomplete(label: ServiceLabel): Error {
   return cliError({
     code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message:
-      "Could not confirm that the background host service stopped. Retry the command.",
+    message: HOST_STOP_NOT_CONFIRMED_MESSAGE,
     details: { label: label.id },
     exitCode: 1,
   });
