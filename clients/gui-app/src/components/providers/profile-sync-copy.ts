@@ -9,17 +9,6 @@ export const PERSON_NOTICE_TEXT: Readonly<
   waiting: "Not ready yet",
 };
 
-export function pausedOnProfileTitleText(
-  profileLabel: string,
-  computerName: string,
-): string {
-  return `Paused: "${profileLabel}" isn't ready on ${computerName}`;
-}
-
-export const PAUSED_ON_PROFILE_BODY_TEXT =
-  "Messages are held until it is, or until you pick another profile.";
-export const USE_ANOTHER_PROFILE_TEXT = "Use another profile";
-
 export function terminalAccountLineText(computerName: string | null): string {
   return computerName === null
     ? "Terminal account"

@@ -1,3 +1,4 @@
+import { type SandboxSetupBuildCalls } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
@@ -306,6 +307,10 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     hostId: string,
   ): Promise<DeregisterHostFetchResult>;
+  listSandboxSetupBuilds: SandboxSetupBuildCalls["listSandboxSetupBuilds"];
+  readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"];
+  rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
+  useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
   listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
   saveAutoPolicy(
@@ -873,6 +878,8 @@ export interface DesktopServiceBridge {
 }
 
 export interface DesktopMenuBridge {
+  setWindowReloadDirty?(dirty: boolean): void;
+  setWindowReloadDialogAvailable?(available: boolean): void;
   getSnapshot(): Promise<DesktopMenuSnapshot>;
   onChange(handler: () => void): {
     dispose: () => void;
@@ -1425,6 +1432,39 @@ export class DesktopRunnerHost implements IRunnerHost {
   ): Promise<DeregisterHostFetchResult> {
     return this.bridge.deregisterHostFromAccount(bearerToken, hostId);
   }
+
+  listSandboxSetupBuilds: SandboxSetupBuildCalls["listSandboxSetupBuilds"] = (
+    bearer,
+    environmentId,
+  ) => this.bridge.listSandboxSetupBuilds(bearer, environmentId);
+
+  readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"] =
+    (bearer, environmentId, buildId, before) =>
+      this.bridge.readSandboxSetupBuildLog(
+        bearer,
+        environmentId,
+        buildId,
+        before,
+      );
+
+  rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"] = (
+    bearer,
+    environmentId,
+    approval,
+  ) => this.bridge.rebuildSandboxSetup(bearer, environmentId, approval);
+
+  useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"] = (
+    bearer,
+    environmentId,
+    buildId,
+    turnOnCount,
+  ) =>
+    this.bridge.useSandboxSetupBuild(
+      bearer,
+      environmentId,
+      buildId,
+      turnOnCount,
+    );
 
   listSandboxes(bearerToken: string): Promise<SandboxListFetchResult> {
     return this.bridge.listSandboxes(bearerToken);

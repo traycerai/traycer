@@ -28,7 +28,10 @@ import type { ChatPortForward } from "@traycer/protocol/host/port-forward";
  * there. This suite renders it for real.
  */
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => null,
   useStreamMethodSupport: () => "supported",
   useStreamMethodSchemaVersion: () => null,

@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const electronState = vi.hoisted(() => ({
@@ -24,6 +25,13 @@ import { registerMenuIpc, scaleMenuAnchor } from "../menu-ipc";
 interface FakeBridge {
   channel: string | null;
   handler: ((event: unknown, ...args: unknown[]) => unknown) | null;
+  handlers: Map<string, (event: unknown, ...args: unknown[]) => unknown>;
+  syncHandlers: Map<string, (event: unknown, ...args: unknown[]) => unknown>;
+  resolveSenderWindowId(event: unknown): string | null;
+  handleSync(
+    channel: string,
+    handler: (event: unknown, ...args: unknown[]) => unknown,
+  ): void;
   handleInvoke(
     channel: string,
     handler: (event: unknown, ...args: unknown[]) => unknown,
@@ -34,9 +42,16 @@ function makeBridge(): FakeBridge {
   return {
     channel: null,
     handler: null,
+    handlers: new Map(),
+    syncHandlers: new Map(),
+    resolveSenderWindowId: vi.fn(() => "window-a"),
+    handleSync(channel, handler) {
+      this.syncHandlers.set(channel, handler);
+    },
     handleInvoke(channel, handler) {
       this.channel = channel;
       this.handler = handler;
+      this.handlers.set(channel, handler);
     },
   };
 }
@@ -144,4 +159,82 @@ describe("registerMenuIpc", () => {
     expect(electronState.getApplicationMenu).not.toHaveBeenCalled();
     expect(electronState.popup).not.toHaveBeenCalled();
   });
+
+  it("records dirty state and dialog availability synchronously per WebContents", () => {
+    const { bridge } = registerForTest();
+    const handler = bridge.syncHandlers.get(RunnerHostInvoke.menuExecuteItem);
+    if (handler === undefined) throw new Error("sync menu handler missing");
+    const sender = new EventEmitter();
+
+    expect(
+      handler({ sender }, { kind: "windowReloadDirty", dirty: true }),
+    ).toBeNull();
+    expect(
+      handler(
+        { sender },
+        {
+          kind: "windowReloadDialogAvailable",
+          available: true,
+        },
+      ),
+    ).toBeNull();
+    expect(sender.listenerCount("did-navigate")).toBe(1);
+    expect(sender.listenerCount("did-fail-load")).toBe(0);
+    expect(sender.listenerCount("render-process-gone")).toBe(1);
+    expect(sender.listenerCount("unresponsive")).toBe(1);
+    expect(sender.listenerCount("responsive")).toBe(1);
+
+    expect(
+      handler(
+        { sender },
+        {
+          kind: "windowReloadDialogAvailable",
+          available: false,
+        },
+      ),
+    ).toBeNull();
+  });
+
+  it.each([false, true])(
+    "routes a clean reload request through its owning WebContents with ignoreCache=%s",
+    (ignoreCache) => {
+      const bridge = makeBridge();
+      registerMenuIpc(bridge as never);
+      const handler = bridge.handlers.get(RunnerHostInvoke.menuExecuteItem);
+      if (handler === undefined) throw new Error("menu handler missing");
+      const sender = Object.assign(new EventEmitter(), {
+        isDestroyed: vi.fn(() => false),
+        reload: vi.fn(),
+        reloadIgnoringCache: vi.fn(),
+      });
+      const window = {
+        isDestroyed: vi.fn(() => false),
+        webContents: sender,
+      };
+      const focusedWindowContents = {
+        reload: vi.fn(),
+        reloadIgnoringCache: vi.fn(),
+      };
+      electronState.fromWebContents.mockReturnValue({
+        webContents: focusedWindowContents,
+      });
+      electronState.fromWebContents.mockReturnValueOnce(window);
+
+      handler({ sender }, { kind: "requestWindowReload", ignoreCache }, null);
+
+      expect(electronState.fromWebContents).toHaveBeenCalledExactlyOnceWith(
+        sender,
+      );
+      expect(bridge.resolveSenderWindowId).toHaveBeenCalledExactlyOnceWith({
+        sender,
+      });
+      expect(window.isDestroyed).toHaveBeenCalledOnce();
+      expect(sender.reload).toHaveBeenCalledTimes(ignoreCache ? 0 : 1);
+      expect(sender.reloadIgnoringCache).toHaveBeenCalledTimes(
+        ignoreCache ? 1 : 0,
+      );
+      expect(focusedWindowContents.reload).not.toHaveBeenCalled();
+      expect(focusedWindowContents.reloadIgnoringCache).not.toHaveBeenCalled();
+    },
+  );
 });

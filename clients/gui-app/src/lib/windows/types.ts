@@ -95,6 +95,8 @@ export interface DesktopPerWindowLandingDraft {
   readonly accountFollowsDefault?: boolean;
   /** The host the draft was opened for; present only while set. */
   readonly namedHostId?: string;
+  /** Source for rebuilding a setup log attachment on the receiving sandbox. */
+  readonly sandboxSetupFixFile?: DesktopJsonValue;
 }
 
 export interface DesktopPerWindowSnapshot {
@@ -195,10 +197,14 @@ export type DesktopMenuCommandId =
   | "epic.closeTab"
   | "window.closeWindow"
   | "view.findInPage"
+  | "view.reload"
+  | "view.forceReload"
+  | "view.cancelReload"
   | "view.findNext"
   | "view.findPrevious";
 
 export interface DesktopMenuCommandPayload {
+  readonly reloadRequestId?: string;
   readonly command: DesktopMenuCommandId;
   readonly windowId: string;
 }
@@ -507,6 +513,17 @@ export interface DesktopPrivateDiagnostics {
 }
 
 export interface DesktopMenuBridge {
+  requestWindowReload?(ignoreCache: boolean): Promise<void>;
+  setWindowReloadDialogAvailable?(available: boolean): void;
+  onWindowReloadCommand?(
+    handler: (payload: DesktopMenuCommandPayload) => void,
+  ): {
+    dispose(): void;
+  };
+  respondToWindowReload?(
+    requestId: string,
+    decision: "confirm" | "cancel",
+  ): Promise<void>;
   onCommand(handler: (payload: DesktopMenuCommandPayload) => void): {
     dispose(): void;
   };

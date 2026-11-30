@@ -192,7 +192,7 @@ vi.mock("@xyflow/react", async () => {
       flow.onMoveStart = props.onMoveStart ?? null;
       flow.onMoveEnd = props.onMoveEnd ?? null;
       return (
-        <div role="group" aria-label="Canvas pane">
+        <div role="group" aria-label="Canvas pane" className="react-flow__pane">
           {props.nodes.map((node) => {
             const type = node.type ?? "board";
             const NodeRenderer = props.nodeTypes[type];
@@ -1840,6 +1840,41 @@ describe("CanvasArtifactEditor wheel settling", () => {
     expect(sourceForBoard).toHaveBeenCalledWith(FAR);
   });
 
+  it("hands React Flow a queued pan when the settle comes before any animation frame", () => {
+    // A hidden window or a compositor waiting on the GPU delivers no frame
+    // while timers keep running.
+    vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    const { sourceForBoard } = mountWheelEditor();
+
+    fireEvent.wheel(stageElement(), { deltaX: 4000, deltaY: 0 });
+    expect(flow.setViewport).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    // One capped tick pans 80px; the settle picks live boards for that same
+    // viewport, so the canvas must be showing it.
+    expect(flow.setViewport).toHaveBeenCalledOnce();
+    expect(flow.setViewport).toHaveBeenCalledWith({
+      x: -20,
+      y: 100,
+      zoom: 0.6,
+    });
+    expect(sourceForBoard).toHaveBeenCalledWith(FAR);
+  });
+
+  it("does not hand React Flow a pan again when the settle follows its frame", () => {
+    mountWheelEditor();
+
+    fireEvent.wheel(stageElement(), { deltaX: 40, deltaY: 0 });
+    applyWheelFrame();
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    expect(flow.setViewport).toHaveBeenCalledOnce();
+  });
+
   it("cancels the pending settle when the zoom menu is used mid-gesture", () => {
     const { sourceForBoard } = mountWheelEditor();
     const stage = stageElement();
@@ -1986,12 +2021,9 @@ describe("CanvasArtifactEditor wheel settling", () => {
         flow.onMoveEnd?.(new TouchEvent("touchend"), viewport);
       });
     }
+    // The gesture scales React Flow's pane, which holds the boards.
     function zoomLayer(): HTMLElement {
-      const element = screen.getByRole("group", {
-        name: "Canvas pane",
-      }).parentElement;
-      if (element === null) throw new Error("could not find the zoom layer");
-      return element;
+      return screen.getByRole("group", { name: "Canvas pane" });
     }
 
     it("keeps the viewport React Flow is given until the fingers have been quiet for 120ms, and shows the zoom on the layer meanwhile", () => {
@@ -2128,9 +2160,12 @@ describe("CanvasArtifactEditor zoom gestures", () => {
   function pane(): HTMLElement {
     return screen.getByRole("group", { name: "Canvas pane" });
   }
-  function layer(): HTMLElement {
-    const element = pane().parentElement;
-    if (element === null) throw new Error("could not find the zoom layer");
+  // The gesture scales React Flow's pane, which holds the boards, and the
+  // overlay layer after it, which holds the cursors and comment pins.
+  function overlayLayer(): HTMLElement {
+    const element = pane().nextElementSibling;
+    if (!(element instanceof HTMLElement))
+      throw new Error("could not find the overlay layer");
     return element;
   }
   function transformOf(value: string): {
@@ -2147,7 +2182,7 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     };
   }
   function layerTransform(): { x: number; y: number; scale: number } {
-    return transformOf(layer().style.transform);
+    return transformOf(pane().style.transform);
   }
   function frame(): void {
     act(() => {
@@ -2170,7 +2205,8 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     expect(shown.scale).toBeCloseTo(STEP, 10);
     expect(shown.x).toBeCloseTo(200 * (1 - STEP), 10);
     expect(shown.y).toBeCloseTo(100 * (1 - STEP), 10);
-    expect(layer().style.willChange).toBe("transform");
+    expect(pane().style.willChange).toBe("transform");
+    expect(overlayLayer().style.transform).toBe(pane().style.transform);
     expect(flow.setViewport).not.toHaveBeenCalled();
     expect(flow.viewport).toEqual({ x: 60, y: 100, zoom: 0.6 });
 
@@ -2183,30 +2219,9 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     expect(flow.viewport?.zoom).toBeCloseTo(0.6 * STEP, 10);
     expect(flow.viewport?.x).toBeCloseTo(200 - 140 * STEP, 10);
     // The layer lets go in the render that draws the real viewport.
-    expect(layer().style.transform).toBe("");
-    expect(layer().style.willChange).toBe("");
-  });
-
-  it("gives the backdrop the inverse of the layer's transform, so the dot grid and fill stay on the stage", () => {
-    mountEditor();
-    fireEvent.wheel(pane(), { ...ZOOM_IN, deltaY: 100 });
-    frame();
-
-    const scaled = layerTransform();
-    const countered = transformOf(
-      layer().style.getPropertyValue("--canvas-backdrop-transform"),
-    );
-    expect(scaled.scale).toBeCloseTo(1 / STEP, 10);
-    // The backdrop sits inside the layer: its transform runs first, then
-    // the layer's. Together they must leave it exactly where it was.
-    expect(scaled.scale * countered.scale).toBeCloseTo(1, 10);
-    expect(scaled.scale * countered.x + scaled.x).toBeCloseTo(0, 8);
-    expect(scaled.scale * countered.y + scaled.y).toBeCloseTo(0, 8);
-
-    wait(120);
-    expect(layer().style.getPropertyValue("--canvas-backdrop-transform")).toBe(
-      "",
-    );
+    expect(pane().style.transform).toBe("");
+    expect(pane().style.willChange).toBe("");
+    expect(overlayLayer().style.transform).toBe("");
   });
 
   it.each([
@@ -2222,15 +2237,15 @@ describe("CanvasArtifactEditor zoom gestures", () => {
       wait(120);
       expect(flow.setViewport).toHaveBeenCalledOnce();
       expect(flow.viewport?.zoom).toBe(zoom);
-      expect(layer().style.transform).toBe("");
+      expect(pane().style.transform).toBe("");
 
       // Nothing changes at the limit, so React Flow has nothing to redraw.
       fireEvent.wheel(pane(), { ...ZOOM_IN, deltaY });
       frame();
       wait(120);
       expect(flow.viewport?.zoom).toBe(zoom);
-      expect(layer().style.transform).toBe("");
-      expect(layer().style.willChange).toBe("");
+      expect(pane().style.transform).toBe("");
+      expect(pane().style.willChange).toBe("");
     },
   );
 
@@ -2246,8 +2261,8 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     // Kept over a drawing it does not match, the layer would show the
     // canvas transformed twice.
     expect(flow.setViewport).toHaveBeenCalledOnce();
-    expect(layer().style.transform).toBe("");
-    expect(layer().style.willChange).toBe("");
+    expect(pane().style.transform).toBe("");
+    expect(pane().style.willChange).toBe("");
   });
 
   it("holds the redraw back for as long as wheel events keep coming", () => {
@@ -2281,7 +2296,7 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     expect(flow.setViewport).toHaveBeenCalledOnce();
     expect(flow.viewport?.x).toBeCloseTo(200 - 140 * STEP - 50, 10);
     expect(flow.viewport?.y).toBeCloseTo(100 + 20, 10);
-    expect(layer().style.transform).toBe("");
+    expect(pane().style.transform).toBe("");
   });
 
   it("follows React Flow when it draws an earlier pan under a zoom in progress", () => {
@@ -2311,12 +2326,12 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     frame();
     fireEvent.wheel(pane(), { ...ZOOM_IN, deltaY: 100 });
     frame();
-    expect(layer().style.willChange).toBe("transform");
+    expect(pane().style.willChange).toBe("transform");
 
     wait(120);
 
-    expect(layer().style.transform).toBe("");
-    expect(layer().style.willChange).toBe("");
+    expect(pane().style.transform).toBe("");
+    expect(pane().style.willChange).toBe("");
   });
 
   it("hands React Flow the zoom on screen before another camera move starts from it", () => {
@@ -2335,7 +2350,7 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     expect(flow.setViewport.mock.invocationCallOrder[0]).toBeLessThan(
       flow.fitView.mock.invocationCallOrder[0],
     );
-    expect(layer().style.transform).toBe("");
+    expect(pane().style.transform).toBe("");
     // Nothing is left to redraw later.
     wait(200);
     expect(flow.setViewport).toHaveBeenCalledOnce();
@@ -2357,20 +2372,18 @@ describe("CanvasArtifactEditor wheel moves under fullscreen", () => {
   it("lets go of a zoom in progress when a board goes fullscreen, and comes back to the zoomed view", () => {
     mountEditor();
     const pane = screen.getByRole("group", { name: "Canvas pane" });
-    const layer = pane.parentElement;
-    if (layer === null) throw new Error("could not find the zoom layer");
     fireEvent.wheel(pane, { deltaY: -100, ctrlKey: true });
     act(() => {
       vi.advanceTimersToNextFrame();
     });
-    expect(layer.style.transform).not.toBe("");
+    expect(pane.style.transform).not.toBe("");
 
     fireEvent.click(
       screen.getByRole("button", { name: "Play Home fullscreen" }),
     );
 
     // The fullscreen board must not be drawn through the gesture's scale.
-    expect(layer.style.transform).toBe("");
+    expect(pane.style.transform).toBe("");
     expect(flow.setViewport).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Back to canvas" }));
     expect(flow.viewport?.zoom).toBeCloseTo(0.6 * Math.exp(0.3), 10);

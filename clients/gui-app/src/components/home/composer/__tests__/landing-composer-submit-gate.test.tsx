@@ -714,7 +714,10 @@ vi.mock(
     }),
   }),
 );
-vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-defaults", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-defaults")
+  >()),
   useSandboxDefaultsLookup: () => () => null,
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({

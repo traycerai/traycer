@@ -353,6 +353,10 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "network-error" as const }),
     listSandboxes: () => Promise.resolve({ kind: "unauthorized" as const }),
     listEnvironments: () => Promise.resolve({ kind: "unauthorized" as const }),
+    listSandboxSetupBuilds: () => Promise.resolve({ kind: "route-missing" }),
+    readSandboxSetupBuildLog: () => Promise.resolve({ kind: "route-missing" }),
+    rebuildSandboxSetup: () => Promise.resolve({ kind: "route-missing" }),
+    useSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     getTeamChatAutoArchive: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     setTeamChatAutoArchive: () =>
@@ -578,6 +582,8 @@ function createDirtyEpicHandle(
     // Empty is this field's TRUE value on a legacy connection - the `@1` wire
     // carries no comment records at all - so the poll remains the source there.
     commentThreads: EMPTY_COMMENT_THREADS_SLICE,
+    acknowledgeCommentThreadDeletion: () => undefined,
+    filterAcknowledgedCommentThreads: (_artifactId, threads) => threads,
     // Keyed by ARTIFACT id since the cutover - a room hosts many bodies, and
     // `artifact.subscribe` has no rooms at all.
     artifactRooms: { stateByArtifactId: {}, bodySyncingByArtifactId: {} },

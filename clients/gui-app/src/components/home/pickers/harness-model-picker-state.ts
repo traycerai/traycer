@@ -5,9 +5,8 @@ interface HarnessModelPickerState {
   readonly open: boolean;
   readonly query: string;
   readonly activeProviderId: ProviderId;
-  /** Browsed rail entry's profile within `activeProviderId` - `null` for a
-   *  single/no-profile harness or the ambient entry of a split one. */
-  readonly activeProfileId: string | null;
+  /** Profile browsed within this provider. Terminal is null; a provider-only browse is undefined. */
+  readonly activeProfileId: string | null | undefined;
   readonly activeRowId: string;
   readonly hoveredRowId: string;
   readonly openVersion: number;
@@ -33,7 +32,7 @@ type HarnessModelPickerStateAction =
   | {
       readonly type: "setActiveRailEntry";
       readonly providerId: ProviderId;
-      readonly profileId: string | null;
+      readonly profileId: string | null | undefined;
     }
   | { readonly type: "setActiveRowId"; readonly rowId: string }
   | { readonly type: "setHoveredRowId"; readonly rowId: string };
@@ -46,7 +45,7 @@ interface HarnessModelPickerStateController extends HarnessModelPickerState {
   readonly handleQueryChange: (next: string) => void;
   readonly setActiveRailEntry: (
     providerId: ProviderId,
-    profileId: string | null,
+    profileId: string | null | undefined,
   ) => void;
   readonly setActiveRowId: (rowId: string) => void;
   readonly setHoveredRowId: (rowId: string) => void;
@@ -106,7 +105,7 @@ export function useHarnessModelPickerState(
     dispatch({ type: "setQuery", query: next });
   }, []);
   const setActiveRailEntry = useCallback(
-    (providerId: ProviderId, profileId: string | null) => {
+    (providerId: ProviderId, profileId: string | null | undefined) => {
       dispatch({ type: "setActiveRailEntry", providerId, profileId });
     },
     [],

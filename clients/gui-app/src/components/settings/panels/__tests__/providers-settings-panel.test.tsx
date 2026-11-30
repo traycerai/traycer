@@ -252,7 +252,10 @@ vi.mock(
   }),
 );
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => providersChangedStreamStub,
   useStreamMethodSupport: () => "supported",
   useStreamHostId: () => providersChangedMock.hostId,
@@ -2166,6 +2169,63 @@ afterEach(() => {
 });
 
 describe("<ProvidersSettingsPanel />", () => {
+  it.each([true, false])(
+    "uses the managed Terminal badge to decide whether Settings shows the ambient row (%s)",
+    (savedRowMatchesTerminal) => {
+      providerMocks.listResult.data = {
+        providers: [
+          providerState({
+            providerId: "codex",
+            selected: { kind: "bundled" },
+            candidates: [],
+            envOverrides: [],
+            profiles: [
+              pinProfile({
+                profileId: "ambient",
+                label: "Terminal account",
+                kind: "ambient",
+                enabled: true,
+                authStatus: "authenticated",
+                aliases: [],
+                personNotice: null,
+                terminalOnThisComputer: true,
+                otherNames: [],
+              }),
+              pinProfile({
+                profileId: "work-row",
+                label: "Work",
+                kind: "managed",
+                enabled: true,
+                authStatus: "authenticated",
+                aliases: [],
+                personNotice: null,
+                terminalOnThisComputer: savedRowMatchesTerminal,
+                otherNames: [],
+              }),
+            ],
+          }),
+        ],
+      };
+
+      render(
+        <TooltipProvider>
+          <ProvidersSettingsPanel />
+        </TooltipProvider>,
+      );
+      openProfilesTab();
+
+      expect(screen.getAllByText("Work").length).toBeGreaterThan(0);
+      const ambientRow = screen.queryByRole("menuitem", {
+        name: /Codex's own login on dev-box/,
+      });
+      if (savedRowMatchesTerminal) {
+        expect(ambientRow).toBeNull();
+      } else {
+        expect(ambientRow).not.toBeNull();
+      }
+    },
+  );
+
   it("routes the picker trigger and row switches for a last-enabled record through the person's session", async () => {
     const recordProfile = accountProfile("record-profile", "Work", true, []);
     const fixture = renderAccountEnablementPage({

@@ -149,12 +149,15 @@ interface Recorded {
   /**
    * Audio-clock seconds to the first suspension the context reported after the
    * recording began listening, from the capture being asked for and from the
-   * listening; a recording's time starts at its first frame, between the two.
-   * Null with no such suspension.
+   * worklet's first frame, the clock it posted with "first-frame". A
+   * recording's time starts at that frame, which the audio thread renders only
+   * once it has taken up the new node: after the capture was asked for, and
+   * after or before the recording reports listening. Null with no such
+   * suspension, or no first frame.
    */
   readonly clockToSuspension: {
     readonly fromCapture: number;
-    readonly fromListening: number;
+    readonly fromFirstFrame: number;
   } | null;
   /** Wall-clock ms the stop took, when the fixture asked for it; else null. */
   readonly stopTookMs: number | null;
@@ -312,29 +315,29 @@ function holdMainThread(forMs: number): void {
  */
 interface FirstFrameStall {
   /** `message.time`: the audio clock the worklet itself read, on its own
-   * thread, before this stall ever ran. */
+   * thread, before any stall ran. */
   readonly firstFrameClockSeconds: number | null;
-  /** The context's `currentTime` read right after the stall, just before the
-   * unchanged message is handed to the real listener. */
+  /** With a stall, the context's `currentTime` read right after it, just
+   * before the unchanged message is handed to the real listener; else null. */
   readonly clockAfterStallSeconds: number | null;
 }
 
 /**
  * Wraps the ONE "message" listener `PcmWorkletSource.start` registers on the
  * worklet's port — never adding a second listener of its own — so that the
- * first "first-frame" message to arrive holds the main thread for `forMs`
- * before being forwarded, unchanged, to that real listener. Every later
- * message (every "pcm" batch, "finished") is forwarded at once.
+ * first "first-frame" message to arrive is read and, given a `stall`, holds
+ * the main thread for `stall.forMs` before being forwarded, unchanged, to that
+ * real listener. Every later message (every "pcm" batch, "finished") is
+ * forwarded at once.
  *
  * This is the real boundary a busy page delays: a worklet's first `process()`
  * call happens on the audio thread regardless, and posts its message with the
- * clock it read then: `firstFrameClockSeconds`. Only the PAGE's turn to act on
- * that message — here, and nowhere else — is what a main-thread stall can
- * ever hold up.
+ * clock it read then: `firstFrameClockSeconds`, the recording's first frame.
+ * Only the PAGE's turn to act on that message — here, and nowhere else — is
+ * what a main-thread stall can ever hold up.
  */
-function stallFirstFrameDelivery(
-  context: AudioContext,
-  forMs: number,
+function watchFirstFrame(
+  stall: { readonly context: AudioContext; readonly forMs: number } | null,
 ): { readonly result: FirstFrameStall; readonly restore: () => void } {
   const { prototype } = MessagePort;
   const original: unknown = Reflect.get(prototype, "addEventListener");
@@ -375,8 +378,10 @@ function stallFirstFrameDelivery(
           const time: unknown = Reflect.get(message, "time");
           result.firstFrameClockSeconds =
             typeof time === "number" ? time : null;
-          holdMainThread(forMs);
-          result.clockAfterStallSeconds = context.currentTime;
+          if (stall !== null) {
+            holdMainThread(stall.forMs);
+            result.clockAfterStallSeconds = stall.context.currentTime;
+          }
         }
         Reflect.apply(listener, this, [event]);
       };
@@ -1073,28 +1078,29 @@ async function record(request: RecordRequest): Promise<Recorded> {
   });
   const encodeFailure = installEncodeFailure(request);
   const firstSampleStart = captureFirstSampleStart(ports.log);
-  // Set only when `stallAfterStartMs` installs the one-shot `MessagePort`
-  // patch; restoring it unconditionally, on every exit from the block below,
-  // is what keeps a `recorder.start()` that throws before the patch ever
-  // triggers from leaving it on the prototype for whatever runs next.
-  const stallCleanup: { restore: (() => void) | null } = { restore: null };
-  let firstFrameStall: FirstFrameStall | null = null;
+  // Set once `start` installs the one-shot `MessagePort` patch; restoring it
+  // unconditionally, on every exit from the block below, is what keeps a
+  // `recorder.start()` that throws before the patch ever triggers from leaving
+  // it on the prototype for whatever runs next.
+  const firstFrameWatch: {
+    result: FirstFrameStall | null;
+    restore: (() => void) | null;
+  } = { result: null, restore: null };
   let listenedAt: Moment;
   try {
     listenedAt = await runTimeline(request, {
       session,
       start: () => {
+        let stall: { context: AudioContext; forMs: number } | null = null;
         if (request.stallAfterStartMs !== null) {
           if (watch.context === null) {
             throw new Error("No context to stall the first frame against");
           }
-          const stall = stallFirstFrameDelivery(
-            watch.context,
-            request.stallAfterStartMs,
-          );
-          firstFrameStall = stall.result;
-          stallCleanup.restore = stall.restore;
+          stall = { context: watch.context, forMs: request.stallAfterStartMs };
         }
+        const watched = watchFirstFrame(stall);
+        firstFrameWatch.result = watched.result;
+        firstFrameWatch.restore = watched.restore;
         // `start()` reaches exactly one of three terminal signals: it calls
         // `onListening` (resolves `listening`) on success; it calls
         // `onStopped` (resolves `stopped`) without ever reaching
@@ -1119,8 +1125,10 @@ async function record(request: RecordRequest): Promise<Recorded> {
       watch,
     });
   } finally {
-    stallCleanup.restore?.();
+    firstFrameWatch.restore?.();
   }
+  const firstFrameClock =
+    firstFrameWatch.result?.firstFrameClockSeconds ?? null;
   const stopAtMs = performance.now();
   const stopClock = ports.output.currentTime();
   let outcome: RecordingOutcome;
@@ -1151,14 +1159,17 @@ async function record(request: RecordRequest): Promise<Recorded> {
     suspendedSeconds: held.seconds,
     clockDuringSuspensionSeconds: held.clockSeconds,
     clockToSuspension:
-      suspendedAfterStart === undefined || watch.captureAskedAt === null
+      suspendedAfterStart === undefined ||
+      watch.captureAskedAt === null ||
+      firstFrameClock === null
         ? null
         : {
             fromCapture: suspendedAfterStart.clock - watch.captureAskedAt.clock,
-            fromListening: suspendedAfterStart.clock - listenedAt.clock,
+            fromFirstFrame: suspendedAfterStart.clock - firstFrameClock,
           },
     stopTookMs,
-    firstFrameStall,
+    firstFrameStall:
+      request.stallAfterStartMs === null ? null : firstFrameWatch.result,
     firstSampleStartClockSeconds: firstSampleStart.value.current,
   };
   const logLines = new TextDecoder()

@@ -33,6 +33,7 @@ import {
   chatSubscribeV145,
   chatSubscribeV146,
   chatSubscribeV147,
+  chatSubscribeV148,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -886,6 +887,7 @@ import {
 } from "@traycer/protocol/host/rate-limit/contracts";
 import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
 import { epicListHtmlArtifactVersionsV10 } from "@traycer/protocol/host/epic/html-artifact-versions";
+import { epicListFileArtifactVersionsV10 } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { epicReadArtifactObjectV10 } from "@traycer/protocol/host/epic/artifact-objects";
 import {
   chatMcpAppCallToolV10,
@@ -1100,6 +1102,9 @@ import {
   epicArtifactVersionsGetBlobV10,
   epicArtifactVersionsRestoreV10,
   epicDeletedArtifactsListV10,
+  epicDeletedArtifactsListV11,
+  epicDeletedArtifactsListUpgradeV10ToV11,
+  epicDeletedArtifactsReadV10,
   epicDeletedArtifactsReviveV10,
   epicArtifactVersionSettingsGetV10,
   epicArtifactVersionSettingsSetEnabledV10,
@@ -1423,6 +1428,10 @@ import {
   chatAutoArchiveGetV10,
   chatAutoArchiveSetV10,
 } from "@traycer/protocol/host/chat-auto-archive/contracts";
+import {
+  sandboxSetupRecordTaskStartedV10,
+  sandboxSetupSubscribeV10,
+} from "@traycer/protocol/host/sandbox-setup";
 import {
   environmentBindingReadV10,
   environmentHostBindV10,
@@ -7036,6 +7045,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "sandboxSetup.recordTaskStarted": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: sandboxSetupRecordTaskStartedV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "config.shell.get": {
     degrade: { kind: "unsupported" },
     1: {
@@ -10963,10 +10985,27 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   "epic.deletedArtifacts.list": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicDeletedArtifactsListV10,
+          upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicDeletedArtifactsListV11,
+          upgradeFromPreviousVersion: epicDeletedArtifactsListUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.deletedArtifacts.read": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicDeletedArtifactsReadV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -11470,6 +11509,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicListHtmlArtifactVersionsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.listFileArtifactVersions": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicListFileArtifactVersionsV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -16194,6 +16246,14 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
 // of `chat.subscribe` means `typeof HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION`
 // never has to expand it (see `HostStreamRpcMethodMap` below).
 const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
+  "sandboxSetup.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: sandboxSetupSubscribeV10 },
+      },
+    },
+  },
   "chat.serving.subscribe": {
     1: {
       latestMinor: 0,
@@ -17181,7 +17241,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 47,
+      latestMinor: 48,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17409,6 +17469,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.47: a queued prompt's own `worktreeIntent`, on its row and on
         // `queueEdit` (stripped below; an older `queueEdit` upgrades to null).
         47: { contract: chatSubscribeV147 },
+        48: { contract: chatSubscribeV148 },
       },
     },
   },
