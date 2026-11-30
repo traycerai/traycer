@@ -94,10 +94,18 @@ const utimesControl = vi.hoisted(() => ({ noop: false }));
 const statControl = vi.hoisted(() => ({
   failEaccesForPath: null as string | null,
 }));
+const openControl = vi.hoisted(() => ({
+  watchedPath: null as string | null,
+  attempts: 0,
+}));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    open: (...args: Parameters<typeof actual.open>) => {
+      if (args[0] === openControl.watchedPath) openControl.attempts += 1;
+      return actual.open(...args);
+    },
     rename: async (oldPath: PathLike, newPath: PathLike): Promise<void> => {
       renameControl.callCount += 1;
       const from = String(oldPath);
@@ -191,7 +199,7 @@ const slotProbeControl = vi.hoisted(() => ({
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const { promisify } = await import("node:util");
-  const { readFileSync } = await import("node:fs");
+  const { readFileSync, statSync } = await import("node:fs");
   // A version belongs to BYTES, not to a path, and the difference is only
   // invisible while nothing copies. Staging copies: a probe of a slot that
   // was just staged from a mapped fixture is a probe of that fixture's
@@ -211,7 +219,9 @@ vi.mock("node:child_process", async (importOriginal) => {
     }
     for (const [path, version] of slotProbeControl.versionForPath) {
       try {
-        if (readFileSync(path, "utf8") === bytes) return version;
+        if (statSync(path).isFile() && readFileSync(path, "utf8") === bytes) {
+          return version;
+        }
       } catch {
         continue;
       }
@@ -279,6 +289,8 @@ beforeEach(() => {
   copyFileControl.raceSourcePath = null;
   utimesControl.noop = false;
   statControl.failEaccesForPath = null;
+  openControl.watchedPath = null;
+  openControl.attempts = 0;
   slotProbeControl.versionForPath = new Map();
   slotProbeControl.spawnedPaths = [];
   slotProbeControl.onSpawn = null;
@@ -2353,6 +2365,7 @@ it.skipIf(process.platform === "win32")(
     const wellKnownPath = wellKnownCliBinaryPath(ENVIRONMENT);
     mkdirSync(dirname(wellKnownPath), { recursive: true });
     execFileSync("mkfifo", [wellKnownPath]);
+    openControl.watchedPath = wellKnownPath;
     const running = join(workHome, "running-binary");
     const runningBytes = "binary A - the running packaged CLI";
     writeFileSync(running, runningBytes);
@@ -2364,9 +2377,8 @@ it.skipIf(process.platform === "win32")(
       refreshWellKnownSlotIfStale(ENVIRONMENT),
     );
 
-    // Returned at all is the property. Repairing the slot is the bonus: a
-    // FIFO cannot serve the host or the registered service, so staging over
-    // it is the recovery path.
+    expect(slotProbeControl.spawnedPaths).not.toContain(wellKnownPath);
+    expect(openControl.attempts).toBe(0);
     expect(result?.staged).toBe("staged");
     expect(statSync(wellKnownPath).isFIFO()).toBe(false);
     expect(readFileSync(wellKnownPath, "utf8")).toBe(runningBytes);
