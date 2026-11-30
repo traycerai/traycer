@@ -4,6 +4,7 @@ import {
   FRAME_SIZE,
   firePointerPress,
   mountController,
+  presentedAt,
   pointerFrames,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 
@@ -99,7 +100,7 @@ describe("screencast input correlation", () => {
     // An epoch is announced on every plane; a JPEG tile must ignore it and
     // keep correlating against what it painted.
     controller.noteViewportEpoch(4);
-    controller.notePresentedSequence(7);
+    controller.notePresentedFrame(presentedAt(7));
 
     clickUnarmed(overlay);
     controller.noteArmed(1);
@@ -114,13 +115,22 @@ describe("screencast input correlation", () => {
     }
   });
 
-  it("drops the arming click when the painted frame moved on, epoch or not", () => {
+  it("drops the arming click when the page scrolled under it, epoch or not", () => {
     const { controller, sent, overlay } = mountController(undefined);
     controller.noteViewportEpoch(4);
-    controller.notePresentedSequence(7);
+    controller.notePresentedFrame(presentedAt(7));
 
     clickUnarmed(overlay);
-    controller.notePresentedSequence(8);
+    const run = controller.noteFrameArrived(8, {
+      offsetTop: 0,
+      pageScaleFactor: 1,
+      deviceWidth: FRAME_SIZE.width,
+      deviceHeight: FRAME_SIZE.height,
+      scrollOffsetX: 0,
+      scrollOffsetY: 40,
+      timestamp: 8,
+    });
+    controller.notePresentedFrame({ sequence: 8, run });
     controller.noteArmed(1);
 
     expect(pointerFrames(sent)).toEqual([]);
@@ -129,7 +139,7 @@ describe("screencast input correlation", () => {
     // castSequence 7 and epoch 7 are different numbers that happen to be
     // equal; a press buffered under one must never replay under the other.
     const { controller, sent, overlay } = mountController(undefined);
-    controller.notePresentedSequence(7);
+    controller.notePresentedFrame(presentedAt(7));
 
     clickUnarmed(overlay);
     controller.setCaptureMode("video");
@@ -143,7 +153,7 @@ describe("screencast input correlation", () => {
     // The finger's half of the case above: a tap waiting on `armed` carries
     // the JPEG plane's castSequence, which must not match an equal epoch.
     const { controller, sent, overlay } = mountController(undefined);
-    controller.notePresentedSequence(7);
+    controller.notePresentedFrame(presentedAt(7));
 
     tapUnarmed(overlay);
     controller.setCaptureMode("video");
@@ -155,7 +165,7 @@ describe("screencast input correlation", () => {
 
   it("keeps a buffered gesture when the mode frame repeats the current mode", () => {
     const { controller, sent, overlay } = mountController(undefined);
-    controller.notePresentedSequence(7);
+    controller.notePresentedFrame(presentedAt(7));
 
     clickUnarmed(overlay);
     controller.setCaptureMode("jpeg");

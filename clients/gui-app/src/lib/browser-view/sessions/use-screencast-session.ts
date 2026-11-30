@@ -38,6 +38,7 @@ import {
   type ScreencastDialog,
   type ScreencastImeHandlers,
   type ScreencastOverlayHandlers,
+  type ScreencastPresentedFrame,
   type ScreencastSessionRefs,
 } from "@/lib/browser-view/sessions/screencast-controller";
 import type {
@@ -101,9 +102,8 @@ type ScreencastViewportInput = Omit<
   "kind" | "hasBinaryPayload"
 >;
 
-export interface ScreencastImage {
+export interface ScreencastImage extends ScreencastPresentedFrame {
   readonly src: string;
-  readonly sequence: number;
 }
 
 export interface ScreencastSession {
@@ -138,12 +138,13 @@ export interface ScreencastSession {
   readonly respondToDialog: ScreencastController["respondToDialog"];
   /**
    * The browser has painted a frame (`<img onLoad>`): latches the presented
-   * sequence that pointer frames carry for host-side hit-test correlation,
+   * frame whose sequence pointer frames carry for host-side hit-test
+   * correlation,
    * and marks the tile lifecycle live. The ack the host gates its next
    * capture on has already gone out at frame arrival - see
    * `noteFrameArrived` in the transport effect below.
    */
-  readonly notePresented: (sequence: number) => void;
+  readonly notePresented: (image: ScreencastImage) => void;
   /**
    * Where the agent driving this tab last pointed, or null while nobody is
    * driving it. Positional only - the overlay owns how long it stays visible.
@@ -618,7 +619,7 @@ export function useScreencastSession(
     ): void => {
       if (stream !== null && !isCurrent()) return;
       if (status !== "open" && continuity !== "held") {
-        controller.notePresentedSequence(null);
+        controller.retirePresentedFrame();
         // Plane state cannot outlive the transport that established it: the
         // next subscription starts on JPEG until the host says otherwise.
         controller.noteViewportEpoch(null);
@@ -676,13 +677,14 @@ export function useScreencastSession(
       // A fresh capture the client has not presented yet: the ack-tracking
       // sequence resets so the ended plane's stale one cannot linger.
       if (PRESENTED_SEQUENCE_RESET_KINDS.has(frame.kind)) {
-        controller.notePresentedSequence(null);
+        controller.retirePresentedFrame();
       }
       // Ack at arrival, not paint - the host gates its next capture on the
       // ack, and a tile that waited for paint would outrun what the host is
       // willing to send. Same split PiP already uses (pip-headless-stream.ts).
+      let run: number | null = null;
       if (frame.kind === "frame") {
-        controller.noteFrameArrived(frame.sequence);
+        run = controller.noteFrameArrived(frame.sequence, frame.metadata);
       } else if (frame.kind === "viewportEpoch") {
         controller.noteViewportEpoch(frame.epoch);
         patchStreamState({ logicalViewport: frame.logicalViewport });
@@ -734,7 +736,7 @@ export function useScreencastSession(
         }
       }
       videoPlane.handleServerFrame(frame);
-      handleScreencastFrame(frame, binaryPayload, patchStreamState);
+      handleScreencastFrame(frame, binaryPayload, run, patchStreamState);
       if (frame.kind === "navState") {
         controller.noteNavState(frame.url, frame.loading);
         patchStreamState({
@@ -787,7 +789,7 @@ export function useScreencastSession(
 
     return () => {
       if (streamRef.current === opened) streamRef.current = null;
-      controller.notePresentedSequence(null);
+      controller.retirePresentedFrame();
       controller.noteViewportEpoch(null);
       controller.setCaptureMode("jpeg");
       unsubscribeInputTransport();
@@ -1039,8 +1041,8 @@ export function useScreencastSession(
   }, [armedEpoch, controller]);
 
   const notePresented = useCallback(
-    (sequence: number) => {
-      controller.notePresentedSequence(sequence);
+    (image: ScreencastImage) => {
+      if (!controller.notePresentedFrame(image)) return;
       patchStreamState({ lifecycle: "live", details: null });
     },
     [controller, patchStreamState],
@@ -1080,7 +1082,7 @@ export function useScreencastSession(
       const presented = presentedImageRef.current;
       const element = imageRef.current;
       if (presented === null || element === null || !element.complete) return;
-      notePresented(presented.sequence);
+      notePresented(presented);
     };
     stamp();
     document.addEventListener("visibilitychange", onVisibilityChange);
@@ -1253,6 +1255,7 @@ function handleStreamStatus(
 function handleScreencastFrame(
   frame: BrowserScreencastServerFrame,
   binaryPayload: Uint8Array | null,
+  run: number | null,
   patch: (patch: ScreencastStatePatch) => void,
 ): void {
   if (frame.kind === "started" || frame.kind === "resized") {
@@ -1263,11 +1266,12 @@ function handleScreencastFrame(
     return;
   }
   if (frame.kind === "frame") {
-    if (binaryPayload === null) return;
+    if (binaryPayload === null || run === null) return;
     patch({
       image: {
         src: `data:image/jpeg;base64,${bytesToBase64(binaryPayload)}`,
         sequence: frame.sequence,
+        run,
       },
     });
     return;

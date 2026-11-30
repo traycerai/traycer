@@ -149,7 +149,10 @@ function renderTile(): FakeStreamSession {
   return stream;
 }
 
-/** Paints a further frame, which advances the presented sequence. */
+/**
+ * Paints a further frame of the page scrolled on, which advances the
+ * presented sequence and moves what lies under any earlier press.
+ */
 function paintNextFrame(stream: FakeStreamSession, sequence: number): void {
   act(() => {
     stream.emit(
@@ -163,7 +166,7 @@ function paintNextFrame(stream: FakeStreamSession, sequence: number): void {
           deviceWidth: 800,
           deviceHeight: 600,
           scrollOffsetX: 0,
-          scrollOffsetY: 0,
+          scrollOffsetY: 40 * (sequence - 7),
           timestamp: 2,
         },
       },
@@ -532,7 +535,7 @@ describe("BrowserPeekTile touch translation", () => {
     expect(pointerFrames(stream, "up")).toHaveLength(2);
   });
 
-  it("drops a queued tap whose frame repainted, but still replays the scroll", () => {
+  it("drops a queued tap whose page scrolled under it, but still replays the scroll", () => {
     const stream = renderTile();
     const button = overlayButton();
 
@@ -605,12 +608,12 @@ describe("BrowserPeekTile touch translation", () => {
     expect(afterArm[1].clickCount).toBe(1);
   });
 
-  it("refuses an armed tap whose frame repainted between press and release", () => {
+  it("refuses an armed tap whose page scrolled between press and release", () => {
     const stream = renderTile();
     armViaTouchDown(stream, 400, 300);
     const button = overlayButton();
-    // The press already happened above, against frame 7. Repaint underneath the
-    // finger, then lift.
+    // The press already happened above, against frame 7. Scroll the page
+    // underneath the finger, then lift.
     paintNextFrame(stream, 8);
     fireEvent.pointerUp(
       button,
@@ -641,11 +644,11 @@ describe("BrowserPeekTile touch translation", () => {
     expect(downs[0].castSequence).toBe(7);
   });
 
-  it("drops a queued tap whose frame repainted between press and release", () => {
+  it("drops a queued tap whose page scrolled between press and release", () => {
     const stream = renderTile();
     const button = overlayButton();
 
-    // Whole gesture inside the arm window, with a repaint mid-gesture.
+    // Whole gesture inside the arm window, with the page scrolled mid-gesture.
     fireEvent.pointerDown(
       button,
       touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
@@ -840,7 +843,7 @@ describe("BrowserPeekTile touch translation", () => {
     ]);
   });
 
-  it("drops text that followed a tap the repaint discarded and keeps the next tap's text", () => {
+  it("drops text that followed a tap the scroll discarded and keeps the next tap's text", () => {
     const stream = renderTile();
     const button = overlayButton();
 
@@ -913,7 +916,7 @@ describe("BrowserPeekTile touch translation", () => {
     ]);
   });
 
-  it("drops keys and a paste after an armed tap the repaint refused", () => {
+  it("drops keys and a paste after an armed tap the scroll refused", () => {
     const stream = renderTile();
     const button = overlayButton();
     const ime = imeInput();
