@@ -4756,6 +4756,34 @@ describe("<HarnessModelPicker />", () => {
     expect(serviceTierChanges).toEqual(["fast"]);
   });
 
+  it("offers Fast mode when Codex Astra advertises priority as its default", async () => {
+    const astra = model({
+      slug: "gpt-6.2-astra",
+      label: "GPT-6.2 Astra",
+      supportedServiceTiers: [
+        { id: "priority", label: "Fast", description: null },
+      ],
+      defaultServiceTier: "priority",
+    });
+    queryMock.selectedModelsByHarness.set("codex", [astra]);
+    const { serviceTierChanges } = renderPicker({
+      selection: { harnessId: "codex", modelSlug: astra.slug, profileId: null },
+      storeModels: [astra],
+      withServiceTier: true,
+    });
+
+    await openPickerByTriggerName(/^GPT-6\.2 Astra/);
+
+    const fastButton = screen.getByRole("button", { name: "Fast mode" });
+    expect(fastButton.getAttribute("aria-pressed")).toBe("false");
+    expect(serviceTierChanges).toEqual([]);
+
+    fireEvent.click(fastButton);
+    expect(fastButton.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(fastButton);
+    expect(serviceTierChanges).toEqual(["priority", ""]);
+  });
+
   it("marks fast mode active in the picker footer", async () => {
     renderPicker({
       withServiceTier: true,
@@ -5063,7 +5091,7 @@ describe("<HarnessModelPicker />", () => {
 
     // The footer config is present (`withServiceTier: true`) - this is the
     // per-model conditional case, not a caller that disabled Fast outright:
-    // `nonDefaultServiceTiersForModel` has nothing to offer, so no Fast
+    // `selectableServiceTiersForModel` has nothing to offer, so no Fast
     // button renders at all.
     expect(screen.queryByRole("button", { name: "Fast mode" })).toBeNull();
 
