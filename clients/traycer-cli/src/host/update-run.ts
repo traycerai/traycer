@@ -35,7 +35,6 @@ import {
 import { baseDispatchAckReason } from "@traycer/protocol/config/host-update-ack-reason";
 import { HOST_UPDATE_REFUSES_RPC_CODE } from "@traycer/protocol/config/host-update-attempt";
 import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
-import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
 import { installHostDowngradeInSegment } from "../commands/host-update-downgrade";
 import { refuseDesktopDisruptionOfForegroundRun } from "./foreground-host-run";
 import type { ApplyHostOutcome } from "../installer/apply";
@@ -65,7 +64,10 @@ import { noteStopTargetProgress } from "../service/stop-target";
 import { supportsCooperativeStop } from "../service/cooperative-stop-capability";
 import { assertHostNotBusy } from "./busy-check";
 import { readHostPidMetadata } from "./pid-metadata";
-import { refuseUpdateOverUnstartableService } from "./update-service-unstartable";
+import {
+  refuseUpdateOverUnstartableService,
+  unstartableOriginServiceError,
+} from "./update-service-unstartable";
 import {
   capturePublishedUpdateOrigin,
   checkUpdateOrigin,
@@ -1752,25 +1754,20 @@ async function refuseUpdateOrigin(
   eligibility: "origin-changed" | "service-unstartable",
   settlement: DispatchSettlement,
 ): Promise<never> {
-  const originChanged = eligibility === "origin-changed";
-  const reason = originChanged
-    ? "refused-origin-changed"
-    : "refused-origin-service-unstartable";
+  if (eligibility === "service-unstartable") {
+    const reason = "refused-origin-service-unstartable";
+    await settlement.refused(reason);
+    throw unstartableOriginServiceError(reason);
+  }
   // A channel origin can disappear in a normal restart. Let the watcher
   // retry without latching an automatic-target refusal for this CLI slot.
-  const originChangedExitCode = args.intent === null ? 75 : 1;
+  const reason = "refused-origin-changed";
   await settlement.refused(reason);
   throw cliError({
-    code: originChanged
-      ? CLI_ERROR_CODES.HOST_NOT_RUNNING
-      : CLI_ERROR_CODES.SERVICE_REGISTRATION_DISABLED,
-    message: originChanged
-      ? "The host that requested this update is no longer running."
-      : "The host update is still waiting because the background service cannot start.",
+    code: CLI_ERROR_CODES.HOST_NOT_RUNNING,
+    message: "The host that requested this update is no longer running.",
     details: { reason },
-    exitCode: originChanged
-      ? originChangedExitCode
-      : HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE,
+    exitCode: args.intent === null ? 75 : 1,
   });
 }
 
