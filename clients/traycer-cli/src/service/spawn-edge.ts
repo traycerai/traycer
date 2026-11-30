@@ -53,6 +53,14 @@ export async function atServiceSpawnEdge(): Promise<void> {
   noteStopTargetSpawnEdge();
 }
 
+/**
+ * A Windows supervisor can already be coming up when the caller asks to
+ * start its task. Let that supervisor adopt the grant before any /Run edge.
+ */
+export function publishWindowsSuccessorSpawnGrant(): Promise<void> {
+  return runSpawnEdgeHook();
+}
+
 async function runSpawnEdgeHook(): Promise<void> {
   const hook = spawnEdgeHook.getStore();
   if (hook === undefined) return;

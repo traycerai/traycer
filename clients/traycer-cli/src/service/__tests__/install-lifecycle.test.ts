@@ -1230,34 +1230,40 @@ describe("service install lifecycle re-registration", () => {
     });
   });
 
-  it("manifest-based existing-registration reload still uses install, not kickstart", async () => {
-    // Explicit bootstrap (host install / orchestrator) with a staged CLI
-    // path: existing registration must rewrite+reload via install, never
-    // plain start/restart of a cached definition.
-    const manifestCli = {
-      command: "/Users/example/.traycer/cli/bin/traycer",
-      args: [] as string[],
-    };
-    mocks.resolveServiceCliInvocationMock.mockResolvedValue(manifestCli);
+  it.each(["linux", "win32"] as const)(
+    "reloads an existing registration after its stop (%s)",
+    async (platform) => {
+      // Explicit bootstrap (host install / orchestrator) with a staged CLI
+      // path: existing registration must rewrite+reload via install, never
+      // plain start/restart of a cached definition.
+      const manifestCli = {
+        command: "/Users/example/.traycer/cli/bin/traycer",
+        args: [] as string[],
+      };
+      mocks.resolveServiceCliInvocationMock.mockResolvedValue(manifestCli);
 
-    const { state, harness } = await runLifecycle("running", bootstrap, false);
+      const { state, harness } = await withPlatformAsync(platform, () =>
+        runLifecycle("running", bootstrap, false),
+      );
 
-    expect(state.postSwapAction).toBe("install");
-    expect(state.postSwapError).toBeNull();
-    expect(mocks.resolveServiceCliInvocationMock).toHaveBeenCalledWith({
-      environment: "production",
-      override: null,
-      allowSelfInvocation: true,
-    });
-    expect(harness.install).toHaveBeenCalledWith({
-      windowsBootRunLevel: null,
-      label,
-      cli: manifestCli,
-      enableLinger: true,
-    });
-    expect(harness.start).not.toHaveBeenCalled();
-    expect(harness.restart).not.toHaveBeenCalled();
-  });
+      expect(state.postSwapAction).toBe("install");
+      expect(state.postSwapError).toBeNull();
+      expect(mocks.resolveServiceCliInvocationMock).toHaveBeenCalledWith({
+        environment: "production",
+        override: null,
+        allowSelfInvocation: true,
+      });
+      expect(harness.install).toHaveBeenCalledWith({
+        windowsBootRunLevel: null,
+        label,
+        cli: manifestCli,
+        enableLinger: true,
+        ...(platform === "win32" ? { windowsStartAfterStop: true } : {}),
+      });
+      expect(harness.start).not.toHaveBeenCalled();
+      expect(harness.restart).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("runWithPublishedHostStartAdoption (via registerService's install)", () => {

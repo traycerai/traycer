@@ -81,6 +81,8 @@ export interface InstallServiceOptions {
   readonly enableLinger: boolean;
   /** A Windows boot registration's run level. Null keeps the current mode. */
   readonly windowsBootRunLevel: "LeastPrivilege" | "HighestAvailable" | null;
+  /** The host install already asked this Windows task to stop. */
+  readonly windowsStartAfterStop?: true;
 }
 
 export interface UninstallServiceOptions {
@@ -215,6 +217,7 @@ export type DesktopRegistrationTakeover =
 // knows whether the old process was actually asked to exit.
 export interface RestartStop {
   readonly cooperativeExit?: true;
+  readonly windowsPredecessorTaskInstance?: string;
   readonly shutdownMode?: HostShutdownMode;
   readonly stopIntent?: StopIntentIdentity;
   readonly macosRawCooperativeStop?: true;

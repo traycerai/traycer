@@ -750,6 +750,9 @@ export function createServiceInstallLifecycle(
               preservedCli,
               verifyMutationCapability,
               publishHostStartAdoption,
+              ...(process.platform === "win32" && stopDispatched
+                ? { windowsStartAfterStop: true }
+                : {}),
             }),
           );
           // A registration its owner disabled was carried over and NOT
@@ -885,6 +888,7 @@ interface RegisterServiceOptions {
   readonly preservedCli: CliInvocation | null;
   readonly verifyMutationCapability: () => Promise<void>;
   readonly publishHostStartAdoption: HostStartAdoptionPublisher;
+  readonly windowsStartAfterStop?: true;
 }
 
 async function registerService(opts: RegisterServiceOptions): Promise<void> {
@@ -916,6 +920,9 @@ async function registerService(opts: RegisterServiceOptions): Promise<void> {
             cli,
             enableLinger: opts.bootstrap.enableLinger,
             windowsBootRunLevel: null,
+            ...(opts.windowsStartAfterStop === true
+              ? { windowsStartAfterStop: true }
+              : {}),
           }),
       );
     })(),

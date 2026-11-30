@@ -2,8 +2,8 @@ import {
   requireCooperativeShutdown,
   updateShutdownDeferred,
 } from "./required-cooperative-stop";
-import type { HostShutdownMode } from "../index";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { windowsSystemPath } from "../windows-system-path";
 import {
   mkdir,
@@ -30,6 +30,8 @@ import {
   atServiceInstallEdge,
   atServiceSpawnEdge,
   atServiceSpawnEdgeReporting,
+  publishWindowsSuccessorSpawnGrant,
+  refusedSpawnEdgeError,
   type RefusedSpawnEdgeReport,
   withdrawServiceSpawnEdge,
 } from "../spawn-edge";
@@ -101,6 +103,7 @@ import {
   type RunBytesResult,
   type RunResult,
 } from "../process-runner";
+import { getPublishedProcessIdentityVerdict } from "../../store/process-identity";
 import {
   isExplicitRegistrationRepair,
   reportServiceInstallKeptDisabled,
@@ -118,6 +121,7 @@ import {
   taskUsesUnattendedRegistration,
   type PermittedWindowsTask,
   type ScheduledTaskXmlQuery,
+  type WindowsTaskRunGate,
   type StartedWindowsTask,
   type WindowsTaskCreateStager,
   type WindowsTaskOwnership,
@@ -138,6 +142,7 @@ import {
 import { cliInstallHomeDir, hostHomeDir } from "../../store/paths";
 import type {
   InstallServiceOptions,
+  RestartStop,
   ServiceController,
   ServiceStatus,
   UninstallServiceOptions,
@@ -252,18 +257,47 @@ export function createWindowsController(
     // waits, so nothing survives to need a recycle.
     stopForRestart: async (label, options) => {
       if (!options.force && options.shutdownMode === "require-cooperative") {
-        requireWindowsStartOnlyPolicy(
+        const definition = requireWindowsStartOnlyPolicy(
           await readWindowsServiceTaskOwnership(label),
         );
+        const state = await readRegisteredTaskStartState(
+          windowsTaskName(label),
+          definition,
+          run,
+          WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
+        );
+        if (
+          state === "disabled" ||
+          state === "changed" ||
+          state === "unknown"
+        ) {
+          throw updateShutdownDeferred();
+        }
+        let predecessor: string | undefined;
         const stopped = await requireCooperativeShutdown(
           label.environment,
           "restart",
-          options,
+          {
+            ...options,
+            onBeforeCooperativeCommit: async () => {
+              const pinned = await pinWindowsTaskPredecessor(
+                label,
+                definition,
+                run,
+              );
+              if (pinned === null) throw updateShutdownDeferred();
+              predecessor = pinned;
+              return options.onBeforeCooperativeCommit?.();
+            },
+          },
         );
         return {
           forcedRecycle: false,
           shutdownMode: options.shutdownMode,
           ...(stopped === "stopped" ? { cooperativeExit: true } : {}),
+          ...(predecessor === undefined
+            ? {}
+            : { windowsPredecessorTaskInstance: predecessor }),
         };
       }
       await stopService(label, run, deps, createRunner, {
@@ -281,7 +315,8 @@ export function createWindowsController(
         taskOwnershipDeps(label),
         null,
         null,
-        stopped.shutdownMode,
+        stopped,
+        "after-stop",
       ),
     // SMAppService is macOS-only, so there is no second registration path
     // that could compete with the Scheduled Task here.
@@ -453,6 +488,7 @@ async function installService(
       null,
       null,
       undefined,
+      options.windowsStartAfterStop === true ? "after-stop" : "immediate",
     );
     return;
   }
@@ -668,6 +704,7 @@ async function installService(
     null,
     null,
     undefined,
+    options.windowsStartAfterStop === true ? "after-stop" : "immediate",
   );
 }
 
@@ -707,6 +744,7 @@ async function prepareUnattendedHostSwap(
       null,
       "unattended-update",
       undefined,
+      "after-stop",
     );
 }
 
@@ -835,6 +873,7 @@ async function refreshWindowsUnattendedLauncher(
       null,
       "launcher-refresh",
       undefined,
+      options.windowsStartAfterStop === true ? "after-stop" : "immediate",
     );
   } catch (cause) {
     throw rewriteDefinition ? markRegistrationCommitted(cause) : cause;
@@ -2300,6 +2339,7 @@ async function startService(
     runDemand,
     null,
     undefined,
+    runDemand === null ? "immediate" : "after-stop",
   );
 }
 
@@ -2307,7 +2347,7 @@ function requireWindowsStartOnlyPolicy(
   task:
     | WindowsTaskOwnership
     | { readonly kind: "unattributed"; readonly xml: string | null },
-): void {
+): string {
   // /Run must use a startable task that cannot end a running instance.
   if (task.kind !== "caller") throw updateShutdownDeferred();
   const xml = task.xml.replace(/<!--[\s\S]*?-->/g, "");
@@ -2318,6 +2358,7 @@ function requireWindowsStartOnlyPolicy(
   if (policy !== "IgnoreNew" || taskXmlEnabledState(xml).kind !== "enabled") {
     throw updateShutdownDeferred();
   }
+  return createHash("sha256").update(task.xml, "utf8").digest("hex");
 }
 
 async function runTaskAndVerifyStart(
@@ -2333,9 +2374,11 @@ async function runTaskAndVerifyStart(
   ownershipDeps: WindowsTaskOwnershipDeps,
   runDemand: ProcessRunner | null,
   unattendedStart: "unattended-update" | "launcher-refresh" | null,
-  shutdownMode: HostShutdownMode | undefined,
+  stopped: RestartStop | undefined,
+  launch: "immediate" | "after-stop",
 ): Promise<void> {
   const taskName = windowsTaskName(label);
+  const strict = stopped?.shutdownMode === "require-cooperative";
   // The ownership gate, in front of the baseline and the edge: a task another
   // user owns is never started for them, and a refusal here has published no
   // grant and issued no `/Run`, so nothing is coming and nothing is marked
@@ -2359,7 +2402,7 @@ async function runTaskAndVerifyStart(
     });
   }
   if (start.kind === "not-owned") {
-    if (shutdownMode === "require-cooperative") throw updateShutdownDeferred();
+    if (strict) throw updateShutdownDeferred();
     throw start.error;
   }
   if (
@@ -2377,13 +2420,185 @@ async function runTaskAndVerifyStart(
   ) {
     throw new Error(WINDOWS_RESTORE_UNCONFIRMED);
   }
-  if (shutdownMode === "require-cooperative") {
-    requireWindowsStartOnlyPolicy(start.task);
-  }
+  const waitForReady = strict || launch === "after-stop";
+  const xml = start.task.kind === "absent" ? null : start.task.xml;
+  if (waitForReady && xml === null) throw windowsTaskNotReady(taskName);
+  let pendingDefinition = strict
+    ? requireWindowsStartOnlyPolicy(start.task)
+    : waitForReady && xml !== null
+      ? createHash("sha256").update(xml, "utf8").digest("hex")
+      : null;
   // Capture evidence baseline BEFORE /Run so a pre-existing pid.json or
   // stale host.log residue cannot count as "spawned this attempt".
   const baseline = await startEvidenceDeps.captureBaseline(label.environment);
   const evidenceReader = startEvidenceDeps.createEvidenceReader(baseline);
+  if (waitForReady) {
+    try {
+      await publishWindowsSuccessorSpawnGrant();
+    } catch (cause) {
+      if (edgeRefusal === null || isServiceMutationAuthorityError(cause)) {
+        throw cause;
+      }
+      throw refusedSpawnEdgeError(cause, edgeRefusal);
+    }
+  } else {
+    await demandWindowsTaskStart(
+      taskName,
+      start,
+      runDemand ?? run,
+      edgeRefusal,
+      WINDOWS_SCHTASKS_RUN_TIMEOUT_MS,
+    );
+  }
+  // A restart can discover the old wrapper still owns the task after
+  // its host exited. Publish first so a replacement can spawn while the
+  // updater owns the attempt lock. TASK_STATE_READY is needed only to send
+  // a demand; a successor can settle the evidence wait while the task runs.
+  // State reads, demand and verification share the existing /Run + spawn
+  // verification budget.
+  let verifyTimeoutMs = startEvidenceDeps.verifyTimeoutMs;
+  let deadline =
+    Date.now() +
+    verifyTimeoutMs +
+    (waitForReady ? WINDOWS_SCHTASKS_RUN_TIMEOUT_MS : 0);
+  let predecessor =
+    strict && stopped?.cooperativeExit === true
+      ? stopped.windowsPredecessorTaskInstance
+      : undefined;
+  try {
+    for (;;) {
+      while (Date.now() < deadline) {
+        const evidence = await evidenceReader.collect(label.environment);
+        // The previous supervisor can publish its terminal marker after the
+        // baseline. Only a start can satisfy this check before /Run.
+        if (
+          evidence !== null &&
+          (pendingDefinition === null || evidence.kind !== "terminal-marker")
+        ) {
+          return;
+        }
+        if (pendingDefinition !== null) {
+          const state = await readRegisteredTaskStartState(
+            taskName,
+            pendingDefinition,
+            run,
+            Math.min(WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS, deadline - Date.now()),
+          );
+          if (state === "disabled" || state === "changed") {
+            throw strict
+              ? updateShutdownDeferred()
+              : windowsTaskNotReady(taskName);
+          }
+          if (state === "ready") {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) break;
+            await demandWindowsTaskStart(
+              taskName,
+              start,
+              runDemand ?? run,
+              edgeRefusal,
+              Math.min(WINDOWS_SCHTASKS_RUN_TIMEOUT_MS, remaining),
+            );
+            pendingDefinition = null;
+            const afterDemand = Date.now();
+            verifyTimeoutMs = Math.min(
+              verifyTimeoutMs,
+              Math.max(0, deadline - afterDemand),
+            );
+            deadline = afterDemand + verifyTimeoutMs;
+            continue;
+          }
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) break;
+          await startEvidenceDeps.sleep(
+            Math.min(startEvidenceDeps.verifyPollMs, remaining),
+          );
+          continue;
+        }
+        await startEvidenceDeps.sleep(startEvidenceDeps.verifyPollMs);
+      }
+      // A bounded Scheduler read can end at the deadline, with a successor
+      // already coming up. Observe evidence once more before reporting failure.
+      if (waitForReady) {
+        const evidence = await evidenceReader.collect(label.environment);
+        if (
+          evidence !== null &&
+          (pendingDefinition === null || evidence.kind !== "terminal-marker")
+        ) {
+          return;
+        }
+      }
+      if (pendingDefinition === null || predecessor === undefined) break;
+      // The captured invocation started the exact host that granted shutdown.
+      // Stop addresses that GUID, even if a successor has replaced it.
+      await retireWindowsTaskPredecessor(
+        taskName,
+        pendingDefinition,
+        predecessor,
+        run,
+      );
+      predecessor = undefined;
+      // Two 45s start windows and the 30s instance stop still fit inside
+      // the existing spawn-edge bound (see spawn-edge-bounds.ts).
+      deadline = Date.now() + WINDOWS_SCHTASKS_RUN_TIMEOUT_MS + verifyTimeoutMs;
+    }
+  } catch (cause) {
+    if (
+      waitForReady &&
+      (cause instanceof WindowsRecoveryActuatorRefused ||
+        isServiceMutationAuthorityError(cause) ||
+        (cause instanceof CliError &&
+          (cause.code === CLI_ERROR_CODES.HOST_BUSY ||
+            cause.details?.reason === "scheduler-not-ready")))
+    ) {
+      throw cause;
+    }
+    // A successor can already have the published grant, even before /Run.
+    // Keep its acknowledgement window open on an inconclusive observation.
+    throw markRegistrationCommitted(cause);
+  }
+  if (pendingDefinition !== null) {
+    throw markRegistrationCommitted(windowsTaskNotReady(taskName));
+  }
+  const lastRunResult = strict
+    ? null
+    : await readTaskLastRunResult(taskName, run);
+  throw cliError({
+    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    message:
+      lastRunResult === null
+        ? `schtasks /Run for ${taskName} accepted the request but no host spawn evidence appeared within ${verifyTimeoutMs}ms`
+        : `schtasks /Run for ${taskName} accepted the request but no host spawn evidence appeared within ${verifyTimeoutMs}ms (Last Run Result: ${lastRunResult})`,
+    details: {
+      task: taskName,
+      lastRunResult,
+      verifyTimeoutMs,
+      // Same post-registration classification as the `/Run` failure above:
+      // the task exists and the scheduler accepted the run; only the spawn
+      // evidence is missing.
+      registrationCommitted: true,
+    },
+    exitCode: 1,
+  });
+}
+
+function windowsTaskNotReady(task: string): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    message:
+      "Could not confirm that the host service was ready to start. Run 'traycer host service start' to try again.",
+    details: { task, reason: "scheduler-not-ready" },
+    exitCode: 1,
+  });
+}
+
+async function demandWindowsTaskStart(
+  taskName: string,
+  start: Extract<WindowsTaskRunGate, { readonly kind: "permitted" }>,
+  run: ProcessRunner,
+  edgeRefusal: RefusedSpawnEdgeReport | null,
+  timeoutMs: number,
+): Promise<void> {
   // A spawn edge - `/Run` is the only schtasks call that launches the task
   // (the definition carries a logon trigger alone). Awaited outside the `try`
   // on purpose: a refused publication issued no `/Run`, so no child is coming
@@ -2394,10 +2609,10 @@ async function runTaskAndVerifyStart(
     await atServiceSpawnEdgeReporting(edgeRefusal);
   }
   try {
-    await start.exec(runDemand ?? run, {
+    await start.exec(run, {
       env: undefined,
       cwd: undefined,
-      timeoutMs: WINDOWS_SCHTASKS_RUN_TIMEOUT_MS,
+      timeoutMs,
       tolerateNonZeroExit: false,
     });
   } catch (cause) {
@@ -2436,47 +2651,179 @@ async function runTaskAndVerifyStart(
       exitCode: 1,
     });
   }
-  // Exit 0 from /Run only means the scheduler accepted the request. Poll
-  // for post-baseline spawn evidence (pid metadata written after the run
-  // baseline, or a post-baseline bootstrap marker). On none, surface the
-  // task's Last Run Result so Retry can escalate to a task rewrite.
-  const deadline = Date.now() + startEvidenceDeps.verifyTimeoutMs;
+}
+
+type RegisteredTaskStartState =
+  | "ready"
+  | "running"
+  | "queued"
+  | "disabled"
+  | "changed"
+  | "unknown";
+
+async function readRegisteredTaskStartState(
+  taskName: string,
+  definition: string,
+  run: ProcessRunner,
+  timeoutMs: number,
+): Promise<RegisteredTaskStartState> {
+  if (timeoutMs <= 0) return "unknown";
+  // RegisteredTask.State describes the task, including queued and running
+  // instances. The separate GetInstances collection is visibility-filtered.
+  // Check the attested definition inside this same bounded read so stale
+  // ownership or IgnoreNew cannot authorize /Run after a task replacement.
+  const script = [
+    ...readExactWindowsTaskScript(taskName, definition),
+    "[Console]::Out.Write([int]$task.State)",
+  ].join("\n");
   try {
-    while (Date.now() < deadline) {
-      const evidence = await evidenceReader.collect(label.environment);
-      if (evidence !== null) {
-        return;
-      }
-      await startEvidenceDeps.sleep(startEvidenceDeps.verifyPollMs);
+    const result = await run(
+      windowsSystemPath("WindowsPowerShell\\v1.0\\powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      { env: undefined, cwd: undefined, timeoutMs, tolerateNonZeroExit: true },
+    );
+    if (result.exitCode !== 0) return "unknown";
+    switch (result.stdout.trim()) {
+      case "1":
+        return "disabled";
+      case "2":
+        return "queued";
+      case "3":
+        return "ready";
+      case "4":
+        return "running";
+      case "changed":
+        return "changed";
+      default:
+        return "unknown";
     }
   } catch (cause) {
-    // Everything after an accepted `/Run` is post-registration, the evidence
-    // reader's own failures included (a `host.log` handle that cannot be
-    // read or closed rejects straight out of `collect`). Marked by reference
-    // so the error keeps its identity; without this a lease-holding caller
-    // would cancel the lease while the scheduler may already be launching
-    // the supervisor - the exact gap the constructed timeout below closes
-    // for its own case.
-    throw markRegistrationCommitted(cause);
+    if (isServiceMutationAuthorityError(cause)) throw cause;
+    return "unknown";
   }
-  const lastRunResult = await readTaskLastRunResult(taskName, run);
-  throw cliError({
-    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message:
-      lastRunResult === null
-        ? `schtasks /Run for ${taskName} accepted the request but no host spawn evidence appeared within ${startEvidenceDeps.verifyTimeoutMs}ms`
-        : `schtasks /Run for ${taskName} accepted the request but no host spawn evidence appeared within ${startEvidenceDeps.verifyTimeoutMs}ms (Last Run Result: ${lastRunResult})`,
-    details: {
-      task: taskName,
-      lastRunResult,
-      verifyTimeoutMs: startEvidenceDeps.verifyTimeoutMs,
-      // Same post-registration classification as the `/Run` failure above:
-      // the task exists and the scheduler accepted the run; only the spawn
-      // evidence is missing.
-      registrationCommitted: true,
+}
+
+function readExactWindowsTaskScript(
+  taskName: string,
+  definition: string,
+): readonly string[] {
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "$scheduler = New-Object -ComObject Schedule.Service",
+    "$scheduler.Connect()",
+    `$task = $scheduler.GetFolder(${powershellSingleQuoted("\\")}).GetTask(${powershellSingleQuoted(taskName)})`,
+    "$sha = [Security.Cryptography.SHA256]::Create()",
+    "$digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$task.Xml))).Replace('-', '')",
+    `if ($digest -ne '${definition}') { [Console]::Out.Write('changed'); exit 0 }`,
+  ];
+}
+
+const TASK_INSTANCE_GUID =
+  /^\{[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\}$/iu;
+
+/** Attribute one Scheduler invocation while the addressed host can still refuse shutdown. */
+async function pinWindowsTaskPredecessor(
+  label: ServiceLabel,
+  definition: string,
+  run: ProcessRunner,
+): Promise<string | null> {
+  const host = await readHostPidMetadata(label.environment);
+  if (host === null || host.processStartIdentity === null) return null;
+  const action = buildTaskAction(label);
+  const script = [
+    ...readExactWindowsTaskScript(windowsTaskName(label), definition),
+    "if ([int]$task.State -ne 4 -or -not $task.Definition.Settings.AllowDemandStart) { exit 0 }",
+    "$instances = $task.GetInstances(0)",
+    "if ($instances.Count -ne 1) { exit 0 }",
+    "$instance = $instances.Item(1)",
+    "$engine = [int]$instance.EnginePID",
+    "$guid = [string]$instance.InstanceGuid",
+    "if ($engine -le 0 -or [int]$instance.State -ne 4) { exit 0 }",
+    "$table = @{}",
+    "Get-CimInstance Win32_Process | ForEach-Object { $table[[int]$_.ProcessId] = $_ }",
+    `$row = $table[${String(host.pid)}]`,
+    `$expectedLauncher = ${powershellSingleQuoted(action.command)}`,
+    `$expectedCommand = ${powershellSingleQuoted(`${action.command} ${action.argumentsLine}`)}`,
+    `$expectedQuotedCommand = ${powershellSingleQuoted(`"${action.command}" ${action.argumentsLine}`)}`,
+    "$launcher = $false",
+    "while ($null -ne $row -and $null -ne $row.CreationDate) {",
+    "  if ($row.ExecutablePath -eq $expectedLauncher -and ($row.CommandLine -eq $expectedCommand -or $row.CommandLine -eq $expectedQuotedCommand)) { $launcher = $true }",
+    "  if ([int]$row.ProcessId -eq $engine -and $launcher) {",
+    "    $current = $task.GetInstances(0)",
+    "    if ($current.Count -eq 1 -and $current.Item(1).InstanceGuid -eq $guid) {",
+    "      [Console]::Out.Write($guid)",
+    "    }",
+    "    exit 0",
+    "  }",
+    "  $parent = $table[[int]$row.ParentProcessId]",
+    "  if ($null -eq $parent -or $null -eq $parent.CreationDate -or $parent.CreationDate -ge $row.CreationDate) { exit 0 }",
+    "  $row = $parent",
+    "}",
+  ].join("\n");
+  try {
+    const result = await run(
+      windowsSystemPath("WindowsPowerShell\\v1.0\\powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      {
+        env: undefined,
+        cwd: undefined,
+        timeoutMs: WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
+        tolerateNonZeroExit: true,
+      },
+    );
+    const instance = result.stdout.trim();
+    if (result.exitCode !== 0 || !TASK_INSTANCE_GUID.test(instance))
+      return null;
+    // The supervisor can only commit the original addressed publication.
+    // Check the runtime's kernel identity after the ancestry snapshot too.
+    return (await getPublishedProcessIdentityVerdict(
+      host.pid,
+      host.processStartIdentity,
+    )) === "current"
+      ? instance
+      : null;
+  } catch (cause) {
+    if (isServiceMutationAuthorityError(cause)) throw cause;
+    return null;
+  }
+}
+
+async function retireWindowsTaskPredecessor(
+  taskName: string,
+  definition: string,
+  predecessor: string,
+  run: ProcessRunner,
+): Promise<void> {
+  if (!TASK_INSTANCE_GUID.test(predecessor))
+    throw windowsTaskNotReady(taskName);
+  const script = [
+    ...readExactWindowsTaskScript(taskName, definition),
+    `$pin = '${predecessor}'`,
+    "foreach ($instance in $task.GetInstances(0)) {",
+    "  if ($instance.InstanceGuid -ne $pin) { continue }",
+    "  try { $instance.Stop() } catch {",
+    "    $errorCode = $_.Exception",
+    "    if ($errorCode.InnerException) { $errorCode = $errorCode.InnerException }",
+    // SCHED_E_TASK_NOT_RUNNING: the pinned invocation retired before Stop.
+    "    if ($errorCode.HResult -ne [int]0x8004130B) { throw }",
+    "  }",
+    "  break",
+    "}",
+    "[Console]::Out.Write('observed')",
+  ].join("\n");
+  const result = await run(
+    windowsSystemPath("WindowsPowerShell\\v1.0\\powershell.exe"),
+    ["-NoProfile", "-NonInteractive", "-Command", script],
+    {
+      env: undefined,
+      cwd: undefined,
+      timeoutMs: WINDOWS_SCHTASKS_END_TIMEOUT_MS,
+      tolerateNonZeroExit: true,
     },
-    exitCode: 1,
-  });
+  );
+  if (result.exitCode !== 0 || result.stdout.trim() !== "observed") {
+    throw windowsTaskNotReady(taskName);
+  }
 }
 
 /**
@@ -2611,6 +2958,7 @@ async function restartService(
     null,
     null,
     undefined,
+    "after-stop",
   );
 }
 

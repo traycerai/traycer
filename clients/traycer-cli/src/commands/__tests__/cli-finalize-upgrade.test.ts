@@ -118,17 +118,17 @@ vi.mock("../../service", async (importOriginal) => {
         mocks.controllerCalls.push("start");
         mocks.callOrder.push("service-start");
         if (mocks.serviceStartThrows !== null) throw mocks.serviceStartThrows;
-        if (mocks.crossSpawnEdge) {
-          const { atServiceSpawnEdge } =
-            await import("../../service/spawn-edge");
-          await atServiceSpawnEdge();
-        }
       },
       startForWindowsRecovery: async () => {
         mocks.controllerCalls.push("guarded-start");
         mocks.callOrder.push("guarded-start");
         await mocks.observeWorkerMutation?.();
         if (mocks.serviceStartThrows !== null) throw mocks.serviceStartThrows;
+        if (mocks.crossSpawnEdge) {
+          const { atServiceSpawnEdge } =
+            await import("../../service/spawn-edge");
+          await atServiceSpawnEdge();
+        }
       },
       restart: async () => {
         mocks.controllerCalls.push("restart");
@@ -333,7 +333,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
     expect(mocks.lockCalls.map(({ reason }) => reason)).toEqual([
       "cli-finalize-upgrade",
     ]);
-    expect(mocks.controllerCalls).toEqual(["start"]);
+    expect(mocks.controllerCalls).toEqual(["guarded-start"]);
     expect(result.data).toEqual({
       credentialProvision: { kind: "active" },
       status: "swapped",
@@ -435,7 +435,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
       await import("../cli-finalize-upgrade");
     await cliFinalizeUpgradeCommand(fakeCtx());
 
-    expect(mocks.controllerCalls).toEqual(["start"]);
+    expect(mocks.controllerCalls).toEqual(["guarded-start"]);
     expect(mocks.publishedOrigins).toEqual(["maintenance"]);
   });
 
@@ -454,7 +454,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
     expect(mocks.callOrder).toEqual([
       "lock-enter",
       "finalize-call",
-      "service-start",
+      "guarded-start",
       "lock-exit",
       "credential-provision",
     ]);
@@ -495,7 +495,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
       await import("../cli-finalize-upgrade");
     const result = await cliFinalizeUpgradeCommand(fakeCtx());
 
-    expect(mocks.controllerCalls).toEqual(["start"]);
+    expect(mocks.controllerCalls).toEqual(["guarded-start"]);
     expect(result.data).toEqual({
       credentialProvision: null,
       status: "swap-failed",
@@ -532,7 +532,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
       await import("../cli-finalize-upgrade");
     const result = await cliFinalizeUpgradeCommand(fakeCtx());
 
-    expect(mocks.controllerCalls).toEqual(["start"]);
+    expect(mocks.controllerCalls).toEqual(["guarded-start"]);
     expect(result.data).toEqual({
       credentialProvision: null,
       status: "swap-failed",
@@ -562,7 +562,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
       await import("../cli-finalize-upgrade");
     const result = await cliFinalizeUpgradeCommand(fakeCtx());
 
-    expect(mocks.controllerCalls).toEqual(["start"]);
+    expect(mocks.controllerCalls).toEqual(["guarded-start"]);
     expect(result.data).toMatchObject({
       status: "manifest-update-failed",
       version: "1.5.0",
@@ -587,7 +587,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
         await import("../cli-finalize-upgrade");
       const result = await cliFinalizeUpgradeCommand(fakeCtx());
 
-      expect(mocks.controllerCalls).toEqual(["start"]);
+      expect(mocks.controllerCalls).toEqual(["guarded-start"]);
       expect(result.data).toEqual({
         credentialProvision: null,
         status: "no-pending",
@@ -609,7 +609,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
       await import("../cli-finalize-upgrade");
     const result = await cliFinalizeUpgradeCommand(fakeCtx());
 
-    expect(mocks.controllerCalls).toEqual(["start"]);
+    expect(mocks.controllerCalls).toEqual(["guarded-start"]);
     expect(result.data).toEqual({
       credentialProvision: null,
       status: "staged-binary-missing",
@@ -665,7 +665,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
         await import("../cli-finalize-upgrade");
       const result = await cliFinalizeUpgradeCommand(fakeCtx());
 
-      expect(mocks.controllerCalls).toEqual(["start"]);
+      expect(mocks.controllerCalls).toEqual(["guarded-start"]);
       expect(mocks.credentialProvisionMock).not.toHaveBeenCalled();
       expect(result.data).toMatchObject({ status: expectedOutcomeStatus });
 

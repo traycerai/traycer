@@ -13,16 +13,16 @@ import {
   withUpdateContender,
   updateAttemptRecordPath,
   type HostUpdateAttemptRecord,
+  type UpdateMutationCapability,
 } from "@traycer-clients/shared/host-update";
 import type { ProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { SupervisorRecord } from "@traycer/protocol/config/supervisor-record";
 
-// The rule under test (production: `update-mutation.ts`'s
-// `afterUnacknowledgedStart`) does not exist yet - every row here but the two
-// guards (e3, e4) is expected to FAIL against current bytes. This file
-// documents what a fix must do, the same way `start-retry-after-parked-exit
-// .test.ts` (this directory, a sibling agent's file, read-only reference)
-// documents its own not-yet-built retry.
+// These regressions exercise update-mutation's response after a service
+// relaunch has no spawn acknowledgement. Real attempt locks and supervisor
+// records distinguish a live successor from an answering host, and retry
+// decisions follow the supervisor's admission. The Windows composition rows
+// use the real adapter and adoption lease with a recording scheduler.
 //
 // TODAY, `afterUnacknowledgedStart` finds a live service supervisor and
 // unconditionally returns `supervisor-relaunching`, trusting that supervisor
@@ -105,8 +105,8 @@ vi.mock("../incumbent-check", async (importOriginal) => ({
       : null,
 }));
 
-// The seam for the (not yet built) wait: only `defaultSupervisorRelaunchWait
-// Deps` is overridden, to a much smaller budget so this file's cap-exhaustion
+// The bounded wait seam: only `defaultSupervisorRelaunchWaitDeps` is
+// overridden, to a much smaller budget so this file's cap-exhaustion
 // row (e5) does not cost the real ~2.5-minute `SUPERVISOR_RELAUNCH_WAIT_MS`.
 // `findLiveServiceSupervisor` and `waitForSupervisorRelaunch` themselves stay
 // REAL - nothing here mocks their behavior.
@@ -145,8 +145,19 @@ import {
 } from "../update-mutation";
 import { atServiceSpawnEdge } from "../../service/spawn-edge";
 import { HOST_START_ADOPTION_ACK_WAIT_MS } from "../../service/spawn-edge-bounds";
-import { hostHomeDir } from "../../store/paths";
+import { cliInstallHomeDir, hostHomeDir } from "../../store/paths";
 import { readProcessStartIdentity } from "../../store/process-identity";
+import {
+  createWindowsController,
+  setWindowsDefinitionDepsForTests,
+  setWindowsStartEvidenceDepsForTests,
+  setWindowsTaskUserSidReaderForTests,
+  type ProcessRunner,
+  type WindowsDefinitionDeps,
+  type WindowsServiceController,
+  type WindowsStartEvidenceDeps,
+} from "../../service/platforms/windows";
+import { CLI_ERROR_CODES } from "../../runner/errors";
 import {
   removeSupervisorRecords,
   writeSupervisorRecords,
@@ -158,6 +169,43 @@ import type {
   HostLifecyclePolicy,
 } from "@traycer/protocol/config/host-lifecycle-policy";
 import type { LifecycleRecordRead } from "../lifecycle-files";
+import type { HostStartOrigin } from "../lifecycle-origin";
+import type { SpawnEvidenceBaseline } from "../spawn-evidence";
+import type { WithCliUpdateContenderOptions } from "../update-contender";
+
+const adoptionWaitObserver = vi.hoisted(() => ({
+  onWaitStarted: null as (() => void) | null,
+}));
+
+vi.mock("../host-start-adoption", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../host-start-adoption")>();
+  return {
+    ...actual,
+    publishHostStartAdoption: async (
+      capability: UpdateMutationCapability,
+      options: WithCliUpdateContenderOptions,
+      serviceLabel: string,
+      origin: HostStartOrigin,
+    ) => {
+      const lease = await actual.publishHostStartAdoption(
+        capability,
+        options,
+        serviceLabel,
+        origin,
+      );
+      return {
+        cancel: lease.cancel,
+        waitForSpawn: async () => {
+          const waiting = lease.waitForSpawn();
+          const onWaitStarted = adoptionWaitObserver.onWaitStarted;
+          if (onWaitStarted !== null) onWaitStarted();
+          return waiting;
+        },
+      };
+    },
+  };
+});
 
 beforeAll(() => {
   expect(osHome.current).not.toBe("");
@@ -173,7 +221,11 @@ const pendingTimers: NodeJS.Timeout[] = [];
 
 afterEach(async () => {
   incumbent.hostServing = false;
+  adoptionWaitObserver.onWaitStarted = null;
   for (const timer of pendingTimers.splice(0)) clearTimeout(timer);
+  setWindowsDefinitionDepsForTests(null);
+  setWindowsStartEvidenceDepsForTests(null);
+  setWindowsTaskUserSidReaderForTests(null);
   await rm(hostHomeDir("production"), { recursive: true, force: true });
 });
 
@@ -530,19 +582,121 @@ async function writeAttemptRecord(
   );
 }
 
+const WINDOWS_TASK_USER_SID = "S-1-5-21-1000-2000-3000-1001";
+
+function strictWindowsTaskXml(): string {
+  const command = `${cliInstallHomeDir(ENVIRONMENT)}/bin/traycer.exe`;
+  return `<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Principals><Principal id="Author"><UserId>${WINDOWS_TASK_USER_SID}</UserId></Principal></Principals><Settings><Enabled>true</Enabled><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy></Settings><Actions Context="Author"><Exec><Command>${command}</Command><Arguments>host start</Arguments></Exec></Actions></Task>`;
+}
+
+function useStrictWindowsTaskFixture(): void {
+  setWindowsTaskUserSidReaderForTests(() => WINDOWS_TASK_USER_SID);
+  const deps: WindowsDefinitionDeps = {
+    queryTaskXml: async () => ({ kind: "xml", xml: strictWindowsTaskXml() }),
+    predictCli: async () => {
+      throw new Error("strict relaunch must not resolve a new CLI");
+    },
+    resolveCli: async () => {
+      throw new Error("strict relaunch must not stage a new CLI");
+    },
+  };
+  setWindowsDefinitionDepsForTests(deps);
+}
+
+function isTaskStateRead(command: string, args: readonly string[]): boolean {
+  const script = args[3] ?? "";
+  return (
+    command
+      .toLowerCase()
+      .endsWith("\\windowspowershell\\v1.0\\powershell.exe") &&
+    args[0] === "-NoProfile" &&
+    args[1] === "-NonInteractive" &&
+    args[2] === "-Command" &&
+    script.includes("Schedule.Service") &&
+    script.includes("[Console]::Out.Write([int]$task.State)")
+  );
+}
+
+function success(stdout: string) {
+  return { stdout, stderr: "", exitCode: 0 };
+}
+
+function emptySpawnBaseline(): SpawnEvidenceBaseline {
+  return {
+    log: {
+      path: "/tmp/host.log",
+      exists: false,
+      size: 0,
+      dev: null,
+      ino: null,
+      mtimeMs: null,
+    },
+    pidMetadata: {
+      path: "/tmp/pid.json",
+      exists: false,
+      mtimeMs: null,
+      pid: null,
+    },
+  };
+}
+
+function noSpawnEvidenceDeps(): WindowsStartEvidenceDeps {
+  return {
+    captureBaseline: async () => emptySpawnBaseline(),
+    createEvidenceReader: () => ({ collect: async () => null }),
+    sleep: async () => undefined,
+    verifyTimeoutMs: 20,
+    verifyPollMs: 1,
+  };
+}
+
+function recordingWindowsRelaunchController(
+  taskState: () => string,
+  onRun: () => Promise<void>,
+): {
+  readonly calls: {
+    readonly command: string;
+    readonly args: readonly string[];
+  }[];
+  readonly controller: WindowsServiceController;
+} {
+  useStrictWindowsTaskFixture();
+  const calls: { command: string; args: readonly string[] }[] = [];
+  const runner: ProcessRunner = async (command, args) => {
+    calls.push({ command, args });
+    if (isTaskStateRead(command, args)) return success(taskState());
+    if (command === "schtasks") {
+      if (args[0] === "/Run") await onRun();
+      return success("");
+    }
+    throw new Error(`unexpected Windows scheduler command: ${command}`);
+  };
+  const adapter = createWindowsController(runner, { now: () => 0 });
+  return {
+    calls,
+    controller: {
+      ...adapter,
+      status: async () => ({
+        state: "stopped",
+        version: null,
+        listenUrl: null,
+        pid: null,
+      }),
+    },
+  };
+}
+
 const ACK_TIMEOUT_MESSAGE =
   "host-start supervisor did not acknowledge its spawn";
 
 describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would admit the standing attempt, not trust it unconditionally", () => {
   // (e1) downloading: a live supervisor is present through the ack timeout,
-  // then leaves ~150ms into the (future) wait window - well before its cap.
+  // then leaves shortly into the bounded wait - well before its cap.
   // `downloading` is refused by `supervisor-relaunch-maintenance`
   // (`supervisorRelaunchDisposition` falls through to
   // `supervisorRelaunchOverActive`, which does not admit it - see
   // `cli-finalize-upgrade-over-update-attempt.test.ts`'s "(s1) downloading"
-  // row, which needs a THIRD tier for exactly this reason). TODAY the code
-  // never asks, and reports `supervisor-relaunching` the instant it is found -
-  // called once, never `started`.
+  // row. The caller waits for this supervisor to leave before retrying.
   it("(e1-start) downloading: a live supervisor that leaves before the wait cap is followed by one more start", async () => {
     await writeAttemptRecord({});
     const { controller, calls, service, grants, noOpDecided } =
@@ -675,12 +829,216 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     expect(waitCalls.count).toBe(0);
   });
 
+  it("keeps a failed Windows /Run when its live successor never acknowledges, then releases the attempt lock", async () => {
+    incumbent.hostServing = false;
+    let taskState = "3";
+    const { controller, calls } = recordingWindowsRelaunchController(
+      () => taskState,
+      async () => {
+        taskState = "4";
+        await writeLiveServiceSupervisorRecord();
+      },
+    );
+    setWindowsStartEvidenceDepsForTests(noSpawnEvidenceDeps());
+    const options = {
+      ...CONTENDER_OPTIONS,
+      reason: "windows-live-successor-without-ack-test",
+    };
+    const stopped: RestartStop = {
+      forcedRecycle: false,
+      shutdownMode: "require-cooperative",
+      cooperativeExit: true,
+    };
+    const { promise: waitStarted, resolve: signalWaitStarted } =
+      Promise.withResolvers<void>();
+    adoptionWaitObserver.onWaitStarted = signalWaitStarted;
+    const attempt = withUpdateContender(
+      {
+        hostHomeDir: hostHomeDir(ENVIRONMENT),
+        reason: options.reason,
+        waitMs: 0,
+        pollIntervalMs: options.pollIntervalMs,
+        admission: options.admission,
+      },
+      (capability) =>
+        relaunchHostAfterRestartWithAttempt(
+          capability,
+          options,
+          "maintenance",
+          controller,
+          LABEL,
+          stopped,
+        ),
+    ).catch((cause: unknown) => cause);
+
+    await waitStarted;
+    const contending = await withUpdateContender(
+      {
+        hostHomeDir: hostHomeDir(ENVIRONMENT),
+        reason: "windows-live-successor-lock-check",
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: "recovery-maintenance",
+      },
+      async () => "unexpectedly acquired",
+    );
+
+    const failure: unknown = await attempt;
+    expect(contending.kind).toBe("held-in-process");
+    expect(failure).toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message: expect.stringContaining(
+        "accepted the request but no host spawn evidence appeared",
+      ),
+    });
+    const failureMessage = failure instanceof Error ? failure.message : "";
+    expect(failureMessage).not.toContain(ACK_TIMEOUT_MESSAGE);
+    expect(
+      calls
+        .filter((call) => call.command === "schtasks")
+        .map((call) => call.args[0]),
+    ).toEqual(["/Run"]);
+    expect(await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id)).toBeNull();
+
+    const reacquired = await withUpdateContender(
+      {
+        hostHomeDir: hostHomeDir(ENVIRONMENT),
+        reason: "windows-live-successor-lock-release-check",
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: "recovery-maintenance",
+      },
+      async () => "attempt lock reacquired",
+    );
+    expect(reacquired).toEqual({
+      kind: "ran",
+      result: "attempt lock reacquired",
+    });
+    expect(
+      calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/End",
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps the Windows /Run failure when the exact successor grant acknowledges during the lease wait", async () => {
+    incumbent.hostServing = false;
+    let taskState = "3";
+    const { controller, calls } = recordingWindowsRelaunchController(
+      () => taskState,
+      async () => {
+        taskState = "4";
+      },
+    );
+    setWindowsStartEvidenceDepsForTests(noSpawnEvidenceDeps());
+    const options = {
+      ...CONTENDER_OPTIONS,
+      reason: "windows-late-successor-ack-test",
+    };
+    const stopped: RestartStop = {
+      forcedRecycle: false,
+      shutdownMode: "require-cooperative",
+      cooperativeExit: true,
+    };
+    const { promise: waitStarted, resolve: signalWaitStarted } =
+      Promise.withResolvers<void>();
+    adoptionWaitObserver.onWaitStarted = signalWaitStarted;
+    const attempt = withUpdateContender(
+      {
+        hostHomeDir: hostHomeDir(ENVIRONMENT),
+        reason: options.reason,
+        waitMs: 0,
+        pollIntervalMs: options.pollIntervalMs,
+        admission: options.admission,
+      },
+      (capability) =>
+        relaunchHostAfterRestartWithAttempt(
+          capability,
+          options,
+          "maintenance",
+          controller,
+          LABEL,
+          stopped,
+        ),
+    ).catch((cause: unknown) => cause);
+
+    await waitStarted;
+    const contending = await withUpdateContender(
+      {
+        hostHomeDir: hostHomeDir(ENVIRONMENT),
+        reason: "windows-late-successor-ack-lock-check",
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: "recovery-maintenance",
+      },
+      async () => "unexpectedly acquired",
+    );
+
+    try {
+      const nonce = await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id);
+      if (nonce === null)
+        throw new Error("the Windows spawn edge published no grant");
+      const lifecycle = await admitSupervisorLifecycle(
+        {
+          environment: ENVIRONMENT,
+          serviceLaunch: { serviceLabel: LABEL.id, adoptionNonce: nonce },
+        },
+        gateDeps(),
+      );
+      if (
+        lifecycle.kind !== "run" ||
+        lifecycle.consumed === null ||
+        lifecycle.consumed.kind !== "grant"
+      ) {
+        throw new Error("the successor did not claim the exact Windows grant");
+      }
+      await expect(lifecycle.consumed.grant.acknowledgeSpawn()).resolves.toBe(
+        true,
+      );
+    } finally {
+      await attempt;
+    }
+    const failure: unknown = await attempt;
+    expect(contending.kind).toBe("held-in-process");
+    expect(failure).toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message: expect.stringContaining(
+        "accepted the request but no host spawn evidence appeared",
+      ),
+    });
+    expect(
+      calls
+        .filter((call) => call.command === "schtasks")
+        .map((call) => call.args[0]),
+    ).toEqual(["/Run"]);
+    expect(await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id)).toBeNull();
+
+    const reacquired = await withUpdateContender(
+      {
+        hostHomeDir: hostHomeDir(ENVIRONMENT),
+        reason: "windows-late-successor-ack-lock-release-check",
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: "recovery-maintenance",
+      },
+      async () => "attempt lock reacquired",
+    );
+    expect(reacquired).toEqual({
+      kind: "ran",
+      result: "attempt lock reacquired",
+    });
+    expect(
+      calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/End",
+      ),
+    ).toBe(false);
+  });
+
   // (e5) cap: downloading, and the live supervisor NEVER leaves. The wait
   // must give up after `MAX_SUPERVISOR_RELAUNCH_WAITS` (2) waits and
   // surface the ORIGINAL ack-timeout - never invent a new error, and never
   // report `supervisor-relaunching` for a relaunch that would refuse to
-  // spawn. TODAY there is no cap and no wait: the code reports
-  // `supervisor-relaunching` immediately and never throws at all.
+  // spawn.
   it("(e5 cap) downloading: a live supervisor that never leaves exhausts the wait cap and the original ack-timeout stands", async () => {
     await writeAttemptRecord({});
     const { controller, calls, service, noOpDecided } = fakeManagedRelauncher();
@@ -704,10 +1062,8 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
   // `findLiveIncumbentHost` before `findLiveServiceSupervisor`, so a host
   // that answers as the supervisor's record disappears resolves
   // `host-ready`, not `supervisor-gone` -> no second start at all. Both
-  // changes land strictly AFTER the ack timeout itself fires, so this
-  // cannot be satisfied by TODAY's single, ack-timeout-only check (which
-  // would see the supervisor still live and the host not yet answering,
-  // and wrongly report `supervisor-relaunching`).
+  // changes land strictly AFTER the ack timeout itself fires, so the
+  // post-timeout wait must observe the answering host before retrying.
   it("(e6) downloading: the host answers as the supervisor leaves - no second start", async () => {
     await writeAttemptRecord({});
     const { controller, calls, service, noOpDecided } = fakeManagedController();

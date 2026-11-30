@@ -396,7 +396,13 @@ async function startHostWithAttempt(
     contenderOptions,
     "maintenance",
     recovery === null
-      ? controller
+      ? "startForWindowsRecovery" in controller
+        ? {
+            ...controller,
+            start: (label) =>
+              controller.startForWindowsRecovery(label, undefined),
+          }
+        : controller
       : {
           ...controller,
           canRunWindowsRecovery: () => {
