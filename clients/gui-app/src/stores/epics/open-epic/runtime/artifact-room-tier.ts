@@ -503,6 +503,7 @@ export interface ArtifactRoomTierSources {
    * into the renderer-local `isDirty` it publishes, so it has to be told.
    */
   readonly onDivergenceChanged: () => void;
+  readonly onSentBatchRevoked?: (artifactRoomId: string) => void;
   readonly isDisposed: () => boolean;
   /**
    * Process-wide budget sink, or `null` in tests that do not exercise it.
@@ -770,7 +771,9 @@ export interface ArtifactRoomTier {
   /**
    * Drop every room's unsent local state (discard-changes, access loss).
    */
-  clearAllPending(): void;
+  clearAllPending(
+    reason: "discard" | "permission-loss" | "reset",
+  ): readonly string[];
 
   /**
    * Tear every live replica down, keeping the LEASES.
@@ -1252,6 +1255,15 @@ export function createArtifactRoomTier(
     return isRoomPinnedByTierState(artifactRoomId);
   }
 
+  function fenceRevokedReceipt(
+    artifactRoomId: string,
+    entry: ArtifactRoomReplicaEntry,
+  ): void {
+    if (entry.inFlightUpdate !== null && docGuidByRoom.has(artifactRoomId)) {
+      sources.onSentBatchRevoked?.(artifactRoomId);
+    }
+  }
+
   function clearRoomWrites(
     artifactRoomId: string,
     entry: ArtifactRoomReplicaEntry,
@@ -1308,6 +1320,7 @@ export function createArtifactRoomTier(
         // queued writes that have not been confirmed by a snapshot.
         const replica = replicas.get(artifactRoomId);
         if (replica !== undefined) {
+          fenceRevokedReceipt(artifactRoomId, replica);
           clearPendingRoomUpdates(replica);
           replica.pendingReconcileUpdate = null;
           replica.inFlightUpdate = null;
@@ -2090,6 +2103,7 @@ export function createArtifactRoomTier(
     if (!session.hasFreshRootSnapshotForOpenCycle()) return;
     const role = session.permissionRole();
     if (!isWritablePermissionRole(role)) {
+      fenceRevokedReceipt(artifactRoomId, entry);
       clearPendingRoomUpdates(entry);
       entry.pendingReconcileUpdate = null;
       entry.inFlightUpdate = null;
@@ -2915,10 +2929,20 @@ export function createArtifactRoomTier(
      * edited - precisely the ones that accumulated the most Yjs structs - would
      * stay materialized for the rest of the session.
      */
-    clearAllPending(): void {
+    clearAllPending(reason): readonly string[] {
       writeEpoch += 1;
       disposeAllReplaySources();
+      const discardedSentRooms: string[] = [];
       for (const [artifactRoomId, entry] of [...replicas]) {
+        if (reason === "permission-loss") {
+          fenceRevokedReceipt(artifactRoomId, entry);
+        } else if (
+          reason === "discard" &&
+          entry.inFlightUpdate !== null &&
+          docGuidByRoom.has(artifactRoomId)
+        ) {
+          discardedSentRooms.push(artifactRoomId);
+        }
         if (attachmentByRoom.has(artifactRoomId)) {
           attachmentByRoom.set(artifactRoomId, crypto.randomUUID());
         }
@@ -2928,6 +2952,7 @@ export function createArtifactRoomTier(
           clearRoomWrites(artifactRoomId, entry);
         }
       }
+      return discardedSentRooms;
     },
 
     destroyAll(keepLocalCuts): void {

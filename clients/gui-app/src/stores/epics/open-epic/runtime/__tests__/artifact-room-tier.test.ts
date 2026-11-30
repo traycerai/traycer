@@ -143,6 +143,7 @@ interface TestHarness {
     advanceClock(ms: number): void;
   };
   readonly session: EpicSessionFacts & { readonly state: FakeSessionState };
+  readonly revokedBodyReceipts: readonly string[];
   readonly sent: EpicOutboundRequest[];
   /**
    * The frames the transport ACCEPTED, which is a different set from `sent`
@@ -170,6 +171,7 @@ interface TestHarness {
 function createHarness(): TestHarness {
   const environment = createFakeEnvironment();
   const session = createFakeSession();
+  const revokedBodyReceipts: string[] = [];
   const sent: EpicOutboundRequest[] = [];
   const delivered: EpicOutboundRequest[] = [];
   const transport: {
@@ -187,11 +189,20 @@ function createHarness(): TestHarness {
       if (outcome.kind === "sent") delivered.push(request);
       return outcome;
     },
+    onSentBatchRevoked: (key) => revokedBodyReceipts.push(key),
     onDivergenceChanged: () => undefined,
     isDisposed: () => false,
     budget: null,
   });
-  return { tier, environment, session, sent, delivered, transport };
+  return {
+    revokedBodyReceipts,
+    tier,
+    environment,
+    session,
+    sent,
+    delivered,
+    transport,
+  };
 }
 
 /** Encodes a fresh `Y.Doc` containing `text` as a full snapshot, plus its base64 state vector. */
@@ -1176,6 +1187,39 @@ describe("applyCoverage — the body lane's own retirement path for local diverg
  * bytes into cold state, where the reconcile never looks — the edits are not
  * dropped loudly, they are filed somewhere nothing reads.
  */
+describe("permission-loss fallback receipt fence", () => {
+  it.each(["local observer", "queue flush"])(
+    "retires the sent batch before clearing it through the %s",
+    (fallback) => {
+      const { tier, session, sent, revokedBodyReceipts } = createHarness();
+      trackTierDisposal(tier);
+      const room = "write-before-revocation";
+      const seed = makeSnapshotBytes("base");
+      tier.acquireSync(room);
+      tier.applySnapshot({
+        artifactRoomId: room,
+        snapshotBytes: seed.bytes,
+        hostStateVectorBase64: seed.hostStateVectorBase64,
+        seed: "full",
+        docGuid: "named-body",
+      });
+      const entry = requireHotEntry(tier, room);
+      const text = entry.doc.getText("body");
+      text.insert(text.length, " sent");
+      expect(sent).toHaveLength(1);
+      expect(entry.inFlightUpdate).not.toBeNull();
+
+      session.state.permissionRole = null;
+      if (fallback === "local observer") text.insert(text.length, " revoked");
+      else tier.flushPending(room);
+      expect(revokedBodyReceipts).toEqual([room]);
+      expect(entry.inFlightUpdate).toBeNull();
+      expect(entry.pendingUpdates).toEqual([]);
+      expect(sent).toHaveLength(1);
+    },
+  );
+});
+
 describe("settleColdState refuses a pinned room", () => {
   const GUID = "guid-settle";
 

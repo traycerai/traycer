@@ -331,8 +331,12 @@ export function createEpicRoomsReplica(
     bindingEpoch.next();
   }
 
-  function resetInternal(keepLocalCuts: boolean): void {
-    if (!keepLocalCuts) tier.clearAllPending();
+  function resetInternal(
+    keepLocalCuts: boolean,
+    securityEpochChanged: boolean,
+  ): void {
+    if (!keepLocalCuts)
+      tier.clearAllPending(securityEpochChanged ? "permission-loss" : "reset");
     tier.destroyAll(keepLocalCuts);
     availabilityByRoom.clear();
     bodySyncingByRoom.clear();
@@ -556,7 +560,11 @@ export function createEpicRoomsReplica(
         (cause.reason === "host-repointed" ||
           cause.reason === "security-epoch-changed" ||
           cause.reason === "manifest-changed");
-      resetInternal(!endsWriteBinding);
+      resetInternal(
+        !endsWriteBinding,
+        cause.origin === "authority" &&
+          cause.reason === "security-epoch-changed",
+      );
     },
 
     dispose(): void {
@@ -591,7 +599,7 @@ export function createEpicRoomsReplica(
 
     dropAllOnViewerDowngrade(): boolean {
       const hadRoomState = availabilityByRoom.size > 0;
-      tier.clearAllPending();
+      tier.clearAllPending("permission-loss");
       tier.destroyAll(false);
       // The ROOM-KEYED state, not just the published projection. Publishing an
       // empty slice below says what the epic looks like NOW; it does not undo
