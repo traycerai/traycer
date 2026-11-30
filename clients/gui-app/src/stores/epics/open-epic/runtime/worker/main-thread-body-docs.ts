@@ -30,7 +30,10 @@ import {
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 
 import type { MainThreadBodyDocs } from "./artifact-body-lease-bridge";
-import type { RendererBodyBasis } from "./renderer-body-cut";
+import {
+  compactRendererBodyBasis,
+  type RendererBodyBasis,
+} from "./renderer-body-cut";
 import { assertOwedBodyCandidateCanInstall } from "./stage-artifact-body-replay";
 
 /**
@@ -53,6 +56,7 @@ import { assertOwedBodyCandidateCanInstall } from "./stage-artifact-body-replay"
  *    a bug.
  */
 const MAIN_BODY_REMOTE_ORIGIN = Symbol("open-epic/main-body-remote");
+const RENDERER_BODY_BASIS_FRAME_LIMIT = 64;
 
 /**
  * The traffic this store produces, going OUT to the worker.
@@ -111,7 +115,7 @@ interface LiveBody {
   readonly docHandler: (update: Uint8Array, origin: unknown) => void;
   readonly beforeTransaction: (transaction: Y.Transaction) => void;
   readonly afterTransactions: () => void;
-  readonly releaseCutBasis: () => void;
+  readonly settleCutBasis: (allCovered: boolean) => void;
   readonly awarenessHandler: (
     changes: { added: number[]; updated: number[]; removed: number[] },
     origin: unknown,
@@ -179,7 +183,7 @@ export interface MainThreadBodyDocStore extends MainThreadBodyDocs {
    * keystroke a collaborator makes.
    */
   applyRemote(docKey: string, update: Uint8Array): void;
-  releaseCutBasis(docKey: string): void;
+  settleCutBasis(docKey: string, allCovered: boolean): void;
   /** A remote presence frame from the worker: `body/awareness-in`. */
   applyRemoteAwareness(docKey: string, frame: Uint8Array): void;
   /** Every resident doc key. The main-side answer to `materializedRoomIds`. */
@@ -228,6 +232,7 @@ export function createMainThreadBodyDocStore(
   ): LiveBody {
     let reusableSeed = initialSeed;
     let history: RendererBodyBasis | null = null;
+    let historyFrames = 0;
     let firstBasis: RendererBodyBasis | undefined;
     const beforeTransaction = (transaction: Y.Transaction): void => {
       if (transaction.origin === MAIN_BODY_REMOTE_ORIGIN) {
@@ -249,13 +254,27 @@ export function createMainThreadBodyDocStore(
     const afterTransactions = (): void => {
       firstBasis = undefined;
     };
+    const compactHistory = (): void => {
+      if (history === null || historyFrames < RENDERER_BODY_BASIS_FRAME_LIMIT)
+        return;
+      // Older pins keep their authored bases. New pins only need the current
+      // compacted basis, so covered and peer-only frames can be freed.
+      history = compactRendererBodyBasis(history);
+      historyFrames = 0;
+    };
     const docHandler = (update: Uint8Array, origin: unknown): void => {
       reusableSeed = undefined;
       const basis = history ?? firstBasis;
-      if (basis !== undefined) history = { update, previous: basis };
+      if (basis !== undefined) {
+        history = { update, previous: basis };
+        historyFrames += 1;
+      }
       // Remote frames advance an outstanding cut's authorship basis. Only
       // editor transactions enter the outbound write and obligation paths.
-      if (origin === MAIN_BODY_REMOTE_ORIGIN) return;
+      if (origin === MAIN_BODY_REMOTE_ORIGIN) {
+        compactHistory();
+        return;
+      }
       sinks.onLocalDocUpdate(docKey, update, basis);
     };
     const awarenessHandler = (
@@ -283,9 +302,14 @@ export function createMainThreadBodyDocStore(
       docHandler,
       beforeTransaction,
       afterTransactions,
-      releaseCutBasis: () => {
-        history = null;
-        firstBasis = undefined;
+      settleCutBasis: (allCovered) => {
+        if (allCovered) {
+          history = null;
+          firstBasis = undefined;
+          historyFrames = 0;
+        } else {
+          compactHistory();
+        }
       },
       awarenessHandler,
       docGuid: null,
@@ -415,8 +439,8 @@ export function createMainThreadBodyDocStore(
       Y.applyUpdate(held.doc, update, MAIN_BODY_REMOTE_ORIGIN);
     },
 
-    releaseCutBasis(docKey): void {
-      bodies.get(docKey)?.releaseCutBasis();
+    settleCutBasis(docKey, allCovered): void {
+      bodies.get(docKey)?.settleCutBasis(allCovered);
     },
 
     applyRemoteAwareness(docKey, frame): void {

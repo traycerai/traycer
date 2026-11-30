@@ -56,7 +56,7 @@ interface BodyClockRange {
   end: number;
 }
 
-interface BodyBatchProof {
+export interface BodyBatchProof {
   readonly structs: ReadonlyMap<number, readonly BodyClockRange[]>;
   readonly deletes: Y.Snapshot["ds"];
 }
@@ -78,22 +78,33 @@ export function readBodyBatchProof(update: Uint8Array): BodyBatchProof {
   return { structs: ranges, deletes: ds };
 }
 
-export function bodyBatchContainsUpdate(
+export function bodyBatchContainsProof(
   batch: BodyBatchProof,
-  update: Uint8Array,
+  proof: BodyBatchProof,
 ): boolean {
-  const { structs, ds } = Y.decodeUpdate(update);
-  for (const struct of structs) {
-    if (struct instanceof Y.Skip) continue;
-    const { client, clock } = struct.id;
-    if (
-      batch.structs
-        .get(client)
-        ?.some(
-          (range) => range.clock <= clock && range.end >= clock + struct.length,
-        ) !== true
-    )
+  for (const [client, ranges] of proof.structs) {
+    const offered = batch.structs.get(client);
+    if (offered === undefined) return false;
+    for (const required of ranges) {
+      if (
+        !offered.some(
+          (range) => range.clock <= required.clock && range.end >= required.end,
+        )
+      )
+        return false;
+    }
+  }
+  return containsDeleteRanges(batch.deletes, proof.deletes);
+}
+
+export function snapshotContainsBodyProof(
+  snapshot: Y.Snapshot,
+  proof: BodyBatchProof,
+): boolean {
+  for (const [client, ranges] of proof.structs) {
+    const last = ranges.at(-1);
+    if (last !== undefined && (snapshot.sv.get(client) ?? 0) < last.end)
       return false;
   }
-  return containsDeleteRanges(batch.deletes, ds);
+  return containsDeleteRanges(snapshot.ds, proof.deletes);
 }

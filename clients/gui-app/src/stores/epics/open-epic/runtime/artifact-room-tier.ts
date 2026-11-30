@@ -1,6 +1,8 @@
 import {
-  bodyBatchContainsUpdate,
+  bodyBatchContainsProof,
   readBodyBatchProof,
+  snapshotContainsBodyProof,
+  type BodyBatchProof,
   snapshotContainsBodyUpdate,
   snapshotContainsSnapshot,
 } from "./body-update-coverage";
@@ -225,10 +227,13 @@ type ReplayCoverage =
   | { readonly kind: "update"; readonly update: Uint8Array }
   | { readonly kind: "snapshot"; readonly snapshot: Y.Snapshot };
 
+type RendererCutProof =
+  | { readonly kind: "ordinary"; readonly offered: BodyBatchProof }
+  | { readonly kind: "replay"; readonly coverage: ReplayCoverage };
+
 interface RendererCutCoverage {
   readonly binding: WriteBinding;
-  readonly coverage: ReplayCoverage;
-  readonly ordinary: boolean;
+  readonly proof: RendererCutProof;
 }
 
 interface PendingBodyReplay {
@@ -1820,8 +1825,8 @@ export function createArtifactRoomTier(
         rendererBases,
       });
       trackRendererCuts(cut.entry, binding, tail.sequences, {
+        kind: "replay",
         coverage: { kind: "update", update: tail.update },
-        ordinary: false,
       });
       replacements.set(cutId, { cutId: replacementId, throughLocalSequence });
       budget?.chargeProvisional(
@@ -1908,15 +1913,11 @@ export function createArtifactRoomTier(
     const covered = Y.snapshot(entry.coveredDoc);
     const batch =
       acknowledged === undefined ? null : readBodyBatchProof(acknowledged);
-    publishCoveredRendererCuts(
-      docKey,
-      entry,
-      (cut) =>
-        hasReplayCoverage(covered, cut.coverage) &&
-        (!cut.ordinary ||
-          batch === null ||
-          (cut.coverage.kind === "update" &&
-            bodyBatchContainsUpdate(batch, cut.coverage.update))),
+    publishCoveredRendererCuts(docKey, entry, ({ proof }) =>
+      proof.kind === "ordinary"
+        ? snapshotContainsBodyProof(covered, proof.offered) &&
+          (batch === null || bodyBatchContainsProof(batch, proof.offered))
+        : hasReplayCoverage(covered, proof.coverage),
     );
   }
 
@@ -1942,11 +1943,11 @@ export function createArtifactRoomTier(
     entry: ArtifactRoomReplicaEntry,
     binding: WriteBinding | undefined,
     sequences: readonly number[],
-    proof: Omit<RendererCutCoverage, "binding">,
+    proof: RendererCutProof,
   ): void {
     if (binding === undefined || sources.onBodyCutCoverage === undefined)
       return;
-    const cut = { binding, ...proof };
+    const cut = { binding, proof };
     for (const sequence of sequences)
       entry.rendererCutCoverage.set(sequence, cut);
   }
@@ -2639,8 +2640,8 @@ export function createArtifactRoomTier(
       }
       if (result === "worker-owned") {
         trackRendererCuts(target, binding, [localSequence], {
-          coverage: { kind: "update", update: offered },
-          ordinary: true,
+          kind: "ordinary",
+          offered: readBodyBatchProof(offered),
         });
       }
       return result;
@@ -2686,7 +2687,7 @@ export function createArtifactRoomTier(
         completion.rendererSequences.filter(
           (sequence) => !archivedSequences.has(sequence),
         ),
-        { coverage, ordinary: false },
+        { coverage, kind: "replay" },
       );
       return result;
     },

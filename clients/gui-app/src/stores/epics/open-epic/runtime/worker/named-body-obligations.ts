@@ -105,7 +105,7 @@ type InstallSeed = NonNullable<Materialize["update"]>;
 
 interface Options {
   readonly docs: MainThreadBodyDocs &
-    Pick<MainThreadBodyDocStore, "applyRemote" | "releaseCutBasis">;
+    Pick<MainThreadBodyDocStore, "applyRemote" | "settleCutBasis">;
   readonly budget: HotBodyBudget;
   readonly scheduler: RuntimeScheduler;
   readonly lingerMs: number;
@@ -396,7 +396,7 @@ export function createNamedBodyObligations(options: Options) {
     if (edit === undefined) return false;
     room.edits.delete(sequence);
     edit.releaseCut?.();
-    if (room.edits.size === 0) options.docs.releaseCutBasis(room.key);
+    options.docs.settleCutBasis(room.key, room.edits.size === 0);
     if (edit.cut !== undefined) publishCut({ kind: "covered", cut: edit.cut });
     return true;
   }
