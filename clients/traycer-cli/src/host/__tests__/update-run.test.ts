@@ -3496,6 +3496,10 @@ describe("runHostUpdate - the dispatch ACK and the trigger", () => {
 
     expect(outcome.releasedReason).toBeNull();
     expect(mocks.stopHostForRestartWithAttempt).toHaveBeenCalledTimes(1);
+    expect(mocks.stopHostForRestartWithAttempt.mock.calls[0]?.[4]).toEqual({
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
   });
 
   // EXACTLY ONCE, per exit, asserted on the SEQUENCE and not on the file. The
@@ -3996,6 +4000,51 @@ describe("ported: buildHostUpdateCommand composite", () => {
     // names - read once, inside the same lock span the busy decision was
     // made in, never a later re-read that could disagree with it.
     expect(record.claim).toMatchObject({ stageFingerprint: world.stageId });
+  });
+
+  it("a typed busy deferral after the committed swap re-parks at waiting-to-activate with the installed target intact", async () => {
+    await seedInstalled("1.0.0");
+    await seedStaged("2.0.0");
+    world.runningVersion = "1.0.0";
+    let restartingAttemptId: string | null = null;
+    mocks.applyHostWithAttempt.mockImplementationOnce(
+      async (
+        _capability: unknown,
+        _contenderOptions: unknown,
+        _origin: unknown,
+        options: ApplyMockOptions,
+      ) => {
+        options.onWillDisruptHost?.();
+        await options.hooks.beforeSwapCommit();
+        await seedInstalled("2.0.0");
+        await seedStaged(null);
+        await options.hooks.afterSwap();
+        const restarting = await requireRecord();
+        if (restarting === null) {
+          throw new Error("restarting attempt was not written");
+        }
+        restartingAttemptId = restarting.attemptId;
+        throw busyError();
+      },
+    );
+
+    await expect(runUpdate({ versionRequest: "2.0.0" })).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+
+    const record = await requireRecord();
+    expect(record.phase).toBe("waiting-to-activate");
+    expect(record.execution).toBe("parked");
+    expect(record.continuation).toBe("activate");
+    expect(record.targetVersion).toBe("2.0.0");
+    expect(record.attemptId).toBe(restartingAttemptId);
+    expect(phaseTrace().slice(-3)).toEqual([
+      "applying",
+      "restarting",
+      "waiting-to-activate",
+    ]);
+    expect(world.installedVersion).toBe("2.0.0");
+    expect(world.stagedVersion).toBeNull();
   });
 
   it("propagates E_HOST_NOT_INSTALLED thrown by downloadAndStageHost's own precondition", async () => {
@@ -5513,7 +5562,7 @@ describe("ported: activation debt (installed-up-to-date short-circuit)", () => {
     );
   });
 
-  it("the running host VANISHES under the lock (pid gone, not replaced): relaunched through the stop → relaunch pair, busy gate not asked, health probed, reported as the update", async () => {
+  it("the running host VANISHES under the lock: strict stop receives the exact host and the relaunch stays non-recycling", async () => {
     await seedInstalled("2.0.0");
     world.runningVersion = "1.0.0";
     mocks.readHostPidMetadata
@@ -5526,7 +5575,18 @@ describe("ported: activation debt (installed-up-to-date short-circuit)", () => {
     // that is GONE has no live work to protect.
     expect(mocks.assertHostNotBusy).not.toHaveBeenCalled();
     expect(mocks.stopHostForRestartWithAttempt).toHaveBeenCalledTimes(1);
+    expect(
+      mocks.stopHostForRestartWithAttempt.mock.calls[0]?.[4],
+    ).toMatchObject({
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
     expect(mocks.relaunchHostAfterRestartWithAttempt).toHaveBeenCalledTimes(1);
+    expect(
+      mocks.relaunchHostAfterRestartWithAttempt.mock.calls[0]?.[5],
+    ).toEqual({
+      forcedRecycle: false,
+    });
     // Nothing was running to name, so the plan's last-seen running version is
     // the best fact about "before".
     expect(outcome.legacy.previousVersion).toBe("1.0.0");
@@ -8501,11 +8561,12 @@ describe("fixup: cold review B", () => {
     expect(result.exitCode).toBe(0);
   });
 
-  it("D2: the host DIES in the gap - main's other arm, unchanged: no gate, one stop, complete", async () => {
+  it("D2: the host DIES in the gap: the strict stop facade still receives the restart request", async () => {
     // The sibling cell, pinned so main's predicate cannot be over-applied:
-    // `no-live-host` IS this command's to act on. The gate is skipped because
-    // a host that is gone has no live work to protect, and the stop reports a
-    // forced recycle that the relaunch repairs.
+    // `no-live-host` IS this command's to act on. The gate and stop are both
+    // skipped because a host that is gone has no live work to protect. The
+    // exact no-host proof remains the adapter's responsibility, so the
+    // activation arm still routes through its strict stop facade.
     await seedInstalled("2.0.0");
     world.runningVersion = "1.0.0";
     mocks.beforeAttemptMutation.mockImplementation((reason: string) => {
@@ -8516,7 +8577,18 @@ describe("fixup: cold review B", () => {
 
     expect(mocks.assertHostNotBusy).not.toHaveBeenCalled();
     expect(mocks.stopHostForRestartWithAttempt).toHaveBeenCalledTimes(1);
+    expect(
+      mocks.stopHostForRestartWithAttempt.mock.calls[0]?.[4],
+    ).toMatchObject({
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
     expect(mocks.relaunchHostAfterRestartWithAttempt).toHaveBeenCalledTimes(1);
+    expect(
+      mocks.relaunchHostAfterRestartWithAttempt.mock.calls[0]?.[5],
+    ).toEqual({
+      forcedRecycle: false,
+    });
     expect(outcome.foreignRuntimeVersion).toBeNull();
     expect((await requireRecord()).phase).toBe("complete");
   });

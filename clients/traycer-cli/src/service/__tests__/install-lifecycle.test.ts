@@ -11,7 +11,7 @@ import {
   type BootstrapServiceOptions,
   type ServiceInstallLifecycleState,
 } from "../install-lifecycle";
-import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
+import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import { NO_INSTALL_PHASE_HOOKS, type SwapLockRecovery } from "../../installer";
 import { makeBarrierGate } from "../../__tests__/support/barrier-gate";
 import { epochMicrosNow } from "../platforms/windows";
@@ -687,6 +687,145 @@ describe("service install lifecycle re-registration", () => {
       });
     });
     expect(handle.state.stoppedBeforeSwap).toBe(false);
+  });
+
+  it("strict Desktop-managed update carries the non-recycling stop into post-swap start without retiring a registration", async () => {
+    const harness = makeController("externally-managed");
+    const strictStop = {
+      forcedRecycle: false,
+      shutdownMode: "require-cooperative" as const,
+      cooperativeExit: true as const,
+    };
+    const stopForRestart = vi
+      .spyOn(harness.controller, "stopForRestart")
+      .mockImplementation(async (_serviceLabel, options) => {
+        options.onHostAddressed?.();
+        return strictStop;
+      });
+    mocks.createServiceControllerMock.mockReturnValue(harness.controller);
+    const handle = createServiceInstallLifecycle({
+      environment: "production",
+      bootstrap,
+      force: false,
+      shutdown: { shutdownMode: "require-cooperative" },
+      onWillStopHost: null,
+      hooks: NO_INSTALL_PHASE_HOOKS,
+    });
+
+    await withPlatformAsync("darwin", async () => {
+      expect(handle.lifecycle.swapLockRecovery).toBeNull();
+      await handle.lifecycle.beforeSwap();
+      await handle.lifecycle.afterSwap();
+    });
+
+    expect(stopForRestart).toHaveBeenCalledWith(
+      label,
+      expect.objectContaining({
+        force: false,
+        shutdownMode: "require-cooperative",
+      }),
+    );
+    expect(harness.relaunchAfterRestart).toHaveBeenCalledWith(
+      label,
+      strictStop,
+    );
+    expect(harness.retireCompetingRegistration).not.toHaveBeenCalled();
+    expect(harness.install).not.toHaveBeenCalled();
+  });
+
+  it("records a late strict E_HOST_BUSY as post-swap deferral without registration repair", async () => {
+    const harness = makeController("running");
+    const strictStop = {
+      forcedRecycle: false,
+      shutdownMode: "require-cooperative" as const,
+      cooperativeExit: true as const,
+    };
+    vi.spyOn(harness.controller, "stopForRestart").mockImplementation(
+      async (_serviceLabel, options) => {
+        options.onHostAddressed?.();
+        return strictStop;
+      },
+    );
+    const lateBusy = cliError({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+      message: "the host remains busy after the swap",
+      details: null,
+      exitCode: 1,
+    });
+    vi.spyOn(harness.controller, "relaunchAfterRestart").mockRejectedValue(
+      lateBusy,
+    );
+    mocks.createServiceControllerMock.mockReturnValue(harness.controller);
+    const handle = createServiceInstallLifecycle({
+      environment: "production",
+      bootstrap: null,
+      force: false,
+      shutdown: { shutdownMode: "require-cooperative" },
+      reportPostSwapDeferralInResult: true,
+      onWillStopHost: null,
+      hooks: NO_INSTALL_PHASE_HOOKS,
+    });
+
+    await withPlatformAsync("darwin", async () => {
+      await handle.lifecycle.beforeSwap();
+      await expect(handle.lifecycle.afterSwap()).resolves.toBeUndefined();
+    });
+
+    expect(handle.state.postSwapError).toBe(lateBusy.message);
+    expect(handle.state.postSwapAction).toBe("none");
+    expect(harness.controller.relaunchAfterRestart).toHaveBeenCalledWith(
+      label,
+      strictStop,
+    );
+    expect(harness.retireCompetingRegistration).not.toHaveBeenCalled();
+    expect(harness.install).not.toHaveBeenCalled();
+  });
+
+  it("strict Windows update carries the non-recycling stop through aborted-swap recovery without preparing a swap sweep", async () => {
+    const harness = makeController("running");
+    const prepareUnattendedHostSwap = vi.fn(async () => null);
+    const controller = Object.assign(harness.controller, {
+      prepareUnattendedHostSwap,
+    });
+    const strictStop = {
+      forcedRecycle: false,
+      shutdownMode: "require-cooperative" as const,
+    };
+    const stopForRestart = vi
+      .spyOn(controller, "stopForRestart")
+      .mockImplementation(async (_serviceLabel, options) => {
+        options.onHostAddressed?.();
+        return strictStop;
+      });
+    mocks.createServiceControllerMock.mockReturnValue(controller);
+    const handle = createServiceInstallLifecycle({
+      environment: "production",
+      bootstrap,
+      force: false,
+      shutdown: { shutdownMode: "require-cooperative" },
+      onWillStopHost: null,
+      hooks: NO_INSTALL_PHASE_HOOKS,
+    });
+
+    await withPlatformAsync("win32", async () => {
+      expect(handle.lifecycle.swapLockRecovery).toBeNull();
+      await handle.lifecycle.beforeSwap();
+      await handle.lifecycle.restartAfterAbortedSwap();
+    });
+
+    expect(stopForRestart).toHaveBeenCalledWith(
+      label,
+      expect.objectContaining({
+        force: false,
+        shutdownMode: "require-cooperative",
+      }),
+    );
+    expect(harness.relaunchAfterRestart).toHaveBeenCalledWith(
+      label,
+      strictStop,
+    );
+    expect(prepareUnattendedHostSwap).not.toHaveBeenCalled();
+    expect(harness.install).not.toHaveBeenCalled();
   });
 
   it("kickstarts the agent post-swap with a plain start (not relaunchAfterRestart) when the cooperative stop is unreachable", async () => {

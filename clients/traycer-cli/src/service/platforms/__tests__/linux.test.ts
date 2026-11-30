@@ -15,11 +15,16 @@ import {
 } from "vitest";
 import { extractExecStartTokens } from "@traycer-clients/shared/host-lifecycle";
 const cooperativeShutdown = vi.hoisted(() => vi.fn());
+const strictCooperativeShutdown = vi.hoisted(() => vi.fn());
 vi.mock("../desktop-agent-shutdown", () => ({
   requestCooperativeShutdownReporting: cooperativeShutdown,
+  requestStrictCooperativeShutdown: strictCooperativeShutdown,
 }));
 beforeEach(() => {
   cooperativeShutdown.mockReset().mockResolvedValue({ kind: "no-metadata" });
+  strictCooperativeShutdown
+    .mockReset()
+    .mockResolvedValue({ kind: "no-metadata" });
 });
 
 const pidMetadata = vi.hoisted(() => ({
@@ -585,6 +590,133 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
       expect(commands.flat()).not.toContain("start");
     },
   );
+
+  it.each([
+    {
+      label: "busy (commit-denied normalizes to busy)",
+      outcome: { kind: "busy" },
+    },
+    {
+      label: "unreachable",
+      outcome: { kind: "unreachable", cause: "dial timeout" },
+    },
+    { label: "no-metadata", outcome: { kind: "no-metadata" } },
+    { label: "hung", outcome: { kind: "hung", pid: 4242 } },
+  ] as const)(
+    "strict update stop defers on $label without signalling or recycling",
+    async ({ outcome }) => {
+      strictCooperativeShutdown.mockResolvedValueOnce(outcome);
+      const { controller, commands } = recordingController();
+
+      await expect(
+        controller.stopForRestart(labelFor("ai.traycer.host.dev"), {
+          force: false,
+          shutdownMode: "require-cooperative",
+        }),
+      ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+
+      expect(strictCooperativeShutdown).toHaveBeenCalledWith(
+        "dev",
+        "restart",
+        null,
+        undefined,
+        undefined,
+      );
+      expect(commands.flat()).not.toContain("kill");
+      expect(commands.flat()).not.toContain("stop");
+      expect(commands.flat()).not.toContain("restart");
+      expect(commands.flat()).not.toContain("start");
+    },
+  );
+
+  it("strict update holds at the final claim after manager preflight and defers a newly busy host", async () => {
+    const { promise: claim, resolve: releaseClaim } = Promise.withResolvers<{
+      readonly kind: "busy";
+    }>();
+    const { promise: started, resolve: signalStarted } =
+      Promise.withResolvers<void>();
+    strictCooperativeShutdown.mockImplementationOnce(async () => {
+      signalStarted();
+      return claim;
+    });
+    const { controller, commands } = recordingController();
+
+    const stopping = controller.stopForRestart(
+      labelFor("ai.traycer.host.dev"),
+      { force: false, shutdownMode: "require-cooperative" },
+    );
+    await started;
+    expect(commands.map((call) => call.join(" "))).toEqual([
+      "systemctl --user show --property=Version --value",
+    ]);
+    releaseClaim({ kind: "busy" });
+    await expect(stopping).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+    expect(commands.flat()).not.toContain("kill");
+    expect(commands.flat()).not.toContain("stop");
+    expect(commands.flat()).not.toContain("restart");
+    expect(commands.flat()).not.toContain("start");
+  });
+
+  it("strict update accepts a proven no-host and relaunches with systemd start only", async () => {
+    strictCooperativeShutdown.mockResolvedValueOnce({ kind: "no-host" });
+    const { controller, commands } = recordingController();
+    const label = labelFor("ai.traycer.host.dev");
+
+    const stopped = await controller.stopForRestart(label, {
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
+    await controller.relaunchAfterRestart(label, stopped);
+
+    expect(stopped).toEqual({
+      forcedRecycle: false,
+      shutdownMode: "require-cooperative",
+    });
+    expect(commands.map((call) => call[2])).toEqual(["show", "start"]);
+    expect(commands.flat()).not.toContain("kill");
+    expect(commands.flat()).not.toContain("restart");
+    expect(commands.flat()).not.toContain("stop");
+  });
+
+  it("strict update carries an acknowledged exit to relaunch and waits before start", async () => {
+    strictCooperativeShutdown.mockResolvedValueOnce({ kind: "stopped" });
+    const unitStates = ["active", "inactive"];
+    const commands: string[][] = [];
+    const controller = createLinuxController(async (command, args) => {
+      commands.push([command, ...args]);
+      return {
+        stdout: args.includes("is-active") ? (unitStates.shift() ?? "") : "",
+        stderr: "",
+        exitCode: 0,
+      };
+    });
+    const label = labelFor("ai.traycer.host.dev");
+
+    const stopped = await controller.stopForRestart(label, {
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
+
+    expect(stopped).toEqual({
+      forcedRecycle: false,
+      shutdownMode: "require-cooperative",
+      cooperativeExit: true,
+    });
+    expect(commands.map((call) => call[2])).toEqual(["show"]);
+
+    await controller.relaunchAfterRestart(label, stopped);
+
+    expect(commands.map((call) => call[2])).toEqual([
+      "show",
+      "is-active",
+      "is-active",
+      "start",
+    ]);
+    expect(commands.flat()).not.toContain("kill");
+    expect(commands.flat()).not.toContain("restart");
+  });
 
   it("waits for the supervisor after a cooperative stop, then starts without recycling", async () => {
     cooperativeShutdown.mockResolvedValueOnce({ kind: "stopped" });

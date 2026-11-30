@@ -6,12 +6,14 @@ import type { CommandFn } from "../runner/runner";
 export function buildHostActivationHandoffCommand(
   version: string,
   installGeneration: string,
+  requireCooperativeStop: boolean,
 ): CommandFn {
   return async (ctx) => {
     const result = await submitDesktopActivationHandoff(
       ctx,
       version,
       installGeneration,
+      requireCooperativeStop,
     );
     return {
       data:

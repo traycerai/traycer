@@ -120,7 +120,7 @@ interface AttemptClaimRequestBase {
  * is nothing left to download or apply. Without the continuation such an
  * attempt is born with none, and a busy host at the activation gate has no
  * legal park to write - `waiting-to-activate` may be born only from
- * `applying`, or re-parked from an `activate` segment.
+ * `applying` or `restarting`, or re-parked from an `activate` segment.
  *
  * Pairing them here rather than adding a refusal to `decideAttemptClaim` is
  * deliberate: an ill-formed request becomes unconstructible without a cast,
@@ -1015,7 +1015,12 @@ const LEGAL_SUCCESSORS: ReadonlyMap<
   ],
   [
     "restarting",
-    new Set<HostUpdateAttemptPhase>(["verifying", "failed", "superseded"]),
+    new Set<HostUpdateAttemptPhase>([
+      "verifying",
+      "waiting-to-activate",
+      "failed",
+      "superseded",
+    ]),
   ],
   [
     "verifying",
@@ -1280,9 +1285,9 @@ function refreshedClaimBaseline(
  * durable provenance that disambiguates those states.
  *
  * `waiting-to-activate` is evidence that packaged-Mac bytes were placed, so
- * it may be BORN only by an `applying` write. An already-resumed `activate`
- * segment may re-park from `preparing` when its final drain defers; that is
- * not a new placement claim. A resumed `resume-apply` segment carries its
+ * it may first be written only after the apply segment reaches `applying`.
+ * An already-resumed `activate` segment may re-park from `preparing` when its
+ * final shutdown defers. A resumed `resume-apply` segment carries its
  * continuation unchanged until it has itself committed `applying`, and only
  * then may reach restart, verification, or the activation park. Finally an
  * `activate` segment has exactly its final-drain -> restart -> verify route.
@@ -1292,10 +1297,11 @@ function continuationPhaseOrderRejected(
   advance: AttemptAdvance,
 ): boolean {
   if (advance.phase === "waiting-to-activate") {
-    const bornFromApplying = current.phase === "applying";
+    const bytesPlaced =
+      current.phase === "applying" || current.phase === "restarting";
     const reparkedActivation =
       current.phase === "preparing" && current.continuation === "activate";
-    if (!bornFromApplying && !reparkedActivation) return true;
+    if (!bytesPlaced && !reparkedActivation) return true;
   }
 
   if (current.continuation === "resume-apply") {
@@ -1328,6 +1334,7 @@ function continuationPhaseOrderRejected(
   if (current.phase === "restarting") {
     return !(
       advance.phase === "verifying" ||
+      advance.phase === "waiting-to-activate" ||
       advance.phase === "failed" ||
       advance.phase === "superseded"
     );
@@ -1350,10 +1357,9 @@ function continuationPhaseOrderRejected(
  *    nothing left to continue.
  *  - **parked target** - must be that park's own continuation AND, if one is
  *    already in flight, the same one. One deliberate handoff exists:
- *    `resume-apply` may become `activate` only at
- *    `applying -> waiting-to-activate`, where the latter is the durable
- *    evidence that byte placement completed. So an `activate` segment may
- *    only ever re-park at `waiting-to-activate`; it cannot park as
+ *    `resume-apply` may become `activate` when bytes have been placed and
+ *    the attempt parks for activation from `applying` or `restarting`.
+ *    An `activate` segment may only ever re-park at `waiting-to-activate`; it cannot park as
  *    `waiting-for-work` and come back believing it still has an apply to do.
  *  - **active target** - must be EXACTLY what is already in flight. This is
  *    the erase-and-swap gate: a caller cannot quietly pass `null` and drop
@@ -1372,7 +1378,7 @@ function continuationRejection(
   if (isParkedPhase(advance.phase)) {
     if (
       current.continuation === "resume-apply" &&
-      current.phase === "applying" &&
+      (current.phase === "applying" || current.phase === "restarting") &&
       advance.phase === "waiting-to-activate" &&
       advance.continuation === "activate"
     ) {

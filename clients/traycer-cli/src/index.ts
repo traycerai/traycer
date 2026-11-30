@@ -1490,7 +1490,7 @@ function registerHostCommands(program: Command): void {
       // would be the same false-status defect this PR removes elsewhere; the
       // human result already reports which of those actually happened.
       .description(
-        "Restart the host service. If a CLI self-upgrade is waiting to be applied, this also attempts to finalize it, which may replace the 'traycer' binary.",
+        "Restart the host service when it has no work in progress. This also tries to apply a waiting CLI upgrade.",
       )
       // Hidden: the CLI-owned activation mode (desktop controller's
       // idle-gated restart cycle), not a user-facing switch - see
@@ -1503,7 +1503,7 @@ function registerHostCommands(program: Command): void {
       )
       .option(
         "--force",
-        "Restart even if the host has work in progress: skip the cooperative shutdown claim and kill the host process. Running terminal sessions and in-flight agent work are killed.",
+        "Restart even if the host has work in progress. This ends running terminal sessions and interrupts agent work.",
       )
       // Hidden: the Desktop force-restart path, which must never leave the
       // host stopped without a relaunch - see commands/host-restart.ts.
@@ -1529,7 +1529,7 @@ function registerHostCommands(program: Command): void {
   withRunner(
     host
       .command("stop")
-      .description("Stop the host service")
+      .description("Stop the host service when it has no work in progress.")
       // Hidden: the desktop's automatic idle-only quit stop, not a
       // user-facing switch - see commands/host-stop.ts.
       .addOption(
@@ -1540,7 +1540,7 @@ function registerHostCommands(program: Command): void {
       )
       .option(
         "--force",
-        "Stop even if the host has work in progress: skip the cooperative shutdown claim and kill the host process (SIGTERM, then SIGKILL after the exit grace). Running terminal sessions and in-flight agent work are killed.",
+        "Stop even if the host has work in progress. This ends running terminal sessions and interrupts agent work.",
       )
       .addOption(lifecycleOriginOption()),
     (opts) =>
@@ -1935,11 +1935,13 @@ function registerHostCommands(program: Command): void {
     host
       .command("activation-handoff", { hidden: true })
       .requiredOption("--target-version <version>")
-      .requiredOption("--expected-install-generation <identity>"),
+      .requiredOption("--expected-install-generation <identity>")
+      .addOption(new Option("--require-cooperative-stop").hideHelp()),
     (opts) =>
       buildHostActivationHandoffCommand(
         String(opts.targetVersion),
         String(opts.expectedInstallGeneration),
+        opts.requireCooperativeStop === true,
       ),
   );
 

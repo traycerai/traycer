@@ -23,6 +23,7 @@ import {
   samePublishedHostProcess,
   type HostPidMetadata,
 } from "./pid-metadata";
+import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
 import { withStopTargetGuard } from "../service/stop-target";
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, CliError, isErrnoException } from "../runner/errors";
@@ -30,12 +31,24 @@ import type { CommandContext } from "../runner/runner";
 
 async function readIdleActivationHost(
   environment: Environment,
+  requireCooperativeStop: boolean,
 ): Promise<HostPidMetadata | null> {
   try {
-    const auth = await resolveHostAuth("optional");
-    if (auth === null) return null;
     const initial = await readHostPidMetadata(environment);
     if (initial === null) return null;
+    if (requireCooperativeStop) {
+      if (initial.processStartIdentity === null) return null;
+      const verdict = await getPublishedProcessIdentityVerdict(
+        initial.pid,
+        initial.processStartIdentity,
+      );
+      // The strict actuator can request a start if this exact publication
+      // still names a dead process. A missing or unconfirmed one must wait.
+      if (verdict === "dead" || verdict === "mismatch") return initial;
+      if (verdict !== "current") return null;
+    }
+    const auth = await resolveHostAuth("optional");
+    if (auth === null) return null;
     const endpoint = await resolveEndpoint();
     if (
       initial.hostId !== endpoint.hostId ||
@@ -50,8 +63,8 @@ async function readIdleActivationHost(
       { ...PLAIN_DISPATCH, failFast: true, responseTimeoutMs: 5_000 },
     );
     if (
-      !hostStatusSupportsIdleActivation(status) ||
-      status.updatesExternallyManaged === true
+      status.updatesExternallyManaged === true ||
+      (!requireCooperativeStop && !hostStatusSupportsIdleActivation(status))
     )
       return null;
     return initial;
@@ -77,6 +90,7 @@ export async function submitDesktopActivationHandoff(
   ctx: CommandContext,
   version: string,
   installGeneration: string,
+  requireCooperativeStop: boolean,
 ): Promise<DesktopActivationHandoffOutcome> {
   const removalPath = process.env[DESKTOP_HOST_REMOVAL_STATE_PATH_ENV];
   let removed = false;
@@ -98,7 +112,7 @@ export async function submitDesktopActivationHandoff(
   const { environment } = ctx.runtime;
   const host =
     process.platform === "darwin"
-      ? await readIdleActivationHost(environment)
+      ? await readIdleActivationHost(environment, requireCooperativeStop)
       : null;
   if (await removalObserved()) return { outcome: "removed-by-user" };
   if (host === null) return { outcome: "unsupported" };

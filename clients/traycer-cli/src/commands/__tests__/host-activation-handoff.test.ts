@@ -10,6 +10,7 @@ import type { ResponseOfMethod } from "../../../../shared/host-transport/host-me
 import type { HostAuth } from "../../internal/host-auth";
 import type { HostPidMetadata } from "../../host/pid-metadata";
 import type { HostInstallRecord } from "../../manifest/host-install";
+import type { RestartStop } from "../../service";
 
 type HostStatusResponse = ResponseOfMethod<HostRpcRegistry, "host.status">;
 
@@ -24,7 +25,7 @@ const fixture = vi.hoisted(() => ({
   serviceController: {
     stopForRestart: vi.fn(async () => ({ forcedRecycle: false })),
     hostStartAdoptionLabel: async (label: { readonly id: string }) => label.id,
-    relaunchAfterRestart: vi.fn(async () => undefined),
+    relaunchAfterRestart: vi.fn(async (): Promise<void> => {}),
   },
 }));
 
@@ -161,6 +162,10 @@ import {
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
 import { verifyServiceMutationAuthority } from "../../service/mutation-authority";
 import { __setAsyncProcessStartIdentityReaderForTest } from "../../store/process-identity";
+import {
+  __setAsyncProcessLivenessReaderForTest,
+  __setProcessStartIdentityReaderForTest,
+} from "@traycer-clients/shared/host-lock/process-identity";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import {
   readHostUpdateLastAttempt,
@@ -228,6 +233,17 @@ function installRecord(): HostInstallRecord {
   };
 }
 
+async function writeVerifiedInstalledHost(): Promise<HostInstallRecord> {
+  const executable = "installed host bytes";
+  const installed = {
+    ...installRecord(),
+    executableSha256: createHash("sha256").update(executable).digest("hex"),
+  };
+  await writeFile(installed.executablePath, executable, { mode: 0o755 });
+  await writeHostInstallRecord(ENVIRONMENT, installed);
+  return installed;
+}
+
 function stagedRecord(install: HostInstallRecord): HostStagedRecord {
   return {
     schemaVersion: HOST_STAGED_RECORD_SCHEMA_VERSION,
@@ -243,6 +259,40 @@ function stagedRecord(install: HostInstallRecord): HostStagedRecord {
     platform: install.platform,
     arch: install.arch,
     executableSha256: null,
+  };
+}
+
+async function publishHostProcess(
+  pid: number,
+  version: string,
+  startIdentity: string,
+): Promise<void> {
+  const current = fixture.pidMetadata;
+  if (current === null) throw new Error("pid metadata fixture is missing");
+  const published = {
+    ...current,
+    pid,
+    version,
+    processStartIdentity: startIdentity,
+    processStartIdentityRead: "present" as const,
+  };
+  fixture.pidMetadata = published;
+  await writeFile(hostPidMetadataPath(ENVIRONMENT), JSON.stringify(published));
+}
+
+async function publishInstalledRunningHost(
+  startIdentity: string,
+): Promise<void> {
+  const currentStatus = fixture.status;
+  if (currentStatus === null) throw new Error("host status fixture is missing");
+  await publishHostProcess(
+    process.pid,
+    INSTALLED_RUNTIME_VERSION,
+    startIdentity,
+  );
+  fixture.status = {
+    ...currentStatus,
+    hostVersion: INSTALLED_RUNTIME_VERSION,
   };
 }
 
@@ -305,6 +355,8 @@ beforeEach(async () => {
   fixture.serviceController.relaunchAfterRestart
     .mockReset()
     .mockResolvedValue(undefined);
+  __setAsyncProcessLivenessReaderForTest(null);
+  __setAsyncProcessStartIdentityReaderForTest(null);
   await writeHostInstallRecord(ENVIRONMENT, installRecord());
 });
 
@@ -319,8 +371,10 @@ afterEach(async () => {
   fixture.activityBusy.mockReset();
   fixture.serviceController.stopForRestart.mockReset();
   fixture.serviceController.relaunchAfterRestart.mockReset();
+  __setAsyncProcessLivenessReaderForTest(null);
   __setAsyncProcessStartIdentityReaderForTest(null);
   vi.unstubAllEnvs();
+  __setProcessStartIdentityReaderForTest(null);
   if (ORIGINAL_PLATFORM !== undefined) {
     Object.defineProperty(process, "platform", ORIGINAL_PLATFORM);
   }
@@ -333,6 +387,7 @@ describe("host activation-handoff command", () => {
       buildHostActivationHandoffCommand(
         INSTALLED_VERSION,
         encodeInstallGeneration(installRecord()),
+        false,
       )(commandContext()),
     ).resolves.toMatchObject({ data: { outcome: "unsupported" } });
 
@@ -344,6 +399,150 @@ describe("host activation-handoff command", () => {
       kind: "absent",
     });
     expect(fixture.activityBusy).not.toHaveBeenCalled();
+  });
+
+  it("uses a cooperative stop for a reachable exact host without the idle capability", async () => {
+    const installed = await writeVerifiedInstalledHost();
+    const startIdentity = formatDarwinProcessStartIdentity(
+      "Sun Jan  1 00:00:00 2023",
+    );
+    if (startIdentity === null)
+      throw new Error("the exact process stamp fixture is invalid");
+    await publishHostProcess(
+      process.pid,
+      RUNNING_RUNTIME_VERSION,
+      startIdentity,
+    );
+    __setProcessStartIdentityReaderForTest((pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    __setAsyncProcessStartIdentityReaderForTest(async (pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    fixture.activityBusy.mockResolvedValue(false);
+    const stopped: RestartStop = {
+      forcedRecycle: false,
+      cooperativeExit: true,
+      shutdownMode: "require-cooperative",
+      macosRawCooperativeStop: true,
+    };
+    fixture.serviceController.stopForRestart.mockResolvedValue(stopped);
+    fixture.serviceController.relaunchAfterRestart.mockImplementation(
+      async () => publishInstalledRunningHost(startIdentity),
+    );
+
+    await expect(
+      buildHostActivationHandoffCommand(
+        INSTALLED_VERSION,
+        encodeInstallGeneration(installed),
+        true,
+      )(commandContext()),
+    ).resolves.toMatchObject({ data: { outcome: "activated" } });
+
+    expect(fixture.resolveHostAuth).toHaveBeenCalledWith("optional");
+    expect(fixture.hostRpc).toHaveBeenCalledWith(
+      "host.status",
+      {},
+      expect.anything(),
+      FAKE_AUTH,
+      expect.anything(),
+    );
+    expect(fixture.activityBusy).toHaveBeenCalledTimes(1);
+    expect(fixture.serviceController.stopForRestart).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "ai.traycer.host" }),
+      { force: false, shutdownMode: "require-cooperative" },
+    );
+    expect(fixture.serviceController.relaunchAfterRestart).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "ai.traycer.host" }),
+      stopped,
+    );
+  });
+
+  it.each(["missing", "unverified"] as const)(
+    "declines without creating an attempt when the exact origin identity is %s",
+    async (evidence) => {
+      if (evidence === "unverified") {
+        const current = fixture.pidMetadata;
+        if (current === null)
+          throw new Error("pid metadata fixture is missing");
+        const startIdentity = formatDarwinProcessStartIdentity(
+          "Sun Jan  1 00:00:00 2023",
+        );
+        if (startIdentity === null)
+          throw new Error("the exact process stamp fixture is invalid");
+        fixture.pidMetadata = {
+          ...current,
+          processStartIdentity: startIdentity,
+          processStartIdentityRead: "present",
+        };
+        __setAsyncProcessStartIdentityReaderForTest(async () => null);
+      }
+
+      await expect(
+        buildHostActivationHandoffCommand(
+          INSTALLED_VERSION,
+          encodeInstallGeneration(installRecord()),
+          true,
+        )(commandContext()),
+      ).resolves.toMatchObject({ data: { outcome: "unsupported" } });
+
+      expect(fixture.resolveHostAuth).not.toHaveBeenCalled();
+      expect(fixture.hostRpc).not.toHaveBeenCalled();
+      expect(fixture.activityBusy).not.toHaveBeenCalled();
+      expect(fixture.serviceController.stopForRestart).not.toHaveBeenCalled();
+      expect(
+        fixture.serviceController.relaunchAfterRestart,
+      ).not.toHaveBeenCalled();
+      expect(await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT))).toEqual({
+        kind: "absent",
+      });
+    },
+  );
+
+  it("starts from an exactly dead publication with strict shutdown and no cooperative exit", async () => {
+    const installed = await writeVerifiedInstalledHost();
+    const deadPid = 91_234_567;
+    const startIdentity = formatDarwinProcessStartIdentity(
+      "Sun Jan  1 00:00:00 2023",
+    );
+    if (startIdentity === null)
+      throw new Error("the exact process stamp fixture is invalid");
+    await publishHostProcess(deadPid, RUNNING_RUNTIME_VERSION, startIdentity);
+    const readLiveness = __setAsyncProcessLivenessReaderForTest(null);
+    __setAsyncProcessLivenessReaderForTest(async (pid) =>
+      pid === deadPid ? "dead" : readLiveness(pid),
+    );
+    __setAsyncProcessStartIdentityReaderForTest(async (pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    const startOnly: RestartStop = {
+      forcedRecycle: false,
+      shutdownMode: "require-cooperative",
+      macosRawCooperativeStop: true,
+    };
+    fixture.serviceController.stopForRestart.mockResolvedValue(startOnly);
+    fixture.serviceController.relaunchAfterRestart.mockImplementation(
+      async () => publishInstalledRunningHost(startIdentity),
+    );
+
+    await expect(
+      buildHostActivationHandoffCommand(
+        INSTALLED_VERSION,
+        encodeInstallGeneration(installed),
+        true,
+      )(commandContext()),
+    ).resolves.toMatchObject({ data: { outcome: "activated" } });
+
+    expect(fixture.resolveHostAuth).not.toHaveBeenCalled();
+    expect(fixture.activityBusy).not.toHaveBeenCalled();
+    expect(fixture.serviceController.stopForRestart).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "ai.traycer.host" }),
+      { force: false, shutdownMode: "require-cooperative" },
+    );
+    expect(fixture.serviceController.relaunchAfterRestart).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "ai.traycer.host" }),
+      startOnly,
+    );
   });
 
   it("returns the private removed-by-user result when the Desktop sentinel already exists", async () => {
@@ -358,6 +557,7 @@ describe("host activation-handoff command", () => {
       buildHostActivationHandoffCommand(
         INSTALLED_VERSION,
         encodeInstallGeneration(installRecord()),
+        false,
       )(commandContext()),
     ).resolves.toMatchObject({ data: { outcome: "removed-by-user" } });
 
@@ -393,6 +593,7 @@ describe("host activation-handoff command", () => {
       commandContext(),
       INSTALLED_VERSION,
       encodeInstallGeneration(installRecord()),
+      false,
     );
     await probeStarted.promise;
     await writeFile(
@@ -424,6 +625,7 @@ describe("host activation-handoff command", () => {
     const result = await buildHostActivationHandoffCommand(
       INSTALLED_VERSION,
       installGeneration,
+      false,
     )(commandContext());
 
     const attempt = await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT));
@@ -478,13 +680,7 @@ describe("host activation-handoff command", () => {
   });
 
   it("serializes two exact-bound activate commands for the same park through the real attempt executor", async () => {
-    const executable = "installed host bytes";
-    const installed = {
-      ...installRecord(),
-      executableSha256: createHash("sha256").update(executable).digest("hex"),
-    };
-    await writeFile(installed.executablePath, executable, { mode: 0o755 });
-    await writeHostInstallRecord(ENVIRONMENT, installed);
+    const installed = await writeVerifiedInstalledHost();
     const installGeneration = encodeInstallGeneration(installed);
     const status = fixture.status;
     if (status === null) throw new Error("host status fixture is missing");
@@ -492,6 +688,7 @@ describe("host activation-handoff command", () => {
     const handoff = await buildHostActivationHandoffCommand(
       INSTALLED_VERSION,
       installGeneration,
+      false,
     )(commandContext());
     const parked = await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT));
     if (parked.kind !== "valid") {
@@ -644,9 +841,22 @@ describe("host activation-handoff command", () => {
       { mode: 0o755 },
     );
     await writeHostStagedRecordAt(hostStagedDir(ENVIRONMENT), staged);
-    const running = fixture.pidMetadata;
-    if (running === null) throw new Error("pid metadata fixture is missing");
-    await writeFile(hostPidMetadataPath(ENVIRONMENT), JSON.stringify(running));
+    const startIdentity = formatDarwinProcessStartIdentity(
+      "Sun Jan  1 00:00:00 2023",
+    );
+    if (startIdentity === null)
+      throw new Error("the exact process stamp fixture is invalid");
+    await publishHostProcess(
+      process.pid,
+      RUNNING_RUNTIME_VERSION,
+      startIdentity,
+    );
+    __setProcessStartIdentityReaderForTest((pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    __setAsyncProcessStartIdentityReaderForTest(async (pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
 
     const status = fixture.status;
     if (status === null) throw new Error("host status fixture is missing");
@@ -728,6 +938,7 @@ describe("host activation-handoff command", () => {
     const firstResult = await buildHostActivationHandoffCommand(
       INSTALLED_VERSION,
       installGeneration,
+      false,
     )(commandContext());
     const attempt = await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT));
     if (attempt.kind !== "valid") {
@@ -764,6 +975,7 @@ describe("host activation-handoff command", () => {
     const repeatedResult = await buildHostActivationHandoffCommand(
       INSTALLED_VERSION,
       installGeneration,
+      false,
     )(commandContext());
 
     expect(await readFile(mirrorPath, "utf8")).toBe(appliedMirror);
@@ -827,6 +1039,7 @@ describe("host activation-handoff command", () => {
     const result = await buildHostActivationHandoffCommand(
       INSTALLED_VERSION,
       installGeneration,
+      false,
     )(commandContext()).then(
       (resolved) => ({ kind: "resolved" as const, resolved }),
       (error: unknown) => ({ kind: "rejected" as const, error }),
@@ -917,6 +1130,7 @@ describe("host activation-handoff command", () => {
       const handoff = buildHostActivationHandoffCommand(
         INSTALLED_VERSION,
         encodeInstallGeneration(installRecord()),
+        false,
       )(commandContext()).then(
         (resolved) => ({ kind: "resolved" as const, resolved }),
         (error: unknown) => ({ kind: "rejected" as const, error }),

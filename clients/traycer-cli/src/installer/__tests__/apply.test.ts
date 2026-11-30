@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DataRootResolution } from "@traycer/protocol/config/data-root";
 import type { HostStartAdoptionPublisher } from "../../host/host-start-adoption";
+import { CLI_ERROR_CODES } from "../../runner/errors";
 
 type Environment = "dev" | "production";
 
@@ -33,7 +34,12 @@ function stagedDirFor(environment: Environment): string {
 const mocks = vi.hoisted(() => ({
   platformOverride: null as "win32" | null,
   busyOverride: null as "busy" | null,
-  lifecycleCalls: [] as Array<{ bootstrap: unknown; force: boolean }>,
+  lifecycleCalls: [] as Array<{
+    bootstrap: unknown;
+    force: boolean;
+    shutdown?: unknown;
+    reportPostSwapDeferralInResult?: true;
+  }>,
   // What `applyHost` handed the lifecycle as its pre-stop boundary, so a
   // pin can assert the SAME function reaches both actuators.
   lifecycleStopHooks: [] as Array<(() => void) | null>,
@@ -44,6 +50,10 @@ const mocks = vi.hoisted(() => ({
     | "install"
     | "none",
   lifecyclePostSwapError: null as string | null,
+  lifecyclePostSwapFailure: null as {
+    readonly error: Error;
+    readonly code: string;
+  } | null,
   // `vi.mock` factories are hoisted above this file's own top-level `let
   // sandboxRoot` - a direct reference there hits a TDZ `ReferenceError`,
   // so the live sandbox value has to live in this hoisted object instead.
@@ -172,6 +182,8 @@ vi.mock("../../service/install-lifecycle", () => ({
   createServiceInstallLifecycle: (options: {
     bootstrap: unknown;
     force: boolean;
+    shutdown?: unknown;
+    reportPostSwapDeferralInResult?: true;
     onWillStopHost: (() => void) | null;
     hooks: {
       beforeSwapCommit: () => Promise<void>;
@@ -182,6 +194,10 @@ vi.mock("../../service/install-lifecycle", () => ({
     mocks.lifecycleCalls.push({
       bootstrap: options.bootstrap,
       force: options.force,
+      ...(options.shutdown === undefined ? {} : { shutdown: options.shutdown }),
+      ...(options.reportPostSwapDeferralInResult === true
+        ? { reportPostSwapDeferralInResult: true }
+        : {}),
     });
     mocks.lifecycleStopHooks.push(options.onWillStopHost);
     const state = {
@@ -218,6 +234,17 @@ vi.mock("../../service/install-lifecycle", () => ({
         afterSwap: async () => {
           // At the TOP, as the real lifecycle runs it.
           await options.hooks.afterSwap();
+          const postSwapFailure = mocks.lifecyclePostSwapFailure;
+          if (postSwapFailure !== null) {
+            if (
+              options.reportPostSwapDeferralInResult === true &&
+              postSwapFailure.code === CLI_ERROR_CODES.HOST_BUSY
+            ) {
+              state.postSwapError = postSwapFailure.error.message;
+              return;
+            }
+            throw postSwapFailure.error;
+          }
           state.postSwapAction = mocks.lifecyclePostSwapAction;
           state.postSwapError = mocks.lifecyclePostSwapError;
         },
@@ -421,6 +448,7 @@ describe("applyHost", () => {
     mocks.lifecycleBeforeSwapShouldThrow = false;
     mocks.lifecyclePostSwapAction = "restart";
     mocks.lifecyclePostSwapError = null;
+    mocks.lifecyclePostSwapFailure = null;
     mocks.callOrder = [];
     mocks.lifecycleStopHooks = [];
     mocks.verifyCapabilityCalls = 0;
@@ -1062,6 +1090,44 @@ describe("applyHost", () => {
     // No rollback - the new bytes stay installed despite the start failure.
     const stored = await readHostInstallRecord(ENV);
     expect(stored?.version).toBe("2.0.0");
+  });
+
+  it("reports a strict post-swap E_HOST_BUSY as a committed apply result", async () => {
+    await writeInstall("1.0.0", {});
+    await writeStaged("2.0.0", {});
+    const lateBusy = Object.assign(new Error("host update is still waiting"), {
+      code: "E_HOST_BUSY",
+    });
+    mocks.lifecyclePostSwapFailure = {
+      error: lateBusy,
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    };
+
+    const result = await applyHost({
+      environment: ENV,
+      force: false,
+      noService: false,
+      shutdown: { shutdownMode: "require-cooperative" },
+      reportPostSwapDeferralInResult: true,
+      expectedStageFingerprint: null,
+      onProgress: () => {},
+    });
+
+    expect(result.outcome).toBe("applied");
+    if (result.outcome === "applied") {
+      expect(result.postSwapError).toBe(lateBusy.message);
+      expect(result.runningActivated).toBe(false);
+    }
+
+    expect(mocks.lifecycleCalls).toEqual([
+      {
+        bootstrap: null,
+        force: false,
+        shutdown: { shutdownMode: "require-cooperative" },
+        reportPostSwapDeferralInResult: true,
+      },
+    ]);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
   });
 
   it("propagates a pre-commit stop failure (beforeSwap) rather than swallowing it, leaving the stage intact", async () => {

@@ -1,3 +1,4 @@
+import type { UpdateShutdownOptions } from "../service";
 import type { ApplyHostOutcome } from "../installer/apply";
 import {
   discardStagedHostInstallSource,
@@ -29,6 +30,7 @@ export interface InstallHostDowngradeInput {
   readonly environment: Environment;
   readonly version: string;
   readonly force: boolean;
+  readonly shutdown?: UpdateShutdownOptions;
   /**
    * `--accept-store-format-loss`, for the store-format floor this function
    * consults BEFORE it stages anything.
@@ -179,6 +181,7 @@ export async function installHostDowngradeInSegment(
           environment: input.environment,
           bootstrap: null,
           force: input.force,
+          ...(input.shutdown === undefined ? {} : { shutdown: input.shutdown }),
           onWillStopHost: input.onWillDisruptHost,
           hooks: input.hooks,
         });

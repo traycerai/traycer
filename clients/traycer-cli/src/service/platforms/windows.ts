@@ -1,3 +1,8 @@
+import {
+  requireCooperativeShutdown,
+  updateShutdownDeferred,
+} from "./required-cooperative-stop";
+import type { HostShutdownMode } from "../index";
 import { execFileSync } from "node:child_process";
 import { windowsSystemPath } from "../windows-system-path";
 import {
@@ -210,12 +215,21 @@ export function createWindowsController(
     install: (options) => installService(options, run),
     uninstall: (options) => uninstallService(options, run, deps),
     status: (label) => statusService(label),
-    stop: (label, options) =>
-      stopService(label, run, deps, createRunner, {
+    stop: async (label, options) => {
+      if (!options.force && options.shutdownMode === "require-cooperative") {
+        await requireCooperativeShutdown(
+          label.environment,
+          "shutdown",
+          options,
+        );
+        return;
+      }
+      return stopService(label, run, deps, createRunner, {
         force: options.force,
         standDown: { intent: "shutdown", operation: "stop" },
         onHostAddressed: options.onHostAddressed ?? null,
-      }),
+      });
+    },
     start: (label) => startService(label, run, null),
     startForWindowsRecovery: (label, canRun) =>
       startService(
@@ -237,6 +251,21 @@ export function createWindowsController(
     // never set: `stopService` ends with the sweep, which kills the tree and
     // waits, so nothing survives to need a recycle.
     stopForRestart: async (label, options) => {
+      if (!options.force && options.shutdownMode === "require-cooperative") {
+        requireWindowsStartOnlyPolicy(
+          await readWindowsServiceTaskOwnership(label),
+        );
+        const stopped = await requireCooperativeShutdown(
+          label.environment,
+          "restart",
+          options,
+        );
+        return {
+          forcedRecycle: false,
+          shutdownMode: options.shutdownMode,
+          ...(stopped === "stopped" ? { cooperativeExit: true } : {}),
+        };
+      }
       await stopService(label, run, deps, createRunner, {
         force: options.force,
         standDown: { intent: "restart", operation: "restart" },
@@ -244,7 +273,7 @@ export function createWindowsController(
       });
       return { forcedRecycle: false };
     },
-    relaunchAfterRestart: (label) =>
+    relaunchAfterRestart: (label, stopped) =>
       runTaskAndVerifyStart(
         label,
         run,
@@ -252,6 +281,7 @@ export function createWindowsController(
         taskOwnershipDeps(label),
         null,
         null,
+        stopped.shutdownMode,
       ),
     // SMAppService is macOS-only, so there is no second registration path
     // that could compete with the Scheduled Task here.
@@ -422,6 +452,7 @@ async function installService(
       ownershipDeps,
       null,
       null,
+      undefined,
     );
     return;
   }
@@ -636,6 +667,7 @@ async function installService(
     ownershipDeps,
     null,
     null,
+    undefined,
   );
 }
 
@@ -674,6 +706,7 @@ async function prepareUnattendedHostSwap(
       taskOwnershipDeps(label),
       null,
       "unattended-update",
+      undefined,
     );
 }
 
@@ -801,6 +834,7 @@ async function refreshWindowsUnattendedLauncher(
       ownershipDeps,
       null,
       "launcher-refresh",
+      undefined,
     );
   } catch (cause) {
     throw rewriteDefinition ? markRegistrationCommitted(cause) : cause;
@@ -2265,7 +2299,25 @@ async function startService(
     taskOwnershipDeps(label),
     runDemand,
     null,
+    undefined,
   );
+}
+
+function requireWindowsStartOnlyPolicy(
+  task:
+    | WindowsTaskOwnership
+    | { readonly kind: "unattributed"; readonly xml: string | null },
+): void {
+  // /Run must use a startable task that cannot end a running instance.
+  if (task.kind !== "caller") throw updateShutdownDeferred();
+  const xml = task.xml.replace(/<!--[\s\S]*?-->/g, "");
+  const settings = xml.match(/<Settings>([\s\S]*?)<\/Settings>/)?.[1];
+  const policy = settings?.match(
+    /<MultipleInstancesPolicy>\s*([^<]*?)\s*<\/MultipleInstancesPolicy>/,
+  )?.[1];
+  if (policy !== "IgnoreNew" || taskXmlEnabledState(xml).kind !== "enabled") {
+    throw updateShutdownDeferred();
+  }
 }
 
 async function runTaskAndVerifyStart(
@@ -2281,6 +2333,7 @@ async function runTaskAndVerifyStart(
   ownershipDeps: WindowsTaskOwnershipDeps,
   runDemand: ProcessRunner | null,
   unattendedStart: "unattended-update" | "launcher-refresh" | null,
+  shutdownMode: HostShutdownMode | undefined,
 ): Promise<void> {
   const taskName = windowsTaskName(label);
   // The ownership gate, in front of the baseline and the edge: a task another
@@ -2305,7 +2358,10 @@ async function runTaskAndVerifyStart(
       remedy: SERVICE_REFRESH_COMMAND,
     });
   }
-  if (start.kind === "not-owned") throw start.error;
+  if (start.kind === "not-owned") {
+    if (shutdownMode === "require-cooperative") throw updateShutdownDeferred();
+    throw start.error;
+  }
   if (
     unattendedStart !== null &&
     startedRegistrationDisabled(start.task) === true
@@ -2320,6 +2376,9 @@ async function runTaskAndVerifyStart(
       taskXmlEnabledState(start.task.xml).kind !== "enabled")
   ) {
     throw new Error(WINDOWS_RESTORE_UNCONFIRMED);
+  }
+  if (shutdownMode === "require-cooperative") {
+    requireWindowsStartOnlyPolicy(start.task);
   }
   // Capture evidence baseline BEFORE /Run so a pre-existing pid.json or
   // stale host.log residue cannot count as "spawned this attempt".
@@ -2551,6 +2610,7 @@ async function restartService(
     taskOwnershipDeps(label),
     null,
     null,
+    undefined,
   );
 }
 

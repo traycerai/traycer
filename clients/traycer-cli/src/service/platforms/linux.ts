@@ -52,6 +52,7 @@ import type {
   RestartStop,
   ServiceController,
   ServiceStatus,
+  StopServiceOptions,
   UninstallServiceOptions,
 } from "../index";
 import { atServiceInstallEdge, atServiceSpawnEdge } from "../spawn-edge";
@@ -61,6 +62,10 @@ import {
 } from "../spawn-edge-bounds";
 import { SYSTEMD_UNIT_SERVICE_DIRECTIVES } from "../systemd-unit-directives";
 import { tryCooperativeServiceStop } from "./posix-cooperative-stop";
+import {
+  requireCooperativeShutdown,
+  updateShutdownDeferred,
+} from "./required-cooperative-stop";
 
 // Linux service controller - systemd-user. The unit's ExecStart points
 // at the per-user CLI binary with `host start` (the slot is baked into
@@ -88,14 +93,23 @@ export function createLinuxController(
     install: (options) => installService(options, run),
     uninstall: (options) => uninstallService(options, run),
     status: (label) => statusService(label),
-    stop: (label, options) =>
-      stopService(
+    stop: async (label, options) => {
+      if (!options.force && options.shutdownMode === "require-cooperative") {
+        await requireCooperativeShutdown(
+          label.environment,
+          "shutdown",
+          options,
+        );
+        return;
+      }
+      return stopService(
         label,
         run,
         options.force,
         "stop",
         options.onHostAddressed ?? null,
-      ),
+      );
+    },
     start: (label) => startService(label, run),
     restart: (label) => restartService(label, run, true),
     hostStartAdoptionLabel: (label) => Promise.resolve(label.id),
@@ -103,7 +117,7 @@ export function createLinuxController(
     // service manager, and `systemctl stop` does exactly that - see
     // `stopForRestartService`.
     stopForRestart: (label, options) =>
-      stopForRestartService(label, run, options.force),
+      stopForRestartService(label, run, options),
     // Consumes `forcedRecycle`, and must (cold review B). A plain
     // `systemctl --user start` no-ops against a unit systemd still considers
     // active - the SAME no-op `forcedRecycle` was invented to name on macOS.
@@ -117,10 +131,22 @@ export function createLinuxController(
     // ACTIVE. That last part is why it is safe here and `stop` is not - the
     // Q13 hazard is a unit left INACTIVE with `Restart=` disarmed, and a
     // restart job never ends there.
-    relaunchAfterRestart: (label, stop) =>
-      stop.forcedRecycle
+    relaunchAfterRestart: async (label, stop) => {
+      if (stop.shutdownMode === "require-cooperative") {
+        if (stop.cooperativeExit === true) {
+          try {
+            await waitForCooperativeUnitExit(label, run);
+          } catch (error) {
+            if (isServiceMutationAuthorityError(error)) throw error;
+            throw updateShutdownDeferred();
+          }
+        }
+        return startService(label, run);
+      }
+      return stop.forcedRecycle
         ? restartService(label, run, false)
-        : startService(label, run),
+        : startService(label, run);
+    },
     // SMAppService is macOS-only, so there is no second registration path
     // that could compete with systemd's user unit here.
     retireCompetingRegistration: () =>
@@ -482,12 +508,36 @@ function restartStopGraces(): {
 async function stopForRestartService(
   label: ServiceLabel,
   run: ProcessRunner,
-  force: boolean,
+  options: StopServiceOptions,
 ): Promise<RestartStop> {
+  const { force } = options;
   // Before the evidence read and before any signal, `--force` included: its
   // escalation reaches the host process directly, and a restart that has no
   // user manager to relaunch it would only leave that host down.
-  await assertSystemdUserReachable(label, run, "restart");
+  await assertSystemdUserReachable(label, run, "restart").catch(
+    (error: unknown) => {
+      if (
+        !force &&
+        options.shutdownMode === "require-cooperative" &&
+        !isServiceMutationAuthorityError(error)
+      ) {
+        throw updateShutdownDeferred();
+      }
+      throw error;
+    },
+  );
+  if (!force && options.shutdownMode === "require-cooperative") {
+    const stopped = await requireCooperativeShutdown(
+      label.environment,
+      "restart",
+      options,
+    );
+    return {
+      forcedRecycle: false,
+      shutdownMode: options.shutdownMode,
+      ...(stopped === "stopped" ? { cooperativeExit: true } : {}),
+    };
+  }
   if (
     !force &&
     (await tryCooperativeServiceStop(label.environment, "restart", null))

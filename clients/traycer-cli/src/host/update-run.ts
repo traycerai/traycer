@@ -59,7 +59,11 @@ import type { RegistryClient } from "../registry";
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
 import type { ProgressInfo } from "../runner/output";
-import { createServiceController, serviceLabelFor } from "../service";
+import {
+  createServiceController,
+  serviceLabelFor,
+  type UpdateShutdownOptions,
+} from "../service";
 import { noteStopTargetProgress } from "../service/stop-target";
 import { supportsCooperativeStop } from "../service/cooperative-stop-capability";
 import { assertHostNotBusy } from "./busy-check";
@@ -693,6 +697,13 @@ export async function runHostUpdate(
         if (plan.kind === "failed") throw plan.error;
         return runArm({
           args,
+          shutdown:
+            args.force && args.requireCooperativeStop !== true
+              ? undefined
+              : {
+                  shutdownMode: "require-cooperative",
+                  ...(origin === null ? {} : { expectedShutdownHost: origin }),
+                },
           plan: plan.value,
           selection,
           mirror,
@@ -1626,8 +1637,8 @@ async function selectDebtStart(
       // union admits the pair only in this shape (Codex #1773).
       initialPhase: "preparing",
       // Without it a busy host at the activation gate has no legal park:
-      // `waiting-to-activate` may be born only from `applying`, or re-parked
-      // from an `activate` segment (Plan D5).
+      // `waiting-to-activate` requires placed bytes or an existing
+      // activation segment that can re-park.
       initialContinuation: "activate",
       claim: {
         installedVersion: installed.version,
@@ -2538,6 +2549,7 @@ function downloadTick(info: ProgressInfo): HostUpdateAttemptProgress {
 // ---------------------------------------------------------------------------
 
 interface RunArmInput {
+  readonly shutdown: UpdateShutdownOptions | undefined;
   readonly args: HostUpdateRunArgs;
   readonly plan: RunPlan;
   readonly selection: SelectionFacts;
@@ -3228,6 +3240,9 @@ async function applyArm(
           {
             environment: args.environment,
             force: args.force,
+            ...(input.shutdown === undefined
+              ? {}
+              : { shutdown: input.shutdown }),
             noService: false,
             // The apply arm can land older bytes too: a stage this executor did
             // not promote may be incomparable to the install, which reconcile's
@@ -3276,7 +3291,9 @@ async function applyArm(
           // in, so the staged version the park records - and the message
           // quotes - cannot have moved out from under that decision the way a
           // read after the lock released could.
-          throw await parkForWork(input, writer, err);
+          throw await (writer.phase === "restarting"
+            ? parkForActivation(input, writer, err, null)
+            : parkForWork(input, writer, err));
         }
         throw err;
       }
@@ -3685,6 +3702,7 @@ async function downgradeArm(
         environment: args.environment,
         version: target,
         force: args.force,
+        ...(input.shutdown === undefined ? {} : { shutdown: input.shutdown }),
         acceptStoreFormatLoss: storeFormatLossAccepted(input),
         onProgress: input.onProgress,
         // The coarse marker is record-driven here as on the apply arm, so
@@ -3715,7 +3733,9 @@ async function downgradeArm(
     );
   } catch (err) {
     if (err instanceof CliError && err.code === CLI_ERROR_CODES.HOST_BUSY) {
-      throw await parkForWork(input, writer, err);
+      throw await (writer.phase === "restarting"
+        ? parkForActivation(input, writer, err, null)
+        : parkForWork(input, writer, err));
     }
     throw err;
   }
@@ -3849,10 +3869,9 @@ async function activationArm(
       }
     };
     try {
-      // A host that is GONE has no live work to protect, so the gate is not
-      // asked on the `no-live-host` reading - the stop reports an absent
-      // host as a forced recycle and the relaunch repairs it. The reading is
-      // this arm's own, not the selector's.
+      // A missing publication gives the idle check nothing to query. The
+      // strict stop adapter still needs proof of the addressed process's exit
+      // before it can return a start-only result.
       if (!args.force && readingUnderLock.kind === "debt") {
         await assertHostNotBusy(args.environment);
       }
@@ -3863,12 +3882,7 @@ async function activationArm(
         contenderOptions,
         controller,
         label,
-        { force: args.force },
-        // The disruption boundary, INSIDE the facade: it runs after the
-        // mutation-capability check and immediately before the actuator, so
-        // a refused capability arrives here undisturbed and a failure there
-        // restores a live writer's taken-over marker. Nothing marks the flag
-        // around this call (#1752 round 8).
+        { force: args.force, ...input.shutdown },
         args.desktopActivation === undefined
           ? () => input.mirror.markDisturbed()
           : async () => {
@@ -3913,7 +3927,9 @@ async function activationArm(
       // The reading this arm ACTED on, not a re-read: the same lock span
       // decided there was no live host and relaunched one.
       selection.activationStartedStoppedHost =
-        readingUnderLock.kind === "no-live-host";
+        stopped.shutdownMode === "require-cooperative"
+          ? stopped.cooperativeExit !== true
+          : readingUnderLock.kind === "no-live-host";
     } catch (err) {
       if (err instanceof DesktopActivationHostChangedError) {
         await writer.supersede();

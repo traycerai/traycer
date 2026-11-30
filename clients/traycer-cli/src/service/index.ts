@@ -1,3 +1,4 @@
+import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import { platform as osPlatform } from "node:os";
 import { config } from "../config";
 import { createCliLogger } from "../logger";
@@ -24,6 +25,8 @@ import {
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
 import {
   clearStopIntent,
+  isSameStopIntent,
+  readStopIntent,
   stopIntentIdentity,
   writeStopIntent,
   type StopIntent,
@@ -211,6 +214,8 @@ export type DesktopRegistrationTakeover =
 // Carried from `stopForRestart` to `relaunchAfterRestart` so the relaunch
 // knows whether the old process was actually asked to exit.
 export interface RestartStop {
+  readonly cooperativeExit?: true;
+  readonly shutdownMode?: HostShutdownMode;
   readonly stopIntent?: StopIntentIdentity;
   readonly macosRawCooperativeStop?: true;
   // True when the host could not be asked to stand down - its RPC endpoint
@@ -228,8 +233,21 @@ export interface RestartStop {
 // explicitly accepted losing running sessions and in-flight agent work, so
 // no busy gate runs. Explicit at every call site on purpose: which stops in
 // this codebase can destroy live work should be answerable by grep.
-export interface StopServiceOptions {
+export type HostShutdownMode = "require-cooperative";
+
+export type BeforeCooperativeCommit = () => Promise<
+  (() => Promise<void>) | undefined
+>;
+
+export interface UpdateShutdownOptions {
+  readonly shutdownMode?: HostShutdownMode;
+  readonly expectedShutdownHost?: RestartTargetHost;
+}
+
+export interface StopServiceOptions extends UpdateShutdownOptions {
   readonly force: boolean;
+  /** Announces a granted strict stop immediately before commit. */
+  readonly onBeforeCooperativeCommit?: BeforeCooperativeCommit;
   /**
    * Fired by the route, at most once, when ITS OWN pid read finds a live
    * published host it is about to address - before the signal, the claim or
@@ -426,6 +444,20 @@ async function announceStop(
   });
 }
 
+function undoUncommittedStop(
+  environment: ServiceLabel["environment"],
+  intent: StopIntent | null,
+): (() => Promise<void>) | undefined {
+  if (intent === null) return undefined;
+  const identity = stopIntentIdentity(intent);
+  return async () => {
+    const current = await readStopIntent(environment);
+    if (current !== null && isSameStopIntent(current, identity)) {
+      await clearStopIntent(environment);
+    }
+  };
+}
+
 /**
  * Withdraw the announcement, but ONLY if the host is still serving.
  *
@@ -593,6 +625,16 @@ export function withStopIntent(
     },
     stop: async (label, options) => {
       await assertNotInsideHostUnit();
+      if (!options.force && options.shutdownMode === "require-cooperative") {
+        return controller.stop(label, {
+          ...options,
+          onBeforeCooperativeCommit: async () =>
+            undoUncommittedStop(
+              label.environment,
+              await announceStop(label.environment, "stop", false),
+            ),
+        });
+      }
       const gate = guardedHostStop();
       let announced = false;
       const announce = async (): Promise<void> => {
@@ -615,6 +657,23 @@ export function withStopIntent(
     },
     stopForRestart: async (label, options) => {
       await assertNotInsideHostUnit();
+      if (!options.force && options.shutdownMode === "require-cooperative") {
+        let strictIntent: StopIntent | null = null;
+        const stopped = await controller.stopForRestart(label, {
+          ...options,
+          onBeforeCooperativeCommit: async () => {
+            strictIntent = await announceStop(
+              label.environment,
+              "restart",
+              false,
+            );
+            return undoUncommittedStop(label.environment, strictIntent);
+          },
+        });
+        return strictIntent === null || osPlatform() !== "win32"
+          ? stopped
+          : { ...stopped, stopIntent: stopIntentIdentity(strictIntent) };
+      }
       const intent = await announceStop(
         label.environment,
         "restart",

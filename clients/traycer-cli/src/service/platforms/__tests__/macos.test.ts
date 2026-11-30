@@ -81,6 +81,7 @@ const MOCKS = vi.hoisted(() => ({
   cliLoggerWarn: vi.fn(),
   cliLoggerInfo: vi.fn(),
   requestCooperativeShutdown: vi.fn(),
+  requestStrictCooperativeShutdown: vi.fn(),
   forceStopHostProcess: vi.fn(),
   readProcessStartIdentity: vi.fn(),
   getPublishedProcessIdentityVerdict: vi.fn(),
@@ -105,6 +106,7 @@ vi.mock("../desktop-agent-shutdown", () => ({
     operation: unknown,
     intent: unknown,
   ) => MOCKS.requestCooperativeShutdown(environment, operation, intent),
+  requestStrictCooperativeShutdown: MOCKS.requestStrictCooperativeShutdown,
   forceStopHostProcessReporting: (environment: unknown, operation: unknown) =>
     MOCKS.forceStopHostProcess(environment, operation),
 }));
@@ -663,6 +665,9 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
           "requestCooperativeShutdown outcome not staged in this test",
         );
       });
+    MOCKS.requestStrictCooperativeShutdown
+      .mockReset()
+      .mockResolvedValue({ kind: "no-metadata" });
     MOCKS.forceStopHostProcess.mockReset();
     // Same discipline as the cooperative flow above, for the forced-kill seam.
     MOCKS.forceStopHostProcess.mockRejectedValue(
@@ -1826,6 +1831,77 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
         ),
       ).toBe(false);
     }
+
+    it.each([
+      {
+        label: "busy, including commit-denied normalized to busy",
+        outcome: { kind: "busy" },
+      },
+      {
+        label: "unreachable",
+        outcome: { kind: "unreachable", cause: "dial timeout" },
+      },
+      { label: "no metadata", outcome: { kind: "no-metadata" } },
+      { label: "hung", outcome: { kind: "hung", pid: 4242 } },
+    ] as const)(
+      "strict update stop defers on $label without a launchd mutation for a CLI-owned service",
+      async ({ outcome }) => {
+        const { calls, controller } = stageCliOwnedController();
+        MOCKS.requestStrictCooperativeShutdown.mockResolvedValue(outcome);
+
+        await expect(
+          controller.stopForRestart(label, {
+            force: false,
+            shutdownMode: "require-cooperative",
+          }),
+        ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+
+        expect(MOCKS.requestStrictCooperativeShutdown).toHaveBeenCalledWith(
+          label.environment,
+          "restart",
+          null,
+          undefined,
+          undefined,
+        );
+        expect(calls.map((call) => call.args[0])).toEqual(["print"]);
+        callsNoRawStopOrRecycle(calls);
+        expect(calls.some((call) => call.args[0] === "bootout")).toBe(false);
+        expect(calls.some((call) => call.args[0] === "kickstart")).toBe(false);
+      },
+    );
+
+    it("strict no-host relaunch uses a plain kickstart of the CLI-owned label", async () => {
+      const { calls, controller } = stageCliOwnedController();
+      MOCKS.requestStrictCooperativeShutdown.mockResolvedValue({
+        kind: "no-host",
+      });
+
+      const stopped = await controller.stopForRestart(label, {
+        force: false,
+        shutdownMode: "require-cooperative",
+      });
+      await controller.relaunchAfterRestart(label, stopped);
+
+      const cliTarget = `gui/${process.getuid?.() ?? 0}/${label.id}`;
+      expect(stopped).toEqual({
+        forcedRecycle: false,
+        shutdownMode: "require-cooperative",
+        macosRawCooperativeStop: true,
+      });
+      expect(calls.map((call) => call.args[0])).toEqual([
+        "print",
+        "print",
+        "print",
+        "kickstart",
+      ]);
+      expect(calls.map((call) => call.args[1])).toEqual([
+        `gui/${process.getuid?.() ?? 0}/${label.id}.agent`,
+        `gui/${process.getuid?.() ?? 0}/${label.id}.agent`,
+        cliTarget,
+        cliTarget,
+      ]);
+      callsNoRawStopOrRecycle(calls);
+    });
 
     it("asks the CLI-owned host to stop without TERM or launchd recycling", async () => {
       const { calls, controller } = stageCliOwnedController();
@@ -3135,6 +3211,114 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
         controller: createMacosController(drainingBootouts(runner)),
       };
     }
+
+    it.each([
+      {
+        label: "busy (commit-denied normalizes to busy)",
+        outcome: { kind: "busy" },
+      },
+      {
+        label: "unreachable",
+        outcome: { kind: "unreachable", cause: "dial timeout" },
+      },
+      { label: "no-metadata", outcome: { kind: "no-metadata" } },
+      { label: "hung", outcome: { kind: "hung", pid: 4242 } },
+    ] as const)(
+      "strict update stop defers on $label without a launchd mutation",
+      async ({ outcome }) => {
+        const { calls, controller } = stageDesktopManagedRunner();
+        MOCKS.requestStrictCooperativeShutdown.mockResolvedValue(outcome);
+
+        await expect(
+          controller.stopForRestart(label, {
+            force: false,
+            shutdownMode: "require-cooperative",
+          }),
+        ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+
+        expect(MOCKS.requestStrictCooperativeShutdown).toHaveBeenCalledWith(
+          label.environment,
+          "restart",
+          null,
+          undefined,
+          undefined,
+        );
+        expect(calls.map((call) => call.args[0])).toEqual(["print"]);
+      },
+    );
+
+    it("strict update stop gates at the final claim after the ownership probe and leaves launchd untouched on busy", async () => {
+      const { promise: claim, resolve: releaseClaim } = Promise.withResolvers<{
+        readonly kind: "busy";
+      }>();
+      const { promise: started, resolve: signalStarted } =
+        Promise.withResolvers<void>();
+      MOCKS.requestStrictCooperativeShutdown.mockImplementationOnce(
+        async () => {
+          signalStarted();
+          return claim;
+        },
+      );
+      const { calls, controller } = stageDesktopManagedRunner();
+
+      const stopping = controller.stopForRestart(label, {
+        force: false,
+        shutdownMode: "require-cooperative",
+      });
+      await started;
+      expect(calls.map((call) => call.args[0])).toEqual(["print"]);
+      releaseClaim({ kind: "busy" });
+      await expect(stopping).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_BUSY,
+      });
+      expect(calls.map((call) => call.args[0])).toEqual(["print"]);
+    });
+
+    it("strict update treats a settled no-host result as non-recycling and uses a plain agent kickstart", async () => {
+      const { calls, controller } = stageDesktopManagedRunner();
+      MOCKS.requestStrictCooperativeShutdown.mockResolvedValue({
+        kind: "no-host",
+      });
+
+      const stopped = await controller.stopForRestart(label, {
+        force: false,
+        shutdownMode: "require-cooperative",
+      });
+      await controller.relaunchAfterRestart(label, stopped);
+
+      expect(stopped).toEqual({
+        forcedRecycle: false,
+        shutdownMode: "require-cooperative",
+      });
+      expect(calls.map((call) => call.args[0])).toEqual([
+        "print",
+        "print",
+        "kickstart",
+      ]);
+      expect(calls[2]?.args).toEqual([
+        "kickstart",
+        `gui/${process.getuid?.() ?? 0}/${label.id}.agent`,
+      ]);
+    });
+
+    it("strict update records an acknowledged cooperative exit without requesting a recycle", async () => {
+      const { calls, controller } = stageDesktopManagedRunner();
+      MOCKS.requestStrictCooperativeShutdown.mockResolvedValue({
+        kind: "stopped",
+      });
+
+      const stopped = await controller.stopForRestart(label, {
+        force: false,
+        shutdownMode: "require-cooperative",
+      });
+
+      expect(stopped).toEqual({
+        forcedRecycle: false,
+        shutdownMode: "require-cooperative",
+        cooperativeExit: true,
+      });
+      expect(calls.map((call) => call.args[0])).toEqual(["print"]);
+    });
 
     // Both jobs as launchd printed them on a machine with Desktop's agent
     // running the host and the CLI label loaded and idle (`launchctl list`:

@@ -1,3 +1,4 @@
+import { updateShutdownDeferred } from "./platforms/required-cooperative-stop";
 import type {
   InstallHostLifecycle,
   InstallPhaseHooks,
@@ -16,9 +17,11 @@ import {
   createServiceController,
   serviceLabelFor,
   type CompetingRegistrationRetirement,
+  type RestartStop,
   type ServiceController,
   type ServiceLabel,
   type ServiceState,
+  type UpdateShutdownOptions,
 } from "./index";
 import { readRegisteredCliInvocation } from "./platforms/macos";
 import {
@@ -105,10 +108,8 @@ function hostWasRunningBefore(priorState: ServiceState): boolean {
 //     `install` when we rewrote/re-registered the OS service manifest
 //     (fresh bootstrap or an existing registration that needs the
 //     regenerated definition), `none` if not registered and bootstrap
-//     was off. Plain start/restart is intentionally not used after a
-//     binary swap: on macOS those only kickstart launchd's cached
-//     definition and would leave SoftResourceLimits / ProgramArguments
-//     stale.
+//     was off. A strict update uses the existing definition because
+//     re-registering it can stop a replacement process.
 //   - `postSwapError` - non-null iff the post-swap install threw. Per
 //     the Tech Plan we do NOT rollback in this case; the new host
 //     stays installed and the operator is steered toward
@@ -119,9 +120,8 @@ export interface ServiceInstallLifecycleState {
   // `install` (manifest rewrite + re-register) for CLI-owned registrations -
   // plain start/restart there was removed deliberately (macOS kickstart runs
   // launchd's cached definition and would leave a regenerated plist stale).
-  // `start` uses the existing Desktop definition or the Windows boot task
-  // checked before the stop. Renderer-side consumers keep tolerating
-  // the historical `restart`/`start` strings from older CLIs.
+  // `start` uses the existing service definition, including strict updates.
+  // Renderer-side consumers also tolerate `restart` from older CLIs.
   postSwapAction: "start" | "install" | "none";
   postSwapError: string | null;
   // Non-null when the post-swap re-registration finished WITHOUT starting the
@@ -168,6 +168,9 @@ export interface CreateServiceInstallLifecycleOptions {
   // ensure/update/apply only skipped the busy PRE-check and the
   // cooperative stop's own busy denial still aborted the install.
   readonly force: boolean;
+  readonly shutdown?: UpdateShutdownOptions;
+  /** The standalone apply command reports the committed swap even if start is deferred. */
+  readonly reportPostSwapDeferralInResult?: true;
   /**
    * Runs once the pre-swap stop's mutation-capability check has passed and
    * immediately before the actuator stops the host: the first point at
@@ -233,9 +236,12 @@ export function createServiceInstallLifecycle(
   };
   let verifyMutationCapability = async (): Promise<void> => {};
   let publishHostStartAdoption: HostStartAdoptionPublisher = async () => {};
+  const strictUpdate =
+    !options.force && options.shutdown?.shutdownMode === "require-cooperative";
+  let cooperativeStop: RestartStop | null = null;
   let startPreparedWindowsTask: (() => Promise<void>) | null = null;
   const lifecycle: InstallHostLifecycle = {
-    swapLockRecovery: swapLockRecoveryFor(label),
+    swapLockRecovery: strictUpdate ? null : swapLockRecoveryFor(label),
     setMutationVerifier: (verify) => {
       verifyMutationCapability = verify;
     },
@@ -247,6 +253,30 @@ export function createServiceInstallLifecycle(
     beforeSwap: async () => {
       const status = await controller.status(label);
       state.priorState = status.state;
+      if (strictUpdate) {
+        if (status.state === "not-installed") {
+          if (options.shutdown?.expectedShutdownHost !== undefined) {
+            throw updateShutdownDeferred();
+          }
+          return;
+        }
+        const stopped = await withServiceMutationAuthority(
+          verifyMutationCapability,
+          () =>
+            controller.stopForRestart(label, {
+              force: false,
+              ...options.shutdown,
+              onHostAddressed,
+            }),
+        );
+        cooperativeStop = stopped;
+        if (hostRunningBeforeStop) {
+          options.onWillStopHost?.();
+          stopDispatched = true;
+          state.stoppedBeforeSwap = true;
+        }
+        return;
+      }
       if ("prepareUnattendedHostSwap" in controller) {
         startPreparedWindowsTask = await withServiceMutationAuthority(
           verifyMutationCapability,
@@ -395,7 +425,10 @@ export function createServiceInstallLifecycle(
           controller,
           label,
           async () =>
-            controller.relaunchAfterRestart(label, { forcedRecycle: true }),
+            controller.relaunchAfterRestart(
+              label,
+              cooperativeStop ?? { forcedRecycle: true },
+            ),
         ),
       ).catch((cause: unknown) => {
         throw reportRelaunchRefusedAfterInstallStop(label, cause);
@@ -430,6 +463,33 @@ export function createServiceInstallLifecycle(
       // Extracted verbatim so the branches keep their early returns; every
       // one of them has to stay reachable with a hook failure pending.
       const runPostSwapActuators = async (): Promise<void> => {
+        if (strictUpdate) {
+          const stopped = cooperativeStop;
+          if (stopped === null) return;
+          try {
+            await withServiceMutationAuthority(verifyMutationCapability, () =>
+              runWithPublishedHostStartAdoption(
+                publishHostStartAdoption,
+                controller,
+                label,
+                () => controller.relaunchAfterRestart(label, stopped),
+              ),
+            );
+            state.postSwapAction = "start";
+          } catch (cause) {
+            if (
+              isServiceMutationAuthorityError(cause) ||
+              (options.reportPostSwapDeferralInResult !== true &&
+                cause instanceof CliError &&
+                cause.code === CLI_ERROR_CODES.HOST_BUSY)
+            ) {
+              throw cause;
+            }
+            state.postSwapError =
+              cause instanceof Error ? cause.message : String(cause);
+          }
+          return;
+        }
         const startWindowsTask = startPreparedWindowsTask;
         if (startWindowsTask !== null) {
           try {

@@ -24,7 +24,7 @@ import {
   storeFloorTargetIdentity,
   storeFormatFloorBuildVersion,
 } from "../host/store-format-floor";
-import type { ServiceState } from "../service";
+import type { ServiceState, UpdateShutdownOptions } from "../service";
 import { createServiceInstallLifecycle } from "../service/install-lifecycle";
 import type { ServiceRegistrationWarning } from "../service/registration-owner";
 import { reconcileHostStageWithAttempt } from "./stage-reconcile";
@@ -77,6 +77,8 @@ export interface ApplyHostOptions {
   // skip below - the two flags are independent knobs with the same effect
   // on this one gate.
   readonly force: boolean;
+  readonly shutdown?: UpdateShutdownOptions;
+  readonly reportPostSwapDeferralInResult?: true;
   // Internal/hidden (desktop-owned packaged-macOS path): skips the busy
   // check AND the service stop/start lifecycle entirely (a non-disruptive
   // POSIX swap). Rejected on Windows, where the service stop is load-
@@ -425,6 +427,10 @@ export async function applyHost(
         // denied the cooperative shutdown claim and `--force` aborted
         // anyway.
         force: opts.force,
+        ...(opts.shutdown === undefined ? {} : { shutdown: opts.shutdown }),
+        ...(opts.reportPostSwapDeferralInResult === true
+          ? { reportPostSwapDeferralInResult: true }
+          : {}),
         onWillStopHost: opts.onWillDisruptHost,
         hooks: opts.hooks,
       });
@@ -467,11 +473,9 @@ export async function applyHost(
     },
   });
 
-  // `createServiceInstallLifecycle`'s `afterSwap` already swallows its own
-  // start/restart/register failures into `state.postSwapError` rather than
-  // throwing (see service/install-lifecycle.ts) - that existing swallow-
-  // into-field behavior IS this function's no-rollback contract; no
-  // separate try/catch needed here.
+  // The lifecycle reports ordinary start failures in the result. A strict
+  // executor can also receive a typed deferral after placement so it can
+  // record the pending activation. Neither path rolls back the swap.
   const postSwapError = lifecycleHandle?.state.postSwapError ?? null;
   const postSwapWarning = lifecycleHandle?.state.postSwapWarning ?? null;
   // A re-registration kept disabled (or refused as another user's) started

@@ -15,6 +15,7 @@ import {
   forceStopHostProcessReporting,
   requestCooperativeShutdown,
   requestCooperativeShutdownReporting,
+  requestStrictCooperativeShutdown,
 } from "../desktop-agent-shutdown";
 import { ownProcessStartIdentity } from "../../../store/process-identity";
 import { hostHomeDir } from "../../../store/paths";
@@ -584,6 +585,151 @@ describe("requestCooperativeShutdown", () => {
       },
     );
   });
+
+  it("reports a commit denial as busy when an exact update stop requires cooperative shutdown", async () => {
+    const exactHost = {
+      ...LIVE_METADATA,
+      processStartIdentity: "linux:fixture-boot 44",
+      processStartIdentityRead: "present" as const,
+    };
+    MOCKS.readHostPidMetadata.mockResolvedValue(exactHost);
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: exactHost,
+    });
+    MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("current");
+    MOCKS.callHostRpcAtEndpoint
+      .mockResolvedValueOnce({ granted: { token: "update-token" } })
+      .mockResolvedValueOnce({ denied: "expired-or-unknown" })
+      .mockResolvedValueOnce({ released: true });
+
+    await expect(
+      requestStrictCooperativeShutdown(
+        "production",
+        "restart",
+        null,
+        undefined,
+        undefined,
+      ),
+    ).resolves.toEqual({ kind: "busy" });
+
+    expect(
+      MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
+    ).toEqual([
+      "lifecycle.claimShutdown",
+      "lifecycle.commitShutdown",
+      "lifecycle.releaseShutdown",
+    ]);
+  });
+
+  it("accepts a lost commit response only after the exact claimed host is proven gone", async () => {
+    const exactHost = {
+      ...LIVE_METADATA,
+      processStartIdentity: "linux:fixture-boot 44",
+      processStartIdentityRead: "present" as const,
+    };
+    MOCKS.readHostPidMetadata.mockResolvedValue(exactHost);
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: exactHost,
+    });
+    MOCKS.getPublishedProcessIdentityVerdict
+      .mockResolvedValueOnce("current")
+      .mockResolvedValueOnce("dead");
+    MOCKS.callHostRpcAtEndpoint
+      .mockResolvedValueOnce({ granted: { token: "update-token" } })
+      .mockRejectedValueOnce(new Error("commit response lost"))
+      .mockRejectedValueOnce(new Error("release response lost"));
+
+    await expect(
+      requestStrictCooperativeShutdown(
+        "production",
+        "restart",
+        null,
+        undefined,
+        undefined,
+      ),
+    ).resolves.toEqual({ kind: "stopped" });
+
+    expect(MOCKS.getPublishedProcessIdentityVerdict).toHaveBeenNthCalledWith(
+      2,
+      exactHost.pid,
+      exactHost.processStartIdentity,
+    );
+  });
+
+  it.each([true, false])(
+    "rechecks the addressed publication after announcement (undo available: %s)",
+    async (canUndo) => {
+      const exactHost = {
+        ...LIVE_METADATA,
+        processStartIdentity: "linux:fixture-boot 44",
+        processStartIdentityRead: "present" as const,
+      };
+      const replacement = {
+        ...exactHost,
+        pid: exactHost.pid + 1,
+        processStartIdentity: "linux:fixture-boot 45",
+      };
+      let currentHost = exactHost;
+      MOCKS.readHostPidMetadata.mockImplementation(async () => currentHost);
+      MOCKS.readHostPidMetadataEvidence.mockImplementation(async () => ({
+        kind: "read",
+        metadata: currentHost,
+      }));
+      MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("current");
+      MOCKS.callHostRpcAtEndpoint
+        .mockResolvedValueOnce({ granted: { token: "update-token" } })
+        .mockResolvedValueOnce({ released: true });
+      const { promise: authorityGate, resolve: releaseAuthority } =
+        Promise.withResolvers<void>();
+      const { promise: authorityStarted, resolve: signalAuthorityStarted } =
+        Promise.withResolvers<void>();
+      let authorityChecks = 0;
+      const undoIntent = vi.fn(async () => undefined);
+      const beforeCommit = vi.fn(async () =>
+        canUndo ? undoIntent : undefined,
+      );
+
+      const stopping = withServiceMutationAuthority(
+        async () => {
+          authorityChecks += 1;
+          if (authorityChecks === 4) {
+            signalAuthorityStarted();
+            await authorityGate;
+          }
+        },
+        () =>
+          requestStrictCooperativeShutdown(
+            "production",
+            "restart",
+            null,
+            beforeCommit,
+            {
+              pid: exactHost.pid,
+              startIdentity: exactHost.processStartIdentity,
+            },
+          ),
+      );
+
+      await Promise.race([
+        authorityStarted,
+        stopping.then(() => {
+          throw new Error(
+            "shutdown returned without its final authority check",
+          );
+        }),
+      ]);
+      currentHost = replacement;
+      releaseAuthority();
+      await expect(stopping).resolves.toMatchObject({ kind: "unreachable" });
+
+      expect(undoIntent).toHaveBeenCalledTimes(canUndo ? 1 : 0);
+      expect(
+        MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
+      ).toEqual(["lifecycle.claimShutdown", "lifecycle.releaseShutdown"]);
+    },
+  );
 
   it("reports hung when the committed host outlives the exit grace", async () => {
     vi.useFakeTimers();

@@ -203,6 +203,7 @@ const mocks = vi.hoisted(() => ({
   // ancestry uses `requestShutdownClaimReporting` instead and has its own
   // seam below.
   requestCooperativeShutdownReporting: vi.fn(),
+  requestStrictCooperativeShutdown: vi.fn(),
   requestShutdownClaimReporting: vi.fn(),
   isShutdownClaimAddressedProcessError: vi.fn(),
 }));
@@ -247,6 +248,7 @@ vi.mock("../desktop-agent-shutdown", () => ({
   requestCooperativeShutdown: mocks.requestCooperativeShutdownReporting,
   requestCooperativeShutdownReporting:
     mocks.requestCooperativeShutdownReporting,
+  requestStrictCooperativeShutdown: mocks.requestStrictCooperativeShutdown,
   requestShutdownClaimReporting: mocks.requestShutdownClaimReporting,
   isShutdownClaimAddressedProcessError:
     mocks.isShutdownClaimAddressedProcessError,
@@ -271,6 +273,10 @@ beforeEach(async () => {
   mocks.publishedHostProcessGone.mockReturnValue(false);
   mocks.requestCooperativeShutdownReporting.mockReset();
   mocks.requestCooperativeShutdownReporting.mockResolvedValue({
+    kind: "no-metadata" as const,
+  });
+  mocks.requestStrictCooperativeShutdown.mockReset();
+  mocks.requestStrictCooperativeShutdown.mockResolvedValue({
     kind: "no-metadata" as const,
   });
   mocks.requestShutdownClaimReporting.mockReset();
@@ -8060,6 +8066,10 @@ describe("Windows cooperative stop", () => {
     mocks.requestCooperativeShutdownReporting.mockResolvedValue({
       kind: "no-host",
     });
+    mocks.requestStrictCooperativeShutdown.mockReset();
+    mocks.requestStrictCooperativeShutdown.mockResolvedValue({
+      kind: "no-host",
+    });
     setWindowsStartEvidenceDepsForTests(null);
     setWindowsTaskInstallDepsForTests(null);
   });
@@ -8077,6 +8087,17 @@ describe("Windows cooperative stop", () => {
     };
   }
 
+  function setStrictTaskPolicy(policy: string): void {
+    const xml = ownedTaskXml(label).replace(
+      "<Settings><Enabled>true</Enabled></Settings>",
+      `<Settings><Enabled>true</Enabled><MultipleInstancesPolicy>${policy}</MultipleInstancesPolicy></Settings>`,
+    );
+    setWindowsDefinitionDepsForTests({
+      ...ownedDefinitionDeps(label),
+      queryTaskXml: async () => ({ kind: "xml", xml }),
+    });
+  }
+
   // A stopped host is not there to ask; the ordinary path only sweeps the
   // task and any survivors, and a stop with no metadata must stay idempotent.
   // `busy` is deliberately absent from this list: it now refuses stop/restart
@@ -8090,6 +8111,180 @@ describe("Windows cooperative stop", () => {
     { kind: "unreachable", cause: "dial failed" },
     { kind: "hung", pid: 4242 },
   ] as const;
+
+  it.each([
+    {
+      label: "busy (commit-denied normalizes to busy)",
+      outcome: { kind: "busy" },
+    },
+    {
+      label: "unreachable",
+      outcome: { kind: "unreachable", cause: "dial timeout" },
+    },
+    { label: "no-metadata", outcome: { kind: "no-metadata" } },
+    { label: "hung", outcome: { kind: "hung", pid: 4242 } },
+  ] as const)(
+    "strict update stop defers on $label without ending the task or sweeping processes",
+    async ({ outcome }) => {
+      setStrictTaskPolicy("IgnoreNew");
+      mocks.requestStrictCooperativeShutdown.mockResolvedValue(outcome);
+      const { controller, calls } = idleController();
+
+      await expect(
+        controller.stopForRestart(label, {
+          force: false,
+          shutdownMode: "require-cooperative",
+        }),
+      ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+
+      expect(mocks.requestStrictCooperativeShutdown).toHaveBeenCalledWith(
+        "staging",
+        "restart",
+        null,
+        undefined,
+        undefined,
+      );
+      expect(calls).toEqual([]);
+      expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
+    },
+  );
+
+  it("strict Windows stop asks the cooperative claim after owned-task preflight and defers a busy result without OS work", async () => {
+    setStrictTaskPolicy("IgnoreNew");
+    const { promise: claim, resolve: releaseClaim } = Promise.withResolvers<{
+      readonly kind: "busy";
+    }>();
+    const { promise: started, resolve: signalStarted } =
+      Promise.withResolvers<void>();
+    mocks.requestStrictCooperativeShutdown.mockImplementationOnce(async () => {
+      signalStarted();
+      return claim;
+    });
+    const { controller, calls } = idleController();
+
+    const stopping = controller.stopForRestart(label, {
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
+    await started;
+    expect(calls).toEqual([]);
+    releaseClaim({ kind: "busy" });
+    await expect(stopping).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it("strict Windows refuses StopExisting before claiming, since /Run could replace the old host", async () => {
+    setStrictTaskPolicy("StopExisting");
+    const { controller, calls } = idleController();
+
+    await expect(
+      controller.stopForRestart(label, {
+        force: false,
+        shutdownMode: "require-cooperative",
+      }),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+
+    expect(mocks.requestStrictCooperativeShutdown).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
+
+  it("strict Windows carries an acknowledged exit as non-recycling and does not end or sweep the task", async () => {
+    setStrictTaskPolicy("IgnoreNew");
+    mocks.requestStrictCooperativeShutdown.mockResolvedValue({
+      kind: "stopped",
+    });
+    const { controller, calls } = idleController();
+
+    const stopped = await controller.stopForRestart(label, {
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
+
+    expect(stopped).toEqual({
+      forcedRecycle: false,
+      shutdownMode: "require-cooperative",
+      cooperativeExit: true,
+    });
+    expect(calls).toEqual([]);
+    expect(mocks.requestStrictCooperativeShutdown).toHaveBeenCalledTimes(1);
+  });
+
+  it("strict no-host relaunch uses /Run only when the current task still says IgnoreNew", async () => {
+    setStrictTaskPolicy("IgnoreNew");
+    mocks.requestStrictCooperativeShutdown.mockResolvedValue({
+      kind: "no-host",
+    });
+    setWindowsStartEvidenceDepsForTests({
+      captureBaseline: async () => emptySpawnBaseline(),
+      createEvidenceReader: () => ({
+        collect: async () => ({
+          kind: "starting-marker",
+          reason: "post-baseline starting marker",
+          marker: null,
+          pid: null,
+        }),
+      }),
+      sleep: async () => undefined,
+      verifyTimeoutMs: 5_000,
+      verifyPollMs: 1,
+    });
+    const { controller, calls } = idleController();
+
+    const stopped = await controller.stopForRestart(label, {
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
+    await controller.relaunchAfterRestart(label, stopped);
+
+    expect(stopped).toEqual({
+      forcedRecycle: false,
+      shutdownMode: "require-cooperative",
+    });
+    expect(calls.map((call) => call.args[0])).toEqual(["/Run"]);
+  });
+
+  it("strict Windows rechecks MultipleInstancesPolicy at /Run and never starts a StopExisting task", async () => {
+    let queryCount = 0;
+    const taskXml = (policy: string): string =>
+      ownedTaskXml(label).replace(
+        "<Settings><Enabled>true</Enabled></Settings>",
+        `<Settings><Enabled>true</Enabled><MultipleInstancesPolicy>${policy}</MultipleInstancesPolicy></Settings>`,
+      );
+    setWindowsDefinitionDepsForTests({
+      ...ownedDefinitionDeps(label),
+      queryTaskXml: async () => {
+        queryCount += 1;
+        return {
+          kind: "xml",
+          xml: taskXml(queryCount === 1 ? "IgnoreNew" : "StopExisting"),
+        };
+      },
+    });
+    mocks.requestStrictCooperativeShutdown.mockResolvedValue({
+      kind: "no-host",
+    });
+    setWindowsStartEvidenceDepsForTests({
+      captureBaseline: async () => emptySpawnBaseline(),
+      createEvidenceReader: () => ({ collect: async () => null }),
+      sleep: async () => undefined,
+      verifyTimeoutMs: 5_000,
+      verifyPollMs: 1,
+    });
+    const { controller, calls } = idleController();
+    const stopped = await controller.stopForRestart(label, {
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
+
+    await expect(
+      controller.relaunchAfterRestart(label, stopped),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+
+    expect(queryCount).toBe(2);
+    expect(calls).toEqual([]);
+  });
 
   it("asks the host to shut down before the first OS mutation, and mutates only once that settles", async () => {
     const outcome = (() => {

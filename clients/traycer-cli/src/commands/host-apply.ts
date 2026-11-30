@@ -162,6 +162,7 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
             ctx,
             reported.record.version,
             reported.installGeneration,
+            true,
           );
           const { outcome } = result;
           handoff = {
@@ -170,7 +171,9 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
                 ? result.targetRunning
                   ? "activated"
                   : "not-activated"
-                : outcome,
+                : outcome === "unsupported"
+                  ? "not-activated"
+                  : outcome,
             ...(result.outcome === "armed"
               ? { desktopActivationTarget: result.target }
               : {}),
@@ -393,6 +396,12 @@ async function runHostApply(
       {
         environment: ctx.runtime.environment,
         force: args.force,
+        ...(args.respectHold && !args.force && !args.noService
+          ? {
+              shutdown: { shutdownMode: "require-cooperative" },
+              reportPostSwapDeferralInResult: true,
+            }
+          : {}),
         noService: args.noService,
         expectedStageFingerprint: args.expectedStageFingerprint,
         expectedStagedVersion: desktopTarget ?? null,

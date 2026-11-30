@@ -4,10 +4,17 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostInstallRecord } from "../../manifest/host-install";
 import type { HostStagedRecord } from "../../manifest/host-staged";
+import type { UpdateMutationCapability } from "@traycer-clients/shared/host-update";
+import type { WithCliUpdateContenderOptions } from "../../host/update-contender";
+import type { HostStartOrigin } from "../../host/lifecycle-origin";
+import type { ApplyHostOptions } from "../../installer/apply";
 
 const fixture = vi.hoisted(() => ({
   home: "",
   busyError: null as Error | null,
+}));
+const mutationFixture = vi.hoisted(() => ({
+  shutdown: null as ApplyHostOptions["shutdown"] | null,
 }));
 
 vi.mock("node:os", async (importOriginal) => {
@@ -47,6 +54,31 @@ vi.mock("../../host/store-format-floor", async (importOriginal) => {
   return {
     ...actual,
     assertHostStoreFormatFloor: async () => undefined,
+  };
+});
+
+vi.mock("../../host/update-mutation", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../host/update-mutation")>();
+  return {
+    ...actual,
+    applyHostWithAttempt: (
+      capability: UpdateMutationCapability,
+      contenderOptions: WithCliUpdateContenderOptions,
+      origin: HostStartOrigin,
+      options: Omit<
+        ApplyHostOptions,
+        "verifyMutationCapability" | "lifecycleOrigin"
+      >,
+    ) => {
+      mutationFixture.shutdown = options.shutdown;
+      return actual.applyHostWithAttempt(
+        capability,
+        contenderOptions,
+        origin,
+        options,
+      );
+    },
   };
 });
 
@@ -157,7 +189,7 @@ function command(desktopStagedTarget: string | undefined) {
     expectedStageFingerprint: STAGE_FINGERPRINT,
     ...(desktopStagedTarget === undefined ? {} : { desktopStagedTarget }),
     acceptStoreFormatLoss: false,
-    respectHold: false,
+    respectHold: desktopStagedTarget !== undefined,
     attemptAdoption: null,
     lifecycleOrigin: desktopStagedTarget === undefined ? "terminal" : "desktop",
   });
@@ -171,6 +203,7 @@ beforeEach(async () => {
     details: null,
     exitCode: 1,
   });
+  mutationFixture.shutdown = null;
   await seedSelectedStage();
 });
 
@@ -187,6 +220,10 @@ describe("Desktop's selected staged apply", () => {
     const installed = installRecord();
     await expect(command(TARGET_VERSION)(context())).rejects.toMatchObject({
       code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+
+    expect(mutationFixture.shutdown).toEqual({
+      shutdownMode: "require-cooperative",
     });
 
     expect(

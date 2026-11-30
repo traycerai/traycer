@@ -24,6 +24,10 @@ import {
 import { hostPidMetadataPath } from "../../store/paths";
 import { probeHostHealth } from "../health-probe";
 import { tryCooperativeServiceStop } from "./posix-cooperative-stop";
+import {
+  requireCooperativeShutdown,
+  updateShutdownDeferred,
+} from "./required-cooperative-stop";
 import { createCliLogger } from "../../logger";
 import {
   CLI_ERROR_CODES,
@@ -104,6 +108,7 @@ import type {
   RestartStop,
   ServiceController,
   ServiceStatus,
+  StopServiceOptions,
   UninstallServiceOptions,
 } from "../index";
 import {
@@ -171,14 +176,23 @@ export function createMacosController(
     install: (options) => installService(options, run),
     uninstall: (options) => uninstallService(options, run),
     status: (label) => statusService(label, run),
-    stop: (label, options) =>
-      stopService(
+    stop: async (label, options) => {
+      if (!options.force && options.shutdownMode === "require-cooperative") {
+        await requireCooperativeShutdown(
+          label.environment,
+          "shutdown",
+          options,
+        );
+        return;
+      }
+      return stopService(
         label,
         run,
         options.force,
         "stop",
         options.onHostAddressed ?? null,
-      ),
+      );
+    },
     start: (label) => startService(label, run),
     restart: (label) => restartService(label, run),
     hostStartAdoptionLabel: async (label) => {
@@ -186,7 +200,7 @@ export function createMacosController(
       return desktopAgent?.agentLabelId ?? label.id;
     },
     stopForRestart: (label, options) =>
-      stopServiceForRestart(label, run, options.force),
+      stopServiceForRestart(label, run, options),
     relaunchAfterRestart: (label, stop) =>
       relaunchServiceAfterRestart(label, stop, run),
     retireCompetingRegistration: (label) =>
@@ -3147,9 +3161,23 @@ async function startService(
 async function stopServiceForRestart(
   label: ServiceLabel,
   run: ProcessRunner,
-  force: boolean,
+  options: StopServiceOptions,
 ): Promise<RestartStop> {
   const desktopAgent = await probeDesktopAgentOwnership(label, run);
+  const { force } = options;
+  if (!force && options.shutdownMode === "require-cooperative") {
+    const stopped = await requireCooperativeShutdown(
+      label.environment,
+      "restart",
+      options,
+    );
+    return {
+      forcedRecycle: false,
+      shutdownMode: options.shutdownMode,
+      ...(stopped === "stopped" ? { cooperativeExit: true } : {}),
+      ...(desktopAgent === null ? { macosRawCooperativeStop: true } : {}),
+    };
+  }
   if (desktopAgent !== null) {
     return await standDownDesktopManagedHost(label, desktopAgent, force);
   }
@@ -3183,7 +3211,7 @@ async function stopServiceForRestart(
     return { forcedRecycle: true };
   }
   if (await tryCooperativeServiceStop(label.environment, "restart", null)) {
-    await waitForRawLaunchAgentToExit(label, run);
+    await waitForLaunchAgentToExit(label.id, run);
     return { forcedRecycle: false, macosRawCooperativeStop: true };
   }
   const currentDesktopAgent = await probeDesktopAgentOwnership(label, run);
@@ -3195,13 +3223,13 @@ async function stopServiceForRestart(
   return { forcedRecycle: true };
 }
 
-async function waitForRawLaunchAgentToExit(
-  label: ServiceLabel,
+async function waitForLaunchAgentToExit(
+  labelId: string,
   run: ProcessRunner,
 ): Promise<void> {
   // The claim waits for the host child. A plain kickstart also needs the
   // supervisor's job to have exited, or launchd can silently ignore it.
-  const target = `${guiDomain()}/${label.id}`;
+  const target = `${guiDomain()}/${labelId}`;
   const deadline = performance.now() + LAUNCHCTL_RECYCLE_TIMEOUT_MS;
   for (;;) {
     const remainingMs = Math.ceil(deadline - performance.now());
@@ -3210,7 +3238,7 @@ async function waitForRawLaunchAgentToExit(
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message:
           "The host's background service did not finish stopping before the restart.",
-        details: { label: label.id },
+        details: { label: labelId },
         exitCode: 1,
       });
     }
@@ -3231,6 +3259,25 @@ async function relaunchServiceAfterRestart(
   // probe also ran on the grant's clock: 10 + 10 + 40s, the whole old 60s
   // window.
   const desktopAgent = await probeDesktopAgentOwnership(label, run);
+  if (stop.shutdownMode === "require-cooperative") {
+    if (stop.macosRawCooperativeStop === true && desktopAgent !== null) {
+      throw updateShutdownDeferred();
+    }
+    const startLabelId = desktopAgent?.agentLabelId ?? label.id;
+    if (stop.cooperativeExit === true) {
+      try {
+        await waitForLaunchAgentToExit(startLabelId, run);
+      } catch (error) {
+        if (isServiceMutationAuthorityError(error)) throw error;
+        throw updateShutdownDeferred();
+      }
+    }
+    if (desktopAgent === null) {
+      await refuseWhenNeitherLabelIsLoaded(label, "restart", run);
+    }
+    await kickstartJob(startLabelId, run);
+    return;
+  }
   if (stop.macosRawCooperativeStop === true && desktopAgent !== null) {
     throw cliError({
       code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
@@ -3263,7 +3310,7 @@ async function restartService(
   }
   await refuseWhenNeitherLabelIsLoaded(label, "restart", run);
   if (await tryCooperativeServiceStop(label.environment, "restart", null)) {
-    await waitForRawLaunchAgentToExit(label, run);
+    await waitForLaunchAgentToExit(label.id, run);
     await relaunchServiceAfterRestart(
       label,
       { forcedRecycle: false, macosRawCooperativeStop: true },
