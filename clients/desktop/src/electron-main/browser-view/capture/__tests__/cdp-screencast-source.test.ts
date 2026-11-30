@@ -4,6 +4,7 @@ import type { BrowserDebugLease } from "../../debug/browser-debug-session";
 import {
   CdpScreencastSource,
   PAINT_HOLDING_LIMIT_MS,
+  RECOVERY_FENCE_MS,
   RETIRE_WAIT_MAX_MS,
   type NativeCaptureDrawSignal,
 } from "../cdp-screencast-source";
@@ -38,6 +39,14 @@ class FakeDebugger implements BrowserViewDebugger {
   readonly sessions: string[] = [];
   /** While set, an attach answers only once it resolves. */
   attachGate: Promise<void> | null = null;
+  /** The attach (counting from 1) that fails, if any. */
+  failTargetAttachAt: number | null = null;
+  private targetAttaches = 0;
+  /**
+   * While set, `Page.enable` answers only once it resolves, as it does while
+   * a JavaScript dialog is up.
+   */
+  enableGate: Promise<void> | null = null;
   attachCalls = 0;
   failAttachAt: number | null = null;
   attached = true;
@@ -60,6 +69,16 @@ class FakeDebugger implements BrowserViewDebugger {
     sessionId: string | undefined,
   ): Promise<unknown> {
     this.commands.push({ method, params, sessionId });
+    if (method === "Target.detachFromTarget") {
+      // Chromium reports the detach before it answers the command.
+      this.emit(
+        "message",
+        {},
+        "Target.detachedFromTarget",
+        { sessionId: params.sessionId },
+        undefined,
+      );
+    }
     this.unanswered += 1;
     try {
       return await this.answer(method);
@@ -77,9 +96,15 @@ class FakeDebugger implements BrowserViewDebugger {
     if (method === "Target.getTargetInfo") {
       return { targetInfo: { targetId: "guest", type: "webview" } };
     }
+    if (method === "Page.enable" && this.enableGate !== null) {
+      await this.enableGate;
+    }
     if (method === "Target.attachToTarget") {
+      this.targetAttaches += 1;
+      const failing = this.targetAttaches === this.failTargetAttachAt;
       const gate = this.attachGate;
       if (gate !== null) await gate;
+      if (failing) throw new Error("attach failed");
       const sessionId = `capture-${String(this.sessions.length + 1)}`;
       this.sessions.push(sessionId);
       return { sessionId };
@@ -178,6 +203,25 @@ function deferredFrameTree(loaderId: string): {
   return { reply, resolve };
 }
 
+function gate(): {
+  readonly promise: Promise<void>;
+  readonly open: () => void;
+} {
+  let open!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { promise, open };
+}
+
+function dialogEvent(
+  debuggerPort: FakeDebugger,
+  method: "Page.javascriptDialogOpening" | "Page.javascriptDialogClosed",
+  session: string,
+): void {
+  debuggerPort.emit("message", {}, method, {}, session);
+}
+
 async function waitForScreencastStarts(
   debuggerPort: FakeDebugger,
   count: number | undefined,
@@ -209,9 +253,15 @@ function setup(options: {
   deviceHeight?: number;
   navigation?: { outstanding: number; committedAtMs: number | null };
   attachGate?: Promise<void>;
+  enableGate?: Promise<void>;
+  failTargetAttachAt?: number;
+  /** Stops the capture from inside its failure report, as a producer does. */
+  stopOnFailure?: boolean;
 }) {
   const debuggerPort = new FakeDebugger();
   debuggerPort.attachGate = options.attachGate ?? null;
+  debuggerPort.enableGate = options.enableGate ?? null;
+  debuggerPort.failTargetAttachAt = options.failTargetAttachAt ?? null;
   const navigationListeners = new Set<
     (event: NativeCaptureNavigationEvent) => void
   >();
@@ -237,6 +287,7 @@ function setup(options: {
   const failures: string[] = [];
   let released = 0;
   let drawReleased = 0;
+  let stoppedAtCommand: number | null = null;
   const source = new CdpScreencastSource({
     debugger: () => (options.guestGone?.() ? null : debuggerPort),
     acquireDebugger: () =>
@@ -291,7 +342,12 @@ function setup(options: {
       generations.push(frame.navigationGeneration);
     },
     drawState: (state) => states.push(state),
-    failed: (reason) => failures.push(reason),
+    failed: (reason) => {
+      failures.push(reason);
+      if (options.stopOnFailure !== true) return;
+      stoppedAtCommand = debuggerPort.commands.length;
+      source.stop();
+    },
   };
   source.start(params, sink);
   const emitFrame = (
@@ -368,6 +424,11 @@ function setup(options: {
       emitFrame(timestamp, data, debuggerPort.cast()),
     drawListener: () => drawListener,
     counts: () => ({ released, drawReleased }),
+    /** Commands sent since a failure stopped the capture. */
+    sentAfterStop: () =>
+      stoppedAtCommand === null
+        ? []
+        : debuggerPort.commands.slice(stoppedAtCommand),
     renew: () => {
       renewing = true;
       debuggerPort.attached = false;
@@ -1358,7 +1419,7 @@ describe("CdpScreencastSource", () => {
       {},
       h.debuggerPort.events(),
     );
-    expect(h.states).toEqual(["blocked", "drawing"]);
+    expect(h.states).toEqual(["blocked", "drawing", "blocked", "drawing"]);
     expect(
       h.debuggerPort.commands.filter(
         (command) => command.method === "Page.startScreencast",
@@ -1835,7 +1896,7 @@ describe("CdpScreencastSource", () => {
       {},
       "capture-1",
     );
-    expect(h.states).toEqual(["blocked", "drawing"]);
+    expect(h.states).toEqual(["blocked", "drawing", "blocked", "drawing"]);
     expect(h.debuggerPort.cast()).toBe("capture-3");
     h.source.stop();
   });
@@ -1964,6 +2025,144 @@ describe("CdpScreencastSource", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(h.detached()).toEqual([]);
     expect(h.debuggerPort.cast()).toBe("capture-3");
+    h.source.stop();
+  });
+
+  it("detaches a session accepted just before a failure stops the capture, and sends nothing on it after the stop", async () => {
+    const opening = gate();
+    const h = setup({
+      attachGate: opening.promise,
+      failTargetAttachAt: 2,
+      stopOnFailure: true,
+    });
+    await vi.waitFor(() =>
+      expect(
+        h.debuggerPort.commands.filter(
+          (command) => command.method === "Target.attachToTarget",
+        ),
+      ).toHaveLength(2),
+    );
+    opening.open();
+
+    await vi.waitFor(() => expect(h.detached()).toEqual(["capture-1"]));
+    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
+    expect(h.failures).toEqual(["capture_failed"]);
+    expect(
+      h.sentAfterStop().filter((command) => command.sessionId !== undefined),
+    ).toEqual([]);
+  });
+
+  it("reads blocked under unrelayed dialogs until its events session proves no dialog is up", async () => {
+    const enabling = gate();
+    const h = setup({
+      dialogsUnrelayed: () => true,
+      enableGate: enabling.promise,
+    });
+    await vi.waitFor(() => expect(h.debuggerPort.sessions).toHaveLength(2));
+    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(1));
+    expect(h.states).toEqual(["blocked"]);
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ),
+    ).toEqual([]);
+
+    enabling.open();
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    expect(h.states).toEqual(["blocked", "drawing"]);
+    expect(h.debuggerPort.cast()).toBe("capture-2");
+    h.source.stop();
+  });
+
+  it("reads blocked from the loss of its events session until the fresh one proves no dialog is up", async () => {
+    const h = setup({ dialogsUnrelayed: () => true });
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    const enabling = gate();
+    h.debuggerPort.enableGate = enabling.promise;
+
+    // A dialog may open, or close, while no events session is there to say.
+    h.endSession("capture-1");
+    expect(h.states).toEqual(["blocked", "drawing", "blocked"]);
+    await vi.waitFor(() => expect(h.debuggerPort.events()).toBe("capture-3"));
+    h.frame(Date.now() / 1_000);
+    expect(h.frames).toEqual([]);
+
+    enabling.open();
+    await waitForScreencastStarts(h.debuggerPort, 2);
+    expect(h.states).toEqual(["blocked", "drawing", "blocked", "drawing"]);
+    h.source.stop();
+  });
+
+  it("reads blocked through a debugger renewal until the fresh events session proves no dialog is up", async () => {
+    const h = setup({ dialogsUnrelayed: () => true });
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    const enabling = gate();
+    h.debuggerPort.enableGate = enabling.promise;
+
+    h.renew();
+    expect(h.states).toEqual(["blocked", "drawing", "blocked"]);
+    await vi.waitFor(() => expect(h.debuggerPort.events()).toBe("capture-3"));
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ),
+    ).toHaveLength(1);
+
+    enabling.open();
+    await waitForScreencastStarts(h.debuggerPort, 2);
+    expect(h.states).toEqual(["blocked", "drawing", "blocked", "drawing"]);
+    expect(h.failures).toEqual([]);
+    h.source.stop();
+  });
+
+  it("keeps a dialog the fresh events session reports open through its enable answer, until the close", async () => {
+    const h = setup({ dialogsUnrelayed: () => true });
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    const enabling = gate();
+    h.debuggerPort.enableGate = enabling.promise;
+    h.endSession("capture-1");
+    await vi.waitFor(() => expect(h.debuggerPort.events()).toBe("capture-3"));
+
+    dialogEvent(h.debuggerPort, "Page.javascriptDialogOpening", "capture-3");
+    enabling.open();
+    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
+    expect(h.states).toEqual(["blocked", "drawing", "blocked"]);
+
+    dialogEvent(h.debuggerPort, "Page.javascriptDialogClosed", "capture-3");
+    expect(h.states).toEqual(["blocked", "drawing", "blocked", "drawing"]);
+    h.source.stop();
+  });
+
+  it("replaces an idle screencast session at a settle with one attach, and arms no recovery", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.navigate("start");
+    h.debuggerPort.frameTrees.push(frameTree("next"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    h.painted("next", "firstPaint");
+    await h.debuggerPort.waitForStarts(2);
+    await vi.advanceTimersByTimeAsync(RECOVERY_FENCE_MS);
+
+    expect(h.debuggerPort.sessions).toEqual([
+      "capture-1",
+      "capture-2",
+      "capture-3",
+    ]);
+    expect(
+      h.debuggerPort.commands
+        .filter(
+          (command) =>
+            command.method === "Page.startScreencast" ||
+            command.method === "Page.stopScreencast",
+        )
+        .map((command) => [command.method, command.sessionId]),
+    ).toEqual([
+      ["Page.startScreencast", "capture-2"],
+      ["Page.startScreencast", "capture-3"],
+    ]);
     h.source.stop();
   });
 

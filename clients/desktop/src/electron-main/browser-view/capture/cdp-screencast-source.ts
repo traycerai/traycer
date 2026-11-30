@@ -110,8 +110,9 @@ export interface CdpScreencastSourceDeps {
   /**
    * True when the guest's dialogs are NOT relayed to the host (the relay's
    * guard refused this Electron). A dialog open then is the desktop's alone,
-   * and the capture reads `blocked` while it is up, so the host refuses remote
-   * input instead of typing into a page frozen behind a box it cannot see.
+   * and the capture reads `blocked` while it is up, or while it cannot yet
+   * tell, so the host refuses remote input instead of typing into a page
+   * frozen behind a box it cannot see.
    */
   readonly dialogsUnrelayed: () => boolean;
   /** Milliseconds on a clock that no wall-clock step moves. */
@@ -230,7 +231,14 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private attached: BrowserViewDebugger | null = null;
   private unsubscribeDraw: (() => void) | null = null;
   private drawState: NativeCaptureDrawState = "drawing";
-  private unrelayedDialogOpen = false;
+  /**
+   * Whether a dialog is up, as the events session shows it. Each events
+   * session starts not knowing: Chromium does not report a dialog opened
+   * before the session enabled the Page domain. It knows once it reports a
+   * close, or once it answers `Page.enable`, which the renderer does not
+   * answer while a dialog is up.
+   */
+  private dialog: "unknown" | "open" | "closed" = "unknown";
   /** From sending `Page.startScreencast` until sending its stop. */
   private screencasting = false;
   /** Seconds since the epoch: a frame stamped earlier is not sent. */
@@ -361,12 +369,12 @@ export class CdpScreencastSource implements NativeCaptureSource {
       browserDebugger.off("message", this.onMessage);
       browserDebugger.off("detach", this.onDetach);
     }
-    if (this.sessions !== null) {
-      if (this.events !== null) this.sessions.retire(this.events);
-      if (this.cast !== null) this.sessions.retire(this.cast);
-    }
+    const owned = [this.events, this.cast];
     this.events = null;
     this.cast = null;
+    for (const sessionId of owned) {
+      if (sessionId !== null) this.sessions?.retire(sessionId);
+    }
     this.lease?.release();
     this.lease = null;
     this.drawn?.release();
@@ -385,11 +393,19 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.eventsOpens += 1;
     const open = this.eventsOpens;
     if (sessions === null) return;
-    void this.attachChild(sessions, () => this.eventsOpens === open).then(
+    this.attachChild(
+      sessions,
+      () => this.eventsOpens === open,
       (sessionId) => {
-        if (sessionId === null) return;
         this.events = sessionId;
-        void sessions.send(sessionId, "Page.enable", {}).catch(() => undefined);
+        void sessions
+          .send(sessionId, "Page.enable", {})
+          .then(() => {
+            if (this.dialog !== "unknown") return;
+            this.dialog = "closed";
+            this.handleDrawSignal();
+          })
+          .catch(() => undefined);
         void sessions
           .send(sessionId, "Page.setLifecycleEventsEnabled", { enabled: true })
           .catch(() => undefined);
@@ -406,9 +422,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.castOpens += 1;
     const open = this.castOpens;
     if (sessions === null) return;
-    void this.attachChild(sessions, () => this.castOpens === open).then(
+    this.attachChild(
+      sessions,
+      () => this.castOpens === open,
       (sessionId) => {
-        if (sessionId === null) return;
         this.cast = sessionId;
         this.startScreencast();
       },
@@ -416,31 +433,31 @@ export class CdpScreencastSource implements NativeCaptureSource {
   }
 
   /**
-   * The attached session, or `null` once it is no longer wanted (retired at
-   * once) or could not be made (the capture fails, unless a renewal's detach
-   * caught the attach in flight: the fresh attachment opens its own).
+   * Attaches a session and hands it to `publish` in the same continuation
+   * that checks it is still wanted, so nothing can stop the capture or
+   * replace the request in between. One no longer wanted is retired at
+   * once. One that could not be made fails the capture, unless a renewal's
+   * detach caught the attach in flight: the fresh attachment opens its own.
    */
   private attachChild(
     sessions: CaptureSessions,
     stillWanted: () => boolean,
-  ): Promise<string | null> {
+    publish: (sessionId: string) => void,
+  ): void {
     const attachment = this.retiredAttachments;
     const current = (): boolean =>
       !this.stopped && this.sessions === sessions && stillWanted();
-    return sessions.attach().then(
+    void sessions.attach().then(
       (sessionId) => {
-        if (current()) return sessionId;
-        sessions.retire(sessionId);
-        return null;
+        if (current()) publish(sessionId);
+        else sessions.retire(sessionId);
       },
       (error: unknown) => {
-        if (current() && attachment === this.retiredAttachments) {
-          log.warn("[native-capture] capture session failed", {
-            error: describeLogError(error),
-          });
-          this.sink?.failed("capture_failed");
-        }
-        return null;
+        if (!current() || attachment !== this.retiredAttachments) return;
+        log.warn("[native-capture] capture session failed", {
+          error: describeLogError(error),
+        });
+        this.sink?.failed("capture_failed");
       },
     );
   }
@@ -459,8 +476,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.sessions?.abandon();
     this.sessions = new CaptureSessions(this.attached, this.deps.claimSession);
     this.beginRecovery();
+    this.dialog = "unknown";
     this.openEvents();
     this.openCast();
+    this.handleDrawSignal();
   }
 
   /** A capture starting in the middle of a navigation takes it up. */
@@ -549,8 +568,11 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private settleFence(fence: DocumentFence): void {
     if (this.stopped || this.fence !== fence) return;
     this.liftFence();
-    if (this.cast !== null) this.sessions?.retire(this.cast);
+    // Chromium reports a detach before it answers it: the session must no
+    // longer be the capture's by then, or it reads as one Chromium ended.
+    const replaced = this.cast;
     this.openCast();
+    if (replaced !== null) this.sessions?.retire(replaced);
   }
 
   /** The value the next frame goes out with. */
@@ -567,7 +589,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
 
   private currentDrawState(): NativeCaptureDrawState {
     return this.deps.drawSignal.current() === "blocked" ||
-      this.unrelayedDialogOpen
+      (this.deps.dialogsUnrelayed() && this.dialog !== "closed")
       ? "blocked"
       : "drawing";
   }
@@ -750,7 +772,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private handleSessionEnded(sessionId: string): void {
     this.sessions?.forget(sessionId);
     if (sessionId === this.events) {
+      // A dialog may open or close before the fresh session can report it.
+      this.dialog = "unknown";
       this.openEvents();
+      this.handleDrawSignal();
     } else if (sessionId === this.cast) {
       this.beginRecovery();
       this.openCast();
@@ -778,8 +803,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
       method === "Page.javascriptDialogOpening" ||
       method === "Page.javascriptDialogClosed"
     ) {
-      if (!this.deps.dialogsUnrelayed()) return;
-      this.unrelayedDialogOpen = method === "Page.javascriptDialogOpening";
+      this.dialog =
+        method === "Page.javascriptDialogOpening" ? "open" : "closed";
       this.handleDrawSignal();
       return;
     }
