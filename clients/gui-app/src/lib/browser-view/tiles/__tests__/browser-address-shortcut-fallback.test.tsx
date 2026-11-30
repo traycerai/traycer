@@ -39,7 +39,7 @@ function AddressProbe(props: {
   // the `react-hooks/refs` rule can't see through a property access on a
   // custom hook's return value and flags it as reading a ref during render.
   const { focusAddress, setAddressInput, addressValue, onAddressChange } =
-    useAddressDraft(`https://example.com/${props.label}`);
+    useAddressDraft(`https://example.com/${props.label}`, false);
   useBrowserAddressShortcut({
     enabled: props.enabled,
     tileRef,
@@ -62,7 +62,7 @@ function AddressProbe(props: {
 function InlineDialogAddressProbe(): ReactElement {
   const tileRef = useRef<HTMLDivElement | null>(null);
   const { focusAddress, setAddressInput, addressValue, onAddressChange } =
-    useAddressDraft("https://example.com/inline");
+    useAddressDraft("https://example.com/inline", false);
   useBrowserAddressShortcut({ enabled: true, tileRef, focusAddress });
   return (
     <div ref={tileRef} data-testid="tile-inline">

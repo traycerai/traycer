@@ -474,6 +474,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     capabilities: chromeCapabilities,
     annotation,
     statusUrl,
+    loading: effectiveStatus === "loading",
     canGoBack,
     canGoForward,
     zoomPercent,
