@@ -418,41 +418,46 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  const cleanupStartedAt = performance.now();
-  const pendingAtCleanup = activeMonitorRuns.size;
-  if (activeMonitorRuns.size > 0) {
-    await vi.waitFor(
-      () => {
-        expect(sessions.length > 0 || activeMonitorRuns.size === 0).toBe(true);
-      },
-      { timeout: 10_000 },
-    );
-    for (const session of sessions) {
-      session.statusChange?.("closed", incompatibleFatal(), null);
+  try {
+    const cleanupStartedAt = performance.now();
+    const pendingAtCleanup = activeMonitorRuns.size;
+    if (activeMonitorRuns.size > 0) {
+      await vi.waitFor(
+        () => {
+          expect(sessions.length > 0 || activeMonitorRuns.size === 0).toBe(
+            true,
+          );
+        },
+        { timeout: 10_000 },
+      );
+      for (const session of sessions) {
+        session.statusChange?.("closed", incompatibleFatal(), null);
+      }
+      await Promise.all([...activeMonitorRuns]);
     }
-    await Promise.all([...activeMonitorRuns]);
+    const lockPath = `${cliCredentialsPath(config.environment)}.lock`;
+    const lockPresentAtCleanup = existsSync(lockPath);
+    if (lockPresentAtCleanup) {
+      await vi.waitFor(() => expect(existsSync(lockPath)).toBe(false), {
+        timeout: 10_000,
+      });
+    }
+    console.info(
+      `[timing] monitor cleanup-at=${performance.now().toFixed(1)} elapsed=${(performance.now() - cleanupStartedAt).toFixed(1)}ms pending-at-entry=${pendingAtCleanup} token-lock-at-entry=${lockPresentAtCleanup}`,
+    );
+  } finally {
+    // Every runMonitor replaces these (keepConsoleOffStdout); a rejected wait
+    // above must not leave them, the fake timers or the stubs in place.
+    console.log = originalConsole.log;
+    console.info = originalConsole.info;
+    console.debug = originalConsole.debug;
+    vi.clearAllTimers();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    const home = testHome.path;
+    testHome.path = null;
+    if (home !== null) await rm(home, { recursive: true, force: true });
   }
-  const lockPath = `${cliCredentialsPath(config.environment)}.lock`;
-  const lockPresentAtCleanup = existsSync(lockPath);
-  if (lockPresentAtCleanup) {
-    await vi.waitFor(() => expect(existsSync(lockPath)).toBe(false), {
-      timeout: 10_000,
-    });
-  }
-  console.info(
-    `[timing] monitor cleanup-at=${performance.now().toFixed(1)} elapsed=${(performance.now() - cleanupStartedAt).toFixed(1)}ms pending-at-entry=${pendingAtCleanup} token-lock-at-entry=${lockPresentAtCleanup}`,
-  );
-  // Every runMonitor replaces these (keepConsoleOffStdout); the active
-  // monitors have settled, so nothing is still writing through them.
-  console.log = originalConsole.log;
-  console.info = originalConsole.info;
-  console.debug = originalConsole.debug;
-  vi.clearAllTimers();
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
-  const home = testHome.path;
-  testHome.path = null;
-  if (home !== null) await rm(home, { recursive: true, force: true });
 }, 15_000);
 
 describe("runMonitor recovery", () => {
