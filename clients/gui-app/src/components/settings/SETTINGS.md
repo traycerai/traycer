@@ -3444,6 +3444,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     `nativeMemoryUnenforceable`) that can only write `true`, which
     `providers.setNativeMemory` accepts at any version while refusing an
     unenforceable `false`. Choosing a supported executable is the other route.
+
     Deliberately NOT `providers.settingsFile.resetProvider`: that resets a
     malformed row and answers `readable` for a well-formed one, so it would
     leave a stored off exactly where it is. A change applies
@@ -3452,6 +3453,12 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     options signature, and Codex retires the session's app-server between
     turns so the next one relaunches with the new config. Holds a local echo
     of a flip until the host's read-back lands, like the switch above.
+
+  - **Chats started by agents** (Claude Code only). Use memories in chats
+    started by agents defaults off and applies when provider memories are on.
+    Use a shorter skill list defaults on and shows fewer skill descriptions
+    and turns off Slack and document skills. Both apply when the session
+    next starts. The controls are available on hosts that support them.
   - **Session name** (`claude-session-name-group.tsx`), Claude Code only: one
     "Name template" field (saved on blur/Enter) for the name the scoped host
     gives a Claude Code session it starts on the Terminal interface, passed as

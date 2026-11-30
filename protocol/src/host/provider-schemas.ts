@@ -5704,6 +5704,25 @@ export type ProvidersSetNativeMemoryResponse = z.infer<
   typeof providersSetNativeMemoryResponseSchema
 >;
 
+export const providersClaudeAgentLaunchGetRequestSchema = lazySchema(() =>
+  z.object({}),
+);
+export const providersClaudeAgentLaunchSetRequestSchema = lazySchema(() =>
+  z.object({
+    preference: z.enum(["nativeMemory", "leanSkills"]),
+    value: z.boolean(),
+  }),
+);
+export const providersClaudeAgentLaunchResponseSchema = lazySchema(() =>
+  z.object({ nativeMemory: z.boolean(), leanSkills: z.boolean() }),
+);
+export type ProvidersClaudeAgentLaunchSetRequest = z.infer<
+  typeof providersClaudeAgentLaunchSetRequestSchema
+>;
+export type ProvidersClaudeAgentLaunchResponse = z.infer<
+  typeof providersClaudeAgentLaunchResponseSchema
+>;
+
 // ── Hidden model providers ─────────────────────────────────────────────────
 //
 // `providers.setModelProviderHidden` shows or hides ONE upstream model

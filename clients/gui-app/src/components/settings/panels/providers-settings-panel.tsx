@@ -123,6 +123,7 @@ import {
 } from "./provider-rail-filter";
 import { TerminalAgentArgsSection } from "./terminal-agent-args-section";
 import { ProviderNativeMemoryGroup } from "./provider-native-memory-group";
+import { ClaudeAgentLaunchGroup } from "./claude-agent-launch-group";
 import { ProviderNativeSubagentsGroup } from "./provider-native-subagents-group";
 import { ClaudeSessionNameGroup } from "./claude-session-name-group";
 import { ProviderAutoJudgeSection } from "./provider-auto-judge-section";
@@ -1953,6 +1954,9 @@ function ProviderTabBody({
           <ProviderNativeSubagentsGroup key={state.providerId} state={state} />
           {/* Keyed by provider for the same reason. */}
           <ProviderNativeMemoryGroup key={state.providerId} state={state} />
+          {state.providerId === "claude-code" && hostId !== null ? (
+            <ClaudeAgentLaunchGroup key={hostId} hostId={hostId} />
+          ) : null}
           <ClaudeSessionNameGroup
             providerId={state.providerId}
             hostId={hostId}
