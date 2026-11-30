@@ -39,6 +39,15 @@ function markerCommand(label, sleepSeconds) {
   return ["bash", "-c", MARKER_BODY, "_", label, String(sleepSeconds)];
 }
 
+// Like MARKER_BODY, but the command stays blocked until the file $2 names as
+// its release signal exists, instead of sleeping a fixed time.
+const GATED_MARKER_BODY =
+  'printf "start:%s\\n" "$1" >> "$LOGFILE"; while [ ! -e "$2" ]; do sleep 0.05; done; printf "end:%s\\n" "$1" >> "$LOGFILE"';
+
+function gatedMarkerCommand(label, releaseFile) {
+  return ["bash", "-c", GATED_MARKER_BODY, "_", label, releaseFile];
+}
+
 /** process.env with every TRAYCER_MACHINE_SLOT* variable stripped. Tests
  * spread this (never process.env directly) into a spawned child's env before
  * applying their own overrides, so a developer running these tests from
@@ -288,63 +297,74 @@ describe("machine-slot.sh executable mode", () => {
     const logFile = join(dir, "log.txt");
     const env = { TRAYCER_MACHINE_SLOT_DIR: dir, LOGFILE: logFile };
 
-    const a = runSlot(["requeue", "1", ...markerCommand("A", "2.5")], env);
-    for (
-      let i = 0;
-      i < 100 && !readLogLines(logFile).includes("start:A");
-      i++
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    const releaseA = join(dir, "release-A");
+    const a = runSlot(
+      ["requeue", "1", ...gatedMarkerCommand("A", releaseA)],
+      env,
+    );
+    // A stays blocked until released, so a slow runner cannot let it finish
+    // early; the release always happens, so a failed assertion cannot hang A.
+    let b;
+    try {
+      for (
+        let i = 0;
+        i < 100 && !readLogLines(logFile).includes("start:A");
+        i++
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(readLogLines(logFile)).toContain("start:A");
+
+      b = runSlot(["requeue", "1", ...markerCommand("B", "0.1")], {
+        ...env,
+        TRAYCER_MACHINE_SLOT_TIMEOUT: "20",
+      });
+      let bStderr = "";
+      b.child.stderr.on("data", (chunk) => {
+        bStderr += chunk;
+      });
+
+      // Wait until B is queued: the capability probe `python3 -c` has exited by
+      // then, so the holder is the only python child of B's shell.
+      for (
+        let i = 0;
+        i < 100 && !/busy on this machine; waiting/.test(bStderr);
+        i++
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(bStderr).toMatch(/busy on this machine; waiting/);
+
+      // Found by parent pid, with no command-line pattern match. B's short-lived
+      // `sleep` children are skipped.
+      let holderPid = 0;
+      for (let i = 0; i < 100 && holderPid === 0; i++) {
+        const rows = execFileSync("ps", ["-A", "-o", "pid=,ppid=,comm="], {
+          encoding: "utf8",
+        })
+          .split("\n")
+          .map((line) => line.trim().split(/\s+/))
+          .filter(
+            ([, ppid, comm]) =>
+              Number(ppid) === b.child.pid &&
+              comm !== undefined &&
+              comm.split("/").pop().startsWith("python"),
+          );
+        if (rows.length === 1) holderPid = Number(rows[0][0]);
+        else await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(holderPid).toBeGreaterThan(0);
+      pidsToKill.push(holderPid);
+
+      process.kill(holderPid, "SIGTERM");
+
+      // The old behaviour ran B within one 0.2 s poll of the holder dying; this
+      // window is long enough for that to have happened while A still holds the slot.
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      expect(readLogLines(logFile)).toEqual(["start:A"]);
+    } finally {
+      writeFileSync(releaseA, "");
     }
-    expect(readLogLines(logFile)).toContain("start:A");
-
-    const b = runSlot(["requeue", "1", ...markerCommand("B", "0.1")], {
-      ...env,
-      TRAYCER_MACHINE_SLOT_TIMEOUT: "20",
-    });
-    let bStderr = "";
-    b.child.stderr.on("data", (chunk) => {
-      bStderr += chunk;
-    });
-
-    // Wait until B is queued: the capability probe `python3 -c` has exited by
-    // then, so the holder is the only python child of B's shell.
-    for (
-      let i = 0;
-      i < 100 && !/busy on this machine; waiting/.test(bStderr);
-      i++
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    expect(bStderr).toMatch(/busy on this machine; waiting/);
-
-    // Found by parent pid, with no command-line pattern match. B's short-lived
-    // `sleep` children are skipped.
-    let holderPid = 0;
-    for (let i = 0; i < 100 && holderPid === 0; i++) {
-      const rows = execFileSync("ps", ["-A", "-o", "pid=,ppid=,comm="], {
-        encoding: "utf8",
-      })
-        .split("\n")
-        .map((line) => line.trim().split(/\s+/))
-        .filter(
-          ([, ppid, comm]) =>
-            Number(ppid) === b.child.pid &&
-            comm !== undefined &&
-            comm.split("/").pop().startsWith("python"),
-        );
-      if (rows.length === 1) holderPid = Number(rows[0][0]);
-      else await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    expect(holderPid).toBeGreaterThan(0);
-    pidsToKill.push(holderPid);
-
-    process.kill(holderPid, "SIGTERM");
-
-    // The old behaviour ran B within one 0.2 s poll of the holder dying; this
-    // window is long enough for that to have happened while A still holds the slot.
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    expect(readLogLines(logFile)).toEqual(["start:A"]);
 
     const [aResult, bResult] = await Promise.all([a.done, b.done]);
     expect(aResult.code, aResult.stderr).toBe(0);

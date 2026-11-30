@@ -244,6 +244,8 @@ machine_slot_acquire() {
     timeout="${TRAYCER_MACHINE_SLOT_TIMEOUT:-1800}"
     case "$timeout" in '' | *[!0-9]*) timeout=1800 ;; esac
     [ "${#timeout}" -gt 6 ] && timeout=1800
+    # Decimal from here on: shell arithmetic reads a leading 0 as octal.
+    timeout=$((10#$timeout))
 
     started_at=$SECONDS
     remaining="$timeout"
