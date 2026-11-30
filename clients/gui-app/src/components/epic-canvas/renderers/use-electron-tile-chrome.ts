@@ -246,6 +246,7 @@ export function useElectronTabChrome(
     onNavigate: navigateToAddress,
     onAddressChange: draft.onAddressChange,
     onAddressFocusChange: draft.onAddressFocusChange,
+    onAddressRevert: draft.onAddressRevert,
     onBack: goBack,
     onForward: goForward,
     onReload: reload,

@@ -161,6 +161,7 @@ const CHROME_CONTROLLER: TileController = {
   onNavigate: () => undefined,
   onAddressChange: () => undefined,
   onAddressFocusChange: () => undefined,
+  onAddressRevert: null,
   onBack: () => undefined,
   onForward: () => undefined,
   onReload: () => undefined,
