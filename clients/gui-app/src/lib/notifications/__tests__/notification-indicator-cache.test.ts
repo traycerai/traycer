@@ -13,7 +13,7 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type {
-  HostNotificationsIndicatorStateRequestV13,
+  HostNotificationsIndicatorStateRequestV11,
   HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
@@ -36,7 +36,6 @@ function indicatorKey(input: {
   return indicatorKeyForRequest(input.hostId, input.userId, {
     epicIds: [...input.epicIds],
     chatIds: [...input.chatIds],
-    copyVersion: null,
   });
 }
 
@@ -44,7 +43,7 @@ function indicatorKey(input: {
 function indicatorKeyForRequest(
   hostId: string,
   userId: string,
-  request: HostNotificationsIndicatorStateRequestV13,
+  request: HostNotificationsIndicatorStateRequestV11,
 ) {
   return [
     ...queryKeys.hostMethod<
@@ -85,10 +84,7 @@ function createIndicatorClient(
           const deferred =
             createDeferred<HostNotificationsIndicatorStateResponse>();
           requests.push(deferred);
-          return deferred.promise.then((response) => ({
-            ...response,
-            copyDelta: null,
-          }));
+          return deferred.promise;
         },
       },
     }),
@@ -340,12 +336,11 @@ describe("notification indicator cache invalidation", () => {
     // Scoped as a mixed-mode read is: the in-flight read is released by the
     // request it carries, whole, so a rebuild that keeps only the ids names
     // a different read and the refetch joins the stale one.
-    const request: HostNotificationsIndicatorStateRequestV13 = {
+    const request: HostNotificationsIndicatorStateRequestV11 = {
       epicIds: ["epic-a"],
       chatIds: ["chat-a"],
       home: "local",
       chatEpicIds: { "chat-a": "epic-a" },
-      copyVersion: 41,
     };
     const key = indicatorKeyForRequest(
       mockLocalHostEntry.hostId,
@@ -429,7 +424,6 @@ describe("notification indicator cache invalidation", () => {
         },
         chats: {},
         complete: true,
-        copyDelta: null,
       });
     });
   });

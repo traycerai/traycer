@@ -401,13 +401,12 @@ export class MobilePushRegistration {
   }
 
   /**
-   * The muted set this phone stored for the signed-in account; `[]` while
-   * signed out or before anything was turned off. A local read: the phone is
-   * the authority, and the server row is only a copy of what it last sent.
+   * The muted set this phone stored for account `userId`; `[]` before
+   * anything was turned off. A local read: the phone is the authority, and
+   * the server row is only a copy of what it last sent.
    */
-  async getMutedSeverities(): Promise<readonly PushSeverity[]> {
-    const userId = await this.signedInUserId();
-    return userId === null ? [] : readMutedSeverities(userId);
+  getMutedSeverities(userId: string): Promise<readonly PushSeverity[]> {
+    return Promise.resolve(readMutedSeverities(userId));
   }
 
   /**
@@ -420,9 +419,11 @@ export class MobilePushRegistration {
    * foreground resume retries. A storage failure rejects instead: the person
    * at the row has to learn their choice was not kept.
    */
-  async setMutedSeverities(set: readonly PushSeverity[]): Promise<void> {
-    const userId = await this.signedInUserId();
-    if (userId === null) {
+  async setMutedSeverities(
+    userId: string,
+    set: readonly PushSeverity[],
+  ): Promise<void> {
+    if ((await this.signedInUserId()) === null) {
       throw new Error("Sign in to choose what reaches this phone.");
     }
     window.localStorage.setItem(

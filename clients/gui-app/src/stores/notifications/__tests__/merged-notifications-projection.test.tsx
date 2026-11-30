@@ -18,6 +18,7 @@ import {
 import type { NotificationsStreamCallbacks } from "@traycer-clients/shared/host-transport/notifications-stream-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import {
   ALL_NOTIFICATION_CATEGORIES,
   type NotificationCategory,
@@ -29,8 +30,10 @@ import {
 } from "@/stores/notifications/app-local-notifications-store";
 import {
   __resetHostNotificationsStoreForTests,
+  openHostNotificationsStream,
   useHostNotificationsStore,
   type HostNotificationFeedEntry,
+  type HostNotificationsCloudLane,
 } from "@/stores/notifications/host-notifications-store";
 import {
   cloudNotificationFeedId,
@@ -40,6 +43,7 @@ import {
   appLocalFeedId,
   globalFeedId,
   hostFeedId,
+  otherOriginFeedId,
   notificationBellAccessibleLabel,
   useAttentionNotificationIds,
   useMergedNotificationIds,
@@ -61,6 +65,12 @@ import {
 } from "@/stores/notifications/notifications-store";
 
 const reconnectEngine = createHostReconnectEngine();
+
+class NegotiatedCopyDeltaClient extends FakeStreamClient {
+  override getMethodSchemaVersion(): { readonly major: 1; readonly minor: 9 } {
+    return { major: 1, minor: 9 };
+  }
+}
 
 const notificationFeedModeRef = vi.hoisted(() => ({
   value: "local",
@@ -1109,6 +1119,255 @@ describe("cloud feed projection authority", () => {
     expect(result.current.bell).toEqual({ kind: "attention", count: 2 });
   });
 
+  it("uses host B's copy delta to hide its copied approval from the bell and list", () => {
+    const copiedApproval = {
+      ...cloudPrompt("approval-b", 10),
+      originHostId: "host-b",
+    };
+    deliverCloud([copiedApproval], { unreadCount: 1, attentionCount: 1 });
+    cloudLaneReconnects();
+    useHostNotificationsStore.getState().setOriginReport("host-b", 7);
+    useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+      rows: [],
+      patches: [],
+      hiddenIds: ["approval-b"],
+      copyVersion: 7,
+    });
+
+    const { result } = renderCenter();
+
+    expect(result.current.ids).not.toContain("cloud:approval-b");
+    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.bell).toEqual({ kind: "clear" });
+  });
+
+  it("returns host B's copied row to the list and bell when its delta slice drops", () => {
+    const copiedFailure = {
+      ...cloudFailure("failure-copy", 20, null),
+      originHostId: "host-b",
+    };
+    deliverCloud([copiedFailure], { unreadCount: 1, attentionCount: 1 });
+    cloudLaneReconnects();
+    useHostNotificationsStore.getState().setOriginReport("host-b", 7);
+    useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+      rows: [],
+      patches: [],
+      hiddenIds: ["failure-copy"],
+      copyVersion: 7,
+    });
+
+    const { result } = renderCenter();
+    expect(result.current.ids).not.toContain("cloud:failure-copy");
+    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.bell).toEqual({ kind: "clear" });
+
+    act(() => {
+      useHostNotificationsStore.getState().dropOrigin("host-b");
+    });
+
+    expect(result.current.ids).toContain("cloud:failure-copy");
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("lists and counts a failure row from host B's accepted origin delta", () => {
+    deliverCloud([], { unreadCount: 0, attentionCount: 0 });
+    cloudLaneReconnects();
+    useHostNotificationsStore.getState().setOriginReport("host-b", 7);
+    useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+      rows: [hostFailure("failure-b", 20, null)],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 7,
+    });
+
+    const { result } = renderCenter();
+
+    expect(result.current.ids).toContain(
+      otherOriginFeedId("host-b", "failure-b"),
+    );
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("keeps a switched-off Failure from host B listed and unread without lighting the bell", () => {
+    deliverCloud([], { unreadCount: 0, attentionCount: 0 });
+    cloudLaneReconnects();
+    useHostNotificationsStore.getState().setOriginReport("host-b", 7);
+    useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+      rows: [hostFailure("failure-b-muted", 20, null)],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 7,
+    });
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, failure: false },
+    });
+
+    const { result } = renderCenter();
+
+    expect(result.current.ids).toContain(
+      otherOriginFeedId("host-b", "failure-b-muted"),
+    );
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.bell).toEqual({ kind: "clear" });
+
+    act(() => {
+      useSettingsStore.setState({
+        notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+      });
+    });
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("subtracts only switched-off joined copy rows from the cloud summary", () => {
+    const failure = cloudFailure("joined-failure", 30, null);
+    const done = cloudDone("joined-done", 20, null);
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [failure, done],
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 1 },
+      version: 7,
+    });
+    cloudLaneReconnects();
+    reportCopyVersion(7);
+    act(() => {
+      useHostNotificationsStore.getState().applyCopyDelta({
+        rows: [],
+        patches: [],
+        hiddenIds: ["joined-done"],
+        copyVersion: 7,
+      });
+      useHostNotificationsStore.getState().setOriginReport("host-b", 7);
+      useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+        rows: [],
+        patches: [
+          { entryId: "joined-failure", readAt: null, resolvedAt: null },
+        ],
+        hiddenIds: [],
+        copyVersion: 7,
+      });
+    });
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, failure: false },
+    });
+
+    const { result } = renderCenter();
+
+    expect(result.current.ids).toContain(
+      cloudNotificationFeedId("joined-failure"),
+    );
+    expect(result.current.ids).not.toContain(
+      cloudNotificationFeedId("joined-done"),
+    );
+    expect(result.current.bell).toEqual({ kind: "clear" });
+
+    act(() => {
+      useSettingsStore.setState({
+        notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+      });
+    });
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("filters the notification host summary and host B delta once each", () => {
+    deliverCloud([], { unreadCount: 0, attentionCount: 0 });
+    cloudLaneReconnects();
+    applyHostSnapshot(
+      [hostFailure("local-failure", 30, null)],
+      v110Summary({
+        info: { unread: 0, attention: 0 },
+        needs_action: { unread: 0, attention: 0 },
+        failure: { unread: 1, attention: 1 },
+        done: { unread: 0, attention: 0 },
+      }),
+    );
+    useHostNotificationsStore.getState().setOriginReport("host-b", 7);
+    useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+      rows: [hostFailure("remote-failure", 20, null)],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 7,
+    });
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, failure: false },
+    });
+
+    const { result } = renderCenter();
+
+    expect(result.current.ids).toContain(hostFeedId("local-failure"));
+    expect(result.current.ids).toContain(
+      otherOriginFeedId("host-b", "remote-failure"),
+    );
+    expect(result.current.unreadCount).toBe(2);
+    expect(result.current.bell).toEqual({ kind: "clear" });
+
+    act(() => {
+      useSettingsStore.setState({
+        notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+      });
+    });
+    expect(result.current.bell).toEqual({ kind: "attention", count: 2 });
+  });
+
+  it("returns the notification host to the copy when its delta stream closes", () => {
+    const copiedPrompt = {
+      ...cloudPrompt("copy-approval-a", 10),
+      originHostId: mockLocalHostEntry.hostId,
+      entry: {
+        ...cloudPrompt("copy-approval-a", 10).entry,
+        resolvedAt: 30,
+      },
+    };
+    deliverCloud([copiedPrompt], { unreadCount: 0, attentionCount: 0 });
+    cloudLaneReconnects();
+    const lane: HostNotificationsCloudLane = {
+      serving: () => false,
+      copyVersion: () => 7,
+      subscribe: () => () => undefined,
+    };
+    const client = new NegotiatedCopyDeltaClient(true);
+    const close = openHostNotificationsStream(reconnectEngine, client, null, {
+      windowId: "projection-delta-loss",
+      now: () => 123,
+      displayChannelEmission: () => undefined,
+      onFeedFrame: () => undefined,
+      onPresenceChanged: () => undefined,
+      onStreamOpened: () => undefined,
+      cloudLane: lane,
+      role: {
+        kind: "notificationHost",
+        hostId: mockLocalHostEntry.hostId,
+      },
+    });
+    client.sessions[0].emit(
+      {
+        kind: "copyDelta",
+        hasBinaryPayload: false,
+        rows: [hostFailure("delta-failure-a", 20, null)],
+        patches: [],
+        hiddenIds: ["copy-approval-a"],
+        copyVersion: 7,
+      },
+      null,
+    );
+
+    const { result } = renderCenter();
+    expect(result.current.ids).toContain(hostFeedId("delta-failure-a"));
+    expect(result.current.unreadCount).toBe(1);
+
+    act(() => {
+      client.sessions[0].emitStatus("closed");
+    });
+
+    expect(result.current.ids).not.toContain(hostFeedId("delta-failure-a"));
+    expect(result.current.ids).toContain(
+      cloudNotificationFeedId("copy-approval-a"),
+    );
+    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.bell).toEqual({ kind: "clear" });
+    close();
+  });
+
   it("counts a cold start's host rows from the delta for the replica page's version", () => {
     useCloudNotificationsStore.getState().seedFromReplica({
       sourceGeneration: 5,
@@ -1387,6 +1646,59 @@ describe("cloud feed projection authority", () => {
     expect(result.current.unreadCount).toBe(1);
     expect(result.current.attention).toEqual([hostFeedId("outage-prompt")]);
     expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("joins copy hides and MIN markers from the notification host and another origin", () => {
+    const hiddenByA = {
+      ...cloudPrompt("hidden-copy-a", 10),
+      originHostId: mockLocalHostEntry.hostId,
+    };
+    const hiddenByB = {
+      ...cloudPrompt("hidden-copy-b", 20),
+      originHostId: "host-b",
+    };
+    const patched = {
+      ...cloudPrompt("patched-copy-both", 30),
+      originHostId: mockLocalHostEntry.hostId,
+    };
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [hiddenByA, hiddenByB, patched],
+      summary: { totalCount: 3, unreadCount: 3, attentionCount: 3 },
+      version: 7,
+    });
+    cloudLaneReconnects();
+    reportCopyVersion(7);
+    act(() => {
+      useHostNotificationsStore.getState().applyCopyDelta({
+        rows: [],
+        patches: [{ entryId: "patched-copy-both", readAt: 20, resolvedAt: 10 }],
+        hiddenIds: ["hidden-copy-a"],
+        copyVersion: 7,
+      });
+      useHostNotificationsStore.getState().setOriginReport("host-b", 7);
+      useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+        rows: [],
+        patches: [{ entryId: "patched-copy-both", readAt: 30, resolvedAt: 40 }],
+        hiddenIds: ["hidden-copy-b"],
+        copyVersion: 7,
+      });
+    });
+
+    const { result } = renderCenter();
+    const { result: patchedRow } = renderHook(() =>
+      useMergedNotificationRow(cloudNotificationFeedId("patched-copy-both")),
+    );
+
+    expect(result.current.ids).not.toContain(
+      cloudNotificationFeedId("hidden-copy-a"),
+    );
+    expect(result.current.ids).not.toContain(
+      cloudNotificationFeedId("hidden-copy-b"),
+    );
+    expect(patchedRow.current?.readAt).toBe(20);
+    expect(patchedRow.current?.resolvedAt).toBe(10);
+    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.bell).toEqual({ kind: "clear" });
   });
 
   it("filters disabled Failure from a released cloud copy and the host V110 summary", () => {

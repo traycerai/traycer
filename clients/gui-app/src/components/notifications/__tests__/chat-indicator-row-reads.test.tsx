@@ -19,7 +19,6 @@ import {
   type HostNotificationsIndicatorState,
   type HostNotificationsIndicatorStateRequest,
   type HostNotificationsIndicatorStateResponse,
-  type HostNotificationsIndicatorStateResponseV13,
 } from "@traycer/protocol/host/notifications/contracts";
 import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
 import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
@@ -106,13 +105,11 @@ function createHarness(): Harness {
       },
       handlers: {
         "host.notifications.indicatorState": (params) =>
-          new Promise<HostNotificationsIndicatorStateResponseV13>(
+          new Promise<HostNotificationsIndicatorStateResponse>(
             (resolve, reject) => {
               reads.push({
                 params,
-                answer: (response) => {
-                  resolve({ ...response, copyDelta: null });
-                },
+                answer: resolve,
                 fail: (error) => {
                   reject(error);
                 },

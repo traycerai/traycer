@@ -1,4 +1,5 @@
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
+import type { StreamParamsProvider } from "@traycer-clients/shared/host-transport/i-stream-client";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -8,6 +9,7 @@ import {
 import {
   hostNotificationsSubscribeClientFrameSchema,
   type HostNotificationCloudEntryV28,
+  type HostNotificationsCopyDeltaFrameV19,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
   type HostNotificationsSubscribeClientFrame,
@@ -46,6 +48,7 @@ import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/tr
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 
 const reconnectEngine = createHostReconnectEngine();
+type CopyDeltaRow = HostNotificationsCopyDeltaFrameV19["rows"][number];
 
 const EMPTY_SUMMARY: HostNotificationsSummaryV110 = {
   unreadCount: 0,
@@ -75,14 +78,11 @@ function entry(
   };
 }
 
-function promptEntry(id: string): HostNotificationCloudEntryV28 {
+function promptEntry(id: string): CopyDeltaRow {
   return promptOccurrence(id, 10);
 }
 
-function promptOccurrence(
-  id: string,
-  updatedAt: number,
-): HostNotificationCloudEntryV28 {
+function promptOccurrence(id: string, updatedAt: number): CopyDeltaRow {
   return {
     id,
     updatedAt,
@@ -149,6 +149,7 @@ class MockStreamSession implements IStreamSession {
   private serverFrameHandler: ServerFrameHandler | null = null;
   private statusChangeHandler: StatusChangeHandler | null = null;
   readonly clientFrames: HostNotificationsSubscribeClientFrame[] = [];
+  negotiatedVersion: SchemaVersion | null = null;
   closed = false;
   requestReconnectCount = 0;
 
@@ -168,7 +169,7 @@ class MockStreamSession implements IStreamSession {
 
   /** Never negotiates: this fake exercises no version-dependent path. */
   getNegotiatedSchemaVersion(): SchemaVersion | null {
-    return null;
+    return this.negotiatedVersion;
   }
 
   hasSentOpenRequest(): boolean {
@@ -222,8 +223,11 @@ class MockStreamSession implements IStreamSession {
 class MockWsStreamClient extends WsStreamClient<HostStreamRpcRegistry> {
   session = new MockStreamSession();
   readonly sessions: MockStreamSession[] = [];
+  readonly subscribedVersions: Array<SchemaVersion | null> = [];
+  readonly parameterProviders: Array<() => unknown> = [];
   subscribeCount = 0;
   lastSubscribeParams: unknown = null;
+  negotiatedVersion: SchemaVersion | null = null;
 
   constructor() {
     super({
@@ -253,16 +257,63 @@ class MockWsStreamClient extends WsStreamClient<HostStreamRpcRegistry> {
     });
   }
 
+  override getMethodSchemaVersion<
+    Method extends keyof HostStreamRpcRegistry & string,
+  >(_method: Method): SchemaVersion | null {
+    return this.negotiatedVersion;
+  }
+
   override subscribe<Method extends keyof HostStreamRpcRegistry & string>(
+    method: Method,
+    params: ParamsOf<HostStreamRpcRegistry, Method>,
+  ): IStreamSession {
+    return this.record(method, params, null);
+  }
+
+  private record<Method extends keyof HostStreamRpcRegistry & string>(
     _method: Method,
     params: ParamsOf<HostStreamRpcRegistry, Method>,
+    schemaVersion: SchemaVersion | null,
   ): IStreamSession {
     this.subscribeCount += 1;
     this.lastSubscribeParams = params;
+    this.subscribedVersions.push(schemaVersion);
     const session = new MockStreamSession();
+    session.negotiatedVersion = schemaVersion ?? this.negotiatedVersion;
     this.session = session;
     this.sessions.push(session);
     return session;
+  }
+
+  refreshParamsProvider(): void {
+    const provider = this.parameterProviders.at(-1);
+    if (provider === undefined) {
+      throw new Error("No stream params provider was subscribed");
+    }
+    this.lastSubscribeParams = provider();
+  }
+
+  // Overridden, not inherited: the real one would dial through the
+  // `webSocketFactory` guard above. Read as the host would at `@1.9`.
+  override subscribeWithParamsProvider<
+    Method extends keyof HostStreamRpcRegistry & string,
+  >(
+    method: Method,
+    paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
+  ): IStreamSession {
+    const provider = () => paramsProvider(null);
+    this.parameterProviders.push(provider);
+    return this.subscribe(method, provider());
+  }
+
+  override subscribeAtVersion<
+    Method extends keyof HostStreamRpcRegistry & string,
+  >(
+    method: Method,
+    schemaVersion: SchemaVersion,
+    params: ParamsOf<HostStreamRpcRegistry, Method>,
+  ): IStreamSession {
+    return this.record(method, params, schemaVersion);
   }
 }
 
@@ -885,6 +936,7 @@ describe("host notifications store", () => {
         onPresenceChanged: () => undefined,
         onStreamOpened,
         cloudLane: null,
+        role: { kind: "notificationHost", hostId: "host-a" },
       });
       client.session.emitOpen();
       return { client, close };
@@ -950,6 +1002,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     client.session.emitServerFrame({
@@ -977,6 +1030,204 @@ describe("host notifications store", () => {
     close();
   });
 
+  it("drops another origin's slice when its notification stream closes", () => {
+    const client = new MockWsStreamClient();
+    const close = openHostNotificationsStream(reconnectEngine, client, null, {
+      windowId: "window-origin-copy-delta",
+      now: () => 123,
+      displayChannelEmission: () => undefined,
+      onFeedFrame: () => undefined,
+      onPresenceChanged: () => undefined,
+      onStreamOpened: () => undefined,
+      cloudLane: null,
+      role: {
+        kind: "otherOrigin",
+        hostId: "host-b",
+        onNotServed: () => undefined,
+      },
+    });
+    client.session.emitServerFrame({
+      kind: "copyDelta",
+      hasBinaryPayload: false,
+      rows: [promptEntry("origin-row")],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 4,
+    });
+
+    expect(
+      useHostNotificationsStore.getState().otherOrigins["host-b"]?.byId,
+    ).toHaveProperty("origin-row");
+
+    close();
+
+    expect(
+      useHostNotificationsStore.getState().otherOrigins,
+    ).not.toHaveProperty("host-b");
+  });
+
+  it("does not report a copy lane from another origin to a 1.8 host", () => {
+    const client = new MockWsStreamClient();
+    client.negotiatedVersion = { major: 1, minor: 8 };
+    const sentFrames: StreamFrameEnvelope[] = [];
+    const close = openHostNotificationsStream(reconnectEngine, client, null, {
+      windowId: "window-origin-copy-delta-18",
+      now: () => 123,
+      displayChannelEmission: () => undefined,
+      onFeedFrame: () => undefined,
+      onPresenceChanged: () => undefined,
+      onStreamOpened: () => undefined,
+      cloudLane: {
+        serving: () => false,
+        copyVersion: () => 7,
+        subscribe: () => () => undefined,
+      },
+      role: {
+        kind: "otherOrigin",
+        hostId: "host-b",
+        onNotServed: () => undefined,
+      },
+    });
+    client.session.sendClientFrame = (envelope) => {
+      sentFrames.push(envelope);
+    };
+    client.session.emitOpen();
+
+    expect(
+      sentFrames.filter((frame) => frame.kind === "cloudLanePresence"),
+    ).toEqual([]);
+    expect(
+      useHostNotificationsStore.getState().otherOrigins["host-b"],
+    ).toBeUndefined();
+    close();
+  });
+
+  it("rejects a held mark-read success after host B's dropped slice is replaced", () => {
+    const firstRow = promptEntry("same-occurrence");
+    useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+      rows: [firstRow],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 7,
+    });
+    const staleEpoch =
+      useHostNotificationsStore.getState().otherOrigins["host-b"]?.epoch;
+    expect(staleEpoch).toBeDefined();
+
+    useHostNotificationsStore.getState().dropOrigin("host-b");
+    useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+      rows: [promptOccurrence("same-occurrence", 20)],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 7,
+    });
+    useHostNotificationsStore
+      .getState()
+      .markOriginReadLocally("host-b", ["same-occurrence"], 30, staleEpoch);
+
+    expect(
+      useHostNotificationsStore.getState().otherOrigins["host-b"]?.byId[
+        "same-occurrence"
+      ]?.readAt,
+    ).toBeNull();
+  });
+
+  it("opens another origin with its lane report in the pinned 1.9 request", () => {
+    const client = new MockWsStreamClient();
+    client.negotiatedVersion = { major: 1, minor: 9 };
+    const close = openHostNotificationsStream(reconnectEngine, client, null, {
+      windowId: "window-origin-open-report",
+      now: () => 123,
+      displayChannelEmission: () => undefined,
+      onFeedFrame: () => undefined,
+      onPresenceChanged: () => undefined,
+      onStreamOpened: () => undefined,
+      cloudLane: {
+        serving: () => false,
+        copyVersion: () => 7,
+        subscribe: () => () => undefined,
+      },
+      role: {
+        kind: "otherOrigin",
+        hostId: "host-b",
+        onNotServed: () => undefined,
+      },
+    });
+
+    expect(client.subscribedVersions).toEqual([{ major: 1, minor: 9 }]);
+    expect(client.lastSubscribeParams).toMatchObject({
+      cloudLanePresence: { serving: false, copyVersion: 7 },
+    });
+    close();
+  });
+
+  it("re-reads the notification host's lane report for each open declaration", () => {
+    const client = new MockWsStreamClient();
+    client.negotiatedVersion = { major: 1, minor: 9 };
+    let serving = false;
+    let copyVersion = 7;
+    const close = openHostNotificationsStream(reconnectEngine, client, null, {
+      windowId: "window-notification-open-report",
+      now: () => 123,
+      displayChannelEmission: () => undefined,
+      onFeedFrame: () => undefined,
+      onPresenceChanged: () => undefined,
+      onStreamOpened: () => undefined,
+      cloudLane: {
+        serving: () => serving,
+        copyVersion: () => copyVersion,
+        subscribe: () => () => undefined,
+      },
+      role: { kind: "notificationHost", hostId: "host-a" },
+    });
+
+    expect(client.lastSubscribeParams).toMatchObject({
+      cloudLanePresence: { serving: false, copyVersion: 7 },
+    });
+    expect(client.parameterProviders).toHaveLength(1);
+
+    serving = true;
+    copyVersion = 8;
+    client.refreshParamsProvider();
+
+    expect(client.lastSubscribeParams).toMatchObject({
+      cloudLanePresence: { serving: true, copyVersion: 8 },
+    });
+    close();
+  });
+
+  it("keeps an older notification host's snapshot rows when its stream closes", () => {
+    const client = new MockWsStreamClient();
+    client.negotiatedVersion = { major: 1, minor: 8 };
+    const close = openHostNotificationsStream(reconnectEngine, client, null, {
+      windowId: "window-notification-snapshot-only",
+      now: () => 123,
+      displayChannelEmission: () => undefined,
+      onFeedFrame: () => undefined,
+      onPresenceChanged: () => undefined,
+      onStreamOpened: () => undefined,
+      cloudLane: {
+        serving: () => false,
+        copyVersion: () => 7,
+        subscribe: () => () => undefined,
+      },
+      role: { kind: "notificationHost", hostId: "host-a" },
+    });
+    client.session.emitServerFrame({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      attention: { entries: [promptEntry("snapshot-row")], nextCursor: null },
+      recent: { entries: [promptEntry("snapshot-row")], nextCursor: null },
+      summary: { unreadCount: 1, attentionCount: 1 },
+    });
+    client.session.emitClosed(null);
+
+    expect(useHostNotificationsStore.getState().byId).toHaveProperty(
+      "snapshot-row",
+    );
+    close();
+  });
+
   it("marks summary unknown and requests session reconnect after a malformed server frame", () => {
     const client = new MockWsStreamClient();
     applySimpleSnapshot({
@@ -993,12 +1244,15 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     expect(client.subscribeCount).toBe(1);
     expect(client.lastSubscribeParams).toEqual({
       initialAttentionLimit: 50,
       initialRecentLimit: 50,
+      // No lane to report: the host decides by its own relay.
+      cloudLanePresence: null,
     });
     expect(client.sessions[0]?.closed).toBe(false);
     expect(client.sessions[0]?.requestReconnectCount).toBe(0);
@@ -1032,6 +1286,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
     client.session.emitServerFrame({
       kind: "snapshot",
@@ -1479,6 +1734,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     // Notification frames are text-only; a non-null binary companion is the
@@ -1602,6 +1858,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     client.session.emitServerFrame({
@@ -1644,6 +1901,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     client.session.emitServerFrame({
@@ -1687,6 +1945,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     client.session.emitServerFrame({
@@ -1717,6 +1976,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     client.session.emitServerFrame({
@@ -1773,6 +2033,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     client.session.emitServerFrame({
@@ -1811,6 +2072,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     client.session.emitServerFrame({
@@ -1841,6 +2103,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
 
     expect(client.session.clientFrames).toHaveLength(0);
@@ -1877,6 +2140,7 @@ describe("host notifications store", () => {
         onPresenceChanged: () => undefined,
         onStreamOpened: () => undefined,
         cloudLane: null,
+        role: { kind: "notificationHost", hostId: "host-a" },
       });
 
       client.session.emitOpen();
@@ -1913,6 +2177,7 @@ describe("host notifications store", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
     try {
       client.session.emitOpen();
@@ -1959,6 +2224,7 @@ describe("host notifications store", () => {
       },
       onStreamOpened: () => undefined,
       cloudLane: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
     try {
       // No open ack ever arrives: the transport send is impossible, but the
@@ -1988,6 +2254,7 @@ describe("host notifications store", () => {
         onPresenceChanged: () => undefined,
         onStreamOpened: () => undefined,
         cloudLane: null,
+        role: { kind: "notificationHost", hostId: "host-a" },
       });
       expect(client.subscribeCount).toBe(1);
       client.session.emitOpen();
@@ -2021,6 +2288,64 @@ describe("host notifications store", () => {
     }
   });
 
+  it.each([
+    { code: "STREAM_METHOD_NOT_FOUND", subscribes: 1, notServed: 1 },
+    // The control: the same role still reopens a close a reopen can fix.
+    { code: "INTERNAL", subscribes: 2, notServed: 0 },
+  ])(
+    "another origin's stream closed with $code subscribes $subscribes time(s)",
+    ({ code, subscribes, notServed }) => {
+      vi.useFakeTimers();
+      try {
+        const client = new MockWsStreamClient();
+        client.negotiatedVersion = { major: 1, minor: 9 };
+        let notServedCalls = 0;
+        const close = openHostNotificationsStream(
+          reconnectEngine,
+          client,
+          null,
+          {
+            windowId: "window-origin-not-served",
+            now: () => 456,
+            displayChannelEmission: () => undefined,
+            onFeedFrame: () => undefined,
+            onPresenceChanged: () => undefined,
+            onStreamOpened: () => undefined,
+            cloudLane: null,
+            role: {
+              kind: "otherOrigin",
+              hostId: "host-b",
+              onNotServed: () => {
+                notServedCalls += 1;
+              },
+            },
+          },
+        );
+        expect(client.subscribeCount).toBe(1);
+        client.session.emitOpen();
+
+        client.session.emitClosed({
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code,
+            reason: "host closed the stream",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        });
+        vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS);
+        vi.advanceTimersByTime(2 * HOST_STREAM_REOPEN_MAX_BACKOFF_MS);
+
+        expect(client.subscribeCount).toBe(subscribes);
+        expect(notServedCalls).toBe(notServed);
+        close();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("re-sends presence and re-notifies the consumer when a replacement session opens", () => {
     vi.useFakeTimers();
     try {
@@ -2036,6 +2361,7 @@ describe("host notifications store", () => {
         },
         onStreamOpened: () => undefined,
         cloudLane: null,
+        role: { kind: "notificationHost", hostId: "host-a" },
       });
       const firstSession = client.session;
       firstSession.emitOpen();
@@ -2088,6 +2414,7 @@ describe("host notifications store", () => {
         onPresenceChanged: () => undefined,
         onStreamOpened: () => undefined,
         cloudLane: null,
+        role: { kind: "notificationHost", hostId: "host-a" },
       });
       const terminalClose = (): void => {
         client.session.emitClosed({
@@ -2183,6 +2510,7 @@ describe("host notifications store", () => {
             onPresenceChanged: () => undefined,
             onStreamOpened: () => undefined,
             cloudLane: null,
+            role: { kind: "notificationHost", hostId: "host-a" },
           },
         );
         client.session.emitClosed(reason);
@@ -2207,6 +2535,7 @@ describe("host notifications store", () => {
         onPresenceChanged: () => undefined,
         onStreamOpened: () => undefined,
         cloudLane: null,
+        role: { kind: "notificationHost", hostId: "host-a" },
       });
       client.session.emitClosed({
         kind: "fatalError",
@@ -2328,6 +2657,7 @@ describe("openHostNotificationsStream cloud lane presence", () => {
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
       cloudLane,
+      role: { kind: "notificationHost", hostId: "host-a" },
     });
   }
 

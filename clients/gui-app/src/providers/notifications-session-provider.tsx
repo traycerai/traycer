@@ -118,6 +118,7 @@ import { occurrenceKeyForNotification } from "@/lib/notifications/notification-o
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
 import { installNotificationChimeAudioWarmup } from "@/lib/notifications/notification-chime";
 import { usePoolTierStreamClient } from "@/hooks/host/use-pool-tier";
+import { OtherOriginCopyDeltaStreams } from "@/providers/other-origin-copy-delta-streams";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   useViewReplicaPaintWithGeneration,
@@ -1488,6 +1489,7 @@ function NotificationsSessionBody(
               onPresenceChanged(frame, streamHostId),
             onStreamOpened: onHostStreamOpened,
             cloudLane: notificationCloudLane(),
+            role: { kind: "notificationHost", hostId: streamHostId },
           },
         );
       }
@@ -1756,6 +1758,16 @@ function NotificationsSessionBody(
 
   return (
     <NotificationConsumptionContext.Provider value={consumeFocusedEntity}>
+      {/* Every other reachable host's copy delta while the cloud lane does
+          not serve, under the account it opens as. */}
+      {notificationFeedMode === "cloud" &&
+      admitsLocalPlane(status) &&
+      userId !== null ? (
+        <OtherOriginCopyDeltaStreams
+          key={userId}
+          servingHostId={servingHostId}
+        />
+      ) : null}
       {props.children}
     </NotificationConsumptionContext.Provider>
   );

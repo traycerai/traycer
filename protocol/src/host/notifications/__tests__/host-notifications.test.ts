@@ -5,7 +5,6 @@ import {
 } from "@traycer/protocol/host/registry";
 import {
   HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP,
-  HOST_NOTIFICATIONS_INDICATOR_COPY_DELTA_MINOR,
   hostNotificationsClearAll,
   hostNotificationEntrySchema,
   hostNotificationsGetConfig,
@@ -13,7 +12,6 @@ import {
   hostNotificationsIndicatorStateUpgradeV10ToV11,
   hostNotificationsIndicatorStateV10,
   hostNotificationsIndicatorStateV11,
-  hostNotificationsIndicatorStateV12,
   hostNotificationsListV10,
   hostNotificationsListV20,
   hostNotificationsListRequestSchema,
@@ -472,9 +470,8 @@ describe("host.notifications.indicatorState", () => {
       hostNotificationsIndicatorState.requestSchema.parse({
         epicIds: ["epic-1"],
         chatIds: ["chat-1"],
-        copyVersion: null,
       }),
-    ).toEqual({ epicIds: ["epic-1"], chatIds: ["chat-1"], copyVersion: null });
+    ).toEqual({ epicIds: ["epic-1"], chatIds: ["chat-1"] });
     expect(
       hostNotificationsIndicatorState.requestSchema.safeParse({
         epicIds: Array.from(
@@ -482,7 +479,6 @@ describe("host.notifications.indicatorState", () => {
           (_, i) => `epic-${i}`,
         ),
         chatIds: [],
-        copyVersion: null,
       }).success,
     ).toBe(false);
   });
@@ -499,7 +495,6 @@ describe("host.notifications.indicatorState", () => {
         },
         chats: {},
         complete: true,
-        copyDelta: null,
       }).success,
     ).toBe(false);
   });
@@ -557,6 +552,7 @@ describe("host.notifications.indicatorState", () => {
 
   it("carries each entity's unread count and the answer's completeness at @1.2, and an @1.1 peer's parse drops both", () => {
     const line = hostRpcRegistry["host.notifications.indicatorState"][1];
+    expect(line.latestMinor).toBe(2);
     const response = {
       epics: { "epic-1": counted },
       chats: {},
@@ -619,74 +615,6 @@ describe("host.notifications.indicatorState", () => {
         complete: false,
       }),
     ).toEqual({ epics: {}, chats: {}, complete: false });
-  });
-
-  const delta = {
-    rows: [],
-    patches: [{ entryId: "entry-1", readAt: 5, resolvedAt: null }],
-    hiddenIds: ["entry-2"],
-    copyVersion: 41,
-  };
-
-  it("carries the request's copyVersion and the answer's copyDelta at @1.3, and an @1.2 peer's parse drops both", () => {
-    const line = hostRpcRegistry["host.notifications.indicatorState"][1];
-    expect(line.latestMinor).toBe(
-      HOST_NOTIFICATIONS_INDICATOR_COPY_DELTA_MINOR,
-    );
-    const request = { epicIds: [], chatIds: ["chat-1"], copyVersion: 41 };
-    const response = {
-      epics: {},
-      chats: { "chat-1": counted },
-      complete: true,
-      copyDelta: delta,
-    };
-
-    expect(line.versions[3].contract.requestSchema.parse(request)).toEqual(
-      request,
-    );
-    expect(line.versions[3].contract.responseSchema.parse(response)).toEqual(
-      response,
-    );
-    expect(line.versions[2].contract.requestSchema.parse(request)).toEqual({
-      epicIds: [],
-      chatIds: ["chat-1"],
-    });
-    expect(line.versions[2].contract.responseSchema.parse(response)).toEqual({
-      epics: {},
-      chats: { "chat-1": counted },
-      complete: true,
-    });
-  });
-
-  it("refuses an @1.3 exchange that leaves out copyVersion or copyDelta, and bridges an @1.2 peer to neither", () => {
-    const line = hostRpcRegistry["host.notifications.indicatorState"][1];
-
-    expect(
-      line.versions[3].contract.requestSchema.safeParse({
-        epicIds: [],
-        chatIds: [],
-      }).success,
-    ).toBe(false);
-    expect(
-      line.versions[3].contract.responseSchema.safeParse({
-        epics: {},
-        chats: {},
-        complete: true,
-      }).success,
-    ).toBe(false);
-    expect(
-      line.versions[3].upgradeFromPreviousVersion.upgradeRequest({
-        epicIds: ["epic-1"],
-        chatIds: [],
-      }),
-    ).toEqual({ epicIds: ["epic-1"], chatIds: [], copyVersion: null });
-    expect(
-      line.versions[3].upgradeFromPreviousVersion.upgradeResponse({
-        epics: {},
-        chats: {},
-        complete: false,
-      }),
-    ).toEqual({ epics: {}, chats: {}, complete: false, copyDelta: null });
   });
 });
 
@@ -1288,10 +1216,6 @@ describe("host.notifications registry membership", () => {
     ).toBe(hostNotificationsIndicatorStateV11);
     expect(
       hostRpcRegistry["host.notifications.indicatorState"][1].versions[2]
-        .contract,
-    ).toBe(hostNotificationsIndicatorStateV12);
-    expect(
-      hostRpcRegistry["host.notifications.indicatorState"][1].versions[3]
         .contract,
     ).toBe(hostNotificationsIndicatorState);
   });

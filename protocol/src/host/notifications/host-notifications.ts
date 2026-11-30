@@ -805,8 +805,7 @@ export type HostNotificationsSurface =
   | { readonly method: "host.notifications.list" }
   | { readonly method: "host.notifications.feed.subscribe" }
   | { readonly method: "host.notifications.subscribe" }
-  | { readonly method: "host.notifications.cloudFeed.subscribe" }
-  | { readonly method: "host.notifications.indicatorState" };
+  | { readonly method: "host.notifications.cloudFeed.subscribe" };
 
 /**
  * Enumerated per SUPPORTED major, never `major > N`.
@@ -873,13 +872,6 @@ export function visibleHostNotificationKinds(
           : RELEASED_HOST_NOTIFICATION_KINDS;
       }
       return RELEASED_HOST_NOTIFICATION_KINDS;
-    // Rows first ride the answer at `@1.3` (`copyDelta.rows`), on the
-    // `feed.subscribe@1.9` entry union; earlier minors carry none.
-    case "host.notifications.indicatorState":
-      if (schemaVersion.major === 1 && schemaVersion.minor >= 3) {
-        return V27_HOST_NOTIFICATION_KINDS;
-      }
-      return RELEASED_HOST_NOTIFICATION_KINDS;
   }
 }
 
@@ -906,7 +898,6 @@ export function streamCarriesChannelEmissionFrame(
       return schemaVersion.major === 1 && schemaVersion.minor === 0;
     // Unary: no frames at all.
     case "host.notifications.list":
-    case "host.notifications.indicatorState":
       return false;
     // Snapshot/partitionSnapshot/connectionState/pong only, on every installed
     // minor (`@1.0` to `@1.4`).
@@ -1021,15 +1012,12 @@ export type HostNotificationsSummary = z.infer<
 >;
 
 /** One severity's share of a feed summary's two totals. */
-export const hostNotificationSeverityCountsSchema = lazySchema(() =>
+const hostNotificationSeverityCountsSchema = lazySchema(() =>
   z.object({
     unread: z.number().int().nonnegative(),
     attention: z.number().int().nonnegative(),
   }),
 );
-export type HostNotificationSeverityCounts = z.infer<
-  typeof hostNotificationSeverityCountsSchema
->;
 
 /**
  * Feed `@1.10` summary: the totals plus `bySeverity`, the same two counts
@@ -2207,6 +2195,39 @@ export type HostNotificationsSubscribeClientFrameV19 = z.infer<
   typeof hostNotificationsSubscribeClientFrameSchemaV19
 >;
 
+/**
+ * A `@1.9` stream's cloud-lane report, as its open request carries it: the
+ * fields of the `cloudLanePresence` client frame.
+ */
+export const hostNotificationsCloudLanePresenceSchemaV19 = lazySchema(() =>
+  z.object({
+    serving: z.boolean().nullable(),
+    copyVersion: hostNotificationsCopyVersionSchema.nullable(),
+  }),
+);
+export type HostNotificationsCloudLanePresenceV19 = z.infer<
+  typeof hostNotificationsCloudLanePresenceSchemaV19
+>;
+
+/**
+ * `host.notifications.feed.subscribe@1.9`'s open request: the earlier one,
+ * plus the client's cloud-lane report as it stands at open
+ * (`cloudLanePresence`, `null` when it has none to make). The host takes it
+ * before the stream joins the person's lane answer, so a delta reader is one
+ * from its first moment rather than from its first frame; the client still
+ * sends the frame whenever its report changes.
+ */
+export const hostNotificationsSubscribeOpenRequestSchemaV19 = lazySchema(() =>
+  z.object({
+    initialAttentionLimit: z.number().int().min(1).max(500),
+    initialRecentLimit: z.number().int().min(1).max(500),
+    cloudLanePresence: hostNotificationsCloudLanePresenceSchemaV19.nullable(),
+  }),
+);
+export type HostNotificationsSubscribeOpenRequestV19 = z.infer<
+  typeof hostNotificationsSubscribeOpenRequestSchemaV19
+>;
+
 /** Marker news for a row the reader's copy may hold. `entryId` is the cloud
  * entry id, the copy's `entryId`. */
 const hostNotificationsCopyDeltaPatchSchemaV19 = lazySchema(() =>
@@ -2230,31 +2251,18 @@ const hostNotificationsCopyDeltaPatchSchemaV19 = lazySchema(() =>
  * `hiddenIds` and `patches[].entryId` are cloud entry ids (the copy's
  * `entryId`), not local wire ids.
  *
- * One body on two wires: the `copyDelta` frame of `feed.subscribe@1.9`, sent
- * whole on every change, and the `copyDelta` of an `indicatorState@1.3`
- * answer.
+ * Sent as the `copyDelta` frame of `feed.subscribe@1.9`, whole on every
+ * change, by every host the reader opens that stream to: each host's frame
+ * speaks for its own origin's rows.
  */
-const hostNotificationsCopyDeltaFields = () => ({
-  rows: z.array(hostNotificationEntrySchemaV27),
-  patches: z.array(hostNotificationsCopyDeltaPatchSchemaV19),
-  hiddenIds: nonDuplicateIdArraySchema(0),
-  copyVersion: hostNotificationsCopyVersionSchema,
-});
-
-export const hostNotificationsCopyDeltaSchemaV19 = lazySchema(() =>
-  z.object(hostNotificationsCopyDeltaFields()),
-);
-export type HostNotificationsCopyDeltaV19 = z.infer<
-  typeof hostNotificationsCopyDeltaSchemaV19
->;
-
-/** The copy delta as a `feed.subscribe@1.9` frame, sent whole on every
- * change. */
 export const hostNotificationsCopyDeltaFrameSchemaV19 = lazySchema(() =>
   z.object({
     kind: z.literal("copyDelta"),
     ...textFrameFields,
-    ...hostNotificationsCopyDeltaFields(),
+    rows: z.array(hostNotificationEntrySchemaV27),
+    patches: z.array(hostNotificationsCopyDeltaPatchSchemaV19),
+    hiddenIds: nonDuplicateIdArraySchema(0),
+    copyVersion: hostNotificationsCopyVersionSchema,
   }),
 );
 export type HostNotificationsCopyDeltaFrameV19 = z.infer<
@@ -2462,43 +2470,6 @@ export const hostNotificationsIndicatorStateResponseSchema = lazySchema(() =>
 );
 export type HostNotificationsIndicatorStateResponse = z.infer<
   typeof hostNotificationsIndicatorStateResponseSchema
->;
-
-/**
- * The first `host.notifications.indicatorState` minor that carries
- * `copyVersion` and `copyDelta`. Read this rather than restating the number.
- */
-export const HOST_NOTIFICATIONS_INDICATOR_COPY_DELTA_MINOR = 3;
-
-/**
- * `@1.3` request: `@1.1`'s, plus `copyVersion`, the feed version of the cloud
- * copy the client shows. A client sends a number only while its own cloud lane
- * does not serve it; otherwise `null`, and the answer is as at `@1.2`.
- */
-export const hostNotificationsIndicatorStateRequestSchemaV13 = lazySchema(() =>
-  hostNotificationsIndicatorStateRequestSchemaV11.extend({
-    copyVersion: hostNotificationsCopyVersionSchema.nullable(),
-  }),
-);
-export type HostNotificationsIndicatorStateRequestV13 = z.infer<
-  typeof hostNotificationsIndicatorStateRequestSchemaV13
->;
-
-/**
- * `@1.3` response: `@1.2`'s, plus `copyDelta`, non-null exactly when the
- * request carried a `copyVersion`. It is this host's origin rows that may
- * differ from that copy (the `feed.subscribe@1.9` body), for the coalesce keys
- * whose rows the request names: `epic_id` among `epicIds` or `chat_id` among
- * `chatIds`, the rows the flags are computed over. The host computes it
- * whatever its own cloud lane says: the stale side is the reader's copy.
- */
-export const hostNotificationsIndicatorStateResponseSchemaV13 = lazySchema(() =>
-  hostNotificationsIndicatorStateResponseSchema.extend({
-    copyDelta: hostNotificationsCopyDeltaSchemaV19.nullable(),
-  }),
-);
-export type HostNotificationsIndicatorStateResponseV13 = z.infer<
-  typeof hostNotificationsIndicatorStateResponseSchemaV13
 >;
 
 export const hostNotificationsChannelMatrixSchema = lazySchema(() =>
@@ -3796,15 +3767,16 @@ export const hostNotificationsFeedSubscribeV18 = defineStreamRpcContract({
   clientFrameSchema: hostNotificationsSubscribeClientFrameSchemaV15,
 });
 
-/** Additive minor: `@1.8`'s open request and server frames, plus the
- * `copyDelta` server frame; `cloudLanePresence` carries `copyVersion`, the feed
- * version of the reader's cloud copy. While that reader's lane does not serve,
- * a host serves it the rows that may differ from that copy instead of the
- * complete projection. A frame kind cannot join `@1.8`, on staging. */
+/** Additive minor: `@1.8`'s server frames, plus the `copyDelta` server frame;
+ * `cloudLanePresence` carries `copyVersion`, the feed version of the reader's
+ * cloud copy, and the open request carries the report as it stands at open.
+ * While that reader's lane does not serve, a host serves it the rows that may
+ * differ from that copy instead of the complete projection. A frame kind
+ * cannot join `@1.8`, on staging. */
 export const hostNotificationsFeedSubscribeV19 = defineStreamRpcContract({
   method: "host.notifications.feed.subscribe",
   schemaVersion: { major: 1, minor: 9 } as const,
-  openRequestSchema: hostNotificationsSubscribeOpenRequestSchema,
+  openRequestSchema: hostNotificationsSubscribeOpenRequestSchemaV19,
   serverFrameSchema: hostNotificationsSubscribeServerFrameSchemaV19,
   clientFrameSchema: hostNotificationsSubscribeClientFrameSchemaV19,
 });
@@ -3814,7 +3786,7 @@ export const hostNotificationsFeedSubscribeV19 = defineStreamRpcContract({
 export const hostNotificationsFeedSubscribeV110 = defineStreamRpcContract({
   method: "host.notifications.feed.subscribe",
   schemaVersion: { major: 1, minor: 10 } as const,
-  openRequestSchema: hostNotificationsSubscribeOpenRequestSchema,
+  openRequestSchema: hostNotificationsSubscribeOpenRequestSchemaV19,
   serverFrameSchema: hostNotificationsSubscribeServerFrameSchemaV110,
   clientFrameSchema: hostNotificationsSubscribeClientFrameSchemaV19,
 });
@@ -3865,14 +3837,6 @@ export const hostNotificationsIndicatorStateV12 = defineRpcContract({
   responseSchema: hostNotificationsIndicatorStateResponseSchema,
 });
 
-/** `@1.3` adds the request's `copyVersion` and the answer's `copyDelta`. */
-export const hostNotificationsIndicatorStateV13 = defineRpcContract({
-  method: "host.notifications.indicatorState",
-  schemaVersion: { major: 1, minor: 3 } as const,
-  requestSchema: hostNotificationsIndicatorStateRequestSchemaV13,
-  responseSchema: hostNotificationsIndicatorStateResponseSchemaV13,
-});
-
 /**
  * The bare name is the LATEST, which is the convention the rest of this file
  * and the incoming mainline both use. Kept as an alias rather than another
@@ -3881,7 +3845,7 @@ export const hostNotificationsIndicatorStateV13 = defineRpcContract({
  * registry's `typeof` entries would then disagree about which is canonical.
  */
 export const hostNotificationsIndicatorState =
-  hostNotificationsIndicatorStateV13;
+  hostNotificationsIndicatorStateV12;
 
 /**
  * A v1.0 peer predates fork indicators. Default the new pending-class flag to
@@ -3951,21 +3915,6 @@ function addUnknownUnreadCount(
     ]),
   );
 }
-
-/**
- * A v1.2 caller reports no copy, so it is answered as at `@1.2`; a v1.2 host
- * computed no delta, so its answer carries none and the client keeps the
- * `@1.2` fold.
- */
-export const hostNotificationsIndicatorStateUpgradeV12ToV13 = defineUpgradePath<
-  typeof hostNotificationsIndicatorStateV12,
-  typeof hostNotificationsIndicatorStateV13
->({
-  from: hostNotificationsIndicatorStateV12.schemaVersion,
-  to: hostNotificationsIndicatorStateV13.schemaVersion,
-  upgradeRequest: (request) => ({ ...request, copyVersion: null }),
-  upgradeResponse: (response) => ({ ...response, copyDelta: null }),
-});
 
 /**
  * `host.notificationHooks.*@1.0` - status, test, and whole-file save surface

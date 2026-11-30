@@ -1,12 +1,5 @@
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import {
-  act,
-  cleanup,
-  render,
-  renderHook,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -44,26 +37,6 @@ import {
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import { assistantRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
-import { claudeChatSessionAnchorSchema } from "@traycer/protocol/persistence/epic/senders";
-import {
-  chatAccountWaitSchema,
-  type LastFailedAttempt,
-} from "@traycer/protocol/host/agent/gui/subscribe";
-import {
-  providersListResponseSchema,
-  type ProvidersListResponse,
-} from "@traycer/protocol/host/provider-schemas";
-import { AccountWaitSurface } from "@/components/chat/fallback/account-wait-card";
-import { useChatAccountWait } from "@/components/chat/fallback/use-chat-account-wait";
-import { ChatComposerBannerPortalProvider } from "@/components/chat/composer/chat-composer-banner-portal";
-import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
-import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
-import {
-  pinProfile,
-  providerState,
-  removedEntry,
-} from "@/components/providers/__tests__/profile-pin-fixtures";
 import type {
   ChatSessionState,
   ChatStreamClientHandle,
@@ -369,56 +342,6 @@ function wrapper(props: { readonly children: ReactNode }): ReactNode {
 }
 
 const LOCAL_HOST_ID = "chat-registry-local-host";
-const ACCOUNT_WAIT_CHAT_ID = "chat-account-wait-removed-source";
-const ACCOUNT_WAIT_SOURCE = {
-  providerId: "claude-code",
-  profileId: "removed-source",
-};
-const ACCOUNT_WAIT_REMOVED = chatAccountWaitSchema.parse({
-  reason: "removed",
-  source: ACCOUNT_WAIT_SOURCE,
-});
-const ACCOUNT_WAIT_LIST: ProvidersListResponse =
-  providersListResponseSchema.parse({
-    providers: [
-      providerState({
-        providerId: "claude-code",
-        authStatus: "authenticated",
-        profiles: [
-          pinProfile({
-            profileId: "destination-profile",
-            label: "Destination profile",
-            kind: "managed",
-            enabled: true,
-            authStatus: "authenticated",
-            aliases: [],
-            personNotice: null,
-            terminalOnThisComputer: false,
-            otherNames: [],
-          }),
-        ],
-      }),
-    ],
-    native: null,
-    removedProfiles: [
-      removedEntry({
-        providerId: "claude-code",
-        profileId: ACCOUNT_WAIT_SOURCE.profileId,
-        aliases: ["legacy-source-alias"],
-      }),
-    ],
-    offersSignIns: true,
-  });
-const ACCOUNT_WAIT_FAILURE: LastFailedAttempt = {
-  userMessageId: "user-account-wait",
-  turnId: "turn-account-wait",
-  failure: { reason: "rate_limit" },
-  eligibleRungs: ["retry"],
-  waitDisposition: "no_verified_reset",
-  switchDisposition: "unknown",
-  failedTuple: null,
-};
-
 /**
  * This machine's host as the directory lists it: dialable at `websocketUrl`,
  * or, with a null URL, the booting twin `HostDirectoryService.snapshot()`
@@ -436,35 +359,6 @@ function localEntry(
     version,
     transportDialability: websocketUrl === null ? "not-dialable" : "dialable",
   };
-}
-
-function RegisteredAccountWaitScene(props: {
-  readonly chatId: string;
-  readonly toolbarStore: ComposerToolbarStore;
-  readonly providersList: ProvidersListResponse;
-}): ReactNode {
-  const wait = useChatAccountWait({
-    fallbackCardVisible: false,
-    providersList: props.providersList,
-    epicId: "epic-1",
-    chatId: props.chatId,
-    hostId: LOCAL_HOST_ID,
-  });
-  return (
-    <ChatComposerBannerPortalProvider hidden={false}>
-      <AccountWaitSurface
-        epicId="epic-1"
-        chatId={props.chatId}
-        providersList={props.providersList}
-        wait={wait}
-        hostId={LOCAL_HOST_ID}
-        toolbarStore={props.toolbarStore}
-        canAct
-      >
-        {null}
-      </AccountWaitSurface>
-    </ChatComposerBannerPortalProvider>
-  );
 }
 
 /** Publishes one host's lease the way the selection bridge does. */
@@ -972,47 +866,6 @@ describe("useChatSessionHandle through a local host restart (G1)", () => {
   const FIRST_URL = "ws://127.0.0.1:55300/rpc";
   const RESPAWN_URL = "ws://127.0.0.1:61234/rpc";
 
-  async function openRegisteredAccountWaitSession() {
-    signIn();
-    openTransportRef.fn = createTrackedOpenTransport().openTransport;
-    globalClientRef.value = buildGlobalClient();
-    hostEntryRef.value = localEntry(FIRST_URL, "2.0.0");
-    const { result } = renderHook(
-      () => useChatSessionHandle(ACCOUNT_WAIT_CHAT_ID, LOCAL_HOST_ID, true),
-      { wrapper },
-    );
-    await waitFor(() => {
-      expect(result.current).not.toBeNull();
-    });
-    const handle = result.current;
-    if (handle === null) throw new Error("expected a registered chat handle");
-    return handle;
-  }
-
-  function accountWaitToolbarStore() {
-    return createComposerToolbarStore({
-      purpose: "run",
-      reasoningFallback: "model-default",
-      seedKey: "account-wait-registered-session",
-      values: {
-        ultracode: false,
-        permission: "supervised",
-        selection: {
-          harnessId: "claude",
-          modelSlug: "claude-sonnet-4",
-          profileId: "destination-profile",
-        },
-        reasoning: "high",
-        serviceTier: "",
-      },
-      onSettingsChange: () => undefined,
-      tuiOnly: false,
-      chatLineCarriesAutoMode: null,
-      ultracodeCarried: false,
-      hostId: LOCAL_HOST_ID,
-    });
-  }
-
   it.each([
     ["the websocket URL", localEntry(RESPAWN_URL, "2.0.0")],
     ["the host version", localEntry(FIRST_URL, "2.1.0")],
@@ -1076,92 +929,6 @@ describe("useChatSessionHandle through a local host restart (G1)", () => {
     expect(result.current).toBe(liveHandle);
     expect(tracked.records()).toHaveLength(1);
     expect(tracked.records()[0].closeCount).toBe(0);
-  });
-
-  it("uses the failed turn's registered removed-profile snapshot to name the account wait card", async () => {
-    const handle = await openRegisteredAccountWaitSession();
-    const anchor = claudeChatSessionAnchorSchema.parse({
-      harnessId: "claude",
-      hostId: LOCAL_HOST_ID,
-      sessionId: "account-wait-session",
-      sessionWorkspaceSnapshot: {
-        workspaceKind: "session-snapshot",
-        primaryWorkspace: "/repo",
-        secondaryWorkspaces: [],
-      },
-      claudeMessageUuid: "account-wait-message",
-      createdAt: 1,
-      profileId: "legacy-source-alias",
-      labelSnapshot: "Source profile",
-      accountUuid: null,
-      accentColor: null,
-      turnTailUuid: null,
-      coveredUntilMessageId: null,
-    });
-    act(() => {
-      handle.store.setState({
-        accountWait: ACCOUNT_WAIT_REMOVED,
-        lastFailedAttempt: ACCOUNT_WAIT_FAILURE,
-        transcriptRowContext: {
-          [assistantRowId(ACCOUNT_WAIT_FAILURE.turnId)]: {
-            sessionAnchor: anchor,
-          },
-        },
-      });
-    });
-
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
-      },
-    });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RegisteredAccountWaitScene
-          chatId={ACCOUNT_WAIT_CHAT_ID}
-          toolbarStore={accountWaitToolbarStore()}
-          providersList={ACCOUNT_WAIT_LIST}
-        />
-      </QueryClientProvider>,
-    );
-
-    expect(await screen.findByText("Source profile")).toBeTruthy();
-    expect(screen.getByText("Was removed")).toBeTruthy();
-  });
-
-  it("shows only Was removed and Use another profile when the registered session has no name snapshot", async () => {
-    const handle = await openRegisteredAccountWaitSession();
-    act(() => {
-      handle.store.setState({
-        accountWait: ACCOUNT_WAIT_REMOVED,
-        lastFailedAttempt: undefined,
-        transcriptRowContext: {},
-      });
-    });
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
-      },
-    });
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RegisteredAccountWaitScene
-          chatId={ACCOUNT_WAIT_CHAT_ID}
-          toolbarStore={accountWaitToolbarStore()}
-          providersList={ACCOUNT_WAIT_LIST}
-        />
-      </QueryClientProvider>,
-    );
-
-    expect(await screen.findByText("Was removed")).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Use another profile" }),
-    ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
-    expect(screen.queryByText("removed-source")).toBeNull();
-    expect(screen.queryByText("legacy-source-alias")).toBeNull();
   });
 
   const losses: ReadonlyArray<

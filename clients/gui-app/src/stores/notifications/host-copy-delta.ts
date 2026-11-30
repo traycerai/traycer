@@ -18,6 +18,7 @@ import {
   useHostNotificationsStore,
   type HostNotificationFeedEntry,
   type HostNotificationsCopyDelta,
+  type HostOriginSlice,
 } from "@/stores/notifications/host-notifications-store";
 
 /**
@@ -39,9 +40,14 @@ import {
  * hold is ignored: a patch never adds a row. Entries carry no `clearedAt`, so
  * a clear always arrives as a hide.
  *
- * The functions here take whatever copy rows and delta they are given - the
- * whole feed, or one origin's rows for one entity scope - and read no store.
- * The hooks at the bottom bind them to the notification host's feed stream.
+ * Every host this client opens `feed.subscribe@1.9` to sends the delta for
+ * its own origin: the notification host on its feed stream, and, while this
+ * client's cloud lane does not serve, every other reachable host on a stream
+ * opened for that alone (`HostOriginSlice`). Each slice is read by the same
+ * rule (`hostPlaneReading`) and the accepted ones join into one merged set.
+ *
+ * The functions here take whatever copy rows and deltas they are given and
+ * read no store. The hooks at the bottom bind them to the slices.
  */
 
 export type CloudCopyRows = CloudNotificationsState["rows"];
@@ -177,11 +183,16 @@ export function mergedCopyDeltaContribution(input: {
       attention: copy.attention + added.attention,
     };
   }
+  const { counted } = input;
   const replaced: HostNotificationFeedEntry[] = [];
   const patched: HostNotificationFeedEntry[] = [];
+  const switchedOffRows: HostNotificationFeedEntry[] = [];
   for (const row of Object.values(input.copyRows)) {
     if (row === undefined) continue;
     const kept = copyRowUnderDelta(row, input.delta);
+    if (kept !== null && !counted[kept.entry.severity]) {
+      switchedOffRows.push(kept.entry);
+    }
     if (kept === row) continue;
     replaced.push(row.entry);
     if (kept !== null) patched.push(kept.entry);
@@ -196,10 +207,9 @@ export function mergedCopyDeltaContribution(input: {
     input.keep,
     EVERY_SEVERITY_COUNTED,
   );
-  const { counted } = input;
   const switchedOff = entriesContribution(
-    copyEntries(copyRowsUnderDelta(input.copyRows, input.delta)),
-    (entry) => input.keep(entry) && !counted[entry.severity],
+    switchedOffRows,
+    input.keep,
     EVERY_SEVERITY_COUNTED,
   );
   return {
@@ -269,24 +279,6 @@ export function hostPlaneReading(input: {
   return "awaiting";
 }
 
-/**
- * The delta that acts on the copy: only an accepted one (`delta`). A frame
- * computed against another copy says nothing reliable about this one - its
- * `hiddenIds` may name a row the newer copy now holds as news.
- */
-export function appliedCopyDeltaOf(
-  host: {
-    readonly copyReport: number | null;
-    readonly copyDelta: HostNotificationsCopyDelta | null;
-    readonly byId: Readonly<Record<string, HostNotificationFeedEntry>>;
-  },
-  currentCopyVersion: number | null,
-): HostNotificationsCopyDelta | null {
-  return hostPlaneReadingOf(host, currentCopyVersion) === "delta"
-    ? host.copyDelta
-    : null;
-}
-
 /** {@link hostPlaneReading} over the two stores' state. */
 export function hostPlaneReadingOf(
   host: {
@@ -313,18 +305,122 @@ export function hostRowsInMergedSet(reading: HostPlaneReading): boolean {
   return reading !== "awaiting";
 }
 
+/**
+ * Every applied delta's hides and patches as one join. The slices are
+ * disjoint by origin - every row of a key originates on the host that sends
+ * it - so the union is exact; a patch two of them name joins by MIN anyway.
+ * The one delta itself when there is just one.
+ */
+export function joinCopyDeltas(
+  deltas: ReadonlyArray<CopyDeltaJoin | null>,
+): CopyDeltaJoin | null {
+  const applied = deltas.filter(
+    (delta): delta is CopyDeltaJoin => delta !== null,
+  );
+  if (applied.length === 0) return null;
+  if (applied.length === 1) return applied[0];
+  const hiddenIds = new Set<string>();
+  const patches = new Map<string, CopyDeltaPatch>();
+  for (const delta of applied) {
+    for (const id of delta.hiddenIds) hiddenIds.add(id);
+    for (const [entryId, patch] of delta.patches) {
+      const prior = patches.get(entryId);
+      patches.set(
+        entryId,
+        prior === undefined
+          ? patch
+          : {
+              readAt: minMarker(prior.readAt, patch.readAt),
+              resolvedAt: minMarker(prior.resolvedAt, patch.resolvedAt),
+            },
+      );
+    }
+  }
+  return { hiddenIds, patches };
+}
+
+/**
+ * How the merged set reads another origin's slice. The slice holds only a
+ * delta's rows, never that host's whole-origin projection, so a report with
+ * no accepted delta yet is `awaiting`, not the released empty partition.
+ */
+export function otherOriginReading(
+  slice: Pick<HostOriginSlice, "copyReport" | "copyDelta">,
+  currentCopyVersion: number | null,
+): HostPlaneReading {
+  return hostPlaneReading({
+    copyReport: slice.copyReport,
+    copyDelta: slice.copyDelta,
+    currentCopyVersion,
+    hostRowsEmpty: false,
+  });
+}
+
 // ---------------------------------------------------------------------------
-// The notification host's feed stream, bound to the functions above.
+// The per-origin slices, bound to the functions above.
+
+/** Another origin's slice as the merged set reads it. */
+export interface OtherOriginPlane {
+  readonly hostId: string;
+  readonly reading: HostPlaneReading;
+  /** The delta's rows, by that host's local wire ids. Listed and counted
+   * only under an accepted delta (`reading === "delta"`). */
+  readonly byId: Readonly<Record<string, HostNotificationFeedEntry>>;
+}
 
 export interface NotificationHostPlane {
+  /** The notification host's reading. */
   readonly reading: HostPlaneReading;
-  /** The copy as the list shows it: under the accepted delta, else the
+  /** The copy as the list shows it: under every accepted delta, else the
    * copy itself. */
   readonly copyRows: CloudCopyRows;
-  /** The delta acting on the copy (`appliedCopyDeltaOf`): `null` unless the
-   * reading is `delta`. */
-  readonly appliedDelta: HostNotificationsCopyDelta | null;
+  /** Every accepted delta's hides and patches (`joinCopyDeltas`): `null`
+   * when none is accepted. */
+  readonly appliedJoin: CopyDeltaJoin | null;
+  /** The notification host's rows. */
   readonly hostById: Readonly<Record<string, HostNotificationFeedEntry>>;
+  /** Every other origin with a slice, in host-id order. */
+  readonly otherOrigins: ReadonlyArray<OtherOriginPlane>;
+}
+
+/** The planes from the two stores' state: one reading and one merge for the
+ * notification host's slice and every other origin's. */
+export function notificationHostPlaneOf(input: {
+  readonly cloudRows: CloudCopyRows;
+  readonly currentCopyVersion: number | null;
+  readonly host: {
+    readonly copyReport: number | null;
+    readonly copyDelta: HostNotificationsCopyDelta | null;
+    readonly byId: Readonly<Record<string, HostNotificationFeedEntry>>;
+  };
+  readonly otherOrigins: Readonly<Record<string, HostOriginSlice>>;
+}): NotificationHostPlane {
+  const reading = hostPlaneReadingOf(input.host, input.currentCopyVersion);
+  const otherOrigins = Object.keys(input.otherOrigins)
+    .sort()
+    .map((hostId): OtherOriginPlane => {
+      const slice = input.otherOrigins[hostId];
+      return {
+        hostId,
+        reading: otherOriginReading(slice, input.currentCopyVersion),
+        byId: slice.byId,
+      };
+    });
+  const appliedJoin = joinCopyDeltas([
+    reading === "delta" ? input.host.copyDelta : null,
+    ...otherOrigins.map((plane) =>
+      plane.reading === "delta"
+        ? input.otherOrigins[plane.hostId].copyDelta
+        : null,
+    ),
+  ]);
+  return {
+    reading,
+    copyRows: copyRowsUnderDelta(input.cloudRows, appliedJoin),
+    appliedJoin,
+    hostById: input.host.byId,
+    otherOrigins,
+  };
 }
 
 export function useNotificationHostPlane(): NotificationHostPlane {
@@ -335,59 +431,139 @@ export function useNotificationHostPlane(): NotificationHostPlane {
   const hostById = useHostNotificationsStore((state) => state.byId);
   const copyDelta = useHostNotificationsStore((state) => state.copyDelta);
   const copyReport = useHostNotificationsStore((state) => state.copyReport);
-  return useMemo(() => {
-    const host = { copyReport, copyDelta, byId: hostById };
-    const reading = hostPlaneReadingOf(host, currentCopyVersion);
-    const appliedDelta = reading === "delta" ? copyDelta : null;
-    return {
-      reading,
-      copyRows: copyRowsUnderDelta(cloudRows, appliedDelta),
-      appliedDelta,
+  const otherOrigins = useHostNotificationsStore((state) => state.otherOrigins);
+  return useMemo(
+    () =>
+      notificationHostPlaneOf({
+        cloudRows,
+        currentCopyVersion,
+        host: { copyReport, copyDelta, byId: hostById },
+        otherOrigins,
+      }),
+    [
+      cloudRows,
       hostById,
-    };
-  }, [cloudRows, hostById, copyDelta, copyReport, currentCopyVersion]);
+      copyDelta,
+      copyReport,
+      currentCopyVersion,
+      otherOrigins,
+    ],
+  );
+}
+
+/**
+ * Every accepted delta's join alone, for a reader of one copy row: the
+ * same join `useNotificationHostPlane` applies, without subscribing to the
+ * whole copy.
+ */
+export function useAppliedCopyDeltaJoin(): CopyDeltaJoin | null {
+  const currentCopyVersion = useCloudNotificationsStore(
+    (state) => state.copyVersion,
+  );
+  const copyDelta = useHostNotificationsStore((state) => state.copyDelta);
+  const copyReport = useHostNotificationsStore((state) => state.copyReport);
+  const hostRowsEmpty = useHostNotificationsStore(
+    (state) => Object.keys(state.byId).length === 0,
+  );
+  const otherOrigins = useHostNotificationsStore((state) => state.otherOrigins);
+  return useMemo(() => {
+    const hostReading = hostPlaneReading({
+      copyReport,
+      copyDelta,
+      currentCopyVersion,
+      hostRowsEmpty,
+    });
+    return joinCopyDeltas([
+      hostReading === "delta" ? copyDelta : null,
+      ...Object.values(otherOrigins).map((slice) =>
+        otherOriginReading(slice, currentCopyVersion) === "delta"
+          ? slice.copyDelta
+          : null,
+      ),
+    ]);
+  }, [copyDelta, copyReport, currentCopyVersion, hostRowsEmpty, otherOrigins]);
 }
 
 const NO_ROWS: Readonly<Partial<Record<string, CloudIndicatorRow>>> = {};
+const NO_HOST_IDS: ReadonlySet<string> = new Set();
+
+/** The merged-set key of another origin's delta row: apart from every copy
+ * row and from the notification host's rows. */
+function otherOriginIndicatorKey(hostId: string, localId: string): string {
+  return `origin:${encodeURIComponent(hostId)}:${encodeURIComponent(localId)}`;
+}
 
 /**
  * The rows the chat and task dots read in cloud mode: the copy as the list
- * shows it, plus, under a delta, every delta row, filed under the host that
- * served it. `hostAnswersForkOnly` holds while the host plane is not
- * `released`: the notification host's `indicatorState` answer then gives
- * `pendingFork` alone, and the rows here are the rest.
+ * shows it, plus every accepted delta's rows, each filed under the host that
+ * served it.
  *
- * `deltaRows` are the delta rows alone: facts the notification host attests
- * now, while the copy beside them is stale, so they can attest a surface
- * without the copy being taken as fresh.
+ * `forkOnlyHostIds` names every host whose plane is not `released` - the
+ * notification host while its reading is `awaiting` or `delta`, and every
+ * other origin with a slice that reported - and every host that has served
+ * this client a delta since the lane stopped serving, whose slice or binding
+ * has since gone (`deltaOriginIds`): the copy, not an older
+ * whole-origin answer of that host, then stands for its origin, on the dots
+ * as on the bell and the list. That host's own `indicatorState` answer then
+ * gives `pendingFork` alone, and the rows here are the rest.
+ *
+ * `deltaRows` are the delta rows alone: facts each host attests now, while
+ * the copy beside them is stale, so they can attest a surface without the
+ * copy being taken as fresh.
  */
 export function useCloudIndicatorRows(): {
   readonly rows: Readonly<Partial<Record<string, CloudIndicatorRow>>>;
   readonly deltaRows: Readonly<Partial<Record<string, CloudIndicatorRow>>>;
-  readonly hostAnswersForkOnly: boolean;
+  readonly forkOnlyHostIds: ReadonlySet<string>;
 } {
   const plane = useNotificationHostPlane();
   const servingHostId = useNotificationsServingHostId();
+  const deltaOriginIds = useHostNotificationsStore(
+    (state) => state.deltaOriginIds,
+  );
   return useMemo(() => {
-    const hostAnswersForkOnly = plane.reading !== "released";
-    if (plane.reading !== "delta" || servingHostId === null) {
-      return { rows: plane.copyRows, deltaRows: NO_ROWS, hostAnswersForkOnly };
-    }
+    const forkOnlyHostIds = new Set<string>(Object.keys(deltaOriginIds));
     const deltaRows: Partial<Record<string, CloudIndicatorRow>> = {};
-    for (const entry of Object.values(plane.hostById)) {
-      if (isDroppedNotification(entry, null)) continue;
-      // Host ids are local wire ids, a different space from the copy's
-      // entry ids, so they are keyed apart.
-      deltaRows[`host:${entry.id}`] = {
-        entryId: entry.id,
-        originHostId: servingHostId,
-        entry,
+    if (servingHostId !== null && plane.reading !== "released") {
+      forkOnlyHostIds.add(servingHostId);
+    }
+    if (plane.reading === "delta" && servingHostId !== null) {
+      for (const entry of Object.values(plane.hostById)) {
+        if (isDroppedNotification(entry, null)) continue;
+        // Host ids are local wire ids, a different space from the copy's
+        // entry ids, so they are keyed apart.
+        deltaRows[`host:${entry.id}`] = {
+          entryId: entry.id,
+          originHostId: servingHostId,
+          entry,
+        };
+      }
+    }
+    for (const origin of plane.otherOrigins) {
+      if (origin.reading === "released") continue;
+      forkOnlyHostIds.add(origin.hostId);
+      if (origin.reading !== "delta") continue;
+      for (const entry of Object.values(origin.byId)) {
+        if (isDroppedNotification(entry, null)) continue;
+        deltaRows[otherOriginIndicatorKey(origin.hostId, entry.id)] = {
+          entryId: entry.id,
+          originHostId: origin.hostId,
+          entry,
+        };
+      }
+    }
+    if (Object.keys(deltaRows).length === 0) {
+      return {
+        rows: plane.copyRows,
+        deltaRows: NO_ROWS,
+        forkOnlyHostIds:
+          forkOnlyHostIds.size === 0 ? NO_HOST_IDS : forkOnlyHostIds,
       };
     }
     return {
       rows: { ...plane.copyRows, ...deltaRows },
       deltaRows,
-      hostAnswersForkOnly,
+      forkOnlyHostIds,
     };
-  }, [plane, servingHostId]);
+  }, [plane, servingHostId, deltaOriginIds]);
 }

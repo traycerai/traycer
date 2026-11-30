@@ -2,14 +2,14 @@ import type { QueryClient, QueryFilters } from "@tanstack/react-query";
 import {
   hostNotificationsIndicatorState,
   type HostNotificationsEntityRef,
-  type HostNotificationsIndicatorStateRequestV13,
+  type HostNotificationsIndicatorStateRequestV11,
 } from "@traycer/protocol/host/notifications/contracts";
 import { notificationsQueryKeys } from "@/lib/query-keys";
 
 export interface NotificationIndicatorReadCanceller {
   cancelActiveRead(
     method: "host.notifications.indicatorState",
-    params: HostNotificationsIndicatorStateRequestV13,
+    params: HostNotificationsIndicatorStateRequestV11,
   ): void;
 }
 
@@ -167,12 +167,12 @@ export function clearNotificationIndicatorCaches(
 
 /**
  * The request a cached read was issued with, whole. The coordinator keys an
- * active read by the request's every field, so a cancel names the same `home`,
- * `chatEpicIds` and `copyVersion` the read carried, or it misses that read.
+ * active read by the request's every field, so a cancel names the same `home`
+ * and `chatEpicIds` the read carried, or it misses that read.
  */
 function indicatorRequestFromQueryKey(
   queryKey: readonly unknown[],
-): HostNotificationsIndicatorStateRequestV13 | null {
+): HostNotificationsIndicatorStateRequestV11 | null {
   const parsed = hostNotificationsIndicatorState.requestSchema.safeParse(
     queryKey[3],
   );
