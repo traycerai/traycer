@@ -925,6 +925,105 @@ interface DirtyComputerBodyRig {
   readonly sourceLane: CapturedPoolBodyLane;
 }
 
+interface CleanMountedComputerBodyRig extends DirtyComputerBodyRig {
+  readonly sourceFragment: Y.XmlFragment;
+}
+
+async function openCleanMountedComputerBodyRig(
+  options: DirtyComputerBodyRigOptions & { readonly threadId: string },
+): Promise<CleanMountedComputerBodyRig> {
+  const { epicId, tabId, artifactId, sourceEpoch, sourceGuid, sourceClientId } =
+    options;
+  resetAuth("signed-in", "synthetic-user");
+  const controller = getEpicSessionController();
+  const registry = __getOpenEpicRegistryForTests();
+  const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+  setTestEffectiveHost("host-a", true);
+  openTestEpicTab(tabId, epicId, "Body carry race successor");
+  controller.attachSurface(epicId, tabId);
+  await waitFor(() => expect(spy.sessions).toHaveLength(1));
+  const sourceSession = spy.sessions.at(0);
+  assertPoolTaskLanes(sourceSession, "expected source task lanes");
+  act(() => {
+    sourceSession.status.onConnectionStatus("open", null, null, null);
+    sourceSession.state.onConnectionStatus("open", null, null, null);
+    sourceSession.status.onSnapshot(statusLaneSnapshot(sourceEpoch), true);
+    sourceSession.state.onSnapshot(
+      poolStateSnapshotWithArtifact({
+        authorityEpoch: sourceEpoch,
+        title: "Body carry race successor",
+        artifactId,
+        artifactKind: undefined,
+        includeParent: undefined,
+      }),
+    );
+  });
+  await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
+  const sourceHandle = registry.peek(epicId);
+  assertTestFixture(sourceHandle, "expected the source handle");
+  const releaseSourceBody = sourceHandle.store
+    .getState()
+    .acquireArtifactBodyLease(artifactId);
+  const unmountSourceBody = sourceHandle.observeMountedBody?.(artifactId);
+  assertTestFixture(unmountSourceBody, "expected the mounted source body");
+  onTestFinished(() => {
+    unmountSourceBody();
+    releaseSourceBody();
+  });
+  await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(1));
+  const sourceLane = sourceSession.bodyLanes.at(0);
+  assertTestFixture(sourceLane, "expected the source body lane");
+  const sourceSeed = paragraphBodyDoc(
+    artifactId,
+    "published words",
+    sourceClientId,
+  );
+  onTestFinished(() => sourceSeed.destroy());
+  firstArtifactParagraphText(
+    sourceSeed.getXmlFragment(artifactBodyFragmentName(artifactId)),
+  ).format(0, 9, {
+    threadAnchor: { threadId: options.threadId },
+  });
+  const sourceWorker = spy.workers.at(0);
+  assertTestFixture(sourceWorker, "expected the source worker");
+  await act(async () => {
+    deliverArtifactDoc(sourceLane, sourceEpoch, sourceGuid, sourceSeed);
+    await sourceWorker.flush();
+  });
+  await waitFor(() =>
+    expect(
+      sourceHandle.store.getState().getArtifactBodyAvailability(artifactId),
+    ).toBe("ready"),
+  );
+  expect(
+    sourceHandle.store.getState().artifactRooms.docGuidByArtifactId?.[
+      artifactId
+    ],
+  ).toBe(sourceGuid);
+  const sourceFragment = sourceHandle.store
+    .getState()
+    .getArtifactFragment(artifactId);
+  assertTestFixture(sourceFragment, "expected the mounted source fragment");
+  expect(sourceLane.updates).toHaveLength(0);
+  expect(firstArtifactParagraphText(sourceFragment).toDelta()).toEqual([
+    {
+      insert: "published",
+      attributes: { threadAnchor: { threadId: options.threadId } },
+    },
+    { insert: " words" },
+  ]);
+  expect(registry.hasUnsyncedEdits(epicId)).toBe(false);
+  return {
+    epicId,
+    artifactId,
+    registry,
+    spy,
+    sourceHandle,
+    sourceLane,
+    sourceFragment,
+  };
+}
+
 async function openDirtyComputerBodyRig(
   options: DirtyComputerBodyRigOptions,
 ): Promise<DirtyComputerBodyRig> {
@@ -1439,6 +1538,18 @@ function artifactParagraphTexts(fragment: Y.XmlFragment): string[] {
     paragraphs.push(paragraphText);
   }
   return paragraphs;
+}
+
+function firstArtifactParagraphText(fragment: Y.XmlFragment): Y.XmlText {
+  const paragraph = fragment.get(0);
+  if (!(paragraph instanceof Y.XmlElement)) {
+    throw new Error("expected the first artifact paragraph");
+  }
+  const text = paragraph.get(0);
+  if (!(text instanceof Y.XmlText)) {
+    throw new Error("expected text in the first artifact paragraph");
+  }
+  return text;
 }
 
 function retainsDirtyPoolBody(
@@ -7443,6 +7554,106 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
     expect(tabRequiresCloseConfirm(closeTab)).toBe(false);
   });
+
+  it.each([
+    { caseName: "omits the thread mark", destinationHasAnchor: false },
+    { caseName: "preserves the thread mark", destinationHasAnchor: true },
+  ])(
+    "releases the clean source only when the successor preserves its thread anchor ($caseName)",
+    async ({ destinationHasAnchor }) => {
+      const EPIC_ID = "epic-incomparable-anchor-coverage";
+      const ARTIFACT_ID = "spec-incomparable-anchor-coverage";
+      const THREAD_ID = "synthetic-thread-anchor";
+      const SUCCESSOR_EPOCH = "incomparable-anchor-successor-epoch";
+      const SOURCE_GUID = "incomparable-anchor-source-guid";
+      const SUCCESSOR_GUID = "incomparable-anchor-successor-guid";
+      expect(SUCCESSOR_GUID).not.toBe(SOURCE_GUID);
+      const rig = await openCleanMountedComputerBodyRig({
+        epicId: EPIC_ID,
+        tabId: "tab-incomparable-anchor-coverage",
+        artifactId: ARTIFACT_ID,
+        sourceEpoch: "incomparable-anchor-source-epoch",
+        sourceGuid: SOURCE_GUID,
+        sourceClientId: 851,
+        threadId: THREAD_ID,
+      });
+      const successor = await openPoolCarrySuccessor(rig, SUCCESSOR_EPOCH);
+      const seed = paragraphBodyDoc(ARTIFACT_ID, "published words", 852);
+      onTestFinished(() => seed.destroy());
+      if (destinationHasAnchor) {
+        firstArtifactParagraphText(
+          seed.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
+        ).format(0, 9, {
+          threadAnchor: { threadId: THREAD_ID },
+        });
+      }
+      // The V13 doc frame deliberately supplies no candidate seed receipt.
+      deliverArtifactDoc(
+        successor.firstLane,
+        SUCCESSOR_EPOCH,
+        SUCCESSOR_GUID,
+        seed,
+      );
+      await act(async () => {
+        await successor.worker.flush();
+      });
+      await waitFor(() =>
+        expect(
+          successor.handle.store.getState().artifactRooms.docGuidByArtifactId?.[
+            ARTIFACT_ID
+          ],
+        ).toBe(SUCCESSOR_GUID),
+      );
+
+      expect(rig.sourceLane.updates).toHaveLength(0);
+      expect(successor.firstLane.updates).toHaveLength(0);
+      const successorFragment = successor.handle.store
+        .getState()
+        .getArtifactFragment(ARTIFACT_ID);
+      assertTestFixture(successorFragment, "expected successor body fragment");
+      if (destinationHasAnchor) {
+        expect(firstArtifactParagraphText(successorFragment).toDelta()).toEqual(
+          [
+            {
+              insert: "published",
+              attributes: { threadAnchor: { threadId: THREAD_ID } },
+            },
+            { insert: " words" },
+          ],
+        );
+        await waitFor(() =>
+          expect(
+            rig.registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID),
+          ).toBeNull(),
+        );
+        expect(rig.registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
+        expect(rig.registry.retainedCountForTests(EPIC_ID)).toBe(0);
+      } else {
+        expect(firstArtifactParagraphText(successorFragment).toDelta()).toEqual(
+          [{ insert: "published words" }],
+        );
+        await waitFor(() =>
+          expect(
+            rig.registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID),
+          ).toMatchObject({
+            artifactId: ARTIFACT_ID,
+            source: rig.sourceHandle,
+          }),
+        );
+        expect(rig.registry.hasUnsyncedEdits(EPIC_ID)).toBe(true);
+        expect(rig.registry.retainedCountForTests(EPIC_ID)).toBe(1);
+        expect(
+          firstArtifactParagraphText(rig.sourceFragment).toDelta(),
+        ).toEqual([
+          {
+            insert: "published",
+            attributes: { threadAnchor: { threadId: THREAD_ID } },
+          },
+          { insert: " words" },
+        ]);
+      }
+    },
+  );
 
   it("publishes a held prepare only on the replacement body lane", async () => {
     const rig = await openDirtyComputerBodyRig({
