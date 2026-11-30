@@ -9,6 +9,7 @@ import {
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
+import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 import type {
   AwaitLoginAnswer,
   AwaitLoginVariables,
@@ -162,13 +163,13 @@ export type ProviderProfileLoginFlowState =
 interface ListedOutcome {
   readonly kind: "signed-in" | "already-signed-in";
   readonly profileId: string;
-  readonly recordedEnvironmentId: string | undefined;
+  readonly outcomeEnvironmentId: string;
 }
 
 type ProfileOutcomeResolution =
   | {
       readonly kind: "signed-in";
-      readonly recordEnvironmentId?: string;
+      readonly recordEnvironmentId: string;
       readonly profile: ProviderProfile;
       readonly profiles: readonly ProviderProfile[];
     }
@@ -179,7 +180,8 @@ type ProfileOutcomeResolution =
       readonly kind: "not-changed";
       readonly reason: "account-mismatch" | "account-unproven";
     }
-  | { readonly kind: "failed" };
+  | { readonly kind: "failed" }
+  | { readonly kind: "missing-outcome-environment" };
 
 const NOTHING_CHANGED: ProfileOutcomeResolution = { kind: "failed" };
 
@@ -197,28 +199,33 @@ function resolveListedOutcome(
   echoedProfiles: () => readonly ProviderProfile[],
   listedProfiles: () => CachedProviderProfilesRead,
 ): ProfileOutcomeResolution {
-  const { recordedEnvironmentId } = pending;
+  const { outcomeEnvironmentId } = pending;
   const named = (
     profile: ProviderProfile,
     profiles: readonly ProviderProfile[],
-    recordEnvironmentId: string | undefined,
   ): ProfileOutcomeResolution =>
     pending.kind === "signed-in"
-      ? { kind: "signed-in", profile, profiles, recordEnvironmentId }
+      ? {
+          kind: "signed-in",
+          profile,
+          profiles,
+          recordEnvironmentId: outcomeEnvironmentId,
+        }
       : { kind: "already-signed-in", profile };
   const echoes = echoedProfiles();
   const echoed = profileRowIn(echoes, pending.profileId);
-  if (echoed !== null && recordedEnvironmentId !== undefined)
-    return named(echoed, echoes, recordedEnvironmentId);
+  if (echoed !== null) return named(echoed, echoes);
   const read = listedProfiles();
   const listed = profileRowIn(read.profiles, pending.profileId);
-  if (listed !== null)
-    return named(
-      listed,
-      read.profiles,
-      recordedEnvironmentId ?? read.profileRecordsEnvironmentId,
-    );
-  if (echoed !== null) return named(echoed, echoes, undefined);
+  if (read.profileRecordsEnvironmentId === outcomeEnvironmentId) {
+    if (listed !== null) return named(listed, read.profiles);
+  } else if (
+    read.profileRecordsEnvironmentId !== undefined ||
+    listed !== null
+  ) {
+    // A row id is scoped to its environment, even when it also appears in a different list.
+    return { kind: "list-unread", pending };
+  }
   if (read.readFailed) return { kind: "list-unread", pending };
   // A duplicate names a record that already holds the account, so it is listed.
   return pending.kind === "signed-in"
@@ -244,27 +251,20 @@ function resolveProfileOutcome(
   echoedProfiles: () => readonly ProviderProfile[],
   source: {
     readonly listedProfiles: () => CachedProviderProfilesRead;
-    readonly recordedEnvironmentId: string | undefined;
+    readonly outcomeEnvironmentId: string | undefined;
   },
 ): ProfileOutcomeResolution | null {
   if (outcome === null) return null;
   switch (outcome.kind) {
     case "signed-in":
-      return resolveListedOutcome(
-        {
-          kind: "signed-in",
-          profileId: outcome.profileId,
-          recordedEnvironmentId: source.recordedEnvironmentId,
-        },
-        echoedProfiles,
-        source.listedProfiles,
-      );
     case "already-signed-in":
+      if (source.outcomeEnvironmentId === undefined)
+        return { kind: "missing-outcome-environment" };
       return resolveListedOutcome(
         {
-          kind: "already-signed-in",
+          kind: outcome.kind,
           profileId: outcome.profileId,
-          recordedEnvironmentId: source.recordedEnvironmentId,
+          outcomeEnvironmentId: source.outcomeEnvironmentId,
         },
         echoedProfiles,
         source.listedProfiles,
@@ -1149,6 +1149,14 @@ export function useProviderDestinationLoginFlow(
         fail(failureMessages.notFinished, "authentication", null, false);
         return;
       }
+      if (outcome.kind === "missing-outcome-environment") {
+        setState({
+          kind: "failed",
+          message: HOST_UNSUPPORTED_MESSAGE,
+          refusal: null,
+        });
+        return;
+      }
       if (outcome.kind === "list-unread") {
         listedOutcomeRef.current = outcome.pending;
         setState({ kind: "list-unread" });
@@ -1347,7 +1355,6 @@ export function useProviderDestinationLoginFlow(
           let profileLessRepolls = 0;
           let lastSeenReaderCount: number | null = null;
           let awaitProfileId = nextProfileId;
-          let recordedEnvironmentId: string | undefined;
           // A resolution this attempt must no longer act on: a later attempt
           // (auto-restart, or the child finishing while a restart was
           // already triggered) superseded this long-poll, the flow was
@@ -1379,8 +1386,6 @@ export function useProviderDestinationLoginFlow(
             result: AwaitLoginAnswer,
             profileOutcome: SettledProfileOutcome | null,
           ): void => {
-            recordedEnvironmentId =
-              result.recordedEnvironmentId ?? recordedEnvironmentId;
             if (target !== null && profileOutcome !== null) {
               setState({
                 ...result,
@@ -1402,7 +1407,7 @@ export function useProviderDestinationLoginFlow(
                       ),
                     {
                       listedProfiles: profileOutcomes.listedProfiles,
-                      recordedEnvironmentId,
+                      outcomeEnvironmentId: result.profileOutcomeEnvironmentId,
                     },
                   );
             if (outcome !== null) {

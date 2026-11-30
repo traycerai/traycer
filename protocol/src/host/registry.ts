@@ -1638,6 +1638,7 @@ import {
   providersAwaitLoginResponseSchemaV22,
   providersAwaitLoginResponseSchemaV23,
   providersAwaitLoginResponseSchemaV24,
+  providersAwaitLoginResponseSchemaV25,
   providersAwaitLoginResponseSchemaV10,
   providersAwaitLoginResponseSchemaV20,
   providersAwaitLoginResponseSchemaV21,
@@ -5157,7 +5158,7 @@ export const providersAwaitLoginV25 = defineRpcContract({
   method: "providers.awaitLogin",
   schemaVersion: { major: 2, minor: 5 } as const,
   requestSchema: providersAwaitLoginRequestSchema,
-  responseSchema: providersAwaitLoginResponseSchema,
+  responseSchema: providersAwaitLoginResponseSchemaV25,
 });
 
 export const providersAwaitLoginUpgradeV24ToV25 = defineUpgradePath<
@@ -5168,6 +5169,23 @@ export const providersAwaitLoginUpgradeV24ToV25 = defineUpgradePath<
   to: { major: 2, minor: 5 },
   upgradeRequest: (request) => ({ ...request, recordedOperationId: null }),
   upgradeResponse: (response) => ({ ...response, signInRequest: null }),
+});
+
+export const providersAwaitLoginV26 = defineRpcContract({
+  method: "providers.awaitLogin",
+  schemaVersion: { major: 2, minor: 6 } as const,
+  requestSchema: providersAwaitLoginRequestSchema,
+  responseSchema: providersAwaitLoginResponseSchema,
+});
+
+export const providersAwaitLoginUpgradeV25ToV26 = defineUpgradePath<
+  typeof providersAwaitLoginV25,
+  typeof providersAwaitLoginV26
+>({
+  from: { major: 2, minor: 5 },
+  to: { major: 2, minor: 6 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const providersAwaitLoginDowngradeV21ToV20 = defineDowngradePath<
@@ -5268,6 +5286,18 @@ export const providersAwaitLoginDowngradeV25ToV10 = defineDowngradePath<
     providersAwaitLoginDowngradeV24ToV10.downgradeRequest(request),
   downgradeResponse: (response) =>
     providersAwaitLoginDowngradeV24ToV10.downgradeResponse(response),
+});
+
+export const providersAwaitLoginDowngradeV26ToV10 = defineDowngradePath<
+  typeof providersAwaitLoginV26,
+  typeof providersAwaitLoginV10
+>({
+  from: { major: 2, minor: 6 },
+  to: { major: 1, minor: 0 },
+  downgradeRequest: (request) =>
+    providersAwaitLoginDowngradeV25ToV10.downgradeRequest(request),
+  downgradeResponse: (response) =>
+    providersAwaitLoginDowngradeV25ToV10.downgradeResponse(response),
 });
 
 export const providersCancelLoginV10 = defineRpcContract({
@@ -13660,7 +13690,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
     2: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: providersAwaitLoginV20,
@@ -13686,9 +13716,13 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
           contract: providersAwaitLoginV25,
           upgradeFromPreviousVersion: providersAwaitLoginUpgradeV24ToV25,
         },
+        6: {
+          contract: providersAwaitLoginV26,
+          upgradeFromPreviousVersion: providersAwaitLoginUpgradeV25ToV26,
+        },
       },
       downgradePathsFromLatest: {
-        1: providersAwaitLoginDowngradeV25ToV10,
+        1: providersAwaitLoginDowngradeV26ToV10,
       },
     },
   },

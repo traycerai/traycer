@@ -2929,6 +2929,7 @@ describe("<ProvidersSettingsPanel />", () => {
         ],
         native: null,
         offersSignIns: true,
+        profileRecordsEnvironmentId: "record-environment",
       };
     };
     const { client } = buildEnvironmentClient({
@@ -2953,6 +2954,7 @@ describe("<ProvidersSettingsPanel />", () => {
             kind: "signed-in",
             profileId: signedInProfile.profileId,
           },
+          profileOutcomeEnvironmentId: "record-environment",
         }),
       },
     });
@@ -2961,9 +2963,9 @@ describe("<ProvidersSettingsPanel />", () => {
     hostScopeMocks.hostId = "host-1";
     hostScopeMocks.client = { getActiveHostId: () => "host-1" };
     recordNegotiatedHostManifest("host-1", {
-      "providers.list": { major: 10, minor: 12 },
+      "providers.list": { major: 10, minor: 14 },
       "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 4 },
+      "providers.awaitLogin": { major: 2, minor: 6 },
     });
     providerMocks.startLoginMutate.mockImplementation((_variables, options) => {
       options.onSuccess({
@@ -3090,6 +3092,7 @@ describe("<ProvidersSettingsPanel />", () => {
       ],
       native: null,
       offersSignIns: true,
+      profileRecordsEnvironmentId: "record-environment",
     });
     const echoState = (
       profiles: readonly ProviderProfile[],
@@ -3145,6 +3148,7 @@ describe("<ProvidersSettingsPanel />", () => {
                   kind: "signed-in",
                   profileId: signedInProfile.profileId,
                 },
+                profileOutcomeEnvironmentId: "record-environment",
               };
         },
       },
@@ -3167,9 +3171,9 @@ describe("<ProvidersSettingsPanel />", () => {
       startSignIn: true,
     });
     recordNegotiatedHostManifest("host-reauth-page", {
-      "providers.list": { major: 10, minor: 12 },
+      "providers.list": { major: 10, minor: 14 },
       "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 4 },
+      "providers.awaitLogin": { major: 2, minor: 6 },
     });
     providerMocks.startLoginMutate.mockImplementation((variables, options) => {
       options.onSuccess({

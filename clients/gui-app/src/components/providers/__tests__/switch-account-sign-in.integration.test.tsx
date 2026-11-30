@@ -240,6 +240,9 @@ function awaitBody(outcome: ProviderLoginProfileOutcome | null): AwaitResponse {
     refusal: null,
     installation: null,
     profileOutcome: outcome,
+    ...(outcome?.kind === "signed-in" || outcome?.kind === "already-signed-in"
+      ? { profileOutcomeEnvironmentId: "environment-profile-fixture" }
+      : {}),
   };
 }
 
@@ -349,9 +352,9 @@ function registerSwitchMethods(
     : {};
   if (offers !== "absent") {
     recordNegotiatedHostManifest(HOST_ID, {
-      "providers.list": { major: 1, minor: 12 },
+      "providers.list": { major: 10, minor: 14 },
       "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 4 },
+      "providers.awaitLogin": { major: 2, minor: 6 },
       ...environmentMethods,
     });
     return;
@@ -398,9 +401,8 @@ function renderSwitchHarnessWithOptions(
         calls.push("providers.list");
         return {
           ...listBody(input.offers, awaited ? input.after : input.before),
-          profileRecordsEnvironmentId: recordEnvironment
-            ? "environment-profile-fixture"
-            : undefined,
+          profileRecordsEnvironmentId:
+            input.offers === true ? "environment-profile-fixture" : undefined,
         };
       },
       "providers.startLogin": (params) => {
