@@ -25,7 +25,7 @@ export type LandingPanelCoverages = LandingPaneAnchorState["panelCoverage"];
  *
  * - A task's body (its shell, whose status row is its top) is `--background`.
  *   Beside a side strip it shows its canvas, unless its panel is on that
- *   side: `useSideTabJoin` names the panel or its rail then.
+ *   side and open: `useSideTabJoin` names the panel then.
  * - A draft paints `--background`, under its terminal panel where one is
  *   rendered (`draftJoinPane`).
  * - Settings paints `--background`, with its rail (the sidebar's fill) down

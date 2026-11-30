@@ -11,11 +11,11 @@ import { useWhollyInTabStrip } from "../use-wholly-in-tab-strip";
 
 /**
  * Which pane of its sheet the tab meets, so the join takes that pane's fill:
- * a panel in the sidebar's fill (the epic sidebar panel when it sits on the
- * strip's side, Settings' rail), the epic panel's collapsed rail, a surface's
- * own ground, or the canvas. `surfaceJoinPane` says which.
+ * a panel in the sidebar's fill (the epic sidebar panel while it is open on
+ * the strip's side, Settings' rail), a surface's own ground, or the canvas.
+ * `surfaceJoinPane` says which.
  */
-export type SheetJoinPane = "panel" | "rail" | "surface" | "canvas";
+export type SheetJoinPane = "panel" | "surface" | "canvas";
 
 export interface SheetJoin {
   readonly edge: EdgeSide;
@@ -62,15 +62,16 @@ export function useSideTabJoin(
 }
 
 /**
- * A task with its panel on the strip's side shows the strip that panel, or
- * its rail once collapsed; every other surface shows what it paints there.
+ * A task with its panel open on the strip's side shows the strip that panel;
+ * a collapsed panel leaves nothing on that edge, so the strip meets what the
+ * surface paints there, as it does for every other surface.
  */
 function sideJoinPane(input: {
   readonly surfacePane: SheetJoinPane | null;
   readonly panelOnThisSide: boolean;
   readonly collapsed: boolean;
 }): SheetJoinPane {
-  if (input.panelOnThisSide) return input.collapsed ? "rail" : "panel";
+  if (input.panelOnThisSide && !input.collapsed) return "panel";
   return input.surfacePane ?? "canvas";
 }
 

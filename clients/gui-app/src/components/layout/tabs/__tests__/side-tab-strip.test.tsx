@@ -480,7 +480,7 @@ async function renderStrip(
 
 /**
  * The shipped layout with the sidebar open in a new tab - the join cases read
- * which pane a tab meets, and a collapsed rail is one of the two answers -
+ * which pane a tab meets, and an open panel is one of the answers -
  * and the strip in Tabs only, the view the row and group cases are written
  * about; `setSideStripView` picks the one listing the agents.
  */
@@ -3603,14 +3603,14 @@ describe("<SideTabStrip />", () => {
         });
       });
 
-      it("meets the sidebar panel when the panel is on the strip's own edge, and its rail once that panel collapses", async () => {
+      it("meets the sidebar panel when the panel is on the strip's own edge, and the canvas once that panel collapses", async () => {
         setSidebarSide("left");
         openSplitPair("left");
         await renderStrip("/elsewhere", LEFT_STRIP);
 
         expect(pairPane()).toBe("panel");
         collapse("e-alpha");
-        expect(pairPane()).toBe("rail");
+        expect(pairPane()).toBe("canvas");
       });
 
       it("meets the canvas when the sidebar is on the far edge", async () => {
@@ -3632,7 +3632,7 @@ describe("<SideTabStrip />", () => {
         collapse("e-alpha");
         expect(pairPane()).toBe("panel");
         collapse("e-beta");
-        expect(pairPane()).toBe("rail");
+        expect(pairPane()).toBe("canvas");
       });
     });
   });
