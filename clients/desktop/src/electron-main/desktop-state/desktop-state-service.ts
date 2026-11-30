@@ -249,10 +249,11 @@ interface RecordUnit extends WriteStreak {
   importPending: PendingImport | null;
   /**
    * The hash of the email whose named bucket this record imported, or
-   * `null`. Written in the record's envelope with the import mark, so a load
-   * retires that bucket from the file whatever the ledger kept; retired with
-   * the record's own key, and held against another account with the email
-   * until it is.
+   * `null`. Sticky like the import mark: written in the record's envelope on
+   * every write, a delete's re-creation included, so a load retires that
+   * bucket from the file whatever the ledger kept. Retired with the record's
+   * own key, held against another account with the email until it is, and
+   * no delete unlinks the file before that retirement is on disk.
    */
   emailSource: string | null;
 }
@@ -1157,7 +1158,7 @@ export class DesktopStateService {
       const value = raw === undefined ? null : parseRecordText(unit.route, raw);
       if (value === null) continue;
       unit.marked = true;
-      unit.emailSource = email === null ? null : email.hash;
+      if (email !== null) unit.emailSource = email.hash;
       unit.importPending = { waiters: new Set() };
       unit.current = { value, revision: this.nextRevision() };
       unit.dirty = true;
@@ -1256,12 +1257,10 @@ export class DesktopStateService {
     let outcome: WriteOutcome;
     if (write.value === null) {
       await this.flushLedger();
-      // No delete's unlink before its retirement is on disk: the file may
-      // hold the key's only durable mark. The ledger warned.
-      if (
-        this.isRetired(unit) &&
-        !this.isRetiredOnDisk(unit.route, unit.retireKey)
-      ) {
+      // No delete's unlink before its retirements are on disk: the file may
+      // hold the only durable mark of the key or of its email source. The
+      // ledger warned.
+      if (this.owesRetirement(unit)) {
         this.scheduleRetry(unit, () => this.writeRecord(unit));
         return;
       }
@@ -1290,11 +1289,8 @@ export class DesktopStateService {
   private async unlinkRetiredFile(unit: RecordUnit): Promise<void> {
     if (!unit.unlinkOwed) return;
     await this.flushLedger();
-    // As for any delete: the retirement is on disk first. The ledger warned.
-    if (
-      this.isRetired(unit) &&
-      !this.isRetiredOnDisk(unit.route, unit.retireKey)
-    ) {
+    // As for any delete: the retirements are on disk first. The ledger warned.
+    if (this.owesRetirement(unit)) {
       this.scheduleRetry(unit, () => this.writeRecord(unit));
       return;
     }
@@ -1540,9 +1536,18 @@ export class DesktopStateService {
       unit.importPending = null;
     }
     // The email-named bucket the record took goes with it, in the same
-    // ledger write its unlink waits for: the file was its only other record.
+    // ledger write its unlink waits for. The record keeps naming it until
+    // then: the file may be its only durable record.
     this.retireInMemory([unit.retireKey, ...emailSourceKeys(unit)]);
-    unit.emailSource = null;
+  }
+
+  /** A retirement of the record's key or of its email source is not on disk yet. */
+  private owesRetirement(unit: RecordUnit): boolean {
+    return [unit.retireKey, ...emailSourceKeys(unit)].some(
+      (key) =>
+        this.isKeyRetired(unit.route, key) &&
+        !this.isRetiredOnDisk(unit.route, key),
+    );
   }
 
   /** While the ledger is blocked by a fault, a key's retirement is owed in `pending`. */
