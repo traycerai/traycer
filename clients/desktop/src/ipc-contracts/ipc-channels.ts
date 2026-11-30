@@ -237,6 +237,7 @@ export const RunnerHostInvoke = {
   authSessionSet: "runnerHost:windows:authSession:set",
   authSessionRestoreLocal: "runnerHost:windows:authSession:restoreLocal",
   authSessionRevoke: "runnerHost:windows:authSession:revoke",
+  authPresentationSet: "runnerHost:windows:authPresentation:set",
   supportSnapshotGet: "runnerHost:support:snapshot:get",
   supportRevealLog: "runnerHost:support:log:reveal",
   supportSubmitReport: "runnerHost:support:report:submit",
@@ -580,6 +581,17 @@ export const RunnerHostEvent = {
   windowVisibilityChange: "runnerHost:event:windows:windowVisibility:change",
   perWindowStateChange: "runnerHost:event:windows:perWindowState:change",
   authSessionChange: "runnerHost:event:windows:authSession:change",
+  /**
+   * Display of an interactive attempt. Not a session change: main relays it
+   * and does not store it as the committed session.
+   */
+  authPresentation: "runnerHost:event:windows:authPresentation",
+  /**
+   * A named retirement. Payload is `DesktopAccountRetirement`'s account id
+   * alone: every window clears account-scoped state only when it is bound to
+   * that account. The credential version stays in main.
+   */
+  authAccountRetired: "runnerHost:event:windows:authAccountRetired",
   /**
    * A terminal verdict loss, fanned to EVERY window.
    *

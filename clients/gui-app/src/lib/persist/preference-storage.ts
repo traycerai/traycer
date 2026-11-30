@@ -178,6 +178,7 @@ export interface DesktopPreferenceBridge {
   retireAccount(request: {
     readonly requestId: string;
     readonly accountId: string;
+    readonly credentialVersion: number;
   }): Promise<void>;
   onChange(handler: (change: PreferenceChange) => void): {
     dispose(): void;
@@ -578,34 +579,111 @@ export function bindAccountPreferences(
  * sign-out. On the web and the phone the stores' own sign-out deletes their
  * buckets.
  */
-export function retireAccountPreferences(
+/** Drop this window's Local Storage copies of `target`. Does not ask main. */
+export function forgetAccountPreferenceBuckets(
   target: AccountPreferenceTarget,
 ): void {
-  const bridge = desktopBridge;
-  if (bridge === null) return;
+  for (const key of ACCOUNT_PREFERENCE_KEYS) {
+    removeFromLocalStorage(accountNameOf(key, target.accountId).name);
+  }
+  removeLegacyAccountBuckets(target);
+}
+
+/**
+ * A retirement raised during `auth.start()`, before this window has handed
+ * its bridge over. Delivered from `openDesktopPreferences`. One entry per
+ * account: a later retirement of the same account replaces it.
+ */
+const pendingAccountRetirements: Array<{
+  readonly target: AccountPreferenceTarget;
+  readonly credentialVersion: number;
+}> = [];
+
+function deliverAccountRetirement(
+  bridge: DesktopPreferenceBridge,
+  target: AccountPreferenceTarget,
+  credentialVersion: number,
+): Promise<void> {
+  // Named before any bucket read. A later read can throw while naming a
+  // bucket, and the retirement still has to name the account.
+  let accountId: string;
   try {
-    for (const key of ACCOUNT_PREFERENCE_KEYS) {
-      removeFromLocalStorage(accountNameOf(key, target.accountId).name);
-    }
-    removeLegacyAccountBuckets(target);
+    accountId = target.accountId;
+  } catch (error) {
+    console.error("[preferences] could not retire the account's records", {
+      error,
+    });
+    return Promise.resolve();
+  }
+  try {
+    forgetAccountPreferenceBuckets(target);
   } catch (error) {
     console.error("[preferences] could not remove the account's buckets", {
       error,
     });
   }
   try {
-    bridge
-      .retireAccount({ requestId: newRequestId(), accountId: target.accountId })
-      .catch((error: unknown) => {
-        console.error("[preferences] could not retire the account's records", {
-          error,
-        });
-      });
+    return bridge
+      .retireAccount({
+        requestId: newRequestId(),
+        accountId,
+        credentialVersion,
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          console.error(
+            "[preferences] could not retire the account's records",
+            { error },
+          );
+        },
+      );
   } catch (error) {
     console.error("[preferences] could not retire the account's records", {
       error,
     });
+    return Promise.resolve();
   }
+}
+
+function rememberAccountRetirement(
+  target: AccountPreferenceTarget,
+  credentialVersion: number,
+): void {
+  const next = { target, credentialVersion };
+  const index = pendingAccountRetirements.findIndex(
+    (pending) => pending.target.accountId === target.accountId,
+  );
+  if (index < 0) {
+    pendingAccountRetirements.push(next);
+    return;
+  }
+  pendingAccountRetirements[index] = next;
+}
+
+async function flushPendingAccountRetirements(): Promise<void> {
+  const bridge = desktopBridge;
+  if (bridge === null) return;
+  const pending = pendingAccountRetirements.splice(0);
+  for (const retirement of pending) {
+    await deliverAccountRetirement(
+      bridge,
+      retirement.target,
+      retirement.credentialVersion,
+    );
+  }
+}
+
+export function retireAccountPreferences(
+  target: AccountPreferenceTarget,
+  credentialVersion: number,
+): void {
+  const bridge = desktopBridge;
+  if (bridge === null) {
+    rememberAccountRetirement(target, credentialVersion);
+    return;
+  }
+  void deliverAccountRetirement(bridge, target, credentialVersion);
 }
 
 /**
@@ -1370,6 +1448,11 @@ export async function openDesktopPreferences(
   bridge: DesktopPreferenceBridge,
 ): Promise<void> {
   desktopBridge = bridge;
+  // An empty queue must not yield. Callers release the open reply in the
+  // same turn they start this function, and that reply is queued by open.
+  if (pendingAccountRetirements.length > 0) {
+    await flushPendingAccountRetirements();
+  }
   const importReport = scanLocalStorage();
   // Changes heard before the snapshot is installed are replayed into it; the
   // snapshot's revision drops the ones it already holds.

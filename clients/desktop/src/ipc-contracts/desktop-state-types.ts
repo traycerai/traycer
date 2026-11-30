@@ -284,6 +284,8 @@ export interface DesktopStateClearResult {
 export interface DesktopStateRetireAccountRequest {
   readonly requestId: string;
   readonly accountId: string;
+  /** Captured before the outcome's await. `0` is a credential that never committed. */
+  readonly credentialVersion: number;
 }
 
 /**

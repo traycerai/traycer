@@ -191,6 +191,8 @@ const capturedAuthSessions = vi.hoisted(() => {
     set(snapshot: StartupAuthSnapshot): void;
     setVerified(snapshot: StartupAuthSnapshot, generation: number): boolean;
     beginSet(): number;
+    get(): { readonly credentialVersion: number };
+    retireCredential(accountId: string, credentialVersion: number): boolean;
   }> = [];
   return { sessions };
 });
@@ -870,7 +872,7 @@ describe("released host memory across a desktop sign-out", () => {
         email: "person@example.com",
       },
     });
-    session.set({ status: "signed-out", token: null, profile: null });
+    session.retireCredential(RELEASED_USER_ID, session.get().credentialVersion);
     expect(await firstStartupOpenToken()).toBe(RELEASED_HOST_TOKEN);
   });
 
@@ -910,7 +912,7 @@ describe("released host memory across a desktop sign-out", () => {
         email: "person@example.com",
       },
     });
-    session.set({ status: "signed-out", token: null, profile: null });
+    session.retireCredential(RELEASED_USER_ID, session.get().credentialVersion);
     expect(
       processReleasedHosts.probeDeclined(
         RELEASED_USER_ID,

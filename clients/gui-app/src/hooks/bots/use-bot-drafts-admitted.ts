@@ -18,12 +18,14 @@ import { useBotDraftsStore } from "@/stores/bots/bot-drafts-store";
 export function useBotDraftsAdmitted(): boolean {
   const status = useAuthStore((state) => state.status);
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
-  const signedOutCause = useAuthStore((state) => state.signedOutCause);
+  const namedRetirementAccountId = useAuthStore(
+    (state) => state.namedRetirementAccountId,
+  );
   const owner = useBotDraftsStore((state) => state.owner);
   const ownDraftsRead = useBotDraftsStore((state) => state.ownDraftsRead);
   if (
     status === "signing-in" ||
-    (status === "signed-out" && signedOutCause !== "retired")
+    (status === "signed-out" && namedRetirementAccountId === null)
   ) {
     return owner === null || ownDraftsRead;
   }

@@ -196,9 +196,10 @@ function createControllableWindowsBridge(): ControllableWindowsBridge {
           status: "signed-out",
           token: null,
           profile: null,
-          signedOutCause: null,
+          credentialVersion: 0,
         }),
-      set: () => Promise.resolve({ outcome: "accepted" as const }),
+      set: () =>
+        Promise.resolve({ outcome: "accepted" as const, credentialVersion: 0 }),
       onChange: () => ({ dispose: () => undefined }),
     },
   };

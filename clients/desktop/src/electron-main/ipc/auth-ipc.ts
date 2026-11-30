@@ -99,6 +99,7 @@ import {
 } from "@traycer-clients/shared/host-client/bot-setup";
 import { config } from "../../config";
 import type {
+  DesktopAuthPresentation,
   DesktopAuthSessionSetResult,
   DesktopAuthSessionSnapshot,
   DesktopAuthVerificationRevoked,
@@ -482,6 +483,18 @@ function voiceSessionIndicatorOf(value: unknown): VoiceSessionIndicator {
  * session names one: `signing-in` and `signed-out` both collapse to null, so a
  * sign-out clears the memo and a sign-in as the same user restores it.
  */
+function parseDesktopAuthPresentation(
+  value: unknown,
+): DesktopAuthPresentation | null {
+  if (typeof value !== "object" || value === null) return null;
+  if (!("kind" in value)) return null;
+  const kind = value.kind;
+  if (kind === "signing-in" || kind === "attempt-failed" || kind === "idle") {
+    return { kind };
+  }
+  return null;
+}
+
 function signedInUserId(snapshot: DesktopAuthSessionSnapshot): string | null {
   return snapshot.status === "signed-in"
     ? (snapshot.profile?.userId ?? null)
@@ -1478,17 +1491,18 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
     async (_event, snapshot: unknown): Promise<DesktopAuthSessionSetResult> => {
       const parsed = parseDesktopAuthSession(snapshot);
       if (parsed.token === null || parsed.profile === null) {
-        // No bearer to verify: signing-in and signed-out are the renderer's
-        // own UX states and carry nothing main can be made to speak for.
-        bridge.authSession.set(parsed);
-        return { outcome: "accepted" };
+        // No bearer: presentation and unclassified sign-out. They do not
+        // replace the committed session and do not advance its fence.
+        return { outcome: "accepted", credentialVersion: 0 };
       }
       // Taken before the await: this set is the newest intent from here until
       // another begins, and the JWKS round-trip is where a sibling window's
       // set (or sign-out) can overtake it. The commit below is dropped if a
       // newer one COMMITTED meanwhile - a newer set that was refused, or is
       // still verifying, supersedes nothing (`DesktopAuthSession.setVerified`).
-      const generation = bridge.authSession.beginSet();
+      // The credential version is assigned here, before the await, so a
+      // retirement of this credential can fence the set while JWKS is held.
+      const generation = bridge.authSession.beginCredentialSet(parsed);
       const reason = await bearerVerifier.verify(
         parsed.token,
         parsed.profile.userId,
@@ -1496,15 +1510,33 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
       if (reason !== null) {
         // The previous session - possibly a verified one - stays exactly as it
         // was. The reason is a statement about the token, never about who sent
-        // it, so it is the whole of what this line may carry.
+        // it, so it is the whole of what this line may carry. The version this
+        // set took must not stay pending: a later retirement of a different
+        // credential would otherwise see it.
+        bridge.authSession.discardCredentialSet(generation);
         log.warn("[auth] refused an unverifiable auth session", { reason });
         return { outcome: "refused", reason };
       }
       // Reported, not swallowed: an `accepted` for a set main did not install
       // would leave the sender believing main holds what it sent.
       return bridge.authSession.setVerified(parsed, generation)
-        ? { outcome: "accepted" }
+        ? {
+            outcome: "accepted",
+            credentialVersion: bridge.authSession.get().credentialVersion,
+          }
         : { outcome: "superseded" };
+    },
+  );
+
+  // Display of an attempt. Relayed to every window and never stored: a
+  // signing-in or a failed attempt must not replace the committed session
+  // and must not move its fence.
+  bridge.handleInvoke(
+    RunnerHostInvoke.authPresentationSet,
+    (_event, raw: unknown): void => {
+      const presentation = parseDesktopAuthPresentation(raw);
+      if (presentation === null) return;
+      bridge.fanOut(RunnerHostEvent.authPresentation, presentation);
     },
   );
 

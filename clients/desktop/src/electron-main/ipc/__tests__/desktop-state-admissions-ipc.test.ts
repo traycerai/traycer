@@ -111,7 +111,7 @@ class RecordingBridge {
   readonly disposeFns: Array<() => void> = [];
   private readonly windows = new Map<number, string>();
 
-  constructor() {
+  constructor(readonly authSession: DesktopAuthSession) {
     this.windows.set(CONTENTS_1, WINDOW_1);
     this.windows.set(CONTENTS_2, WINDOW_2);
   }
@@ -200,7 +200,7 @@ async function withHarnessUsingRoutes(
     clock,
     logger: new RecordingLogger(),
   });
-  const bridge = new RecordingBridge();
+  const bridge = new RecordingBridge(session);
   registerDesktopStateIpc(bridge, service, accounts);
   try {
     await service.load();
@@ -218,7 +218,7 @@ function signedIn(userId: string, email: string): DesktopAuthSessionSnapshot {
     status: "signed-in",
     token: `token-${userId}`,
     profile: { userId, userName: userId, email },
-    signedOutCause: null,
+    credentialVersion: 0,
   };
 }
 
@@ -227,7 +227,7 @@ function signingIn(): DesktopAuthSessionSnapshot {
     status: "signing-in",
     token: null,
     profile: null,
-    signedOutCause: null,
+    credentialVersion: 0,
   };
 }
 
@@ -236,7 +236,7 @@ function signedOut(): DesktopAuthSessionSnapshot {
     status: "signed-out",
     token: null,
     profile: null,
-    signedOutCause: "retired",
+    credentialVersion: 0,
   };
 }
 
@@ -245,7 +245,7 @@ function signedOutUnclassified(): DesktopAuthSessionSnapshot {
     status: "signed-out",
     token: null,
     profile: null,
-    signedOutCause: "unclassified",
+    credentialVersion: 0,
   };
 }
 
@@ -254,8 +254,16 @@ function attemptFailed(): DesktopAuthSessionSnapshot {
     status: "signed-out",
     token: null,
     profile: null,
-    signedOutCause: "attempt-failed",
+    credentialVersion: 0,
   };
+}
+
+/** A named retirement of the session main holds. A tokenless snapshot cannot do this. */
+function endSession(session: DesktopAuthSession): void {
+  const current = session.get();
+  const accountId = current.profile?.userId;
+  if (accountId === undefined) return;
+  session.retireCredential(accountId, current.credentialVersion);
 }
 
 function record(label: string): DesktopStateRecordValue {
@@ -495,7 +503,7 @@ describe("desktop state admissions", () => {
           accountId: ACCOUNT_A,
         });
 
-        session.set(signedOut());
+        endSession(session);
         expect(accounts.current()).toEqual({ admissionId: 3, accountId: null });
 
         session.set(signingIn());
@@ -512,14 +520,14 @@ describe("desktop state admissions", () => {
           status: "signed-in",
           token: `token-${ACCOUNT_B}`,
           profile: { userId: ACCOUNT_B, userName: "renamed", email: EMAIL_B },
-          signedOutCause: null,
+          credentialVersion: 0,
         });
         expect(accounts.current()).toEqual({
           admissionId: admitted,
           accountId: ACCOUNT_B,
         });
 
-        session.set(signedOut());
+        endSession(session);
         expect(accounts.current()).toEqual({ admissionId: 5, accountId: null });
 
         expect(admissionFans(bridge)).toEqual([
@@ -554,7 +562,7 @@ describe("desktop state admissions", () => {
                 userName: ACCOUNT_A,
                 email: EMAIL_A,
               },
-              signedOutCause: null,
+              credentialVersion: 0,
             },
             generation,
           );
@@ -788,7 +796,11 @@ describe("desktop state account ipc", () => {
         harness.bridge,
         RunnerHostInvoke.desktopStateRetireAccount,
         CONTENTS_1,
-        { requestId: "retire-late-a", accountId: ACCOUNT_A },
+        {
+          requestId: "retire-late-a",
+          accountId: ACCOUNT_A,
+          credentialVersion: 0,
+        },
       );
       expect(harness.accounts.current()).toEqual(bAdmission);
       await invoke(
@@ -831,14 +843,20 @@ describe("desktop state account ipc", () => {
       await harness.fs.settled();
 
       harness.session.set(signingIn());
-      expect(harness.session.get().status).toBe("signing-in");
+      // A signing-in snapshot is presentation. It does not replace the
+      // committed session, so the retirement still names the signed-in A.
+      expect(harness.session.get().status).toBe("signed-in");
       expect(harness.accounts.current().accountId).toBe(ACCOUNT_A);
       const admissionBeforeRetire = harness.accounts.current().admissionId;
       await invoke(
         harness.bridge,
         RunnerHostInvoke.desktopStateRetireAccount,
         CONTENTS_1,
-        { requestId: "retire-a-during-sign-in", accountId: ACCOUNT_A },
+        {
+          requestId: "retire-a-during-sign-in",
+          accountId: ACCOUNT_A,
+          credentialVersion: 0,
+        },
       );
       expect(harness.accounts.current()).toEqual({
         admissionId: admissionBeforeRetire + 1,
@@ -876,7 +894,11 @@ describe("desktop state account ipc", () => {
           harness.bridge,
           RunnerHostInvoke.desktopStateRetireAccount,
           CONTENTS_1,
-          { requestId: "retire-never-admitted-b", accountId: ACCOUNT_B },
+          {
+            requestId: "retire-never-admitted-b",
+            accountId: ACCOUNT_B,
+            credentialVersion: 0,
+          },
         );
         await harness.service.flush();
         expect(harness.accounts.current()).toEqual(current);
@@ -915,7 +937,7 @@ describe("desktop state account ipc", () => {
       harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
       const admissionId = harness.accounts.current().admissionId;
       await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-a-for-remove");
-      harness.session.set(signedOut());
+      endSession(harness.session);
 
       const removed = await invoke(
         harness.bridge,
@@ -1030,7 +1052,7 @@ describe("desktop state account ipc", () => {
         await arrived();
         expect(settled).toBe(false);
 
-        harness.session.set(signedOut());
+        endSession(harness.session);
         expect(settled).toBe(false);
         held.finish(null);
         held = null;
@@ -1118,7 +1140,7 @@ describe("desktop state account ipc", () => {
       });
       harness.clock.advance(BATCH_MS);
       await harness.fs.settled();
-      harness.session.set(signedOut());
+      endSession(harness.session);
       expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
         "before-bind",
       );
@@ -1155,7 +1177,7 @@ describe("desktop state account ipc", () => {
       harness.clock.advance(BATCH_MS);
       await harness.fs.settled();
       await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-previous");
-      harness.session.set(signedOut());
+      endSession(harness.session);
       harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
 
       // Queued before the new load, so its turn runs while the window is
@@ -1205,7 +1227,7 @@ describe("desktop state account ipc", () => {
       harness.clock.advance(BATCH_MS);
       await harness.fs.settled();
       await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "bind-window-1-older");
-      harness.session.set(signedOut());
+      endSession(harness.session);
       harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
       const currentAdmission = harness.accounts.current().admissionId;
       expect(currentAdmission).toBe(boundAdmission + 2);

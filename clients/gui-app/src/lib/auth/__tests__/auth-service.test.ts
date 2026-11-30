@@ -206,7 +206,7 @@ function desktopSnapshot(
             userName: snapshot.profile.userName,
             email: snapshot.profile.email,
           },
-    signedOutCause: snapshot.signedOutCause,
+    credentialVersion: 0,
   };
 }
 
@@ -232,7 +232,7 @@ async function createAccountAWindowFixture(
       userName: DEFAULT_IDENTITY.name,
       email: DEFAULT_IDENTITY.email,
     },
-    signedOutCause: null,
+    credentialVersion: 0,
   });
   const main = await DesktopStateTestMain.createWithSession(mainSession);
   trackedDesktopMains.push(main);
@@ -245,6 +245,9 @@ async function createAccountAWindowFixture(
       window.surface.useSurfaceHostSelectionStore.getState().selections,
     ).toEqual({ surface: "saved-a" });
   });
+  window.service.noteDesktopCredentialVersion(
+    mainSession.get().credentialVersion,
+  );
   return { main, mainSession, window };
 }
 
@@ -1217,7 +1220,7 @@ describe("AuthService", () => {
                   email: snapshot.profile.email,
                 },
           contextMetadata: null,
-          signedOutCause: snapshot.signedOutCause,
+          signedOutCause: snapshot.status === "signed-out" ? "retired" : null,
         }),
       );
     };
@@ -1289,7 +1292,7 @@ describe("AuthService", () => {
         userName: "user-1 display",
         email: "user-1@example.com",
       },
-      signedOutCause: null,
+      credentialVersion: 0,
     });
     const main = await DesktopStateTestMain.createWithSession(mainSession);
     trackedDesktopMains.push(main);
@@ -1339,7 +1342,7 @@ describe("AuthService", () => {
                   email: snapshot.profile.email,
                 },
           contextMetadata: null,
-          signedOutCause: snapshot.signedOutCause,
+          signedOutCause: snapshot.status === "signed-out" ? "retired" : null,
         }),
       );
     };
@@ -1347,9 +1350,21 @@ describe("AuthService", () => {
     trackedProjectionDisposers.push(() =>
       mainSession.off("change", onMainChange),
     );
+    trackedProjectionDisposers.push(
+      main.onAccountRetired((accountId) => {
+        second.service.ingestAccountRetired(accountId);
+      }),
+    );
     const stopFirstProjection = first.service.onSessionSnapshotChange(
       (snapshot) => {
+        // A signed-out snapshot is display. Retirement is the named command,
+        // and only a signed-in set is a credential main can hold.
+        if (snapshot.status !== "signed-in") return;
+        if (snapshot.token === null || snapshot.profile === null) return;
         mainSession.set(desktopSnapshot(snapshot));
+        first.service.noteDesktopCredentialVersion(
+          mainSession.get().credentialVersion,
+        );
       },
     );
     trackedProjectionDisposers.push(() => stopFirstProjection.dispose());
@@ -1378,7 +1393,7 @@ describe("AuthService", () => {
     }
   });
 
-  it("applies an explicit failed-attempt projection to an unverified sibling without retiring A", async () => {
+  it("does not sign out an unverified sibling for a failed-attempt snapshot, and does not retire A", async () => {
     vi.useFakeTimers();
     const { host } = makeService();
     const { main, window } = await createAccountAWindowFixture(host);
@@ -1400,6 +1415,8 @@ describe("AuthService", () => {
       window.surface.useSurfaceHostSelectionStore.getState().selections,
     ).toEqual({ surface: "saved-a" });
 
+    // The unverified session is a live context. A failed attempt elsewhere
+    // does not sign it out, and it does not retire the account.
     await window.service.ingestProjectedSessionSnapshot({
       status: "signed-out",
       token: null,
@@ -1407,23 +1424,14 @@ describe("AuthService", () => {
       contextMetadata: null,
       signedOutCause: "attempt-failed",
     });
-    expect(window.auth.useAuthStore.getState().status).toBe("signed-out");
-    expect(window.auth.useAuthStore.getState().signedOutCause).toBe(
-      "attempt-failed",
-    );
+    expect(window.auth.useAuthStore.getState().status).toBe("unverified");
+    expect(window.auth.useAuthStore.getState().signedOutCause).toBeNull();
     expect(window.storage.boundAccountPreferences()?.accountId).toBe("user-1");
     expect(
       window.surface.useSurfaceHostSelectionStore.getState().selections,
     ).toEqual({ surface: "saved-a" });
     expect(main.bridge.retireCalls).toEqual([]);
 
-    await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
-      expect(window.auth.useAuthStore.getState().status).toBe("signed-in");
-      expect(
-        window.surface.useSurfaceHostSelectionStore.getState().selections,
-      ).toEqual({ surface: "saved-a" });
-    });
     await main.flush();
     const reopened = await freshAccountRecords(main, "user-1");
     expect(
@@ -1431,36 +1439,30 @@ describe("AuthService", () => {
     ).toEqual({ version: 1, state: { selections: { surface: "saved-a" } } });
   });
 
-  it("retires a held failed attempt when a sibling projects retirement", async () => {
+  it("retires a held failed attempt when a sibling raises the named retirement", async () => {
     vi.useFakeTimers();
     const { host } = makeService();
     const { main, mainSession, window } =
       await createAccountAWindowFixture(host);
-    await window.service.ingestProjectedSessionSnapshot({
-      status: "signed-out",
-      token: null,
-      profile: null,
-      contextMetadata: null,
-      signedOutCause: "attempt-failed",
+    // A live window ignores an inbound failed-attempt snapshot. The hold is
+    // this window's own failed attempt, which keeps the account bound.
+    await window.service.signIn();
+    host.deviceFlow.emitResult({ kind: "error" });
+    await vi.waitFor(() => {
+      expect(window.auth.useAuthStore.getState().signedOutCause).toBe(
+        "attempt-failed",
+      );
     });
-    expect(window.auth.useAuthStore.getState().signedOutCause).toBe(
-      "attempt-failed",
-    );
     expect(window.storage.boundAccountPreferences()?.accountId).toBe("user-1");
 
-    mainSession.set({
-      status: "signed-out",
-      token: null,
-      profile: null,
-      signedOutCause: "retired",
+    // A sibling's signed-out snapshot is display and deletes nothing. The
+    // named command is what retires the held account.
+    await main.bridge.retireAccount({
+      requestId: "sibling-named-retirement",
+      accountId: "user-1",
+      credentialVersion: mainSession.get().credentialVersion,
     });
-    await window.service.ingestProjectedSessionSnapshot({
-      status: "signed-out",
-      token: null,
-      profile: null,
-      contextMetadata: null,
-      signedOutCause: "retired",
-    });
+    window.service.ingestAccountRetired("user-1");
     await vi.waitFor(() => {
       expect(window.auth.useAuthStore.getState().signedOutCause).toBe(
         "retired",
@@ -1479,16 +1481,15 @@ describe("AuthService", () => {
     vi.useFakeTimers();
     const { host } = makeService();
     const { main, window } = await createAccountAWindowFixture(host);
-    await window.service.ingestProjectedSessionSnapshot({
-      status: "signed-out",
-      token: null,
-      profile: null,
-      contextMetadata: null,
-      signedOutCause: "attempt-failed",
+    // A live window ignores an inbound failed-attempt snapshot. The hold is
+    // this window's own failed attempt, which keeps the account bound.
+    await window.service.signIn();
+    host.deviceFlow.emitResult({ kind: "error" });
+    await vi.waitFor(() => {
+      expect(window.auth.useAuthStore.getState().signedOutCause).toBe(
+        "attempt-failed",
+      );
     });
-    expect(window.auth.useAuthStore.getState().signedOutCause).toBe(
-      "attempt-failed",
-    );
 
     await host.tokenStore.delete();
     await vi.waitFor(() => {
@@ -1530,7 +1531,7 @@ describe("AuthService", () => {
         userName: "Test User",
         email: "test@example.com",
       },
-      signedOutCause: null,
+      credentialVersion: 0,
     });
     const main = await DesktopStateTestMain.createWithSession(mainSession);
     trackedDesktopMains.push(main);
@@ -1587,25 +1588,41 @@ describe("AuthService", () => {
                 avatarUrl: null,
               },
         contextMetadata: null,
-        signedOutCause: snapshot.signedOutCause,
+        signedOutCause: snapshot.status === "signed-out" ? "retired" : null,
       };
       void second.ingestProjectedSessionSnapshot(projected);
     });
+    trackedProjectionDisposers.push(
+      main.onAccountRetired((accountId) => {
+        second.ingestAccountRetired(accountId);
+      }),
+    );
     first.onSessionSnapshotChange((snapshot) => {
-      if (snapshot.status === "unverified") return;
+      if (snapshot.status === "signing-in") {
+        second.ingestPresentation({ kind: "signing-in" });
+        return;
+      }
+      if (
+        snapshot.status === "signed-out" &&
+        snapshot.signedOutCause === "attempt-failed"
+      ) {
+        second.ingestPresentation({ kind: "attempt-failed" });
+        return;
+      }
+      // Signed-out is not a credential write. The named retirement ends main.
+      if (snapshot.status !== "signed-in") return;
+      if (snapshot.token === null || snapshot.profile === null) return;
       mainSession.set({
-        status: snapshot.status,
+        status: "signed-in",
         token: snapshot.token,
-        profile:
-          snapshot.profile === null
-            ? null
-            : {
-                userId: snapshot.profile.userId,
-                userName: snapshot.profile.userName,
-                email: snapshot.profile.email,
-              },
-        signedOutCause: snapshot.signedOutCause,
+        profile: {
+          userId: snapshot.profile.userId,
+          userName: snapshot.profile.userName,
+          email: snapshot.profile.email,
+        },
+        credentialVersion: 0,
       });
+      first.noteDesktopCredentialVersion(mainSession.get().credentialVersion);
     });
 
     const assertWindowsMatch = (expected: {
@@ -1715,8 +1732,11 @@ describe("AuthService", () => {
       expect(firstStore.useAuthStore.getState().signedOutCause).toBe(
         "attempt-failed",
       );
-      expect(secondStore.useAuthStore.getState().signedOutCause).toBe(
-        "attempt-failed",
+      // The sibling kept a live session. The failed attempt clears its pending
+      // signing-in and does not sign that session out.
+      expect(secondStore.useAuthStore.getState().status).toBe("signed-in");
+      expect(secondStore.useAuthStore.getState().profile?.userId).toBe(
+        "user-1",
       );
     });
     expect(main.admissions.current()).toEqual(admissionA);
@@ -1734,12 +1754,9 @@ describe("AuthService", () => {
       version: 1,
       state: { selections: { surface: "saved-a" } },
     });
-    assertWindowsMatch({
-      status: "signed-out",
-      signedOutCause: "attempt-failed",
-      userId: null,
-      boundAccount: "user-1",
-    });
+    expect(firstStore.useAuthStore.getState().status).toBe("signed-out");
+    expect(firstStorage.boundAccountPreferences()?.accountId).toBe("user-1");
+    expect(secondStorage.boundAccountPreferences()?.accountId).toBe("user-1");
 
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
@@ -1884,7 +1901,7 @@ describe("AuthService", () => {
         userName: DEFAULT_IDENTITY.name,
         email: DEFAULT_IDENTITY.email,
       },
-      signedOutCause: null,
+      credentialVersion: 0,
     });
     const main = await DesktopStateTestMain.createWithSession(mainSession);
     trackedDesktopMains.push(main);
@@ -1944,7 +1961,7 @@ describe("AuthService", () => {
             ? null
             : { ...snapshot.profile, avatarUrl: null },
         contextMetadata: null,
-        signedOutCause: snapshot.signedOutCause,
+        signedOutCause: snapshot.status === "signed-out" ? "retired" : null,
       };
       void first.ingestProjectedSessionSnapshot(projected);
       void second.ingestProjectedSessionSnapshot(projected);
@@ -2100,7 +2117,7 @@ describe("AuthService", () => {
             ? null
             : { ...snapshot.profile, avatarUrl: null },
         contextMetadata: null,
-        signedOutCause: snapshot.signedOutCause,
+        signedOutCause: snapshot.status === "signed-out" ? "retired" : null,
       };
       void first.service.ingestProjectedSessionSnapshot(projected);
       void second.ingestProjectedSessionSnapshot(projected);
@@ -2151,26 +2168,19 @@ describe("AuthService", () => {
     const savedBucket = localStorage.getItem(bucketKey);
     expect(savedBucket).not.toBeNull();
 
-    const failedProjection = Promise.withResolvers<void>();
-    const stopFailureWatch = secondStore.useAuthStore.subscribe((state) => {
-      if (
-        state.status === "signed-out" &&
-        state.signedOutCause === "attempt-failed"
-      ) {
-        failedProjection.resolve();
-      }
-    });
     await act(async () => {
       await first.service.signIn();
       host.deviceFlow.emitResult({ kind: "error" });
-      await failedProjection.promise;
     });
-    stopFailureWatch();
 
-    expect(renderedStatuses).not.toContain("signing-in");
-    expect(secondStore.useAuthStore.getState().signedOutCause).toBe(
+    // The sibling never rendered the attempt, so a failed attempt must not
+    // sign it out or touch the staging bucket it is showing.
+    expect(first.auth.useAuthStore.getState().signedOutCause).toBe(
       "attempt-failed",
     );
+    expect(renderedStatuses).not.toContain("signing-in");
+    expect(renderedStatuses).not.toContain("signed-out");
+    expect(secondStore.useAuthStore.getState().status).toBe("signed-in");
     expect(localStorage.getItem(bucketKey)).toBe(savedBucket);
     expect(secondStaging.readStagedWorktreeIntent(stagingKey)).toEqual(
       stagingIntent,

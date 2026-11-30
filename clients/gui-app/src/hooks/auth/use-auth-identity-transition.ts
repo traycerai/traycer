@@ -77,7 +77,9 @@ export function useAuthIdentityTransition(
   // ABOUT `status` that only the reducer writing `signed-out` can know.
   // It is set in the same `set()` as the status, so the classification
   // effect always sees the pair together.
-  const signedOutCause = useAuthStore((state) => state.signedOutCause);
+  const namedRetirementAccountId = useAuthStore(
+    (state) => state.namedRetirementAccountId,
+  );
   // `useLayoutEffect` keeps the ref write out of the render phase (eslint
   // react-hooks flags ref mutation during render) while still happening
   // synchronously before the classification effect below fires.
@@ -107,25 +109,22 @@ export function useAuthIdentityTransition(
     // Consumers that genuinely need a live CLOUD session gate on
     // `status === "signed-in"` themselves (see `notifications-session-provider`),
     // which is the right place for that question.
-    // ONLY A RETIREMENT IS A SIGN-OUT. `signing-in` holds the prior identity
-    // rather than reading as absent, and so does every `signed-out` whose
-    // cause is not `retired`: a failed attempt (`applyFailure` never touches
+    // ONLY A NAMED RETIREMENT IS A SIGN-OUT. `signing-in` holds the prior
+    // identity rather than reading as absent, and so does every `signed-out`
+    // that named no account: a failed attempt (`applyFailure` never touches
     // the shared credentials file) and an `unclassified` one (a store that
     // could not be read, or the launch default). Without this, clicking
     // "Sign in" while `unverified` and failing would run every bridge's
     // destructive arm - reading positions are deleted from disk outright -
     // for an account recovery re-admits a moment later.
     //
-    // The cause decides, never the renders this hook happened to see: a
-    // window can go from `signed-in` straight to a failed attempt (its own
-    // `signIn` publishes no snapshot, and React may batch the intermediate
-    // state), and an explicit `signOut()` whose delete lands after a sign-in
-    // began walks the same `signing-in` -> `signed-out` sequence as a failure
-    // but is `retired`. A different account adopted mid-attempt still emits
-    // `userSwitched`.
+    // The named account decides, never the renders this hook happened to see.
+    // A failed attempt and a real sign-out can walk the same
+    // `signing-in` -> `signed-out` sequence. A different account adopted
+    // mid-attempt still emits `userSwitched`.
     const isHeldAttempt =
       status === "signing-in" ||
-      (status === "signed-out" && signedOutCause !== "retired");
+      (status === "signed-out" && namedRetirementAccountId === null);
     if (isHeldAttempt) {
       // Keep the pre-attempt identity as `previous` so the eventual settled
       // state is compared against what the user actually had, not against the
@@ -152,7 +151,7 @@ export function useAuthIdentityTransition(
     if (hadIdentity && hasIdentity && prior.userId !== userId) {
       callbackRef.current({ kind: "userSwitched", userId });
     }
-    // A held `signed-out` that becomes `retired` changes only the cause, and
-    // that re-run is the retirement.
-  }, [status, userId, signedOutCause]);
+    // A held `signed-out` that gains a named account changes only that field,
+    // and that re-run is the retirement.
+  }, [status, userId, namedRetirementAccountId]);
 }

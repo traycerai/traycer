@@ -30,7 +30,7 @@ const SIGNED_IN = {
   status: "signed-in" as const,
   token: BEARER_1,
   profile: { userId: "u1", userName: "Ada", email: "ada@example.com" },
-  signedOutCause: null,
+  credentialVersion: 1,
 };
 
 describe("DesktopAuthSession.revokeVerification", () => {
@@ -156,21 +156,31 @@ describe("DesktopAuthSession.revokeVerification", () => {
     expect(session.get().token).toBe(BEARER_4);
   });
 
-  it("drops a verified set that a sign-out overtook while it awaited JWKS", () => {
-    // `set` is synchronous and so its own newest intent: a signed-out set
-    // landing during A's verification must not be undone when A completes.
+  it("drops a verified set that a retirement overtook while it awaited JWKS", () => {
+    // A's first verified set is held at JWKS while main holds no account.
+    // Retiring that pending credential must stop the set committing, and
+    // must not do it by advancing the fence a pending B is waiting on.
     const session = new DesktopAuthSession();
-    const generationA = session.beginSet();
-    session.set({
-      status: "signed-out",
-      token: null,
-      profile: null,
-      signedOutCause: "retired",
+    const generationA = session.beginCredentialSet(SIGNED_IN);
+    const generationB = session.beginCredentialSet({
+      ...SIGNED_IN,
+      token: BEARER_2,
+      profile: { userId: "u2", userName: "Bea", email: "bea@example.com" },
     });
+    expect(session.retireCredential(SIGNED_IN.profile.userId, 0)).toBe(false);
 
-    session.setVerified(SIGNED_IN, generationA);
-
-    expect(session.get().status).toBe("signed-out");
+    expect(session.setVerified(SIGNED_IN, generationA)).toBe(false);
+    expect(
+      session.setVerified(
+        {
+          ...SIGNED_IN,
+          token: BEARER_2,
+          profile: { userId: "u2", userName: "Bea", email: "bea@example.com" },
+        },
+        generationB,
+      ),
+    ).toBe(true);
+    expect(session.get().profile?.userId).toBe("u2");
   });
 
   it("lets an older valid set commit when the newer set never committed (refused, or still verifying)", () => {
@@ -254,7 +264,7 @@ describe("DesktopAuthSession.revokeVerification", () => {
       status: "unverified" as const,
       token: BEARER_2,
       profile: SIGNED_IN.profile,
-      signedOutCause: null,
+      credentialVersion: 1,
     };
 
     expect(session.setLocal(localSnapshot, session.beginSet())).toBe(true);
@@ -268,22 +278,17 @@ describe("DesktopAuthSession.revokeVerification", () => {
       status: "unverified" as const,
       token: BEARER_2,
       profile: SIGNED_IN.profile,
-      signedOutCause: null,
+      credentialVersion: 0,
     };
 
     expect(session.setLocal(localSnapshot, session.beginSet())).toBe(false);
     expect(session.get()).toEqual({ ...SIGNED_IN, verified: true });
   });
 
-  it("drops a local restore overtaken by a sign-out", () => {
+  it("drops a local restore overtaken by a retirement", () => {
     const session = new DesktopAuthSession();
     const restoreGeneration = session.beginSet();
-    session.set({
-      status: "signed-out",
-      token: null,
-      profile: null,
-      signedOutCause: "retired",
-    });
+    session.retireCredential(SIGNED_IN.profile.userId, 0);
 
     expect(
       session.setLocal(
@@ -291,7 +296,7 @@ describe("DesktopAuthSession.revokeVerification", () => {
           status: "unverified",
           token: BEARER_2,
           profile: SIGNED_IN.profile,
-          signedOutCause: null,
+          credentialVersion: 1,
         },
         restoreGeneration,
       ),
@@ -300,7 +305,7 @@ describe("DesktopAuthSession.revokeVerification", () => {
       status: "signed-out",
       token: null,
       profile: null,
-      signedOutCause: "retired",
+      credentialVersion: 0,
       verified: false,
     });
   });
@@ -312,7 +317,7 @@ describe("DesktopAuthSession.revokeVerification", () => {
       status: "unverified" as const,
       token: BEARER_2,
       profile: SIGNED_IN.profile,
-      signedOutCause: null,
+      credentialVersion: 1,
     };
 
     expect(session.setLocal(localSnapshot, session.beginSet())).toBe(true);
@@ -329,20 +334,18 @@ describe("DesktopAuthSession.revokeVerification", () => {
     });
   });
 
-  it("does not let verification undo a sign-out even after a local restore", () => {
+  it("does not let verification undo a retirement even after a local restore", () => {
     const session = new DesktopAuthSession();
-    const verificationGeneration = session.beginSet();
-    session.set({
-      status: "signed-out",
-      token: null,
-      profile: null,
-      signedOutCause: null,
+    const verificationGeneration = session.beginCredentialSet({
+      ...SIGNED_IN,
+      token: BEARER_2,
     });
+    session.retireCredential(SIGNED_IN.profile.userId, 0);
     const localSnapshot = {
       status: "unverified" as const,
       token: BEARER_2,
       profile: SIGNED_IN.profile,
-      signedOutCause: null,
+      credentialVersion: 1,
     };
     expect(session.setLocal(localSnapshot, session.beginSet())).toBe(true);
 
@@ -362,7 +365,7 @@ describe("DesktopAuthSession.revokeVerification", () => {
       status: "unverified" as const,
       token: BEARER_2,
       profile: SIGNED_IN.profile,
-      signedOutCause: null,
+      credentialVersion: 1,
     };
     expect(session.setLocal(localSnapshot, session.beginSet())).toBe(true);
 
@@ -371,77 +374,107 @@ describe("DesktopAuthSession.revokeVerification", () => {
   });
 });
 
-describe("DesktopAuthSession signed-out causes", () => {
-  it("defaults and parses missing or invalid signed-out causes as unclassified", () => {
+describe("DesktopAuthSession retirement", () => {
+  it("drops a same-account set still at JWKS when that session ends, and keeps a pending other account", () => {
     const session = new DesktopAuthSession();
-    expect(session.get().signedOutCause).toBe("unclassified");
-    const causes: Array<string | null> = [];
-    session.on("change", (snapshot) => causes.push(snapshot.signedOutCause));
+    session.set(SIGNED_IN);
+    const version = session.get().credentialVersion;
+    const generationA = session.beginCredentialSet({
+      ...SIGNED_IN,
+      token: BEARER_2,
+    });
+    const generationB = session.beginCredentialSet({
+      ...SIGNED_IN,
+      token: BEARER_3,
+      profile: { userId: "u2", userName: "Bea", email: "bea@example.com" },
+    });
 
+    expect(session.retireCredential(SIGNED_IN.profile.userId, version)).toBe(
+      true,
+    );
+    expect(
+      session.setVerified({ ...SIGNED_IN, token: BEARER_2 }, generationA),
+    ).toBe(false);
+    expect(
+      session.setVerified(
+        {
+          ...SIGNED_IN,
+          token: BEARER_3,
+          profile: { userId: "u2", userName: "Bea", email: "bea@example.com" },
+        },
+        generationB,
+      ),
+    ).toBe(true);
+    expect(session.get().profile?.userId).toBe("u2");
+  });
+
+  it("ignores a tokenless set and ends only the named credential version", () => {
+    const session = new DesktopAuthSession();
+    let changes = 0;
+    session.on("change", () => {
+      changes += 1;
+    });
     session.set({
       status: "signed-out",
       token: null,
       profile: null,
-      signedOutCause: "attempt-failed",
+      credentialVersion: 0,
     });
     session.set({
+      status: "signing-in",
+      token: null,
+      profile: null,
+      credentialVersion: 0,
+    });
+    expect(changes).toBe(0);
+    expect(session.get().status).toBe("signed-out");
+
+    session.set(SIGNED_IN);
+    const firstVersion = session.get().credentialVersion;
+    session.set({ ...SIGNED_IN, token: BEARER_2 });
+    const freshVersion = session.get().credentialVersion;
+    expect(freshVersion).toBeGreaterThan(firstVersion);
+
+    expect(
+      session.retireCredential(SIGNED_IN.profile.userId, firstVersion),
+    ).toBe(false);
+    expect(session.get().token).toBe(BEARER_2);
+    expect(
+      session.retireCredential(SIGNED_IN.profile.userId, freshVersion),
+    ).toBe(true);
+    expect(session.get()).toEqual({
       status: "signed-out",
       token: null,
       profile: null,
-      signedOutCause: "retired",
+      credentialVersion: 0,
+      verified: false,
     });
 
-    expect(causes).toEqual(["attempt-failed", "retired"]);
     expect(
       parseDesktopAuthSession({
         status: "signed-out",
-        token: null,
-        profile: null,
-        signedOutCause: "attempt-failed",
-      }),
-    ).toEqual({
-      status: "signed-out",
-      token: null,
-      profile: null,
-      signedOutCause: "attempt-failed",
-    });
-    expect(
-      parseDesktopAuthSession({
-        status: "signed-out",
-        token: null,
-        profile: null,
-        signedOutCause: "unexpected",
-      }),
-    ).toEqual({
-      status: "signed-out",
-      token: null,
-      profile: null,
-      signedOutCause: "unclassified",
-    });
-    expect(
-      parseDesktopAuthSession({
-        status: "signed-out",
-        token: null,
-        profile: null,
-      }),
-    ).toEqual({
-      status: "signed-out",
-      token: null,
-      profile: null,
-      signedOutCause: "unclassified",
-    });
-    expect(
-      normalizeDesktopAuthSession({
-        status: "signing-in",
         token: null,
         profile: null,
         signedOutCause: "retired",
       }),
     ).toEqual({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      credentialVersion: 0,
+    });
+    expect(
+      normalizeDesktopAuthSession({
+        status: "signing-in",
+        token: BEARER_1,
+        profile: SIGNED_IN.profile,
+        credentialVersion: 4,
+      }),
+    ).toEqual({
       status: "signing-in",
       token: null,
       profile: null,
-      signedOutCause: null,
+      credentialVersion: 0,
     });
   });
 });

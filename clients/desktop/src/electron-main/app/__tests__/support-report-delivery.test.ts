@@ -431,7 +431,7 @@ function buildService(
               status: "signed-out",
               token: null,
               profile: null,
-              signedOutCause: null,
+              credentialVersion: 0,
             }
           : {
               status: "signed-in",
@@ -441,7 +441,7 @@ function buildService(
                 userName: "Test User",
                 email,
               },
-              signedOutCause: null,
+              credentialVersion: 0,
             };
       },
     },

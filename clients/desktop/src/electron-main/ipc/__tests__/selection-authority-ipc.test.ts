@@ -562,7 +562,7 @@ function signedInSnapshot(userId: string, token: string) {
     status: "signed-in" as const,
     token,
     profile: { userId, userName: userId, email: `${userId}@example.com` },
-    signedOutCause: null,
+    credentialVersion: 0,
   };
 }
 
@@ -886,7 +886,9 @@ describe("local auth-session restore", () => {
       expect(authSession.get()).toEqual({
         status: "unverified",
         token: "stored-token",
-        signedOutCause: null,
+        // Main assigns the version. The restore supplies 0, which names no
+        // committed credential, so the first local restore is version 1.
+        credentialVersion: 1,
         profile: {
           userId: "user-a",
           userName: "Local User",
@@ -1084,12 +1086,17 @@ describe("local auth-session restore", () => {
             email: "renderer@example.com",
           },
         }),
-      ).resolves.toEqual({ outcome: "accepted" });
+      ).resolves.toEqual({
+        // Status "unverified" is not a credential write. The parser folds it
+        // to a tokenless snapshot, which is accepted and moves nothing.
+        outcome: "accepted",
+        credentialVersion: 0,
+      });
       expect(authSession.get()).toEqual({
         status: "signed-out",
         token: null,
         profile: null,
-        signedOutCause: null,
+        credentialVersion: 0,
         verified: false,
       });
     } finally {
@@ -1112,18 +1119,9 @@ describe("local auth-session restore", () => {
         userId: "user-a",
         token: "stored-token",
       });
-      const setHandler = ipcMainState.handlers.get(
-        RunnerHostInvoke.authSessionSet,
-      );
-      if (setHandler === undefined)
-        throw new Error("auth session set handler missing");
-      await expect(
-        setHandler(sender(101), {
-          status: "signed-out",
-          token: null,
-          profile: null,
-        }),
-      ).resolves.toEqual({ outcome: "accepted" });
+      // A tokenless snapshot no longer moves the restore fence. The named
+      // retirement of the pending credential does.
+      authSession.retireCredential("user-a", 0);
 
       resolveRead(buildStoredCredentials("user-a", "stored-token"));
       await expect(restorePending).resolves.toBe("superseded");
@@ -1258,7 +1256,7 @@ describe("an offline start", () => {
       status: "signed-in",
       token,
       profile: PROFILE,
-      signedOutCause: null,
+      credentialVersion: 0,
     };
   }
 
@@ -1353,7 +1351,7 @@ describe("an offline start", () => {
           userName: stored.user.name,
           email: stored.user.email,
         },
-        signedOutCause: null,
+        credentialVersion: 2,
         verified: false,
       });
       await awaitSelectionTarget(windowA, "local-host");
@@ -1399,8 +1397,12 @@ describe("an offline start", () => {
           sender(101),
           handOver(token),
         ),
-      ).resolves.toEqual({ outcome: "accepted" });
-      expect(authSession.get()).toEqual({ ...handOver(token), verified: true });
+      ).resolves.toEqual({ outcome: "accepted", credentialVersion: 2 });
+      expect(authSession.get()).toEqual({
+        ...handOver(token),
+        credentialVersion: 2,
+        verified: true,
+      });
       await refreshFleetHandler()(sender(101));
       await flushIo();
       expect(await listedHostIds(101)).toEqual(
@@ -1465,7 +1467,7 @@ describe("an offline start", () => {
           status: "signed-out",
           token: null,
           profile: null,
-          signedOutCause: null,
+          credentialVersion: 0,
           verified: false,
         });
         expect(await listedHostIds(101)).toEqual([]);
@@ -2480,12 +2482,15 @@ describe("selection authority IPC binding", () => {
           readStarted + 1,
         );
       });
-      authSession.set({
-        status: "signed-out",
-        token: null,
-        profile: null,
-        signedOutCause: null,
-      });
+      // A tokenless snapshot does not end the session, so the fleet identity
+      // generation would stay put and this read would publish. Retiring the
+      // committed version is what signs the account out.
+      expect(
+        authSession.retireCredential(
+          "user-a",
+          authSession.get().credentialVersion,
+        ),
+      ).toBe(true);
       releaseRead({ kind: "ok", response: { hosts: [] } });
 
       await expect(refreshing).resolves.toEqual({ kind: "superseded" });

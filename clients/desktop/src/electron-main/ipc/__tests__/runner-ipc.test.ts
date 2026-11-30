@@ -1059,6 +1059,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.perWindowStateCapabilities,
           RunnerHostInvoke.perWindowStateUpdate,
           RunnerHostInvoke.perWindowStateClear,
+          RunnerHostInvoke.authPresentationSet,
           RunnerHostInvoke.authSessionGet,
           RunnerHostInvoke.authSessionSet,
           RunnerHostInvoke.authSessionRevoke,
@@ -1278,7 +1279,7 @@ describe("RunnerIpcBridge", () => {
           userName: "test",
           email: "test@example.invalid",
         },
-        signedOutCause: null,
+        credentialVersion: 0,
       },
       bridge.authSession.beginSet(),
     );
@@ -1490,7 +1491,7 @@ describe("RunnerIpcBridge", () => {
         userName: "User A",
         email: "a@example.invalid",
       },
-      signedOutCause: null,
+      credentialVersion: 0,
     });
 
     await expect(pending).resolves.toEqual({
@@ -1697,7 +1698,7 @@ describe("RunnerIpcBridge", () => {
           userName: "test",
           email: "test@example.invalid",
         },
-        signedOutCause: null,
+        credentialVersion: 0,
       },
       bridge.authSession.beginSet(),
     );
@@ -4759,15 +4760,17 @@ describe("RunnerIpcBridge", () => {
         userName: "Test User",
         email: "test@example.com",
       },
-      signedOutCause: null,
+      credentialVersion: 0,
     };
     await expect(setHandler(sender(101), signedIn)).resolves.toEqual({
       outcome: "accepted",
+      credentialVersion: 1,
     });
 
     // `verified` is main's own finding about the bearer, not a field the
     // renderer sent - it is what a consumer speaking for the account asserts.
-    const adopted = { ...signedIn, verified: true };
+    // Main assigns the credential version; the renderer's 0 is not stored.
+    const adopted = { ...signedIn, credentialVersion: 1, verified: true };
     expect(await getHandler(sender(202))).toEqual(adopted);
     expect(authSession.get()).toEqual(adopted);
     // Signing in is an IDENTITY TRANSITION for the selection authority (null
@@ -4832,7 +4835,7 @@ describe("RunnerIpcBridge", () => {
         userName: "Owner",
         email: "owner@example.com",
       },
-      signedOutCause: null,
+      credentialVersion: 0,
     };
     await setHandler(sender(101), owner);
     window.sentMessages.length = 0;
@@ -4847,7 +4850,7 @@ describe("RunnerIpcBridge", () => {
         userName: "Attacker",
         email: "attacker@example.com",
       },
-      signedOutCause: null,
+      credentialVersion: 0,
     };
     await expect(setHandler(sender(101), forged)).resolves.toEqual({
       outcome: "refused",
@@ -4863,14 +4866,18 @@ describe("RunnerIpcBridge", () => {
         userName: "Attacker",
         email: "attacker@example.com",
       },
-      signedOutCause: null,
+      credentialVersion: 0,
     };
     await expect(setHandler(sender(101), otherAccount)).resolves.toEqual({
       outcome: "refused",
       reason: "subject-mismatch",
     });
 
-    expect(authSession.get()).toEqual({ ...owner, verified: true });
+    expect(authSession.get()).toEqual({
+      ...owner,
+      credentialVersion: 1,
+      verified: true,
+    });
     expect(window.sentMessages).toEqual([]);
     bridge.dispose();
   });
@@ -6274,7 +6281,7 @@ describe("RunnerIpcBridge", () => {
         userName: "Test User",
         email: "test@example.com",
       },
-      signedOutCause: null,
+      credentialVersion: 0,
     });
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
@@ -6343,8 +6350,8 @@ describe("RunnerIpcBridge", () => {
             userName: "Test User",
             email: "test@example.com",
           },
-          signedOutCause: null,
-          // Seeded directly onto the store, not through the verifying IPC.
+          credentialVersion: 1,
+          // Seeded through `set`, which assigns the version and stays unverified.
           verified: false,
         },
       },

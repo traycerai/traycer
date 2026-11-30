@@ -336,9 +336,16 @@ export interface AuthState {
   readonly signingInAttempt: SignInAttemptKind | null;
   /**
    * Set while `status === "signed-out"`, `null` under every other status. See
-   * {@link SignedOutCause}: only `retired` lets a consumer delete anything.
+   * {@link SignedOutCause}. Display only: a consumer deletes from
+   * {@link namedRetirementAccountId}, never from this cause.
    */
   readonly signedOutCause: SignedOutCause | null;
+  /**
+   * The account a real retirement of this window named, or `null` when the
+   * signed-out display is a failed attempt, an unreadable store, or the
+   * launch default. Set in the same update as `signed-out`.
+   */
+  readonly namedRetirementAccountId: string | null;
   setCloudVerdictLoss(loss: CloudVerdictLoss): void;
   /**
    * Record that the host refuses the held bearer. A no-op unless the session
@@ -368,6 +375,17 @@ export interface AuthState {
   ): void;
   /** Project `signed-out` with cause `retired` - the identity is gone. */
   setSignedOut(): void;
+  /**
+   * Display of a session main ended. The cause is `retired` and no account is
+   * named, so nothing deletes until the named command has run.
+   */
+  setCommittedSignOutDisplay(): void;
+  /**
+   * The named command retired `accountId` and this window is already signed
+   * out. Names the account so the identity transition runs. A no-op while a
+   * session is still projected.
+   */
+  noteNamedRetirement(accountId: string): void;
   /**
    * Project `signed-out` with cause `attempt-failed`: the same projection as
    * {@link setSignedOut} for every surface that renders status, but the
@@ -429,6 +447,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
   signingInAttempt: null,
   // No session has been read yet, which retires nothing.
   signedOutCause: "unclassified",
+  namedRetirementAccountId: null,
   profile: null,
   contextMetadata: null,
   shareableTeams: [],
@@ -450,6 +469,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
       status: "signing-in",
       signingInAttempt: attempt,
       signedOutCause: null,
+      namedRetirementAccountId: null,
       hostRefusedHeldBearer: false,
     });
   },
@@ -475,6 +495,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
       status: "signed-in",
       signingInAttempt: null,
       signedOutCause: null,
+      namedRetirementAccountId: null,
       hostRefusedHeldBearer: false,
       profile: safeProfile,
       contextMetadata,
@@ -500,6 +521,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
       status: "unverified",
       signingInAttempt: null,
       signedOutCause: null,
+      namedRetirementAccountId: null,
       // `AuthService` re-derives it for the bearer it has just projected.
       hostRefusedHeldBearer: false,
       profile: {
@@ -520,18 +542,43 @@ export const useAuthStore = create<AuthState>()((set) => ({
     // `applySignedIn` that follows a successful revalidation makes it.
   },
   setSignedOut: () => {
-    set(signedOutState("retired"));
+    set((state) => ({
+      ...signedOutState("retired"),
+      namedRetirementAccountId:
+        state.profile?.userId ?? state.namedRetirementAccountId,
+    }));
     Analytics.getInstance().reset();
   },
+  setCommittedSignOutDisplay: () => {
+    set({
+      ...signedOutState("retired"),
+      namedRetirementAccountId: null,
+    });
+    Analytics.getInstance().reset();
+  },
+  noteNamedRetirement: (accountId: string) => {
+    if (accountId.length === 0) return;
+    set((state) =>
+      state.status === "signed-out"
+        ? { signedOutCause: "retired", namedRetirementAccountId: accountId }
+        : state,
+    );
+  },
   setInteractiveAttemptFailed: () => {
-    set(signedOutState("attempt-failed"));
+    set({
+      ...signedOutState("attempt-failed"),
+      namedRetirementAccountId: null,
+    });
     // The analytics identity is reset exactly as for a retirement: the failed
     // attempt held no verified account, and whatever `unverified` identity
     // recovery re-admits was never `identify`-ed (see `setUnverifiedSession`).
     Analytics.getInstance().reset();
   },
   setSignedOutUnclassified: () => {
-    set(signedOutState("unclassified"));
+    set({
+      ...signedOutState("unclassified"),
+      namedRetirementAccountId: null,
+    });
     Analytics.getInstance().reset();
   },
 }));

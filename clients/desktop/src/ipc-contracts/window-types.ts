@@ -153,25 +153,38 @@ export interface DesktopAuthSessionProfile {
   readonly email: string;
 }
 
-/**
- * Why a window signed out: `retired` means the identity is gone, and is the
- * only cause that deletes anything; `attempt-failed` ends an interactive
- * sign-in that failed and leaves the stored identity where it was, so every
- * window holds the account; `unclassified` establishes nothing (main's launch
- * baseline, a window whose credentials store could not be read), and no other
- * window applies it.
- */
-export type DesktopSignedOutCause =
-  | "retired"
-  | "attempt-failed"
-  | "unclassified";
-
 export interface DesktopAuthSessionSnapshot {
   readonly status: DesktopAuthSessionStatus;
   readonly token: string | null;
   readonly profile: DesktopAuthSessionProfile | null;
-  /** For `signed-out`, why, when a window said so; `null` for every other status. */
-  readonly signedOutCause: DesktopSignedOutCause | null;
+  /**
+   * The credential session this snapshot commits, assigned by main when the
+   * set begins. `0` is no committed credential. A retirement names the version
+   * it captured, so a later session of the same account is a different one.
+   */
+  readonly credentialVersion: number;
+}
+
+/**
+ * Display only. `signing-in` and `attempt-failed` are relayed so every window
+ * shows the attempt the acting window shows. Neither replaces main's committed
+ * session, and neither deletes or retargets anything.
+ */
+export type DesktopAuthPresentation =
+  | { readonly kind: "signing-in" }
+  | { readonly kind: "attempt-failed" }
+  | { readonly kind: "idle" };
+
+/**
+ * The one command that deletes an account's records. Raised where the
+ * credential outcome is known, naming that account and the credential version
+ * captured before the outcome's await. Main deletes that account's records
+ * always. It ends the committed session only when that version is still the
+ * one it holds.
+ */
+export interface DesktopAccountRetirement {
+  readonly accountId: string;
+  readonly credentialVersion: number;
 }
 
 /**
@@ -203,7 +216,7 @@ export type DesktopAuthSessionRefusalReason =
   | "subject-mismatch";
 
 export type DesktopAuthSessionSetResult =
-  | { readonly outcome: "accepted" }
+  | { readonly outcome: "accepted"; readonly credentialVersion: number }
   /**
    * Verified, but not installed: a set begun after this one had already
    * committed by the time this one's verification came back, so this one is

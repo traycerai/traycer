@@ -1452,6 +1452,7 @@ describe("clearAllPersistedStores — preference files", () => {
     await bridgeA.retireAccount({
       requestId: "retire-account-while-ledger-blocked",
       accountId: "account-a",
+      credentialVersion: 0,
     });
     fs.recoverLedgerReads();
     await service.flush();

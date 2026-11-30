@@ -1116,6 +1116,19 @@ function persistName(
   return null;
 }
 
+/** The store sign-out is display. The named command is what deletes. */
+function retireSignedOutAccount(session: StoreSession): void {
+  const state = session.auth.useAuthStore.getState();
+  const accountId = state.profile?.userId ?? null;
+  if (accountId !== null) {
+    session.storage.retireAccountPreferences(
+      { accountId, legacyEmail: state.profile?.email ?? null },
+      0,
+    );
+  }
+  state.setSignedOut();
+}
+
 function signIn(session: StoreSession, userId: string, email: string): void {
   session.auth.useAuthStore.setState({
     status: "signed-in",
@@ -1676,7 +1689,7 @@ describe("account preferences on the desktop", () => {
     expect(session.main.loads[0]?.ownByKey[RUN_KEY]).toContain("model-alice");
     await flush();
     act(() => {
-      session.auth.useAuthStore.getState().setSignedOut();
+      retireSignedOutAccount(session);
     });
 
     expect(session.main.retiredAccounts).toEqual([ALICE_ID]);
@@ -1770,7 +1783,7 @@ describe("account preferences on the desktop", () => {
     await admit(session, ALICE_ID, ALICE_EMAIL);
     let emailBucketsGoneAtReadopt = false;
     act(() => {
-      session.auth.useAuthStore.getState().setSignedOut();
+      retireSignedOutAccount(session);
       emailBucketsGoneAtReadopt = EMAIL_BUCKETED_ACCOUNT_KEYS.every(
         (key) => window.localStorage.getItem(`${key}:${ALICE_EMAIL}`) === null,
       );
@@ -2369,7 +2382,7 @@ describe("account preferences on the desktop", () => {
         throw new Error("storage removals are unavailable");
       });
     try {
-      act(() => session.auth.useAuthStore.getState().setSignedOut());
+      act(() => retireSignedOutAccount(session));
     } finally {
       getItem.mockRestore();
       removeItem.mockRestore();
@@ -2629,7 +2642,7 @@ describe("account preferences on the desktop", () => {
     await admit(session, ALICE_ID, ALICE_EMAIL);
     expect(session.main.loads[0]?.released).toBe(false);
     expect(session.main.loads[0]?.ownByKey[RUN_KEY]).toContain("model-alice");
-    act(() => session.auth.useAuthStore.getState().setSignedOut());
+    act(() => retireSignedOutAccount(session));
     expect(window.localStorage.getItem(composerRunSettingsKey(ALICE_ID))).toBe(
       null,
     );
@@ -2826,7 +2839,7 @@ describe("account preferences on the desktop", () => {
     expect(session.storage.installedAccountPreferences()).toBeNull();
 
     main.setSignedOut();
-    act(() => session.auth.useAuthStore.getState().setSignedOut());
+    act(() => retireSignedOutAccount(session));
     await flush();
     await main.flush();
     expect(session.auth.useAuthStore.getState().status).toBe("signed-out");
@@ -2869,6 +2882,7 @@ describe("account preferences on the desktop", () => {
     await lateWindow.retireAccount({
       requestId: "late-retirement-a",
       accountId: ALICE_ID,
+      credentialVersion: 0,
     });
     await main.flush();
     expect(main.admissions.current()).toEqual({
@@ -2923,7 +2937,7 @@ describe("account preferences on the desktop", () => {
     expect(modelOf(session)).toBe("model-w2-before-sign-out");
     expect(session.storage.installedAccountPreferences()).toBeNull();
 
-    act(() => session.auth.useAuthStore.getState().setSignedOut());
+    act(() => retireSignedOutAccount(session));
     await flush();
     await main.flush();
     expect(session.auth.useAuthStore.getState().status).toBe("signed-out");
@@ -2977,6 +2991,7 @@ describe("account preferences on the desktop", () => {
     await lateWindow.retireAccount({
       requestId: "late-retire-a-after-b",
       accountId: ALICE_ID,
+      credentialVersion: 0,
     });
     await main.flush();
     expect(main.admissions.current()).toEqual(beforeLateRetirement);
@@ -3022,7 +3037,10 @@ describe("account preferences on the desktop", () => {
       },
     });
 
-    act(() => session.auth.useAuthStore.getState().setSignedOut());
+    act(() => {
+      session.storage.retireAccountPreferences(target, 0);
+      session.auth.useAuthStore.getState().setSignedOut();
+    });
     await flush();
     await main.flush();
 
@@ -3055,7 +3073,7 @@ describe("account preferences on the desktop", () => {
       });
     try {
       main.setSignedOut();
-      act(() => session.auth.useAuthStore.getState().setSignedOut());
+      act(() => retireSignedOutAccount(session));
     } finally {
       getItem.mockRestore();
       removeItem.mockRestore();
@@ -3092,7 +3110,7 @@ describe("account preferences on the desktop", () => {
         },
       });
       main.setSignedOut();
-      act(() => session.auth.useAuthStore.getState().setSignedOut());
+      act(() => retireSignedOutAccount(session));
     } finally {
       if (localStorageDescriptor === undefined) {
         Reflect.deleteProperty(window, "localStorage");

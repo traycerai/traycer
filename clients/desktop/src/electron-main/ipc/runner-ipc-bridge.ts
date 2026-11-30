@@ -286,6 +286,20 @@ export interface IpcDesktopAuthSession {
    */
   beginSet(): number;
   /**
+   * Like `beginSet`, and records the credential version of this set so a
+   * retirement can fence it before it commits. See
+   * `DesktopAuthSession.beginCredentialSet`.
+   */
+  beginCredentialSet(snapshot: DesktopAuthSessionSnapshot): number;
+  /**
+   * Ends the committed session only when `credentialVersion` is the one held
+   * for `accountId`. Does not move the transition fence. See
+   * `DesktopAuthSession.retireCredential`.
+   */
+  retireCredential(accountId: string, credentialVersion: number): boolean;
+  /** Drops a set verification refused. See `DesktopAuthSession.discardCredentialSet`. */
+  discardCredentialSet(generation: number): void;
+  /**
    * Adopts a session whose bearer main verified itself. Only the auth IPC,
    * which runs the verification, calls it, with the generation it took from
    * `beginSet` before verifying. `false` when a newer set had already

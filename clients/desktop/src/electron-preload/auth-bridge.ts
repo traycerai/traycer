@@ -91,6 +91,7 @@ import type {
 } from "../ipc-contracts/auth-types";
 import type {
   DesktopAuthSessionSetResult,
+  DesktopAuthPresentation,
   DesktopAuthSessionSnapshot,
   DesktopAuthVerificationRevoked,
   DesktopLocalAuthSessionRestoreResult,
@@ -900,6 +901,14 @@ export interface AuthSessionBridgeSurface {
   onVerificationRevoked(
     handler: (rejectedToken: string, revocation: "user-epoch" | null) => void,
   ): Disposable;
+  /**
+   * Relays an interactive attempt. Main does not store it and does not move
+   * the committed session.
+   */
+  setPresentation(presentation: DesktopAuthPresentation): Promise<void>;
+  onPresentation(handler: Listener<DesktopAuthPresentation>): Disposable;
+  /** A named retirement, fanned out after main has accepted it. Payload is the account id. */
+  onAccountRetired(handler: Listener<string>): Disposable;
 }
 
 export function buildAuthSessionBridge(): AuthSessionBridgeSurface {
@@ -936,5 +945,17 @@ export function buildAuthSessionBridge(): AuthSessionBridgeSurface {
           handler(revoked.token, revoked.revocation);
         },
       ),
+    setPresentation: (presentation) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.authPresentationSet,
+        presentation,
+      ) as Promise<void>,
+    onPresentation: (handler) =>
+      subscribe<DesktopAuthPresentation>(
+        RunnerHostEvent.authPresentation,
+        handler,
+      ),
+    onAccountRetired: (handler) =>
+      subscribe<string>(RunnerHostEvent.authAccountRetired, handler),
   };
 }

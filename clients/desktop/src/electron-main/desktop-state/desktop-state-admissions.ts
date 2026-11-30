@@ -26,11 +26,11 @@ interface WindowBinding {
  * window publishes it or the offline restore installs the stored identity.
  * Every change of what an account write may touch is a new admission with a
  * new id: the session's account changes (to or from none included), a window
- * retires the current account, or a clear is accepted. Only a `retired`
- * sign-out leaves the account: an interactive sign-in, in flight or failed,
- * or a sign-out nothing classified, changes none. A window is bound to an
- * account by loading its records under the current admission, and stays
- * bound until it loads another's or closes.
+ * retires the current account, or a clear is accepted. A signing-in snapshot
+ * changes none. Attempt-failed and an unclassified sign-out are presentation:
+ * they are not committed onto this session, so they change none either. A
+ * window is bound to an account by loading its records under the current
+ * admission, and stays bound until it loads another's or closes.
  *
  * - A write is accepted only when it was made under the current admission,
  *   from a window bound under it to the session's account, so a copy from a
@@ -157,12 +157,9 @@ export class DesktopStateAdmissions {
   }
 }
 
-/** A session in an interactive sign-in, or signed out on any cause but `retired`: the account stays admitted. */
+/** A signing-in snapshot is not an account change. Presentation never commits one. */
 function holdsAccount(snapshot: DesktopAuthSessionSnapshot): boolean {
-  return (
-    snapshot.status === "signing-in" ||
-    (snapshot.status === "signed-out" && snapshot.signedOutCause !== "retired")
-  );
+  return snapshot.status === "signing-in";
 }
 
 /** The account a session holds: signed in, or the stored identity admitted for local data. */

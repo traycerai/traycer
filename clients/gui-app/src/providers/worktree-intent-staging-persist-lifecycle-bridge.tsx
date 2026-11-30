@@ -1,13 +1,15 @@
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useEffect, type ReactNode } from "react";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { worktreeIntentStagingKey } from "@/lib/persist";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import {
   useAuthIdentityTransition,
   type AuthIdentityTransition,
 } from "@/hooks/auth/use-auth-identity-transition";
+import { subscribeNamedAccountRetirement } from "@/lib/persist/named-account-retirement";
 import {
   clearAndResetPersistedStore,
+  deleteNamedPersistedBucket,
   retargetPersistedStore,
 } from "@/lib/persist/zustand-persist-lifecycle";
 
@@ -50,6 +52,23 @@ export function WorktreeIntentStagingPersistLifecycleBridge(
   );
 
   useAuthIdentityTransition(status, userId, onTransition);
+
+  useEffect(
+    () =>
+      subscribeNamedAccountRetirement((accountId) => {
+        // The event's account, read here, not a later look at the store: a
+        // display change can land in the same turn and move `userId`.
+        deleteNamedPersistedBucket(worktreeIntentStagingKey(accountId));
+        const state = useAuthStore.getState();
+        const still =
+          state.profile?.userId === accountId && admitsLocalPlane(state.status);
+        if (!still) return;
+        useWorktreeIntentStagingStore.setState(
+          useWorktreeIntentStagingStore.getInitialState(),
+        );
+      }),
+    [],
+  );
 
   return <>{props.children}</>;
 }

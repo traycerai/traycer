@@ -58,7 +58,10 @@ export function WindowsBridgeAuthSessionBridge(
       return;
     }
 
-    let projectingInbound = false;
+    // The commit currently being ingested. Outbound is suppressed only when
+    // it is that same commit, so a local switch to another account during
+    // the await is still written.
+    let inboundCommit: string | null = null;
     let lastWrittenSerialized: string | null = null;
     let lastLocalRestoreSerialized: string | null = null;
     // The session main refused for want of its signing keys (no network) and
@@ -137,11 +140,28 @@ export function WindowsBridgeAuthSessionBridge(
     };
 
     const writeOutbound = (snapshot: AuthSessionSnapshot): void => {
-      if (projectingInbound) return;
       // Only a signed-in session is held: a sign-out, a sign-in starting or a
       // session demoted to unverified (which restores locally on its own)
       // ends the hold and its timer.
       if (snapshot.status !== "signed-in") releaseLocalHold();
+      if (snapshot.status === "signing-in") {
+        // No longer the commit last written. A later confirmation of that
+        // session has to be applied, not dropped as this window's own echo.
+        lastWrittenSerialized = null;
+        void bridge.authSession.setPresentation?.({ kind: "signing-in" });
+        return;
+      }
+      if (snapshot.status === "signed-out") {
+        // A failed attempt is display. An unclassified sign-out says nothing.
+        // A retirement is the named command, sent by its own listener.
+        // Clearing the latch lets main's confirmation of a write that was
+        // still in flight land after this local sign-out.
+        lastWrittenSerialized = null;
+        if (snapshot.signedOutCause === "attempt-failed") {
+          void bridge.authSession.setPresentation?.({ kind: "attempt-failed" });
+        }
+        return;
+      }
       if (snapshot.status === "unverified") {
         // Main needs a local identity to select the already-running host.
         // It reads that identity from disk rather than trusting this profile;
@@ -154,7 +174,10 @@ export function WindowsBridgeAuthSessionBridge(
       lastLocalRestoreSerialized = null;
       const desktopSnapshot = toDesktopSnapshot(snapshot);
       const serialized = serializeDesktopSnapshot(desktopSnapshot);
-      if (serialized === lastWrittenSerialized) {
+      if (
+        serialized === inboundCommit ||
+        serialized === lastWrittenSerialized
+      ) {
         return;
       }
       // A different session (a rotated token, another sign-in) is not the one
@@ -164,6 +187,9 @@ export function WindowsBridgeAuthSessionBridge(
       lastWrittenSerialized = serialized;
       void bridge.authSession.set(desktopSnapshot).then(
         (result) => {
+          if (result.outcome === "accepted") {
+            auth.noteDesktopCredentialVersion(result.credentialVersion);
+          }
           if (result.outcome !== "refused") {
             releaseLocalHold();
             return;
@@ -245,6 +271,9 @@ export function WindowsBridgeAuthSessionBridge(
     };
 
     const ingestInbound = (snapshot: DesktopAuthSessionSnapshot): void => {
+      if (snapshot.credentialVersion > 0) {
+        auth.noteDesktopCredentialVersion(snapshot.credentialVersion);
+      }
       // Main's local selection identity is neither a cloud verdict nor a
       // sign-out. Each window restores it through its own AuthService.
       if (snapshot.status === "unverified") return;
@@ -255,10 +284,10 @@ export function WindowsBridgeAuthSessionBridge(
         return;
       }
       lastWrittenSerialized = serialized;
-      projectingInbound = true;
+      inboundCommit = serialized;
       const projection = fromDesktopSnapshot(snapshot);
       void auth.ingestProjectedSessionSnapshot(projection).finally(() => {
-        projectingInbound = false;
+        if (inboundCommit === serialized) inboundCommit = null;
       });
     };
 
@@ -312,6 +341,14 @@ export function WindowsBridgeAuthSessionBridge(
     // default signed-out snapshot and undo the restore until verification ends.
     // Listen first so subsequent cross-window transitions remain observable.
     const sessionSubscription = auth.onSessionSnapshotChange(writeOutbound);
+    const retiredFanOut =
+      bridge.authSession.onAccountRetired?.((accountId) => {
+        auth.ingestAccountRetired(accountId);
+      }) ?? null;
+    const presentationSubscription =
+      bridge.authSession.onPresentation?.((presentation) => {
+        auth.ingestPresentation(presentation);
+      }) ?? null;
 
     const disposeWake = onWakeReconnect(resendWhileHeldLocally);
 
@@ -322,6 +359,8 @@ export function WindowsBridgeAuthSessionBridge(
       inboundSubscription.dispose();
       revokeSubscription.dispose();
       verdictLossSubscription?.dispose();
+      retiredFanOut?.dispose();
+      presentationSubscription?.dispose();
     };
   }, [auth, bridge]);
 
@@ -340,22 +379,14 @@ function toDesktopSnapshot(
       status: "signed-in",
       token: snapshot.token,
       profile: snapshot.profile,
-      signedOutCause: null,
-    };
-  }
-  if (snapshot.status === "signing-in") {
-    return {
-      status: "signing-in",
-      token: null,
-      profile: null,
-      signedOutCause: null,
+      credentialVersion: 0,
     };
   }
   return {
     status: "signed-out",
     token: null,
     profile: null,
-    signedOutCause: snapshot.signedOutCause ?? "unclassified",
+    credentialVersion: 0,
   };
 }
 
@@ -380,12 +411,13 @@ function fromDesktopSnapshot(
       signedOutCause: null,
     };
   }
+  // The only signed-out main fans out is a session it ended.
   return {
     status: "signed-out",
     token: null,
     profile: null,
     contextMetadata: null,
-    signedOutCause: snapshot.signedOutCause ?? "unclassified",
+    signedOutCause: "retired",
   };
 }
 
@@ -418,6 +450,5 @@ function serializeDesktopSnapshot(
     status: snapshot.status,
     token: snapshot.token,
     profileUserId: snapshot.profile?.userId ?? null,
-    signedOutCause: snapshot.signedOutCause,
   });
 }

@@ -23,7 +23,7 @@ import type { IpcWindowRegistry, RunnerIpcBridge } from "./runner-ipc-bridge";
 /** The part of the runner bridge the desktop state surface uses. */
 export type DesktopStateIpcBridge = Pick<
   RunnerIpcBridge,
-  "handleInvoke" | "fanOut" | "safeSendToWindow" | "disposeFns"
+  "handleInvoke" | "fanOut" | "safeSendToWindow" | "disposeFns" | "authSession"
 > & {
   readonly windowRegistry: Pick<
     IpcWindowRegistry,
@@ -115,6 +115,7 @@ const clearSchema = z.strictObject({ requestId: requestIdSchema });
 const retireAccountSchema = z.strictObject({
   requestId: requestIdSchema,
   accountId: z.string().min(1).max(MAX_ID_LENGTH),
+  credentialVersion: z.number().int().nonnegative(),
 });
 
 export function registerDesktopStateIpc(
@@ -264,13 +265,21 @@ export function registerDesktopStateIpc(
     RunnerHostInvoke.desktopStateRetireAccount,
     async (_event, raw): Promise<void> => {
       const request = retireAccountSchema.parse(raw);
+      // Session end is separate from deleting the records. A late retirement
+      // of an older credential keeps a fresher session of the same account
+      // and renews its admission; any other account is left untouched.
+      const ended = bridge.authSession.retireCredential(
+        request.accountId,
+        request.credentialVersion,
+      );
       await service.retireAccount({
         requestId: request.requestId,
         accountId: request.accountId,
         accepted: () => {
-          accounts.retire(request.accountId);
+          if (!ended) accounts.retire(request.accountId);
         },
       });
+      bridge.fanOut(RunnerHostEvent.authAccountRetired, request.accountId);
     },
   );
 

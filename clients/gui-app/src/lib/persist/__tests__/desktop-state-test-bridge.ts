@@ -58,7 +58,7 @@ export class DesktopStateTestAuthSession implements DesktopStateAdmissionSession
     status: "signed-out",
     token: null,
     profile: null,
-    signedOutCause: "unclassified",
+    credentialVersion: 0,
   };
   private readonly listeners = new Set<
     (snapshot: DesktopAuthSessionSnapshot) => void
@@ -123,6 +123,18 @@ type PreferenceAccountLoad =
       readonly admission: PreferenceAdmission;
     };
 
+function credentialSessionOf(session: object): {
+  retireCredential(accountId: string, credentialVersion: number): boolean;
+} | null {
+  if (!("retireCredential" in session)) return null;
+  const value: unknown = session.retireCredential;
+  if (typeof value !== "function") return null;
+  return {
+    retireCredential: (accountId: string, credentialVersion: number): boolean =>
+      value.call(session, accountId, credentialVersion) === true,
+  };
+}
+
 export class DesktopStateTestMain {
   readonly directory: string;
   readonly service: DesktopStateService;
@@ -132,6 +144,7 @@ export class DesktopStateTestMain {
   private readonly clock: ManualClock;
   private readonly stopChanges: () => void;
   private readonly windows = new Set<DesktopStateTestBridge>();
+  private readonly retirementFanOut = new Set<(accountId: string) => void>();
 
   private constructor(args: {
     readonly directory: string;
@@ -150,6 +163,13 @@ export class DesktopStateTestMain {
       for (const window of this.windows) window.receive(change);
     });
     this.bridge = this.openWindow("window-1");
+  }
+
+  onAccountRetired(handler: (accountId: string) => void): () => void {
+    this.retirementFanOut.add(handler);
+    return () => {
+      this.retirementFanOut.delete(handler);
+    };
   }
 
   static async create(): Promise<DesktopStateTestMain> {
@@ -190,6 +210,8 @@ export class DesktopStateTestMain {
       windowId,
       true,
     );
+    bridge.retirementFanOut = this.retirementFanOut;
+    bridge.credentialSession = credentialSessionOf(this.session);
     this.windows.add(bridge);
     return bridge;
   }
@@ -199,7 +221,7 @@ export class DesktopStateTestMain {
       status: "signed-in",
       token: "test-token",
       profile: { userId: accountId, userName: email, email },
-      signedOutCause: null,
+      credentialVersion: 0,
     });
   }
 
@@ -208,7 +230,7 @@ export class DesktopStateTestMain {
       status: "unverified",
       token: null,
       profile: { userId: accountId, userName: email, email },
-      signedOutCause: null,
+      credentialVersion: 0,
     });
   }
 
@@ -217,7 +239,7 @@ export class DesktopStateTestMain {
       status: "signing-in",
       token: null,
       profile: null,
-      signedOutCause: null,
+      credentialVersion: 0,
     });
   }
 
@@ -226,7 +248,7 @@ export class DesktopStateTestMain {
       status: "signed-out",
       token: null,
       profile: null,
-      signedOutCause: "retired",
+      credentialVersion: 0,
     });
   }
 
@@ -277,6 +299,10 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   readonly confirmedSaves: ConfirmedSaveAnswer[] = [];
   readonly heldLoads: DeferredLoad[] = [];
   readonly retireCalls: string[] = [];
+  credentialSession: {
+    retireCredential(accountId: string, credentialVersion: number): boolean;
+  } | null = null;
+  retirementFanOut: Set<(accountId: string) => void> = new Set();
   private readonly parkedReplies: Array<() => void> = [];
   private readonly parkedReplyWaiters: Array<() => void> = [];
   private readonly heldCleared: PreferenceChange[] = [];
@@ -610,14 +636,24 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   async retireAccount(request: {
     readonly requestId: string;
     readonly accountId: string;
+    readonly credentialVersion: number;
   }): Promise<void> {
     this.retireCalls.push(request.accountId);
+    const ended =
+      this.credentialSession?.retireCredential(
+        request.accountId,
+        request.credentialVersion,
+      ) ?? false;
     await this.service.retireAccount({
-      ...request,
+      requestId: request.requestId,
+      accountId: request.accountId,
       accepted: () => {
-        if (this.enforceAdmissions) this.admissions.retire(request.accountId);
+        if (this.enforceAdmissions && !ended) {
+          this.admissions.retire(request.accountId);
+        }
       },
     });
+    for (const handler of this.retirementFanOut) handler(request.accountId);
   }
 
   onChange(handler: (change: PreferenceChange) => void): { dispose(): void } {
