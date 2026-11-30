@@ -8,9 +8,19 @@ import { describe, expect, it } from "vitest";
 /**
  * A chat composer and its queue actions keep the task they mounted with. A
  * path that rewrites a mounted tab's task in place must remount them first.
- * Only the two sites below rewrite a tab's task, and the epic-migration intent
- * that would carry a rewrite to a tab already open has no caller. Adding a
- * site or a caller is the moment to remount them: see
+ *
+ * Two things hold that line. The scans below: only the two sites named rewrite
+ * a tab's task through `resolveTabEpicIdentity`, the raw setter that skips the
+ * canvas guard is called only in the guarded public `setState` and in
+ * `resolveTabEpicIdentity`, and the epic-migration intent that would carry a
+ * rewrite to a tab already open has no caller. And the guard itself: every
+ * other write goes through `guardCanvasMutation`, which refuses a change of a
+ * tab's task under a tile `instanceId` the store already holds
+ * (`stores/epics/canvas/tile-identity-invariant.ts`, pinned by
+ * `stores/epics/canvas/__tests__/store-tile-identity-invariant.test.ts`). So
+ * these scans together with that invariant cover a direct write that skips
+ * `resolveTabEpicIdentity`; neither alone does. A new path is the moment to
+ * remount: see
  * https://github.com/traycerai/traycer/pull/4418#discussion_r4737310765 and
  * https://github.com/traycerai/traycer/pull/4418#discussion_r4737310776.
  */
@@ -73,6 +83,27 @@ function enclosingMethod(file: string, number: number): string | null {
   return name;
 }
 
+const DECLARATION_HEADERS: ReadonlyArray<RegExp> = [
+  /^(?:export\s+)?(?:async\s+)?function\s+(\w+)/,
+  /^(?:export\s+)?(?:const|let)\s+(\w+)\s*=/,
+  /^(\w+(?:\.\w+)+)\s*=/,
+];
+
+/** The top-level declaration a line sits in: the nearest column-0 header above it. */
+function enclosingDeclaration(file: string, number: number): string | null {
+  let name: string | null = null;
+  for (const line of LINES) {
+    if (line.file !== file) continue;
+    if (line.number > number) break;
+    for (const header of DECLARATION_HEADERS) {
+      const match = header.exec(line.text);
+      if (match !== null) name = match[1];
+    }
+  }
+  return name;
+}
+
+const CANVAS_STORE = path.join("src", "stores", "epics", "canvas", "store.ts");
 const COORDINATOR = path.join(
   "src",
   "stores",
@@ -122,5 +153,28 @@ describe("where a mounted tab's task is rewritten in place", () => {
     );
 
     expect([...producers], REMOUNT_RULE).toEqual([INTENTS]);
+  });
+
+  it("calls rawPublicSetState only in the guarded public setState and in resolveTabEpicIdentity", () => {
+    const calls = linesMatching(/\brawPublicSetState\(/).map(
+      (line) =>
+        `${line.file} ${enclosingDeclaration(line.file, line.number) ?? "?"}`,
+    );
+
+    expect(calls.sort(), REMOUNT_RULE).toEqual([
+      `${CANVAS_STORE} resolveTabEpicIdentity`,
+      `${CANVAS_STORE} useEpicCanvasStore.setState`,
+      `${CANVAS_STORE} useEpicCanvasStore.setState`,
+    ]);
+  });
+
+  it("binds the canvas store's setState only in the canvas store", () => {
+    const files = new Set(
+      linesMatching(/\buseEpicCanvasStore\.setState\.bind\(/).map(
+        (line) => line.file,
+      ),
+    );
+
+    expect([...files], REMOUNT_RULE).toEqual([CANVAS_STORE]);
   });
 });

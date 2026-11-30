@@ -3,8 +3,9 @@ import {
   chatDraftKey,
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
-import { isRecord } from "@/lib/editor/prosemirror-json";
+import { isJsonContent, isRecord } from "@/lib/editor/prosemirror-json";
 import { CURRENT_PERSIST_VERSION, persistKey, STORE_KEYS } from "@/lib/persist";
+import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import {
   adoptRetiredCanvasAnnotationsForMove,
   dropRetiredWindowCanvasAnnotations,
@@ -144,11 +145,18 @@ function withRetiredComposerDrafts(
 /**
  * Where one retired row's draft is once placed in `drafts`: written at its
  * task and chat when no row is saved there, or found there already when the
- * saved row has its draft id, a non-empty one - the same row, moved by an
- * earlier read that never removed the retired record (a crash, or a second
- * window mid-move). Two rows without an id are not the same draft.
- * `null` when the row names no task, or a different draft holds its address:
- * that draft stays and this row is dropped.
+ * saved row is the same draft - the row an earlier read moved without removing
+ * the retired record (a crash, a refused annotation write, or a second window
+ * mid-move). `null` when the row names no task, or a different draft holds
+ * its address: that draft stays and this row is dropped.
+ *
+ * The same draft: the same non-empty draft id. A row with no id (an older
+ * build leaves a sent draft without one until the next edit) is the same
+ * draft when the saved row has no id either and holds the same document,
+ * which is what the earlier read wrote. Any write of that draft in between
+ * makes it a different one, and the retired row and its annotations are
+ * dropped: an edit, or, for a row whose id field is absent or in the retired
+ * prefixed form, any composer write, which stores the id hydration reads.
  */
 function placeRetiredRow(
   drafts: Record<string, unknown>,
@@ -167,13 +175,22 @@ function placeRetiredRow(
     );
     return { address, written: true };
   }
+  if (!isRecord(savedRow)) return null;
+  const draftId = storedDraftId(row);
+  const sameDraft =
+    draftId !== null
+      ? storedDraftId(savedRow) === draftId
+      : storedDraftId(savedRow) === null &&
+        isJsonContent(row.content, 0) &&
+        isJsonContent(savedRow.content, 0) &&
+        sameJsonContent(row.content, savedRow.content);
+  return sameDraft ? { address, written: false } : null;
+}
+
+/** A stored row's draft id: a non-empty string, else none. */
+function storedDraftId(row: Record<string, unknown>): string | null {
   const { draftId } = row;
-  return isRecord(savedRow) &&
-    typeof draftId === "string" &&
-    draftId.length > 0 &&
-    savedRow.draftId === draftId
-    ? { address, written: false }
-    : null;
+  return typeof draftId === "string" && draftId.length > 0 ? draftId : null;
 }
 
 /**

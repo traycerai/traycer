@@ -89,6 +89,63 @@ const CANVAS = canvasAnnotationRecordSchema.parse({
   imageHash: null,
 });
 
+const ADDRESS_X = { epicId: TASK_A, chatId: CHAT };
+
+function asWindow(windowId: string): void {
+  Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
+}
+
+function seedRetiredSidecarFor(
+  windowId: string,
+  byChatId: Record<string, unknown>,
+): void {
+  window.localStorage.setItem(
+    retiredComposerCanvasAnnotationsKey(windowId),
+    JSON.stringify(byChatId),
+  );
+}
+
+function sidecarKeys(storage: Storage, windowId: string): string[] | null {
+  const raw = storage.getItem(composerCanvasAnnotationsKey(windowId));
+  return raw === null
+    ? null
+    : Object.keys(z.record(z.string(), z.unknown()).parse(JSON.parse(raw)));
+}
+
+function annotationIds(address: {
+  epicId: string;
+  chatId: string;
+}): ReadonlyArray<string> {
+  return readComposerDraftSnapshot(address).browserAnnotations.map(
+    (record) => record.annotationId,
+  );
+}
+
+function refuseWrites(refused: (key: string, value: string) => boolean): {
+  mockRestore(): void;
+} {
+  const store = window.localStorage;
+  const write = store.setItem.bind(store);
+  return vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation((key: string, value: string) => {
+      if (refused(key, value)) throw new Error("quota");
+      write(key, value);
+    });
+}
+
+/** A retired-format row whose draft id is `draftId`, or has no such field when "missing". */
+function rowWithDraftId(
+  text: string,
+  draftId: string | null,
+): Record<string, unknown> {
+  const { draftId: _dropped, ...rest } = retiredRow({
+    text,
+    draftId: "unused",
+  });
+  return draftId === "missing" ? rest : { ...rest, draftId };
+}
+
 beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
@@ -341,20 +398,8 @@ describe("the rest of the retired record", () => {
 
 describe("a window's canvas annotations saved under a chat id alone", () => {
   function seedRetiredSidecar(byChatId: Record<string, unknown>): void {
-    Reflect.set(globalThis, "runnerHost", { windows: { windowId: WINDOW } });
-    window.localStorage.setItem(
-      retiredComposerCanvasAnnotationsKey(WINDOW),
-      JSON.stringify(byChatId),
-    );
-  }
-
-  function annotationIds(address: {
-    epicId: string;
-    chatId: string;
-  }): ReadonlyArray<string> {
-    return readComposerDraftSnapshot(address).browserAnnotations.map(
-      (record) => record.annotationId,
-    );
+    asWindow(WINDOW);
+    seedRetiredSidecarFor(WINDOW, byChatId);
   }
 
   it("ends up on the saved draft of its chat, and an entry with no saved draft, or whose draft named no task, is gone", async () => {
@@ -528,49 +573,6 @@ describe("every window's retired canvas annotations, moved with the retired draf
   const KEY_X = chatDraftKey({ epicId: TASK_A, chatId: CHAT });
   const KEY_Y = chatDraftKey({ epicId: TASK_A, chatId: "chat-2" });
   const CANVAS_Y = { ...CANVAS, annotationId: "canvas-ann-y" };
-
-  function asWindow(windowId: string): void {
-    Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
-  }
-
-  function seedRetiredSidecarFor(
-    windowId: string,
-    byChatId: Record<string, unknown>,
-  ): void {
-    window.localStorage.setItem(
-      retiredComposerCanvasAnnotationsKey(windowId),
-      JSON.stringify(byChatId),
-    );
-  }
-
-  function sidecarKeys(storage: Storage, windowId: string): string[] | null {
-    const raw = storage.getItem(composerCanvasAnnotationsKey(windowId));
-    return raw === null
-      ? null
-      : Object.keys(z.record(z.string(), z.unknown()).parse(JSON.parse(raw)));
-  }
-
-  function annotationIds(address: {
-    epicId: string;
-    chatId: string;
-  }): ReadonlyArray<string> {
-    return readComposerDraftSnapshot(address).browserAnnotations.map(
-      (record) => record.annotationId,
-    );
-  }
-
-  function refuseWrites(refused: (key: string, value: string) => boolean): {
-    mockRestore(): void;
-  } {
-    const store = window.localStorage;
-    const write = store.setItem.bind(store);
-    return vi
-      .spyOn(Storage.prototype, "setItem")
-      .mockImplementation((key: string, value: string) => {
-        if (refused(key, value)) throw new Error("quota");
-        write(key, value);
-      });
-  }
 
   function seedTwoRows(): void {
     seedRetired({
@@ -802,20 +804,13 @@ describe("every window's retired canvas annotations, moved with the retired draf
     "are not attached to a saved row that shares %s with the retired row",
     async (_name, draftId) => {
       asWindow(WINDOW);
-      const withDraftId = (text: string): Record<string, unknown> => {
-        const { draftId: _dropped, ...rest } = retiredRow({
-          text,
-          draftId: "unused",
-        });
-        return draftId === "missing" ? rest : { ...rest, draftId };
-      };
       const saved = JSON.stringify({
         version: 1,
-        state: { drafts: { [KEY_X]: withDraftId("saved") } },
+        state: { drafts: { [KEY_X]: rowWithDraftId("saved", draftId) } },
       });
       window.localStorage.setItem(BY_TASK_KEY, saved);
       seedRetired({
-        [CHAT]: { ...withDraftId("retired"), targetEpicId: TASK_A },
+        [CHAT]: { ...rowWithDraftId("retired", draftId), targetEpicId: TASK_A },
       });
       seedRetiredSidecarFor(WINDOW, { [CHAT]: [CANVAS] });
 
@@ -833,4 +828,116 @@ describe("every window's retired canvas annotations, moved with the retired draf
       ).toBeNull();
     },
   );
+});
+
+describe("a retired draft with no draft id", () => {
+  const KEY_X = chatDraftKey({ epicId: TASK_A, chatId: CHAT });
+
+  function seedSaved(row: Record<string, unknown>): string {
+    const record = JSON.stringify({
+      version: 1,
+      state: { drafts: { [KEY_X]: row } },
+    });
+    window.localStorage.setItem(BY_TASK_KEY, record);
+    return record;
+  }
+
+  it("keeps its annotation through a refused annotation write and a clean load after it", async () => {
+    asWindow(WINDOW);
+    seedRetired({
+      [CHAT]: { ...rowWithDraftId("sent", null), targetEpicId: TASK_A },
+    });
+    seedRetiredSidecarFor(WINDOW, { [CHAT]: [CANVAS] });
+    const refusal = refuseWrites(
+      (key) => key === composerCanvasAnnotationsKey(WINDOW),
+    );
+
+    await rehydrate();
+
+    expect(savedDraftKeys()).toEqual([KEY_X]);
+    expect(window.localStorage.getItem(RETIRED_KEY)).not.toBeNull();
+    expect(
+      window.localStorage.getItem(retiredComposerCanvasAnnotationsKey(WINDOW)),
+    ).not.toBeNull();
+    refusal.mockRestore();
+
+    await rehydrate();
+
+    expect(annotationIds(ADDRESS_X)).toEqual(["canvas-ann"]);
+    expect(window.localStorage.getItem(RETIRED_KEY)).toBeNull();
+    expect(
+      window.localStorage.getItem(retiredComposerCanvasAnnotationsKey(WINDOW)),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["missing", "missing"],
+    ["null", null],
+    ["empty", ""],
+  ])(
+    "finds the row an earlier read moved, and attaches its annotation, when the draft id is %s on both rows",
+    async (_name, draftId) => {
+      asWindow(WINDOW);
+      seedSaved(rowWithDraftId("sent", draftId));
+      seedRetired({
+        [CHAT]: { ...rowWithDraftId("sent", draftId), targetEpicId: TASK_A },
+      });
+      seedRetiredSidecarFor(WINDOW, { [CHAT]: [CANVAS] });
+
+      await rehydrate();
+
+      expect(annotationIds(ADDRESS_X)).toEqual(["canvas-ann"]);
+      expect(window.localStorage.getItem(RETIRED_KEY)).toBeNull();
+      expect(
+        window.localStorage.getItem(
+          retiredComposerCanvasAnnotationsKey(WINDOW),
+        ),
+      ).toBeNull();
+    },
+  );
+
+  it("is placed for another window that loads between the two writes, and found by the first window afterwards", async () => {
+    seedSaved(rowWithDraftId("sent", null));
+    seedRetired({
+      [CHAT]: { ...rowWithDraftId("sent", null), targetEpicId: TASK_A },
+    });
+    seedRetiredSidecarFor("w1", { [CHAT]: [CANVAS] });
+    asWindow("w2");
+
+    await rehydrate();
+
+    expect(sidecarKeys(window.localStorage, "w1")).toEqual([KEY_X]);
+    expect(
+      window.localStorage.getItem(retiredComposerCanvasAnnotationsKey("w1")),
+    ).toBeNull();
+
+    asWindow("w1");
+    await rehydrate();
+
+    expect(annotationIds(ADDRESS_X)).toEqual(["canvas-ann"]);
+  });
+
+  it("is dropped, with its annotation, when the saved row has a draft id of its own, even with the same content", async () => {
+    asWindow(WINDOW);
+    const saved = seedSaved({
+      ...rowWithDraftId("sent", "missing"),
+      draftId: "draft-newer",
+    });
+    seedRetired({
+      [CHAT]: { ...rowWithDraftId("sent", null), targetEpicId: TASK_A },
+    });
+    seedRetiredSidecarFor(WINDOW, { [CHAT]: [CANVAS] });
+
+    await rehydrate();
+
+    expect(window.localStorage.getItem(BY_TASK_KEY)).toBe(saved);
+    expect(annotationIds(ADDRESS_X)).toEqual([]);
+    expect(
+      window.localStorage.getItem(composerCanvasAnnotationsKey(WINDOW)),
+    ).toBeNull();
+    expect(window.localStorage.getItem(RETIRED_KEY)).toBeNull();
+    expect(
+      window.localStorage.getItem(retiredComposerCanvasAnnotationsKey(WINDOW)),
+    ).toBeNull();
+  });
 });
