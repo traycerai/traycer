@@ -4,6 +4,7 @@ import type { BrowserDebugLease } from "../../debug/browser-debug-session";
 import {
   CdpScreencastSource,
   PAINT_HOLDING_LIMIT_MS,
+  RETIRE_WAIT_MAX_MS,
   type NativeCaptureDrawSignal,
 } from "../cdp-screencast-source";
 import type {
@@ -12,6 +13,12 @@ import type {
   NativeCaptureSourceSink,
 } from "../native-capture-source";
 import type { NativeCaptureParams } from "@traycer/protocol/host/browser/contracts";
+
+interface DeferredStart {
+  readonly promise: Promise<unknown>;
+  readonly resolve: () => void;
+  readonly reject: (reason: Error) => void;
+}
 
 class FakeDebugger implements BrowserViewDebugger {
   readonly commands: Array<{
@@ -24,15 +31,12 @@ class FakeDebugger implements BrowserViewDebugger {
     readonly expectedCount: number;
     readonly resolve: () => void;
   }> = [];
-  private deferredStart: {
-    readonly promise: Promise<unknown>;
-    readonly reject: (reason: Error) => void;
-  } | null = null;
+  private deferredStart: DeferredStart | null = null;
   /** What `Page.getFrameTree` answers, in order; `{}` once they run out. */
   readonly frameTrees: Array<Promise<unknown>> = [];
   /** Every capture session attached, in order. */
   readonly sessions: string[] = [];
-  /** When set, the next attach answers only once it resolves. */
+  /** While set, an attach answers only once it resolves. */
   attachGate: Promise<void> | null = null;
   attachCalls = 0;
   failAttachAt: number | null = null;
@@ -56,13 +60,25 @@ class FakeDebugger implements BrowserViewDebugger {
     sessionId: string | undefined,
   ): Promise<unknown> {
     this.commands.push({ method, params, sessionId });
+    this.unanswered += 1;
+    try {
+      return await this.answer(method);
+    } finally {
+      this.unanswered -= 1;
+    }
+  }
+  /** Commands sent and not yet answered. */
+  pending(): number {
+    return this.unanswered;
+  }
+  private unanswered = 0;
+  private async answer(method: string): Promise<unknown> {
     if (method === "Page.getFrameTree") return this.frameTrees.shift() ?? {};
     if (method === "Target.getTargetInfo") {
       return { targetInfo: { targetId: "guest", type: "webview" } };
     }
     if (method === "Target.attachToTarget") {
       const gate = this.attachGate;
-      this.attachGate = null;
       if (gate !== null) await gate;
       const sessionId = `capture-${String(this.sessions.length + 1)}`;
       this.sessions.push(sessionId);
@@ -84,15 +100,14 @@ class FakeDebugger implements BrowserViewDebugger {
     }
     return {};
   }
-  deferNextStart(): {
-    readonly promise: Promise<unknown>;
-    readonly reject: (reason: Error) => void;
-  } {
+  deferNextStart(): DeferredStart {
+    let resolve!: () => void;
     let reject!: (reason: Error) => void;
-    const promise = new Promise<unknown>((_resolve, rejectPromise) => {
+    const promise = new Promise<unknown>((resolvePromise, rejectPromise) => {
+      resolve = () => resolvePromise({});
       reject = (reason) => rejectPromise(reason);
     });
-    const deferred = { promise, reject };
+    const deferred = { promise, resolve, reject };
     this.deferredStart = deferred;
     return deferred;
   }
@@ -116,9 +131,19 @@ class FakeDebugger implements BrowserViewDebugger {
   emit(event: string, ...args: unknown[]): void {
     for (const listener of this.listeners.get(event) ?? []) listener(...args);
   }
-  /** The capture's newest session, which its frames and events come on. */
-  session(): string {
-    return this.sessions.at(-1) ?? "none";
+  /** The session the capture's latest screencast started on. */
+  cast(): string {
+    return this.latestSessionOf("Page.startScreencast");
+  }
+  /** The session the capture's page events come on. */
+  events(): string {
+    return this.latestSessionOf("Page.enable");
+  }
+  private latestSessionOf(method: string): string {
+    return (
+      this.commands.findLast((command) => command.method === method)
+        ?.sessionId ?? "none"
+    );
   }
 }
 
@@ -309,24 +334,38 @@ function setup(options: {
       drawListener?.();
     },
     frame: (timestamp: number | undefined) =>
-      emitFrame(timestamp, "AQI=", debuggerPort.session()),
+      emitFrame(timestamp, "AQI=", debuggerPort.cast()),
     /** A frame on a session the capture may have replaced. */
     frameOn: (session: string, timestamp: number) =>
       emitFrame(timestamp, "AQI=", session),
     navigate: (event: NativeCaptureNavigationEvent) => {
       for (const listener of Array.from(navigationListeners)) listener(event);
     },
+    /** Chromium ends one of the capture's sessions on its own. */
+    endSession: (sessionId: string) => {
+      debuggerPort.emit(
+        "message",
+        {},
+        "Target.detachedFromTarget",
+        { sessionId },
+        undefined,
+      );
+    },
+    detached: () =>
+      debuggerPort.commands
+        .filter((command) => command.method === "Target.detachFromTarget")
+        .map((command) => command.params.sessionId),
     painted: (loaderId: string, name: string) => {
       debuggerPort.emit(
         "message",
         {},
         "Page.lifecycleEvent",
         { frameId: "top", loaderId, name, timestamp: 1 },
-        debuggerPort.session(),
+        debuggerPort.events(),
       );
     },
     frameWithData: (timestamp: number | undefined, data: string) =>
-      emitFrame(timestamp, data, debuggerPort.session()),
+      emitFrame(timestamp, data, debuggerPort.cast()),
     drawListener: () => drawListener,
     counts: () => ({ released, drawReleased }),
     renew: () => {
@@ -393,10 +432,10 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
-  it("captures on a session of its own, claimed, taking frames from no other and acknowledging on it with rounded viewport metadata", async () => {
+  it("captures on sessions of its own, claimed: page events on one, the screencast on another, taking frames from no other and acknowledging on it with rounded viewport metadata", async () => {
     const h = setup({});
     await waitForScreencastStarts(h.debuggerPort, undefined);
-    expect(h.claimed).toEqual(["capture-1"]);
+    expect(h.claimed).toEqual(["capture-1", "capture-2"]);
     expect(
       h.debuggerPort.commands.map((command) => [
         command.method,
@@ -404,18 +443,21 @@ describe("CdpScreencastSource", () => {
       ]),
     ).toEqual([
       ["Target.getTargetInfo", undefined],
+      ["Target.getTargetInfo", undefined],
+      ["Target.attachToTarget", undefined],
       ["Target.attachToTarget", undefined],
       ["Page.enable", "capture-1"],
       ["Page.setLifecycleEventsEnabled", "capture-1"],
-      ["Page.startScreencast", "capture-1"],
+      ["Page.startScreencast", "capture-2"],
     ]);
     expect(
       h.debuggerPort.commands.find(
         (command) => command.method === "Target.attachToTarget",
       )?.params,
     ).toEqual({ targetId: "guest", flatten: true });
-    // The guest's own session (an agent's) and an out-of-process iframe's.
-    for (const other of ["", "oopif"]) {
+    // The guest's own session (an agent's), an out-of-process iframe's, and
+    // the capture's events session.
+    for (const other of ["", "oopif", "capture-1"]) {
       h.debuggerPort.emit(
         "message",
         {},
@@ -430,25 +472,37 @@ describe("CdpScreencastSource", () => {
       {},
       "Page.screencastFrame",
       { sessionId: 11, data: "AQI=", metadata },
-      "capture-1",
+      "capture-2",
     );
     expect(h.debuggerPort.commands.at(-1)).toMatchObject({
       method: "Page.screencastFrameAck",
       params: { sessionId: 11 },
-      sessionId: "capture-1",
+      sessionId: "capture-2",
     });
     expect(h.frames).toEqual([{ dpr: 2, width: 800, height: 600 }]);
+    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
     h.source.stop();
-    expect(h.debuggerPort.commands.at(-1)).toMatchObject({
-      method: "Target.detachFromTarget",
-      params: { sessionId: "capture-1" },
-      sessionId: undefined,
-    });
+    expect(h.debuggerPort.commands.slice(-2)).toEqual([
+      {
+        method: "Target.detachFromTarget",
+        params: { sessionId: "capture-1" },
+        sessionId: undefined,
+      },
+      {
+        method: "Target.detachFromTarget",
+        params: { sessionId: "capture-2" },
+        sessionId: undefined,
+      },
+    ]);
   });
 
-  it("opens a fresh session when Chromium ends its own, and no other session's end", async () => {
+  it("opens a fresh session when Chromium ends one of its own, and no other session's end", async () => {
     const h = setup({});
     await waitForScreencastStarts(h.debuggerPort, undefined);
+    const targetQueries = (): number =>
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Target.getTargetInfo",
+      ).length;
     h.debuggerPort.emit(
       "message",
       {},
@@ -457,11 +511,19 @@ describe("CdpScreencastSource", () => {
       "",
     );
     // Opening a session asks for the target at once.
-    expect(
-      h.debuggerPort.commands.filter(
-        (command) => command.method === "Target.getTargetInfo",
-      ),
-    ).toHaveLength(1);
+    expect(targetQueries()).toBe(2);
+
+    h.debuggerPort.emit(
+      "message",
+      {},
+      "Target.detachedFromTarget",
+      { sessionId: "capture-2" },
+      "",
+    );
+    await waitForScreencastStarts(h.debuggerPort, 2);
+    expect(h.debuggerPort.cast()).toBe("capture-3");
+    h.frame(Date.now() / 1_000);
+    expect(h.frames).toHaveLength(1);
 
     h.debuggerPort.emit(
       "message",
@@ -470,14 +532,23 @@ describe("CdpScreencastSource", () => {
       { sessionId: "capture-1" },
       "",
     );
-    await waitForScreencastStarts(h.debuggerPort, 2);
-    expect(h.debuggerPort.sessions).toEqual(["capture-1", "capture-2"]);
-    h.frame(Date.now() / 1_000);
-    expect(h.frames).toHaveLength(1);
+    await vi.waitFor(() => expect(h.debuggerPort.events()).toBe("capture-4"));
+    expect(targetQueries()).toBe(4);
+    // The screencast's session is still there.
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ),
+    ).toHaveLength(2);
+    expect(
+      h.debuggerPort.commands.some(
+        (command) => command.method === "Target.detachFromTarget",
+      ),
+    ).toBe(false);
     h.source.stop();
   });
 
-  it("detaches a session whose attach lands after the capture stopped, and starts nothing on it", async () => {
+  it("detaches sessions whose attach lands after the capture stopped, and sends nothing on them", async () => {
     let open!: () => void;
     const debuggerGate = new Promise<void>((resolve) => {
       open = resolve;
@@ -485,23 +556,24 @@ describe("CdpScreencastSource", () => {
     const h = setup({ attachGate: debuggerGate });
     await vi.waitFor(() =>
       expect(
-        h.debuggerPort.commands.some(
+        h.debuggerPort.commands.filter(
           (command) => command.method === "Target.attachToTarget",
         ),
-      ).toBe(true),
+      ).toHaveLength(2),
     );
     h.source.stop();
     open();
 
     await vi.waitFor(() =>
-      expect(h.debuggerPort.commands.at(-1)).toMatchObject({
-        method: "Target.detachFromTarget",
-        params: { sessionId: "capture-1" },
-      }),
+      expect(
+        h.debuggerPort.commands
+          .filter((command) => command.method === "Target.detachFromTarget")
+          .map((command) => command.params.sessionId),
+      ).toEqual(["capture-1", "capture-2"]),
     );
     expect(
       h.debuggerPort.commands.some(
-        (command) => command.sessionId === "capture-1",
+        (command) => command.sessionId !== undefined,
       ),
     ).toBe(false);
   });
@@ -943,6 +1015,8 @@ describe("CdpScreencastSource", () => {
     vi.setSystemTime(new Date(99_750));
     h.frame(99.75);
     await h.debuggerPort.waitForStarts(2);
+    // The start answers, so the screencast's session has nothing to wait on.
+    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
     h.source.stop();
     expect(vi.getTimerCount()).toBe(0);
     const commandCountAfterStop = h.debuggerPort.commands.length;
@@ -1085,6 +1159,7 @@ describe("CdpScreencastSource", () => {
     h.draw("blocked");
     h.draw("drawing");
     await h.debuggerPort.waitForStarts(2);
+    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
     h.source.stop();
     const commandCountAfterStop = h.debuggerPort.commands.length;
 
@@ -1267,7 +1342,7 @@ describe("CdpScreencastSource", () => {
       {},
       "Page.javascriptDialogOpening",
       {},
-      h.debuggerPort.session(),
+      h.debuggerPort.events(),
     );
     expect(
       h.debuggerPort.commands.filter(
@@ -1281,7 +1356,7 @@ describe("CdpScreencastSource", () => {
       {},
       "Page.javascriptDialogClosed",
       {},
-      h.debuggerPort.session(),
+      h.debuggerPort.events(),
     );
     expect(h.states).toEqual(["blocked", "drawing"]);
     expect(
@@ -1331,17 +1406,25 @@ describe("CdpScreencastSource", () => {
 
     await waitForScreencastStarts(h.debuggerPort, 2);
     expect(h.failures).toEqual([]);
-    expect(h.claimed).toEqual(["capture-1", "capture-2"]);
+    expect(h.claimed).toEqual([
+      "capture-1",
+      "capture-2",
+      "capture-3",
+      "capture-4",
+    ]);
+    // The old sessions went with the old attachment: nothing to detach.
     expect(
       h.debuggerPort.commands
         .slice(before)
         .map((command) => [command.method, command.sessionId]),
     ).toEqual([
       ["Target.getTargetInfo", undefined],
+      ["Target.getTargetInfo", undefined],
       ["Target.attachToTarget", undefined],
-      ["Page.enable", "capture-2"],
-      ["Page.setLifecycleEventsEnabled", "capture-2"],
-      ["Page.startScreencast", "capture-2"],
+      ["Target.attachToTarget", undefined],
+      ["Page.enable", "capture-3"],
+      ["Page.setLifecycleEventsEnabled", "capture-3"],
+      ["Page.startScreencast", "capture-4"],
     ]);
     h.frame(Date.now() / 1_000);
     expect(h.frames).toHaveLength(1);
@@ -1381,14 +1464,20 @@ describe("CdpScreencastSource", () => {
     vi.setSystemTime(new Date(10_100));
     h.painted("next", "firstPaint");
     await h.debuggerPort.waitForStarts(2);
-    expect(h.debuggerPort.sessions).toEqual(["capture-1", "capture-2"]);
+    // Only the screencast's session is replaced.
+    expect(h.debuggerPort.sessions).toEqual([
+      "capture-1",
+      "capture-2",
+      "capture-3",
+    ]);
+    expect(h.debuggerPort.cast()).toBe("capture-3");
     expect(
       h.debuggerPort.commands.find(
         (command) => command.method === "Target.detachFromTarget",
       )?.params,
-    ).toEqual({ sessionId: "capture-1" });
+    ).toEqual({ sessionId: "capture-2" });
     // An encode the replaced session still delivers.
-    h.frameOn("capture-1", 10.1);
+    h.frameOn("capture-2", 10.1);
     vi.setSystemTime(new Date(10_200));
     h.frame(10.15);
     h.frame(10.16);
@@ -1584,7 +1673,7 @@ describe("CdpScreencastSource", () => {
     // An encode the old session queued while the clock briefly read ahead,
     // delivered once the clock has passed its stamp.
     vi.setSystemTime(new Date(10_055));
-    h.frameOn("capture-1", 10.05);
+    h.frameOn("capture-2", 10.05);
     h.frame(10.054);
 
     expect(h.generations).toEqual([1, 1]);
@@ -1609,7 +1698,11 @@ describe("CdpScreencastSource", () => {
     h.frame(19.99);
 
     expect(h.generations).toEqual([1, 2, 2]);
-    expect(h.debuggerPort.sessions).toEqual(["capture-1", "capture-2"]);
+    expect(h.debuggerPort.sessions).toEqual([
+      "capture-1",
+      "capture-2",
+      "capture-3",
+    ]);
     h.source.stop();
   });
 
@@ -1679,6 +1772,198 @@ describe("CdpScreencastSource", () => {
     h.frame(11.05);
     h.frame(11.06);
     expect(h.generations).toEqual([1, 2, 3, 3]);
+    h.source.stop();
+  });
+
+  it("ignores a start rejected on a screencast session Chromium has since replaced, while the debugger stays attached", async () => {
+    const h = setup({});
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    const deferredStart = h.debuggerPort.deferNextStart();
+    h.source.configure({ ...params, maxFramesPerSecond: 20 });
+    await waitForScreencastStarts(h.debuggerPort, 2);
+
+    h.endSession("capture-2");
+    await waitForScreencastStarts(h.debuggerPort, 3);
+    expect(h.debuggerPort.cast()).toBe("capture-3");
+    deferredStart.reject(new Error("the session is gone"));
+    await expect(deferredStart.promise).rejects.toThrow("the session is gone");
+    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
+    h.frame(Date.now() / 1_000);
+
+    expect(h.debuggerPort.attached).toBe(true);
+    expect(h.failures).toEqual([]);
+    expect(h.frames).toHaveLength(1);
+    h.source.stop();
+  });
+
+  it("keeps an unrelayed dialog's block across a screencast session replaced by a navigation", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({ dialogsUnrelayed: () => true });
+    await h.debuggerPort.waitForStarts(1);
+    h.navigate("start");
+    h.debuggerPort.frameTrees.push(frameTree("next"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    h.debuggerPort.emit(
+      "message",
+      {},
+      "Page.javascriptDialogOpening",
+      {},
+      "capture-1",
+    );
+    h.painted("next", "firstPaint");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.debuggerPort.sessions).toEqual([
+      "capture-1",
+      "capture-2",
+      "capture-3",
+    ]);
+    // The fresh screencast session starts nothing while the box is up.
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ),
+    ).toHaveLength(1);
+    h.frameOn("capture-3", 10);
+    expect(h.frames).toEqual([]);
+
+    h.debuggerPort.emit(
+      "message",
+      {},
+      "Page.javascriptDialogClosed",
+      {},
+      "capture-1",
+    );
+    expect(h.states).toEqual(["blocked", "drawing"]);
+    expect(h.debuggerPort.cast()).toBe("capture-3");
+    h.source.stop();
+  });
+
+  it("detaches a replaced screencast session only once its start has answered, and sends it nothing more", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    const deferredStart = h.debuggerPort.deferNextStart();
+    await h.debuggerPort.waitForStarts(1);
+    h.navigate("start");
+    h.debuggerPort.frameTrees.push(frameTree("next"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    h.painted("next", "firstPaint");
+    await h.debuggerPort.waitForStarts(2);
+    expect(h.debuggerPort.cast()).toBe("capture-3");
+    const sentBefore = h.debuggerPort.commands.length;
+    h.frameOn("capture-2", 10);
+    expect(h.detached()).toEqual([]);
+
+    deferredStart.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.detached()).toEqual(["capture-2"]);
+    expect(
+      h.debuggerPort.commands
+        .slice(sentBefore)
+        .filter((command) => command.sessionId === "capture-2"),
+    ).toEqual([]);
+    expect(h.frames).toEqual([]);
+    h.source.stop();
+  });
+
+  it("detaches a session whose renderer never answers once the retirement limit passes", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    await vi.advanceTimersByTimeAsync(0);
+    // A frame-tree query the renderer never answers, on the events session.
+    h.debuggerPort.frameTrees.push(new Promise<unknown>(() => undefined));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    h.source.stop();
+    expect(h.detached()).toEqual(["capture-2"]);
+
+    await vi.advanceTimersByTimeAsync(RETIRE_WAIT_MAX_MS - 1);
+    expect(h.detached()).toEqual(["capture-2"]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.detached()).toEqual(["capture-2", "capture-1"]);
+  });
+
+  it("sends nothing for a retiring session the debugger's renewal took with it", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    const deferredStart = h.debuggerPort.deferNextStart();
+    await h.debuggerPort.waitForStarts(1);
+    h.navigate("start");
+    h.debuggerPort.frameTrees.push(frameTree("next"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    h.painted("next", "firstPaint");
+    await h.debuggerPort.waitForStarts(2);
+
+    h.renew();
+    deferredStart.reject(new Error("the debugger detached"));
+    await vi.advanceTimersByTimeAsync(RETIRE_WAIT_MAX_MS);
+
+    expect(h.detached()).toEqual([]);
+    expect(h.failures).toEqual([]);
+    h.source.stop();
+  });
+
+  it("names a document committed while its events session was still attaching", async () => {
+    let open!: () => void;
+    const debuggerGate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const h = setup({ attachGate: debuggerGate });
+    await vi.waitFor(() =>
+      expect(
+        h.debuggerPort.commands.filter(
+          (command) => command.method === "Target.attachToTarget",
+        ),
+      ).toHaveLength(2),
+    );
+    h.navigate("start");
+    h.debuggerPort.frameTrees.push(frameTree("next"));
+    h.navigate("commit");
+    h.debuggerPort.attachGate = null;
+    open();
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.getFrameTree",
+      ),
+    ).toEqual([
+      { method: "Page.getFrameTree", params: {}, sessionId: "capture-1" },
+    ]);
+
+    h.painted("next", "firstPaint");
+    await waitForScreencastStarts(h.debuggerPort, 2);
+    expect(h.debuggerPort.cast()).toBe("capture-3");
+    h.source.stop();
+  });
+
+  it("forgets a retiring session Chromium ends on its own, detaching nothing for it", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    const deferredStart = h.debuggerPort.deferNextStart();
+    await h.debuggerPort.waitForStarts(1);
+    h.navigate("start");
+    h.debuggerPort.frameTrees.push(frameTree("next"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    h.painted("next", "firstPaint");
+    await h.debuggerPort.waitForStarts(2);
+
+    h.endSession("capture-2");
+    await vi.advanceTimersByTimeAsync(RETIRE_WAIT_MAX_MS);
+    expect(h.detached()).toEqual([]);
+    deferredStart.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.detached()).toEqual([]);
+    expect(h.debuggerPort.cast()).toBe("capture-3");
     h.source.stop();
   });
 
