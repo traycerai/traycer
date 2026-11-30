@@ -994,7 +994,188 @@ describe("account records", () => {
     expect(afterRetry.retiredEmailKeys).toContain(RUN_KEY);
   });
 
-  it("leaves email buckets undecided when account files were undiscovered", async () => {
+  it("reads account files and email buckets by name when the folder cannot be listed", async () => {
+    const dir = requireDirectory();
+    const missingDir = join(dir, "email-file-missing");
+    const missingFs = createTrackedFs(new FsControl());
+    missingFs.readdir = async () => {
+      throw transientIoError();
+    };
+    const missingService = startWithFs(
+      missingDir,
+      missingFs,
+      DESKTOP_STATE_ROUTES,
+    );
+    await missingService.service.load();
+    const emailValue = record("undiscovered-email");
+    const emailImport = {
+      email: EMAIL_E,
+      values: { [RUN_KEY]: JSON.stringify(emailValue) },
+    };
+    const imported = await loadWithEmail(
+      missingService.service,
+      "email-with-undiscovered-folder-and-no-file",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+    expect(valueOf(imported, RUN_KEY)).toEqual(emailValue);
+    expect(imported.retiredEmailKeys).toContain(RUN_KEY);
+    expect(
+      await readBody(accountPath(missingDir, RUN_FILE, ACCOUNT_A)),
+    ).toEqual(emailValue);
+
+    const existingDir = join(dir, "email-file-present");
+    const accountValue = record("undiscovered-account-file");
+    await seedAccountRecord(existingDir, ACCOUNT_A, RUN_KEY, accountValue);
+    const existingFs = createTrackedFs(new FsControl());
+    existingFs.readdir = async () => {
+      throw transientIoError();
+    };
+    const existingService = startWithFs(
+      existingDir,
+      existingFs,
+      DESKTOP_STATE_ROUTES,
+    );
+    await existingService.service.load();
+    const declined = await loadWithEmail(
+      existingService.service,
+      "email-with-undiscovered-folder-and-file",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+    expect(valueOf(declined, RUN_KEY)).toEqual(accountValue);
+    expect(declined.retiredEmailKeys).toContain(RUN_KEY);
+    expect(
+      await readBody(accountPath(existingDir, RUN_FILE, ACCOUNT_A)),
+    ).toEqual(accountValue);
+  });
+
+  it("reads an account's files by name when the folder cannot be listed", async () => {
+    const dir = requireDirectory();
+    const first = createTrackedFs(new FsControl());
+    let failLedgerWrites = true;
+    const firstWriteFile = first.writeFile;
+    first.writeFile = async (path, data) => {
+      if (failLedgerWrites && isStoreTemp(path, "import")) {
+        throw transientIoError();
+      }
+      return firstWriteFile(path, data);
+    };
+    const launchOne = startWithFs(dir, first, DESKTOP_STATE_ROUTES);
+    await launchOne.service.load();
+    const importedValue = record("marked-before-unlisted-launch");
+    const importing = load(
+      launchOne.service,
+      "unlisted-run-import-launch-one",
+      ACCOUNT_A,
+      scan({ [RUN_KEY]: JSON.stringify(importedValue) }),
+    );
+    await first.settled();
+    launchOne.clock.advance(OPEN_IMPORT_WAIT_MS);
+    await first.settled();
+    const marked = await importing;
+    expect(valueOf(marked, RUN_KEY)).toEqual(importedValue);
+    const runPath = accountPath(dir, RUN_FILE, ACCOUNT_A);
+    const pinsPath = accountPath(dir, PINS_FILE, ACCOUNT_A);
+    expect(await readFile(runPath, "utf8")).toContain('"imported": true');
+    expect(await fileExists(join(dir, "import.json"))).toBe(false);
+
+    const pinsValue = record("pins-before-unlisted-launch");
+    await launchOne.service.setItem({
+      requestId: "unlisted-pins-launch-one",
+      id: { key: PINS_KEY, accountId: ACCOUNT_A },
+      value: pinsValue,
+    });
+    await clockAdvance(launchOne.clock, first);
+    expect(await readBody(pinsPath)).toEqual(pinsValue);
+    failLedgerWrites = false;
+
+    const secondFs = createTrackedFs(new FsControl());
+    const readdir = secondFs.readdir;
+    let failListing = true;
+    secondFs.readdir = async (path) => {
+      if (failListing) {
+        failListing = false;
+        throw transientIoError();
+      }
+      return readdir(path);
+    };
+    const launchTwo = startWithFs(dir, secondFs, DESKTOP_STATE_ROUTES);
+    await launchTwo.service.load();
+    const loaded = await load(
+      launchTwo.service,
+      "unlisted-run-load-launch-two",
+      ACCOUNT_A,
+      scan({}),
+    );
+    expect(valueOf(loaded, RUN_KEY)).toEqual(importedValue);
+    expect(valueOf(loaded, PINS_KEY)).toEqual(pinsValue);
+    expect(await retiredList(dir)).toContain(
+      `${RUN_KEY}@${accountHash(ACCOUNT_A)}`,
+    );
+
+    const edit = record("edit-while-folder-unlisted");
+    await launchTwo.service.setItem({
+      requestId: "unlisted-run-edit-launch-two",
+      id: { key: RUN_KEY, accountId: ACCOUNT_A },
+      value: edit,
+    });
+    await clockAdvance(launchTwo.clock, secondFs);
+    expect(await readBody(runPath)).toEqual(edit);
+
+    const launchThree = start(dir, new FsControl());
+    await launchThree.service.load();
+    const reopened = await load(
+      launchThree.service,
+      "unlisted-run-load-launch-three",
+      ACCOUNT_A,
+      scan({}),
+    );
+    expect(valueOf(reopened, RUN_KEY)).toEqual(edit);
+    expect(valueOf(reopened, PINS_KEY)).toEqual(pinsValue);
+    expect(reopened.retiredKeys).toContain(RUN_KEY);
+    expect(await readBody(runPath)).toEqual(edit);
+  });
+
+  it("keeps an unreadable account file blocked when the folder cannot be listed", async () => {
+    const dir = requireDirectory();
+    await seedAccountPicks(dir);
+    const runPath = accountPath(dir, RUN_FILE, ACCOUNT_A);
+    const originalRun = await readBody(runPath);
+    const fs = createTrackedFs(new FsControl());
+    const readFile = fs.readFile;
+    const readdir = fs.readdir;
+    fs.readdir = async () => {
+      throw transientIoError();
+    };
+    fs.readFile = async (path) => {
+      if (path === runPath) throw transientIoError();
+      return readFile(path);
+    };
+    const { service } = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
+    await service.load();
+    const loaded = await load(
+      service,
+      "unlisted-run-read-error",
+      ACCOUNT_A,
+      scan({}),
+    );
+    expect(valueOf(loaded, RUN_KEY)).toBeNull();
+    expect(valueOf(loaded, PINS_KEY)).toEqual(record(`on-disk-${PINS_KEY}`));
+
+    const edit = record("blocked-unlisted-edit");
+    await service.setItem({
+      requestId: "blocked-unlisted-run-edit",
+      id: { key: RUN_KEY, accountId: ACCOUNT_A },
+      value: edit,
+    });
+    await service.flush();
+    expect(await readBody(runPath)).toEqual(originalRun);
+  });
+
+  it("imports an account bucket for a missing file under an unlisted folder", async () => {
     const dir = requireDirectory();
     const fs = createTrackedFs(new FsControl());
     fs.readdir = async () => {
@@ -1002,32 +1183,72 @@ describe("account records", () => {
     };
     const { service } = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
     await service.load();
-    const emailImport = {
-      email: EMAIL_E,
-      values: { [RUN_KEY]: JSON.stringify(record("undiscovered-email")) },
-    };
-    const undiscovered = await loadWithEmail(
+    const ownValue = record("unlisted-folder-own-bucket");
+    const loaded = await load(
       service,
-      "email-with-undiscovered-folder",
+      "unlisted-folder-missing-file-import",
       ACCOUNT_A,
-      scan({}),
-      emailImport,
+      scan({ [RUN_KEY]: JSON.stringify(ownValue) }),
     );
-    expect(valueOf(undiscovered, RUN_KEY)).toBeNull();
-    expect(undiscovered.retiredEmailKeys).toEqual([]);
-    expect(await fileExists(join(dir, "import.json"))).toBe(false);
+    expect(valueOf(loaded, RUN_KEY)).toEqual(ownValue);
+    const path = accountPath(dir, RUN_FILE, ACCOUNT_A);
+    expect(await readBody(path)).toEqual(ownValue);
+    expect(await readFile(path, "utf8")).toContain('"imported": true');
+  });
 
-    const healthy = start(dir, new FsControl());
-    await healthy.service.load();
-    const imported = await loadWithEmail(
-      healthy.service,
-      "email-after-folder-recovers",
+  it("keeps an unlisted account file unread while a clear sweep is owed", async () => {
+    const dir = requireDirectory();
+    await seedAccountPicks(dir);
+    const runPath = accountPath(dir, RUN_FILE, ACCOUNT_A);
+    const control = new FsControl();
+    const hold = holdFirstWrite(control, (path) => isStoreTemp(path, "import"));
+    const fs = createTrackedFs(control);
+    const readdir = fs.readdir;
+    let failListing = true;
+    fs.readdir = async (path) => {
+      if (failListing) {
+        failListing = false;
+        throw transientIoError();
+      }
+      return readdir(path);
+    };
+    let failLedgerWrites = false;
+    const writeFile = fs.writeFile;
+    fs.writeFile = async (path, data) => {
+      if (failLedgerWrites && isStoreTemp(path, "import")) {
+        throw transientIoError();
+      }
+      return writeFile(path, data);
+    };
+    const { service } = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
+    await service.load();
+    const clearing = service.clear({ requestId: "unlisted-clear-sweep" });
+    const held = await hold.wait();
+    failLedgerWrites = true;
+    held.finish(transientIoError());
+    await expect(clearing).rejects.toThrow(/could not save the retired keys/);
+    expect(await fileExists(runPath)).toBe(true);
+
+    const whileOwed = await load(
+      service,
+      "unlisted-load-during-clear-sweep",
+      ACCOUNT_A,
+      { kind: "failed" },
+    );
+    expect(valueOf(whileOwed, RUN_KEY)).toBeNull();
+
+    failLedgerWrites = false;
+    await service.flush();
+    const fresh = start(dir, new FsControl());
+    await fresh.service.load();
+    const afterSweep = await load(
+      fresh.service,
+      "unlisted-load-after-clear-sweep",
       ACCOUNT_A,
       scan({}),
-      emailImport,
     );
-    expect(valueOf(imported, RUN_KEY)).toEqual(record("undiscovered-email"));
-    expect(imported.retiredEmailKeys).toContain(RUN_KEY);
+    expect(valueOf(afterSweep, RUN_KEY)).toBeNull();
+    expect(await fileExists(runPath)).toBe(false);
   });
 
   it("rebuilds an email source's retirement from the imported file after a lost ledger write", async () => {

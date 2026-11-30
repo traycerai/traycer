@@ -228,7 +228,10 @@ interface RecordUnit extends WriteStreak {
    * unlinked, retried like any delete, though the record stays unwritable.
    */
   unlinkOwed: boolean;
-  /** Named while the folder could not be listed: memory only for the launch, whatever a clear does. */
+  /**
+   * Named while the folder could not be listed, and not yet read by name by
+   * a load of its account: memory only until then, whatever a clear does.
+   */
   undiscovered: boolean;
   /** Owned by the files: a scan, a delete or a clear decided it, so Local Storage no longer serves it. */
   scanned: boolean;
@@ -340,7 +343,7 @@ export class DesktopStateService {
     retryAttempt: 0,
     failing: false,
   };
-  /** The folder could not be listed at start, so account files are unknown. */
+  /** The folder could not be listed at start: an account's files are found only by name, when it loads. */
   private accountsUndiscovered = false;
   /**
    * A window was told this launch to serve an undecided key from Local
@@ -474,6 +477,7 @@ export class DesktopStateService {
       const admitted = request.admit();
       decided.resolve(admitted);
       if (!admitted) return;
+      await this.readUndiscoveredRecords(request.accountId);
       await this.applyAccountScan(request);
     });
     applied.catch((error: unknown) => {
@@ -1095,6 +1099,34 @@ export class DesktopStateService {
       imported.push(unit);
     }
     for (const unit of imported) await this.writeRecord(unit);
+  }
+
+  /**
+   * With the folder unlisted, read the account's records by their names, as
+   * device records are read: a missing file is no record, and an unreadable
+   * one stays blocked. A record this launch already decided is left as it
+   * is, and nothing is read while a clear's sweep is owed, since a file it
+   * is about to delete is no longer the account's.
+   */
+  private async readUndiscoveredRecords(accountId: string): Promise<void> {
+    if (this.clearWork.owed) return;
+    const marked: RecordUnit[] = [];
+    for (const unit of this.accountRecords(accountId)) {
+      if (!unit.undiscovered || unit.current.revision > 0 || unit.unlinkOwed) {
+        continue;
+      }
+      unit.undiscovered = false;
+      unit.blocked = false;
+      await this.loadRecord(unit);
+      if (unit.marked) marked.push(unit);
+    }
+    if (marked.length === 0) return;
+    // As `loadFiles` does for a listed file: its mark retires its key and
+    // the email-named bucket it came from.
+    this.retireInMemory(
+      marked.flatMap((unit) => [unit.retireKey, ...emailSourceKeys(unit)]),
+    );
+    await this.flushLedger();
   }
 
   /** `applyScan` for one account's own buckets. */
