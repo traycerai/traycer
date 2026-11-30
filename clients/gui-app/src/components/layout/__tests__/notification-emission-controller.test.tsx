@@ -1514,21 +1514,27 @@ describe("NotificationEmissionController", () => {
         ).toEqual(["failure"]);
       });
       const readsBeforeNativeSwitch = rig.push.getAccounts.length;
+      const mutedKey = runnerQueryKeys.pushMutedSeverities("user-1");
+      const answersBeforeNativeSwitch =
+        rig.queryClient.getQueryState(mutedKey)?.dataUpdateCount ?? 0;
       rig.push.setAccount("user-2");
       rig.push.setStoredMuted([]);
       act(() => rig.push.fireChange());
 
+      // The re-read must have answered, not merely started: the cache keeps
+      // the earlier set while a refetch is in flight.
       await waitFor(() => {
-        expect(rig.push.getAccounts.length).toBeGreaterThan(
-          readsBeforeNativeSwitch,
+        const state = rig.queryClient.getQueryState(mutedKey);
+        expect(state?.dataUpdateCount).toBeGreaterThan(
+          answersBeforeNativeSwitch,
         );
-        expect(rig.push.getAccounts.at(-1)).toBe("user-1");
-        expect(
-          rig.queryClient.getQueryData(
-            runnerQueryKeys.pushMutedSeverities("user-1"),
-          ),
-        ).toEqual(["failure"]);
+        expect(state?.fetchStatus).toBe("idle");
       });
+      expect(rig.push.getAccounts.length).toBeGreaterThan(
+        readsBeforeNativeSwitch,
+      );
+      expect(rig.push.getAccounts.at(-1)).toBe("user-1");
+      expect(rig.queryClient.getQueryData(mutedKey)).toEqual(["failure"]);
       expect(usePushCountedSeveritiesStore.getState()).toMatchObject({
         userId: "user-1",
         delivers: { failure: false },
