@@ -58,7 +58,6 @@ import {
   selectHostNotificationSummary,
   selectHostNotificationUnreadRecentCursor,
   selectHostNotificationUnreadRecentHasLoadedOnce,
-  useHostNotificationById,
   useHostNotificationIds,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
@@ -69,6 +68,7 @@ import {
 import {
   copyRowUnderDelta,
   entriesContribution,
+  hostPlaneReading,
   hostPlaneReadingOf,
   hostRowsInMergedSet,
   mergedCopyDeltaContribution,
@@ -906,7 +906,7 @@ export function useMergedNotificationRow(
   const feedMode = useNotificationFeedMode();
   const notificationHostId = useNotificationResolveHostId();
   const parsed = parseFeedId(feedId);
-  const hostEntry = useListedHostEntry(parsed);
+  const hostEntry = useListedHostEntry(parsed, feedMode);
   const appLocalEntry = useAppLocalNotificationById(
     parsed?.source === "app-local" ? parsed.sourceId : "",
   );
@@ -938,14 +938,17 @@ export function useMergedNotificationRow(
   });
 }
 
-/** A `host` row's entry from the slice its feed id names: the notification
- * host's, or another origin's while its delta is accepted. */
+/** A `host` row's entry from the slice its feed id names, as the list shows
+ * it: the notification host's, or another origin's while its delta is
+ * accepted. */
 function useListedHostEntry(
   parsed: ParsedFeedId | null,
+  feedMode: NotificationFeedMode,
 ): HostNotificationFeedEntry | null {
   const host = parsed !== null && parsed.source === "host" ? parsed : null;
-  const notificationHostEntry = useHostNotificationById(
+  const notificationHostEntry = useNotificationHostListedEntry(
     host !== null && host.originHostId === null ? host.sourceId : "",
+    feedMode === "cloud",
   );
   const otherOriginEntry = useOtherOriginListedEntry(
     host?.originHostId ?? null,
@@ -953,6 +956,36 @@ function useListedHostEntry(
   );
   if (host === null) return null;
   return host.originHostId === null ? notificationHostEntry : otherOriginEntry;
+}
+
+/** The notification host's row. In cloud mode it is `null` while the host
+ * plane is `awaiting`, the reading whose rows the list leaves out
+ * (`hostRowsInMergedSet`). */
+function useNotificationHostListedEntry(
+  id: string,
+  cloudMode: boolean,
+): HostNotificationFeedEntry | null {
+  const currentCopyVersion = useCloudNotificationsStore(
+    (state) => state.copyVersion,
+  );
+  return useHostNotificationsStore((state) => {
+    if (!Object.hasOwn(state.byId, id)) return null;
+    if (
+      cloudMode &&
+      !hostRowsInMergedSet(
+        hostPlaneReading({
+          copyReport: state.copyReport,
+          copyDelta: state.copyDelta,
+          currentCopyVersion,
+          // It holds `id`.
+          hostRowsEmpty: false,
+        }),
+      )
+    ) {
+      return null;
+    }
+    return state.byId[id];
+  });
 }
 
 /** Another origin's row while its delta is accepted: what the list shows,
@@ -1760,6 +1793,17 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   // re-projects that host's stream, whose next delta carries the change; the
   // local write below only shows it before then.
   const hostBinding = useHostBinding();
+  // That host's dots read its own `indicatorState` again once it leaves the
+  // fork-only set (`useCloudIndicatorRows`), so each write through it
+  // re-asks that cache, as the notification host's writes do, whether or not
+  // the local write lands.
+  const invalidateOriginIndicators = (hostId: string): void => {
+    invalidateNotificationIndicators(
+      queryClient,
+      hostId,
+      resolveNamedHostClient(hostBinding, hostId),
+    );
+  };
   const otherOriginMarkRead = useHostMutation<
     HostRpcRegistry,
     "host.notifications.markRead",
@@ -1791,6 +1835,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
             Date.now(),
             context.epoch,
           );
+        invalidateOriginIndicators(context.hostId);
       },
       onError: (error) => {
         if (error instanceof NotificationFeedChangedError) return;
@@ -1828,6 +1873,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
             Date.now(),
             context.epoch,
           );
+        invalidateOriginIndicators(context.hostId);
       },
       onError: (error) => {
         if (error instanceof NotificationFeedChangedError) return;
@@ -1854,6 +1900,9 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     options: {
       mutationKey: notificationsMutationKeys.clearAll(),
       onMutate: (variables) => captureOtherOriginContext(variables.hostId),
+      onSuccess: (_data, _variables, context) => {
+        invalidateOriginIndicators(context.hostId);
+      },
       onError: (error) => {
         if (error instanceof NotificationFeedChangedError) return;
         toastFromHostError(error, "Couldn't clear notifications.");

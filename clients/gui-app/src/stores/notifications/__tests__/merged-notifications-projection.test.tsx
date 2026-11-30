@@ -1041,6 +1041,54 @@ describe("cloud feed projection authority", () => {
     expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
   });
 
+  it("resolves a notification host row only while the list shows it", () => {
+    deliverCloud([], { unreadCount: 0, attentionCount: 0 });
+    cloudLaneReconnects();
+    applyHostSnapshot([hostPrompt("approval-local", 100, null)], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+
+    const { result, rerender } = renderHook(() => ({
+      ids: useMergedNotificationIds(),
+      row: useMergedNotificationRow(hostFeedId("approval-local")),
+    }));
+
+    // Released: nothing reported, so the snapshot's row is listed.
+    expect(result.current.ids).toEqual([hostFeedId("approval-local")]);
+    expect(result.current.row?.feedId).toBe(hostFeedId("approval-local"));
+
+    // Version 7 reported, and its delta not here yet: awaiting.
+    act(() => {
+      reportCopyVersion(7);
+    });
+    expect(result.current.ids).toEqual([]);
+    expect(result.current.row).toBeNull();
+
+    act(() => {
+      deliverCopyDelta([hostPrompt("approval-local", 100, null)], 7);
+    });
+    expect(result.current.ids).toEqual([hostFeedId("approval-local")]);
+    expect(result.current.row?.feedId).toBe(hostFeedId("approval-local"));
+
+    // The copy moves to version 8 before the host's next delta.
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [],
+        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+        version: 8,
+      });
+    });
+    expect(result.current.ids).toEqual([]);
+    expect(result.current.row).toBeNull();
+
+    // Local mode lists the host's rows whatever was reported.
+    notificationFeedModeRef.value = "local";
+    rerender();
+    expect(result.current.ids).toContain(hostFeedId("approval-local"));
+    expect(result.current.row?.feedId).toBe(hostFeedId("approval-local"));
+  });
+
   it("counts and lists a host prompt made after the cloud lane stopped from the delta for the copy, whatever any clock reads", () => {
     // The stale prompt is newer than the copy's row from another host, and
     // the new one older: no clock decides, the delta does.
