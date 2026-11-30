@@ -294,7 +294,7 @@ describe("strict replay decode", () => {
     if (!(text instanceof Y.XmlText)) throw new Error("expected base text");
     text.format(0, 6, {
       "threadAnchor--YWJjZA==": { threadId: "thread-1" },
-      bold: {},
+      bold: true,
     });
     const baseUpdate = Y.encodeStateAsUpdate(base);
     const local = cloneFromUpdate(baseUpdate);
@@ -328,6 +328,27 @@ describe("strict replay decode", () => {
       seed.destroy();
       local.destroy();
       base.destroy();
+    }
+  });
+
+  it("keeps a seed containing an unknown mark byte-identical", () => {
+    const { seed, source } = adjacentTextReplay();
+    const body = seed.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID));
+    const paragraph = body.get(0);
+    if (!(paragraph instanceof Y.XmlElement))
+      throw new Error("expected the incoming paragraph");
+    const first = paragraph.get(0);
+    if (!(first instanceof Y.XmlText))
+      throw new Error("expected the incoming text");
+    first.format(0, first.length, { unsupportedMark: true });
+    const before = Y.encodeStateAsUpdate(seed);
+    try {
+      expect(stageArtifactBodyReplay(ARTIFACT_ID, seed, source, [])).toEqual({
+        kind: "unplaced",
+      });
+      expect(Y.encodeStateAsUpdate(seed)).toEqual(before);
+    } finally {
+      seed.destroy();
     }
   });
 

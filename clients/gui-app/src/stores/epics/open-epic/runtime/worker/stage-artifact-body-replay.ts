@@ -423,9 +423,12 @@ function readReplayMarks(schema: Schema, attributes: unknown): Mark[] {
   if (attributes === undefined) return [];
   if (!isRecord(attributes)) throw new Error("Invalid body text attributes");
   return Object.entries(attributes).map(([name, value]) => {
-    if (value !== null && !isRecord(value))
-      throw new Error("Invalid body mark attributes");
-    return schema.mark(name.replace(OVERLAPPING_MARK_SUFFIX, ""), value);
+    // The binding accepts scalar flags for marks such as bold. They supply
+    // no named attributes, so let the schema apply defaults or reject them.
+    return schema.mark(
+      name.replace(OVERLAPPING_MARK_SUFFIX, ""),
+      isRecord(value) ? value : undefined,
+    );
   });
 }
 
