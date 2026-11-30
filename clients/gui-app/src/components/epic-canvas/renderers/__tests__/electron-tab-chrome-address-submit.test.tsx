@@ -1,10 +1,12 @@
 import "../../../../../__tests__/test-browser-apis";
 import type { ReactElement } from "react";
 import {
+  act,
   cleanup,
   createEvent,
   fireEvent,
   render,
+  renderHook,
   screen,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -33,6 +35,8 @@ const TILE_KEY: BrowserViewTileKey = {
  */
 function AddressBarHarness(props: {
   readonly liveUrl: string;
+  readonly navigationsEnded: number;
+  readonly canGoBack?: boolean;
   readonly control: (
     action: BrowserViewElectronTabControlAction,
   ) => Promise<void>;
@@ -46,7 +50,8 @@ function AddressBarHarness(props: {
     capabilities: PRIMARY_TILE_CHROME_CAPABILITIES,
     annotation: null,
     statusUrl: props.liveUrl,
-    canGoBack: false,
+    navigationsEnded: props.navigationsEnded,
+    canGoBack: props.canGoBack ?? false,
     canGoForward: false,
     zoomPercent: 100,
     onAttemptedUrl: () => undefined,
@@ -86,11 +91,23 @@ describe("address bar submit routes through the real chrome hook", () => {
     const control = vi.fn(() => Promise.resolve());
     const user = userEvent.setup();
     const liveUrl = "https://example.com/dashboard";
-    render(<AddressBarHarness liveUrl={liveUrl} control={control} />);
+    render(
+      <AddressBarHarness
+        liveUrl={liveUrl}
+        control={control}
+        navigationsEnded={0}
+      />,
+    );
 
     await submitAddress(user, liveUrl);
 
-    expect(control).toHaveBeenCalledExactlyOnceWith({ kind: "reload" });
+    // Same address is a reload, and Enter still hands the keyboard to the page.
+    // Reload discards the draft, so the field shows the page address.
+    expect(control.mock.calls).toEqual([
+      [{ kind: "reload" }],
+      [{ kind: "focusPage" }],
+    ]);
+    expect(addressField().value).toBe(liveUrl);
   });
 
   it("reloads when Enter submits a bare host that canonicalizes to the current root URL", async () => {
@@ -102,11 +119,20 @@ describe("address bar submit routes through the real chrome hook", () => {
     // this only reloads if the comparison runs both sides through
     // `parseHttpUrl(...).href` rather than comparing literal strings.
     const liveUrl = "https://example.com/";
-    render(<AddressBarHarness liveUrl={liveUrl} control={control} />);
+    render(
+      <AddressBarHarness
+        liveUrl={liveUrl}
+        control={control}
+        navigationsEnded={0}
+      />,
+    );
 
     await submitAddress(user, "example.com");
 
-    expect(control).toHaveBeenCalledExactlyOnceWith({ kind: "reload" });
+    expect(control.mock.calls).toEqual([
+      [{ kind: "reload" }],
+      [{ kind: "focusPage" }],
+    ]);
   });
 
   it("navigates, rather than reloads, when the submitted address differs from the current one only by a trailing slash on a non-root path", async () => {
@@ -117,34 +143,58 @@ describe("address bar submit routes through the real chrome hook", () => {
     // `URL#href` itself only adds a trailing slash to an EMPTY path, so this
     // guards against a broader (and wrong) slash-insensitive comparison.
     const liveUrl = "https://example.com/dashboard";
-    render(<AddressBarHarness liveUrl={liveUrl} control={control} />);
+    render(
+      <AddressBarHarness
+        liveUrl={liveUrl}
+        control={control}
+        navigationsEnded={0}
+      />,
+    );
 
     await submitAddress(user, "https://example.com/dashboard/");
 
-    expect(control).toHaveBeenCalledExactlyOnceWith({
-      kind: "navigate",
-      url: "https://example.com/dashboard/",
-    });
+    expect(control.mock.calls).toEqual([
+      [{ kind: "navigate", url: "https://example.com/dashboard/" }],
+      [{ kind: "focusPage" }],
+    ]);
   });
 
   it("navigates, and does not reload, when Enter submits a different address", async () => {
     const control = vi.fn(() => Promise.resolve());
     const user = userEvent.setup();
     const liveUrl = "https://example.com/";
-    render(<AddressBarHarness liveUrl={liveUrl} control={control} />);
+    render(
+      <AddressBarHarness
+        liveUrl={liveUrl}
+        control={control}
+        navigationsEnded={0}
+      />,
+    );
 
     await submitAddress(user, "https://other.example/page");
 
-    expect(control).toHaveBeenCalledExactlyOnceWith({
-      kind: "navigate",
-      url: "https://other.example/page",
-    });
+    expect(control.mock.calls).toEqual([
+      [{ kind: "navigate", url: "https://other.example/page" }],
+      [{ kind: "focusPage" }],
+    ]);
   });
 });
 
 const PAGE_A = "https://example.com/a";
 const PAGE_B = "https://example.com/b";
 const TYPED = "https://typed.example/path";
+
+/** Types an address other than the page's and submits the form. */
+function submitTypedAddress(): void {
+  const input = addressField();
+  fireEvent.focus(input);
+  fireEvent.change(input, { target: { value: TYPED } });
+  const form = input.closest("form");
+  if (!(form instanceof HTMLFormElement)) {
+    throw new Error("expected the address form");
+  }
+  fireEvent.submit(form);
+}
 
 describe("address field draft", () => {
   afterEach(() => {
@@ -154,7 +204,13 @@ describe("address field draft", () => {
 
   it("shows the typed text again when the blurred field is focused", () => {
     const control = vi.fn(() => Promise.resolve());
-    render(<AddressBarHarness liveUrl={PAGE_A} control={control} />);
+    render(
+      <AddressBarHarness
+        liveUrl={PAGE_A}
+        control={control}
+        navigationsEnded={0}
+      />,
+    );
     const input = addressField();
 
     fireEvent.focus(input);
@@ -170,7 +226,13 @@ describe("address field draft", () => {
     const documentKeyDown = vi.fn();
     document.addEventListener("keydown", documentKeyDown);
     try {
-      render(<AddressBarHarness liveUrl={PAGE_A} control={control} />);
+      render(
+        <AddressBarHarness
+          liveUrl={PAGE_A}
+          control={control}
+          navigationsEnded={0}
+        />,
+      );
       const input = addressField();
       fireEvent.focus(input);
       fireEvent.change(input, { target: { value: TYPED } });
@@ -193,7 +255,13 @@ describe("address field draft", () => {
     const documentKeyDown = vi.fn();
     document.addEventListener("keydown", documentKeyDown);
     try {
-      render(<AddressBarHarness liveUrl={PAGE_A} control={control} />);
+      render(
+        <AddressBarHarness
+          liveUrl={PAGE_A}
+          control={control}
+          navigationsEnded={0}
+        />,
+      );
       const input = addressField();
       fireEvent.focus(input);
 
@@ -207,22 +275,62 @@ describe("address field draft", () => {
     }
   });
 
-  it("shows the page address when a submitted address is left, and leaves the next Escape alone", () => {
+  it("holds a submitted address through blur and a url change until that navigation ends", () => {
     const control = vi.fn(() => Promise.resolve());
-    const documentKeyDown = vi.fn();
-    render(<AddressBarHarness liveUrl={PAGE_A} control={control} />);
-    const input = addressField();
-    fireEvent.focus(input);
-    fireEvent.change(input, { target: { value: TYPED } });
-    const form = input.closest("form");
-    if (!(form instanceof HTMLFormElement)) {
-      throw new Error("expected the address form");
-    }
-    fireEvent.submit(form);
-    // Still held while the field has focus. Blur is what gives it up.
+    const { rerender } = render(
+      <AddressBarHarness
+        liveUrl={PAGE_A}
+        control={control}
+        navigationsEnded={0}
+      />,
+    );
+    submitTypedAddress();
     expect(addressField().value).toBe(TYPED);
 
-    fireEvent.blur(input);
+    fireEvent.blur(addressField());
+    expect(addressField().value).toBe(TYPED);
+
+    rerender(
+      <AddressBarHarness
+        liveUrl={PAGE_B}
+        control={control}
+        navigationsEnded={0}
+      />,
+    );
+    expect(addressField().value).toBe(TYPED);
+
+    rerender(
+      <AddressBarHarness
+        liveUrl={PAGE_B}
+        control={control}
+        navigationsEnded={1}
+      />,
+    );
+    expect(addressField().value).toBe(PAGE_B);
+  });
+
+  it("shows the page address when a submitted navigation ends where it started, and leaves the next Escape alone", () => {
+    const control = vi.fn(() => Promise.resolve());
+    const documentKeyDown = vi.fn();
+    const { rerender } = render(
+      <AddressBarHarness
+        liveUrl={PAGE_A}
+        control={control}
+        navigationsEnded={0}
+      />,
+    );
+    submitTypedAddress();
+    fireEvent.blur(addressField());
+    expect(addressField().value).toBe(TYPED);
+
+    // The page never moved (a 204). The count, not a new url, ends the draft.
+    rerender(
+      <AddressBarHarness
+        liveUrl={PAGE_A}
+        control={control}
+        navigationsEnded={1}
+      />,
+    );
     expect(addressField().value).toBe(PAGE_A);
 
     document.addEventListener("keydown", documentKeyDown);
@@ -238,14 +346,103 @@ describe("address field draft", () => {
     }
   });
 
+  it("shows the page address when Reload discards typed text", () => {
+    const control = vi.fn(() => Promise.resolve());
+    render(
+      <AddressBarHarness
+        liveUrl={PAGE_A}
+        control={control}
+        navigationsEnded={0}
+      />,
+    );
+    const input = addressField();
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: TYPED } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+
+    expect(addressField().value).toBe(PAGE_A);
+    expect(control.mock.calls).toEqual([[{ kind: "reload" }]]);
+  });
+
+  it("drops typed text when the page moves after Back", () => {
+    const control = vi.fn(() => Promise.resolve());
+    const { rerender } = render(
+      <AddressBarHarness
+        liveUrl={PAGE_A}
+        control={control}
+        navigationsEnded={0}
+        canGoBack
+      />,
+    );
+    const input = addressField();
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: TYPED } });
+    fireEvent.blur(input);
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    // Back itself does not discard the draft. The page moving does.
+    expect(addressField().value).toBe(TYPED);
+    expect(control.mock.calls).toEqual([[{ kind: "goBack" }]]);
+
+    rerender(
+      <AddressBarHarness
+        liveUrl={PAGE_B}
+        control={control}
+        navigationsEnded={0}
+        canGoBack
+      />,
+    );
+    expect(addressField().value).toBe(PAGE_B);
+  });
+
+  it("navigates without focusing the page when navigateToUrl is called from outside the form", () => {
+    const control = vi.fn(() => Promise.resolve());
+    const { result } = renderHook(() =>
+      useElectronTabChrome({
+        profile: "primary",
+        control,
+        surfaceServices: null,
+        tileKey: TILE_KEY,
+        initialUrl: PAGE_A,
+        capabilities: PRIMARY_TILE_CHROME_CAPABILITIES,
+        annotation: null,
+        statusUrl: PAGE_A,
+        navigationsEnded: 0,
+        canGoBack: false,
+        canGoForward: false,
+        zoomPercent: 100,
+        onAttemptedUrl: () => undefined,
+      }),
+    );
+
+    act(() => {
+      result.current.navigateToUrl(TYPED);
+    });
+
+    expect(control.mock.calls).toEqual([[{ kind: "navigate", url: TYPED }]]);
+    expect(result.current.controller.addressValue).toBe(TYPED);
+  });
+
   it("selects the new page address when a focused field has not been edited", () => {
     const control = vi.fn(() => Promise.resolve());
     const { rerender } = render(
-      <AddressBarHarness liveUrl={PAGE_A} control={control} />,
+      <AddressBarHarness
+        liveUrl={PAGE_A}
+        control={control}
+        navigationsEnded={0}
+      />,
     );
     fireEvent.focus(addressField());
 
-    rerender(<AddressBarHarness liveUrl={PAGE_B} control={control} />);
+    rerender(
+      <AddressBarHarness
+        liveUrl={PAGE_B}
+        control={control}
+        navigationsEnded={0}
+      />,
+    );
 
     const field = addressField();
     expect(field.value).toBe(PAGE_B);

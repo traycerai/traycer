@@ -72,6 +72,7 @@ const electronTabControlActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("zoomOut") }),
   z.object({ kind: z.literal("resetZoom") }),
   z.object({ kind: z.literal("openDevTools") }),
+  z.object({ kind: z.literal("focusPage") }),
 ]);
 
 const annotationStartSchema: z.ZodType<BrowserAnnotationStartInput> =

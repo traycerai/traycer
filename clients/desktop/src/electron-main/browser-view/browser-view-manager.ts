@@ -525,6 +525,9 @@ export class BrowserViewManager {
       case "openDevTools":
         this.openEntryDevTools(entry, windowId);
         return true;
+      case "focusPage":
+        entry.webContents.focus();
+        return true;
     }
   }
 

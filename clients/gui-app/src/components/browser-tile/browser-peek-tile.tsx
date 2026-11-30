@@ -228,6 +228,7 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
   const chrome = useScreencastTileChrome({
     profile: sessionProfile,
     navState,
+    navigationsEnded: session.navigationsEnded,
     initialUrl: node.initialUrl,
     // A `viewer` subscription is refused every nav frame too (H07's
     // `viewer-passive` list is the whole client-frame set), so the toolbar
@@ -240,9 +241,10 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
         toast.warning(refusal, {
           description: CREDENTIALED_URL_REFUSAL_DESCRIPTION,
         });
-        return;
+        return false;
       }
       session.requestNav({ kind: "navigate", url });
+      return true;
     },
     onBack: () => {
       session.requestNav({ kind: "goBack" });
@@ -252,6 +254,11 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
     },
     onReload: () => {
       session.requestNav({ kind: "reload" });
+    },
+    // Focusing the stream's key input arms it, as a click into the page does.
+    // A viewer renders no such input, so this does nothing there.
+    focusPage: () => {
+      session.refs.imeInputRef.current?.focus();
     },
   });
 

@@ -15,27 +15,33 @@ import {
  * - Text the user TYPED stays until they let it go. Leaving the field keeps
  *   it, whether for elsewhere in the app, the page, or another app, and
  *   coming back shows it again.
- * - Escape discards the draft: the page's address comes back, selected.
+ * - Escape discards the draft: the page's address comes back, selected. The
+ *   Reload button discards it too, so the field shows the page it reloads.
  * - A navigation landing under the caret (an agent driving the page, a
  *   redirect) never rewrites typed text. One landing while the field is left
  *   discards the leftover text, and the field shows where the page now is.
- * - A SUBMITTED address is shown until the next navigation lands, then gives
- *   way to where the page actually landed. Leaving the field also ends it: a
- *   submit that never moves the page (a reload, a download, an address with
- *   no page to show) would otherwise hold it there.
+ * - A SUBMITTED address is shown until the navigation it started ends,
+ *   focused or not, since Enter hands the keyboard to the page. The field
+ *   then shows where the page is: where it landed, or where it stayed when
+ *   the navigation never moved it (a download, an address with no page to
+ *   show, a failure or a Stop).
  * - A field the user has not edited follows the page, focused or not. While
  *   focused it is selected whenever it shows a new address, so typing still
  *   replaces what is shown.
+ *
+ * `navigationsEnded` is the tile's count of navigations that have ended,
+ * counted as each end is reported rather than read from a rendered loading
+ * flag: an address that answers with no page starts and stops loading
+ * between two renders, and a flag never shows it.
  */
-interface AddressDraft {
-  readonly value: string;
-  /**
-   * `typed` waits on the user (Escape, or a navigation once the field is
-   * left); `submitted` waits on the navigation it started, or the field
-   * being left.
-   */
-  readonly origin: "typed" | "submitted";
-}
+type AddressDraft =
+  | { readonly origin: "typed"; readonly value: string }
+  | {
+      readonly origin: "submitted";
+      readonly value: string;
+      /** `navigationsEnded` at the submit; any later count means it ended. */
+      readonly submittedAtEndCount: number;
+    };
 
 export interface AddressDraftController {
   /** What the address field renders: the draft while there is one. */
@@ -56,13 +62,16 @@ export interface AddressDraftController {
   readonly focusAddress: () => void;
   readonly onAddressChange: (value: string) => void;
   readonly onAddressFocusChange: (focused: boolean) => void;
-  /** Holds `url` in the field until the next navigation lands or the field is left. */
+  /** Holds `url` in the field until the navigation it started ends. */
   readonly onAddressSubmitted: (url: string) => void;
-  /** Discards the draft (Escape); `null` while there is none to discard. */
+  /** Discards the draft (Escape, Reload); `null` while there is none. */
   readonly onAddressRevert: (() => void) | null;
 }
 
-export function useAddressDraft(liveUrl: string): AddressDraftController {
+export function useAddressDraft(
+  liveUrl: string,
+  navigationsEnded: number,
+): AddressDraftController {
   const [draft, setDraft] = useState<AddressDraft | null>(null);
   const [focused, setFocused] = useState(false);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
@@ -79,12 +88,18 @@ export function useAddressDraft(liveUrl: string): AddressDraftController {
   const [seenLiveUrl, setSeenLiveUrl] = useState(liveUrl);
   if (seenLiveUrl !== liveUrl) {
     setSeenLiveUrl(liveUrl);
-    const typingOverTheNavigation = focused && draft?.origin === "typed";
-    if (draft !== null && !typingOverTheNavigation) setDraft(null);
+    if (draft?.origin === "typed" && !focused) setDraft(null);
+  }
+  if (
+    draft?.origin === "submitted" &&
+    draft.submittedAtEndCount !== navigationsEnded
+  ) {
+    setDraft(null);
   }
 
   // Runs after commit, when the field already holds the page's address: the
-  // page moved under an untouched field, or Escape just discarded the draft.
+  // page moved under an untouched field, a submitted navigation ended, or
+  // Escape just discarded the draft.
   const selectPageAddress = useEffectEvent(() => {
     if (focused && draft === null) addressInputRef.current?.select();
   });
@@ -99,13 +114,13 @@ export function useAddressDraft(liveUrl: string): AddressDraftController {
     onAddressChange: (value: string) => {
       setDraft({ origin: "typed", value });
     },
-    onAddressFocusChange: (nextFocused: boolean) => {
-      setFocused(nextFocused);
-      if (nextFocused) return;
-      setDraft((current) => (current?.origin === "submitted" ? null : current));
-    },
+    onAddressFocusChange: setFocused,
     onAddressSubmitted: (url: string) => {
-      setDraft({ origin: "submitted", value: url });
+      setDraft({
+        origin: "submitted",
+        value: url,
+        submittedAtEndCount: navigationsEnded,
+      });
     },
     onAddressRevert:
       draft === null

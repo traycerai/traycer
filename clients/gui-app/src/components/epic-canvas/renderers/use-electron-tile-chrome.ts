@@ -38,6 +38,8 @@ interface UseElectronTabChromeArgs {
   readonly capabilities: TileChromeCapabilities;
   readonly annotation: BrowserAnnotationSessionController | null;
   readonly statusUrl: string;
+  /** The tab's count of ended navigations (see `useAddressDraft`). */
+  readonly navigationsEnded: number;
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
   readonly zoomPercent: number;
@@ -69,6 +71,7 @@ export function useElectronTabChrome(
     capabilities,
     annotation,
     statusUrl,
+    navigationsEnded,
     canGoBack,
     canGoForward,
     zoomPercent,
@@ -79,7 +82,7 @@ export function useElectronTabChrome(
   const [certificateProceeding, setCertificateProceeding] = useState(false);
 
   const liveUrl = statusUrl.length > 0 ? statusUrl : initialUrl;
-  const draft = useAddressDraft(liveUrl);
+  const draft = useAddressDraft(liveUrl, navigationsEnded);
   const addressValue = draft.addressValue;
 
   useEffect(() => {
@@ -155,13 +158,15 @@ export function useElectronTabChrome(
   }, [surfaceServices, tileKey]);
 
   const reload = (): void => {
+    // The page reloads where it is, so the field shows that page rather than
+    // text typed over it.
+    draft.onAddressRevert?.();
     setCertificateError(null);
     setCertificateProceeding(false);
     void control({ kind: "reload" }).catch(ignoreError);
   };
 
   const navigateToUrl = (nextUrl: string): void => {
-    draft.onAddressSubmitted(nextUrl);
     const currentUrl = normalizeBrowserAddressInput(
       liveUrl,
       useSettingsStore.getState().browserSearchEngine,
@@ -173,6 +178,7 @@ export function useElectronTabChrome(
       reload();
       return;
     }
+    draft.onAddressSubmitted(nextUrl);
     onAttemptedUrl(nextUrl);
     setCertificateError(null);
     setCertificateProceeding(false);
@@ -189,6 +195,9 @@ export function useElectronTabChrome(
         useSettingsStore.getState().browserSearchEngine,
       ),
     );
+    // Enter hands the keyboard to the page, as in Chrome: the next key
+    // scrolls or types there instead of replacing the address.
+    void control({ kind: "focusPage" }).catch(ignoreError);
   };
 
   const stop = (): void => {

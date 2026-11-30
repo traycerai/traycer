@@ -515,6 +515,12 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
     this.stopCalls += 1;
   }
 
+  focusCalls = 0;
+
+  focus(): void {
+    this.focusCalls += 1;
+  }
+
   findInPage(
     text: string,
     options: {
@@ -2411,6 +2417,11 @@ describe("BrowserViewManager native tab lifecycle", () => {
       registrationId: ready.registrationId,
       action: { kind: "openDevTools" },
     });
+    await harness.manager.controlElectronTab("window-1", {
+      ...nativeKey,
+      registrationId: ready.registrationId,
+      action: { kind: "focusPage" },
+    });
 
     expect(view.loadUrls).toEqual([
       "about:blank",
@@ -2422,6 +2433,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     expect(view.goForwardCalls).toBe(1);
     expect(view.zoomFactor).toBe(1);
     expect(view.openDevToolsCalls).toHaveLength(1);
+    expect(view.focusCalls).toBe(1);
 
     await expect(
       harness.manager.controlElectronTab("window-1", {

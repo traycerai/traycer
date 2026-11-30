@@ -425,7 +425,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
     ]);
   });
 
-  it("replaces a submitted address with the next live url", () => {
+  it("holds a submitted address until a loading falling edge, including two frames in one turn", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -445,13 +445,45 @@ describe("BrowserPeekTile toolbar chrome", () => {
     fireEvent.focusIn(input);
     fireEvent.change(input, { target: { value: DRAFT_URL } });
     const form = input.closest("form");
-    if (form === null) {
+    if (!(form instanceof HTMLFormElement)) {
       throw new Error("expected the address form");
     }
     fireEvent.submit(form);
     expect(addressInput().value).toBe(DRAFT_URL);
+    expect(document.activeElement).toBe(
+      screen.getByRole("textbox", { name: "Browser IME input" }),
+    );
 
+    // A url change while loading stays false is not a navigation ending.
     emitNavState(stream, URL_B);
+    expect(addressInput().value).toBe(DRAFT_URL);
+
+    // The falling edge is counted inside the session's state update, so two
+    // frames applied before the next paint still end the submitted address.
+    act(() => {
+      stream.emit(
+        {
+          kind: "navState",
+          hasBinaryPayload: false,
+          url: URL_B,
+          canGoBack: false,
+          canGoForward: false,
+          loading: true,
+        },
+        null,
+      );
+      stream.emit(
+        {
+          kind: "navState",
+          hasBinaryPayload: false,
+          url: URL_B,
+          canGoBack: false,
+          canGoForward: false,
+          loading: false,
+        },
+        null,
+      );
+    });
     expect(addressInput().value).toBe(URL_B);
   });
 

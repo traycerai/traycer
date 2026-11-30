@@ -204,7 +204,14 @@ export type BrowserViewElectronTabControlAction =
   | { readonly kind: "zoomIn" }
   | { readonly kind: "zoomOut" }
   | { readonly kind: "resetZoom" }
-  | { readonly kind: "openDevTools" };
+  | { readonly kind: "openDevTools" }
+  /**
+   * Hand the keyboard to the page, as a browser does after Enter in its
+   * address bar. Main moves OS focus into the guest, the reverse of what
+   * Cmd+L does in `browser-view-chords.ts`: focus moved only in the renderer
+   * would not move where keys go.
+   */
+  | { readonly kind: "focusPage" };
 
 export type BrowserViewElectronTabControl = BrowserViewNativeTabCapability & {
   readonly action: BrowserViewElectronTabControlAction;

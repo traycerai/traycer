@@ -743,6 +743,77 @@ describe("ElectronTabSurface", () => {
     expect(screen.getByText("native guest crashed")).toBeTruthy();
   });
 
+  it("counts a navigation end on the first ready or dead of a newer attempt", async () => {
+    function endedCount(): number {
+      const count = state.chromeInputs.at(-1)?.navigationsEnded;
+      if (typeof count !== "number") {
+        throw new Error("expected navigationsEnded on the chrome input");
+      }
+      return count;
+    }
+    const bridge = state.bridge;
+    if (bridge === null) throw new Error("bridge missing");
+    renderTile(
+      createBinding(() => Promise.resolve({ detach: () => Promise.resolve() })),
+    );
+    await waitFor(() => {
+      expect(state.chromeInputs.at(-1)?.surfaceServices).toBe(bridge);
+    });
+    expect(endedCount()).toBe(0);
+
+    const emit = (
+      status: "loading" | "ready" | "dead",
+      navigationAttempt: number,
+      url: string,
+    ): void => {
+      act(() => {
+        bridge.emitStatus({
+          hostId: "host-1",
+          sessionId: "session-1",
+          tabId: "tab-1",
+          registrationId: "registration-1",
+          url,
+          title: null,
+          status,
+          reason: null,
+          canGoBack: false,
+          canGoForward: false,
+          zoomPercent: 100,
+          navigationAttempt,
+        });
+      });
+    };
+
+    // Loading is the attempt starting, not ending.
+    emit("loading", 0, "https://wanted.example/");
+    expect(endedCount()).toBe(0);
+
+    const latch = state.latchAttemptedUrl;
+    if (latch === null) throw new Error("latch callback missing");
+    act(() => {
+      latch("https://wanted.example/");
+    });
+    // Echo-less ready for a different page is a stale settle. It is ignored.
+    emit("ready", 0, "https://other.example/");
+    expect(endedCount()).toBe(0);
+
+    emit("loading", 0, "https://wanted.example/");
+    expect(endedCount()).toBe(0);
+    // The latched attempt's own ready is its end.
+    emit("ready", 0, "https://wanted.example/");
+    expect(endedCount()).toBe(1);
+    // The same attempt settling again is not another end.
+    emit("ready", 0, "https://wanted.example/");
+    expect(endedCount()).toBe(1);
+
+    emit("loading", 1, "https://landed.example/");
+    expect(endedCount()).toBe(1);
+    emit("ready", 1, "https://landed.example/");
+    expect(endedCount()).toBe(2);
+    emit("dead", 2, "https://dead.example/");
+    expect(endedCount()).toBe(3);
+  });
+
   it.each<[string, string | null, string]>([
     ["named computer", "Studio Mac", "Studio Mac"],
     ["missing name", null, "the host"],
