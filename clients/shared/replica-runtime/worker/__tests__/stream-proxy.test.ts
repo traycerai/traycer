@@ -186,7 +186,8 @@ describe("the bridge vocabulary and its version", () => {
     // 16 since replacement write custody and GUID-scoped body traffic.
     // 17 sends a pinned body cut and settles carried edits on the target.
     // 18 carries artifact-scoped seed requirements and body completeness.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(18);
+    // 19 publishes exact renderer cut coverage on the body return leg.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(19);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -212,6 +213,7 @@ describe("the bridge vocabulary and its version", () => {
       "accounting/books",
       "accounting/settle",
       "body/doc-in",
+      "body/cuts-covered",
       "body/awareness-in",
     ]);
     // CALLS too, which this pin did not cover until `mutation/apply` was added

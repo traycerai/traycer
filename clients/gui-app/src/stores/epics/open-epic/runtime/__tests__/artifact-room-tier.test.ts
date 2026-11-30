@@ -1684,6 +1684,7 @@ describe("atomic named body admission", () => {
             placement: { kind: "write" },
           },
           update,
+          undefined,
         ),
       ).toBe("worker-owned");
       expect(sent).toHaveLength(1);
@@ -1759,6 +1760,7 @@ describe("atomic named body admission", () => {
                   rendererSequences: [1],
                 },
                 mixed,
+                undefined,
               );
         expect(admit()).toBe("refused");
         expect(Y.encodeStateAsUpdate(entry.doc)).toEqual(before);
@@ -1872,6 +1874,7 @@ describe("atomic named body admission", () => {
             placement: { kind: "write", carriedUpdate: Uint8Array.of(255) },
           },
           placed,
+          undefined,
         ),
       ).toThrow();
       expect(Y.encodeStateAsUpdate(entry.doc)).toEqual(before);

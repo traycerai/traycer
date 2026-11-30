@@ -138,6 +138,13 @@ import {
   type RuntimeWorkerCallRequest,
   type WriteBinding,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import {
+  combineBodyCutCaptures,
+  type CapturedBodyCarryManifest,
+  type RendererBodyBasis,
+  type RendererBodyCutEvent,
+  type RendererBodyCutRef,
+} from "./runtime/worker/renderer-body-cut";
 import type { EpicRuntimeBodyReturnTarget } from "./runtime/worker/spawn-epic-runtime-worker";
 import {
   NO_TRANSFER,
@@ -1253,11 +1260,12 @@ export type PoolReplacementWriteSettlements = ReadonlyMap<
 export interface OpenEpicBodyCarryScope {
   readonly artifactId?: string;
   readonly exclude?: ReadonlySet<string>;
+  readonly cuts?: readonly RendererBodyCutRef[];
 }
 
 export interface OpenEpicBodyCarryPin {
   readonly binding: WriteBinding;
-  readonly manifest: Promise<ArtifactBodyCarryManifest>;
+  readonly manifest: Promise<CapturedBodyCarryManifest>;
   readonly isBindingCurrent: () => boolean;
   readonly isCurrent: () => boolean;
 }
@@ -1334,6 +1342,12 @@ export interface OpenEpicStoreHandle {
    */
   readonly body: EpicRuntimeBodyReturnTarget;
   readonly getBodyWriteBinding?: () => WriteBinding;
+  readonly observeBodyCuts?: (
+    observer: (event: RendererBodyCutEvent) => void,
+  ) => () => void;
+  readonly readOwedBodyCuts?: (
+    artifactId: string | undefined,
+  ) => readonly RendererBodyCutRef[];
   readonly getBodyTarget?: (docKey: string) => BodyTarget | null;
   readonly registerBodyWriter?: (
     artifactId: string,
@@ -1486,6 +1500,7 @@ export function createOpenEpicStore(
    * value instead of guessing that the rest of the replica is clean.
    */
   let workerReplicaIsDirty = false;
+  let bodyWorkerLost = false;
   const refusedBodyUpdateDocKeys = new Set<string>();
   /**
    * Current main-doc lineage per key. Replacement and retirement reuse the
@@ -2391,12 +2406,13 @@ export function createOpenEpicStore(
       }
       return latest;
     };
+    const sourceGone = () => bodyWorkerLost || isDisposed();
     const drained =
-      signal.aborted || !writersPending()
+      signal.aborted || sourceGone() || !writersPending()
         ? Promise.resolve()
         : new Promise<void>((resolve) => {
             const finish = () => {
-              if (!signal.aborted && writersPending()) return;
+              if (!signal.aborted && !sourceGone() && writersPending()) return;
               bodyWriterDrains.delete(finish);
               signal.removeEventListener("abort", finish);
               resolve();
@@ -2406,37 +2422,79 @@ export function createOpenEpicStore(
           });
 
     let cutoff: number | null = null;
-    const binding = getBodyWriteBinding();
+    const pinned = scope?.cuts;
+    const binding = pinned?.[0]?.binding ?? getBodyWriteBinding();
+    const rendererPin = pinned?.filter(
+      (cut) => cut.binding === binding && includes(cut.artifactId),
+    );
     const isBindingCurrent = () =>
-      !signal.aborted && !isDisposed() && getBodyWriteBinding() === binding;
-    const manifest = drained.then(async () => {
-      if (!isBindingCurrent()) return { bodies: [], complete: false };
-      cutoff = lastLocalSequence();
-      await Promise.all(
-        Array.from(pendingBodyDispatches)
-          .filter(([, docKey]) => includes(docKey))
-          .map(([pending]) => pending),
-      );
-      if (!isBindingCurrent()) return { bodies: [], complete: false };
-      const captured = await runtime.port.call(
-        "body/read-carry",
-        scope?.artifactId === undefined ? {} : { artifactId: scope.artifactId },
-        NO_TRANSFER,
-      );
-      const rendererComplete =
-        isBindingCurrent() &&
-        !namedBodies.hasUnadmittedWork(includes) &&
-        !Array.from(refusedBodyUpdateDocKeys).some(includes);
-      return {
-        ...captured,
-        complete: captured.complete && rendererComplete,
-        bodyComplete: captured.bodyComplete === true && rendererComplete,
-      };
-    });
+      !signal.aborted &&
+      (getBodyWriteBinding() === binding ||
+        (sourceGone() && rendererPin?.some((cut) => cut.isOwed()) === true));
+    const manifest = drained.then(
+      async (): Promise<CapturedBodyCarryManifest> => {
+        if (!isBindingCurrent()) return { bodies: [], complete: false };
+        cutoff = lastLocalSequence();
+        const recover = (cuts: readonly RendererBodyCutRef[]) =>
+          combineBodyCutCaptures(
+            { bodies: [], complete: false, bodyComplete: true },
+            cuts,
+          );
+        if (sourceGone())
+          return recover(
+            rendererPin ??
+              namedBodies
+                .readOwedBodyCuts(scope?.artifactId)
+                .filter((cut) => includes(cut.artifactId)),
+          );
+
+        await Promise.all(
+          Array.from(pendingBodyDispatches)
+            .filter(([, docKey]) => includes(docKey))
+            .map(([pending]) => pending),
+        );
+        if (!isBindingCurrent()) return { bodies: [], complete: false };
+
+        const rendererCuts =
+          rendererPin ??
+          namedBodies
+            .readOwedBodyCuts(scope?.artifactId)
+            .filter(
+              (cut) =>
+                includes(cut.artifactId) && cut.sequence <= (cutoff ?? -1),
+            );
+        const captured = await callOrNullOnTeardown(() =>
+          runtime.port.call(
+            "body/read-carry",
+            scope?.artifactId === undefined
+              ? {}
+              : { artifactId: scope.artifactId },
+            NO_TRANSFER,
+          ),
+        );
+        if (!isBindingCurrent()) return { bodies: [], complete: false };
+        if (captured === null) return recover(rendererCuts);
+        const rendererComplete =
+          !namedBodies.hasUncapturedRendererWork(includes) &&
+          !Array.from(refusedBodyUpdateDocKeys).some(includes);
+        return combineBodyCutCaptures(
+          {
+            ...captured,
+            complete: captured.complete && rendererComplete,
+            bodyComplete: captured.bodyComplete === true && rendererComplete,
+          },
+          rendererCuts,
+        );
+      },
+    );
     return {
       binding,
       isBindingCurrent,
-      isCurrent: () => isBindingCurrent() && cutoff === lastLocalSequence(),
+      isCurrent: () =>
+        isBindingCurrent() &&
+        (sourceGone()
+          ? rendererPin?.every((cut) => cut.isOwed()) === true
+          : cutoff === lastLocalSequence()),
       manifest,
     };
   }
@@ -2861,7 +2919,11 @@ export function createOpenEpicStore(
     );
   }
 
-  function dispatchBodyUpdate(docKey: string, update: Uint8Array): void {
+  function dispatchBodyUpdate(
+    docKey: string,
+    update: Uint8Array,
+    basis: RendererBodyBasis | undefined,
+  ): void {
     // A lane-level transport refusal does NOT reach this caller as loss.
     // The worker first applies the update to its tier; that tier marks the
     // room dirty and either sends or queues the bytes, then answers `sent`
@@ -2881,11 +2943,11 @@ export function createOpenEpicStore(
     bodySequenceByDocKey.set(docKey, localSequence);
     const target = namedBodies.displayed(docKey);
     if (target !== null) {
-      namedBodies.sendEdit(docKey, {
-        source: target,
-        sequence: localSequence,
-        update,
-      });
+      namedBodies.sendEdit(
+        docKey,
+        { source: target, sequence: localSequence, update },
+        basis,
+      );
       return;
     }
     const dispatchedGeneration = bodyDocGenerationForDispatch(docKey);
@@ -2960,6 +3022,7 @@ export function createOpenEpicStore(
         retireBodyDoc(docKey);
       }
     },
+    needsLocalCutBasis: (docKey) => namedBodies.displayed(docKey) !== null,
     onLocalDocUpdate: dispatchBodyUpdate,
     onLocalAwareness: (docKey, frame, localClientId) => {
       runtime.awarenessOut(
@@ -3739,6 +3802,7 @@ export function createOpenEpicStore(
             unsubscribeAuthUserId?.();
             unsubscribeAuthUserId = null;
             disposed = true;
+            for (const drain of bodyWriterDrains) drain();
             acknowledgedCommentDeletions.clear();
             endSession("disposed");
             // BEFORE dropping the docs, and before the worker goes away: a
@@ -4139,7 +4203,8 @@ export function createOpenEpicStore(
     // re-derives the record slices for "the current user", and the worker's
     // answer to that question is whatever this last pushed. Pushing after
     // would rebuild them for the identity being replaced.
-    if (nextUserId !== userId) discardNamedBodyBinding();
+    if (nextUserId !== userId)
+      namedBodies.discard("revoke", sendBodyBindingFence);
     runtime.currentUser(nextUserId);
     runtime.command({
       kind: "mark-chat-records-not-authoritative",
@@ -4179,6 +4244,8 @@ export function createOpenEpicStore(
     userId,
     hostId,
     getBodyWriteBinding,
+    observeBodyCuts: (observer) => namedBodies.observeBodyCuts(observer),
+    readOwedBodyCuts: (artifactId) => namedBodies.readOwedBodyCuts(artifactId),
     getBodyTarget,
     registerBodyWriter,
     observeMountedBody,
@@ -4208,7 +4275,11 @@ export function createOpenEpicStore(
     placeHeldBodyCarry,
     reserveBodyCarry,
     body: {
+      onBodyCutCoverage: (coverage) =>
+        namedBodies.noteBodyCutCoverage(coverage),
       onWorkerLost: () => {
+        bodyWorkerLost = true;
+        for (const drain of bodyWriterDrains) drain();
         if (namedBodies.workerLost()) workerReplicaIsDirty = true;
         publishDirtyState();
       },

@@ -254,6 +254,7 @@ export function installEpicRuntimeCore(
       epicId: facts.epicId,
       environment: host.environment,
       factories,
+      onBodyCutCoverage: (coverage) => host.publishBodyCutCoverage?.(coverage),
       delivery: createBatchingDelivery((patch) => {
         host.publishProjection(patch);
       }),

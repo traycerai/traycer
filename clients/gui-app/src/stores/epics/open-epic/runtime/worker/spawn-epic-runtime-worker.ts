@@ -45,6 +45,7 @@ import {
 import {
   RUNTIME_BRIDGE_PROTOCOL_VERSION,
   type AttachmentId,
+  type BodyCutCoverage,
   type LaneUnaryOutcome,
   type LaneUnaryRequest,
   type WriteCommandOutcome,
@@ -145,6 +146,7 @@ export interface RuntimeWorkerLogRelay {
  */
 export interface EpicRuntimeBodyReturnTarget {
   readonly onWorkerLost?: () => void;
+  readonly onBodyCutCoverage?: (coverage: BodyCutCoverage) => void;
   applyDocUpdate(
     docKey: string,
     update: Uint8Array,
@@ -539,6 +541,9 @@ export function spawnEpicRuntimeWorker<TProjection>(
           event.docGuid,
           event.attachment,
         );
+        return;
+      case "body/cuts-covered":
+        options.body.onBodyCutCoverage?.(event);
         return;
       case "body/awareness-in":
         options.body.applyAwareness(

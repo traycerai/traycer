@@ -159,8 +159,10 @@ import type {
  * indistinguishable from a runtime that is merely slow. A version constant
  * that does not move with its contract is not a check; it is a comment that
  * looks like one.
+ *
+ * Version 19 publishes exact renderer cut coverage on the private return leg.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 18;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 19;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -394,6 +396,13 @@ export type MainToWorkerEvent =
     }
   | { readonly kind: "shutdown" };
 
+/** Exact renderer edits proven by this worker's authority-only replica. */
+export interface BodyCutCoverage {
+  readonly docKey: string;
+  readonly binding: WriteBinding;
+  readonly sequences: readonly number[];
+}
+
 export type WorkerToMainEvent =
   | { readonly kind: "ready"; readonly protocolVersion: number }
   | { readonly kind: "log"; readonly entry: RuntimeWorkerLogEntry }
@@ -464,6 +473,7 @@ export type WorkerToMainEvent =
       readonly attachment?: AttachmentId;
       readonly update: Uint8Array;
     }
+  | ({ readonly kind: "body/cuts-covered" } & BodyCutCoverage)
   | {
       /** A remote presence frame for one body, for main's `Awareness`. */
       readonly kind: "body/awareness-in";
@@ -854,6 +864,7 @@ const WORKER_TO_MAIN_EVENT_COVERAGE: {
   "accounting/books": true,
   "accounting/settle": true,
   "body/doc-in": true,
+  "body/cuts-covered": true,
   "body/awareness-in": true,
 };
 
@@ -1890,6 +1901,16 @@ export function isWorkerToMainFrame(
   if (value.frame === "event") {
     if (!isRecord(value.event)) return false;
     const { kind, docGuid, attachment } = value.event;
+    if (kind === "body/cuts-covered") {
+      const { docKey, binding, sequences } = value.event;
+      return (
+        isBodyIdentity(docKey) &&
+        isBodyIdentity(binding) &&
+        Array.isArray(sequences) &&
+        sequences.length > 0 &&
+        sequences.every(isBodySequence)
+      );
+    }
     if (
       (kind === "body/doc-in" || kind === "body/awareness-in") &&
       attachment !== undefined
