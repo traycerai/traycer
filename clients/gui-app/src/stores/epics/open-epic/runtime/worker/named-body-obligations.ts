@@ -128,6 +128,7 @@ interface Options {
     readonly remoteUpdates: readonly Uint8Array[];
     readonly edits: readonly OwedRendererEdit[];
     readonly previous: StagedBodySettlement | null;
+    readonly owesRendererWork: boolean;
   }) => StagedBodySettlement | null;
   readonly nextSequence: () => number;
   readonly onDirtyChange: () => void;
@@ -458,6 +459,7 @@ export function createNamedBodyObligations(options: Options) {
           (edit) => edit.dirtyRevision === null,
         ),
         previous: room.pending?.staged ?? null,
+        owesRendererWork: hasOwedWork(room),
       });
       room.pending =
         staged === null

@@ -48,6 +48,11 @@ export function stageArtifactBodyReplay(
     Y.applyUpdate(local, source.localUpdate);
     for (const update of tail) Y.applyUpdate(local, update);
 
+    if (!hasCompleteHistory(base) || !hasCompleteHistory(local)) {
+      return { kind: "unplaced" };
+    }
+    assertCompleteReplayHistory(fresh);
+
     const layoutRoots = [
       canvasLayoutRootKey(artifactId),
       canvasLayoutPagesKey(artifactId),
@@ -217,6 +222,7 @@ export function stageBodyObligation(input: {
   readonly previous: StagedBodySettlement | null;
 }): StagedBodySettlement | null {
   const { key, fresh, target, sources, edits, previous } = input;
+  assertCompleteReplayHistory(fresh);
   const { tailByCut, native } = groupRendererEdits(target, sources, edits);
   if (sources.length === 0 && native.length === 0) return null;
   const { carriedUpdate, rendererUpdates } = stageOriginalBodyCuts(
@@ -226,6 +232,7 @@ export function stageBodyObligation(input: {
     { tailByCut, previous },
   );
   for (const edit of native) Y.applyUpdate(fresh, edit.update);
+  assertCompleteReplayHistory(fresh);
   const update = mergePlacementAndNativeEdits(carriedUpdate, native);
   const completion: ReplayCompletion = {
     id: crypto.randomUUID(),
@@ -386,6 +393,52 @@ function sharedSeedOrder(
   return order;
 }
 
+function hasCompleteHistory(doc: Y.Doc): boolean {
+  return doc.store.pendingStructs === null && doc.store.pendingDs === null;
+}
+
+function assertCompleteReplayHistory(doc: Y.Doc): void {
+  if (!hasCompleteHistory(doc)) {
+    throw new Error("Cannot stage replay against an incomplete body history");
+  }
+}
+
+/** Called after the last mutation of a detached candidate carrying owed work. */
+export function assertOwedBodyCandidateCanInstall(
+  artifactId: string,
+  doc: Y.Doc,
+): void {
+  assertCompleteReplayHistory(doc);
+  const bodyName = artifactBodyFragmentName(artifactId);
+  if (!doc.share.has(bodyName)) return;
+  const decoded = decodeWithoutRepair(doc, () =>
+    yXmlFragmentToProseMirrorRootNode(
+      doc.getXmlFragment(bodyName),
+      artifactDocumentBundle.schema,
+    ),
+  );
+  if (decoded === null) {
+    throw new Error("Cannot decode the body seed without changing it");
+  }
+}
+
+/** The editor converter can repair unreadable nodes by deleting them. */
+function decodeWithoutRepair<T>(doc: Y.Doc, decode: () => T): T | null {
+  const conversion = { repaired: false };
+  const markRepair = () => {
+    conversion.repaired = true;
+  };
+  doc.on("update", markRepair);
+  try {
+    const result = decode();
+    return conversion.repaired ? null : result;
+  } catch {
+    return null;
+  } finally {
+    doc.off("update", markRepair);
+  }
+}
+
 function placeMarkdownBody(
   base: Y.Doc,
   local: Y.Doc,
@@ -393,13 +446,24 @@ function placeMarkdownBody(
   bodyName: string,
 ): boolean {
   const { schema } = artifactDocumentBundle;
-  const freshBody = fresh.getXmlFragment(bodyName);
-  const { doc: seed, meta } = initProseMirrorDoc(freshBody, schema);
-  const placement = placeUncoveredBodyChanges(
+  const original = decodeWithoutRepair(base, () =>
     yXmlFragmentToProseMirrorRootNode(base.getXmlFragment(bodyName), schema),
-    yXmlFragmentToProseMirrorRootNode(local.getXmlFragment(bodyName), schema),
-    seed,
   );
+  const edited = decodeWithoutRepair(local, () =>
+    yXmlFragmentToProseMirrorRootNode(local.getXmlFragment(bodyName), schema),
+  );
+  if (original === null || edited === null) return false;
+  const freshBody = fresh.getXmlFragment(bodyName);
+  const decoded = decodeWithoutRepair(fresh, () =>
+    initProseMirrorDoc(freshBody, schema),
+  );
+  if (decoded === null) {
+    // The seed is a detached candidate. Aborting prevents an editor repair
+    // during decoding from becoming either a placement or a coverage proof.
+    throw new Error("Cannot decode the body seed without changing it");
+  }
+  const { doc: seed, meta } = decoded;
+  const placement = placeUncoveredBodyChanges(original, edited, seed);
   if (placement.unplaced.length > 0) return false;
   if (placement.steps.length === 0) return true;
   let merged = seed;

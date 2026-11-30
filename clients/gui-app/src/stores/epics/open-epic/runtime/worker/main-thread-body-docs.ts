@@ -30,6 +30,7 @@ import {
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 
 import type { MainThreadBodyDocs } from "./artifact-body-lease-bridge";
+import { assertOwedBodyCandidateCanInstall } from "./stage-artifact-body-replay";
 
 /**
  * The origin every byte this store applies ON BEHALF OF THE WORKER carries.
@@ -268,6 +269,9 @@ export function createMainThreadBodyDocStore(
       input.stage?.(doc);
       if (input.docGuid !== null) {
         commitCarry = sinks.prepareCarry?.(input.docKey, input.docGuid, doc);
+      }
+      if (input.stage !== undefined || commitCarry !== undefined) {
+        assertOwedBodyCandidateCanInstall(input.docKey, doc);
       }
     } catch (cause: unknown) {
       doc.destroy();
