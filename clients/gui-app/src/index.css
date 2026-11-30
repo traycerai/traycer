@@ -1077,6 +1077,45 @@
 }
 
 /*
+ * A chip the selection covers (`lib/composer/composer-chip-selection.ts`)
+ * takes the colour `::selection` gives text and keeps its shape. Unlayered so
+ * it outranks the chip's own fill, border and shadow utilities.
+ */
+[data-composer-chip][data-chip-selected] {
+  background-color: color-mix(in oklch, var(--primary) 35%, transparent);
+  border-color: color-mix(in oklch, var(--primary) 35%, transparent);
+  box-shadow: none;
+}
+
+/*
+ * A sent message's chip twin (`ComposerChipClipboardTwin`) is copied, never
+ * seen: drawn at no size and out of the chip's flex row, selectable inside the
+ * `select-none` chip, and keeping its text's spaces, which the chip's `nowrap`
+ * would collapse (`Q1  report.pdf` copies as its name). Unlayered so it
+ * outranks the touch rule that makes controls unselectable.
+ */
+[data-composer-chip-twin] {
+  position: absolute;
+  font-size: 0;
+  white-space: pre;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/*
+ * Set only for the length of a copy, and gone before the next paint: each chip
+ * is drawn as its twin alone while the selection is read, so that a flex item
+ * leaves no line break and a phone's selection takes in no label
+ * (`lib/composer/composer-chip-selection.ts`). Unlayered so it outranks the
+ * chips' display utilities.
+ */
+html[data-chips-as-twins]
+  [data-composer-chip]
+  > :not([data-composer-chip-twin]) {
+  display: none;
+}
+
+/*
  * Inline `<code>` styling lives OUTSIDE `@layer base` on purpose.
  *
  * `@tailwindcss/typography` (loaded via `@plugin` above) registers its prose

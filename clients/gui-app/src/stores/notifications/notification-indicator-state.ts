@@ -13,6 +13,13 @@ import {
 import { countsTowardEntityUnread } from "@/lib/notifications/unread-count";
 import type { AppLocalNotificationsState } from "@/stores/notifications/app-local-notifications-store";
 
+/** The fields the cloud indicator projection reads from a row: a cloud feed
+ * row, or a host row filed under the host that served it. */
+export type CloudIndicatorRow = Pick<
+  HostNotificationsCloudFeedRowV18,
+  "entryId" | "originHostId" | "entry"
+>;
+
 export interface NotificationIndicatorState {
   readonly unreadFailure: boolean;
   /** Failure that is not an agent/terminal lifecycle outcome. */
@@ -248,7 +255,7 @@ function selectHostIndicatorState(
  * stable.
  */
 export function selectCloudNotificationIndicators(
-  rows: Readonly<Partial<Record<string, HostNotificationsCloudFeedRowV18>>>,
+  rows: Readonly<Partial<Record<string, CloudIndicatorRow>>>,
   epicIds: ReadonlyArray<string>,
   chatIds: ReadonlyArray<string>,
 ): NotificationIndicatorRecords {
@@ -264,7 +271,7 @@ export interface CloudNotificationIndicatorProjection {
 }
 
 export function selectCloudNotificationIndicatorProjection(
-  rows: Readonly<Partial<Record<string, HostNotificationsCloudFeedRowV18>>>,
+  rows: Readonly<Partial<Record<string, CloudIndicatorRow>>>,
   epicIds: ReadonlyArray<string>,
   chatIds: ReadonlyArray<string>,
 ): CloudNotificationIndicatorProjection {
@@ -309,7 +316,7 @@ export function selectCloudNotificationIndicatorProjection(
 }
 
 function cloudIndicatorEntryIsWanted(
-  row: HostNotificationsCloudFeedRowV18,
+  row: CloudIndicatorRow,
   wantedEpicIds: ReadonlySet<string>,
   wantedChatIds: ReadonlySet<string>,
 ): boolean {
@@ -375,7 +382,7 @@ type CloudTerminalWinners = Map<string, Map<string, CloudTerminalCandidate>>;
 
 function collectCloudIndicatorEntry(
   accumulator: CloudIndicatorAccumulator,
-  row: HostNotificationsCloudFeedRowV18,
+  row: CloudIndicatorRow,
 ): void {
   const { entry, originHostId } = row;
   const contribution = mergeOptionalIndicatorFlags(

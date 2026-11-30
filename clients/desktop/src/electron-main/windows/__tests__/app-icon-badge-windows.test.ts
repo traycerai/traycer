@@ -86,8 +86,29 @@ describe("app icon badge windows", () => {
     windows.hide(second.id);
     expect(shownCount()).toBe(0);
 
-    first.window.show();
+    rig.registry.focusById(first.id);
     expect(shownCount()).toBe(3);
+  });
+
+  it("counts a window the app shows with no show or focus event, and again when the app shows it after a close to the tray", async () => {
+    // Tracked with no window events wired: macOS emits `show` only when the
+    // window stops being covered, and neither `show` nor `focus` while the
+    // screen is locked, so the app's own show is all there is.
+    const { registry } = registryRig([false]);
+    const id = await registry.create({ initialRoute: null, beforeLoad: null });
+    appIconBadgeWindows.track(id);
+    installed.push(id);
+    appIconBadgeWindows.setCount(id, 2);
+    expect(shownCount()).toBe(0);
+
+    registry.focusById(id);
+    expect(shownCount()).toBe(2);
+
+    registryCloseToTrayWindows(registry, new HiddenToTrayWindows()).hide(id);
+    expect(shownCount()).toBe(0);
+
+    registry.focusById(id);
+    expect(shownCount()).toBe(2);
   });
 
   it("does not count a window CloseToTray hid because a voice session is live", async () => {

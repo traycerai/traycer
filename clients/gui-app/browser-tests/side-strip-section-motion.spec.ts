@@ -486,9 +486,13 @@ test.describe("over a list that overflows", () => {
   }) => {
     await openStrip(page);
     await moveTask(page, "staging", "idle");
+    // Staging slides from above Onboarding down to Idle, over it: a press
+    // while it passes opens Staging instead.
+    await expect.poll(() => laneOf(row(page, "staging"))).toBe("idle");
+    await finishAnimations(page);
     const onboarding = row(page, "onboarding");
-    const at = await centreOf(onboarding);
-    await page.mouse.click(at.x, at.y);
+    await onboarding.click();
+    await expect(onboarding).toHaveAttribute("data-active", "true");
     await page.mouse.move(OUTSIDE_THE_STRIP.x, OUTSIDE_THE_STRIP.y);
     // Onboarding is still waiting, so the chip is drawn once the header is
     // out of view: the absence below is not vacuous.

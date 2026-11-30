@@ -214,6 +214,7 @@ describe("deriveHostNotificationStoppedReason", () => {
     ["model_not_found", "model_unavailable"],
     ["overloaded", "provider_unavailable"],
     ["server_error", "provider_unavailable"],
+    ["CODEX_WORKSPACE_ROUTING_TIMEOUT", "provider_unavailable"],
     ["CLAUDE_CODE_TRANSPORT", "provider_connection_failed"],
     ["connection_failed", "provider_connection_failed"],
     ["CONNECTION_FAILED", "provider_connection_failed"],

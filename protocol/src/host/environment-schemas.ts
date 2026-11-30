@@ -835,12 +835,22 @@ export type EnvironmentSetupPutRequest = z.infer<
   typeof environmentSetupPutRequestSchema
 >;
 
+export const sandboxSetupAttemptMetadataSchema = lazySchema(() =>
+  z.object({
+    trigger: z.enum(["start", "approval", "checkout"]),
+    startNumber: z.number().int().positive(),
+  }),
+);
+export type SandboxSetupAttemptMetadata = z.infer<
+  typeof sandboxSetupAttemptMetadataSchema
+>;
+
 /**
  * The typed setup-attempt record: attempt id, script content hash, item
  * revision, trigger, started, ended, exit status, stage reached, result. Closed
  * codes and typed arguments only, never script output.
  */
-export const setupAttemptSchema = lazySchema(() =>
+const setupAttemptSchemaV10 = lazySchema(() =>
   z.object({
     attemptId: z.string().min(1),
     scriptHash: z.string().min(1).max(128),
@@ -855,6 +865,12 @@ export const setupAttemptSchema = lazySchema(() =>
       .nullable(),
   }),
 );
+
+export const setupAttemptSchema = lazySchema(() =>
+  setupAttemptSchemaV10.extend({
+    sandboxSetup: sandboxSetupAttemptMetadataSchema.optional(),
+  }),
+);
 export type SetupAttempt = z.infer<typeof setupAttemptSchema>;
 
 export const environmentSetupAttemptsRequestSchema = emptyRequestSchema;
@@ -862,8 +878,24 @@ export type EnvironmentSetupAttemptsRequest = z.infer<
   typeof environmentSetupAttemptsRequestSchema
 >;
 
-export const environmentSetupAttemptsResponseSchema = lazySchema(() =>
+export const environmentSetupAttemptsResponseSchemaV10 = lazySchema(() =>
+  z.object({ attempts: z.array(setupAttemptSchemaV10) }),
+);
+
+export const environmentSetupAttemptsResponseSchemaV11 = lazySchema(() =>
   z.object({ attempts: z.array(setupAttemptSchema) }),
+);
+
+/**
+ * `@1.2` adds `scriptRetired`: true on a sandbox that has retired its old
+ * setup script (its runs list then holds only the account setup's records),
+ * false on any other host. Absent from an older host, which the app reads as
+ * not retired.
+ */
+export const environmentSetupAttemptsResponseSchema = lazySchema(() =>
+  environmentSetupAttemptsResponseSchemaV11.extend({
+    scriptRetired: z.boolean().optional(),
+  }),
 );
 export type EnvironmentSetupAttemptsResponse = z.infer<
   typeof environmentSetupAttemptsResponseSchema

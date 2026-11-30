@@ -52,8 +52,8 @@ const rowsSchema = z.array(hostNotificationsCloudFeedRowSchemaV18);
  * host's `home: "local"` partition. Stated cost: cloud-home rows this host
  * minted after the replica's snapshot wait for the pool's answer while the
  * host's own cloud lane serves (the partition is then empty); while it does
- * not, the partition is the whole origin and a row in both lanes shows twice
- * until the first snapshot replaces the cached rows.
+ * not, a host on `feed.subscribe@1.9` serves only what may differ from this
+ * copy, by the page's `sourceGeneration` (`host-copy-delta.ts`).
  */
 export const notificationFeedReplicaService =
   new ViewReplicaService<NotificationFeedReplicaPage>({
