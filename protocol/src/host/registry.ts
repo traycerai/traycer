@@ -704,8 +704,10 @@ import {
   hostAgentCreateFromRemoteSenderV10,
   hostAgentCreateFromRemoteSenderV11,
   hostAgentCreateFromRemoteSenderV12,
+  hostAgentCreateFromRemoteSenderV13,
   hostAgentCreateFromRemoteSenderUpgradeV10ToV11,
   hostAgentCreateFromRemoteSenderUpgradeV11ToV12,
+  hostAgentCreateFromRemoteSenderUpgradeV12ToV13,
   hostFileCopyCancelV10,
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
@@ -12034,7 +12036,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "host.agent.createFromRemoteSender": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: hostAgentCreateFromRemoteSenderV10,
@@ -12049,6 +12051,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: hostAgentCreateFromRemoteSenderV12,
           upgradeFromPreviousVersion:
             hostAgentCreateFromRemoteSenderUpgradeV11ToV12,
+        },
+        3: {
+          contract: hostAgentCreateFromRemoteSenderV13,
+          upgradeFromPreviousVersion:
+            hostAgentCreateFromRemoteSenderUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},

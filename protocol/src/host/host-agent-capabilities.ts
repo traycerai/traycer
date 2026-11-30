@@ -28,7 +28,7 @@ import {
 } from "@traycer/protocol/framework/index";
 import { agentModeSchema } from "@traycer/protocol/common/schemas";
 import {
-  chatCreatorOriginSchema,
+  chatKindSchema,
   chatRecordHeadStampSchema,
 } from "@traycer/protocol/host/epic/chat-records";
 import { cloudChatVisibilitySchema } from "@traycer/protocol/host/epic/cloud-chat";
@@ -679,20 +679,11 @@ export type HostAgentCreateFromRemoteSenderRequestV10 = z.infer<
   typeof hostAgentCreateFromRemoteSenderRequestSchema
 >;
 
-/**
- * `senderTaskId` is the task the sender agent is in, which decides whether
- * the created agent is that sender's child or the bot of another task. Absent
- * from an older sender, and then the target records its creator as unknown.
- */
 export const hostAgentCreateFromRemoteSenderRequestSchemaV11 = lazySchema(() =>
   hostAgentCreateFromRemoteSenderRequestSchema.extend({
     serviceTier: z.string().nullable().optional(),
-    senderTaskId: z.string().min(1).optional(),
   }),
 );
-export type HostAgentCreateFromRemoteSenderRequest = z.infer<
-  typeof hostAgentCreateFromRemoteSenderRequestSchemaV11
->;
 
 export const hostAgentCreateFromRemoteSenderV10 = defineRpcContract({
   method: "host.agent.createFromRemoteSender",
@@ -749,14 +740,8 @@ export const hostAgentCreatedRecordSchema = lazySchema(() =>
     metadataUpdatedAt: z.number().int().nonnegative(),
     roleClaims: z.array(roleClaimSchema),
     head: chatRecordHeadStampSchema.nullable(),
-    /** Who created the agent, as the cloud row says; absent when it says nothing. */
-    creatorIsAgent: z.boolean().optional(),
-    creatorOrigin: chatCreatorOriginSchema.optional(),
   }),
 );
-export type HostAgentCreatedRecord = z.infer<
-  typeof hostAgentCreatedRecordSchema
->;
 
 /**
  * Whether the cloud held the created agent's record when the owning host
@@ -774,9 +759,6 @@ export const hostAgentCreateAdmissionSchema = lazySchema(() =>
     z.object({ status: z.literal("pending") }),
   ]),
 );
-export type HostAgentCreateAdmission = z.infer<
-  typeof hostAgentCreateAdmissionSchema
->;
 
 /**
  * `@1.2` adds `admission` to the response. `null` is what a caller reads from
@@ -788,9 +770,6 @@ export const hostAgentCreateFromRemoteSenderResponseSchemaV12 = lazySchema(() =>
     admission: hostAgentCreateAdmissionSchema.nullable(),
   }),
 );
-export type HostAgentCreateFromRemoteSenderResponse = z.infer<
-  typeof hostAgentCreateFromRemoteSenderResponseSchemaV12
->;
 
 export const hostAgentCreateFromRemoteSenderV12 = defineRpcContract({
   method: "host.agent.createFromRemoteSender",
@@ -807,6 +786,73 @@ export const hostAgentCreateFromRemoteSenderUpgradeV11ToV12 = defineUpgradePath<
   to: { major: 1, minor: 2 },
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => ({ ...response, admission: null }),
+});
+
+/**
+ * `@1.3` request: `senderTaskId` is the task the sender agent is in, which
+ * decides whether the created agent is that sender's child or a bot of the
+ * task it is created in. A sender on `@1.2` or older says nothing, and the
+ * target then creates the chat without a kind.
+ */
+export const hostAgentCreateFromRemoteSenderRequestSchemaV13 = lazySchema(() =>
+  hostAgentCreateFromRemoteSenderRequestSchemaV11.extend({
+    senderTaskId: z.string().min(1).optional(),
+  }),
+);
+export type HostAgentCreateFromRemoteSenderRequest = z.infer<
+  typeof hostAgentCreateFromRemoteSenderRequestSchemaV13
+>;
+
+/**
+ * The `@1.3` admitted record: the `@1.2` record plus the chat's kind as the
+ * owning host stated it, absent where it stated none.
+ */
+export const hostAgentCreatedRecordSchemaV13 = lazySchema(() =>
+  hostAgentCreatedRecordSchema.extend({
+    chatKind: chatKindSchema.optional(),
+  }),
+);
+export type HostAgentCreatedRecord = z.infer<
+  typeof hostAgentCreatedRecordSchemaV13
+>;
+
+export const hostAgentCreateAdmissionSchemaV13 = lazySchema(() =>
+  z.discriminatedUnion("status", [
+    z.object({
+      status: z.literal("admitted"),
+      record: hostAgentCreatedRecordSchemaV13,
+    }),
+    z.object({ status: z.literal("pending") }),
+  ]),
+);
+export type HostAgentCreateAdmission = z.infer<
+  typeof hostAgentCreateAdmissionSchemaV13
+>;
+
+export const hostAgentCreateFromRemoteSenderResponseSchemaV13 = lazySchema(() =>
+  createAgentResponseSchema.extend({
+    admission: hostAgentCreateAdmissionSchemaV13.nullable(),
+  }),
+);
+export type HostAgentCreateFromRemoteSenderResponse = z.infer<
+  typeof hostAgentCreateFromRemoteSenderResponseSchemaV13
+>;
+
+export const hostAgentCreateFromRemoteSenderV13 = defineRpcContract({
+  method: "host.agent.createFromRemoteSender",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: hostAgentCreateFromRemoteSenderRequestSchemaV13,
+  responseSchema: hostAgentCreateFromRemoteSenderResponseSchemaV13,
+});
+
+export const hostAgentCreateFromRemoteSenderUpgradeV12ToV13 = defineUpgradePath<
+  typeof hostAgentCreateFromRemoteSenderV12,
+  typeof hostAgentCreateFromRemoteSenderV13
+>({
+  from: { major: 1, minor: 2 },
+  to: { major: 1, minor: 3 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 /**
