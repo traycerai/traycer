@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { PROVIDERS } from "@/components/settings/panels/providers-settings.definitions";
@@ -8,6 +9,7 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
+import { hostQueryKeys } from "@/lib/query-keys";
 
 const READ = "providers.claudeAgentLaunch.get";
 const WRITE = "providers.claudeAgentLaunch.set";
@@ -24,6 +26,7 @@ export function ClaudeAgentLaunchGroup(props: {
 
 function ClaudeAgentLaunchRows(props: { readonly hostId: string }): ReactNode {
   const client = useHostClient();
+  const queryClient = useQueryClient();
   const query = useHostQuery<HostRpcRegistry, typeof READ>({
     cacheKeyIdentity: undefined,
     client,
@@ -37,12 +40,19 @@ function ClaudeAgentLaunchRows(props: { readonly hostId: string }): ReactNode {
     errorMessage: "Couldn't save the settings for chats started by agents.",
     invalidateMethods: [READ],
     scope: { id: `${WRITE}:${props.hostId}` },
+    onSuccess: async (saved, _change, hostId) => {
+      if (hostId === null) return;
+      const queryKey = hostQueryKeys.method<HostRpcRegistry, typeof READ>(
+        hostId,
+        READ,
+        {},
+      );
+      await queryClient.cancelQueries({ queryKey, exact: true });
+      queryClient.setQueryData(queryKey, saved);
+    },
   });
 
-  const preferences =
-    save.data !== undefined && save.submittedAt >= query.dataUpdatedAt
-      ? save.data
-      : query.data;
+  const preferences = query.data;
   const settling = save.isPending || query.isFetching;
   const readStatus = query.isError ? (
     <p role="alert">Couldn't read the settings for chats started by agents.</p>
@@ -64,27 +74,39 @@ function ClaudeAgentLaunchRows(props: { readonly hostId: string }): ReactNode {
           <SettingsRow
             row={PROVIDERS.definitions.claudeAgentLaunchNativeMemory}
             control={
-              <Switch
-                checked={preferences.nativeMemory}
-                disabled={settling}
-                aria-label="Use memories in chats started by agents"
-                onCheckedChange={(value) =>
-                  save.mutate({ preference: "nativeMemory", value })
-                }
-              />
+              <div className="flex items-center gap-2">
+                {save.isPending &&
+                save.variables.preference === "nativeMemory" ? (
+                  <MutedAgentSpinner />
+                ) : null}
+                <Switch
+                  checked={preferences.nativeMemory}
+                  disabled={settling}
+                  aria-label="Use memories in chats started by agents"
+                  onCheckedChange={(value) =>
+                    save.mutate({ preference: "nativeMemory", value })
+                  }
+                />
+              </div>
             }
           />
           <SettingsRow
             row={PROVIDERS.definitions.claudeAgentLaunchLeanSkills}
             control={
-              <Switch
-                checked={preferences.leanSkills}
-                disabled={settling}
-                aria-label="Use a shorter skill list"
-                onCheckedChange={(value) =>
-                  save.mutate({ preference: "leanSkills", value })
-                }
-              />
+              <div className="flex items-center gap-2">
+                {save.isPending &&
+                save.variables.preference === "leanSkills" ? (
+                  <MutedAgentSpinner />
+                ) : null}
+                <Switch
+                  checked={preferences.leanSkills}
+                  disabled={settling}
+                  aria-label="Use a shorter skill list"
+                  onCheckedChange={(value) =>
+                    save.mutate({ preference: "leanSkills", value })
+                  }
+                />
+              </div>
             }
           />
         </>
