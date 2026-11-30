@@ -755,9 +755,6 @@ function cloudModeContribution(input: {
   readonly hostSummary: NotificationContribution | null;
 }): NotificationContribution {
   const { plane } = input;
-  const hostEntries = Object.values(plane.hostById);
-  const listed = (entry: HostNotificationFeedEntry): boolean =>
-    isShownHostEntry(entry) && hostRowsInMergedSet(plane.reading);
   const copy = mergedCopyDeltaContribution({
     copyRows: input.cloudRows,
     copyBase: input.cloudSummary ?? { unread: 0, attention: 0 },
@@ -766,14 +763,35 @@ function cloudModeContribution(input: {
     keep: () => true,
   });
   const others = otherOriginsContribution(plane.otherOrigins);
-  const host =
-    plane.reading !== "released" || input.hostSummary === null
-      ? entriesContribution(hostEntries, listed)
-      : input.hostSummary;
+  const host = hostPlaneContribution(plane, input.hostSummary);
   return {
     unread: copy.unread + others.unread + host.unread,
     attention: copy.attention + others.attention + host.attention,
   };
+}
+
+/** The notification host's part of {@link cloudModeContribution}. While
+ * released, its summary also counts rows past the loaded page. */
+function hostPlaneContribution(
+  plane: NotificationHostPlane,
+  hostSummary: NotificationContribution | null,
+): NotificationContribution {
+  if (plane.reading === "released" && hostSummary !== null) return hostSummary;
+  return entriesContribution(
+    Object.values(plane.hostById),
+    (entry) => isShownHostEntry(entry) && hostRowsInMergedSet(plane.reading),
+  );
+}
+
+function contributionOfSummary(
+  summary: {
+    readonly unreadCount: number;
+    readonly attentionCount: number;
+  } | null,
+): NotificationContribution | null {
+  return summary === null
+    ? null
+    : { unread: summary.unreadCount, attention: summary.attentionCount };
 }
 
 function useCloudModeContribution(): NotificationContribution {
@@ -784,24 +802,28 @@ function useCloudModeContribution(): NotificationContribution {
   return useMemo(
     () =>
       cloudModeContribution({
-        cloudSummary:
-          cloudSummary === null
-            ? null
-            : {
-                unread: cloudSummary.unreadCount,
-                attention: cloudSummary.attentionCount,
-              },
+        cloudSummary: contributionOfSummary(cloudSummary),
         cloudRows,
         plane,
-        hostSummary:
-          hostSummary === null
-            ? null
-            : {
-                unread: hostSummary.unreadCount,
-                attention: hostSummary.attentionCount,
-              },
+        hostSummary: contributionOfSummary(hostSummary),
       }),
     [cloudSummary, cloudRows, plane, hostSummary],
+  );
+}
+
+/**
+ * The notification host's unread as the cloud-mode count takes it. Mark all
+ * reaches those rows over the host, whatever the cloud lane's connection, and
+ * while its plane reads as released, rows past the loaded page are counted
+ * but not listed.
+ */
+export function useCloudModeHostUnreadCount(): number {
+  const plane = useNotificationHostPlane();
+  const hostSummary = useShownHostNotificationSummary();
+  return useMemo(
+    () =>
+      hostPlaneContribution(plane, contributionOfSummary(hostSummary)).unread,
+    [plane, hostSummary],
   );
 }
 

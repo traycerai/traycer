@@ -59,6 +59,7 @@ import { useSampledNow } from "@/lib/relative-time";
 import {
   type MergedNotificationRow,
   useAttentionNotificationIds,
+  useCloudModeHostUnreadCount,
   useMergedNotificationOccurrenceEntries,
   useMergedNotificationRow,
   useMergedNotificationUnreadCount,
@@ -154,12 +155,15 @@ function isAttentionSectionVisible(input: {
  * (`notificationCountsTowardUnread`), and a control disabled beside an
  * unread row would be broken. So every leg reads the listed unread rows
  * (`useListedNotificationUnreadCounts`); `unreadCount` adds the cloud's
- * unread rows this client lists none of (kinds it cannot render).
+ * unread rows this client lists none of (kinds it cannot render), and
+ * `cloudModeHostUnread` the host's unread rows past the loaded page
+ * (`useCloudModeHostUnreadCount`).
  */
 function isMarkAllReadDisabled(input: {
   readonly unreadCount: number;
   readonly loadedHostAttentionCount: number;
   readonly listedUnread: ListedNotificationUnreadCounts;
+  readonly cloudModeHostUnread: number;
   readonly hasActiveHost: boolean;
   readonly cloudConnectionState: CloudNotificationsConnectionState | null;
 }): boolean {
@@ -181,7 +185,7 @@ function isMarkAllReadDisabled(input: {
     // which are client-side state.
     const cloudIndependentWork =
       actionableHostAttention +
-      (input.hasActiveHost ? listed.host : 0) +
+      (input.hasActiveHost ? listed.host + input.cloudModeHostUnread : 0) +
       listed.appLocal +
       listed.global;
     const cloudWork = input.unreadCount + listed.cloud;
@@ -341,6 +345,7 @@ export function NotificationsPopover(
   const unreadCount = useMergedNotificationUnreadCount();
   // What Mark all can act on: every unread row the list shows.
   const listedUnread = useListedNotificationUnreadCounts();
+  const cloudModeHostUnread = useCloudModeHostUnreadCount();
   const actions = useMergedNotificationsActions();
   const [clearAllConfirmOpen, setClearAllConfirmOpen] = useState(false);
   const hostState = useNotificationCenterHostState();
@@ -646,6 +651,7 @@ export function NotificationsPopover(
             unreadCount,
             loadedHostAttentionCount,
             listedUnread,
+            cloudModeHostUnread,
             hasActiveHost: notificationHostId !== null,
             cloudConnectionState: cloudPresentationState,
           })}

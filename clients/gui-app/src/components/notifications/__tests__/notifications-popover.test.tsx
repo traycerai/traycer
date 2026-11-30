@@ -3343,6 +3343,39 @@ describe("NotificationsPopover", () => {
     expect(markAllReadButton().disabled).toBe(true);
   });
 
+  it("enables Mark all read on a cloud reconnect when an older host's only unread rows lie past the loaded page", async () => {
+    notificationFeedMode.value = "cloud";
+    bindHostClient();
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [cloudDone("entry-cloud-read", 210)],
+      summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
+      version: 9,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    // A host below `@1.9` serves its complete projection, paged: the loaded
+    // row is read, and its summary counts 2 unread rows not loaded.
+    applyHostSnapshot([hostDone("loaded-read", 100, 90)], {
+      unreadCount: 2,
+      attentionCount: 0,
+    });
+    const captured: TargetCapture = {
+      epicId: null,
+      tabId: null,
+      focusArtifactId: null,
+      focusThreadId: null,
+    };
+    const { router } = buildRouterWithCapture(captured, () => undefined);
+    renderRouter(router);
+
+    await screen.findAllByTestId("notification-entry");
+    expect(
+      screen
+        .getAllByTestId("notification-entry")
+        .map((entry) => entry.dataset.notificationRead),
+    ).toEqual(["true", "true"]);
+    expect(markAllReadButton().disabled).toBe(false);
+  });
+
   it("Mark all read during disconnect skips host mutations, marks local rows, and raises no error toasts", async () => {
     applyHostSnapshot([hostPrompt("prompt-read", 110, 50)], {
       unreadCount: 0,
