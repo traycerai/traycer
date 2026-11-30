@@ -973,6 +973,40 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
+  it("kicks a capture that starts while Chromium sends nothing, until a frame goes out", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(h.kicks).toEqual(["hold"]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.kicks).toEqual(["hold", "guest"]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.kicks).toEqual(["hold", "guest", "embedder"]);
+
+    h.frame(Date.now() / 1_000);
+    expect(h.frames).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.kicks).toEqual(["hold", "guest", "embedder"]);
+    h.source.stop();
+  });
+
+  it("does not kick a capture that starts blocked until drawing returns", async () => {
+    vi.useFakeTimers();
+    const h = setup({ drawState: "blocked" });
+    await waitForMessageListener(h.debuggerPort);
+    expect(vi.getTimerCount()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.kicks).toEqual(["hold"]);
+    h.draw("drawing");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.kicks).toEqual(["hold", "guest"]);
+    h.source.stop();
+  });
+
   it("caps the wait between kicks at thirty seconds", async () => {
     vi.useFakeTimers();
     const h = setup({});

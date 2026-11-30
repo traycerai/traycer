@@ -48,9 +48,10 @@ export const STAMP_PRECISION_SECONDS = 0.01;
 export const PRE_STEP_WAIT_MAX_MS = 60_000;
 
 /**
- * What a return to drawing tries, in order, while no frame comes: an unlock
- * with the window off-screen leaves macOS Chromium sending no screencast
- * frames, to any debugger client, until the window is shown once.
+ * What a capture start or a return to drawing tries, in order, while no
+ * frame comes: an unlock with the window off-screen leaves macOS Chromium
+ * sending no screencast frames, to any debugger client, until the window is
+ * shown once.
  */
 const WAKE_KICKS = [
   "guest-repaint",
@@ -153,8 +154,8 @@ export interface CdpScreencastSourceDeps {
  *   makes that restart unnecessary. A frame under a floor less than the
  *   precision ahead of the clock is not a step, but may be the page's last
  *   paint, so it waits for the same restart.
- * - A return to drawing that sends no frame within {@link RECOVERY_FENCE_MS}
- *   is kicked: the guest repainted, then the window, then the draw hold
+ * - A start or a return to drawing that sends no frame within
+ *   {@link RECOVERY_FENCE_MS} is kicked: the guest repainted, then the window, then the draw hold
  *   taken afresh with the screencast restarted, again and again with a
  *   doubling wait (at most {@link WAKE_KICK_MAX_WAIT_MS}), until a frame goes
  *   out or the block returns.
@@ -186,7 +187,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
   /** The restart for when the clock passes {@link preStepSeconds}. */
   private preStepRestart: NodeJS.Timeout | null = null;
   private lastZoom: number | null = null;
-  /** From a return to drawing until a frame goes out or the block returns. */
+  /** From a start or a return to drawing until a frame goes out or a block. */
   private wake: WakeRecovery | null = null;
   private stopped = false;
   private readonly onMessage = (...args: unknown[]): void => {
@@ -240,6 +241,9 @@ export class CdpScreencastSource implements NativeCaptureSource {
           this.handleRenewed(attached);
         });
         this.enableDialogEvents();
+        // A capture that starts in a stuck window is kicked like a return:
+        // nothing else would, since it never sees a block end.
+        if (this.drawState === "drawing") this.beginWake();
         this.startScreencast();
       })
       .catch((error: unknown) => {
@@ -357,7 +361,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const kick = WAKE_KICKS[wake.kicks % WAKE_KICKS.length];
     wake.kicks += 1;
     wake.lastKick = kick;
-    log.info("[native-capture] no frame since drawing returned; kicking", {
+    log.info("[native-capture] no frame while drawing; kicking", {
       kick,
       kicks: wake.kicks,
       waitedMs: Math.round(this.deps.monotonicMs() - wake.sinceMs),
