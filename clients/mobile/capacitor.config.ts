@@ -49,6 +49,11 @@ const config: CapacitorConfig = {
   appId: "com.traycer.app",
   appName: "Traycer",
   webDir: "dist/web",
+  // Capacitor's default ("debug") writes every plugin call and its result to
+  // the system log in a debug build, values read from secure storage
+  // included. Nothing here reads that log, and page inspection above is how
+  // a build is debugged, so no build writes it.
+  loggingBehavior: "none",
   ios: pageInspection,
   android: pageInspection,
   server: {
