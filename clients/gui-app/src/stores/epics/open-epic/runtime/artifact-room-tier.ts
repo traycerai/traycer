@@ -566,6 +566,7 @@ export interface ArtifactRoomTier {
     sourceDocGuid: string | null,
   ): ArtifactBodyReplaySource | null;
   cancelCarryWaiters(): void;
+  revokeCarryAdmissions(artifactRoomId: string): void;
   readCarryManifest(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
@@ -2560,6 +2561,23 @@ export function createArtifactRoomTier(
 
     cancelCarryWaiters() {
       for (const entry of replicas.values()) cancelCarryWaiters(entry);
+    },
+
+    revokeCarryAdmissions(artifactRoomId) {
+      const live = replicas.get(artifactRoomId);
+      if (live !== undefined && live.carryAdmission !== null) {
+        live.carryAdmission = null;
+        scheduleCooldown(artifactRoomId);
+      }
+      const leased = leaseCountOf(artifactRoomId) > 0;
+      for (const archive of replacedBodies.get(artifactRoomId)?.values() ??
+        []) {
+        if (archive.entry.carryAdmission === null) continue;
+        archive.entry.carryAdmission = null;
+        if (!leased && !hasArchivedWork(archive)) {
+          removeReplaySource(artifactRoomId, archive.cutId);
+        }
+      }
     },
 
     readCarryManifest({

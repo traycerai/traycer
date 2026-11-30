@@ -402,6 +402,9 @@ export function createEpicRoomsReplica(
     // "syncing" over a body that has since synced.
     bodySyncingByRoom.delete(event.artifactRoomId);
     if (event.readOnly === true) {
+      // A read-only seed revokes this room's write authority. Fence prepared
+      // commits before replacing the replica or publishing the projection.
+      tier.revokeCarryAdmissions(event.artifactRoomId);
       readOnlyByRoom.add(event.artifactRoomId);
     } else {
       readOnlyByRoom.delete(event.artifactRoomId);
