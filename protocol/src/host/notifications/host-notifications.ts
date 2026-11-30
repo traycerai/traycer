@@ -1012,15 +1012,12 @@ export type HostNotificationsSummary = z.infer<
 >;
 
 /** One severity's share of a feed summary's two totals. */
-export const hostNotificationSeverityCountsSchema = lazySchema(() =>
+const hostNotificationSeverityCountsSchema = lazySchema(() =>
   z.object({
     unread: z.number().int().nonnegative(),
     attention: z.number().int().nonnegative(),
   }),
 );
-export type HostNotificationSeverityCounts = z.infer<
-  typeof hostNotificationSeverityCountsSchema
->;
 
 /**
  * Feed `@1.10` summary: the totals plus `bySeverity`, the same two counts

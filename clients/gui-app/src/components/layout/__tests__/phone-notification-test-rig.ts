@@ -32,7 +32,7 @@ export function createPhoneNotificationRig(options: {
   const pushPermission = options.rejectReread
     ? {
         ...push.host,
-        getMutedSeverities: () => {
+        getMutedSeverities: (_userId: string) => {
           mutedReads += 1;
           return mutedReads === 1
             ? Promise.resolve(options.muted)

@@ -1468,6 +1468,77 @@ describe("NotificationEmissionController", () => {
       expect(result.current).toEqual({ kind: "clear" });
     });
 
+    it("re-reads account A's mute set when the native session moves to B", async () => {
+      const commits: BellStateCommit[] = [];
+      const failure = hostEntry({
+        id: "native-account-switch-failure",
+        updatedAt: 90,
+        readAt: null,
+        kind: "agent.stalled",
+      });
+      act(() => {
+        useHostNotificationsStore.getState().applySnapshot({
+          attention: { entries: [failure], nextCursor: null },
+          recent: { entries: [failure], nextCursor: null },
+          summary: {
+            unreadCount: 1,
+            attentionCount: 1,
+            bySeverity: {
+              info: { unread: 0, attention: 0 },
+              needs_action: { unread: 0, attention: 0 },
+              failure: { unread: 1, attention: 1 },
+              done: { unread: 0, attention: 0 },
+            },
+          },
+        });
+      });
+      const rig = await renderPhoneTree(
+        {
+          permission: "granted",
+          muted: ["failure"],
+          readsHeld: false,
+          cachedMuted: null,
+          rejectReread: false,
+        },
+        <>
+          <NotificationEmissionController />
+          <BellStateCommitObserver commits={commits} />
+        </>,
+      );
+
+      await waitFor(() => {
+        expect(
+          rig.queryClient.getQueryData(
+            runnerQueryKeys.pushMutedSeverities("user-1"),
+          ),
+        ).toEqual(["failure"]);
+      });
+      const readsBeforeNativeSwitch = rig.push.getAccounts.length;
+      rig.push.setAccount("user-2");
+      rig.push.setStoredMuted([]);
+      act(() => rig.push.fireChange());
+
+      await waitFor(() => {
+        expect(rig.push.getAccounts.length).toBeGreaterThan(
+          readsBeforeNativeSwitch,
+        );
+        expect(rig.push.getAccounts.at(-1)).toBe("user-1");
+        expect(
+          rig.queryClient.getQueryData(
+            runnerQueryKeys.pushMutedSeverities("user-1"),
+          ),
+        ).toEqual(["failure"]);
+      });
+      expect(usePushCountedSeveritiesStore.getState()).toMatchObject({
+        userId: "user-1",
+        delivers: { failure: false },
+      });
+      expect(commits.at(-1)).toMatchObject({
+        userId: "user-1",
+        bell: { kind: "clear" },
+      });
+    });
+
     it("does not use the previous account's mute set in any account-switch commit", async () => {
       const commits: BellStateCommit[] = [];
       const failure = hostEntry({

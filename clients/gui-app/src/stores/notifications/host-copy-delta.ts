@@ -183,11 +183,16 @@ export function mergedCopyDeltaContribution(input: {
       attention: copy.attention + added.attention,
     };
   }
+  const { counted } = input;
   const replaced: HostNotificationFeedEntry[] = [];
   const patched: HostNotificationFeedEntry[] = [];
+  const switchedOffRows: HostNotificationFeedEntry[] = [];
   for (const row of Object.values(input.copyRows)) {
     if (row === undefined) continue;
     const kept = copyRowUnderDelta(row, input.delta);
+    if (kept !== null && !counted[kept.entry.severity]) {
+      switchedOffRows.push(kept.entry);
+    }
     if (kept === row) continue;
     replaced.push(row.entry);
     if (kept !== null) patched.push(kept.entry);
@@ -202,10 +207,9 @@ export function mergedCopyDeltaContribution(input: {
     input.keep,
     EVERY_SEVERITY_COUNTED,
   );
-  const { counted } = input;
   const switchedOff = entriesContribution(
-    copyEntries(copyRowsUnderDelta(input.copyRows, input.delta)),
-    (entry) => input.keep(entry) && !counted[entry.severity],
+    switchedOffRows,
+    input.keep,
     EVERY_SEVERITY_COUNTED,
   );
   return {

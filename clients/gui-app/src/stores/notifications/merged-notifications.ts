@@ -1041,11 +1041,10 @@ function useShownHostNotificationSummary(
 }
 
 /**
- * The unread count every surface shows. App-local rows are listed but never
- * counted: they are one device's own state, which no other device and no
- * closed-phone count can see, and the count is the same number everywhere.
- * Every kind counts here, whatever Settings → Alerts switches off: it is the
- * list's count, behind Mark all read.
+ * The list's unread count, behind Mark all read. App-local rows are listed but
+ * never counted: they are one device's own state, which no other device and
+ * no closed-phone count can see. Every kind counts here, whatever Settings →
+ * Alerts switches off; the marks read `useNotificationBellState` instead.
  */
 export function useMergedNotificationUnreadCount(): number {
   const feedMode = useNotificationFeedMode();
