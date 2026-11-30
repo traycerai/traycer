@@ -110,6 +110,7 @@ vi.mock(
       await import("@/stores/notifications/notification-indicator-state");
     const frozen = {
       data: EMPTY_INDICATOR_STATE_RESPONSE,
+      copy: { kind: "released" as const },
       isPending: false,
       isFetching: false,
       error: null,

@@ -12,6 +12,7 @@ import type {
   MentionAttachment,
 } from "@/lib/composer/types";
 import { composerDraftGeneration } from "@/lib/composer/composer-draft-generation";
+import { COMPOSER_CHIP_HTML_MARKERS } from "@/lib/composer/composer-chip-html";
 import {
   browserTabPreviewText,
   fetchBrowserTabPreviewImage,
@@ -46,7 +47,10 @@ export function createMentionExtension(deps: MentionExtensionDeps) {
     inline: true,
     group: "inline",
     atom: true,
-    selectable: true,
+    // Not selectable on its own, like every chip: an arrow key passes it in one
+    // press and a click puts the caret beside it (`ChipPointerExtension`),
+    // where a mention selected by itself is replaced by the next key typed.
+    selectable: false,
     draggable: false,
 
     addAttributes() {
@@ -58,7 +62,7 @@ export function createMentionExtension(deps: MentionExtensionDeps) {
     },
 
     parseHTML() {
-      return [{ tag: "span[data-composer-mention]" }];
+      return [{ tag: `span[${COMPOSER_CHIP_HTML_MARKERS.mention}]` }];
     },
 
     renderText({ node }) {
@@ -68,7 +72,9 @@ export function createMentionExtension(deps: MentionExtensionDeps) {
     renderHTML({ node, HTMLAttributes }) {
       return [
         "span",
-        mergeAttributes(HTMLAttributes, { "data-composer-mention": "" }),
+        mergeAttributes(HTMLAttributes, {
+          [COMPOSER_CHIP_HTML_MARKERS.mention]: "",
+        }),
         mentionPlainTextFromAttrs(node.attrs),
       ];
     },
@@ -78,7 +84,7 @@ export function createMentionExtension(deps: MentionExtensionDeps) {
     },
   }).configure({
     deleteTriggerWithBackspace: true,
-    HTMLAttributes: { "data-composer-mention": "" },
+    HTMLAttributes: { [COMPOSER_CHIP_HTML_MARKERS.mention]: "" },
     suggestion: {
       pluginKey: mentionSuggestionPluginKey,
       char: "@",

@@ -1,5 +1,3 @@
-import { useChatAccountWait } from "@/components/chat/fallback/use-chat-account-wait";
-import { AccountWaitSurface } from "@/components/chat/fallback/account-wait-card";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useChatPrestartRuntime } from "@/hooks/chats/use-chat-prestart-runtime";
@@ -29,15 +27,11 @@ import type {
   HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import type {
-  ChatAccountWait,
   ChatActiveTurn,
   ChatQueueDeliveryPolicy,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import type {
-  ProviderId,
-  ProvidersListResponse,
-} from "@traycer/protocol/host/provider-schemas";
+import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 
 import {
   composerAttachmentsHoldSend,
@@ -88,10 +82,7 @@ import {
   steerHintIsActive,
   type ChatComposerSubmitSource,
 } from "@/lib/chats/resolve-steer-submit";
-import {
-  resolveComposerTopBannerKind,
-  type ComposerTopBannerKind,
-} from "./chat-composer-top-banner";
+import { resolveComposerTopBannerKind } from "./chat-composer-top-banner";
 import { ChatComposerFallbackBanners } from "@/components/chat/fallback/chat-composer-fallback-banners";
 import {
   fallbackComposerCardVisible,
@@ -520,40 +511,6 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     },
   );
   return { seedSource, toolbarStore };
-}
-
-function useChatComposerTopBanner(input: {
-  readonly providerFallback: ChatProviderFallbackState;
-  readonly providersList: ProvidersListResponse | undefined;
-  readonly epicId: string | null;
-  readonly chatId: string;
-  readonly hostId: string;
-  readonly profileDisabled: boolean;
-  readonly reauthVisible: boolean;
-  readonly rateLimitVisible: boolean;
-}): {
-  readonly accountWait: ChatAccountWait | null;
-  readonly topBannerKind: ComposerTopBannerKind;
-} {
-  const traversalVisible = fallbackComposerCardVisible(
-    input.providerFallback.pending,
-  );
-  const accountWait = useChatAccountWait({
-    fallbackCardVisible: traversalVisible,
-    providersList: input.providersList,
-    epicId: input.epicId,
-    chatId: input.chatId,
-    hostId: input.hostId,
-  });
-  const topBannerKind = resolveComposerTopBannerKind({
-    fallbackVisible: accountWait !== null || traversalVisible,
-    profileDisabled: input.profileDisabled,
-    reauthVisible: input.reauthVisible,
-    // A present key with an undefined value means there is no offer.
-    fallbackReturnVisible: input.providerFallback.pendingReturn !== undefined,
-    rateLimitVisible: input.rateLimitVisible,
-  });
-  return { accountWait, topBannerKind };
 }
 
 /**
@@ -1102,12 +1059,9 @@ function ChatComposerImpl(props: ChatComposerProps) {
     activeTurnStatus,
   });
   const reauthBanner = resolveReauthBannerProps(reauthGate);
-  const { accountWait, topBannerKind } = useChatComposerTopBanner({
-    providerFallback,
-    providersList: profileEligibility.providersList,
-    epicId: currentEpicId,
-    chatId: taskId,
-    hostId: tabHostId,
+  const topBannerKind = resolveComposerTopBannerKind({
+    fallbackVisible: fallbackComposerCardVisible(providerFallback.pending),
+    fallbackReturnVisible: providerFallback.pendingReturn !== undefined,
     profileDisabled: profileEligibility.disabled,
     reauthVisible: reauthBanner !== null,
     rateLimitVisible: rateLimitAdvisory !== null,
@@ -1192,26 +1146,16 @@ function ChatComposerImpl(props: ChatComposerProps) {
 
   return (
     <>
-      <AccountWaitSurface
-        epicId={currentEpicId}
+      <ChatComposerFallbackBanners
+        topBannerKind={topBannerKind}
+        fallback={providerFallback}
+        rateLimitAdvisory={rateLimitAdvisory}
+        client={hostClient}
         chatId={taskId}
-        providersList={profileEligibility.providersList}
-        wait={accountWait}
+        epicId={currentEpicId}
         hostId={tabHostId}
-        toolbarStore={toolbarStore}
         canAct={fallbackControlsCanAct(sendDisabled)}
-      >
-        <ChatComposerFallbackBanners
-          topBannerKind={topBannerKind}
-          fallback={providerFallback}
-          rateLimitAdvisory={rateLimitAdvisory}
-          client={hostClient}
-          chatId={taskId}
-          epicId={currentEpicId}
-          hostId={tabHostId}
-          canAct={fallbackControlsCanAct(sendDisabled)}
-        />
-      </AccountWaitSurface>
+      />
       {topBannerKind === "rate-limit" ? (
         <ChatComposerBannerPortal>
           <div className="pointer-events-none px-4">

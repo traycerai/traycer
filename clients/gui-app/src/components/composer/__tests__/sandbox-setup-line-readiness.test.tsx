@@ -105,6 +105,7 @@ const STAGED_NEW: StagedSandbox = {
   terminalLaunch: null,
   openTerminal: false,
   sendTaken: false,
+  handedOffSandboxId: null,
 };
 
 function StagedLine() {

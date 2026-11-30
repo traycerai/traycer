@@ -10,6 +10,7 @@ import {
 import { useRegionShown } from "@/lib/layout-overrides";
 import { useRegionGhost } from "@/components/layout-editor/use-layout-region";
 import { BrowserSessionRow } from "./segments/browser-session-row";
+import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-sandbox-setup-proposal";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
 import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
@@ -1726,7 +1727,7 @@ export function AssistantSegment({
       );
     case "tool": {
       const isBackgroundRunning = backgroundToolBlockIds.has(segment.id);
-      return (
+      const toolRow = (
         <ToolSegment
           id={segment.id}
           toolName={segment.toolName}
@@ -1753,6 +1754,15 @@ export function AssistantSegment({
           headerFindUnitId={
             segment.agentMessageSend === null ? findUnitId : null
           }
+        />
+      );
+      if (segment.sandboxSetupProposal === undefined) return toolRow;
+      return (
+        <StampedSandboxSetupProposal
+          stamp={segment.sandboxSetupProposal}
+          nextStepActions={nextStepActions}
+          findUnitId={findUnitId}
+          toolRow={toolRow}
         />
       );
     }

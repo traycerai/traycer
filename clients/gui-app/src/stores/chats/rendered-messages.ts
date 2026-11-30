@@ -375,19 +375,24 @@ function blockContentVersion(block: OpenContentBlock): number {
  * `agentMessageReceipt` as an ordinary row update that leaves the block's
  * status and timestamp alone. Without `blocksVersion` those are all
  * `turnSignature` sees, so a card would keep its cached sent segment; both
- * stamps are hashed here. Every other tool call keeps the cheap `0`.
+ * stamps are hashed here. A setup proposal stamp lands the same way and is
+ * hashed too. Every other tool call keeps the cheap `0`.
  */
 function toolCallBlockContentVersion(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
 ): number {
   const delivery = absentAsNull(block.agentMessageDelivery);
   const receipt = absentAsNull(block.agentMessageReceipt);
-  if (delivery === null && receipt === null) return 0;
+  const proposal = block.sandboxSetupProposal;
+  if (delivery === null && receipt === null && proposal === undefined) return 0;
   const hash = hashStringField(
     TURN_SIGNATURE_HASH_OFFSET,
     JSON.stringify(delivery),
   );
-  return hashStringField(hash, JSON.stringify(receipt));
+  const withReceipt = hashStringField(hash, JSON.stringify(receipt));
+  return proposal === undefined
+    ? withReceipt
+    : hashStringField(withReceipt, JSON.stringify(proposal));
 }
 
 function errorBlockContentVersion(
@@ -5438,6 +5443,9 @@ const BLOCK_HANDLERS: {
     artifact: toolCallArtifactStamp(block),
     mcpApp: toolCallMcpAppStamp(block),
     feedbackDraft: toolCallFeedbackDraftStamp(block),
+    ...(block.sandboxSetupProposal === undefined
+      ? {}
+      : { sandboxSetupProposal: block.sandboxSetupProposal }),
   }),
   file_change: (block) => ({
     kind: "file_change",

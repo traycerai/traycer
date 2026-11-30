@@ -51,17 +51,23 @@
  * siblings: a host upgraded in place re-handshakes on its next subscribe and
  * overwrites its map.
  *
- * There are no listeners here, and that is a scope decision rather than an
- * omission. This is a DISPATCH-time read - "as I send, what does this host
- * negotiate" - and its consumers re-read it at the moment they send. A render
- * that wants to reflect a version change subscribes to the client it holds
- * (`subscribeMethodSupport`), which is where that fan-out already exists and is
- * already torn down correctly.
+ * Most consumers read this at DISPATCH time - "as I send, what does this host
+ * negotiate" - and re-read it at the moment they send. A render that wants to
+ * reflect a version change on the client it holds subscribes to that client
+ * (`subscribeMethodSupport`), where that fan-out already exists and is already
+ * torn down correctly.
+ *
+ * {@link subscribeNegotiatedStreamVersions} is for the one case that cannot.
+ * That is a decision kept per host across clients, which must hear a version
+ * learned by any client of the host. `origin-stream-not-served.ts` keeps a
+ * host's refusal of another origin's stream until the host is learned at
+ * another version, and the client that learns it may be one it does not hold.
  */
 
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 
 const versionsByHostId = new Map<string, ReadonlyMap<string, SchemaVersion>>();
+const recordingListeners = new Set<(hostId: string) => void>();
 
 /**
  * Records, for `hostId`, the version a subscribe on each named method would
@@ -75,6 +81,32 @@ export function recordNegotiatedStreamMethodVersions(
   versions: ReadonlyMap<string, SchemaVersion>,
 ): void {
   versionsByHostId.set(hostId, new Map(versions));
+  // Guarded per listener: this runs inside a transport's handshake handling,
+  // and a throwing listener must break neither that handshake nor the
+  // listeners after it.
+  for (const listener of Array.from(recordingListeners)) {
+    try {
+      listener(hostId);
+    } catch (error) {
+      console.error(
+        `[stream] negotiated-version listener threw (host=${hostId})`,
+        error,
+      );
+    }
+  }
+}
+
+/**
+ * Calls `listener` with the host id after every recording, including one that
+ * records the same versions again.
+ */
+export function subscribeNegotiatedStreamVersions(
+  listener: (hostId: string) => void,
+): () => void {
+  recordingListeners.add(listener);
+  return () => {
+    recordingListeners.delete(listener);
+  };
 }
 
 /**

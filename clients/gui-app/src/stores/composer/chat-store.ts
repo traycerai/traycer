@@ -53,6 +53,7 @@ import type {
   ToolCallManagedCommand,
   ToolCallMcpAppStamp,
   ToolCallFeedbackDraftStamp,
+  ToolCallSandboxSetupProposalStamp,
   ToolCallArtifactStamp,
   ToolInputDetail,
   WorkflowMeta,
@@ -217,6 +218,7 @@ export interface ToolSegment {
   // Feedback the call drafted for the reader to send or skip (null for every
   // other call). Routes the call to the draft's card.
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
+  readonly sandboxSetupProposal?: ToolCallSandboxSetupProposalStamp;
 }
 
 // Recursive: a subagent's own children can themselves be nested subagent

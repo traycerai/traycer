@@ -140,7 +140,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // RESTATED rather than derived, deliberately: this file is the
     // change-detector for the line set, so deriving it from the registry would
     // assert the registry against itself.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(47);
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(48);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
@@ -157,11 +157,12 @@ describe("validateVersionedStreamRpcRegistry", () => {
     expect(
       hostStreamRpcRegistry["notifications.subscribe"][1].latestMinor,
     ).toBe(1);
-    // The host feed stays on @1.8; cloudFeed @1.8 adds read-only retirement
-    // notices while @1.7 keeps its released feedback-only widening.
+    // The host feed's @1.9 carries copy deltas and @1.10 per-severity
+    // summaries; cloudFeed @1.8 adds read-only retirement notices while @1.7
+    // keeps its released feedback-only widening.
     expect(
       hostStreamRpcRegistry["host.notifications.feed.subscribe"][1].latestMinor,
-    ).toBe(8);
+    ).toBe(10);
     expect(
       hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"][1]
         .latestMinor,

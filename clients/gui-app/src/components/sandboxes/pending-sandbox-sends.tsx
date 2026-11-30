@@ -138,6 +138,10 @@ import {
   planAttachmentsByHash,
 } from "@/lib/composer/attachments-by-hash";
 import { inlineHashOnlyImageBytes } from "@/lib/composer/image-atoms";
+import {
+  useSetupFixFilePreparation,
+  type PrepareSetupFixFile,
+} from "@/hooks/sandbox-setup/use-setup-fix-file-preparation";
 import { resolveSeededProfileId } from "@/lib/composer/resolve-seeded-profile-id";
 import {
   removedProfilesForProvider,
@@ -580,6 +584,7 @@ function PendingSendDelivery(
   props: PendingSendDeliveryProps & { readonly chatLineReady: boolean },
 ): ReactNode {
   const { send, stage } = props;
+  const prepareFixFile = useSetupFixFilePreparation();
   const runner = useStagedSandboxRunner();
   const surfaceKey = pendingSendSurfaceKey(send.id);
   const sandbox = useWatchedSandboxRow(
@@ -629,6 +634,7 @@ function PendingSendDelivery(
       send: resolved.send,
       stage: resolved.stage,
       client,
+      prepareFixFile,
       requested: {
         readiness: requested.readiness,
         profiles: requested.profiles,
@@ -646,6 +652,7 @@ function PendingSendDelivery(
     requested.profiles,
     requested.readiness,
     requested.removedProfiles,
+    prepareFixFile,
     rowState,
     send,
     stage,
@@ -771,6 +778,7 @@ function executePendingReadiness(input: {
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
+  readonly prepareFixFile: PrepareSetupFixFile;
   readonly requested: Pick<
     PendingAgentReadiness,
     "readiness" | "profiles" | "removedProfiles"
@@ -803,6 +811,7 @@ function executePendingReadiness(input: {
     send,
     stage: current,
     client,
+    prepareFixFile: input.prepareFixFile,
     model: model.model,
     profiles: requested.profiles,
     removedProfiles: requested.removedProfiles,
@@ -815,6 +824,7 @@ function preparePendingReadySend(input: {
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
+  readonly prepareFixFile: PrepareSetupFixFile;
   readonly model: string | null;
   readonly profiles: ReadonlyArray<ProviderProfile> | undefined;
   readonly removedProfiles: readonly RemovedProviderProfile[];
@@ -848,6 +858,7 @@ function preparePendingReadySend(input: {
       hostId,
       client,
       settings,
+      prepareFixFile: input.prepareFixFile,
       opencodeLine: input.opencodeLine,
     });
 }
@@ -1443,6 +1454,7 @@ function prepareAndDeliverSend(input: {
   readonly send: PendingSandboxSend;
   readonly hostId: string;
   readonly client: HostClient<HostRpcRegistry>;
+  readonly prepareFixFile: PrepareSetupFixFile;
   readonly settings: PendingSandboxSend["settings"];
   readonly opencodeLine: OpencodeLine | null;
 }): void {
@@ -1451,7 +1463,7 @@ function prepareAndDeliverSend(input: {
   if (deliveriesPreparing.has(send.id)) return;
   deliveriesPreparing.add(send.id);
   void contentForHost(hostId, input.client, send.content)
-    .then((prepared) => {
+    .then(async (prepared) => {
       if (!preparingSendCurrent(send)) return;
       if (prepared === null) {
         reportableErrorToast(
@@ -1471,6 +1483,15 @@ function prepareAndDeliverSend(input: {
         );
         if (decision.effects.includes("report-not-sent")) notSent(surfaceKey);
         return;
+      }
+      if (send.sandboxSetupFixFile !== undefined) {
+        await input.prepareFixFile(
+          send.sandboxSetupFixFile,
+          prepared.content,
+          { hostId, client: input.client },
+          () => preparingSendCurrent(send),
+        );
+        if (!preparingSendCurrent(send)) return;
       }
       const latest = readStagedSandbox(surfaceKey);
       const decision = transitionPendingSend(

@@ -2010,8 +2010,14 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   (`lib/notifications/notification-display.ts`, fed by
   `useNotificationNotifies`), and a kind that is off is settled there with its
   display receipt taken, so turning it on later never replays it. It never
-  touches the row: the bell still lists it and the unread count and tab
-  markers still count it. An app-local row reaches another window only
+  touches the row: the bell still lists it, unread, and the list's unread
+  count, Mark all read and the tab markers still count it. Only the marks
+  leave it out: a kind that is off lights neither the bell's dot nor its
+  number, nor the app icon's (`useCountedNotificationSeverities` behind
+  `useNotificationBellState`; the amber Needs-you count is zero while Needs
+  action is off). A host whose summary has no per-kind counts (`bySeverity`)
+  still adds its totals, every kind included. An app-local row reaches
+  another window only
   through the desktop's foreground relay, so a refused one is still sent,
   marked `inboxOnly`: main relays it to a focused window, raises no OS
   notification with none focused, and the receiving window merges the row

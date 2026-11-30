@@ -193,7 +193,9 @@ describe("composer mention flow", () => {
     const mentionType = editor.schema.nodes.mention;
     expect(mentionType.isAtom).toBe(true);
     expect(mentionType.isInline).toBe(true);
-    expect(mentionType.spec.selectable).toBe(true);
+    // Not selectable on its own, like the other chips, so an arrow key passes
+    // it in one press instead of selecting it for the next key to replace.
+    expect(mentionType.spec.selectable).toBe(false);
   });
 
   it("commit after typing query replaces the entire @query span (no leftover text)", async () => {

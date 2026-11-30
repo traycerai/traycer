@@ -474,6 +474,7 @@ function shouldPromoteToolSegment(
   if (isMcpAppToolCall(segment)) return true;
   // A feedback draft waits on the reader: its card stands on its own.
   if (segment.feedbackDraft !== null) return true;
+  if (segment.sandboxSetupProposal !== undefined) return true;
   if (segment.agentMessageSend !== null) return true;
   // A shell the agent ran or restarted (`traycer_run_shell` /
   // `traycer_restart_shell`, host-stamped) is a background process that
