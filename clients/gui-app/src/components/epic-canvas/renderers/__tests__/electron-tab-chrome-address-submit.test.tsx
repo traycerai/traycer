@@ -1,6 +1,12 @@
 import "../../../../../__tests__/test-browser-apis";
 import type { ReactElement } from "react";
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -133,5 +139,108 @@ describe("address bar submit routes through the real chrome hook", () => {
       kind: "navigate",
       url: "https://other.example/page",
     });
+  });
+});
+
+const PAGE_A = "https://example.com/a";
+const PAGE_B = "https://example.com/b";
+const TYPED = "https://typed.example/path";
+
+describe("address field draft", () => {
+  afterEach(() => {
+    cleanup();
+    useSettingsStore.setState({ browserSearchEngine: "google" });
+  });
+
+  it("shows the typed text again when the blurred field is focused", () => {
+    const control = vi.fn(() => Promise.resolve());
+    render(<AddressBarHarness liveUrl={PAGE_A} control={control} />);
+    const input = addressField();
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: TYPED } });
+    fireEvent.blur(input);
+    fireEvent.focus(input);
+
+    expect(addressField().value).toBe(TYPED);
+  });
+
+  it("discards the typed text on Escape, selects the page address, and keeps the key from bubbling", () => {
+    const control = vi.fn(() => Promise.resolve());
+    const documentKeyDown = vi.fn();
+    document.addEventListener("keydown", documentKeyDown);
+    try {
+      render(<AddressBarHarness liveUrl={PAGE_A} control={control} />);
+      const input = addressField();
+      fireEvent.focus(input);
+      fireEvent.change(input, { target: { value: TYPED } });
+
+      const escape = createEvent.keyDown(input, { key: "Escape" });
+      fireEvent(input, escape);
+
+      expect(input.value).toBe(PAGE_A);
+      expect(input.selectionStart).toBe(0);
+      expect(input.selectionEnd).toBe(PAGE_A.length);
+      expect(escape.defaultPrevented).toBe(true);
+      expect(documentKeyDown).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener("keydown", documentKeyDown);
+    }
+  });
+
+  it("lets Escape reach a document listener when the field has no draft", () => {
+    const control = vi.fn(() => Promise.resolve());
+    const documentKeyDown = vi.fn();
+    document.addEventListener("keydown", documentKeyDown);
+    try {
+      render(<AddressBarHarness liveUrl={PAGE_A} control={control} />);
+      const input = addressField();
+      fireEvent.focus(input);
+
+      const escape = createEvent.keyDown(input, { key: "Escape" });
+      fireEvent(input, escape);
+
+      expect(escape.defaultPrevented).toBe(false);
+      expect(documentKeyDown).toHaveBeenCalledOnce();
+    } finally {
+      document.removeEventListener("keydown", documentKeyDown);
+    }
+  });
+
+  it("shows a submitted address after blur until the page lands somewhere else", () => {
+    const control = vi.fn(() => Promise.resolve());
+    const { rerender } = render(
+      <AddressBarHarness liveUrl={PAGE_A} control={control} />,
+    );
+    const input = addressField();
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: TYPED } });
+    const form = input.closest("form");
+    if (!(form instanceof HTMLFormElement)) {
+      throw new Error("expected the address form");
+    }
+    fireEvent.submit(form);
+    fireEvent.blur(input);
+
+    expect(addressField().value).toBe(TYPED);
+
+    rerender(<AddressBarHarness liveUrl={PAGE_B} control={control} />);
+
+    expect(addressField().value).toBe(PAGE_B);
+  });
+
+  it("selects the new page address when a focused field has not been edited", () => {
+    const control = vi.fn(() => Promise.resolve());
+    const { rerender } = render(
+      <AddressBarHarness liveUrl={PAGE_A} control={control} />,
+    );
+    fireEvent.focus(addressField());
+
+    rerender(<AddressBarHarness liveUrl={PAGE_B} control={control} />);
+
+    const field = addressField();
+    expect(field.value).toBe(PAGE_B);
+    expect(field.selectionStart).toBe(0);
+    expect(field.selectionEnd).toBe(PAGE_B.length);
   });
 });

@@ -208,7 +208,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
     expect(toast).toHaveBeenNthCalledWith(2, "Download saved on the host");
   });
 
-  it("keeps the focused address draft when the agent navigates", async () => {
+  it("keeps a typed address through a focused navigation and blur, then shows the next address", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -236,8 +236,7 @@ describe("BrowserPeekTile toolbar chrome", () => {
 
     fireEvent.blur(addressInput());
     fireEvent.focusOut(addressInput());
-    await flushMacrotask();
-    expect(addressInput().value).toBe(URL_B);
+    expect(addressInput().value).toBe(DRAFT_URL);
 
     emitNavState(stream, URL_C);
     expect(addressInput().value).toBe(URL_C);

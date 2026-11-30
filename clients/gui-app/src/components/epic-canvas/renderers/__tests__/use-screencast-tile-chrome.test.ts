@@ -130,7 +130,7 @@ describe("useScreencastTileChrome", () => {
     expect(onForward).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the focused address draft across a live url change and restores on blur", () => {
+  it("keeps the focused address draft across a live url change and after blur", () => {
     const { result, rerender } = renderChrome(idleNav(URL_A), INITIAL_URL);
 
     expect(result.current.controller.addressValue).toBe(URL_A);
@@ -152,7 +152,7 @@ describe("useScreencastTileChrome", () => {
     act(() => {
       result.current.onAddressFocusChange(false);
     });
-    expect(result.current.controller.addressValue).toBe(URL_B);
+    expect(result.current.controller.addressValue).toBe(DRAFT_URL);
   });
 
   it("yields a submitted draft to the next navState", () => {

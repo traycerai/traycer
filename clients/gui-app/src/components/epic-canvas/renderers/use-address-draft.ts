@@ -1,33 +1,41 @@
-import { useCallback, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 /**
- * The address-bar draft policy both browser chromes share.
+ * The address-bar draft policy both browser chromes share. It follows
+ * Chrome's omnibox, and it is one policy because the same toolbar renders
+ * over both transports: text typed into one tile must not be kept or lost on
+ * other rules than in the next.
  *
- * One policy, because the same toolbar renders over both transports and a URL
- * half-typed in an Electron tile must not be discarded on rules a screencast
- * tile would have kept it under. The screencast rule is the one that survived:
- *
- * - the draft is OWNED BY FOCUS - while the caret is in the field, a navigation
- *   arriving underneath (an agent driving the page, a redirect) never rewrites
- *   what the user is typing;
- * - a SUBMITTED draft outlives blur but yields to the next navigation, so the
- *   field shows where the page actually landed rather than what was asked for;
- * - blur without a submit drops the draft and the live URL comes back.
+ * - Text the user TYPED stays until they let it go. Leaving the field keeps
+ *   it, whether for elsewhere in the app, the page, or another app, and
+ *   coming back shows it again.
+ * - Escape discards the draft: the page's address comes back, selected.
+ * - A navigation landing under the caret (an agent driving the page, a
+ *   redirect) never rewrites typed text. One landing while the field is left
+ *   discards the leftover text, and the field shows where the page now is.
+ * - A SUBMITTED address is shown until the next navigation lands, then gives
+ *   way to where the page actually landed.
+ * - A field the user has not edited follows the page, focused or not. While
+ *   focused it is selected whenever it shows a new address, so typing still
+ *   replaces what is shown.
  */
 interface AddressDraft {
-  readonly focused: boolean;
-  readonly submitted: boolean;
   readonly value: string;
+  /**
+   * `typed` waits on the user (Escape, or a navigation once the field is
+   * left); `submitted` waits on the navigation it started.
+   */
+  readonly origin: "typed" | "submitted";
 }
 
-const EMPTY_DRAFT: AddressDraft = {
-  focused: false,
-  submitted: false,
-  value: "",
-};
-
 export interface AddressDraftController {
-  /** What the address field renders: the draft while it owns the field. */
+  /** What the address field renders: the draft while there is one. */
   readonly addressValue: string;
   /**
    * Callback ref for the rendered field. A plain function, not a `RefObject`:
@@ -47,10 +55,13 @@ export interface AddressDraftController {
   readonly onAddressFocusChange: (focused: boolean) => void;
   /** Holds `url` in the field until the next navigation lands. */
   readonly onAddressSubmitted: (url: string) => void;
+  /** Discards the draft (Escape); `null` while there is none to discard. */
+  readonly onAddressRevert: (() => void) | null;
 }
 
 export function useAddressDraft(liveUrl: string): AddressDraftController {
-  const [draft, setDraft] = useState<AddressDraft>(EMPTY_DRAFT);
+  const [draft, setDraft] = useState<AddressDraft | null>(null);
+  const [focused, setFocused] = useState(false);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
   const setAddressInput = useCallback((node: HTMLInputElement | null) => {
     addressInputRef.current = node;
@@ -61,27 +72,39 @@ export function useAddressDraft(liveUrl: string): AddressDraftController {
     input.focus();
     input.select();
   }, []);
+
   const [seenLiveUrl, setSeenLiveUrl] = useState(liveUrl);
   if (seenLiveUrl !== liveUrl) {
     setSeenLiveUrl(liveUrl);
-    if (draft.submitted) setDraft(EMPTY_DRAFT);
+    const typingOverTheNavigation = focused && draft?.origin === "typed";
+    if (draft !== null && !typingOverTheNavigation) setDraft(null);
   }
+
+  // Runs after commit, when the field already holds the page's address: the
+  // page moved under an untouched field, or Escape just discarded the draft.
+  const selectPageAddress = useEffectEvent(() => {
+    if (focused && draft === null) addressInputRef.current?.select();
+  });
+  useLayoutEffect(() => {
+    selectPageAddress();
+  }, [liveUrl, draft]);
+
   return {
-    addressValue: draft.focused || draft.submitted ? draft.value : liveUrl,
+    addressValue: draft?.value ?? liveUrl,
     setAddressInput,
     focusAddress,
     onAddressChange: (value: string) => {
-      setDraft({ focused: true, submitted: false, value });
+      setDraft({ origin: "typed", value });
     },
-    onAddressFocusChange: (focused: boolean) => {
-      setDraft((current) => {
-        if (!focused) return EMPTY_DRAFT;
-        if (current.focused) return current;
-        return { focused: true, submitted: false, value: liveUrl };
-      });
-    },
+    onAddressFocusChange: setFocused,
     onAddressSubmitted: (url: string) => {
-      setDraft({ focused: true, submitted: true, value: url });
+      setDraft({ origin: "submitted", value: url });
     },
+    onAddressRevert:
+      draft === null
+        ? null
+        : () => {
+            setDraft(null);
+          },
   };
 }
