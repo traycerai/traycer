@@ -8,6 +8,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'Proof-Process.ps1')
 $kitPath = (Get-Item -LiteralPath $Kit).FullName
 $powerShell = Join-Path $PSHOME 'powershell.exe'
@@ -99,7 +100,9 @@ if ($CandidateRoot) {
             # The driver inherits the job of this very process. The real CLI
             # must independently arm and acknowledge the stop in every case.
             $capability = Test-ProofBreakaway
-            [IO.File]::WriteAllText((Join-Path $CandidateRoot 'capability'), $capability)
+            $capabilityPath = Join-Path $CandidateRoot 'capability'
+            [IO.File]::WriteAllText("$capabilityPath.tmp", $capability)
+            [IO.File]::Move("$capabilityPath.tmp", $capabilityPath)
             if ($capability.EndsWith('/job-free', [StringComparison]::Ordinal)) {
                 & (Join-Path $kitPath 'Invoke-Proof.ps1') -Kit $kitPath -Transcript $Transcript
                 $outcome = 'passed'
@@ -118,10 +121,13 @@ if ($CandidateRoot) {
 }
 
 $transcriptPath = [IO.Path]::GetFullPath($Transcript)
+[IO.File]::WriteAllText($transcriptPath, '', [Text.UTF8Encoding]::new($false))
+Write-ProofLine 'Windows restoration proof: Hosted armed handoff' $transcriptPath
 $user = [Security.Principal.WindowsIdentity]::GetCurrent()
 $runId = [Guid]::NewGuid().ToString('N')
 $taskName = "Traycer-Restoration-Armed-$runId"
 $root = Join-Path ([IO.Path]::GetTempPath()) $taskName
+$preserveRoot = $false
 [void][IO.Directory]::CreateDirectory($root)
 
 try {
@@ -137,6 +143,7 @@ try {
         $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
         $taskRegistered = $false
         $candidatePid = $null
+        $routeError = $null
         $result = Join-Path $dir 'result'
         $probe = Join-Path $dir 'capability'
         Write-ProofLine "TRY hosted armed proof via $route" $transcriptPath
@@ -177,6 +184,7 @@ try {
                 if ($clock.Elapsed.TotalSeconds -ge $limit) {
                     if ([IO.File]::Exists($result)) { break }
                     if (-not [IO.File]::Exists($probe)) { break }
+                    Write-ProofLine "END hosted armed proof via $route timeout after $limit seconds" $transcriptPath
                     throw "The $route launcher did not produce a terminal result within $limit seconds."
                 }
                 Start-Sleep -Milliseconds 200
@@ -186,15 +194,38 @@ try {
                 continue
             }
             $outcome = [IO.File]::ReadAllText($result)
-            if ([IO.File]::Exists($probe)) {
-                $capability = [IO.File]::ReadAllText($probe)
-                $membership, $child = $capability -split '/'
+            $capability = if ([IO.File]::Exists($probe)) { [IO.File]::ReadAllText($probe) } else { '' }
+            if ($capability -cmatch '^(in-job|job-free)/(denied|still-in-job|job-free)$') {
+                $membership = $Matches[1]
+                $child = $Matches[2]
                 Write-ProofLine "PROBE $route parent=$membership breakaway-child=$child" $transcriptPath
+            } elseif ($capability -ne '') {
+                throw "Hosted armed proof via $route produced an invalid capability report."
             }
-            if ($outcome -eq 'failed') {
-                $detail = [IO.File]::ReadAllText((Join-Path $dir 'error'))
-                throw "Hosted armed proof via $route failed: $detail"
+            switch -CaseSensitive ($outcome) {
+                'passed' {
+                    if (-not $capability.EndsWith('/job-free', [StringComparison]::Ordinal) -or
+                        -not [IO.File]::Exists($candidateTranscript) -or
+                        (Get-Item -LiteralPath $candidateTranscript).Length -eq 0) {
+                        throw "Hosted armed proof via $route did not retain its capability and proof transcript."
+                    }
+                }
+                'wrong Windows account or elevation' {}
+                'job denies breakaway' {
+                    if ($capability -cnotmatch '^(in-job|job-free)/(denied|still-in-job)$') {
+                        throw "Hosted armed proof via $route did not confirm its breakaway refusal."
+                    }
+                }
+                'failed' {
+                    $errorPath = Join-Path $dir 'error'
+                    $detail = if ([IO.File]::Exists($errorPath)) { [IO.File]::ReadAllText($errorPath) } else { 'no exception report was retained' }
+                    throw "Hosted armed proof via $route failed: $detail"
+                }
+                default { throw "Hosted armed proof via $route produced an invalid terminal result." }
             }
+        } catch {
+            $routeError = $_
+            Write-ProofLine "END hosted armed proof via $route failed: $($routeError.Exception.Message)" $transcriptPath
         } finally {
             try {
                 if ([IO.File]::Exists($candidateTranscript)) {
@@ -203,25 +234,53 @@ try {
                     }
                 }
             } finally {
-                if ($taskRegistered) {
-                    Stop-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction SilentlyContinue
-                    Unregister-ScheduledTask -TaskPath '\' -TaskName $taskName -Confirm:$false
-                }
-                if ($null -ne $candidatePid -and -not [IO.File]::Exists($result)) {
-                    $candidate = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $candidatePid" -OperationTimeoutSec 15
-                    if ($null -ne $candidate -and $candidate.CommandLine -and $candidate.CommandLine.Contains($encoded)) {
-                        Stop-ProofProcessInstance $candidate
+                $cleanupFailures = [Collections.Generic.List[string]]::new()
+                try {
+                    if ($taskRegistered) {
+                        Stop-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction SilentlyContinue
+                        Unregister-ScheduledTask -TaskPath '\' -TaskName $taskName -Confirm:$false
                     }
+                    if ($null -ne $candidatePid -and -not [IO.File]::Exists($result)) {
+                        $candidate = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $candidatePid" -OperationTimeoutSec 15
+                        if ($null -ne $candidate -and $candidate.CommandLine -and $candidate.CommandLine.Contains($encoded)) {
+                            Stop-ProofProcessInstance $candidate
+                        }
+                    }
+                } catch {
+                    $cleanupFailures.Add("launcher cleanup failed: $($_.Exception.Message)")
+                }
+                try {
+                    Remove-ProofFixtureRootsFromRegistry $kitPath "$candidateTranscript.fixture-roots"
+                } catch {
+                    $cleanupFailures.Add("fixture-root recovery failed: $($_.Exception.Message)")
+                }
+                try {
+                    Remove-ProofLogonProbeRootsFromRegistry "$candidateTranscript.probe-roots"
+                } catch {
+                    $cleanupFailures.Add("Logon-probe recovery failed: $($_.Exception.Message)")
+                }
+                if ($cleanupFailures.Count -gt 0) {
+                    $preserveRoot = $true
+                    $cleanupMessage = $cleanupFailures -join '; '
+                    Write-ProofLine "CLEANUP hosted armed proof via $route failed: $cleanupMessage" $transcriptPath
+                    if ($null -eq $routeError) { throw $cleanupMessage }
                 }
             }
         }
+        if ($null -ne $routeError) { throw $routeError }
         if ($outcome -eq 'passed') {
             Write-ProofLine "PASS hosted armed proof via $route" $transcriptPath
             return
         }
         Write-ProofLine "UNAVAILABLE $route parent: $outcome" $transcriptPath
     }
-    Write-ProofLine 'NOT RUN hosted armed proof: neither launcher provided a breakaway-capable parent. Run the kit on a separate Windows machine.' $transcriptPath
+    $unavailable = 'Neither hosted launcher provided a breakaway-capable parent.'
+    Write-ProofLine "END hosted armed proof unavailable: $unavailable" $transcriptPath
+    throw $unavailable
 } finally {
-    Remove-Item -LiteralPath $root -Recurse -Force
+    if ($preserveRoot) {
+        Write-ProofLine "CLEANUP retained hosted proof directory $root" $transcriptPath
+    } else {
+        Remove-Item -LiteralPath $root -Recurse -Force
+    }
 }
