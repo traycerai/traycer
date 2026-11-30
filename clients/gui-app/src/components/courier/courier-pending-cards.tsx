@@ -49,6 +49,8 @@ function WaitingForYou() {
 export function CourierPendingApprovalCards(props: {
   readonly approvals: ReadonlyArray<ChatApprovalState>;
   readonly canAct: boolean;
+  /** The approvals whose decision is on its way to the host or accepted. */
+  readonly decisionsInFlight: ReadonlySet<string>;
   readonly onDecision: (approvalId: string, approved: boolean) => void;
   readonly ruleDraftWorkspace: AutoModeRuleDraftWorkspace;
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
@@ -61,20 +63,25 @@ export function CourierPendingApprovalCards(props: {
     // Capped, so several waiting at once leave the conversation in view and
     // scroll on their own; the inset keeps a pulsing card's ring inside.
     <div className="flex max-h-[50vh] flex-col gap-2 overflow-y-auto p-0.5">
-      {actionable.map((approval) => (
-        <CourierPendingApprovalCard
-          key={approval.approvalId}
-          approval={approval}
-          canAct={props.canAct}
-          onDecision={props.onDecision}
-          ruleDraftWorkspace={props.ruleDraftWorkspace}
-          onOpenSettings={props.onOpenSettings}
-          navigationHighlighted={
-            props.highlightedApprovalId === approval.approvalId
-          }
-          highlightGeneration={props.highlightGeneration}
-        />
-      ))}
+      {actionable.map((approval) => {
+        // A card whose decision is on its way takes no other.
+        const canAct =
+          props.canAct && !props.decisionsInFlight.has(approval.approvalId);
+        return (
+          <CourierPendingApprovalCard
+            key={approval.approvalId}
+            approval={approval}
+            canAct={canAct}
+            onDecision={props.onDecision}
+            ruleDraftWorkspace={props.ruleDraftWorkspace}
+            onOpenSettings={props.onOpenSettings}
+            navigationHighlighted={
+              props.highlightedApprovalId === approval.approvalId
+            }
+            highlightGeneration={props.highlightGeneration}
+          />
+        );
+      })}
     </div>
   );
 }

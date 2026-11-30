@@ -272,6 +272,12 @@ export interface ChatLowerApprovalsState {
   readonly pendingApprovals: ReadonlyArray<ChatApprovalState>;
   readonly onFileEditDecision: (approvalId: string, approved: boolean) => void;
   readonly onApprovalDecision: (approvalId: string, approved: boolean) => void;
+  /**
+   * The approvals whose decision is on its way to the host or accepted
+   * (`approvalDecisionsInFlight`): a bot chat's card takes no second one.
+   * Absent: none.
+   */
+  readonly decisionsInFlight?: ReadonlySet<string>;
   /** External jump targeting a pending composer approval row, or null. */
   readonly highlightedApprovalId: string | null;
   /** Advances on each jump so a repeat to the same row restarts the pulse. */
@@ -877,6 +883,8 @@ function RuntimeGatedApprovalSurface(props: {
   );
 }
 
+const NO_DECISIONS_IN_FLIGHT: ReadonlySet<string> = new Set();
+
 /**
  * A bot chat's approvals: each one the person can answer as a card, and the
  * file edits as the composer slot draws them everywhere.
@@ -908,6 +916,9 @@ function CourierApprovalSurface(props: {
         <CourierPendingApprovalCards
           approvals={model.approvals.pendingApprovals}
           canAct={model.access.canAct}
+          decisionsInFlight={
+            model.approvals.decisionsInFlight ?? NO_DECISIONS_IN_FLIGHT
+          }
           onDecision={model.approvals.onApprovalDecision}
           ruleDraftWorkspace={model.approvals.ruleDraftWorkspace}
           onOpenSettings={model.approvals.onOpenSettings}
