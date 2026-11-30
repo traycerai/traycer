@@ -288,7 +288,6 @@ function keptCloudFeed(input: {
       EVERY_SEVERITY_COUNTED,
     );
     if (dropped) totalCount -= 1;
-
     unreadCount -= counted.unread;
     attentionCount -= counted.attention;
   }

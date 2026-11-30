@@ -442,7 +442,6 @@ function useMergedRows(
               isHeldHostEntry(hostById[id], keepsRecoveries) &&
               hostRowsInMergedSet(plane.reading),
           )
-
           .map((id) =>
             rowFromHostEntryForOrigin(
               hostById[id],
