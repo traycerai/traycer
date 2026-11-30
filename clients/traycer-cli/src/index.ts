@@ -84,8 +84,8 @@ import {
   buildCommentsSetStatusCommand,
 } from "./commands/comments";
 import {
-  registerRetiredHookCommands,
-  registerRetiredMonitorCommand,
+  runRetiredTerminalAgentCommand,
+  selectsRetiredTerminalAgentCommand,
 } from "./commands/retired-terminal-agent-commands";
 import { buildConfigEnvDeleteCommand } from "./commands/config-env-delete";
 import { buildConfigEnvGetCommand } from "./commands/config-env-get";
@@ -927,7 +927,6 @@ function registerCommands(program: Command, agentRolesEnabled: boolean): void {
   registerTaskCommands(program);
   registerAgentCommands(program, agentRolesEnabled);
   registerBotCommands(program);
-  registerRetiredMonitorCommand(program);
 }
 
 function registerAuthCommands(program: Command): void {
@@ -3764,8 +3763,6 @@ function registerAgentCommands(
         }),
     );
   }
-
-  registerRetiredHookCommands(agent);
 }
 
 function registerBotCommands(program: Command): void {
@@ -3894,7 +3891,20 @@ const dataControl =
 if (dataControl) {
   void runDataControlEntry(process.argv);
 }
-if (isTraycerCliEntrypoint(entryArgv) && !dataControl) {
+// The hidden commands a 1.5.x host's terminal-agent plugins still run take
+// their own silent entry too; see `retired-terminal-agent-commands.ts`.
+const retiredCommand =
+  isTraycerCliEntrypoint(entryArgv) && !dataControl
+    ? selectsRetiredTerminalAgentCommand(process.argv)
+    : null;
+if (retiredCommand !== null) {
+  void runRetiredTerminalAgentCommand(retiredCommand);
+}
+if (
+  isTraycerCliEntrypoint(entryArgv) &&
+  !dataControl &&
+  retiredCommand === null
+) {
   const entryLogger = createCliLogger(config.environment);
   installProcessFailureHandlers(entryLogger);
   // Before any command runs, so every writer is covered - including the ones

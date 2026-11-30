@@ -8,7 +8,6 @@ import {
   callHostRpc,
   callHostRpcAtEndpoint,
   callHostRpcAtResolvedEndpoint,
-  callHostRpcFastFail,
   callHostRpcWithDispatch,
   canonicalResponseSchemaFor,
   parseCanonicalHostResponse,
@@ -721,18 +720,18 @@ describe("callHostRpc", () => {
     });
   });
 
-  it("fast-fail dials with a zero attestation window so a miss fails at the 15s response deadline", async () => {
+  it("a fail-fast dispatch dials with a zero attestation window so a miss fails at the 15s response deadline", async () => {
     requestMock.mockResolvedValue({ agents: [] });
 
-    await callHostRpcFastFail(METHOD, {
-      epicId: "e",
-      senderAgentId: "agent-1",
-      scope: "user",
-    });
+    await callHostRpcWithDispatch(
+      METHOD,
+      { epicId: "e", senderAgentId: "agent-1", scope: "user" },
+      { ...PLAIN_DISPATCH, failFast: true },
+    );
 
-    // Latency-bound IDE hooks never redial, so waiting for an attestation they
-    // cannot act on would only inflate time-to-failure. The policy therefore
-    // opts out of the window entirely while keeping the same 15s frame budget.
+    // A fail-fast call never redials, so waiting for an attestation it cannot
+    // act on would only inflate time-to-failure. The policy therefore opts out
+    // of the window entirely while keeping the same 15s frame budget.
     expect(rpcClientConstructorMock).toHaveBeenCalledTimes(1);
     const options: unknown = rpcClientConstructorMock.mock.calls[0]?.[0];
     expect(options).toMatchObject({
@@ -2426,30 +2425,6 @@ describe("parseCanonicalHostResponse", () => {
         value,
       ),
     ).toThrow(/non-canonical response schema/);
-  });
-});
-
-describe("parseHostResponse creep guard", () => {
-  // Empty, as intended: use `parseCanonicalHostResponse` at every command
-  // callsite so the method and schema identity are checked together.
-  const ALLOWLIST = new Set<string>([]);
-
-  it("no command calls the un-canonical parseHostResponse", () => {
-    const offenders: string[] = [];
-    for (const file of readdirSync(COMMANDS_DIR)) {
-      if (!file.endsWith(".ts") || ALLOWLIST.has(file)) continue;
-      const source = readFileSync(join(COMMANDS_DIR, file), "utf8");
-      if (/\bparseHostResponse\(/.test(source)) offenders.push(file);
-    }
-    expect(
-      offenders,
-      `${offenders.join(", ")} call parseHostResponse() directly. Use ` +
-        "parseCanonicalHostResponse(method, schema, value) instead - naming " +
-        "the method lets the compiler and the runtime identity check both " +
-        "prove the schema is canonical. If this call site genuinely needs a " +
-        "specific historical version, justify it in this test's allowlist " +
-        "instead of failing silently.",
-    ).toEqual([]);
   });
 });
 

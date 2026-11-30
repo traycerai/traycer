@@ -1562,11 +1562,6 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         "cli mark-source",
         "cli identity",
         "cli finalize-upgrade",
-        "agent title-from-hook",
-        "agent activity-from-hook",
-        "agent turn-ended-from-hook",
-        "agent session-observed-from-hook",
-        "monitor",
       ].sort(),
     );
   });

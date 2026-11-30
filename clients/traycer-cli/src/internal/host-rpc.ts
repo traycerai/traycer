@@ -144,49 +144,6 @@ export async function callHostRpc<
 }
 
 /**
- * Like {@link callHostRpc} but fails fast: a transient transport failure
- * surfaces on the first attempt with no retry. For best-effort, latency-bound
- * callers (IDE hook commands such as title/activity reporting) where blocking
- * the agent for a multi-attempt retry of a non-responsive host is worse than a
- * quick miss.
- *
- * Because it never redials, it also waives the host attestation window (see
- * `attestationWindowForPolicy`): a post-send miss surfaces at the 15s response
- * deadline instead of waiting out an attestation this caller could not act on.
- */
-export async function callHostRpcFastFail<
-  Method extends keyof HostRpcRegistry & string,
->(
-  method: Method,
-  params: RequestOfMethod<HostRpcRegistry, Method>,
-): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
-  const logger = createCliLogger(config.environment);
-  logger.debug("Host RPC requested", {
-    environment: config.environment,
-    method,
-    retryPolicy: "fast-fail",
-  });
-  const auth = await resolveHostAuth();
-  if (auth === null) {
-    logger.warn("Host RPC fast-fail call blocked by missing credentials", {
-      environment: config.environment,
-      method,
-    });
-    throw signedOutCliError();
-  }
-
-  const endpoint = await resolveEndpoint();
-  return requestAtEndpoint(
-    method,
-    params,
-    endpoint,
-    auth,
-    NO_RETRY_TRANSPORT_POLICY,
-    PLAIN_DISPATCH,
-  );
-}
-
-/**
  * What a call needs beyond a method and its params. Every field is stated by
  * the caller; {@link PLAIN_DISPATCH} is the ordinary unary call.
  */
@@ -984,11 +941,8 @@ const REQUEST_PROJECTION_FAILURE_PREFIX =
  * refusal that ended a retry episode is matched too: its final attempt failed
  * preparation, while an earlier attempt's outcome stays unknown.
  *
- * Best-effort hook commands use this to degrade a version-skew miss to a quiet
- * no-op instead of surfacing it: the call is meaningless against a host too old
- * to understand it. Matched narrowly (the specific code + preparation message)
- * so other downgrade refusals, genuine host errors and auth failures still
- * surface.
+ * Matched narrowly (the specific code + preparation message) so other
+ * downgrade refusals, genuine host errors and auth failures are not.
  */
 export function isRequestVersionProjectionError(err: unknown): boolean {
   const refusal = finalRefusalOf(err);
@@ -1037,7 +991,7 @@ export function parseUserInput<T>(schema: ZodType<T>, value: unknown): T {
  * leak into the NDJSON envelope as the runner's blanket `E_UNEXPECTED`. Mirrors
  * `parseUserInput` on the request side.
  */
-export function parseHostResponse<T>(schema: ZodType<T>, value: unknown): T {
+function parseHostResponse<T>(schema: ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
   if (parsed.success) return parsed.data;
   createCliLogger(config.environment).warn(
@@ -1059,8 +1013,7 @@ export function parseHostResponse<T>(schema: ZodType<T>, value: unknown): T {
 /**
  * Validate a host response against the CANONICAL (latest installed) response
  * schema for `method`, resolved from the same `hostRpcRegistry` the transport
- * negotiates against. Prefer this over {@link parseHostResponse} everywhere the
- * payload is just "the response to the call we made".
+ * negotiates against.
  *
  * Why this exists rather than each call site naming a schema: the transport
  * hands back a payload already at the client's canonical version - either the
@@ -1080,9 +1033,6 @@ export function parseHostResponse<T>(schema: ZodType<T>, value: unknown): T {
  * site on that method stops compiling until someone decides what the new field
  * means here, which is the loud, reviewable moment the old signature never had.
  * `assertCanonicalResponseSchema` covers the residue the types cannot see.
- *
- * {@link parseHostResponse} stays for a caller that genuinely means a
- * specific historical version.
  */
 export function parseCanonicalHostResponse<
   Method extends keyof HostRpcRegistry & string,

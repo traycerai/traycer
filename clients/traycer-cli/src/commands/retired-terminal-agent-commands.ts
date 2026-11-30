@@ -1,6 +1,3 @@
-import type { Command } from "commander";
-import { finishAndExit } from "../runner/exit";
-
 /**
  * Commands kept only so a 1.5.x host's terminal agents stay quiet next to
  * this CLI.
@@ -14,26 +11,39 @@ import { finishAndExit } from "../runner/exit";
  * unknown-command error. The 2.0 host installs none of these plugins, so
  * nothing else calls them.
  *
- * Each accepts any arguments and options, prints nothing and exits 0. They
- * report nothing to the host: terminal agents are chats from 2.0.
+ * They run in their own entry, ahead of the ordinary program: no Commander
+ * parsing (so `--help` or `--version` among the plugin's arguments is just
+ * another argument), no migration admission, no CLI log, no slot refresh and
+ * no output on any path. Each exits 0. They report nothing to the host:
+ * terminal agents are chats from 2.0.
  */
-const RETIRED_HOOK_COMMANDS = [
+const RETIRED_HOOK_COMMANDS: ReadonlySet<string> = new Set([
   "activity-from-hook",
   "turn-ended-from-hook",
   "session-observed-from-hook",
   "title-from-hook",
-] as const;
+]);
 
-export function registerRetiredHookCommands(agent: Command): void {
-  for (const name of RETIRED_HOOK_COMMANDS) {
-    agent
-      .command(name, { hidden: true })
-      .allowUnknownOption(true)
-      .allowExcessArguments(true)
-      .action(async () => {
-        await finishAndExit(0);
-      });
+export type RetiredTerminalAgentCommand = "hook" | "monitor";
+
+/** Which retired command a Node-style argv (offset 2) names, if any. */
+export function selectsRetiredTerminalAgentCommand(
+  argv: readonly string[],
+): RetiredTerminalAgentCommand | null {
+  const commandPath = argv.slice(2).filter((token) => !token.startsWith("-"));
+  if (commandPath[0] === "monitor") return "monitor";
+  if (commandPath[0] === "agent" && RETIRED_HOOK_COMMANDS.has(commandPath[1]))
+    return "hook";
+  return null;
+}
+
+export async function runRetiredTerminalAgentCommand(
+  command: RetiredTerminalAgentCommand,
+): Promise<void> {
+  if (command === "monitor") {
+    await waitForSessionEnd(process.stdin, process.ppid);
   }
+  process.exit(0);
 }
 
 /**
@@ -42,17 +52,6 @@ export function registerRetiredHookCommands(agent: Command): void {
  * stdin is not a pipe: signal listeners do not hold the event loop open.
  */
 const PARENT_CHECK_INTERVAL_MS = 5_000;
-
-export function registerRetiredMonitorCommand(program: Command): void {
-  program
-    .command("monitor", { hidden: true })
-    .allowUnknownOption(true)
-    .allowExcessArguments(true)
-    .action(async () => {
-      await waitForSessionEnd(process.stdin, process.ppid);
-      await finishAndExit(0);
-    });
-}
 
 const SESSION_END_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 
@@ -67,6 +66,12 @@ function waitForSessionEnd(
   parentPid: number,
 ): Promise<void> {
   return new Promise<void>((resolve) => {
+    // Already re-parented to init before this ran: the launcher is gone, and
+    // pid 1 would never go away.
+    if (process.platform !== "win32" && parentPid === 1) {
+      resolve();
+      return;
+    }
     let parentCheck: NodeJS.Timeout | null = null;
     const end = (): void => {
       for (const signal of SESSION_END_SIGNALS) process.off(signal, end);
@@ -74,7 +79,6 @@ function waitForSessionEnd(
       stdin.off("close", end);
       stdin.off("error", end);
       if (parentCheck !== null) clearInterval(parentCheck);
-      stdin.pause();
       resolve();
     };
     for (const signal of SESSION_END_SIGNALS) process.once(signal, end);
@@ -84,7 +88,7 @@ function waitForSessionEnd(
     // Nothing reads what arrives; flowing mode only lets `end` fire.
     stdin.resume();
     parentCheck = setInterval(() => {
-      if (!isRunning(parentPid) || process.ppid !== parentPid) end();
+      if (!isRunning(parentPid)) end();
     }, PARENT_CHECK_INTERVAL_MS);
   });
 }
