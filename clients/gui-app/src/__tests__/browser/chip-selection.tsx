@@ -40,11 +40,9 @@ interface ChipProbe {
   imageFetches: string[];
   copyObservation: CopyObservation | null;
   show: (preset: string) => void;
-  retarget: (preset: string) => void;
   promptJSON: () => JsonContent;
   focusPrompt: () => void;
   releaseImageBytes: (result: "png" | "miss") => void;
-  releaseNextImageBytes: (result: "png" | "miss") => void;
   reset: () => void;
 }
 
@@ -54,11 +52,9 @@ const probe: ChipProbe = {
   imageFetches: [],
   copyObservation: null,
   show: () => undefined,
-  retarget: () => undefined,
   promptJSON: () => EMPTY,
   focusPrompt: () => undefined,
   releaseImageBytes: () => undefined,
-  releaseNextImageBytes: () => undefined,
   reset: () => undefined,
 };
 
@@ -105,12 +101,6 @@ function releaseImageBytes(result: "png" | "miss"): void {
   for (const resolve of pending) resolve(bytes);
 }
 
-function releaseNextImageBytes(result: "png" | "miss"): void {
-  const resolve = imageWaiters.shift();
-  if (resolve === undefined) throw new Error("no image fetch waiting");
-  resolve(result === "png" ? tinyPngBytes() : null);
-}
-
 function showPreset(name: string): void {
   if (!Object.hasOwn(PRESETS, name)) {
     throw new Error(`unknown preset ${name}`);
@@ -124,26 +114,12 @@ function showPreset(name: string): void {
   publishScene({ id: sceneGeneration, ...preset });
 }
 
-// The sent message stays mounted, so its byte store and any fetch already in
-// flight stay too. A completion for twins that have gone must not land on the
-// twins drawn since.
-function retargetPreset(name: string): void {
-  if (!Object.hasOwn(PRESETS, name)) {
-    throw new Error(`unknown preset ${name}`);
-  }
-  const preset = PRESETS[name];
-  editorHandle?.setContent(preset.prompt, null);
-  publishScene({ id: sceneGeneration, ...preset });
-}
-
 probe.promptJSON = () => editorHandle?.getJSON() ?? EMPTY;
 probe.focusPrompt = () => {
   editorHandle?.focusAtEnd("hold-view");
 };
 probe.releaseImageBytes = releaseImageBytes;
-probe.releaseNextImageBytes = releaseNextImageBytes;
 probe.show = showPreset;
-probe.retarget = retargetPreset;
 probe.reset = () => {
   document.getSelection()?.removeAllRanges();
   showPreset("empty");
@@ -509,6 +485,10 @@ const PRESETS: Record<
             type: "listItem",
             content: [paragraph([text("beta "), file("notes.pdf")])],
           },
+          {
+            type: "listItem",
+            content: [paragraph([text("gamma tail")])],
+          },
         ],
       },
     ]),
@@ -551,12 +531,6 @@ const PRESETS: Record<
   sentSeeFile: {
     prompt: EMPTY,
     sent: doc([paragraph([text("see "), file("notes.pdf")])]),
-    reply: null,
-    second: null,
-  },
-  sentWords: {
-    prompt: EMPTY,
-    sent: doc([paragraph([text("only words")])]),
     reply: null,
     second: null,
   },

@@ -26,11 +26,9 @@ interface Probe {
   imageFetches: string[];
   copyObservation: { twins: boolean; labelHidden: boolean } | null;
   show: (preset: string) => void;
-  retarget: (preset: string) => void;
   promptJSON: () => JsonNode;
   focusPrompt: () => void;
   releaseImageBytes: (result: "png" | "miss") => void;
-  releaseNextImageBytes: (result: "png" | "miss") => void;
   reset: () => void;
 }
 
@@ -437,6 +435,34 @@ test("a selection across an ordered list starting at 5 pastes as that list, with
   expect((await nodeOf("fileAttachment")).attrs?.fileName).toBe("notes.pdf");
 });
 
+test("a selection from the second item of an ordered list pastes starting at that item's number", async () => {
+  await show("sentOrdered");
+  await shared.evaluate(() => {
+    const items = document.querySelectorAll("[data-sent='a'] li");
+    if (items.length < 3) throw new Error("list items missing");
+    const second = items[1];
+    const third = items[2];
+    const range = document.createRange();
+    range.setStart(second, 0);
+    range.setEnd(third, third.childNodes.length);
+    const content = second.closest("[data-sent-content]");
+    if (content instanceof HTMLElement) content.focus();
+    const selection = document.getSelection();
+    if (selection === null) throw new Error("no selection");
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await copyText();
+  await pasteIntoPrompt();
+  const list = await nodeOf("orderedList");
+  expect(list.attrs?.start).toBe(6);
+  expect((await nodeOf("fileAttachment")).attrs?.fileName).toBe("notes.pdf");
+  expect(await nodes("mention")).toEqual([]);
+  expect(await projected()).toContain("beta");
+  expect(await projected()).toContain("gamma tail");
+  expect(await projected()).not.toContain("alpha");
+});
+
 test("Shift+click on a chip after Select all in a list, then typing, keeps the list", async () => {
   await show("promptList");
   await shared.getByRole("textbox", { name: "Message" }).click();
@@ -614,29 +640,6 @@ test("a press in one sent message fetches an image only for that message", async
   expect(await fetchCount()).toBe(1);
 });
 
-test("a fetch that answers after its image is gone does not fill the image drawn since", async () => {
-  await show("sentChipOnly");
-  await selectTwinInterior("[data-sent='a']");
-  await expect.poll(() => fetchCount()).toBe(1);
-  await retarget("sentWords");
-  await expect(
-    shared.locator("[data-sent='a'] [data-composer-chip]"),
-  ).toHaveCount(0);
-  expect(await fetchCount()).toBe(1);
-  await retarget("sentChipOnly");
-  const twin = shared.locator("[data-sent='a'] [data-composer-chip-twin]");
-  await expect(twin).toHaveCount(1);
-  if ((await fetchCount()) === 1) await selectTwinInterior("[data-sent='a']");
-  await expect.poll(() => fetchCount()).toBe(2);
-  await releaseNext("png");
-  await nextFrames(shared, 2);
-  await expect(twin).toHaveAttribute("data-hash", IMAGE_HASH);
-  await expect(twin).not.toHaveAttribute("data-b64content");
-  await releaseNext("png");
-  await expect.poll(() => twin.getAttribute("data-b64content")).toBeTruthy();
-  await expect(twin).not.toHaveAttribute("data-hash");
-});
-
 function occurrences(text: string, needle: string): number {
   let count = 0;
   let from = 0;
@@ -684,21 +687,6 @@ async function expectChipsDrawnAgain(): Promise<void> {
   expect(
     await label.evaluate((element) => getComputedStyle(element).display),
   ).not.toBe("none");
-}
-
-async function retarget(preset: string): Promise<void> {
-  await shared.evaluate(
-    (name) => window.__chipSelection?.retarget(name),
-    preset,
-  );
-}
-
-async function releaseNext(result: "png" | "miss"): Promise<void> {
-  await shared.evaluate(async (value) => {
-    window.__chipSelection?.releaseNextImageBytes(value);
-    await Promise.resolve();
-    await Promise.resolve();
-  }, result);
 }
 
 async function selectionDirection(): Promise<

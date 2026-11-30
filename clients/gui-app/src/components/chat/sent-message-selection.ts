@@ -128,6 +128,20 @@ function clipWithStructure(range: Range, content: HTMLElement): HTMLElement {
     element = element.parentElement
   ) {
     const shell = element.cloneNode(false);
+    if (
+      element instanceof HTMLOListElement &&
+      shell instanceof HTMLOListElement
+    ) {
+      // The copy begins at the first item the selection reaches, which keeps
+      // the number it shows.
+      const items = Array.from(element.children).filter(
+        (child) => child instanceof HTMLLIElement,
+      );
+      const firstSelected = items.findIndex((item) =>
+        range.intersectsNode(item),
+      );
+      shell.start = element.start + Math.max(firstSelected, 0);
+    }
     shell.appendChild(clipped);
     clipped = shell;
   }
