@@ -1,7 +1,15 @@
 import "../../../../__tests__/test-browser-apis";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import {
   clearScreencastOwner,
@@ -229,6 +237,9 @@ describe("window focus restore", () => {
   it("records the focused element when the document hides, not when it shows", () => {
     const input = document.createElement("input");
     document.body.append(input);
+    onTestFinished(() => {
+      input.remove();
+    });
     input.focus();
     endRestoreWindow();
 
