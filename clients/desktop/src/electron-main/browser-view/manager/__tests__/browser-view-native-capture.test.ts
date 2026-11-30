@@ -20,7 +20,7 @@ function setup() {
     drawSignal: { current: () => "drawing", subscribe: () => () => undefined },
     presentDialog: async () => false,
     devicePixelRatio: () => 1,
-    repaint: { guest: () => undefined, embedder: () => undefined },
+    repaintWindow: () => undefined,
     now: () => Date.now(),
   });
   const takeovers: string[] = [];

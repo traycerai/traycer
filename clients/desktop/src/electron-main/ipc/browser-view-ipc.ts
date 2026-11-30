@@ -8,7 +8,6 @@ import {
   dialog,
   powerMonitor,
   screen,
-  webContents as electronWebContents,
   type BrowserWindowConstructorOptions,
   type IpcMainInvokeEvent,
   type Session,
@@ -416,10 +415,6 @@ export function registerBrowserViewIpc(
       const window = bridge.windowRegistry.getRecordById(windowId)?.window;
       if (!isElectronBrowserWindow(window) || window.isDestroyed()) return 1;
       return screen.getDisplayMatching(window.getBounds()).scaleFactor;
-    },
-    repaintGuest: (webContentsId) => {
-      const guest = electronWebContents.fromId(webContentsId);
-      if (guest !== undefined && !guest.isDestroyed()) guest.invalidate();
     },
     repaintWindow: (windowId) => {
       const window = bridge.windowRegistry.getRecordById(windowId)?.window;

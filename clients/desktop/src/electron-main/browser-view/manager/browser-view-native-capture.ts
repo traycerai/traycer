@@ -67,11 +67,8 @@ export interface BrowserViewNativeCaptureOptions {
     signal: AbortSignal,
   ) => Promise<boolean>;
   readonly devicePixelRatio: (entry: BrowserViewEntry) => number;
-  /** Asks Chromium to draw the guest, or its window, afresh. */
-  readonly repaint: {
-    readonly guest: (entry: BrowserViewEntry) => void;
-    readonly embedder: (entry: BrowserViewEntry) => void;
-  };
+  /** Asks Chromium to draw the guest's window afresh. */
+  readonly repaintWindow: (entry: BrowserViewEntry) => void;
   readonly now: () => number;
 }
 
@@ -146,20 +143,14 @@ export class BrowserViewNativeCapture {
         const drawn = this.options.drawHolds.hold(entry);
         const unthrottled = this.options.throttling.hold(entry);
         return {
+          ready: drawn.ready,
           release: () => {
             drawn.release();
             unthrottled.release();
           },
         };
       },
-      repaint: {
-        guest: () => {
-          if (!entry.webContents.isDestroyed()) {
-            this.options.repaint.guest(entry);
-          }
-        },
-        embedder: () => this.options.repaint.embedder(entry),
-      },
+      repaintWindow: () => this.options.repaintWindow(entry),
       drawSignal: this.options.drawSignal,
       devicePixelRatio: () => this.options.devicePixelRatio(entry),
       pageZoom: () =>
