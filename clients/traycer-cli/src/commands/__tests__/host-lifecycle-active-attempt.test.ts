@@ -9,7 +9,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   readHostTeardownProcesses,
   type HostTeardownProcess,
@@ -47,45 +55,52 @@ import {
 } from "../../store/paths";
 import { writeAttemptRecordForEnvironment } from "./attempt-record-test-support";
 
-const osHome = vi.hoisted(() => ({ current: "" }));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const state = vi.hoisted(() => ({
-  actuatorCalls: [] as string[],
-  idleProbe: vi.fn(),
-  trackPublishedExit: false,
-  publishedPid: 0,
-  publishedStartIdentity: null as string | null,
-  processExited: false,
-  publishedProcessChecks: [] as Array<{
-    readonly pid: number;
-    readonly startIdentity: string | null;
-  }>,
-  publishedProcessVerdicts: new Map<
-    string,
-    "current" | "dead" | "mismatch" | "indeterminate"
-  >(),
-  onUninstall: null as (() => void) | null,
-  receiptRenameError: null as Error | null,
-  hostStopHandshake: "none" as "none" | "emulate" | "rpc",
-  stopGateAuthorizations: 0,
-  hostRpcFailure: null as Error | null,
-  hostRpcCalls: [] as Array<{
-    readonly kind: "claim" | "preflight";
-    readonly method: string | null;
-    readonly capability: string;
-  }>,
-  afterTeardownProbe: null as (() => void) | null,
-  linuxTeardownSettled: vi.fn(
-    async (_label: unknown, _operation: unknown, _runner: unknown) => true,
-  ),
-  macosTeardownSettled: vi.fn(
-    async (_label: unknown, _operation: unknown, _runner: unknown) => true,
-  ),
-}));
+const state = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    actuatorCalls: [] as string[],
+    idleProbe: vi.fn(),
+    trackPublishedExit: false,
+    publishedPid: 0,
+    publishedStartIdentity: null as string | null,
+    processExited: false,
+    publishedProcessChecks: [] as Array<{
+      readonly pid: number;
+      readonly startIdentity: string | null;
+    }>,
+    publishedProcessVerdicts: new Map<
+      string,
+      "current" | "dead" | "mismatch" | "indeterminate"
+    >(),
+    onUninstall: null as (() => void) | null,
+    receiptRenameError: null as Error | null,
+    hostStopHandshake: "none" as "none" | "emulate" | "rpc",
+    stopGateAuthorizations: 0,
+    hostRpcFailure: null as Error | null,
+    hostRpcCalls: [] as Array<{
+      readonly kind: "claim" | "preflight";
+      readonly method: string | null;
+      readonly capability: string;
+    }>,
+    afterTeardownProbe: null as (() => void) | null,
+    linuxTeardownSettled: vi.fn(
+      async (_label: unknown, _operation: unknown, _runner: unknown) => true,
+    ),
+    macosTeardownSettled: vi.fn(
+      async (_label: unknown, _operation: unknown, _runner: unknown) => true,
+    ),
+  })),
+);
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -313,7 +328,6 @@ vi.mock("../../service/platforms/macos", async (importOriginal) => {
 });
 
 const ORIGINAL_PLATFORM = Object.getOwnPropertyDescriptor(process, "platform");
-let workHome: string;
 
 const INSTALLED_VERSION = "1.7.0";
 const ATTEMPT_ID = "teardown-active-attempt";
@@ -626,11 +640,15 @@ async function runFullHostRemove(): Promise<unknown> {
   })(fakeCtx());
 }
 
+aroundEach(commandTest.run);
+
 beforeEach(async () => {
-  workHome = mkdtempSync(join(tmpdir(), "traycer-host-lifecycle-attempt-"));
-  osHome.current = workHome;
-  vi.stubEnv("HOME", workHome);
-  vi.stubEnv("USERPROFILE", workHome);
+  osHome.current = mkdtempSync(
+    join(tmpdir(), "traycer-host-lifecycle-attempt-"),
+  );
+
+  vi.stubEnv("HOME", osHome.current);
+  vi.stubEnv("USERPROFILE", osHome.current);
   vi.resetModules();
   state.actuatorCalls = [];
   state.idleProbe.mockReset();
@@ -653,8 +671,12 @@ beforeEach(async () => {
   state.macosTeardownSettled.mockReset();
   state.macosTeardownSettled.mockResolvedValue(true);
   const { hostHomeDir: resolveHome } = await import("../../store/paths");
-  expect(resolveHome("production").startsWith(workHome)).toBe(true);
+  expect(resolveHome("production").startsWith(osHome.current)).toBe(true);
   rmSync(resolveHome("production"), { recursive: true, force: true });
+  await import("../host-stop");
+  await import("../host-uninstall");
+  await import("../service-install");
+  await import("../service-uninstall");
 });
 
 afterEach(() => {
@@ -663,8 +685,7 @@ afterEach(() => {
     Object.defineProperty(process, "platform", ORIGINAL_PLATFORM);
   }
   vi.unstubAllEnvs();
-  osHome.current = "";
-  rmSync(workHome, { recursive: true, force: true });
+  rmSync(osHome.current, { recursive: true, force: true });
 });
 
 describe("CLI lifecycle teardown while a durable update attempt is active", () => {

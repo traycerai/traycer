@@ -1,7 +1,15 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { CommandContext } from "../../runner/runner";
 import type { HostUpdateAttemptRecord } from "@traycer-clients/shared/host-update";
 
@@ -52,18 +60,25 @@ import type { HostUpdateAttemptRecord } from "@traycer-clients/shared/host-updat
 // guard instead: `service-start-foreground-admissible-park.test.ts`. Neither
 // test mocks `@traycer-clients/shared/host-update` - the real admission runs.
 
-const osHome = vi.hoisted(() => ({ current: "" }));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const mocks = vi.hoisted(() => ({
-  statusMock: vi.fn(),
-  startMock: vi.fn(),
-  startHostServiceWithAttemptMock: vi.fn(),
-  findLiveIncumbentHostMock: vi.fn(),
-}));
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    statusMock: vi.fn(),
+    startMock: vi.fn(),
+    startHostServiceWithAttemptMock: vi.fn(),
+    findLiveIncumbentHostMock: vi.fn(),
+  })),
+);
 
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
@@ -126,7 +141,6 @@ import { CLI_ERROR_CODES } from "../../runner/errors";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
-let workHome: string;
 
 const LIVE_INCUMBENT_HOST = {
   pid: 55_555,
@@ -257,14 +271,18 @@ function fakeCtx(): CommandContext {
   };
 }
 
+aroundEach(commandTest.run);
+
 beforeEach(async () => {
-  workHome = mkdtempSync(join(tmpdir(), "traycer-service-start-fg-test-"));
-  osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  osHome.current = mkdtempSync(
+    join(tmpdir(), "traycer-service-start-fg-test-"),
+  );
+
+  process.env.HOME = osHome.current;
+  process.env.USERPROFILE = osHome.current;
   vi.resetModules();
   const { hostHomeDir } = await import("../../store/paths");
-  expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
+  expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
   // Every test starts clean: no supervisor/attempt record survives from a
   // prior test's fixture under this resolved home.
   rmSync(hostHomeDir("production"), { recursive: true, force: true });
@@ -276,6 +294,7 @@ beforeEach(async () => {
   mocks.startHostServiceWithAttemptMock.mockResolvedValue({ kind: "started" });
   mocks.findLiveIncumbentHostMock.mockReset();
   mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);
+  await import("../service-start");
 });
 
 afterEach(() => {
@@ -289,7 +308,7 @@ afterEach(() => {
   } else {
     process.env.USERPROFILE = ORIGINAL_USERPROFILE;
   }
-  rmSync(workHome, { recursive: true, force: true });
+  rmSync(osHome.current, { recursive: true, force: true });
 });
 
 describe("buildServiceStartCommand - refusal over a foreground run", () => {

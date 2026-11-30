@@ -1,7 +1,15 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { CommandContext } from "../../runner/runner";
 import type { ServiceInstallArgs } from "../service-install";
 import { writeInstalledHostFixture } from "./service-install-host-fixture";
@@ -58,17 +66,24 @@ import { writeInstalledHostFixture } from "./service-install-host-fixture";
 // `../../host/foreground-host-run.ts` itself is never mocked - the refusal
 // this suite is proving RED will live there.
 
-const osHome = vi.hoisted(() => ({ current: "" }));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const mocks = vi.hoisted(() => ({
-  installMock: vi.fn(),
-  hostStartAdoptionLabelMock: vi.fn(),
-  findLiveIncumbentHostMock: vi.fn(),
-}));
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    installMock: vi.fn(),
+    hostStartAdoptionLabelMock: vi.fn(),
+    findLiveIncumbentHostMock: vi.fn(),
+  })),
+);
 
 // `createServiceController`/`resolveServiceCliInvocation` etc. must be
 // mocked: the real controller does filesystem I/O against the operator's
@@ -152,7 +167,6 @@ import { CLI_ERROR_CODES } from "../../runner/errors";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
-let workHome: string;
 
 const LIVE_INCUMBENT_HOST = {
   pid: 55_555,
@@ -164,7 +178,7 @@ const LIVE_INCUMBENT_HOST = {
  * `.host-start-adoption.json` under the host home (`host-start-adoption.ts`'s
  * `HOST_START_ADOPTION_FILENAME`). A refused request must never publish it. */
 function hostStartAdoptionFilePath(): string {
-  return join(workHome, ".traycer", "host", ".host-start-adoption.json");
+  return join(osHome.current, ".traycer", "host", ".host-start-adoption.json");
 }
 
 /** A REAL live foreground run: this test process's own pid and identity. */
@@ -260,16 +274,18 @@ function fakeCtx(): CommandContext {
   };
 }
 
+aroundEach(commandTest.run);
+
 beforeEach(async () => {
-  workHome = mkdtempSync(
+  osHome.current = mkdtempSync(
     join(tmpdir(), "traycer-service-install-plain-fg-test-"),
   );
-  osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+
+  process.env.HOME = osHome.current;
+  process.env.USERPROFILE = osHome.current;
   vi.resetModules();
   const { hostHomeDir } = await import("../../store/paths");
-  expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
+  expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
   rmSync(hostHomeDir("production"), { recursive: true, force: true });
   // The registration starts the installed host, so the command refuses
   // without a real install record and executable (`service-install-missing-host.test.ts`).
@@ -284,6 +300,7 @@ beforeEach(async () => {
   );
   mocks.findLiveIncumbentHostMock.mockReset();
   mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);
+  await import("../service-install");
 });
 
 afterEach(() => {
@@ -297,7 +314,7 @@ afterEach(() => {
   } else {
     process.env.USERPROFILE = ORIGINAL_USERPROFILE;
   }
-  rmSync(workHome, { recursive: true, force: true });
+  rmSync(osHome.current, { recursive: true, force: true });
 });
 
 describe("buildServiceInstallCommand - plain install (no --takeover) over a foreground run", () => {

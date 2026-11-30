@@ -13,7 +13,15 @@ import type { PathLike } from "node:fs";
 import { tmpdir, uptime } from "node:os";
 import { Readable } from "node:stream";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { powershellSingleQuoted } from "@traycer-clients/shared/platform/powershell-quote";
 import { ACTIVITY_PROBE_TIMEOUT_MS } from "@traycer-clients/shared/host-client/host-activity-probe";
 import { WINDOWS_START_IDENTITY_TIMEOUT_MS } from "@traycer-clients/shared/host-lock/process-identity";
@@ -35,7 +43,6 @@ import {
   createFeedSigningKey,
   feedPayload,
   signFeedPayload,
-  type FeedSigningKey,
 } from "../../registry/__tests__/signed-feed-test-helpers";
 
 const foreignIdentityBudgetMs =
@@ -54,44 +61,57 @@ const sampleBudgetMs = ACTIVITY_PROBE_TIMEOUT_MS + 2 * foreignIdentityBudgetMs;
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
 // Keep the environment mutation below, but redirect `homedir()` too.
-const osHome = vi.hoisted(() => ({ current: "" }));
-const configState = vi.hoisted(() => ({
-  environment: "dev",
-  hostTrustedPubkeys: [] as readonly string[],
-}));
-const windowsHandoff = vi.hoisted(() => ({
-  serviceStartCalls: 0,
-  hostRunning: false,
-  serviceCalls: [] as string[],
-  readinessPort: null as number | null,
-  currentProcess: true,
-  waitingForDemand: false,
-  evidenceUnreadable: false,
-  gonePids: [] as number[],
-  transientSuccessorPidFile: null as string | null,
-  recoveryVetoes: 0,
-  delayAtRecoveryEdge: false,
-  monotonicOffsetMs: 0,
-  sampleClockMs: null as number | null,
-  lastSampleRemainingMs: null as number | null,
-  identityChecks: 0,
-  identityCheckMs: 0,
-}));
-const publicStart = vi.hoisted(() => ({
-  enabled: false,
-  statusResponses: [] as Array<import("../../service").ServiceStatus>,
-  credentialProvisionMock: vi.fn(),
-}));
-const fsMocks = vi.hoisted(() => ({
-  failHelperPreparation: false,
-  failManifestRenameTarget: null as string | null,
-  failBinaryRenameTarget: null as string | null,
-  binaryPublicationTarget: null as string | null,
-  binaryPublicationAttempts: 0,
-  advanceBootClockAfterBinaryPublicationMs: null as number | null,
-  feedVersion: "1.5.1",
-  feedSha256: "0".repeat(64),
-}));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
+const configState = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    environment: "dev",
+    hostTrustedPubkeys: [] as readonly string[],
+  })),
+);
+const windowsHandoff = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    serviceStartCalls: 0,
+    hostRunning: false,
+    serviceCalls: [] as string[],
+    readinessPort: null as number | null,
+    currentProcess: true,
+    waitingForDemand: false,
+    evidenceUnreadable: false,
+    gonePids: [] as number[],
+    transientSuccessorPidFile: null as string | null,
+    recoveryVetoes: 0,
+    delayAtRecoveryEdge: false,
+    monotonicOffsetMs: 0,
+    sampleClockMs: null as number | null,
+    lastSampleRemainingMs: null as number | null,
+    identityChecks: 0,
+    identityCheckMs: 0,
+  })),
+);
+const publicStart = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    enabled: false,
+    statusResponses: [] as Array<import("../../service").ServiceStatus>,
+    credentialProvisionMock: vi.fn(),
+  })),
+);
+const fsMocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    failHelperPreparation: false,
+    failManifestRenameTarget: null as string | null,
+    failBinaryRenameTarget: null as string | null,
+    binaryPublicationTarget: null as string | null,
+    binaryPublicationAttempts: 0,
+    advanceBootClockAfterBinaryPublicationMs: null as number | null,
+    feedVersion: "1.5.1",
+    feedSha256: "0".repeat(64),
+  })),
+);
 vi.mock("../../store/paths", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../store/paths")>();
   return {
@@ -389,18 +409,21 @@ vi.mock("../../registry/cli-versions", async (importOriginal) => {
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
 
-let workHome: string;
-let signingKey: FeedSigningKey;
-let previousTrustedKeys: readonly string[];
-let previousEnvironment: string;
-let readinessServer: Server | null = null;
+const finalization = commandTest.fixture(() => ({
+  signingKey: createFeedSigningKey(),
+  previousTrustedKeys: [] as readonly string[],
+  previousEnvironment: "",
+  readinessServer: null as Server | null,
+}));
 const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
 
+aroundEach(commandTest.run);
+
 beforeEach(async () => {
-  workHome = mkdtempSync(join(tmpdir(), "traycer-host-restart-test-"));
-  osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  osHome.current = mkdtempSync(join(tmpdir(), "traycer-host-restart-test-"));
+
+  process.env.HOME = osHome.current;
+  process.env.USERPROFILE = osHome.current;
   // The `store/paths` module captures `homedir()` once at module
   // load - drop the module cache so each test sees its own tmp HOME.
   vi.resetModules();
@@ -434,19 +457,20 @@ beforeEach(async () => {
     kind: "active",
     minted: false,
   });
-  signingKey = createFeedSigningKey();
-  previousTrustedKeys = config.hostTrustedPubkeys;
-  previousEnvironment = config.environment;
-  config.hostTrustedPubkeys = [signingKey.publicKeyText];
+  finalization.previousTrustedKeys = config.hostTrustedPubkeys;
+  finalization.previousEnvironment = config.environment;
+  config.hostTrustedPubkeys = [finalization.signingKey.publicKeyText];
   config.environment = "production";
   // The fixture rewires this module's Windows task readers below. Load it
   // before the test body so a cold transform cannot overlap the next case.
   await import("../host-restart");
+  await import("../cli-finalize-upgrade");
+  await import("../service-start");
 });
 
 afterEach(async () => {
-  const server = readinessServer;
-  readinessServer = null;
+  const server = finalization.readinessServer;
+  finalization.readinessServer = null;
   try {
     if (server?.listening === true) {
       server.closeAllConnections();
@@ -455,8 +479,8 @@ afterEach(async () => {
       });
     }
   } finally {
-    config.hostTrustedPubkeys = previousTrustedKeys;
-    config.environment = previousEnvironment;
+    config.hostTrustedPubkeys = finalization.previousTrustedKeys;
+    config.environment = finalization.previousEnvironment;
     if (originalPlatform !== undefined) {
       Object.defineProperty(process, "platform", originalPlatform);
     }
@@ -470,8 +494,7 @@ afterEach(async () => {
     } else {
       process.env.USERPROFILE = ORIGINAL_USERPROFILE;
     }
-    osHome.current = "";
-    rmSync(workHome, { recursive: true, force: true });
+    rmSync(osHome.current, { recursive: true, force: true });
   }
 });
 
@@ -552,7 +575,7 @@ function writeManifest(opts: {
   readonly version: string;
   readonly windowsEvidence?: "signed-feed-v1";
 }): string {
-  const cliDir = join(workHome, ".traycer", "cli");
+  const cliDir = join(osHome.current, ".traycer", "cli");
   mkdirSync(cliDir, { recursive: true, mode: 0o700 });
   const manifestPath = join(cliDir, "manifest.json");
   writeFileSync(
@@ -601,7 +624,7 @@ async function signedCliEvidence(
     sha256,
     signatureUrl: `https://example.test/cli/${version}/win32-x64.minisig`,
     signatureAlgorithm: "minisign",
-    publicKeyId: signingKey.keyId,
+    publicKeyId: finalization.signingKey.keyId,
   };
   return signFeedPayload(
     JSON.stringify(
@@ -621,7 +644,7 @@ async function signedCliEvidence(
         ],
       }),
     ),
-    signingKey,
+    finalization.signingKey,
   );
 }
 
@@ -789,7 +812,7 @@ function testActuators(
 }
 
 function writtenReceiptPath(): string {
-  const dir = join(workHome, ".traycer", "cli");
+  const dir = join(osHome.current, ".traycer", "cli");
   const receipt = readdirSync(dir).find((name) =>
     /^post-finalize\.[a-f0-9-]{36}\.json$/u.test(name),
   );
@@ -799,7 +822,7 @@ function writtenReceiptPath(): string {
 
 describe("restartWithPendingCliUpgradeFinalize", () => {
   it("refuses an unsupported boot-task downgrade before stopping the host", async () => {
-    const binDir = join(workHome, "bin");
+    const binDir = join(osHome.current, "bin");
     mkdirSync(binDir, { recursive: true });
     const liveBinaryPath = join(binDir, "traycer.exe");
     const stagedBinaryPath = join(binDir, "traycer-1.5.1.exe");
@@ -866,7 +889,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
 
   it("retries unavailable Task Scheduler twice before stop for a newer signed staged release and digest-bound installed image", async () => {
     Object.defineProperty(process, "platform", { value: "win32" });
-    const binDir = join(workHome, "scheduler-unavailable-bin");
+    const binDir = join(osHome.current, "scheduler-unavailable-bin");
     mkdirSync(binDir, { recursive: true });
     const liveBinaryPath = join(binDir, "traycer.exe");
     const stagedBinaryPath = join(binDir, "traycer-1.5.1.exe");
@@ -948,7 +971,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
     const { captureWindowsCliFixture } =
       await import("../../__tests__/support/windows-cli-entry-image");
     captureWindowsCliFixture(process.execPath);
-    const binDir = join(workHome, "guarded-bin");
+    const binDir = join(osHome.current, "guarded-bin");
     mkdirSync(binDir, { recursive: true });
     const liveBinaryPath = join(binDir, "traycer.exe");
     const stagedBinaryPath = join(binDir, "traycer-1.5.1.exe");
@@ -1062,7 +1085,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
   });
 
   async function useReadinessServer(server: Server): Promise<void> {
-    readinessServer = server;
+    finalization.readinessServer = server;
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(0, "127.0.0.1", resolve);
@@ -1232,7 +1255,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       });
       try {
         const outcome = await buildCliFinalizeUpgradeCommand({
-          expectedStagedPath: join(workHome, "pending.exe"),
+          expectedStagedPath: join(osHome.current, "pending.exe"),
           windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd",
         })(finalizeContext());
         expect(outcome.data).toEqual({
@@ -1277,8 +1300,8 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       const now = Math.floor(uptime() * 1000);
       const admissionDeadline = now + 90_000;
 
-      const liveBinaryPath = join(workHome, "live.exe");
-      const stagedBinaryPath = join(workHome, "pending.exe");
+      const liveBinaryPath = join(osHome.current, "live.exe");
+      const stagedBinaryPath = join(osHome.current, "pending.exe");
       const liveBytes = peImage(Buffer.from("installed CLI"));
       const stagedBytes = peImage(
         Buffer.concat([
@@ -1429,7 +1452,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
           : null;
       try {
         const outcome = await buildCliFinalizeUpgradeCommand({
-          expectedStagedPath: join(workHome, "pending.exe"),
+          expectedStagedPath: join(osHome.current, "pending.exe"),
           windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd",
         })(finalizeContext());
         const observation = {
@@ -1460,7 +1483,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
             data: outcome.data,
           });
           const receipt = await exerciseWindowsRecoveryReceipt({
-            home: workHome,
+            home: osHome.current,
             powerShell: windowsReceiptTestPowerShell,
             waitForExitMargin: true,
             expectedExitMarginMs: sampleBudgetMs + DRAIN_WATCHDOG_MS,
@@ -1492,8 +1515,8 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       const { writeStopIntent } = await import("../../host/stop-intent");
       const intent = await writeStopIntent("production", "restart");
       if (intent === null) throw new Error("Missing restart intent");
-      const liveBinaryPath = join(workHome, "live.exe");
-      const stagedBinaryPath = join(workHome, "pending.exe");
+      const liveBinaryPath = join(osHome.current, "live.exe");
+      const stagedBinaryPath = join(osHome.current, "pending.exe");
       const liveBytes = peImage(Buffer.from("installed CLI"));
       const stagedBytes = peImage(Buffer.from("staged CLI"));
       writeFileSync(liveBinaryPath, liveBytes);
@@ -1586,7 +1609,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
         await import("../../__tests__/support/windows-cli-entry-image");
       const runnerPath = process.execPath;
       captureWindowsCliFixture(runnerPath);
-      const binDir = join(workHome, "legacy-helper-bin");
+      const binDir = join(osHome.current, "legacy-helper-bin");
       mkdirSync(binDir, { recursive: true });
       const liveBinaryPath = join(binDir, "traycer.exe");
       const stagedBinaryPath = join(binDir, "traycer-1.5.1.exe");
@@ -1742,8 +1765,8 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
             });
             return;
           }
-          expect(finalize.human).not.toContain(workHome);
-          expect(JSON.stringify(finalize.data)).not.toContain(workHome);
+          expect(finalize.human).not.toContain(osHome.current);
+          expect(JSON.stringify(finalize.data)).not.toContain(osHome.current);
           expect(readFileSync(liveBinaryPath)).toEqual(liveBytes);
           expect(readFileSync(stagedBinaryPath)).toEqual(stagedBytes);
           expect(JSON.parse(readFileSync(manifestPath, "utf8"))).toMatchObject({
@@ -1758,9 +1781,9 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
   );
 
   it("stops, finalises the staged binary, then starts (lifecycle order matters)", async () => {
-    const liveBinaryPath = join(workHome, "bin", "traycer");
-    const stagedBinaryPath = join(workHome, "bin", "traycer-1.5.0");
-    mkdirSync(join(workHome, "bin"), { recursive: true });
+    const liveBinaryPath = join(osHome.current, "bin", "traycer");
+    const stagedBinaryPath = join(osHome.current, "bin", "traycer-1.5.0");
+    mkdirSync(join(osHome.current, "bin"), { recursive: true });
     writeFileSync(liveBinaryPath, "live-bytes");
     writeFileSync(stagedBinaryPath, "staged-bytes-1.5.0");
     const manifestPath = writeManifest({
@@ -1799,9 +1822,9 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
   });
 
   it("records a swapped marker when the binary moves but the manifest update fails", async () => {
-    const liveBinaryPath = join(workHome, "bin", "traycer");
-    const stagedBinaryPath = join(workHome, "bin", "traycer-1.5.0");
-    mkdirSync(join(workHome, "bin"), { recursive: true });
+    const liveBinaryPath = join(osHome.current, "bin", "traycer");
+    const stagedBinaryPath = join(osHome.current, "bin", "traycer-1.5.0");
+    mkdirSync(join(osHome.current, "bin"), { recursive: true });
     writeFileSync(liveBinaryPath, "live-bytes");
     writeFileSync(stagedBinaryPath, "staged-bytes-1.5.0");
     const manifestPath = writeManifest({
@@ -1873,7 +1896,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
   });
 
   it("returns no-pending and still cycles the service when no upgrade is staged", async () => {
-    const cliDir = join(workHome, ".traycer", "cli");
+    const cliDir = join(osHome.current, ".traycer", "cli");
     mkdirSync(cliDir, { recursive: true, mode: 0o700 });
     writeFileSync(
       join(cliDir, "manifest.json"),
@@ -1881,7 +1904,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
         {
           version: "1.5.0",
           installedAt: "2026-05-01T00:00:00Z",
-          binaryPath: join(workHome, "bin", "traycer"),
+          binaryPath: join(osHome.current, "bin", "traycer"),
           source: "manual",
           pendingUpgrade: null,
         },
@@ -1964,16 +1987,16 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
   async function runWindowsStillLocked(sentinel: HelperSentinel) {
     const { captureWindowsCliFixture } =
       await import("../../__tests__/support/windows-cli-entry-image");
-    const runnerPath = join(workHome, "runner.exe");
+    const runnerPath = join(osHome.current, "runner.exe");
     const runnerBytes = "original packaged runner";
     writeFileSync(runnerPath, runnerBytes);
     captureWindowsCliFixture(runnerPath);
     const runnerDigest = createHash("sha256").update(runnerBytes).digest("hex");
-    const lockedDir = join(workHome, "locked-bin");
+    const lockedDir = join(osHome.current, "locked-bin");
     mkdirSync(lockedDir, { recursive: true });
     const liveBinaryPath = join(lockedDir, "traycer.exe");
     writeFileSync(liveBinaryPath, "live-bytes");
-    const stagingDir = join(workHome, "staging");
+    const stagingDir = join(osHome.current, "staging");
     mkdirSync(stagingDir, { recursive: true });
     const stagedBinaryPath = join(stagingDir, "traycer-1.5.0.exe");
     const stagedBytes = Buffer.from("staged-bytes-1.5.0");
@@ -2276,11 +2299,11 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
     if (process.platform === "win32") return;
     if (typeof process.getuid === "function" && process.getuid() === 0) return;
 
-    const lockedDir = join(workHome, "ro-bin");
+    const lockedDir = join(osHome.current, "ro-bin");
     mkdirSync(lockedDir, { recursive: true });
     const liveBinaryPath = join(lockedDir, "traycer");
     writeFileSync(liveBinaryPath, "live-bytes");
-    const stagingDir = join(workHome, "staging-posix");
+    const stagingDir = join(osHome.current, "staging-posix");
     mkdirSync(stagingDir, { recursive: true });
     const stagedBinaryPath = join(stagingDir, "traycer-1.5.0");
     writeFileSync(stagedBinaryPath, "staged-bytes-1.5.0");
@@ -2306,7 +2329,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       expect(calls.calls).toEqual(["stopForRestart", "relaunchAfterRestart"]);
       const reread = JSON.parse(
         readFileSync(
-          join(workHome, ".traycer", "cli", "manifest.json"),
+          join(osHome.current, ".traycer", "cli", "manifest.json"),
           "utf8",
         ),
       );
@@ -2322,9 +2345,9 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
     // The marker file is on disk; this restart cycle reads it,
     // clears pendingUpgrade in the manifest, then proceeds with the
     // standard stop/start cycle.
-    const liveBinaryPath = join(workHome, "bin", "traycer");
-    const stagedBinaryPath = join(workHome, "bin", "traycer-1.5.0");
-    mkdirSync(join(workHome, "bin"), { recursive: true });
+    const liveBinaryPath = join(osHome.current, "bin", "traycer");
+    const stagedBinaryPath = join(osHome.current, "bin", "traycer-1.5.0");
+    mkdirSync(join(osHome.current, "bin"), { recursive: true });
     // The helper already moved staged → live, so only the live file
     // exists. We mirror that here.
     writeFileSync(liveBinaryPath, "staged-bytes-1.5.0");
@@ -2334,7 +2357,12 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       version: "1.5.0",
     });
     // Marker written by a prior helper run.
-    const markerPath = join(workHome, ".traycer", "cli", "post-finalize.json");
+    const markerPath = join(
+      osHome.current,
+      ".traycer",
+      "cli",
+      "post-finalize.json",
+    );
     writeFileSync(
       markerPath,
       JSON.stringify(
@@ -2381,11 +2409,11 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
     if (process.platform === "win32") return;
     if (typeof process.getuid === "function" && process.getuid() === 0) return;
 
-    const lockedDir = join(workHome, "ro-bin");
+    const lockedDir = join(osHome.current, "ro-bin");
     mkdirSync(lockedDir, { recursive: true });
     const liveBinaryPath = join(lockedDir, "traycer");
     writeFileSync(liveBinaryPath, "live-bytes");
-    const stagingDir = join(workHome, "staging-failed");
+    const stagingDir = join(osHome.current, "staging-failed");
     mkdirSync(stagingDir, { recursive: true });
     const stagedBinaryPath = join(stagingDir, "traycer-1.5.0");
     writeFileSync(stagedBinaryPath, "staged-bytes-1.5.0");
@@ -2394,7 +2422,12 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       stagedBinaryPath,
       version: "1.5.0",
     });
-    const markerPath = join(workHome, ".traycer", "cli", "post-finalize.json");
+    const markerPath = join(
+      osHome.current,
+      ".traycer",
+      "cli",
+      "post-finalize.json",
+    );
     writeFileSync(
       markerPath,
       JSON.stringify({

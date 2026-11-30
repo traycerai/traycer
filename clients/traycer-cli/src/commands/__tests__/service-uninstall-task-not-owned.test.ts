@@ -1,7 +1,15 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { CommandContext } from "../../runner/runner";
 import type { WindowsTaskOwnershipProbe } from "../../service/platforms/windows-task-gate";
 
@@ -13,25 +21,32 @@ import type { WindowsTaskOwnershipProbe } from "../../service/platforms/windows-
 // Harness: the hoisted-home + mocked-controller shape of
 // `service-uninstall-foreground.test.ts`.
 
-const osHome = vi.hoisted(() => ({ current: "" }));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const state = vi.hoisted(() => ({
-  ownership: { kind: "absent" } as
-    | { kind: "absent" }
-    | { kind: "caller"; xml: string }
-    | {
-        kind: "not-owned";
-        reason: "other-owner" | "unconfirmed";
-        probe: WindowsTaskOwnershipProbe;
-        detail: string;
-      },
-  uninstall: vi.fn(),
-  stop: vi.fn(),
-}));
+const state = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    ownership: { kind: "absent" } as
+      | { kind: "absent" }
+      | { kind: "caller"; xml: string }
+      | {
+          kind: "not-owned";
+          reason: "other-owner" | "unconfirmed";
+          probe: WindowsTaskOwnershipProbe;
+          detail: string;
+        },
+    uninstall: vi.fn(),
+    stop: vi.fn(),
+  })),
+);
 
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
@@ -85,7 +100,6 @@ vi.mock("../../store/cli-lock", async (importOriginal) => {
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
 const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
-let workHome: string;
 
 function fakeCtx(): CommandContext {
   return {
@@ -114,11 +128,15 @@ function fakeCtx(): CommandContext {
   };
 }
 
+aroundEach(commandTest.run);
+
 beforeEach(async () => {
-  workHome = mkdtempSync(join(tmpdir(), "traycer-service-uninstall-owner-"));
-  osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  osHome.current = mkdtempSync(
+    join(tmpdir(), "traycer-service-uninstall-owner-"),
+  );
+
+  process.env.HOME = osHome.current;
+  process.env.USERPROFILE = osHome.current;
   Object.defineProperty(process, "platform", { value: "win32" });
   vi.resetModules();
   state.ownership = { kind: "absent" };
@@ -126,6 +144,7 @@ beforeEach(async () => {
   state.uninstall.mockResolvedValue(undefined);
   state.stop.mockReset();
   state.stop.mockResolvedValue(undefined);
+  await import("../service-uninstall");
 });
 
 afterEach(() => {
@@ -136,7 +155,7 @@ afterEach(() => {
   else process.env.HOME = ORIGINAL_HOME;
   if (ORIGINAL_USERPROFILE === undefined) delete process.env.USERPROFILE;
   else process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  rmSync(workHome, { recursive: true, force: true });
+  rmSync(osHome.current, { recursive: true, force: true });
 });
 
 describe("host service uninstall over a task another Windows user owns", () => {

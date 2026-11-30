@@ -9,7 +9,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 // Codex P1 #2 (fixed on top of the CLI-014 EXDEV work): `host restart`
 // stops the service, calls `finalizePendingCliUpgrade`, and only
@@ -27,12 +35,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // observe the rendered `human` string - `humanForRestart` isn't exported,
 // so going through the command is the only way to see its output.
 
-const mocks = vi.hoisted(() => ({
-  controllerCalls: [] as string[],
-  failRenameOnceFor: null as { src: string; dest: string } | null,
-  corruptCopyDestSuffix: null as string | null,
-  corruptContent: "corrupted-bytes-not-matching-anything",
-}));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    controllerCalls: [] as string[],
+    failRenameOnceFor: null as { src: string; dest: string } | null,
+    corruptCopyDestSuffix: null as string | null,
+    corruptContent: "corrupted-bytes-not-matching-anything",
+  })),
+);
 
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
@@ -118,7 +133,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
-const osHome = vi.hoisted(() => ({ current: "" }));
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
@@ -128,7 +143,6 @@ import type { CommandContext } from "../../runner/runner";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
-let workHome: string;
 
 function fakeCtx(): CommandContext {
   return {
@@ -162,7 +176,7 @@ function writeManifest(opts: {
   readonly stagedBinaryPath: string;
   readonly version: string;
 }): string {
-  const cliDir = join(workHome, ".traycer", "cli");
+  const cliDir = join(osHome.current, ".traycer", "cli");
   mkdirSync(cliDir, { recursive: true, mode: 0o700 });
   const manifestPath = join(cliDir, "manifest.json");
   writeFileSync(
@@ -188,23 +202,26 @@ function writeManifest(opts: {
   return manifestPath;
 }
 
+aroundEach(commandTest.run);
+
 describe("host restart survives a CLI upgrade publication failure (Codex P1 #2)", () => {
   beforeEach(async () => {
-    workHome = mkdtempSync(
+    osHome.current = mkdtempSync(
       join(tmpdir(), "traycer-host-restart-publish-failed-test-"),
     );
-    osHome.current = workHome;
-    process.env.HOME = workHome;
-    process.env.USERPROFILE = workHome;
+
+    process.env.HOME = osHome.current;
+    process.env.USERPROFILE = osHome.current;
     vi.resetModules();
     // HOME-safety guard: prove the redirect actually took before any test
     // can touch a real path under it.
     const { hostHomeDir } = await import("../../store/paths");
-    expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
+    expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
     mocks.controllerCalls = [];
     mocks.failRenameOnceFor = null;
     mocks.corruptCopyDestSuffix = null;
     mocks.corruptContent = "corrupted-bytes-not-matching-anything";
+    await import("../host-restart");
   });
 
   afterEach(() => {
@@ -218,16 +235,16 @@ describe("host restart survives a CLI upgrade publication failure (Codex P1 #2)"
     } else {
       process.env.USERPROFILE = ORIGINAL_USERPROFILE;
     }
-    rmSync(workHome, { recursive: true, force: true });
+    rmSync(osHome.current, { recursive: true, force: true });
     vi.restoreAllMocks();
   });
 
   it("relaunches the service, does not throw, and the human output names the publication failure, even when the CLI swap could not be published", async () => {
-    const liveBinaryPath = join(workHome, "bin", "traycer");
-    mkdirSync(join(workHome, "bin"), { recursive: true });
+    const liveBinaryPath = join(osHome.current, "bin", "traycer");
+    mkdirSync(join(osHome.current, "bin"), { recursive: true });
     writeFileSync(liveBinaryPath, "original-live-bytes");
 
-    const stagingDir = join(workHome, "staging");
+    const stagingDir = join(osHome.current, "staging");
     mkdirSync(stagingDir, { recursive: true });
     const stagedBinaryPath = join(stagingDir, "traycer-1.5.0");
     writeFileSync(stagedBinaryPath, "staged-new-bytes-1.5.0");

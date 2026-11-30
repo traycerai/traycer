@@ -9,7 +9,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 // `cli finalize-upgrade`'s command-level wiring (Host Update Layer
 // Redesign Tech Plan, "Windows CLI-finalize helper"): the swap +
@@ -19,28 +27,35 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // timeout it writes NO marker, deferring to the existing
 // `pendingUpgrade` for the next `host restart`.
 
-const mocks = vi.hoisted(() => ({
-  finalizeResult: { status: "no-pending" } as Record<string, unknown>,
-  controllerCalls: [] as string[],
-  serviceStartThrows: null as Error | null,
-  lockCalls: [] as Array<{ reason: string; waitMs: number }>,
-  lockThrows: null as Error | null,
-  // Cross-mock ordering timeline for the Finding 6 orchestration test
-  // (ticket-2 review round 1) - a SHARED array all three boundary mocks
-  // below push into, so a single assertion can pin their relative order
-  // (lock span must fully enclose finalize+start) instead of only each
-  // mock's own call count.
-  callOrder: [] as string[],
-  // When set, the stub's start crosses the REAL service spawn edge, which is
-  // what publishes the adoption proof - so the proof's origin becomes
-  // observable in `publishedOrigins`. Off by default: every other case pins
-  // command-level wiring and never publishes.
-  crossSpawnEdge: false,
-  publishedOrigins: [] as string[],
-  credentialProvisionMock: vi.fn(),
-  workerInput: null as string | null,
-  observeWorkerMutation: null as (() => Promise<void>) | null,
-}));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    finalizeResult: { status: "no-pending" } as Record<string, unknown>,
+    controllerCalls: [] as string[],
+    serviceStartThrows: null as Error | null,
+    lockCalls: [] as Array<{ reason: string; waitMs: number }>,
+    lockThrows: null as Error | null,
+    // Cross-mock ordering timeline for the Finding 6 orchestration test
+    // (ticket-2 review round 1) - a SHARED array all three boundary mocks
+    // below push into, so a single assertion can pin their relative order
+    // (lock span must fully enclose finalize+start) instead of only each
+    // mock's own call count.
+    callOrder: [] as string[],
+    // When set, the stub's start crosses the REAL service spawn edge, which is
+    // what publishes the adoption proof - so the proof's origin becomes
+    // observable in `publishedOrigins`. Off by default: every other case pins
+    // command-level wiring and never publishes.
+    crossSpawnEdge: false,
+    publishedOrigins: [] as string[],
+    credentialProvisionMock: vi.fn(),
+    workerInput: null as string | null,
+    observeWorkerMutation: null as (() => Promise<void>) | null,
+  })),
+);
 
 vi.mock("node:readline", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:readline")>();
@@ -167,7 +182,7 @@ import type { CommandContext } from "../../runner/runner";
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
 // Keep the environment mutation below, but redirect `homedir()` too.
-const osHome = vi.hoisted(() => ({ current: "" }));
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
@@ -175,7 +190,6 @@ vi.mock("node:os", async (importOriginal) => {
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
-let workHome: string;
 
 function fakeCtx(): CommandContext {
   return {
@@ -204,14 +218,16 @@ function fakeCtx(): CommandContext {
   };
 }
 
+aroundEach(commandTest.run);
+
 describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
-  beforeEach(() => {
-    workHome = mkdtempSync(
+  beforeEach(async () => {
+    osHome.current = mkdtempSync(
       join(tmpdir(), "traycer-cli-finalize-upgrade-test-"),
     );
-    osHome.current = workHome;
-    process.env.HOME = workHome;
-    process.env.USERPROFILE = workHome;
+
+    process.env.HOME = osHome.current;
+    process.env.USERPROFILE = osHome.current;
     // `store/paths` captures `homedir()` once at module load - drop the
     // module cache so each test's dynamic import sees its own tmp HOME.
     vi.resetModules();
@@ -226,6 +242,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
     mocks.crossSpawnEdge = false;
     mocks.publishedOrigins = [];
     mocks.credentialProvisionMock.mockReset().mockResolvedValue(null);
+    await import("../cli-finalize-upgrade");
   });
 
   afterEach(() => {
@@ -240,11 +257,11 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
     } else {
       process.env.USERPROFILE = ORIGINAL_USERPROFILE;
     }
-    rmSync(workHome, { recursive: true, force: true });
+    rmSync(osHome.current, { recursive: true, force: true });
   });
 
   function markerPath(): string {
-    const dir = join(workHome, ".traycer", "cli");
+    const dir = join(osHome.current, ".traycer", "cli");
     const receipt = existsSync(dir)
       ? readdirSync(dir).find((name) =>
           /^post-finalize\.[a-f0-9-]{36}\.json$/u.test(name),
@@ -349,7 +366,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
         await import("../cli-finalize-upgrade");
       const command = buildCliFinalizeUpgradeCommand(
         flag === "path"
-          ? { expectedStagedPath: join(workHome, "staged.exe") }
+          ? { expectedStagedPath: join(osHome.current, "staged.exe") }
           : { windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd" },
       );
 
@@ -720,21 +737,21 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
         const { buildCliFinalizeUpgradeCommand } =
           await import("../cli-finalize-upgrade");
         const detached = buildCliFinalizeUpgradeCommand({
-          expectedStagedPath: join(workHome, "staged.exe"),
+          expectedStagedPath: join(osHome.current, "staged.exe"),
           windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd",
         });
         if (lock === "refused")
           mocks.lockThrows = cliError({
             code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
-            message: `fixture lock held at ${workHome}`,
-            details: { lockPath: workHome },
+            message: `fixture lock held at ${osHome.current}`,
+            details: { lockPath: osHome.current },
             exitCode: 75,
           });
         mocks.finalizeResult = {
           status: "finalised",
           previousVersion: "1.4.0",
           version: "1.5.0",
-          binaryPath: join(workHome, "traycer.exe"),
+          binaryPath: join(osHome.current, "traycer.exe"),
         };
         await writeHostInstallRecord("production", {
           version: "1.4.0",
@@ -743,13 +760,16 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
           arch: "x64",
           installId: "restoration-recovery-fixture",
           installedAt: "2026-05-01T00:00:00Z",
-          source: { kind: "local-file", value: join(workHome, "host.exe") },
+          source: {
+            kind: "local-file",
+            value: join(osHome.current, "host.exe"),
+          },
           archiveSha256: null,
           executableSha256: null,
           signatureVerifiedAt: "2026-05-01T00:00:00Z",
           signatureKeyId: "fixture-key",
           sizeBytes: 10,
-          executablePath: join(workHome, "host.exe"),
+          executablePath: join(osHome.current, "host.exe"),
         });
         const { uptime } = await import("node:os");
         const incumbent = Buffer.from(
@@ -834,7 +854,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
         const now = Math.floor(uptime() * 1000);
         mocks.workerInput = `restart swap ${now + 30_000} ${now} ${incumbent} 2026-11-29T00:00:00.000Z ${process.pid}`;
         const command = buildCliFinalizeUpgradeCommand({
-          expectedStagedPath: join(workHome, "staged.exe"),
+          expectedStagedPath: join(osHome.current, "staged.exe"),
           windowsWorkerReceiptId: workerReceiptId,
         });
 

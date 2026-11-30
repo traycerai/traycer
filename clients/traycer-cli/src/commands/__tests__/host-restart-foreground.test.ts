@@ -1,7 +1,15 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { CommandContext } from "../../runner/runner";
 
 // `host restart` and `host free-port-and-restart`
@@ -54,18 +62,25 @@ import type { CommandContext } from "../../runner/runner";
 // `host-stop-foreground.test.ts`'s own note that this is an acceptable
 // substitute for a genuine reachable host.
 
-const osHome = vi.hoisted(() => ({ current: "" }));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const mocks = vi.hoisted(() => ({
-  controllerCalls: [] as string[],
-  findLiveIncumbentHostMock: vi.fn(),
-  publishedOrigins: [] as string[],
-  busyCalls: [] as Array<string | undefined>,
-}));
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    controllerCalls: [] as string[],
+    findLiveIncumbentHostMock: vi.fn(),
+    publishedOrigins: [] as string[],
+    busyCalls: [] as Array<string | undefined>,
+  })),
+);
 
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
@@ -156,7 +171,6 @@ import { CLI_ERROR_CODES } from "../../runner/errors";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
-let workHome: string;
 
 const LIVE_INCUMBENT_HOST = {
   pid: 55_555,
@@ -165,7 +179,7 @@ const LIVE_INCUMBENT_HOST = {
 };
 
 function hostRoot(): string {
-  return join(workHome, ".traycer", "host");
+  return join(osHome.current, ".traycer", "host");
 }
 
 function writeSupervisorRecordFile(pid: number): void {
@@ -250,19 +264,22 @@ function fakeCtx(): CommandContext {
   };
 }
 
+aroundEach(commandTest.run);
+
 beforeEach(async () => {
-  workHome = mkdtempSync(join(tmpdir(), "traycer-host-restart-fg-test-"));
-  osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  osHome.current = mkdtempSync(join(tmpdir(), "traycer-host-restart-fg-test-"));
+
+  process.env.HOME = osHome.current;
+  process.env.USERPROFILE = osHome.current;
   vi.resetModules();
   const { hostHomeDir } = await import("../../store/paths");
-  expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
+  expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
   mocks.controllerCalls = [];
   mocks.findLiveIncumbentHostMock.mockReset();
   mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);
   mocks.publishedOrigins = [];
   mocks.busyCalls = [];
+  await import("../host-restart");
 });
 
 afterEach(() => {
@@ -276,7 +293,7 @@ afterEach(() => {
   } else {
     process.env.USERPROFILE = ORIGINAL_USERPROFILE;
   }
-  rmSync(workHome, { recursive: true, force: true });
+  rmSync(osHome.current, { recursive: true, force: true });
 });
 
 describe("host restart - foreground-run guard", () => {

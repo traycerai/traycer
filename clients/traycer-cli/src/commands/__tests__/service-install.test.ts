@@ -1,7 +1,15 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 // `traycer host service install` (the deferred half of the documented
 // `host install --no-service-register` split flow) owns the SAME sign-in
@@ -21,25 +29,33 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // `formatCredentialProvisionNote` is left genuine (pure string formatting,
 // no I/O) so the human-line assertions exercise the real copy.
 
-const mocks = vi.hoisted(() => ({
-  callOrder: [] as string[],
-  runSignInPreflightMock: vi.fn(),
-  maybeProvisionCredentialMock: vi.fn(),
-  createServiceControllerMock: vi.fn(),
-  resolveServiceCliInvocationMock: vi.fn(),
-  serviceLabelForMock: vi.fn(),
-  serviceManifestPathMock: vi.fn(),
-  windowsTaskNameMock: vi.fn(),
-  attestInstallRuntimeMock: vi.fn(),
-}));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
 
-const osHome = vi.hoisted(() => ({ current: "" }));
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    buildCommand: null as
+      | typeof import("../service-install").buildServiceInstallCommand
+      | null,
+    callOrder: [] as string[],
+    runSignInPreflightMock: vi.fn(),
+    maybeProvisionCredentialMock: vi.fn(),
+    createServiceControllerMock: vi.fn(),
+    resolveServiceCliInvocationMock: vi.fn(),
+    serviceLabelForMock: vi.fn(),
+    serviceManifestPathMock: vi.fn(),
+    windowsTaskNameMock: vi.fn(),
+    attestInstallRuntimeMock: vi.fn(),
+  })),
+);
+
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
-
-let testHome = "";
 
 vi.mock("../../store/paths", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../store/paths")>();
@@ -84,11 +100,19 @@ vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
   return {
     ...actual,
-    createServiceController: mocks.createServiceControllerMock,
-    resolveServiceCliInvocation: mocks.resolveServiceCliInvocationMock,
-    serviceLabelFor: mocks.serviceLabelForMock,
-    serviceManifestPath: mocks.serviceManifestPathMock,
-    windowsTaskName: mocks.windowsTaskNameMock,
+    createServiceController: (
+      ...args: Parameters<typeof actual.createServiceController>
+    ) => mocks.createServiceControllerMock(...args),
+    resolveServiceCliInvocation: (
+      ...args: Parameters<typeof actual.resolveServiceCliInvocation>
+    ) => mocks.resolveServiceCliInvocationMock(...args),
+    serviceLabelFor: (...args: Parameters<typeof actual.serviceLabelFor>) =>
+      mocks.serviceLabelForMock(...args),
+    serviceManifestPath: (
+      ...args: Parameters<typeof actual.serviceManifestPath>
+    ) => mocks.serviceManifestPathMock(...args),
+    windowsTaskName: (...args: Parameters<typeof actual.windowsTaskName>) =>
+      mocks.windowsTaskNameMock(...args),
   };
 });
 
@@ -191,16 +215,31 @@ function unauthenticatedPreflight(): HostInstallAuthPreflight {
   return { state: "unauthenticated", reason: "noninteractive-cannot-prompt" };
 }
 
-let buildServiceInstallCommand: typeof import("../service-install").buildServiceInstallCommand;
+function buildServiceInstallCommand(
+  ...args: Parameters<
+    typeof import("../service-install").buildServiceInstallCommand
+  >
+) {
+  const build = mocks.buildCommand;
+  if (build === null)
+    throw new Error("Service install test was not initialized");
+  return build(...args);
+}
+
+aroundEach(commandTest.run);
 
 describe("buildServiceInstallCommand", () => {
   beforeEach(async () => {
-    testHome = mkdtempSync(join(tmpdir(), "traycer-service-install-test-"));
-    osHome.current = testHome;
+    osHome.current = mkdtempSync(
+      join(tmpdir(), "traycer-service-install-test-"),
+    );
+
     // The data root binds at module load: re-import under the redirected home,
     // then write the install record + executable the command requires.
     vi.resetModules();
-    ({ buildServiceInstallCommand } = await import("../service-install"));
+    mocks.buildCommand = (
+      await import("../service-install")
+    ).buildServiceInstallCommand;
     writeInstalledHostFixture(
       (await import("../../store/paths")).hostInstallRecordPath("production"),
     );
@@ -235,7 +274,7 @@ describe("buildServiceInstallCommand", () => {
   afterEach(() => {
     vi.resetAllMocks();
     mocks.callOrder = [];
-    rmSync(testHome, { recursive: true, force: true });
+    rmSync(osHome.current, { recursive: true, force: true });
   });
 
   it.each(["managed", "unreadable", "absent"] as const)(

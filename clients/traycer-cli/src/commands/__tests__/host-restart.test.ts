@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   afterEach,
+  aroundEach,
   beforeEach,
   describe,
   expect,
@@ -38,74 +39,86 @@ import type { ProgressInfo } from "../../runner/output";
 // NEW command-level wrapping (lock span, ordering, --if-idle gating),
 // so the service controller is stubbed here too.
 
-const mocks = vi.hoisted(() => ({
-  controllerCalls: [] as string[],
-  lockEvents: [] as string[],
-  helperEvents: [] as string[],
-  commitFails: false,
-  afterCommitWrite: null as (() => Promise<void>) | null,
-  beforeCliLock: null as (() => void) | null,
-  // Runs at the marker-reconciliation step - after the admission checks and
-  // before the stop - so a test can publish a host in that window.
-  afterAdmission: null as (() => Promise<void>) | null,
-  // Runs once the stub's stop has completed, before the relaunch.
-  afterStop: null as (() => Promise<void>) | null,
-  realWindowsControl: false,
-  schedulerFixturePid: null as number | null,
-  fallbackSupervisorPid: null as number | null,
-  shortRecoveryReadinessWait: false,
-  ownerAcknowledged: true,
-  // When set, the stub's relaunch issues a launch through the same edges a
-  // platform controller does (spawn edge, authority check, the stop-target's
-  // launch wrapper) and runs this inside the launching call.
-  launchCall: null as (() => Promise<void>) | null,
-  launches: 0,
-  // Replaces the stub with a real platform controller over a recording runner.
-  realController: null as import("../../service").ServiceController | null,
-  // Answers a publication of the host-start adoption proof with the spawn
-  // acknowledgement wait of that publication (counting from 1).
-  spawnWaitFor: null as
-    | ((publication: number) => Promise<() => Promise<void>>)
-    | null,
-  busyOverride: null as "busy" | null,
-  busyCalls: [] as Array<string | undefined>,
-  lockCalls: [] as Array<{ reason: string }>,
-  stopForRestartForceValues: [] as boolean[],
-  // When set, the stub's relaunch crosses the REAL service spawn edge, which
-  // is what publishes the adoption proof - so the proof's origin becomes
-  // observable in `publishedOrigins`. Off by default: every other case pins
-  // command-level wiring and never publishes.
-  crossSpawnEdge: false,
-  publishedOrigins: [] as string[],
-  credentialProvisionMock: vi.fn(),
-  publicationAdmissions: [] as Array<
-    Parameters<
-      typeof import("../../upgrade/windows-cli-publication").admitWindowsCliPublication
-    >[0]
-  >,
-  platform: null as NodeJS.Platform | null,
-  scheduleCalls: [] as Array<
-    Parameters<
-      typeof import("../../upgrade/finalize-helper").scheduleFinalizationHelper
-    >[0]
-  >,
-  scheduleOutcome: null as
-    | import("../../upgrade/finalize-helper").ScheduleHelperResult
-    | null,
-  schedulePromise: null as Promise<
-    import("../../upgrade/finalize-helper").ScheduleHelperResult
-  > | null,
-  scheduleReached: null as (() => void) | null,
-  connectFails: false,
-  connectAttempts: 0,
-}));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    controllerCalls: [] as string[],
+    lockEvents: [] as string[],
+    helperEvents: [] as string[],
+    commitFails: false,
+    afterCommitWrite: null as (() => Promise<void>) | null,
+    beforeCliLock: null as (() => void) | null,
+    // Runs at the marker-reconciliation step - after the admission checks and
+    // before the stop - so a test can publish a host in that window.
+    afterAdmission: null as (() => Promise<void>) | null,
+    // Runs once the stub's stop has completed, before the relaunch.
+    afterStop: null as (() => Promise<void>) | null,
+    realWindowsControl: false,
+    schedulerFixturePid: null as number | null,
+    fallbackSupervisorPid: null as number | null,
+    shortRecoveryReadinessWait: false,
+    ownerAcknowledged: true,
+    // When set, the stub's relaunch issues a launch through the same edges a
+    // platform controller does (spawn edge, authority check, the stop-target's
+    // launch wrapper) and runs this inside the launching call.
+    launchCall: null as (() => Promise<void>) | null,
+    launches: 0,
+    // Replaces the stub with a real platform controller over a recording runner.
+    realController: null as import("../../service").ServiceController | null,
+    // Answers a publication of the host-start adoption proof with the spawn
+    // acknowledgement wait of that publication (counting from 1).
+    spawnWaitFor: null as
+      | ((publication: number) => Promise<() => Promise<void>>)
+      | null,
+    busyOverride: null as "busy" | null,
+    busyCalls: [] as Array<string | undefined>,
+    lockCalls: [] as Array<{ reason: string }>,
+    stopForRestartForceValues: [] as boolean[],
+    // When set, the stub's relaunch crosses the REAL service spawn edge, which
+    // is what publishes the adoption proof - so the proof's origin becomes
+    // observable in `publishedOrigins`. Off by default: every other case pins
+    // command-level wiring and never publishes.
+    crossSpawnEdge: false,
+    publishedOrigins: [] as string[],
+    credentialProvisionMock: vi.fn().mockResolvedValue({
+      kind: "active",
+      minted: true,
+    }),
+    publicationAdmissions: [] as Array<
+      Parameters<
+        typeof import("../../upgrade/windows-cli-publication").admitWindowsCliPublication
+      >[0]
+    >,
+    platform: null as NodeJS.Platform | null,
+    scheduleCalls: [] as Array<
+      Parameters<
+        typeof import("../../upgrade/finalize-helper").scheduleFinalizationHelper
+      >[0]
+    >,
+    scheduleOutcome: null as
+      | import("../../upgrade/finalize-helper").ScheduleHelperResult
+      | null,
+    schedulePromise: null as Promise<
+      import("../../upgrade/finalize-helper").ScheduleHelperResult
+    > | null,
+    scheduleReached: null as (() => void) | null,
+    connectFails: false,
+    connectAttempts: 0,
+  })),
+);
 
 vi.mock("../../host/install-auth", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../host/install-auth")>();
   return {
     ...actual,
-    maybeProvisionCredential: mocks.credentialProvisionMock,
+    maybeProvisionCredential: (
+      ...args: Parameters<typeof actual.maybeProvisionCredential>
+    ) => mocks.credentialProvisionMock(...args),
   };
 });
 
@@ -355,7 +368,7 @@ import type { CommandContext, CommandFn } from "../../runner/runner";
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
 // Keep the environment mutation below, but redirect `homedir()` too.
-const osHome = vi.hoisted(() => ({ current: "" }));
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return {
@@ -367,7 +380,6 @@ vi.mock("node:os", async (importOriginal) => {
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
-let workHome: string;
 
 type RestartProgress = Mock<(info: ProgressInfo) => void>;
 
@@ -439,19 +451,23 @@ async function writeInstallRecordForAttestation(): Promise<HostInstallRecord> {
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
     signatureKeyId: "test-key",
     sizeBytes: 1,
-    executablePath: join(workHome, "host", "traycer-host"),
+    executablePath: join(osHome.current, "host", "traycer-host"),
     executableSha256: null,
   };
   await writeHostInstallRecord("production", record);
   return record;
 }
 
+aroundEach(commandTest.run);
+
 describe("buildHostRestartCommand", () => {
   beforeEach(async () => {
-    workHome = mkdtempSync(join(tmpdir(), "traycer-host-restart-cmd-test-"));
-    osHome.current = workHome;
-    process.env.HOME = workHome;
-    process.env.USERPROFILE = workHome;
+    osHome.current = mkdtempSync(
+      join(tmpdir(), "traycer-host-restart-cmd-test-"),
+    );
+
+    process.env.HOME = osHome.current;
+    process.env.USERPROFILE = osHome.current;
     // `store/paths` captures `homedir()` once at module load - drop the
     // module cache so each test (and the dynamic import below) sees its
     // own tmp HOME, matching host-restart-finalize.test.ts's pattern.
@@ -459,41 +475,10 @@ describe("buildHostRestartCommand", () => {
     // HOME-safety guard: prove the redirect actually took before any test
     // can touch a real path under it.
     const { hostHomeDir } = await import("../../store/paths");
-    expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
-    mocks.controllerCalls = [];
-    mocks.lockEvents = [];
-    mocks.helperEvents.length = 0;
-    mocks.commitFails = false;
-    mocks.afterCommitWrite = null;
-    mocks.beforeCliLock = null;
-    mocks.afterAdmission = null;
-    mocks.afterStop = null;
-    mocks.realWindowsControl = false;
-    mocks.fallbackSupervisorPid = null;
-    mocks.shortRecoveryReadinessWait = false;
-    mocks.ownerAcknowledged = true;
-    mocks.busyOverride = null;
-    mocks.busyCalls = [];
-    mocks.lockCalls = [];
-    mocks.stopForRestartForceValues = [];
-    mocks.crossSpawnEdge = false;
-    mocks.publishedOrigins = [];
-    mocks.launchCall = null;
-    mocks.launches = 0;
-    mocks.realController = null;
-    mocks.spawnWaitFor = null;
-    mocks.credentialProvisionMock.mockReset().mockResolvedValue({
-      kind: "active",
-      minted: true,
-    });
-    mocks.publicationAdmissions = [];
-    mocks.platform = null;
-    mocks.scheduleOutcome = null;
-    mocks.schedulePromise = null;
-    mocks.scheduleReached = null;
-    mocks.connectFails = false;
-    mocks.connectAttempts = 0;
-    mocks.scheduleCalls = [];
+    expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
+    await import("../host-restart");
+    await import("../cli-finalize-upgrade");
+    await import("../host-stop");
   });
 
   afterEach(() => {
@@ -507,7 +492,7 @@ describe("buildHostRestartCommand", () => {
     } else {
       process.env.USERPROFILE = ORIGINAL_USERPROFILE;
     }
-    rmSync(workHome, { recursive: true, force: true });
+    rmSync(osHome.current, { recursive: true, force: true });
   });
 
   it("wraps the whole restart in one cli-lock acquisition, without a busy probe by default", async () => {
@@ -574,6 +559,38 @@ describe("buildHostRestartCommand", () => {
       "kickstart",
       "print",
       "lock released",
+    ]);
+  });
+
+  it("records a restart that resumes after another fixture in its original case", async () => {
+    const { buildHostRestartCommand } = await import("../host-restart");
+    const restart = buildHostRestartCommand({
+      ifIdle: false,
+      force: false,
+      deferIfParked: false,
+      expectedHost: null,
+      lifecycleOrigin: "terminal",
+    });
+    const releaseFirst = Promise.withResolvers<void>();
+    const firstRecorder = Promise.withResolvers<string[]>();
+    const home = osHome.current;
+    const firstRestart = commandTest.run(async () => {
+      osHome.current = home;
+      firstRecorder.resolve(mocks.controllerCalls);
+      await releaseFirst.promise;
+      await restart(fakeCtx());
+    });
+    const firstCalls = await firstRecorder.promise;
+    try {
+      await restart(fakeCtx());
+    } finally {
+      releaseFirst.resolve();
+      await firstRestart;
+    }
+    expect(firstCalls).toEqual(["stopForRestart", "relaunchAfterRestart"]);
+    expect(mocks.controllerCalls).toEqual([
+      "stopForRestart",
+      "relaunchAfterRestart",
     ]);
   });
 
@@ -708,14 +725,14 @@ describe("buildHostRestartCommand", () => {
     mocks.scheduleOutcome = {
       status: "armed",
       platform: "win32",
-      scriptPath: join(workHome, "helper.ps1"),
-      armedPath: join(workHome, "helper.armed"),
-      markerPath: join(workHome, "post-finalize.json"),
+      scriptPath: join(osHome.current, "helper.ps1"),
+      armedPath: join(osHome.current, "helper.armed"),
+      markerPath: join(osHome.current, "post-finalize.json"),
       helperPid: 99001,
       errorMessage: null,
       restartHandoff: {
         pipe,
-        commitPath: join(workHome, "helper.committed"),
+        commitPath: join(osHome.current, "helper.committed"),
         helperPid: 99001,
       },
     };
@@ -729,7 +746,7 @@ describe("buildHostRestartCommand", () => {
         serviceStartError: null,
         stagedBinaryName: "traycer-1.5.0.exe",
       });
-      rmSync(join(workHome, ".traycer", "cli", "post-finalize.json"));
+      rmSync(join(osHome.current, ".traycer", "cli", "post-finalize.json"));
       rmSync(stagedBinaryPath);
       setArmedWindowsHelper("missing-stage-fixture");
       const windows = await import("../../service/platforms/windows");
@@ -824,7 +841,7 @@ describe("buildHostRestartCommand", () => {
     "keeps the Windows pending-upgrade restart private when it is %s",
     async (state) => {
       mocks.platform = "win32";
-      const entryPath = join(workHome, "current", "traycer.exe");
+      const entryPath = join(osHome.current, "current", "traycer.exe");
       const entryBytes = "Windows packaged entry image fixture";
       if (state !== "runner-unavailable") {
         mkdirSync(dirname(entryPath), { recursive: true });
@@ -836,11 +853,11 @@ describe("buildHostRestartCommand", () => {
       const { stagedBinaryPath, liveBinaryPath } = writePriorSwapFailedMarker({
         serviceStartError: null,
       });
-      rmSync(join(workHome, ".traycer", "cli", "post-finalize.json"));
+      rmSync(join(osHome.current, ".traycer", "cli", "post-finalize.json"));
       setArmedWindowsHelper("fixture-helper");
       if (state === "replaced-entry") {
         mocks.beforeCliLock = () => {
-          const next = join(workHome, "replacement.exe");
+          const next = join(osHome.current, "replacement.exe");
           writeFileSync(next, "replacement bytes");
           renameSync(next, entryPath);
         };
@@ -852,12 +869,12 @@ describe("buildHostRestartCommand", () => {
           platform: "win32",
           scriptPath: null,
           armedPath: null,
-          markerPath: join(workHome, "post-finalize.json"),
+          markerPath: join(osHome.current, "post-finalize.json"),
           helperPid: null,
           errorMessage: inJob
             ? "the finalize helper did not arm (in-job)"
             : state === "sentinel-failed"
-              ? `the helper sentinel was unreadable at ${join(workHome, "private.armed")}`
+              ? `the helper sentinel was unreadable at ${join(osHome.current, "private.armed")}`
               : `launcher failed at ${entryPath}`,
           ...(inJob && { refusalReason: "in-job" as const }),
         };
@@ -909,11 +926,11 @@ describe("buildHostRestartCommand", () => {
         expect(result.human).toBe(
           "Requested restart for service 'ai.traycer.host'. The CLI upgrade is still pending.",
         );
-        expect(result.human).not.toContain(workHome);
+        expect(result.human).not.toContain(osHome.current);
         expect(JSON.stringify(result.data)).not.toMatch(
           /stagedBinaryPath|markerPath|sha256|private\.armed|current\\traycer/u,
         );
-        expect(JSON.stringify(result)).not.toContain(workHome);
+        expect(JSON.stringify(result)).not.toContain(osHome.current);
         expect(mocks.controllerCalls).toEqual([
           "stopForRestart",
           "relaunchAfterRestart",
@@ -994,11 +1011,11 @@ describe("buildHostRestartCommand", () => {
         expect(result.human).toBe(
           "Requested restart for service 'ai.traycer.host'. The CLI upgrade is still pending.",
         );
-        expect(result.human).not.toContain(workHome);
+        expect(result.human).not.toContain(osHome.current);
         expect(JSON.stringify(result.data)).not.toMatch(
           /stagedBinaryPath|markerPath|sha256|helper\.ps1|fixture-helper/u,
         );
-        expect(JSON.stringify(result)).not.toContain(workHome);
+        expect(JSON.stringify(result)).not.toContain(osHome.current);
         expect(result.exitCode).toBe(0);
         expect(mocks.controllerCalls).toEqual([
           "stopForRestart",
@@ -1051,7 +1068,7 @@ describe("buildHostRestartCommand", () => {
       expect(JSON.stringify(result.data)).not.toMatch(
         /stagedBinaryPath|markerPath|sha256/u,
       );
-      expect(JSON.stringify(result)).not.toContain(workHome);
+      expect(JSON.stringify(result)).not.toContain(osHome.current);
       expect(result.exitCode).toBe(0);
       if (state === "commit-failed")
         expect(result.human).toContain("The CLI upgrade is still pending.");
@@ -1084,26 +1101,26 @@ describe("buildHostRestartCommand", () => {
 
   it("uses the parent path at the arm deadline and ignores a helper that arms afterward", async () => {
     mocks.platform = "win32";
-    const entryPath = join(workHome, "current.exe");
+    const entryPath = join(osHome.current, "current.exe");
     writeFileSync(entryPath, "Windows packaged entry image fixture");
     const { captureWindowsCliFixture } =
       await import("../../__tests__/support/windows-cli-entry-image");
     captureWindowsCliFixture(entryPath);
     writePriorSwapFailedMarker({ serviceStartError: null });
-    rmSync(join(workHome, ".traycer", "cli", "post-finalize.json"));
+    rmSync(join(osHome.current, ".traycer", "cli", "post-finalize.json"));
 
     const lateHelper: import("../../upgrade/finalize-helper").ScheduleHelperResult =
       {
         status: "armed",
         platform: "win32",
-        scriptPath: join(workHome, "private-helper.ps1"),
-        armedPath: join(workHome, "private-helper.armed"),
-        markerPath: join(workHome, "private-marker.json"),
+        scriptPath: join(osHome.current, "private-helper.ps1"),
+        armedPath: join(osHome.current, "private-helper.armed"),
+        markerPath: join(osHome.current, "private-marker.json"),
         helperPid: 99001,
         errorMessage: null,
         restartHandoff: {
           pipe: "late-arm-fixture",
-          commitPath: join(workHome, "private-helper.committed"),
+          commitPath: join(osHome.current, "private-helper.committed"),
           helperPid: 99001,
         },
       };
@@ -1146,8 +1163,8 @@ describe("buildHostRestartCommand", () => {
       expect(result.human).toBe(
         "Requested restart for service 'ai.traycer.host'. The CLI upgrade is still pending.",
       );
-      expect(result.human).not.toContain(workHome);
-      expect(JSON.stringify(result)).not.toContain(workHome);
+      expect(result.human).not.toContain(osHome.current);
+      expect(JSON.stringify(result)).not.toContain(osHome.current);
       expect(mocks.controllerCalls).toEqual([
         "stopForRestart",
         "relaunchAfterRestart",
@@ -1327,7 +1344,7 @@ describe("buildHostRestartCommand", () => {
     async (fault) => {
       mocks.platform = "win32";
       mocks.realWindowsControl = true;
-      const entryPath = join(workHome, "current.exe");
+      const entryPath = join(osHome.current, "current.exe");
       writeFileSync(entryPath, "Windows packaged entry image fixture");
       const { captureWindowsCliFixture } =
         await import("../../__tests__/support/windows-cli-entry-image");
@@ -1335,7 +1352,7 @@ describe("buildHostRestartCommand", () => {
       const { stagedBinaryPath } = writePriorSwapFailedMarker({
         serviceStartError: null,
       });
-      rmSync(join(workHome, ".traycer", "cli", "post-finalize.json"));
+      rmSync(join(osHome.current, ".traycer", "cli", "post-finalize.json"));
       const pipe = `traycer-restart-test-${randomUUID()}`;
       setArmedWindowsHelper(pipe);
       const frameReceived = Promise.withResolvers<{
@@ -1559,8 +1576,8 @@ describe("buildHostRestartCommand", () => {
         expect(result.human).toBe(
           "Requested restart for service 'ai.traycer.host'. The CLI upgrade is still pending.",
         );
-        expect(result.human).not.toContain(workHome);
-        expect(JSON.stringify(result)).not.toContain(workHome);
+        expect(result.human).not.toContain(osHome.current);
+        expect(JSON.stringify(result)).not.toContain(osHome.current);
         expect(mocks.controllerCalls).toEqual([
           "stopForRestart",
           "relaunchAfterRestart",
@@ -2099,16 +2116,16 @@ describe("buildHostRestartCommand", () => {
     readonly serviceStartError: string | null;
     readonly stagedBinaryName?: string;
   }): { readonly liveBinaryPath: string; readonly stagedBinaryPath: string } {
-    const liveBinaryPath = join(workHome, "bin", "traycer");
+    const liveBinaryPath = join(osHome.current, "bin", "traycer");
     const stagedBinaryPath = join(
-      workHome,
+      osHome.current,
       "bin",
       opts.stagedBinaryName ?? "traycer-1.5.0",
     );
-    mkdirSync(join(workHome, "bin"), { recursive: true });
+    mkdirSync(join(osHome.current, "bin"), { recursive: true });
     writeFileSync(liveBinaryPath, "live-bytes");
     writeFileSync(stagedBinaryPath, "staged-bytes-1.5.0");
-    const cliDir = join(workHome, ".traycer", "cli");
+    const cliDir = join(osHome.current, ".traycer", "cli");
     mkdirSync(cliDir, { recursive: true, mode: 0o700 });
     writeFileSync(
       join(cliDir, "manifest.json"),
@@ -2216,16 +2233,16 @@ describe("buildHostRestartCommand", () => {
     async (markerStatus, diagnostic) => {
       mocks.platform = "win32";
       const { stagedBinaryPath } = writePriorSwapFailedMarker({
-        serviceStartError: `cannot run ${join(workHome, "registered.exe")}`,
+        serviceStartError: `cannot run ${join(osHome.current, "registered.exe")}`,
       });
-      const entryPath = join(workHome, "current.exe");
+      const entryPath = join(osHome.current, "current.exe");
       writeFileSync(entryPath, "Windows packaged entry fixture");
       const { captureWindowsCliFixture } =
         await import("../../__tests__/support/windows-cli-entry-image");
       captureWindowsCliFixture(entryPath);
       setArmedWindowsHelper("fixture-helper");
       const markerPath = join(
-        workHome,
+        osHome.current,
         ".traycer",
         "cli",
         "post-finalize.json",
@@ -2236,13 +2253,13 @@ describe("buildHostRestartCommand", () => {
           JSON.stringify({
             status: "swap-failed",
             attemptedAt: "2026-05-11T00:00:00Z",
-            livePath: join(workHome, "different.exe"),
+            livePath: join(osHome.current, "different.exe"),
             stagedBinaryPath,
             errorMessage: null,
           }),
         );
       } else if (markerStatus === "marker-invalid") {
-        writeFileSync(markerPath, workHome);
+        writeFileSync(markerPath, osHome.current);
       }
       const { buildHostRestartCommand } = await import("../host-restart");
       const result = await buildHostRestartCommand({
@@ -2258,9 +2275,9 @@ describe("buildHostRestartCommand", () => {
         cliUpgrade: { status: "still-locked" },
         markerReconcile: { status: markerStatus },
       });
-      expect(JSON.stringify(result.data)).not.toContain(workHome);
+      expect(JSON.stringify(result.data)).not.toContain(osHome.current);
       expect(result.human).toContain(diagnostic);
-      expect(result.human).not.toContain(workHome);
+      expect(result.human).not.toContain(osHome.current);
     },
   );
 
@@ -2492,7 +2509,10 @@ describe("buildHostRestartCommand", () => {
       });
 
       async function startedChild(source: string): Promise<ChildProcess> {
-        const script = join(workHome, `child-${String(spawned.length)}.js`);
+        const script = join(
+          osHome.current,
+          `child-${String(spawned.length)}.js`,
+        );
         writeFileSync(script, source, "utf8");
         const child = spawn(process.execPath, [script], { stdio: "ignore" });
         spawned.push(child);

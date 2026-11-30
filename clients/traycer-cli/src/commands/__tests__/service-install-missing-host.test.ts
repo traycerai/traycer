@@ -1,7 +1,15 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { CommandContext } from "../../runner/runner";
 import type { ServiceInstallArgs } from "../service-install";
 import {
@@ -22,18 +30,25 @@ import {
 // is re-imported after the HOME redirect (same fixture as
 // `service-install-plain-foreground.test.ts`).
 
-const osHome = vi.hoisted(() => ({ current: "" }));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const mocks = vi.hoisted(() => ({
-  installMock: vi.fn(),
-  takeoverMock: vi.fn(),
-  hostStartAdoptionLabelMock: vi.fn(),
-  findLiveIncumbentHostMock: vi.fn(),
-}));
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    installMock: vi.fn(),
+    takeoverMock: vi.fn(),
+    hostStartAdoptionLabelMock: vi.fn(),
+    findLiveIncumbentHostMock: vi.fn(),
+  })),
+);
 
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
@@ -115,7 +130,6 @@ import { CLI_ERROR_CODES } from "../../runner/errors";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
-let workHome: string;
 
 function baseArgs(overrides: Partial<ServiceInstallArgs>): ServiceInstallArgs {
   return {
@@ -186,13 +200,17 @@ function expectNothingRegistered(): void {
   expect(mocks.hostStartAdoptionLabelMock).not.toHaveBeenCalled();
 }
 
+aroundEach(commandTest.run);
+
 beforeEach(async () => {
-  workHome = mkdtempSync(join(tmpdir(), "traycer-service-install-nohost-"));
-  osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  osHome.current = mkdtempSync(
+    join(tmpdir(), "traycer-service-install-nohost-"),
+  );
+
+  process.env.HOME = osHome.current;
+  process.env.USERPROFILE = osHome.current;
   vi.resetModules();
-  expect((await installRecordPath()).startsWith(workHome)).toBe(true);
+  expect((await installRecordPath()).startsWith(osHome.current)).toBe(true);
   mocks.installMock.mockReset();
   mocks.installMock.mockResolvedValue(undefined);
   mocks.takeoverMock.mockReset();
@@ -206,6 +224,7 @@ beforeEach(async () => {
   );
   mocks.findLiveIncumbentHostMock.mockReset();
   mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
+  await import("../service-install");
 });
 
 afterEach(() => {
@@ -219,7 +238,7 @@ afterEach(() => {
   } else {
     process.env.USERPROFILE = ORIGINAL_USERPROFILE;
   }
-  rmSync(workHome, { recursive: true, force: true });
+  rmSync(osHome.current, { recursive: true, force: true });
 });
 
 describe("buildServiceInstallCommand - host bytes not installed", () => {
@@ -249,7 +268,7 @@ describe("buildServiceInstallCommand - host bytes not installed", () => {
   }, 20_000);
 
   it("refuses E_HOST_NOT_INSTALLED when the record names an executable that is gone, before any registration", async () => {
-    const missingExecutable = join(workHome, "gone", "traycer-host");
+    const missingExecutable = join(osHome.current, "gone", "traycer-host");
     writeInstallRecordFixture(await installRecordPath(), missingExecutable);
 
     const { caught } = await run({});

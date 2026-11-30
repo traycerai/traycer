@@ -8,7 +8,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { CommandContext } from "../../runner/runner";
 import type { ServiceInstallArgs } from "../service-install";
 import { writeInstalledHostFixture } from "./service-install-host-fixture";
@@ -26,10 +34,17 @@ import { writeInstalledHostFixture } from "./service-install-host-fixture";
 // which would otherwise touch the operator's real home. The lock, the
 // contender layer and `pid.json` are real.
 
-const mocks = vi.hoisted(() => ({
-  takeoverMock: vi.fn(),
-  installMock: vi.fn(),
-}));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    takeoverMock: vi.fn(),
+    installMock: vi.fn(),
+  })),
+);
 
 vi.mock("../../host/update-mutation", async (importOriginal) => {
   const actual =
@@ -96,7 +111,7 @@ vi.mock("../../host/attested-install-runtime", () => ({
 // Same sandbox as `host-restart-lock.test.ts`: `node:os.homedir()` is mocked
 // so the lock file and `pid.json` live under a per-test temp home, never the
 // operator's real `~/.traycer`.
-const osHome = vi.hoisted(() => ({ current: "" }));
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
@@ -104,7 +119,6 @@ vi.mock("node:os", async (importOriginal) => {
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
-let workHome: string;
 
 function waitForFile(path: string): Promise<void> {
   const deadline = Date.now() + 15_000;
@@ -191,16 +205,18 @@ function baseArgs(overrides: Partial<ServiceInstallArgs>): ServiceInstallArgs {
   };
 }
 
+aroundEach(commandTest.run);
+
 describe.skipIf(process.platform === "win32")(
   "host service install --takeover - genuine cli-lock contention",
   () => {
     beforeEach(async () => {
-      workHome = mkdtempSync(
+      osHome.current = mkdtempSync(
         join(tmpdir(), "traycer-service-install-lock-test-"),
       );
-      osHome.current = workHome;
-      process.env.HOME = workHome;
-      process.env.USERPROFILE = workHome;
+
+      process.env.HOME = osHome.current;
+      process.env.USERPROFILE = osHome.current;
       vi.resetModules();
       // The registration starts the installed host, so the command refuses
       // without a real install record and executable (`service-install-missing-host.test.ts`).
@@ -214,6 +230,7 @@ describe.skipIf(process.platform === "win32")(
       });
       mocks.installMock.mockReset();
       mocks.installMock.mockResolvedValue(undefined);
+      await import("../service-install");
     });
 
     afterEach(() => {
@@ -227,7 +244,7 @@ describe.skipIf(process.platform === "win32")(
       } else {
         process.env.USERPROFILE = ORIGINAL_USERPROFILE;
       }
-      rmSync(workHome, { recursive: true, force: true });
+      rmSync(osHome.current, { recursive: true, force: true });
     });
 
     async function pidMetadataWriter(): Promise<
@@ -257,7 +274,7 @@ describe.skipIf(process.platform === "win32")(
         await import("../../store/paths");
       const { ownProcessStartIdentity } =
         await import("../../store/process-identity");
-      expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
+      expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
       await ensureCliInstallHomeDir("production");
       const lockPath = cliLockPath("production");
       const writePidMetadata = await pidMetadataWriter();

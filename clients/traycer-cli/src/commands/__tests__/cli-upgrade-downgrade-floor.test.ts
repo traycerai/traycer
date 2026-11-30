@@ -11,7 +11,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { CliVersionsManifest } from "../../registry/cli-versions";
 import type { HostPlatformKey } from "../../registry/types";
 import type { ScheduledTaskXmlQuery } from "../../service/platforms/windows";
@@ -44,21 +52,29 @@ import {
 // manifest read/write, staging, rename and cli-lock all run for real
 // against a tmp HOME.
 
-const mocks = vi.hoisted(() => ({
-  pinnedKey: null as string | null,
-  feedEnvelope: null as string | null,
-  feedReads: 0,
-  versionsManifest: null as CliVersionsManifest | null,
-  downloadCalls: [] as Array<{ url: string; destPath: string }>,
-  downloadContent: "staged-cli-bytes" as string | Buffer,
-  // When set, `rename` onto THIS path fails with EBUSY, which is what the
-  // supervisor holding the live binary looks like to the publish step
-  // (`isBinaryLockedCode`). An unwritable directory cannot stand in for it:
-  // the command pre-flights writability and refuses with
-  // E_CLI_UPGRADE_REPLACE_FAILED before any download, so that route never
-  // reaches the staging path at all.
-  renameLockedDest: null as string | null,
-}));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    liveBinaryPath: "",
+    pinnedKey: null as string | null,
+    feedEnvelope: null as string | null,
+    feedReads: 0,
+    versionsManifest: null as CliVersionsManifest | null,
+    downloadCalls: [] as Array<{ url: string; destPath: string }>,
+    downloadContent: "staged-cli-bytes" as string | Buffer,
+    // When set, `rename` onto THIS path fails with EBUSY, which is what the
+    // supervisor holding the live binary looks like to the publish step
+    // (`isBinaryLockedCode`). An unwritable directory cannot stand in for it:
+    // the command pre-flights writability and refuses with
+    // E_CLI_UPGRADE_REPLACE_FAILED before any download, so that route never
+    // reaches the staging path at all.
+    renameLockedDest: null as string | null,
+  })),
+);
 
 vi.mock("../../config", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../config")>();
@@ -147,7 +163,7 @@ vi.mock("../../registry/fetch-resource", async (importOriginal) => {
 });
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
-const osHome = vi.hoisted(() => ({ current: "" }));
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
@@ -158,8 +174,6 @@ import type { CommandContext } from "../../runner/runner";
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
 const LIVE_BYTES = "original-live-bytes";
-let workHome: string;
-let liveBinaryPath: string;
 
 function fakeCtx(): CommandContext {
   return {
@@ -189,7 +203,7 @@ function fakeCtx(): CommandContext {
 }
 
 function writeManifest(version: string): void {
-  const dir = join(workHome, ".traycer", "cli");
+  const dir = join(osHome.current, ".traycer", "cli");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeFileSync(
     join(dir, "manifest.json"),
@@ -197,7 +211,7 @@ function writeManifest(version: string): void {
       {
         version,
         installedAt: "2026-04-01T00:00:00Z",
-        binaryPath: liveBinaryPath,
+        binaryPath: mocks.liveBinaryPath,
         source: "manual",
         pendingUpgrade: null,
       },
@@ -210,7 +224,10 @@ function writeManifest(version: string): void {
 
 function readManifest(): Record<string, unknown> {
   return JSON.parse(
-    readFileSync(join(workHome, ".traycer", "cli", "manifest.json"), "utf8"),
+    readFileSync(
+      join(osHome.current, ".traycer", "cli", "manifest.json"),
+      "utf8",
+    ),
   );
 }
 
@@ -370,12 +387,16 @@ async function writeWellKnownSlot(bytes: Buffer): Promise<string> {
   return slotPath;
 }
 
+aroundEach(commandTest.run);
+
 describe("buildCliUpgradeCommand downgrade floor", () => {
-  beforeEach(() => {
-    workHome = mkdtempSync(join(tmpdir(), "traycer-cli-upgrade-floor-test-"));
-    osHome.current = workHome;
-    process.env.HOME = workHome;
-    process.env.USERPROFILE = workHome;
+  beforeEach(async () => {
+    osHome.current = mkdtempSync(
+      join(tmpdir(), "traycer-cli-upgrade-floor-test-"),
+    );
+
+    process.env.HOME = osHome.current;
+    process.env.USERPROFILE = osHome.current;
     vi.resetModules();
     mocks.versionsManifest = null;
     mocks.pinnedKey = null;
@@ -385,9 +406,11 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
     mocks.downloadContent = "staged-cli-bytes";
     mocks.renameLockedDest = null;
 
-    liveBinaryPath = join(workHome, "bin", "traycer");
-    mkdirSync(join(workHome, "bin"), { recursive: true });
-    writeFileSync(liveBinaryPath, LIVE_BYTES);
+    mocks.liveBinaryPath = join(osHome.current, "bin", "traycer");
+    mkdirSync(join(osHome.current, "bin"), { recursive: true });
+    writeFileSync(mocks.liveBinaryPath, LIVE_BYTES);
+    await import("../cli-upgrade");
+    await import("../host-restart");
   });
 
   afterEach(() => {
@@ -401,7 +424,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
     } else {
       process.env.USERPROFILE = ORIGINAL_USERPROFILE;
     }
-    rmSync(workHome, { recursive: true, force: true });
+    rmSync(osHome.current, { recursive: true, force: true });
     vi.restoreAllMocks();
   });
 
@@ -426,7 +449,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
     });
     expect(result.exitCode).toBe(0);
     expect(mocks.downloadCalls).toEqual([]);
-    expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
+    expect(readFileSync(mocks.liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
     expect(readManifest()).toMatchObject({
       version: "1.5.2-rc.1",
       pendingUpgrade: null,
@@ -436,7 +459,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
     // it leaves behind neither a `.traycer-upgrade-probe-*` nor the
     // `.traycer-upgrade-*.download` file that a FAILED upgrade keeps on
     // purpose for its retry.
-    expect(readdirSync(join(workHome, "bin"))).toEqual(["traycer"]);
+    expect(readdirSync(join(osHome.current, "bin"))).toEqual(["traycer"]);
     // Names both versions and the whole way to install the published one
     // anyway, so the sentence is actionable without re-reading `--help`.
     expect(result.human).toContain("1.5.2-rc.1");
@@ -481,7 +504,9 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
       previousVersion: "1.5.2-rc.1",
       currentVersion: "1.5.1",
     });
-    expect(readFileSync(liveBinaryPath, "utf8")).toBe(mocks.downloadContent);
+    expect(readFileSync(mocks.liveBinaryPath, "utf8")).toBe(
+      mocks.downloadContent,
+    );
     expect(readManifest()).toMatchObject({ version: "1.5.1" });
     expect(result.human).toContain("downgraded cli 1.5.2-rc.1 → 1.5.1");
   });
@@ -498,7 +523,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
   it("records downgrade consent on the pending upgrade when the live binary is locked", async () => {
     writeManifest("1.5.2-rc.1");
     await setFeedVersion("1.5.1");
-    mocks.renameLockedDest = liveBinaryPath;
+    mocks.renameLockedDest = mocks.liveBinaryPath;
 
     const result = await runUpgrade({
       dryRun: false,
@@ -516,7 +541,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
       pendingUpgrade: { version: "1.5.1", allowDowngrade: true },
     });
     // A deferral, not a publish: the live binary still holds its own bytes.
-    expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
+    expect(readFileSync(mocks.liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
   });
 
   // `--target` alone is NOT consent. It is an assertion that the feed still
@@ -552,7 +577,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
       expect(caught.message).toContain("--allow-downgrade");
     }
     expect(mocks.downloadCalls).toEqual([]);
-    expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
+    expect(readFileSync(mocks.liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
     expect(readManifest()).toMatchObject({ version: "1.5.2-rc.1" });
   });
 
@@ -578,7 +603,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
     });
     expect(result.exitCode).toBe(0);
     expect(mocks.downloadCalls).toEqual([]);
-    expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
+    expect(readFileSync(mocks.liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
   });
 
   // An EARLIER rc of the release the machine is already on - the CLI-side
@@ -606,7 +631,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
       targetVersion: "1.5.2-rc.1",
     });
     expect(mocks.downloadCalls).toEqual([]);
-    expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
+    expect(readFileSync(mocks.liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
     expect(readManifest()).toMatchObject({ version: "1.5.2-rc.2" });
   });
 
@@ -649,7 +674,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
       targetVersion: "1.5.1",
     });
     expect(mocks.downloadCalls).toEqual([]);
-    expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
+    expect(readFileSync(mocks.liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
   });
 
   // An installed version the comparator cannot parse - what `cli re-anchor
@@ -701,7 +726,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
 
           expect(queryCalls).toHaveLength(2);
           expect(mocks.downloadCalls).toHaveLength(1);
-          expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
+          expect(readFileSync(mocks.liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
           expect(readFileSync(slotPath)).toEqual(slotBytes);
           expect(readManifest()).toMatchObject({
             version: "1.5.2-rc.1",
@@ -729,7 +754,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
             await setWindowsFeedVersion(version);
             const envelope = signedWindowsFeed(signingKey, 1);
             mocks.feedEnvelope = envelope;
-            mocks.renameLockedDest = liveBinaryPath;
+            mocks.renameLockedDest = mocks.liveBinaryPath;
             const out = await runUpgrade({
               dryRun: false,
               targetVersion: null,
@@ -739,8 +764,8 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
               status: "pending-upgrade",
               replaceError: "The installed CLI is still in use.",
             });
-            expect(JSON.stringify(out.data)).not.toContain(workHome);
-            expect(out.human).not.toContain(workHome);
+            expect(JSON.stringify(out.data)).not.toContain(osHome.current);
+            expect(out.human).not.toContain(osHome.current);
             expect(readManifest()).toMatchObject({
               pendingUpgrade: {
                 version,
@@ -810,18 +835,23 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
             expect(mocks.feedReads).toBe(2);
             expect(mocks.downloadCalls).toHaveLength(1);
             if (receiptState !== "intact") {
-              expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
+              expect(readFileSync(mocks.liveBinaryPath, "utf8")).toBe(
+                LIVE_BYTES,
+              );
               expect(readManifest()).toMatchObject({
                 pendingUpgrade: { version },
               });
             } else {
-              expect(readFileSync(liveBinaryPath)).toEqual(payload);
+              expect(readFileSync(mocks.liveBinaryPath)).toEqual(payload);
               expect(readManifest()).toMatchObject({
                 version,
                 pendingUpgrade: null,
               });
               expect(
-                readFileSync(`${liveBinaryPath}.release-evidence.json`, "utf8"),
+                readFileSync(
+                  `${mocks.liveBinaryPath}.release-evidence.json`,
+                  "utf8",
+                ),
               ).toBe(envelope);
               expect(existsSync(receipt)).toBe(false);
             }
@@ -840,14 +870,14 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
         const slotPath = await writeWellKnownSlot(
           Buffer.from("stale unattended slot bytes"),
         );
-        expect(slotPath).not.toBe(liveBinaryPath);
+        expect(slotPath).not.toBe(mocks.liveBinaryPath);
         const { trustedKeysOverlayPath } =
           await import("../../registry/trusted-keys");
         writeFileSync(trustedKeysOverlayPath(), signingKey.publicKeyText);
         await setWindowsFeedVersion("1.5.1");
         const envelope = signedWindowsFeed(signingKey, 1);
         mocks.feedEnvelope = envelope;
-        mocks.renameLockedDest = liveBinaryPath;
+        mocks.renameLockedDest = mocks.liveBinaryPath;
 
         const staged = await runUpgrade({
           dryRun: false,
@@ -862,9 +892,9 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
           readFileSync(`${stagedBinaryPath}.release-evidence.json`, "utf8"),
         ).toBe(envelope);
 
-        writeFileSync(liveBinaryPath, payload);
+        writeFileSync(mocks.liveBinaryPath, payload);
         expect(readFileSync(stagedBinaryPath)).toEqual(
-          readFileSync(liveBinaryPath),
+          readFileSync(mocks.liveBinaryPath),
         );
         mocks.renameLockedDest = null;
 
@@ -890,11 +920,11 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
       try {
         writeManifest("1.0.0");
         const installed = windowsCliBytes(true);
-        writeFileSync(liveBinaryPath, installed);
+        writeFileSync(mocks.liveBinaryPath, installed);
         mocks.downloadContent = installed;
         await setWindowsFeedVersion("2.0.0");
         writeFileSync(
-          `${liveBinaryPath}.release-evidence.json`,
+          `${mocks.liveBinaryPath}.release-evidence.json`,
           signedWindowsFeed(signingKey, 1),
         );
         mocks.downloadContent = windowsCliBytes(false);
@@ -911,7 +941,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
             code: "E_CLI_UPGRADE_BOOT_TASK_UNSUPPORTED",
           });
           expect(reads).toHaveLength(1);
-          expect(readFileSync(liveBinaryPath)).toEqual(installed);
+          expect(readFileSync(mocks.liveBinaryPath)).toEqual(installed);
           expect(readManifest()).toMatchObject({
             version: "1.0.0",
             pendingUpgrade: null,
@@ -942,7 +972,9 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
             currentVersion: "1.5.1",
           });
           expect(queryCalls).toHaveLength(2);
-          expect(readFileSync(liveBinaryPath)).toEqual(mocks.downloadContent);
+          expect(readFileSync(mocks.liveBinaryPath)).toEqual(
+            mocks.downloadContent,
+          );
         });
       },
     );
@@ -967,7 +999,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
         });
 
         expect(queryCalls).toHaveLength(1);
-        expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
+        expect(readFileSync(mocks.liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
       });
     });
 
@@ -985,7 +1017,9 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
 
         expect(result.data).toMatchObject({ status: "replaced" });
         expect(queryCalls).toHaveLength(2);
-        expect(readFileSync(liveBinaryPath)).toEqual(mocks.downloadContent);
+        expect(readFileSync(mocks.liveBinaryPath)).toEqual(
+          mocks.downloadContent,
+        );
       });
     });
   });

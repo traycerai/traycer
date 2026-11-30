@@ -2,7 +2,15 @@ import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { CommandContext } from "../../runner/runner";
 
 // Genuine two-process regression coverage for `host stop`'s `cli-lock`
@@ -13,9 +21,16 @@ import type { CommandContext } from "../../runner/runner";
 // `cli-lock.test.ts`/`host-restart-lock.test.ts` use) can be trusted to
 // prove this, not an in-process simulation.
 
-const mocks = vi.hoisted(() => ({
-  controllerCalls: [] as string[],
-}));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    controllerCalls: [] as string[],
+  })),
+);
 
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
@@ -52,7 +67,7 @@ vi.mock("../../service", async (importOriginal) => {
 // (see commit 96fc9f47). Mocking `node:os.homedir()` directly makes the
 // sandbox authoritative regardless of Bun's own caching behavior; the env
 // mutation below is kept too since some code path may still read it.
-const osHome = vi.hoisted(() => ({ current: "" }));
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
@@ -60,7 +75,6 @@ vi.mock("node:os", async (importOriginal) => {
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
-let workHome: string;
 
 function waitForFile(path: string): Promise<void> {
   const deadline = Date.now() + 15_000;
@@ -109,22 +123,27 @@ const WORKER_SCRIPT = join(
   "cli-lock-worker.ts",
 );
 
+aroundEach(commandTest.run);
+
 describe.skipIf(process.platform === "win32")(
   "host stop - genuine cli-lock contention",
   () => {
     beforeEach(async () => {
-      workHome = mkdtempSync(join(tmpdir(), "traycer-host-stop-lock-test-"));
-      osHome.current = workHome;
-      process.env.HOME = workHome;
-      process.env.USERPROFILE = workHome;
+      osHome.current = mkdtempSync(
+        join(tmpdir(), "traycer-host-stop-lock-test-"),
+      );
+
+      process.env.HOME = osHome.current;
+      process.env.USERPROFILE = osHome.current;
       // `store/paths` captures `homedir()` once at module load - drop the
       // module cache so the dynamic imports below see this test's own
       // tmp HOME (the mocked `node:os.homedir()` above, not the real one).
       vi.resetModules();
       // Proves the redirect before any case can touch a host file.
       const { hostHomeDir } = await import("../../store/paths");
-      expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
+      expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
       mocks.controllerCalls = [];
+      await import("../host-stop");
     });
 
     afterEach(() => {
@@ -138,7 +157,7 @@ describe.skipIf(process.platform === "win32")(
       } else {
         process.env.USERPROFILE = ORIGINAL_USERPROFILE;
       }
-      rmSync(workHome, { recursive: true, force: true });
+      rmSync(osHome.current, { recursive: true, force: true });
     });
 
     it("blocks behind a foreign lock holder (e.g. an in-progress apply) and proceeds only after it releases", async () => {

@@ -1,7 +1,15 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  aroundEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { CommandContext } from "../../runner/runner";
 // Type-only, erased before `vi.hoisted` runs - annotating the fixture with
 // the PRODUCER's contract, matching `host-free-port-and-restart.test.ts`'s
@@ -33,18 +41,25 @@ import type { KillConflictingPortOwnerResult } from "../../host/free-port-kill";
 // assertion passes and the refusal assertion (already written against the
 // target behavior) passes too, with nothing left to flip.
 
-const osHome = vi.hoisted(() => ({ current: "" }));
+const commandTest = await vi.hoisted(async () => {
+  const { createCommandTestScope } = await import("./command-test-scope");
+  return createCommandTestScope();
+});
+
+const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const mocks = vi.hoisted(() => ({
-  controllerCalls: [] as string[],
-  killCalls: [] as Array<{ pid: number; port: number; commandName: string }>,
-  findLiveIncumbentHostMock: vi.fn(),
-  publishedOrigins: [] as string[],
-}));
+const mocks = vi.hoisted(() =>
+  commandTest.fixture(() => ({
+    controllerCalls: [] as string[],
+    killCalls: [] as Array<{ pid: number; port: number; commandName: string }>,
+    findLiveIncumbentHostMock: vi.fn(),
+    publishedOrigins: [] as string[],
+  })),
+);
 
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
@@ -136,7 +151,6 @@ import { CLI_ERROR_CODES } from "../../runner/errors";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
-let workHome: string;
 
 const LIVE_INCUMBENT_HOST = {
   pid: 55_555,
@@ -149,7 +163,7 @@ const LIVE_INCUMBENT_HOST = {
 const FAKE_PID = 999_999_999;
 
 function hostRoot(): string {
-  return join(workHome, ".traycer", "host");
+  return join(osHome.current, ".traycer", "host");
 }
 
 function writeSupervisorRecordFile(pid: number): void {
@@ -234,21 +248,24 @@ function fakeCtx(): CommandContext {
   };
 }
 
+aroundEach(commandTest.run);
+
 beforeEach(async () => {
-  workHome = mkdtempSync(
+  osHome.current = mkdtempSync(
     join(tmpdir(), "traycer-host-free-port-and-restart-fg-test-"),
   );
-  osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+
+  process.env.HOME = osHome.current;
+  process.env.USERPROFILE = osHome.current;
   vi.resetModules();
   const { hostHomeDir } = await import("../../store/paths");
-  expect(hostHomeDir("production").startsWith(workHome)).toBe(true);
+  expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
   mocks.controllerCalls = [];
   mocks.killCalls = [];
   mocks.findLiveIncumbentHostMock.mockReset();
   mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);
   mocks.publishedOrigins = [];
+  await import("../host-free-port-and-restart");
 });
 
 afterEach(() => {
@@ -262,7 +279,7 @@ afterEach(() => {
   } else {
     process.env.USERPROFILE = ORIGINAL_USERPROFILE;
   }
-  rmSync(workHome, { recursive: true, force: true });
+  rmSync(osHome.current, { recursive: true, force: true });
 });
 
 describe("host free-port-and-restart - foreground-run guard", () => {
