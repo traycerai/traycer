@@ -91,20 +91,32 @@ async function drainRejections(): Promise<void> {
  * so it can choose per-call how the worker answers - the dropped, rejected,
  * and bridge-disposed arms this file pins.
  */
+function namedBodyProof(generation: number) {
+  return {
+    docGuid: `guid-${generation}`,
+    attachment: `attachment-${generation}`,
+  };
+}
+
 function createWorkerSide(pair: FakeBridgePair): {
   readonly pendingBodyUpdateCallIds: number[];
+  setSeedGeneration(generation: number | null): void;
   respondBodyUpdateDropped(reason: string): void;
   respondBodyUpdateError(name: string, message: string): void;
   unsubscribe(): void;
 } {
   const pendingBodyUpdateCallIds: number[] = [];
+  let generation: number | null = 1;
+  let nextHold = 0;
   const unsubscribe = pair.worker.subscribe((message) => {
     if (!isMainToWorkerFrame(message) || message.frame !== "call") return;
     const { callId, call } = message;
     if (call.kind === "body/materialize") {
       const seed = new Y.Doc();
-      const update = Y.encodeStateAsUpdate(seed);
+      const update = generation === null ? null : Y.encodeStateAsUpdate(seed);
       seed.destroy();
+      const proof =
+        generation === null ? { docGuid: null } : namedBodyProof(generation);
       pair.worker.post(
         {
           frame: "result",
@@ -116,7 +128,8 @@ function createWorkerSide(pair: FakeBridgePair): {
               // see this file's header.
               docKey: call.request.artifactId,
               update,
-              docGuid: `guid-${call.request.artifactId}`,
+              hold: `hold-${++nextHold}`,
+              ...proof,
               seedMode: "full",
               hostStateVector: null,
               awarenessFrames: [],
@@ -133,6 +146,9 @@ function createWorkerSide(pair: FakeBridgePair): {
   });
   return {
     pendingBodyUpdateCallIds,
+    setSeedGeneration: (nextGeneration) => {
+      generation = nextGeneration;
+    },
     respondBodyUpdateDropped(reason): void {
       const callId = pendingBodyUpdateCallIds.shift();
       if (callId === undefined) {
@@ -144,7 +160,10 @@ function createWorkerSide(pair: FakeBridgePair): {
           callId,
           result: {
             outcome: "ok",
-            value: { outcome: { kind: "dropped", reason } },
+            value: {
+              outcome: { kind: "dropped", reason },
+              admission: { kind: "refused" },
+            },
           },
         },
         [],
@@ -330,6 +349,7 @@ describe("local body/update refusal settlement (open-epic store.ts)", () => {
         readonly fragment: Y.XmlFragment;
         readonly doc: Y.Doc;
       }> => {
+        worker.setSeedGeneration(null);
         handle.projection.apply(
           {
             artifactRooms: {
@@ -339,13 +359,20 @@ describe("local body/update refusal settlement (open-epic store.ts)", () => {
           },
           ++revision,
         );
+        // A nonready view alone still owes its bytes. Discard fences the
+        // old binding while its refusal is parked on the fake worker.
+        handle.store.getState().discardUnsyncedEdits();
         expect(handle.hotArtifactRoomIdsForTests()).toEqual([]);
 
+        worker.setSeedGeneration(2);
+        const nextSeed = namedBodyProof(2);
         handle.projection.apply(
           {
             artifactRooms: {
               stateByArtifactId: { [ARTIFACT_ID]: "ready" },
               bodySyncingByArtifactId: {},
+              docGuidByArtifactId: { [ARTIFACT_ID]: nextSeed.docGuid },
+              attachmentByArtifactId: { [ARTIFACT_ID]: nextSeed.attachment },
             },
           },
           ++revision,

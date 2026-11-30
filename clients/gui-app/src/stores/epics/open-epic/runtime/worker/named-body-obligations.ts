@@ -136,6 +136,7 @@ interface Options {
   }) => StagedBodySettlement | null;
   readonly nextSequence: () => number;
   readonly onDirtyChange: () => void;
+  readonly reportEditFailure: (key: string, error: unknown) => void;
   readonly reportFailure: (key: string, error: unknown) => void;
 }
 
@@ -726,7 +727,7 @@ export function createNamedBodyObligations(options: Options) {
         },
         (error: unknown) => {
           if (roomIsCurrent(room, expected))
-            options.reportFailure(room.key, error);
+            options.reportEditFailure(room.key, error);
         },
       );
     return true;

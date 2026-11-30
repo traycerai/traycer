@@ -1958,7 +1958,7 @@ export function createOpenEpicStore(
         if (grant.kind === "unavailable") {
           throw new ArtifactBodyUnavailableError(artifactId);
         }
-        if (released) {
+        if (released || sessionEndedReason !== null) {
           grant.release();
           throw new ArtifactBodyUnavailableError(artifactId);
         }
@@ -2843,6 +2843,15 @@ export function createOpenEpicStore(
     };
   }
 
+  function reportBodyUpdateFailure(docKey: string, cause: unknown): void {
+    if (cause instanceof BridgeDisposedError) return;
+    appLogger.error(
+      "[open-epic] body update refused by the runtime worker",
+      { docKey },
+      cause,
+    );
+  }
+
   function dispatchBodyUpdate(docKey: string, update: Uint8Array): void {
     // A lane-level transport refusal does NOT reach this caller as loss.
     // The worker first applies the update to its tier; that tier marks the
@@ -2892,11 +2901,7 @@ export function createOpenEpicStore(
       .then((answer) => {
         if (answer.outcome.kind !== "dropped") return;
         markBodyUpdateRefused(docKey, dispatchedGeneration);
-        appLogger.error(
-          "[open-epic] body update refused by the runtime worker",
-          { docKey },
-          new Error(answer.outcome.reason),
-        );
+        reportBodyUpdateFailure(docKey, new Error(answer.outcome.reason));
       })
       .catch((cause: unknown) => {
         // Teardown, not a failure: the session is going away and this edit
@@ -2913,11 +2918,7 @@ export function createOpenEpicStore(
         // process-level handler swallows them at runtime. And because this
         // fires on EVERY local Yjs update, one broken worker handler
         // produced one per edit for as long as the person kept typing.
-        appLogger.error(
-          "[open-epic] body update refused by the runtime worker",
-          { docKey },
-          cause,
-        );
+        reportBodyUpdateFailure(docKey, cause);
       })
       .finally(() => {
         pendingBodyDispatches.delete(pending);
@@ -3054,11 +3055,8 @@ export function createOpenEpicStore(
       pendingBodyDispatches.set(pending, docKey);
       return response.then((answer) => {
         if (answer.outcome.kind === "dropped") {
-          appLogger.error(
-            "[open-epic] body update refused by the runtime worker",
-            { docKey },
-            new Error(answer.outcome.reason),
-          );
+          reportBodyUpdateFailure(docKey, new Error(answer.outcome.reason));
+          return { kind: "refused" };
         }
         if (answer.admission === undefined) {
           throw new Error(
@@ -3108,6 +3106,7 @@ export function createOpenEpicStore(
     },
     nextSequence: () => nextBodyLocalSequence++,
     onDirtyChange: publishDirtyState,
+    reportEditFailure: reportBodyUpdateFailure,
     reportFailure: (docKey, cause) => {
       if (cause instanceof BridgeDisposedError) return;
       appLogger.error(
