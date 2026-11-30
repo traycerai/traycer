@@ -493,7 +493,9 @@ describe("runMonitor recovery", () => {
     const stderrSpy = vi
       .spyOn(process.stderr, "write")
       .mockImplementation(completeWrite);
-    const result = runMonitor({ agentId: "a1", epicId: "e1" });
+    const settled = runMonitor({ agentId: "a1", epicId: "e1" }).catch(
+      () => undefined,
+    );
     try {
       await waitForSessions(1);
 
@@ -506,10 +508,15 @@ describe("runMonitor recovery", () => {
       expect(stdout.join("")).not.toContain("late ping");
       expect(stderr.join("")).toContain("late ping");
     } finally {
-      for (const session of sessions) {
-        session.statusChange?.("closed", incompatibleFatal(), null);
+      // A monitor still starting up has no session to close, so awaiting it
+      // here would outlive this case's timeout with the spies installed;
+      // afterEach settles it once it subscribes.
+      if (sessions.length > 0) {
+        for (const session of sessions) {
+          session.statusChange?.("closed", incompatibleFatal(), null);
+        }
+        await settled;
       }
-      await result.catch(() => undefined);
       stdoutSpy.mockRestore();
       stderrSpy.mockRestore();
     }
