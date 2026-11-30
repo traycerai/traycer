@@ -36,8 +36,8 @@ export interface CourierTranscriptInput {
  *
  * Kept:
  * - the person's own messages, as written;
- * - each send the agent addressed to the person that finished cleanly, as a
- *   text segment under the send's own segment id;
+ * - each send the agent or one of its subagents addressed to the person that
+ *   finished cleanly, as a text segment under the send's own segment id;
  * - in an exchange (a person's message and everything up to their next one)
  *   with no such send, once the bot has stopped or waits on the person's
  *   answer, the last plain text of a turn the person or another agent
@@ -284,8 +284,11 @@ function lastTextOf(
   return last;
 }
 
-/** Top-level only: a subagent's send never reaches the person. */
+/** A send to the person that finished cleanly, or a subagent that made one at any depth. */
 function isCleanPersonSend(segment: MessageSegment): boolean {
+  if (segment.kind === "subagent") {
+    return segment.children.some(isCleanPersonSend);
+  }
   return (
     segment.kind === "tool" &&
     segment.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT &&
@@ -411,7 +414,7 @@ function projectSegment(
     case "artifact_operation":
       return [segment];
     case "subagent":
-      return nestedArtifactCalls(segment.children);
+      return nestedKeptCalls(segment.children);
     case "text":
       return keptTextIds.has(segment.id) ? [segment] : [];
     case "interview":
@@ -470,16 +473,21 @@ function timed<T extends MessageSegment>(segment: T, at: number): T {
 }
 
 /**
- * The artifact-stamped calls a subagent made, at any depth, in block order.
+ * The artifact-stamped calls and the clean sends to the person a subagent
+ * made, at any depth, in block order, each send as the text the person reads.
  * The subagent's card is dropped; these are the only part of it the person
- * sees. Its sends stay hidden: only the main agent speaks to the person.
+ * sees.
  */
-function nestedArtifactCalls(
+function nestedKeptCalls(
   children: ReadonlyArray<SubagentChildSegment>,
 ): ReadonlyArray<MessageSegment> {
   return children.flatMap((child) => {
-    if (child.kind === "subagent") return nestedArtifactCalls(child.children);
-    return child.kind === "tool" && child.artifact !== null ? [child] : [];
+    if (child.kind === "subagent") return nestedKeptCalls(child.children);
+    if (child.kind !== "tool") return [];
+    if (child.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT) {
+      return projectToolSegment(child);
+    }
+    return child.artifact === null ? [] : [child];
   });
 }
 
