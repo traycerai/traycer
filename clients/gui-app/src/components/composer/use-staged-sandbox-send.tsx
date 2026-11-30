@@ -63,6 +63,7 @@ import {
   type StagedSandboxRunDeps,
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import {
@@ -72,6 +73,8 @@ import {
 import {
   handoffOwnerLive,
   holdHandoffOwner,
+  markStagedSandboxInUse,
+  stagedSandboxMoveInFlight,
   readStagedSandbox,
   stagedCreateNeedsFreshKey,
   stagedSandboxRested,
@@ -209,6 +212,8 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
 
 /** What became of an explicit terminal ask on a surface's stage. */
 export type StagedTerminalAsk =
+  /** The draft transfer already owns this stage. */
+  | { readonly kind: "moving" }
   /** The stage took it: the terminal opens on the handoff. */
   | { readonly kind: "taken" }
   /** The stage's sandbox is awake already: open the terminal there now. */
@@ -258,6 +263,17 @@ export function openLandingStagedTerminal(
   windowSurfaceKey: string,
   runner: StagedSandboxRunner,
 ): StagedTerminalAsk {
+  if (stagedSandboxMoveInFlight(surfaceKey)) return { kind: "moving" };
+  const draftId = useLandingDraftStore.getState().activeDraftId;
+  const stage = readStagedSandbox(surfaceKey);
+  if (
+    draftId !== null &&
+    stage?.ownerId === null &&
+    stage.phase !== "handoff" &&
+    stage.target.kind === "new"
+  ) {
+    useStagedSandboxStore.getState().report(surfaceKey, { ownerId: draftId });
+  }
   const ask = startStagedTerminal(surfaceKey, (fresh) =>
     runner(surfaceKey, fresh, {
       taskId: null,
@@ -265,6 +281,7 @@ export function openLandingStagedTerminal(
     }),
   );
   if (ask.kind === "awake") {
+    markStagedSandboxInUse(surfaceKey, ask.hostId);
     const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
     useSurfaceHostSelectionStore.getState().setSelection(pinKey, ask.hostId);
     useLandingPanelStore.getState().requestTerminal(pinKey, ask.hostId);
@@ -384,6 +401,7 @@ export function useStagedSandboxSend(input: {
       if (surfaceKey === null) return false;
       const current = readStagedSandbox(surfaceKey);
       if (current === null) return false;
+      if (stagedSandboxMoveInFlight(surfaceKey)) return true;
       if (current.phase === "handoff") {
         // The resubmit on the new host was refused: this send is the
         // person's own, on the host the surface is already pinned to.
@@ -445,8 +463,11 @@ export function useStagedSandboxSend(input: {
           actions={{
             onKeepWaiting: () => runFromLine(false),
             onCancel: () => useStagedSandboxStore.getState().cancel(surfaceKey),
-            onChooseAnotherHost: () =>
-              useStagedSandboxStore.getState().clear(surfaceKey),
+            onChooseAnotherHost: () => {
+              void useStagedSandboxStore
+                .getState()
+                .pick(surfaceKey, null, null);
+            },
             chooseAnotherHostLabel,
             onRetryCreation: () => runFromLine(true),
             onRetry: () => runFromLine(stagedCreateNeedsFreshKey(stage)),
@@ -897,6 +918,11 @@ export function useNewHostActions(
     onOpenTerminal:
       terminal === null || terminalTarget === null
         ? null
-        : (provenance) => terminal.open(terminalTarget, provenance),
+        : (provenance) => {
+            if (surfaceKey !== null && createdHostId !== null) {
+              markStagedSandboxInUse(surfaceKey, createdHostId);
+            }
+            terminal.open(terminalTarget, provenance);
+          },
   };
 }

@@ -44,6 +44,7 @@ import {
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
 import { resetLandingImageBudgetReservationsForTesting } from "@/lib/composer/landing-image-budget";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 const EMPTY_DOC: JsonContent = {
   type: "doc",
@@ -130,8 +131,7 @@ function useReingestOnReplacementHarness(props: HarnessProps): {
   readonly reingestCalls: number;
 } {
   useChatComposerDraft({
-    chatId: props.chatId,
-    epicId: "epic-1",
+    address: epic1Chat(props.chatId),
     chatTitle: null,
     epicTitle: null,
     hostId: "host-1",
@@ -154,7 +154,7 @@ function useReingestOnReplacementHarness(props: HarnessProps): {
     reingestPendingImages();
   }, [reingestPendingImages]);
   useComposerReingestOnReplacement({
-    chatId: props.chatId,
+    address: epic1Chat(props.chatId),
     editorReadyTick: props.editorReadyTick,
     reingestPendingImages: countedReingest,
   });

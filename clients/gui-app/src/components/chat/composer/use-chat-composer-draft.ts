@@ -10,8 +10,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
   readComposerDraftSnapshot,
+  selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   bindComposerDraftHost,
   unbindComposerDraftHost,
@@ -22,8 +24,8 @@ import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-j
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 
 interface UseChatComposerDraftArgs {
-  readonly chatId: string;
-  readonly epicId: string | null;
+  /** The chat in its task: the draft's key, so it never meets another task's. */
+  readonly address: ChatDraftAddress;
   readonly hostId: string;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   /** Bumped by the owner when `ComposerPromptEditor` fires `onEditorReady`. */
@@ -49,15 +51,19 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const setSelectionInStore = useComposerDraftStore(
     (state) => state.setSelection,
   );
-  const [initialDraft] = useState(() => readComposerDraftSnapshot(args.chatId));
+  const [initialDraft] = useState(() =>
+    readComposerDraftSnapshot(args.address),
+  );
   const initialContent = initialDraft.content;
   const initialSelection = initialDraft.selection;
 
   const draftContent = useComposerDraftStore(
-    (state) => state.drafts[args.chatId]?.content ?? initialContent,
+    (state) =>
+      selectComposerDraft(state.drafts, args.address)?.content ??
+      initialContent,
   );
   const draftResetEpoch = useComposerDraftStore(
-    (state) => state.drafts[args.chatId]?.resetEpoch ?? 0,
+    (state) => selectComposerDraft(state.drafts, args.address)?.resetEpoch ?? 0,
   );
   const draftHasText = useMemo(
     () =>
@@ -65,7 +71,9 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     [draftContent],
   );
   const draftAnnotationCount = useComposerDraftStore(
-    (state) => state.drafts[args.chatId]?.browserAnnotations.length ?? 0,
+    (state) =>
+      selectComposerDraft(state.drafts, args.address)?.browserAnnotations
+        .length ?? 0,
   );
   const draftHasImages = useMemo(
     () => containsImageAtoms(draftContent) || draftAnnotationCount > 0,
@@ -74,16 +82,16 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
 
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
-      setSnapshotInStore(args.chatId, content, selection);
+      setSnapshotInStore(args.address, content, selection);
     },
-    [args.chatId, setSnapshotInStore],
+    [args.address, setSnapshotInStore],
   );
 
   const handleSelectionChange = useCallback(
     (selection: { from: number; to: number }) => {
-      setSelectionInStore(args.chatId, selection, args.hostId);
+      setSelectionInStore(args.address, selection, args.hostId);
     },
-    [args.chatId, args.hostId, setSelectionInStore],
+    [args.address, args.hostId, setSelectionInStore],
   );
 
   // `resetEpoch` bumps (queue-edit restore, failed-send restore, a quote
@@ -105,20 +113,21 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     if (draftResetEpoch === appliedResetEpochRef.current) return;
     const editor = args.editorRef.current;
     if (editor === null || !editor.isReady()) return;
-    const draft = useComposerDraftStore.getState().drafts[args.chatId];
+    const draft = selectComposerDraft(
+      useComposerDraftStore.getState().drafts,
+      args.address,
+    );
     if (draft === undefined) return;
     editor.syncContent(draft.content, draft.selection);
     appliedResetEpochRef.current = draft.resetEpoch;
-  }, [args.editorRef, args.chatId, args.editorReadyTick, draftResetEpoch]);
+  }, [args.editorRef, args.address, args.editorReadyTick, draftResetEpoch]);
 
-  const bindTarget = useComposerDraftStore((state) => state.bindTarget);
   useEffect(() => {
-    bindComposerDraftHost(args.chatId, args.hostId);
-    if (args.epicId !== null) bindTarget(args.chatId, args.epicId);
+    bindComposerDraftHost(args.address, args.hostId);
     return () => {
-      unbindComposerDraftHost(args.chatId, args.hostId);
+      unbindComposerDraftHost(args.address, args.hostId);
     };
-  }, [args.chatId, args.epicId, args.hostId, bindTarget]);
+  }, [args.address, args.hostId]);
 
   // Kept out of the bind effect above for two reasons: a title arriving late
   // would tear down and re-register the host binding, and the setter is a
@@ -129,13 +138,13 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     (state) => state.setComposerDraftTitles,
   );
   const draftId = useComposerDraftStore(
-    (state) => state.drafts[args.chatId]?.draftId ?? null,
+    (state) => selectComposerDraft(state.drafts, args.address)?.draftId ?? null,
   );
   useEffect(() => {
     if (draftId === null) return;
-    setComposerDraftTitles(args.chatId, args.chatTitle, args.epicTitle);
+    setComposerDraftTitles(args.address, args.chatTitle, args.epicTitle);
   }, [
-    args.chatId,
+    args.address,
     args.chatTitle,
     args.epicTitle,
     draftId,

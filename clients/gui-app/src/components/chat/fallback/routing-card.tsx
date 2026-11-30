@@ -226,7 +226,7 @@ function CountdownRoutingCard({
     epicId,
     hostId,
   });
-  const proceed = useFallbackProceed(client, chatId);
+  const proceed = useFallbackProceed(client, epicId, chatId);
   const proceedSupported = useHostSupportsMethod(hostId, PROCEED_METHOD);
   const openSettings = useOpenFallbackSettings(hostId);
 
@@ -668,7 +668,7 @@ function useSignInInstead(input: {
     if (outcome !== "applied" || navigate === null) return;
     navigate();
   }, []);
-  const cancel = useFallbackCancel(client, chatId, onCancelOutcome);
+  const cancel = useFallbackCancel(client, epicId, chatId, onCancelOutcome);
   const { openSettings } = useSystemTabModalActions();
   const onCancel = useCallback(() => {
     // Disarm first: a sign-in whose cancel died in transport never reaches
@@ -767,7 +767,12 @@ function WaitingRoutingCard({
   );
   // Nothing to do with the outcome: "Stop waiting" has no follow-on
   // navigation, and the shared toast already reports a refusal.
-  const cancel = useFallbackCancel(client, chatId, IGNORE_FALLBACK_OUTCOME);
+  const cancel = useFallbackCancel(
+    client,
+    epicId,
+    chatId,
+    IGNORE_FALLBACK_OUTCOME,
+  );
   const openSettings = useOpenFallbackSettings(hostId);
   const waiting = fallbackTupleIdentity(
     pending.failedTuple,
@@ -910,7 +915,11 @@ function ReturnRoutingCard({
     [offer.preferredTuple.harnessId, offer.fallbackTuple.harnessId],
     true,
   );
-  const returnToPreferred = useFallbackReturnToPreferred(client, chatId);
+  const returnToPreferred = useFallbackReturnToPreferred(
+    client,
+    epicId,
+    chatId,
+  );
   const preferred = fallbackTupleIdentity(
     offer.preferredTuple,
     labelFor,

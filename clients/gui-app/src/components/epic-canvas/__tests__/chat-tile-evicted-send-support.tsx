@@ -92,6 +92,7 @@ export const CHAT_ARTIFACT = {
   name: "Chat 1",
   hostId: HOST_ID,
 };
+export const CHAT_ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
 export interface ChatSourceFixture {
   readonly ownerUserId: string;
   readonly starterUserId: string | null;
@@ -571,7 +572,7 @@ export function putInComposer(text: string): void {
   act(() => {
     useComposerDraftStore
       .getState()
-      .replaceDraft(CHAT_ARTIFACT.id, draftOf(text), null);
+      .replaceDraft(CHAT_ADDRESS, draftOf(text), null);
   });
 }
 

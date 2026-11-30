@@ -5212,6 +5212,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   this chat's draft unless a bot's view says otherwise, and
                   nowhere, no quote offered, in a view without a box. */}
               <QuoteArea
+                epicId={epicId}
                 chatId={taskId}
                 containerRef={transcriptContainerRef}
                 active={quoteAreaActive}

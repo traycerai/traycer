@@ -1,3 +1,4 @@
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   act,
@@ -54,7 +55,7 @@ import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-s
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 
-const COMPOSER_DRAFT_STORAGE_KEY = persistKey(STORE_KEYS.composerDraft);
+const COMPOSER_DRAFT_STORAGE_KEY = persistKey(STORE_KEYS.composerDraftByTask);
 const PERSONAL_SANDBOX_HOST_ID = "personal-sandbox-after-pool";
 const PERSONAL_SANDBOX_ID = "sandbox-after-pool";
 
@@ -125,13 +126,16 @@ const chatSandboxStateHarness = vi.hoisted(
 vi.mock("@/components/chat/composer/chat-composer", () => ({
   ChatComposer: (props: {
     readonly taskId: string;
+    readonly currentEpicId: string;
     readonly sendDisabled: boolean | undefined;
     readonly topSlot: ReactNode;
     readonly onSubmitMessage: (input: ChatComposerSubmitInput) => boolean;
   }) => {
     composerProps.push({ sendDisabled: props.sendDisabled });
     const draft =
-      useComposerDraftStore.getState().drafts[props.taskId]?.content;
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey({ epicId: props.currentEpicId, chatId: props.taskId })
+      ]?.content;
     return (
       <div
         data-testid="composer-stub"
@@ -954,7 +958,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     });
     const draftStore = useComposerDraftStore.getState();
     draftStore.setSnapshot(
-      base.chatId,
+      { epicId: base.epicId, chatId: base.chatId },
       {
         type: "doc",
         content: [
@@ -966,7 +970,10 @@ describe("the composer of an evicted chat the pool serves", () => {
       },
       null,
     );
-    const previousDraft = useComposerDraftStore.getState().drafts[base.chatId];
+    const previousDraft =
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey({ epicId: base.epicId, chatId: base.chatId })
+      ];
     render(<ChatLowerInteractionSurfaces {...base} />);
 
     expect(
@@ -977,9 +984,11 @@ describe("the composer of an evicted chat the pool serves", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
     expect(screen.queryByTestId("composer-stub")).toBeNull();
-    expect(useComposerDraftStore.getState().drafts[base.chatId]).toBe(
-      previousDraft,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey({ epicId: base.epicId, chatId: base.chatId })
+      ],
+    ).toBe(previousDraft);
 
     act(() => {
       authority.connectComputer("owner-computer");
@@ -992,9 +1001,11 @@ describe("the composer of an evicted chat the pool serves", () => {
       screen.queryByRole("button", { name: "Host: none selected" }),
     ).toBeNull();
     expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
-    expect(useComposerDraftStore.getState().drafts[base.chatId]).toBe(
-      previousDraft,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey({ epicId: base.epicId, chatId: base.chatId })
+      ],
+    ).toBe(previousDraft);
   });
 
   it("rehydrates the draft, then restores it as the listed sandbox serves", async () => {
@@ -1019,7 +1030,13 @@ describe("the composer of an evicted chat the pool serves", () => {
         },
       ],
     };
-    useComposerDraftStore.getState().setSnapshot(owner.chatId, content, null);
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(
+        { epicId: owner.epicId, chatId: owner.chatId },
+        content,
+        null,
+      );
     const persistedBytes = window.localStorage.getItem(
       COMPOSER_DRAFT_STORAGE_KEY,
     );
@@ -1047,7 +1064,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     );
     expect(
       freshDraftStoreModule.useComposerDraftStore.getState().drafts[
-        owner.chatId
+        chatDraftKey({ epicId: owner.epicId, chatId: owner.chatId })
       ]?.content,
     ).toEqual(content);
 
@@ -1072,7 +1089,9 @@ describe("the composer of an evicted chat the pool serves", () => {
       screen.getByRole("button", { name: "Connect a computer" }),
     ).toBeTruthy();
     expect(
-      useComposerDraftStore.getState().drafts[owner.chatId]?.content,
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey({ epicId: owner.epicId, chatId: owner.chatId })
+      ]?.content,
     ).toEqual(content);
 
     chatSandboxStateHarness.sandbox = sandboxSummaryFixture({
@@ -1129,7 +1148,7 @@ describe("the composer of an evicted chat the pool serves", () => {
       readOnlyNotice: "Read-only viewer.",
     });
     useComposerDraftStore.getState().setSnapshot(
-      source.chatId,
+      { epicId: source.epicId, chatId: source.chatId },
       {
         type: "doc",
         content: [
@@ -1142,7 +1161,9 @@ describe("the composer of an evicted chat the pool serves", () => {
       null,
     );
     const originalDraft =
-      useComposerDraftStore.getState().drafts[source.chatId];
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey({ epicId: source.epicId, chatId: source.chatId })
+      ];
     poolActionHarness.auth.createSandbox.mockResolvedValueOnce({
       kind: "ok",
       accepted: {
@@ -1202,9 +1223,11 @@ describe("the composer of an evicted chat the pool serves", () => {
     ).toBeNull();
     expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
     expect(screen.queryByTestId("composer-stub")).toBeNull();
-    expect(useComposerDraftStore.getState().drafts[source.chatId]).toBe(
-      originalDraft,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey({ epicId: source.epicId, chatId: source.chatId })
+      ],
+    ).toBe(originalDraft);
   });
 
   it("keeps a known resting sandbox's Send on the pool and stages that sandbox's own host", () => {

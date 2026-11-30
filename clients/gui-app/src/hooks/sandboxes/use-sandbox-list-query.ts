@@ -24,7 +24,7 @@ export function sandboxListReadSentAt(
 }
 
 export function sandboxListQueryOptions(
-  auth: AuthService | null,
+  auth: Pick<AuthService, "listSandboxes"> | null,
   userId: string | null,
   enabled: boolean,
 ) {

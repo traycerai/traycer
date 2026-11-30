@@ -50,6 +50,8 @@ import {
 } from "@/hooks/chats/use-evicted-chat-send";
 import { useChatContinuingOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const CHAT = {
   hostId: mockLocalHostEntry.hostId,
@@ -256,7 +258,9 @@ async function parkAndHydrate(
 }
 
 function draftOf(chatId: string) {
-  return useComposerDraftStore.getState().drafts[chatId];
+  return useComposerDraftStore.getState().drafts[
+    chatDraftKey(epic1Chat(chatId))
+  ];
 }
 
 function take(send: SendRender): readonly ParkedEvictedSend[] {
@@ -389,7 +393,7 @@ describe("useEvictedChatSend", () => {
     await parkAndHydrate(send, INPUT);
     const newer = textDoc("a newer message");
     act(() => {
-      useComposerDraftStore.getState().setSnapshot(CHAT.chatId, newer, null);
+      useComposerDraftStore.getState().setSnapshot(CHAT, newer, null);
     });
     const [sent] = take(send);
 
@@ -498,7 +502,7 @@ describe("useEvictedChatSend", () => {
     expect(draftOf(CHAT.chatId)?.browserAnnotations).toEqual([ANNOTATION]);
     expect(imageRootHeld()).toBe(false);
 
-    act(() => useComposerDraftStore.getState().clearDraft(CHAT.chatId));
+    act(() => useComposerDraftStore.getState().clearDraft(CHAT));
     directoryState.version = "host-version-2";
     send.rerender({ served: false, held: false });
     await vi.waitFor(() =>

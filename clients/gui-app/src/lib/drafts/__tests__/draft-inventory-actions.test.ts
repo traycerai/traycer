@@ -42,6 +42,7 @@ import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversatio
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 // Passthrough by default; the finding-2 tests below gate a single call so a
 // surface can bind WHILE the upload is still in flight - the exact race the
@@ -72,6 +73,7 @@ const HOST_ID = "host-actions";
 const OTHER_HOST_ID = "host-other";
 const CHAT_ID = "chat-actions";
 const EPIC_ID = "epic-actions";
+const ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ID };
 
 function typed(text: string) {
   return {
@@ -158,10 +160,10 @@ function mountSession(log: HostLog) {
 async function publishChatDraft(log: HostLog): Promise<string> {
   const session = mountSession(log);
   const store = useComposerDraftStore.getState();
-  store.bindTarget(CHAT_ID, EPIC_ID);
-  bindComposerDraftHost(CHAT_ID, HOST_ID);
-  store.setSnapshot(CHAT_ID, typed("unsent"), null);
-  const draftId = useComposerDraftStore.getState().drafts[CHAT_ID]?.draftId;
+  bindComposerDraftHost(ADDRESS, HOST_ID);
+  store.setSnapshot(ADDRESS, typed("unsent"), null);
+  const draftId =
+    useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.draftId;
   if (draftId === undefined || draftId === null) {
     throw new Error("expected a draft id");
   }
@@ -169,7 +171,7 @@ async function publishChatDraft(log: HostLog): Promise<string> {
   expect(log.rows.map((row) => row.draftId)).toEqual([draftId]);
   // The tile closes: the coordinator can no longer resolve a host for this
   // chat's draft, which is exactly the state the drafts list acts in.
-  unbindComposerDraftHost(CHAT_ID, HOST_ID);
+  unbindComposerDraftHost(ADDRESS, HOST_ID);
   return draftId;
 }
 
@@ -195,6 +197,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
 
     const outcome = deleteComposerDraftRow(
       {
+        epicId: EPIC_ID,
         chatId: CHAT_ID,
         draftId,
         ownerHostId: HOST_ID,
@@ -214,7 +217,8 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
       expect(composerSubmittedDraftDeleteIsPending(draftId)).toBe(false);
     });
     // The local row is empty and has surrendered its identity.
-    const after = useComposerDraftStore.getState().drafts[CHAT_ID];
+    const after =
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)];
     expect(after?.draftId).toBeNull();
   });
 
@@ -223,7 +227,13 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     const draftId = await publishChatDraft(log);
 
     deleteComposerDraftRow(
-      { chatId: CHAT_ID, draftId, ownerHostId: HOST_ID, foreign: false },
+      {
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        draftId,
+        ownerHostId: HOST_ID,
+        foreign: false,
+      },
       fakeClient(log) as never,
     );
 
@@ -243,7 +253,13 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     const client = fakeClient(log);
 
     const outcome = deleteComposerDraftRow(
-      { chatId: CHAT_ID, draftId, ownerHostId: OTHER_HOST_ID, foreign: true },
+      {
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        draftId,
+        ownerHostId: OTHER_HOST_ID,
+        foreign: true,
+      },
       client as never,
     );
 
@@ -259,10 +275,17 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     const draftId = await publishChatDraft(log);
     releaseDraftMirrorSession(HOST_ID);
     const epochBefore =
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.resetEpoch ?? 0;
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
+        ?.resetEpoch ?? 0;
 
     const outcome = deleteComposerDraftRow(
-      { chatId: CHAT_ID, draftId, ownerHostId: HOST_ID, foreign: false },
+      {
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        draftId,
+        ownerHostId: HOST_ID,
+        foreign: false,
+      },
       fakeClient(log) as never,
     );
     if (!outcome.deleted || outcome.undo === null) {
@@ -270,7 +293,8 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     }
     expect(outcome.undo()).toBe(true);
 
-    const after = useComposerDraftStore.getState().drafts[CHAT_ID];
+    const after =
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)];
     expect(after?.content).toEqual(typed("unsent"));
     // `clearDraft` bumps it once, the restore again - what matters is that the
     // restore is observable to a sibling composer that never re-rendered.
@@ -285,7 +309,13 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     releaseDraftMirrorSession(HOST_ID);
 
     const outcome = deleteComposerDraftRow(
-      { chatId: CHAT_ID, draftId, ownerHostId: HOST_ID, foreign: false },
+      {
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        draftId,
+        ownerHostId: HOST_ID,
+        foreign: false,
+      },
       fakeClient(log) as never,
     );
     if (!outcome.deleted || outcome.undo === null) {
@@ -298,7 +328,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
     expect(outcome.undo()).toBe(true);
 
     // The fence left the row with no owner and no route (the composer is
-    // unmounted, so `composerHostByChatId` has nothing for it). Without the
+    // unmounted, so `composerHostByDraftKey` has nothing for it). Without the
     // explicit upsert the restored row would sit local forever.
     await vi.waitFor(() => {
       expect(log.upserts.map((write) => write.kind)).toEqual([
@@ -307,16 +337,17 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
       ]);
     });
     const restoredId =
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.draftId;
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.draftId;
     expect(log.rows.map((row) => row.draftId)).toEqual([restoredId]);
     await vi.waitFor(() => {
       expect(
-        useComposerDraftStore.getState().drafts[CHAT_ID]?.ownerHostId,
+        useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
+          ?.ownerHostId,
       ).toBe(HOST_ID);
     });
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.origin).toBe(
-      "own",
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.origin,
+    ).toBe("own");
 
     // And with the owner back, the read model lists it again.
     const rows = listDraftInventory({
@@ -325,7 +356,7 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
       landing: [],
       composer: useComposerDraftStore.getState().drafts,
       newChat: {},
-      openChatIds: new Set(),
+      openChatDraftKeys: new Set(),
       liveSessionHostIds: new Set([HOST_ID]),
     });
     expect(rows.map((row) => row.id)).toEqual([restoredId]);
@@ -746,7 +777,13 @@ describe("Undo does not overwrite work typed after the delete (review finding 1)
     releaseDraftMirrorSession(HOST_ID);
 
     const outcome = deleteComposerDraftRow(
-      { chatId: CHAT_ID, draftId, ownerHostId: HOST_ID, foreign: false },
+      {
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        draftId,
+        ownerHostId: HOST_ID,
+        foreign: false,
+      },
       fakeClient(log) as never,
     );
     if (!outcome.deleted || outcome.undo === null) {
@@ -757,11 +794,12 @@ describe("Undo does not overwrite work typed after the delete (review finding 1)
     // ordinary edit path, not an external replacement.
     useComposerDraftStore
       .getState()
-      .setSnapshot(CHAT_ID, typed("new work"), null);
+      .setSnapshot(ADDRESS, typed("new work"), null);
 
     expect(outcome.undo()).toBe(false);
 
-    const after = useComposerDraftStore.getState().drafts[CHAT_ID];
+    const after =
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)];
     expect(after?.content).toEqual(typed("new work"));
   });
 
@@ -814,7 +852,13 @@ describe("Restoring a deleted draft re-checks the mount guard after the blob-upl
     );
 
     const outcome = deleteComposerDraftRow(
-      { chatId: CHAT_ID, draftId, ownerHostId: HOST_ID, foreign: false },
+      {
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        draftId,
+        ownerHostId: HOST_ID,
+        foreign: false,
+      },
       client as never,
     );
     if (!outcome.deleted || outcome.undo === null) {
@@ -834,7 +878,7 @@ describe("Restoring a deleted draft re-checks the mount guard after the blob-upl
 
     // A session for the chat's host binds WHILE the upload is still
     // in-flight - the exact race the guard exists for.
-    bindComposerDraftHost(CHAT_ID, HOST_ID);
+    bindComposerDraftHost(ADDRESS, HOST_ID);
     resolveBlobs();
     await vi.waitFor(() => {
       expect(draftBlobTransportMocks.putDraftBlobsForWrite).toHaveResolvedTimes(

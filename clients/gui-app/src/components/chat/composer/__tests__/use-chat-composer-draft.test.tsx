@@ -20,6 +20,7 @@ import { useChatComposerDraft } from "../use-chat-composer-draft";
 import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
 import { createFakeComposerPromptEditorHandle } from "./composer-prompt-editor-handle-fixtures";
 import { ComposerDraftEditorHarness } from "./composer-draft-test-support";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 afterEach(() => {
   cleanup();
@@ -70,8 +71,7 @@ function renderBridgeHook(initial: BridgeHookProps) {
   return renderHook(
     (props: BridgeHookProps) =>
       useChatComposerDraft({
-        chatId: props.chatId,
-        epicId: "epic-1",
+        address: epic1Chat(props.chatId),
         hostId: "host-1",
         editorRef: props.editorRef,
         editorReadyTick: props.editorReadyTick,
@@ -93,7 +93,7 @@ describe("useChatComposerDraft bridge", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .replaceDraft(taskId, doc("quoted"), null);
+        .replaceDraft(epic1Chat(taskId), doc("quoted"), null);
     });
 
     expect(syncContent).toHaveBeenCalledTimes(1);
@@ -115,7 +115,7 @@ describe("useChatComposerDraft bridge", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .replaceDraft(taskId, doc("quoted"), null);
+        .replaceDraft(epic1Chat(taskId), doc("quoted"), null);
     });
 
     const { handle, syncContent } = fakeHandle(true);
@@ -151,7 +151,7 @@ describe("useChatComposerDraft bridge", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .replaceDraft(taskId, doc("quoted"), null);
+        .replaceDraft(epic1Chat(taskId), doc("quoted"), null);
     });
     expect(syncContent).not.toHaveBeenCalled();
 
@@ -172,7 +172,7 @@ describe("useChatComposerDraft bridge", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .replaceDraft(taskId, doc("first restore"), null);
+        .replaceDraft(epic1Chat(taskId), doc("first restore"), null);
     });
     expect(syncContent).toHaveBeenCalledTimes(1);
     expect(syncContent).toHaveBeenLastCalledWith(doc("first restore"), null);
@@ -180,7 +180,7 @@ describe("useChatComposerDraft bridge", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .replaceDraft(taskId, doc("second restore"), null);
+        .replaceDraft(epic1Chat(taskId), doc("second restore"), null);
     });
     expect(syncContent).toHaveBeenCalledTimes(2);
     expect(syncContent).toHaveBeenLastCalledWith(doc("second restore"), null);
@@ -205,7 +205,7 @@ describe("useChatComposerDraft bridge", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .setSnapshot(taskId, doc("queued steer text"), null);
+        .setSnapshot(epic1Chat(taskId), doc("queued steer text"), null);
     });
 
     renderBridgeHook({
@@ -220,7 +220,7 @@ describe("useChatComposerDraft bridge", () => {
     });
 
     act(() => {
-      useComposerDraftStore.getState().clearDraft(taskId);
+      useComposerDraftStore.getState().clearDraft(epic1Chat(taskId));
     });
 
     // Both surfaces must push empty content into their local Tiptap docs.
@@ -237,7 +237,7 @@ describe("useChatComposerDraft bridge", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .setSnapshot(taskId, doc("stale text"), null);
+        .setSnapshot(epic1Chat(taskId), doc("stale text"), null);
     });
 
     const { rerender } = renderBridgeHook({
@@ -247,7 +247,7 @@ describe("useChatComposerDraft bridge", () => {
     });
 
     act(() => {
-      useComposerDraftStore.getState().clearDraft(taskId);
+      useComposerDraftStore.getState().clearDraft(epic1Chat(taskId));
     });
     // Handle exists but methods no-op until useEditor resolves - must not
     // stamp the epoch yet or the empty content would be swallowed forever.
@@ -314,7 +314,7 @@ describe("appendQuoteToDraft + useChatComposerDraft integration", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .setSnapshot(taskId, doc("queued steer text"), null);
+        .setSnapshot(epic1Chat(taskId), doc("queued steer text"), null);
     });
 
     render(
@@ -355,7 +355,7 @@ describe("appendQuoteToDraft + useChatComposerDraft integration", () => {
     expect(document.activeElement).toBe(editorDoms[0]);
 
     act(() => {
-      useComposerDraftStore.getState().clearDraft(taskId);
+      useComposerDraftStore.getState().clearDraft(epic1Chat(taskId));
     });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -391,7 +391,7 @@ describe("appendQuoteToDraft + useChatComposerDraft integration", () => {
 
     const quote = buildQuoteBlockquote({ text: "quoted", fenceLanguage: null });
     act(() => {
-      appendQuoteToDraft(taskId, quote);
+      appendQuoteToDraft(epic1Chat(taskId), quote);
     });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -464,7 +464,7 @@ describe("useChatComposerDraft browser annotation image gating", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .addBrowserAnnotation(taskId, draftAnnotation("ann-gate"));
+        .addBrowserAnnotation(epic1Chat(taskId), draftAnnotation("ann-gate"));
     });
 
     const { result } = renderBridgeHook({
@@ -485,7 +485,7 @@ describe("useChatComposerDraft browser annotation image gating", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .addBrowserAnnotation(taskId, draftAnnotation("ann-remove"));
+        .addBrowserAnnotation(epic1Chat(taskId), draftAnnotation("ann-remove"));
     });
 
     const { result } = renderBridgeHook({
@@ -498,7 +498,7 @@ describe("useChatComposerDraft browser annotation image gating", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .removeBrowserAnnotation(taskId, "ann-remove");
+        .removeBrowserAnnotation(epic1Chat(taskId), "ann-remove");
     });
     expect(result.current.draftHasImages).toBe(false);
   });

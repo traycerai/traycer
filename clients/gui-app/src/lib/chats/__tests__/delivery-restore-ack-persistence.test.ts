@@ -5,8 +5,10 @@ import {
   readPersistedDeliveryRestoreAck,
   writePersistedDeliveryRestoreAck,
 } from "@/lib/chats/delivery-restore-ack-persistence";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 const CHAT_ID = "chat-ack-persistence";
+const ADDRESS = { epicId: "epic-1", chatId: CHAT_ID };
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -19,114 +21,118 @@ afterEach(() => {
 
 describe("delivery-restore-ack-persistence", () => {
   it("round-trips a written acknowledgement", () => {
-    expect(readPersistedDeliveryRestoreAck(CHAT_ID)).toBeNull();
+    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toBeNull();
 
-    writePersistedDeliveryRestoreAck(CHAT_ID, {
+    writePersistedDeliveryRestoreAck(ADDRESS, {
       messageId: "message-1",
       expectedRevision: 3,
     });
 
-    expect(readPersistedDeliveryRestoreAck(CHAT_ID)).toEqual({
+    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toEqual({
       messageId: "message-1",
       expectedRevision: 3,
     });
     // Written under the exact key builder, not a private shape of its own.
     expect(
       JSON.parse(
-        window.localStorage.getItem(deliveryRestoreAckKey(CHAT_ID)) ?? "null",
+        window.localStorage.getItem(deliveryRestoreAckKey("epic-1", CHAT_ID)) ??
+          "null",
       ),
     ).toEqual({ messageId: "message-1", expectedRevision: 3 });
   });
 
   it("a later write for the same chat overwrites the earlier one", () => {
-    writePersistedDeliveryRestoreAck(CHAT_ID, {
+    writePersistedDeliveryRestoreAck(ADDRESS, {
       messageId: "message-1",
       expectedRevision: 1,
     });
-    writePersistedDeliveryRestoreAck(CHAT_ID, {
+    writePersistedDeliveryRestoreAck(ADDRESS, {
       messageId: "message-2",
       expectedRevision: 5,
     });
 
-    expect(readPersistedDeliveryRestoreAck(CHAT_ID)).toEqual({
+    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toEqual({
       messageId: "message-2",
       expectedRevision: 5,
     });
   });
 
   it("writing null clears the key entirely, not merely to a null-ish value", () => {
-    writePersistedDeliveryRestoreAck(CHAT_ID, {
+    writePersistedDeliveryRestoreAck(ADDRESS, {
       messageId: "message-1",
       expectedRevision: 1,
     });
     expect(
-      window.localStorage.getItem(deliveryRestoreAckKey(CHAT_ID)),
+      window.localStorage.getItem(deliveryRestoreAckKey("epic-1", CHAT_ID)),
     ).not.toBeNull();
 
-    writePersistedDeliveryRestoreAck(CHAT_ID, null);
+    writePersistedDeliveryRestoreAck(ADDRESS, null);
 
     expect(
-      window.localStorage.getItem(deliveryRestoreAckKey(CHAT_ID)),
+      window.localStorage.getItem(deliveryRestoreAckKey("epic-1", CHAT_ID)),
     ).toBeNull();
-    expect(readPersistedDeliveryRestoreAck(CHAT_ID)).toBeNull();
+    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toBeNull();
   });
 
   it("keeps chats independent - writing/clearing one leaves another's marker untouched", () => {
-    writePersistedDeliveryRestoreAck("chat-a", {
+    writePersistedDeliveryRestoreAck(epic1Chat("chat-a"), {
       messageId: "message-1",
       expectedRevision: 1,
     });
-    writePersistedDeliveryRestoreAck("chat-b", {
+    writePersistedDeliveryRestoreAck(epic1Chat("chat-b"), {
       messageId: "message-2",
       expectedRevision: 2,
     });
 
-    writePersistedDeliveryRestoreAck("chat-a", null);
+    writePersistedDeliveryRestoreAck(epic1Chat("chat-a"), null);
 
-    expect(readPersistedDeliveryRestoreAck("chat-a")).toBeNull();
-    expect(readPersistedDeliveryRestoreAck("chat-b")).toEqual({
+    expect(readPersistedDeliveryRestoreAck(epic1Chat("chat-a"))).toBeNull();
+    expect(readPersistedDeliveryRestoreAck(epic1Chat("chat-b"))).toEqual({
       messageId: "message-2",
       expectedRevision: 2,
     });
   });
 
   it("reads malformed JSON as null", () => {
-    window.localStorage.setItem(deliveryRestoreAckKey(CHAT_ID), "{not json");
+    window.localStorage.setItem(
+      deliveryRestoreAckKey("epic-1", CHAT_ID),
+      "{not json",
+    );
 
-    expect(readPersistedDeliveryRestoreAck(CHAT_ID)).toBeNull();
+    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toBeNull();
   });
 
   it("reads a non-object JSON value as null", () => {
-    window.localStorage.setItem(deliveryRestoreAckKey(CHAT_ID), "42");
+    window.localStorage.setItem(deliveryRestoreAckKey("epic-1", CHAT_ID), "42");
 
-    expect(readPersistedDeliveryRestoreAck(CHAT_ID)).toBeNull();
+    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toBeNull();
   });
 
   it("reads an object missing messageId as null", () => {
     window.localStorage.setItem(
-      deliveryRestoreAckKey(CHAT_ID),
+      deliveryRestoreAckKey("epic-1", CHAT_ID),
       JSON.stringify({ expectedRevision: 1 }),
     );
 
-    expect(readPersistedDeliveryRestoreAck(CHAT_ID)).toBeNull();
+    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toBeNull();
   });
 
   it("reads an empty-string messageId as null", () => {
     window.localStorage.setItem(
-      deliveryRestoreAckKey(CHAT_ID),
+      deliveryRestoreAckKey("epic-1", CHAT_ID),
       JSON.stringify({ messageId: "", expectedRevision: 1 }),
     );
 
-    expect(readPersistedDeliveryRestoreAck(CHAT_ID)).toBeNull();
+    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toBeNull();
   });
 
   it("reads a non-string messageId as null", () => {
     window.localStorage.setItem(
-      deliveryRestoreAckKey(CHAT_ID),
+      deliveryRestoreAckKey("epic-1", CHAT_ID),
       JSON.stringify({ messageId: 1, expectedRevision: 1 }),
     );
 
-    expect(readPersistedDeliveryRestoreAck(CHAT_ID)).toBeNull();
+    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toBeNull();
   });
 
   it.each([
@@ -135,20 +141,20 @@ describe("delivery-restore-ack-persistence", () => {
     ["fractional", 1.5],
   ])("reads a %s expectedRevision as null", (_label, expectedRevision) => {
     window.localStorage.setItem(
-      deliveryRestoreAckKey(CHAT_ID),
+      deliveryRestoreAckKey("epic-1", CHAT_ID),
       JSON.stringify({ messageId: "message-1", expectedRevision }),
     );
 
-    expect(readPersistedDeliveryRestoreAck(CHAT_ID)).toBeNull();
+    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toBeNull();
   });
 
   it("reads a missing expectedRevision as null", () => {
     window.localStorage.setItem(
-      deliveryRestoreAckKey(CHAT_ID),
+      deliveryRestoreAckKey("epic-1", CHAT_ID),
       JSON.stringify({ messageId: "message-1" }),
     );
 
-    expect(readPersistedDeliveryRestoreAck(CHAT_ID)).toBeNull();
+    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toBeNull();
   });
 
   it("a read that throws warns and returns null rather than crashing", () => {
@@ -159,7 +165,7 @@ describe("delivery-restore-ack-persistence", () => {
       throw new DOMException("blocked", "SecurityError");
     });
 
-    expect(readPersistedDeliveryRestoreAck(CHAT_ID)).toBeNull();
+    expect(readPersistedDeliveryRestoreAck(ADDRESS)).toBeNull();
     expect(warning).toHaveBeenCalledOnce();
   });
 
@@ -172,7 +178,7 @@ describe("delivery-restore-ack-persistence", () => {
     });
 
     expect(() =>
-      writePersistedDeliveryRestoreAck(CHAT_ID, {
+      writePersistedDeliveryRestoreAck(ADDRESS, {
         messageId: "message-1",
         expectedRevision: 1,
       }),
