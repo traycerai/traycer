@@ -444,6 +444,7 @@ export interface ArtifactRoomColdState {
   readonly seedMode: ArtifactBodySeedMode;
   readonly hostStateVector: string | null;
   readonly docGuid: string;
+  readonly workerOwesBodyWork?: true;
 }
 
 /**
@@ -2793,6 +2794,9 @@ export function createArtifactRoomTier(
         seedMode: "full",
         hostStateVector: entry.latestHostStateVectorBase64,
         docGuid,
+        ...(hasLocalWork(entry) || entry.pendingReplays.size > 0
+          ? { workerOwesBodyWork: true as const }
+          : {}),
       };
     },
 

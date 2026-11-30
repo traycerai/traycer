@@ -6,7 +6,12 @@ import {
   readCanvasLayout,
   type CanvasJsonV1,
 } from "@traycer/protocol/persistence/epic/canvas-layout";
-import { stageArtifactBodyReplay } from "../stage-artifact-body-replay";
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import {
+  stageArtifactBodyReplay,
+  stageBodyObligation,
+} from "../stage-artifact-body-replay";
+import { createMainThreadBodyDocStore } from "../main-thread-body-docs";
 
 const ARTIFACT_ID = "canvas-order-witness";
 const BOARD_PREFIX = "boards/";
@@ -60,11 +65,38 @@ function cloneFromUpdate(update: Uint8Array): Y.Doc {
   return clone;
 }
 
+function bodyDoc(text: string): Y.Doc {
+  const doc = new Y.Doc();
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText(text)]);
+  doc
+    .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+    .insert(0, [paragraph]);
+  return doc;
+}
+
+function bodyText(doc: Y.Doc): string {
+  return doc.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)).toJSON();
+}
+
+function wireframeDoc(title: string): Y.Doc {
+  const doc = new Y.Doc();
+  const block = new Y.XmlElement("uiPreviewBlock");
+  block.setAttribute("htmlContent", "<section>same body</section>");
+  block.setAttribute("title", title);
+  doc.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)).insert(0, [block]);
+  return doc;
+}
+
 function stageCanvas(
   baseState: CanvasJsonV1,
   localState: CanvasJsonV1,
   seedState: CanvasJsonV1,
-): { readonly pages: readonly string[]; readonly boards: readonly string[] } {
+): {
+  readonly title: string;
+  readonly pages: readonly string[];
+  readonly boards: readonly string[];
+} {
   const base = new Y.Doc();
   const local = new Y.Doc();
   const seed = new Y.Doc();
@@ -101,6 +133,7 @@ function stageCanvas(
     if (placement.update !== null) Y.applyUpdate(persisted, placement.update);
     const layout = readCanvasLayout(openCanvasLayout(persisted, ARTIFACT_ID));
     return {
+      title: layout.title,
       pages: layout.pages.map(({ id }) => id),
       boards: layout.order.map((path) => path.slice(BOARD_PREFIX.length, -5)),
     };
@@ -120,6 +153,7 @@ describe("stageArtifactBodyReplay canvas ordering", () => {
     const seed = canvasState(["A", "B", "D", "C"], ["A", "B", "D", "C"]);
 
     expect(stageCanvas(base, local, seed)).toEqual({
+      title: "Order replay",
       pages: ["B", "A", "D", "C"],
       boards: ["B", "A", "D", "C"],
     });
@@ -131,6 +165,7 @@ describe("stageArtifactBodyReplay canvas ordering", () => {
     const seed = canvasState(["A", "C", "B", "D"], ["A", "C", "B", "D"]);
 
     expect(stageCanvas(base, local, seed)).toEqual({
+      title: "Order replay",
       pages: ["B", "A", "C", "D"],
       boards: ["B", "A", "C", "D"],
     });
@@ -146,6 +181,7 @@ describe("stageArtifactBodyReplay canvas ordering", () => {
       canvasState(seedOrder, seedOrder),
     );
     expect(merged).toEqual({
+      title: "Order replay",
       pages: ["B", "A", "E", "D"],
       boards: ["B", "A", "E", "D"],
     });
@@ -161,6 +197,7 @@ describe("stageArtifactBodyReplay canvas ordering", () => {
       canvasState(seedOrder, seedOrder),
     );
     expect(merged).toEqual({
+      title: "Order replay",
       pages: ["B", "A", "E", "D", "C"],
       boards: ["B", "A", "E", "D", "C"],
     });
@@ -176,8 +213,393 @@ describe("stageArtifactBodyReplay canvas ordering", () => {
       canvasState(seedOrder, seedOrder),
     );
     expect(merged).toEqual({
+      title: "Order replay",
       pages: ["B", "A", "E", "D"],
       boards: ["B", "A", "E", "D"],
     });
+  });
+
+  it("preserves a persisted wireframe title edit when body text is unchanged", () => {
+    const order = ["A"];
+    expect(
+      stageCanvas(
+        { ...canvasState(order, order), title: "Base title" },
+        { ...canvasState(order, order), title: "Local title" },
+        { ...canvasState(order, order), title: "Authority title" },
+      ).title,
+    ).toBe("Local title");
+  });
+
+  it("stages a uiPreviewBlock title-only edit across distinct Yjs histories", () => {
+    const base = wireframeDoc("Original title");
+    const baseUpdate = Y.encodeStateAsUpdate(base);
+    const local = cloneFromUpdate(baseUpdate);
+    const localBlock = local
+      .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+      .get(0);
+    if (!(localBlock instanceof Y.XmlElement)) {
+      throw new Error("expected the source uiPreviewBlock");
+    }
+    localBlock.setAttribute("title", "Local title");
+
+    const seed = wireframeDoc("Original title");
+    expect(Y.encodeStateVector(base)).not.toEqual(Y.encodeStateVector(seed));
+    const seedUpdate = Y.encodeStateAsUpdate(seed);
+    const fresh = cloneFromUpdate(seedUpdate);
+    const persisted = cloneFromUpdate(seedUpdate);
+    try {
+      const placement = stageArtifactBodyReplay(
+        ARTIFACT_ID,
+        fresh,
+        {
+          sourceDocGuid: "wireframe-source-history",
+          baseUpdate,
+          localUpdate: Y.encodeStateAsUpdate(local),
+          includedLocalSequence: 1,
+        },
+        [],
+      );
+
+      expect(placement.kind).toBe("placed");
+      if (placement.kind !== "placed" || placement.update === null) {
+        throw new Error("expected the title edit to produce staged bytes");
+      }
+      Y.applyUpdate(persisted, placement.update);
+      const persistedBlock = persisted
+        .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+        .get(0);
+      if (!(persistedBlock instanceof Y.XmlElement)) {
+        throw new Error("expected the persisted uiPreviewBlock");
+      }
+      expect(persistedBlock.getAttribute("title")).toBe("Local title");
+      expect(persistedBlock.getAttribute("htmlContent")).toBe(
+        "<section>same body</section>",
+      );
+      expect(
+        persisted.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
+      ).toHaveLength(1);
+    } finally {
+      base.destroy();
+      local.destroy();
+      seed.destroy();
+      fresh.destroy();
+      persisted.destroy();
+    }
+  });
+
+  it("leaves the target intact when an archived unsupported body element is hidden by conversion", () => {
+    const base = bodyDoc("source text");
+    const local = cloneFromUpdate(Y.encodeStateAsUpdate(base));
+    const unsupported = new Y.XmlElement("legacy-widget");
+    unsupported.insert(0, [new Y.XmlText("persisted payload")]);
+    local
+      .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+      .insert(1, [unsupported]);
+    const seed = bodyDoc("target text");
+    const fresh = cloneFromUpdate(Y.encodeStateAsUpdate(seed));
+    const targetBefore = Y.encodeStateAsUpdate(fresh);
+    try {
+      const placement = stageArtifactBodyReplay(
+        ARTIFACT_ID,
+        fresh,
+        {
+          sourceDocGuid: "unsupported-archived-source",
+          baseUpdate: Y.encodeStateAsUpdate(base),
+          localUpdate: Y.encodeStateAsUpdate(local),
+          includedLocalSequence: 0,
+        },
+        [],
+      );
+
+      expect(placement.kind).toBe("unplaced");
+      expect(Y.encodeStateAsUpdate(fresh)).toEqual(targetBefore);
+      expect(bodyText(fresh)).toContain("target text");
+    } finally {
+      base.destroy();
+      local.destroy();
+      seed.destroy();
+      fresh.destroy();
+    }
+  });
+
+  it("refuses a malformed target at install and preserves the mounted body", () => {
+    const base = bodyDoc("source text");
+    const baseUpdate = Y.encodeStateAsUpdate(base);
+    const local = cloneFromUpdate(baseUpdate);
+    const localParagraph = local
+      .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+      .get(0);
+    if (!(localParagraph instanceof Y.XmlElement)) {
+      throw new Error("expected source paragraph");
+    }
+    const localText = localParagraph.get(0);
+    if (!(localText instanceof Y.XmlText)) {
+      throw new Error("expected source text node");
+    }
+    localText.insert(localText.length, " local edit");
+
+    const seed = bodyDoc("target text");
+    const unsupported = new Y.XmlElement("legacy-widget");
+    unsupported.insert(0, [new Y.XmlText("target-only payload")]);
+    seed
+      .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+      .insert(1, [unsupported]);
+    const seedUpdate = Y.encodeStateAsUpdate(seed);
+    const sentUpdates: Uint8Array[] = [];
+    const store = createMainThreadBodyDocStore({
+      onResidencyChange: () => {},
+      onDocRetired: () => {},
+      onLocalDocUpdate: (_key, update) => {
+        sentUpdates.push(update);
+      },
+      onLocalAwareness: () => {},
+    });
+    const mounted = bodyDoc("mounted body");
+    const mountedUpdate = Y.encodeStateAsUpdate(mounted);
+    const mountedGuid = mounted.guid;
+    const targetGuid = seed.guid;
+    store.install({
+      docKey: ARTIFACT_ID,
+      update: mountedUpdate,
+      docGuid: mountedGuid,
+      seedMode: "full",
+      hostStateVector: null,
+    });
+    const oldFragment = store.fragment(ARTIFACT_ID, ARTIFACT_ID);
+    if (oldFragment === null || oldFragment.doc === null) {
+      throw new Error("expected the previously mounted body");
+    }
+    const oldDoc = oldFragment.doc;
+    const oldBytes = store.encode(ARTIFACT_ID);
+    try {
+      expect(targetGuid).not.toBe(mountedGuid);
+      expect(() => {
+        store.install({
+          docKey: ARTIFACT_ID,
+          update: seedUpdate,
+          docGuid: targetGuid,
+          seedMode: "full",
+          hostStateVector: null,
+          stage: (fresh) => {
+            stageBodyObligation({
+              key: ARTIFACT_ID,
+              target: {
+                docGuid: targetGuid,
+                attachment: "target-attachment",
+                hold: "target-hold",
+              },
+              fresh,
+              sources: [
+                {
+                  cutId: "valid-source-cut",
+                  sourceDocGuid: "valid-source-history",
+                  baseUpdate,
+                  localUpdate: Y.encodeStateAsUpdate(local),
+                  includedLocalSequence: 1,
+                },
+              ],
+              edits: [],
+              previous: null,
+            });
+          },
+        });
+      }).toThrow("Cannot decode the body seed without changing it");
+
+      expect(store.fragment(ARTIFACT_ID, ARTIFACT_ID)).toBe(oldFragment);
+      expect(store.fragment(ARTIFACT_ID, ARTIFACT_ID)?.doc).toBe(oldDoc);
+      expect(store.isResidentDoc(ARTIFACT_ID, oldDoc)).toBe(true);
+      expect(store.docGuid(ARTIFACT_ID)).toBe(mountedGuid);
+      expect(store.encode(ARTIFACT_ID)).toEqual(oldBytes);
+      expect(sentUpdates).toEqual([]);
+    } finally {
+      base.destroy();
+      local.destroy();
+      seed.destroy();
+      mounted.destroy();
+      store.drop(ARTIFACT_ID);
+    }
+  });
+
+  it.each(["incomplete history", "decoder repair"] as const)(
+    "keeps the mounted body when a native-only replay would cause %s",
+    (invalidity) => {
+      const seed = bodyDoc("mounted body");
+      const seedUpdate = Y.encodeStateAsUpdate(seed);
+      const writer = cloneFromUpdate(seedUpdate);
+      const target = {
+        docGuid: "native-body",
+        attachment: "native-attachment",
+        hold: "native-hold",
+      };
+      const body = writer.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID));
+      let before = Y.encodeStateVector(writer);
+      if (invalidity === "incomplete history") {
+        const paragraph = body.get(0);
+        const text =
+          paragraph instanceof Y.XmlElement ? paragraph.get(0) : null;
+        if (!(text instanceof Y.XmlText))
+          throw new Error("expected native text");
+        text.insert(text.length, " prerequisite");
+        before = Y.encodeStateVector(writer);
+        text.insert(text.length, " dependent tail");
+      } else {
+        body.insert(1, [new Y.XmlElement("legacy-widget")]);
+      }
+      const update = Y.encodeStateAsUpdate(writer, before);
+      const sentUpdates: Uint8Array[] = [];
+      const store = createMainThreadBodyDocStore({
+        onResidencyChange: () => {},
+        onDocRetired: () => {},
+        onLocalDocUpdate: (_key, bytes) => {
+          sentUpdates.push(bytes);
+        },
+        onLocalAwareness: () => {},
+      });
+      const grant = {
+        docKey: ARTIFACT_ID,
+        update: seedUpdate,
+        docGuid: target.docGuid,
+        seedMode: "full" as const,
+        hostStateVector: null,
+      };
+      try {
+        store.install(grant);
+        const previous = store.fragment(ARTIFACT_ID, ARTIFACT_ID);
+        const previousBytes = store.encode(ARTIFACT_ID);
+        expect(() => {
+          store.install({
+            ...grant,
+            stage: (fresh) => {
+              stageBodyObligation({
+                key: ARTIFACT_ID,
+                target,
+                fresh,
+                sources: [],
+                edits: [{ source: target, sequence: 1, update }],
+                previous: null,
+              });
+            },
+          });
+        }).toThrow(
+          invalidity === "incomplete history"
+            ? "Cannot stage replay against an incomplete body history"
+            : "Cannot decode the body seed without changing it",
+        );
+        expect(store.fragment(ARTIFACT_ID, ARTIFACT_ID)).toBe(previous);
+        expect(store.encode(ARTIFACT_ID)).toEqual(previousBytes);
+        expect(sentUpdates).toEqual([]);
+      } finally {
+        store.drop(ARTIFACT_ID);
+        writer.destroy();
+        seed.destroy();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "only validates a candidate when carry work is present (%s)",
+    (hasCarry) => {
+      const seed = bodyDoc("remote text");
+      const bodyName = artifactBodyFragmentName(ARTIFACT_ID);
+      if (!hasCarry) {
+        seed
+          .getXmlFragment(bodyName)
+          .insert(1, [new Y.XmlElement("legacy-widget")]);
+      }
+      const commitCalls: string[] = [];
+      const store = createMainThreadBodyDocStore({
+        prepareCarry: (docKey, _docGuid, candidate) => {
+          if (!hasCarry) return undefined;
+          candidate
+            .getXmlFragment(bodyName)
+            .insert(1, [new Y.XmlElement("legacy-widget")]);
+          return () => {
+            commitCalls.push(docKey);
+          };
+        },
+        onResidencyChange: () => {},
+        onDocRetired: () => {},
+        onLocalDocUpdate: () => {},
+        onLocalAwareness: () => {},
+      });
+      const update = Y.encodeStateAsUpdate(seed);
+      const install = () =>
+        store.install({
+          docKey: ARTIFACT_ID,
+          update,
+          docGuid: "target-body",
+          seedMode: "full",
+          hostStateVector: null,
+        });
+      try {
+        if (hasCarry) {
+          expect(install).toThrow(
+            "Cannot decode the body seed without changing it",
+          );
+          expect(store.fragment(ARTIFACT_ID, ARTIFACT_ID)).toBeNull();
+        } else {
+          install();
+          expect(store.encode(ARTIFACT_ID)).toEqual(update);
+        }
+        expect(commitCalls).toEqual([]);
+      } finally {
+        store.drop(ARTIFACT_ID);
+        seed.destroy();
+      }
+    },
+  );
+
+  it("leaves the target intact when the causal tail omits a prerequisite update", () => {
+    const base = bodyDoc("source text");
+    const baseUpdate = Y.encodeStateAsUpdate(base);
+    const writer = cloneFromUpdate(baseUpdate);
+    const paragraph = writer
+      .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+      .get(0);
+    if (!(paragraph instanceof Y.XmlElement)) {
+      throw new Error("expected source paragraph");
+    }
+    const text = paragraph.get(0);
+    if (!(text instanceof Y.XmlText)) {
+      throw new Error("expected source text node");
+    }
+    const updates: Uint8Array[] = [];
+    const capture = (update: Uint8Array): void => {
+      updates.push(update);
+    };
+    writer.on("update", capture);
+    text.insert(text.length, " prerequisite");
+    text.insert(text.length, " dependent tail");
+    writer.off("update", capture);
+    const dependentUpdate = updates.at(1);
+    if (dependentUpdate === undefined) {
+      throw new Error("expected the second causal update");
+    }
+
+    const seed = bodyDoc("target text");
+    const fresh = cloneFromUpdate(Y.encodeStateAsUpdate(seed));
+    const targetBefore = Y.encodeStateAsUpdate(fresh);
+    try {
+      const placement = stageArtifactBodyReplay(
+        ARTIFACT_ID,
+        fresh,
+        {
+          sourceDocGuid: "incomplete-causal-source",
+          baseUpdate,
+          localUpdate: baseUpdate,
+          includedLocalSequence: 0,
+        },
+        [dependentUpdate],
+      );
+
+      expect(placement.kind).toBe("unplaced");
+      expect(Y.encodeStateAsUpdate(fresh)).toEqual(targetBefore);
+      expect(bodyText(fresh)).toContain("target text");
+    } finally {
+      base.destroy();
+      writer.destroy();
+      seed.destroy();
+      fresh.destroy();
+    }
   });
 });

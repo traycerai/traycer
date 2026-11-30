@@ -3028,7 +3028,15 @@ export function createOpenEpicStore(
         return answer.admission;
       });
     },
-    install: ({ key, target, seed, remoteUpdates, edits, previous }) => {
+    install: ({
+      key,
+      target,
+      seed,
+      remoteUpdates,
+      edits,
+      previous,
+      owesRendererWork,
+    }) => {
       const staged: { current: StagedBodySettlement | null } = {
         current: null,
       };
@@ -3040,7 +3048,9 @@ export function createOpenEpicStore(
         seedMode: seed.seedMode,
         hostStateVector: seed.hostStateVector,
         remoteUpdates,
-        ...(sources.length === 0 && edits.length === 0
+        ...(sources.length === 0 &&
+        !owesRendererWork &&
+        seed.workerOwesBodyWork !== true
           ? {}
           : {
               stage: (fresh: Y.Doc) => {
