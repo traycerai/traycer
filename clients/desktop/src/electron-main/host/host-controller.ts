@@ -145,7 +145,7 @@ import {
   SERVICE_TASK_NOT_OWNED_MESSAGE,
   SERVICE_TASK_OWNER_UNCONFIRMED_MESSAGE,
   HOST_UPDATED_SERVICE_DISABLED_MESSAGE,
-  LAUNCH_APPLY_ACTIVATION_FAILED,
+  LAUNCH_APPLY_RECOVERY_BLOCKED,
   serviceTaskLeftInPlaceMessage,
   serviceTaskNotOwnedMessage,
   serviceTaskNotOwnedReason,
@@ -1275,12 +1275,11 @@ function decodeVerificationReport(value: unknown): DesktopVerificationOutcome {
   }
 }
 
-// The CLI already owns diagnostics for the activation it attempted. In
-// particular a pre-stop refusal must leave the committed apply entry intact.
-type PackagedMacApplyOutcome =
-  | MutationOutcome<ApplyStagedOk>
+// The CLI may already have written the apply or activation diagnostic.
+type StagedApplyCommandOutcome =
+  | ApplyStagedOutcome
   | {
-      readonly kind: "handoff-failed";
+      readonly kind: "activation-unconfirmed";
       readonly outcome: MutationOutcome<ApplyStagedOk>;
     };
 
@@ -5047,7 +5046,7 @@ export class HostController {
     stage: { readonly version: string; readonly fingerprint: string },
     respectHold: boolean,
   ): Promise<ApplyStagedOutcome> {
-    let outcome: PackagedMacApplyOutcome;
+    let outcome: StagedApplyCommandOutcome;
     try {
       outcome = (await this.isPackagedMacOwned())
         ? await this.applyStagedPackagedMac(stage, respectHold)
@@ -5061,9 +5060,9 @@ export class HostController {
       );
       throw err;
     }
-    if (outcome.kind === "handoff-failed") {
+    if (outcome.kind === "activation-unconfirmed") {
       return respectHold
-        ? { ...outcome.outcome, [LAUNCH_APPLY_ACTIVATION_FAILED]: true }
+        ? { ...outcome.outcome, [LAUNCH_APPLY_RECOVERY_BLOCKED]: true }
         : outcome.outcome;
     }
     await this.concludeLastAttempt(
@@ -5109,8 +5108,8 @@ export class HostController {
   }
 
   /**
-   * A child that died before its terminal line recorded nothing, and its
-   * failure is known only here. One that reported, by error code, recorded it.
+   * Publish the Desktop fallback diagnostic on paths where it owns reporting
+   * a child error without a terminal line. Coded errors were already recorded.
    */
   private async recordSilentCliFailure(
     command: "host apply" | "host download",
@@ -5133,11 +5132,33 @@ export class HostController {
     );
   }
 
+  private async failedStagedApplyCommand(
+    err: unknown,
+    stageVersion: string,
+    respectHold: boolean,
+  ): Promise<StagedApplyCommandOutcome> {
+    if (
+      respectHold &&
+      (!(err instanceof TraycerCliError) || err.code === null)
+    ) {
+      // The child could have committed and started activation without reporting.
+      return {
+        kind: "activation-unconfirmed",
+        outcome: this.classifyApplyLikeError<ApplyStagedOk>(
+          err,
+          "retry-with-force",
+        ),
+      };
+    }
+    await this.recordSilentCliFailure("host apply", stageVersion, err);
+    return this.classifyApplyLikeError<ApplyStagedOk>(err, "retry-with-force");
+  }
+
   private async applyStagedCliOwned(
     force: boolean,
     stage: { readonly version: string; readonly fingerprint: string },
     respectHold: boolean,
-  ): Promise<ApplyStagedOutcome> {
+  ): Promise<StagedApplyCommandOutcome> {
     const expectedStageFingerprint = stage.fingerprint;
     const prePid = (await readRunningHostIdentity(this.layout))?.pid ?? null;
     let raw: unknown;
@@ -5169,9 +5190,13 @@ export class HostController {
           unstartable,
         );
       }
-      await this.recordSilentCliFailure("host apply", stage.version, err);
+      const outcome = await this.failedStagedApplyCommand(
+        err,
+        stage.version,
+        respectHold,
+      );
       await this.reloadAfterServiceCycleFailure();
-      return this.classifyApplyLikeError(err, "retry-with-force");
+      return outcome;
     }
     const result = parseApplyResult(raw);
     if (result.outcome === "stage-fingerprint-mismatch") {
@@ -5260,14 +5285,14 @@ export class HostController {
   ): Promise<ApplyStagedOutcome> {
     const outcome = await this.installedNotConverged<ApplyStagedOk>(message);
     return respectHold
-      ? { ...outcome, [LAUNCH_APPLY_ACTIVATION_FAILED]: true }
+      ? { ...outcome, [LAUNCH_APPLY_RECOVERY_BLOCKED]: true }
       : outcome;
   }
 
   private async applyStagedPackagedMac(
     stage: { readonly version: string; readonly fingerprint: string },
     respectHold: boolean,
-  ): Promise<PackagedMacApplyOutcome> {
+  ): Promise<StagedApplyCommandOutcome> {
     const expectedStageFingerprint = stage.fingerprint;
     let raw: unknown;
     try {
@@ -5283,10 +5308,7 @@ export class HostController {
         respectHold ? ["--desktop-staged-target", stage.version] : null,
       );
     } catch (err) {
-      // The CLI reports the post-swap handoff in the committed apply result.
-      // A thrown error here has no such result.
-      await this.recordSilentCliFailure("host apply", stage.version, err);
-      return this.classifyApplyLikeError(err, "retry-with-force");
+      return this.failedStagedApplyCommand(err, stage.version, respectHold);
     }
     const result = parseApplyResult(raw);
     if (result.outcome === "stage-fingerprint-mismatch") {
@@ -5320,7 +5342,7 @@ export class HostController {
         if (activated) {
           const publication = await this.publishHandoffActivation();
           if (publication.kind !== "ok") {
-            return { kind: "handoff-failed", outcome: publication };
+            return { kind: "activation-unconfirmed", outcome: publication };
           }
         }
         return {
@@ -5337,7 +5359,7 @@ export class HostController {
         typeof raw.desktopActivationHandoffError === "string"
       ) {
         return {
-          kind: "handoff-failed",
+          kind: "activation-unconfirmed",
           outcome: await this.installedNotConverged(
             raw.desktopActivationHandoffError,
           ),
@@ -5367,7 +5389,7 @@ export class HostController {
         handoff.kind !== "ok" &&
         handoff.kind !== "deferred"
       ) {
-        return { kind: "handoff-failed", outcome: handoff };
+        return { kind: "activation-unconfirmed", outcome: handoff };
       }
       if (
         handoff?.kind === "deferred" &&

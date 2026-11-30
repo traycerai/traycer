@@ -5,7 +5,7 @@ import {
   AUTOMATIC_INTENTS_HELD_MESSAGE,
   AUTOMATIC_INTENTS_QUIESCED_MESSAGE,
   HOST_UPDATE_SERVICE_DISABLED_MESSAGE,
-  LAUNCH_APPLY_ACTIVATION_FAILED,
+  LAUNCH_APPLY_RECOVERY_BLOCKED,
   isServiceTaskNotOwnedMessage,
   backgroundMutationOutcome,
   type ActivateInstalledOk,
@@ -641,8 +641,8 @@ export async function runLaunchHostConvergeReconcile(
  * and returned, leaving the machine unreachable until the next launch or a
  * manual repair - through the one pass that exists to guarantee the opposite.
  *
- * A failed activation after a committed launch apply ends that launch attempt.
- * A generic recovery could bypass the update's authority to stop or start.
+ * A committed apply with a failed activation or an apply with no terminal
+ * result ends that launch attempt. Recovery could bypass activation authority.
  * `busy` also passes through untouched because the host has work in progress
  * and `convergeReady` consults the same gate.
  * `deferred` does NOT pass through, because it is not one fact. The same arm
@@ -668,7 +668,7 @@ async function recoverAfterFailedApply(
   if (
     applied.kind === "ok" ||
     applied.kind === "busy" ||
-    applied[LAUNCH_APPLY_ACTIVATION_FAILED] === true
+    applied[LAUNCH_APPLY_RECOVERY_BLOCKED] === true
   ) {
     return applied;
   }
