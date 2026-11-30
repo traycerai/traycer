@@ -144,6 +144,7 @@ function openSession() {
       hostId: HOST_ID,
       isTitleEditedByUser: false,
       docResident: false,
+      pendingMove: false,
       archivedAt: null,
       settings: null,
     };

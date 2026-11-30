@@ -75,6 +75,7 @@ function makeChatProjection(
     // Neutral scaffolding: these rows exercise the overlay applier's
     // rename/reparent mechanics, with no plane in mind.
     docResident: false,
+    pendingMove: false,
     settings: null,
     archivedAt: null,
   };

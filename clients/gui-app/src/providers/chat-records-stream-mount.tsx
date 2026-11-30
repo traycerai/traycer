@@ -1,7 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import {
   ChatRecordsStreamClient,
-  type ChatRecordsStreamDelta,
+  type ChatRecordDelta,
 } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import { acquireHostConnection } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { isReopenableHostStreamClose } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
@@ -52,9 +52,9 @@ const HEALTHY_SESSION_RESET_MS = 30_000;
  * same arm covers a reconnect gap - deltas missed while the socket was down are
  * repaired by the next poll rather than by a replay no host retains a log for.
  *
- * ## `@1.4`: the poll is the backup and the deltas now keep it quiet
+ * ## The poll is the backup and the deltas keep it quiet
  *
- * Each `@1.4` record frame carries the LIST revision the write left behind.
+ * Each record frame carries the LIST revision the write left behind.
  * This mount routes the rows as it always has and announces that stamp on the
  * epic's channel (`publishRecordListDeltaStamp`); the two record-list hooks
  * hold the revision they last answered with, and a stamp exactly one past it
@@ -121,30 +121,27 @@ export function ChatRecordsStreamMount(): ReactNode {
     // inside the nested `openClient` function declaration.
     const streamClient = wsStreamClient;
     const applyDelta = (
-      delta: ChatRecordsStreamDelta,
-      listRevision: RecordListRevision | null,
+      delta: ChatRecordDelta,
+      listRevision: RecordListRevision,
       answeredForViewer: string | null,
     ): void => {
       // The stream also carries own-row changes for closed tasks. History
       // needs that edge even when there is no epic session to route into.
       const userId = useAuthStore.getState().contextMetadata?.userId;
       if (userId !== undefined) {
-        if (delta.kind === "upsert" || delta.kind === "tuiUpsert") {
-          // A chat row asks the one helper, so a team host's
-          // environment-owned `own` row counts as the viewer's; a terminal
-          // agent stays member-owned and answers by owner equality. The frame
-          // was answered for the identity its stream session opened under,
-          // so its `own` word is trusted only while that is still the viewer.
-          const viewersRow =
-            delta.kind === "upsert"
-              ? isChatVisibleToUser(
-                  delta.record.origin,
-                  delta.record.ownerUserId,
-                  userId,
-                  answeredForViewer,
-                )
-              : delta.record.ownerUserId === userId;
-          if (viewersRow) {
+        if (delta.kind === "upsert") {
+          // The one helper, so a team host's environment-owned `own` row
+          // counts as the viewer's. The frame was answered for the identity
+          // its stream session opened under, so its `own` word is trusted
+          // only while that is still the viewer.
+          if (
+            isChatVisibleToUser(
+              delta.record.origin,
+              delta.record.ownerUserId,
+              userId,
+              answeredForViewer,
+            )
+          ) {
             observeOwnHistoryRecordChange(
               userId,
               delta.epicId,
@@ -161,30 +158,16 @@ export function ChatRecordsStreamMount(): ReactNode {
       // construct an epic session or reorder the MRU (see the doc above).
       const handle = getOpenEpicRegistry().peek(delta.epicId);
       if (handle === null) return;
-      // The session's host, not just its epic - see the doc above. Both
-      // record tables are gated, not only the terminal-agent one: a chat row
-      // from the wrong host is the same contamination with the same
-      // consequences.
+      // The session's host, not just its epic - see the doc above.
       if (getEpicSessionHandleHostId(handle) !== hostId) return;
-      // One stream, two record tables: the @1.1 terminal-agent kinds go to
-      // the terminal-agent reducer, everything else to the chat reducer.
-      if (delta.kind === "tuiUpsert" || delta.kind === "tuiRemove") {
-        handle.store.getState().applyTuiAgentRecordDelta(delta);
-      } else {
-        handle.store.getState().applyChatRecordDelta(delta);
-      }
+      handle.store.getState().applyChatRecordDelta(delta);
       // AFTER the rows are dispatched, and only on the paths that dispatched
       // them: the stamp announces "this client now holds the list at that
       // revision", and announcing it for a delta that was dropped above - no
       // session, or another host's - would advance a held revision past rows
       // no store received. Both drops are early returns for exactly that
-      // reason. `null` is a host below `@1.4` with no stamp to announce; its
-      // clients stay on a snapshot per change, as before.
-      //
-      // Announced for BOTH record kinds regardless of which table took the
-      // rows, because one composite revision covers both lists - see
+      // reason. One composite revision covers both record lists - see
       // `record-list-delta-stamps.ts`.
-      if (listRevision === null) return;
       publishRecordListDeltaStamp(delta.epicId, listRevision);
     };
     const hostConnection = acquireHostConnection(hostId);

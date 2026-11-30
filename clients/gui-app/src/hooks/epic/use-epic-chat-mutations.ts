@@ -837,6 +837,7 @@ function useEpicArchiveChatMutation(
                     origin: "foreign",
                     archivedAt: null,
                     docResident: false,
+                    pendingMove: false,
                   },
           });
         } catch (error) {

@@ -16,7 +16,6 @@
 import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
-import type { TuiAgentRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { TerminalAgentsSlice } from "../types";
 import { EMPTY_TERMINAL_AGENTS_SLICE } from "../types";
 import {
@@ -79,7 +78,6 @@ export interface TuiAgentRecordTable {
   applyTouches(
     patches: readonly RecordListRecencyPatch[],
   ): TuiAgentRecordPublication | null;
-  applyDelta(delta: TuiAgentRecordDelta): TuiAgentRecordPublication | null;
   republishForCurrentUser(): TuiAgentRecordPublication | null;
   servesNodeToViewer(nodeId: string, currentUserId: string | null): boolean;
 }
@@ -116,19 +114,11 @@ export interface TuiAgentRecordTable {
  * `origin` is the authority discriminant and answers the question the waiver
  * is actually about.
  *
- * ONE rule for both paths, where this plane previously had two. The delta
- * path's carve-out said "the plane is REGISTRY-ONLY by construction there, so
- * both sides carry a real revision" - true at `@1.1` and FALSE at `@1.2`,
- * whose whole point is that `tuiUpsert` can now carry a cross-host replica.
- * A delta path still comparing revisions first is exactly the stale-replica
- * trap above, reached by the newer of the two routes.
- *
  * ## The facet waiver, and why it is NARROW where the chat twin's is not
  *
- * Same race as the chat twin's unknown-home clause: a pre-`@1.4` `tuiUpsert`
- * seeds an agent this table never held with `sessionState: null`, and the
- * answer that STATES the facet is a fresher read of the same registry row, so
- * it routinely carries the same revision. `n > n` is false, so without a
+ * Same race as the chat twin's unknown-home clause: a held row with
+ * `sessionState: null` meets an answer that STATES the facet, a fresher read
+ * of the same registry row that routinely carries the same revision. `n > n` is false, so without a
  * waiver a reaped agent keeps `null` - "this host cannot know", rendered as
  * ABSENT rather than asleep-and-resumable - for the life of the session. It
  * is asleep, so nothing writes to it, so no later revision ever arrives to
@@ -239,20 +229,15 @@ export function createTuiAgentRecordTable(
          */
         rowKey: (row) => ownerScopedRowKey(row.ownerUserId, row.tuiAgentId),
         /**
-         * The BARE id, deliberately not the composite `rowKey` above: a
-         * `tuiRemove` frame carries `(epicId, tuiAgentId)` and no owner at all,
-         * so the retraction map has to be addressed at the coarseness the wire
-         * actually speaks. The chat table draws the same line for the same
+         * The BARE id, deliberately not the composite `rowKey` above: the
+         * retraction map is addressed at the coarseness a removal speaks, which
+         * names no owner. The chat table draws the same line for the same
          * reason - retained rows are owner-scoped, removals are not.
          */
         retractionIdOf: (row) => row.tuiAgentId,
         isVisibleToUser: (row, currentUserId) =>
           isTerminalAgentVisibleToUser(row.ownerUserId, currentUserId),
-        /**
-         * Both paths take the SAME rule, and the merge that brought
-         * `@1.2` here is why they no longer differ - see
-         * {@link tuiAgentRowSupersedes}.
-         */
+        /** See {@link tuiAgentRowSupersedes}. */
         supersedesOnSnapshot: tuiAgentRowSupersedes,
         supersedesOnUpsert: tuiAgentRowSupersedes,
         recency: {
@@ -322,93 +307,6 @@ export function createTuiAgentRecordTable(
       published(table.applySnapshot(records, issuedAtSeq)),
 
     applyTouches: (patches) => published(table.applyTouches(patches)),
-
-    applyDelta(delta) {
-      if (delta.kind === "tuiRemove") {
-        return published(table.applyRemoval(delta.tuiAgentId, delta.reason));
-      }
-      // Passed through as it arrived. The row is already in its final shape
-      // by the time it reaches this plane, and stamping it here would be
-      // wrong in both directions now:
-      //
-      //  - From an `@1.1` host the fill has already happened, one layer down.
-      //    `parseV11Frame` sets `docResident: false, origin: "registry"` on
-      //    exactly this frame kind, and argues there why that is EXACT rather
-      //    than a default. Re-stamping restates a decision that is no longer
-      //    ours to make.
-      //  - From an `@1.2` host the record is a real union arm carrying its own
-      //    authority. `cloud` has no `docResident` AT ALL - deliberately, a
-      //    replica is not addressable through the registry affordances - so a
-      //    blanket stamp does not type, and forcing `false` onto a `doc` or
-      //    `registry` arm would overwrite what the wire actually said.
-      //
-      // The old rationale here ("the delta plane is REGISTRY-ONLY by
-      // construction") was true at `@1.1` and is false at `@1.2`, whose whole
-      // point is that `tuiUpsert` can carry a cross-host replica - the same
-      // premise that {@link tuiAgentRowSupersedes} had to stop relying on.
-      //
-      // The SESSION FACET has two sources and they are not interchangeable.
-      //
-      // A `@1.4` frame STATES it (`delta.sessionFacet`), and that statement is
-      // the point of the minor: a spawn or a reap moves nothing else on the
-      // row, so a client that ignored it would learn an agent had gone to
-      // sleep only at the next full snapshot - which under revision gating is
-      // only ever fetched on a genuine gap, i.e. possibly never.
-      //
-      // Below `@1.4` the frame has no field for it (`null`), which is NOT the
-      // row's own `null`: the latter means "the serving host cannot know", the
-      // former means "this minor could not say". So carry forward what the
-      // last ANSWER stated for this agent and admit ignorance when nothing
-      // has, exactly as the chat twin does for `docResident`. Stamping `null`
-      // instead would report a sleeping agent as unknown on every unrelated
-      // rename until the next snapshot; read by the FULL record identity, not
-      // off the published slice, for the reason that twin gives.
-      //
-      // One holder for both sources: a stated facet and a retained row answer
-      // exactly these two questions, so the `??` picks the authority and the
-      // reads below need no second branch. It short-circuits, so a `@1.4`
-      // frame never looks the row up.
-      //
-      // On that carry-forward path the staleness is bounded to one poll
-      // interval rather than to the session, WHEN the delta came from a live
-      // write behind it - NOT because the delta itself moved the host's list
-      // revision. A bind replay re-emits rows without moving that counter, so
-      // the stamp argument alone would be false for it.
-      //
-      // What actually bounds it is IDEMPOTENCE with respect to the facet: the
-      // carry-forward writes the value the table already holds, so a delta
-      // can only fail to improve the facet, never regress it. A row that is
-      // already stated stays stated through any number of replays, and one
-      // that is not is owed exactly one answer. That property is load-bearing
-      // and stamping `null` here would destroy it - which is the whole reason
-      // this is a carry-forward rather than a copy of the frame.
-      const held = table.retainedRow(
-        ownerScopedRowKey(delta.record.ownerUserId, delta.record.tuiAgentId),
-      );
-      // A stated facet wins over the held one; `??` picks the authority.
-      const facet = delta.sessionFacet ?? held;
-      return published(
-        table.applyUpsert(
-          {
-            ...delta.record,
-            sessionState: facet === null ? null : facet.sessionState,
-            lastExit: facet === null ? null : facet.lastExit,
-          },
-          // The terminal twin of the chat table's unknown home, and the
-          // distinction `TuiAgentSessionFacet` exists to make. A `@1.4` frame
-          // STATED the facet - `sessionFacet !== null` - and a `null` inside
-          // it means "the serving host cannot know", which is an answer and
-          // not a gap; re-reading the list would return the same `null`. Only
-          // a frame with no field for it at all, introducing a row nothing
-          // can be carried forward from, leaves this table unable to say -
-          // and that row renders as ABSENT rather than asleep-and-resumable,
-          // which is the symptom this epic exists to fix.
-          held === null && delta.sessionFacet === null
-            ? "introduces-unstated"
-            : "complete",
-        ),
-      );
-    },
 
     republishForCurrentUser: () => published(table.republish()),
 

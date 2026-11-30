@@ -1,21 +1,8 @@
 /**
- * How the terminal-agent record table combines its TWO producers - the
- * `epic.listTuiAgents` poll (`applyTuiAgentRecords`) and the
- * `host.chatRecords.subscribe@1.1` push (`applyTuiAgentRecordDelta`).
- *
- * The pair is not ordered by anything the wire carries. A list read issued
- * before an agent was committed cannot contain it, and the `tuiUpsert` that
- * announces that agent can land while the read is still in flight - so the
- * older answer arrives LAST and, as a clear-and-replace, would delete the row
- * the push had just surfaced. That is the exact shape of the field report this
- * channel exists to fix (an A2A-created child that never appears), which is why
- * the merge rules are pinned here rather than left to the reducer's shape.
- *
- * Two rules, both asserted below with their ablation named:
- *   - a SERVED row is revision-guarded, like a delta, so an older answer cannot
- *     regress a newer push;
- *   - an OMITTED row is retracted only once an answer issued after it was
- *     ingested has had its chance, so a genuine deletion is still collected.
+ * How the terminal-agent record table merges the `epic.listTuiAgents` poll
+ * (`applyTuiAgentRecords`), its only producer: a SERVED row is revision-guarded
+ * (doc over doc excepted) and a registry row outranks a cloud replica
+ * whatever their revisions.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -231,10 +218,6 @@ function seedDocTerminalAgent(doc: Y.Doc, id: string, title: string): void {
   doc.getMap("epic").set("tuiAgents", agents);
 }
 
-function ids(handle: OpenedStoreForTest): readonly string[] {
-  return handle.store.getState().tuiAgentRecords.allIds.slice().sort();
-}
-
 function signedInAs(userId: string): void {
   useAuthStore
     .getState()
@@ -254,112 +237,6 @@ afterEach(() => {
 });
 
 describe("applyTuiAgentRecords merges rather than replaces", () => {
-  it("keeps a pushed agent that an in-flight list answer could not carry", () => {
-    // The A2A case end to end: the host commits `pushed`, the delta announces
-    // it, and the list read that was ALREADY in flight answers without it.
-    //
-    // Ablation: restore the `clear()`-then-refill body and `pushed` is gone
-    // from the table the instant the stale answer lands.
-    signedInAs(USER);
-    const handle = newSession();
-    const state = handle.store.getState();
-    state.applyTuiAgentRecords([row({ tuiAgentId: "old" })], null);
-
-    // The read is dispatched HERE - the hook captures the counter before the
-    // RPC - and the push lands while it is in flight.
-    const issuedAt = state.peekTuiAgentIngestSeq();
-    state.applyTuiAgentRecordDelta({
-      kind: "tuiUpsert",
-      sessionFacet: null,
-      epicId: "epic-test",
-      record: row({ tuiAgentId: "pushed" }),
-    });
-    // The stale answer: issued before `pushed` existed, so it names only `old`.
-    state.applyTuiAgentRecords([row({ tuiAgentId: "old" })], issuedAt);
-
-    expect(ids(handle)).toEqual(["old", "pushed"]);
-  });
-
-  it("collects a deleted agent on the first answer issued after it landed", () => {
-    // The other half of the same rule: holding an omitted row forever would
-    // turn a missed `tuiRemove` (a delta lost to a disconnect) into a row that
-    // outlives the session. An answer issued AFTER the push is evidence - the
-    // host had the row when it answered - so the omission retracts it at once,
-    // not one read later.
-    //
-    // Ablation: fence on the previous answer's watermark instead of the
-    // request-time counter and `doomed` survives this answer, staying
-    // actionable until the 20s poll after a mutation's own refetch.
-    signedInAs(USER);
-    const handle = newSession();
-    const state = handle.store.getState();
-    state.applyTuiAgentRecordDelta({
-      kind: "tuiUpsert",
-      sessionFacet: null,
-      epicId: "epic-test",
-      record: row({ tuiAgentId: "doomed" }),
-    });
-
-    // Stream drops; the agent is deleted on the host; a mutation-triggered
-    // refetch is dispatched now and answers without it.
-    state.applyTuiAgentRecords([], state.peekTuiAgentIngestSeq());
-    expect(ids(handle)).toEqual([]);
-  });
-
-  it("falls back to a one-answer grace when no fence was captured", () => {
-    // `null` is the dispatch-with-no-session case: the answer cannot say
-    // whether it was issued before or after the push, so the previous
-    // answer's watermark stands in and the row survives exactly one answer.
-    signedInAs(USER);
-    const handle = newSession();
-    const state = handle.store.getState();
-    state.applyTuiAgentRecordDelta({
-      kind: "tuiUpsert",
-      sessionFacet: null,
-      epicId: "epic-test",
-      record: row({ tuiAgentId: "doomed" }),
-    });
-
-    state.applyTuiAgentRecords([], null);
-    expect(ids(handle)).toEqual(["doomed"]);
-
-    state.applyTuiAgentRecords([], null);
-    expect(ids(handle)).toEqual([]);
-  });
-
-  it("does not let an older served row regress a newer pushed revision", () => {
-    // Revision is per-record monotonic and is the only ordering fact on a row,
-    // so the poll owes it the same test the push already applies.
-    //
-    // Ablation: drop the revision guard in the served loop and the title reverts
-    // to "Before" - a rename the user has already seen land, undone by a poll.
-    signedInAs(USER);
-    const handle = newSession();
-    handle.store
-      .getState()
-      .applyTuiAgentRecords(
-        [row({ tuiAgentId: "tui-1", title: "Before" })],
-        null,
-      );
-
-    handle.store.getState().applyTuiAgentRecordDelta({
-      kind: "tuiUpsert",
-      sessionFacet: null,
-      epicId: "epic-test",
-      record: row({ tuiAgentId: "tui-1", title: "After", revision: 2 }),
-    });
-    handle.store
-      .getState()
-      .applyTuiAgentRecords(
-        [row({ tuiAgentId: "tui-1", title: "Before", revision: 1 })],
-        null,
-      );
-
-    expect(handle.store.getState().tuiAgentRecords.byId["tui-1"].title).toBe(
-      "After",
-    );
-  });
-
   it("still lets a served row advance the table when its revision is newer", () => {
     // The positive control for the guard above: same shape, newer revision, so
     // the poll must win. Without this a guard inverted to `>=` would pass the
@@ -471,9 +348,8 @@ describe("applyTuiAgentRecords merges rather than replaces", () => {
   });
 
   it("still lets adoption replace a held doc-resident row at revision 0 with a real registry row", () => {
-    // The other direction the waiver must not break: the adoption path
-    // (`converges a frozen doc-resident row...` below) is a registry row
-    // (revision >= 1) replacing a held DOC row at 0 - that must keep working,
+    // The other direction the waiver must not break: the adoption path is a
+    // registry row (revision >= 1) replacing a held DOC row at 0 - that must keep working,
     // since it is not a doc-over-doc comparison and the ordinary guard
     // (`0 <= n` is false) already lets it through.
     signedInAs(USER);
@@ -507,267 +383,6 @@ describe("applyTuiAgentRecords merges rather than replaces", () => {
     const held = handle.store.getState().tuiAgentRecords.byId["tui-1"];
     expect(held.title).toBe("Adopted (registry)");
     expect(held.docResident).toBe(false);
-  });
-
-  it("keeps a retraction absorbing across the merge", () => {
-    // `tuiRemove` is the explicit deletion signal and outranks every later
-    // answer for the session - the merge must not become a way back in.
-    signedInAs(USER);
-    const handle = newSession();
-    handle.store
-      .getState()
-      .applyTuiAgentRecords([row({ tuiAgentId: "tui-1" })], null);
-    handle.store.getState().applyTuiAgentRecordDelta({
-      kind: "tuiRemove",
-      epicId: "epic-test",
-      tuiAgentId: "tui-1",
-      reason: "deleted",
-    });
-
-    handle.store
-      .getState()
-      .applyTuiAgentRecords([row({ tuiAgentId: "tui-1", revision: 9 })], null);
-
-    expect(ids(handle)).toEqual([]);
-  });
-});
-
-describe("applyTuiAgentRecordDelta carries the session facet, held or stated", () => {
-  it("writes a STATED facet onto the retained row", () => {
-    signedInAs(USER);
-    const handle = newSession();
-    handle.store.getState().applyTuiAgentRecordDelta({
-      kind: "tuiUpsert",
-      sessionFacet: { sessionState: "sleeping", lastExit: "reaped" },
-      epicId: "epic-test",
-      record: row({ tuiAgentId: "tui-1" }),
-    });
-
-    const applied = handle.store.getState().tuiAgentRecords.byId["tui-1"];
-    expect(applied.sessionState).toBe("sleeping");
-    expect(applied.lastExit).toBe("reaped");
-  });
-
-  it("carries the HELD facet forward when the frame's minor could not state one", () => {
-    // Below `@1.4` `sessionFacet` is `null` - not the row's own "unknown", but
-    // "this minor had no field for it". Blanking the facet on every unrelated
-    // rename would report a sleeping agent as unknown until the next snapshot,
-    // exactly the regression `docResident`'s carry-forward already guards.
-    signedInAs(USER);
-    const handle = newSession();
-    const state = handle.store.getState();
-    state.applyTuiAgentRecordDelta({
-      kind: "tuiUpsert",
-      sessionFacet: { sessionState: "sleeping", lastExit: "reaped" },
-      epicId: "epic-test",
-      record: row({ tuiAgentId: "tui-1", revision: 1 }),
-    });
-
-    state.applyTuiAgentRecordDelta({
-      kind: "tuiUpsert",
-      sessionFacet: null,
-      epicId: "epic-test",
-      record: row({
-        tuiAgentId: "tui-1",
-        revision: 2,
-        title: "Renamed, unrelated to the session",
-      }),
-    });
-
-    const applied = handle.store.getState().tuiAgentRecords.byId["tui-1"];
-    expect(applied.title).toBe("Renamed, unrelated to the session");
-    expect(applied.sessionState).toBe("sleeping");
-    expect(applied.lastExit).toBe("reaped");
-  });
-});
-
-describe("applyTuiAgentRecordDelta takes the row's own provenance", () => {
-  it("preserves what the frame stated, rather than re-deriving it", () => {
-    // THIS USED TO STAMP `docResident: false` unconditionally, and that was
-    // right while the frame could not answer: at `@1.1` a `tuiUpsert` carried
-    // the `@1.0` row, which has no `docResident` at all, and the delta plane
-    // was registry-only - so `false` was a fact about the SOURCE.
-    //
-    // `@1.2` gave the row an `origin` and a second producer. Re-deriving now
-    // would overwrite a stated answer with a guess, and there is no guess that
-    // is right for both arms.
-    signedInAs(USER);
-    const handle = newSession();
-    handle.store.getState().applyTuiAgentRecordDelta({
-      kind: "tuiUpsert",
-      sessionFacet: null,
-      epicId: "epic-test",
-      record: row({ tuiAgentId: "tui-1" }),
-    });
-
-    const applied = handle.store.getState().tuiAgentRecords.byId["tui-1"];
-    expect(applied.origin).toBe("registry");
-    expect(applied.docResident).toBe(false);
-  });
-
-  it("LISTS a replica whose cloud row never named a harness", () => {
-    // The protocol arm makes `harnessId` nullable on purpose - a cloud row
-    // written before `runSettingsSummary` carried the harness has none - and
-    // says such a row renders without a harness mark. Dropping it here made
-    // the agent vanish from the roster on every other machine, which is the
-    // one outcome the contract rules out: the host stores and serves it
-    // correctly, and only the projection was losing it.
-    signedInAs(USER);
-    const handle = newSession();
-    handle.store.getState().applyTuiAgentRecordDelta({
-      kind: "tuiUpsert",
-      sessionFacet: null,
-      epicId: "epic-test",
-      record: {
-        origin: "cloud",
-        tuiAgentId: "tui-legacy",
-        ownerUserId: USER,
-        hostId: "host-elsewhere",
-        harnessId: null,
-        parentId: null,
-        title: "A legacy remote agent",
-        isTitleEditedByUser: false,
-        createdAt: 1,
-        updatedAt: 2,
-        archived: false,
-        revision: 1,
-      },
-    });
-
-    const applied = handle.store.getState().tuiAgentRecords.byId["tui-legacy"];
-    expect(applied).toBeDefined();
-    expect(applied.harnessId).toBeNull();
-  });
-
-  it("still DROPS a replica naming a harness this build cannot dispatch", () => {
-    // A different case, and it keeps its old answer: the row named something
-    // (a newer host's vendor), so a tile for it would promise a session this
-    // build cannot open. Absent beats a row that errors on click.
-    signedInAs(USER);
-    const handle = newSession();
-    handle.store.getState().applyTuiAgentRecordDelta({
-      kind: "tuiUpsert",
-      sessionFacet: null,
-      epicId: "epic-test",
-      record: {
-        origin: "cloud",
-        tuiAgentId: "tui-future",
-        ownerUserId: USER,
-        hostId: "host-elsewhere",
-        harnessId: "some-future-vendor",
-        parentId: null,
-        title: "An agent this build cannot run",
-        isTitleEditedByUser: false,
-        createdAt: 1,
-        updatedAt: 2,
-        archived: false,
-        revision: 1,
-      },
-    });
-
-    expect(
-      handle.store.getState().tuiAgentRecords.byId["tui-future"],
-    ).toBeUndefined();
-  });
-
-  it("applies a CROSS-HOST replica, which has no docResident to stamp", () => {
-    // The second producer: the serving host's record inbox, replicating an
-    // agent bound to another of the user's machines. The narrow arm carries no
-    // `docResident` key, so the old unconditional stamp had nothing to write
-    // it onto - and the projection derives `false` from the arm rather than
-    // from a field that is not there.
-    signedInAs(USER);
-    const handle = newSession();
-    handle.store.getState().applyTuiAgentRecordDelta({
-      kind: "tuiUpsert",
-      sessionFacet: null,
-      epicId: "epic-test",
-      record: {
-        origin: "cloud",
-        tuiAgentId: "tui-remote",
-        ownerUserId: USER,
-        hostId: "host-elsewhere",
-        harnessId: "claude",
-        parentId: null,
-        title: "An agent on my other machine",
-        isTitleEditedByUser: false,
-        createdAt: 1,
-        updatedAt: 2,
-        archived: false,
-        revision: 1,
-      },
-    });
-
-    const applied = handle.store.getState().tuiAgentRecords.byId["tui-remote"];
-    expect(applied.origin).toBe("cloud");
-    // NOT doc-resident: a replica is not the doc map's frozen copy, and it IS
-    // addressable through the registry affordances - on its own host, which is
-    // where every mutation aimed at it has to go anyway.
-    expect(applied.docResident).toBe(false);
-    // The placeholders the narrow arm cannot fill. `origin` is what keeps a
-    // consumer from reading them as facts about the remote machine - above all
-    // `harnessSessionId`, whose absence is why a replica can never be cloned.
-    expect(applied.harnessSessionId).toBeNull();
-    expect(applied.workspaceFolders).toEqual([]);
-  });
-
-  it("converges a frozen doc-resident row through the same revision guard the poll's merge uses", () => {
-    // `epic.listTuiAgents@1.1` can serve a doc-resident remainder at
-    // `revision: 0` (the lowest value the wire admits - see
-    // `tuiAgentRecordSummaryOfDocEntry`): the frozen copy of an agent whose
-    // BINDING host has not upgraded. The delta plane cannot address that row
-    // directly - it is registry-only - but it does not need to: the moment
-    // the binding host upgrades and the eviction sweep imports the entry, the
-    // FIRST real registry delta for that id carries a revision >= 1, which -
-    // through the exact staleness test exercised above ("does not let an
-    // older served row regress a newer pushed revision") - strictly exceeds
-    // the frozen `0` and replaces it, flipping `docResident` to `false` in
-    // the same move.
-    //
-    // Ablation: if the doc-resident poll row were held at any revision other
-    // than the lowest the wire admits, a binding host that upgrades and
-    // imports at a low real revision could lose to the frozen copy and the
-    // agent would stay stuck at `docResident: true`. Pinning the doc-resident
-    // row to `revision: 0` is what guarantees the FIRST real registry write
-    // always wins.
-    signedInAs(USER);
-    const handle = newSession();
-    const state = handle.store.getState();
-
-    // The @1.1 poll serving the doc-resident remainder.
-    state.applyTuiAgentRecords(
-      [
-        row({
-          tuiAgentId: "tui-1",
-          docResident: true,
-          revision: 0,
-          title: "Frozen (doc-resident)",
-        }),
-      ],
-      null,
-    );
-    const frozen = handle.store.getState().tuiAgentRecords.byId["tui-1"];
-    expect(frozen.docResident).toBe(true);
-    expect(frozen.title).toBe("Frozen (doc-resident)");
-
-    // The binding host upgrades; the sweep imports the row; the push
-    // announces it as an ordinary registry upsert.
-    state.applyTuiAgentRecordDelta({
-      kind: "tuiUpsert",
-      sessionFacet: null,
-      epicId: "epic-test",
-      record: row({
-        tuiAgentId: "tui-1",
-        revision: 1,
-        title: "Adopted (registry)",
-      }),
-    });
-
-    // Not just a flag flip in isolation: the ENTIRE frozen row was replaced by
-    // the real one (`title` proves it, `docResident` proves what it now is).
-    const after = handle.store.getState().tuiAgentRecords.byId["tui-1"];
-    expect(after.docResident).toBe(false);
-    expect(after.title).toBe("Adopted (registry)");
   });
 });
 
@@ -875,29 +490,6 @@ describe("terminal-agent merge puts AUTHORITY before revision", () => {
     handle.store
       .getState()
       .applyTuiAgentRecords([row({ tuiAgentId: "tui-1", revision: 1 })], null);
-
-    expect(handle.store.getState().tuiAgentRecords.byId["tui-1"].origin).toBe(
-      "registry",
-    );
-  });
-
-  it("TRIPWIRE: a registry DELTA replaces a held cloud row at a lower revision", () => {
-    // The push half of the same rule. Poll and push share one predicate so
-    // they cannot disagree about which of two rows wins.
-    signedInAs(USER);
-    const handle = newSession();
-    handle.store.getState().applyTuiAgentRecordDelta({
-      kind: "tuiUpsert",
-      sessionFacet: null,
-      epicId: "epic-test",
-      record: cloudRow({ revision: 999 }),
-    });
-    handle.store.getState().applyTuiAgentRecordDelta({
-      kind: "tuiUpsert",
-      sessionFacet: null,
-      epicId: "epic-test",
-      record: row({ tuiAgentId: "tui-1", revision: 1 }),
-    });
 
     expect(handle.store.getState().tuiAgentRecords.byId["tui-1"].origin).toBe(
       "registry",

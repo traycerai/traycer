@@ -117,6 +117,7 @@ vi.mock("@/hooks/agent/use-agent-stop-controls", () => ({
 
 vi.mock("@/lib/epic-selectors", () => ({
   useOpenEpicId: () => "epic-test",
+  useEpicChatPendingMove: () => false,
   useEpicTerminalAgent: (): TuiAgentProjection => ({
     id: "agent-1",
     docResident: false,

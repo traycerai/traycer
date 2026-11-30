@@ -1,9 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DndContext } from "@dnd-kit/core";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { CHAT_PENDING_MOVE_LINE } from "@/lib/chats/chat-pending-move-copy";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
 import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
@@ -29,7 +40,9 @@ import {
   TAB_ID,
   mountedChatIds,
   mountedItems,
+  applyPendingChatRecord,
   openChatSession,
+  renderChatTree,
   rootChats,
   type SeedChat,
 } from "./chat-tree-test-support";
@@ -109,6 +122,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   session?.dispose();
   session = null;
@@ -149,20 +163,53 @@ function mountTree(chats: readonly SeedChat[]): void {
     <QueryClientProvider client={new QueryClient()}>
       <EpicSessionContext.Provider value={session}>
         <DndContext sensors={[]}>
-          <SidebarBulkSelectionProvider panelId="chats">
-            <SelectionProbe />
-            <button type="button">Before the tree</button>
-            <ChatTreePanelBody
-              epicId={EPIC_ID}
-              tabId={TAB_ID}
-              messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
-            />
-            <button type="button">After the tree</button>
-          </SidebarBulkSelectionProvider>
+          <TooltipProvider delayDuration={150}>
+            <SidebarBulkSelectionProvider panelId="chats">
+              <SelectionProbe />
+              <button type="button">Before the tree</button>
+              <ChatTreePanelBody
+                epicId={EPIC_ID}
+                tabId={TAB_ID}
+                messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
+              />
+              <button type="button">After the tree</button>
+            </SidebarBulkSelectionProvider>
+          </TooltipProvider>
         </DndContext>
       </EpicSessionContext.Provider>
     </QueryClientProvider>,
   );
+}
+
+function terminalAgentRecord(tuiAgentId: string): TuiAgentRecordSummaryV13 {
+  return {
+    tuiAgentId,
+    ownerUserId: "user-1",
+    hostId: "host-a",
+    harnessId: "claude",
+    harnessSessionId: null,
+    parentId: null,
+    title: "Terminal agent",
+    isTitleEditedByUser: false,
+    createdAt: 1,
+    updatedAt: 2,
+    archived: false,
+    archivedAt: null,
+    workspaceFolders: [],
+    workspaceMode: null,
+    model: null,
+    reasoningEffort: null,
+    agentMode: "regular",
+    profileId: null,
+    terminalAgentArgs: null,
+    terminalShellCommand: null,
+    terminalShellArgs: null,
+    revision: 1,
+    docResident: false,
+    sessionState: null,
+    lastExit: null,
+    origin: "registry",
+  };
 }
 
 function itemByKey(rowKey: string): HTMLElement | null {
@@ -588,6 +635,75 @@ describe("keyboard actions on rows reached across the window", () => {
     const search = usePanelHeaderSearchStore.getState();
     expect(search.openBySurfaceKey[key]).toBe(true);
     expect(search.queryBySurfaceKey[key]).toBe("x");
+  });
+});
+
+describe("a chat while it is moving into the chat record plane", () => {
+  it("shows the title, spinner and tooltip", async () => {
+    vi.useFakeTimers();
+    const user = userEvent.setup({
+      delay: null,
+      advanceTimers: vi.advanceTimersByTimeAsync,
+    });
+    mountTree(rootChats(1));
+    if (session === null) throw new Error("expected an open chat session");
+    act(() => applyPendingChatRecord(session, "c0"));
+
+    const row = screen.getByTestId("epic-sidebar-pending-move-c0");
+    expect(within(row).getByText("Title c0")).toBeTruthy();
+    expect(
+      within(row).getByTestId("epic-sidebar-pending-move-spinner-c0"),
+    ).toBeTruthy();
+    expect(row.getAttribute("aria-label")).toBe(
+      `Title c0, ${CHAT_PENDING_MOVE_LINE}`,
+    );
+
+    const hovered = user.hover(row);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    await hovered;
+    expect(screen.getByRole("tooltip").textContent).toContain(
+      CHAT_PENDING_MOVE_LINE,
+    );
+  });
+
+  it("ignores click, double-click, Enter, context menu and offers no menu", async () => {
+    mountTree(rootChats(1));
+    if (session === null) throw new Error("expected an open chat session");
+    act(() => applyPendingChatRecord(session, "c0"));
+    const row = screen.getByTestId("epic-sidebar-pending-move-c0");
+    const user = userEvent.setup();
+
+    await user.click(row);
+    await user.dblClick(row);
+    row.focus();
+    await user.keyboard("{Enter}");
+    fireEvent.contextMenu(row);
+
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    expect(tileNavigation.openTile).not.toHaveBeenCalled();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(row.tagName).toBe("BUTTON");
+    expect(row.querySelectorAll("button")).toHaveLength(0);
+  });
+
+  it("keeps the pending chat row when a terminal-agent row has the same id", () => {
+    session = openChatSession(rootChats(1));
+    act(() => {
+      applyPendingChatRecord(session, "c0");
+      session.store
+        .getState()
+        .applyTuiAgentRecords([terminalAgentRecord("c0")], null);
+    });
+    renderChatTree(session);
+
+    expect(session.store.getState().tree.nodeById.c0.type).toBe("chat");
+    expect(screen.getByTestId("epic-sidebar-pending-move-c0")).toBeTruthy();
+    expect(screen.queryByTestId("epic-sidebar-item-c0")).toBeNull();
   });
 });
 

@@ -86,6 +86,7 @@ const SIDEBAR_CHAT: ChatProjection = {
   // Neutral scaffolding: this suite exercises drag-source-to-tile mapping,
   // not doc residency.
   docResident: false,
+  pendingMove: false,
   settings: null,
   archivedAt: null,
 };

@@ -19,6 +19,7 @@ import {
 } from "@/lib/tab-navigation";
 import { ensureSettingsTab } from "@/lib/commands/actions/open-system-tab";
 import { preservedTileRecordIsLive } from "@/lib/commands/actions/history-navigation";
+import { isOpenEpicChatPendingMove } from "@/lib/canvas/tile-open/open-tile";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import {
   findOpenArtifactInTab,
@@ -1110,6 +1111,9 @@ function routeOpenChatNotification(
 ): boolean {
   const chatId = payload.chatId;
   if (chatId === undefined) return false;
+  // A pending agent is neither restored nor focused for a jump it cannot
+  // serve; the fresh-tile route this falls back to meets the shared open gate.
+  if (isOpenEpicChatPendingMove(payload.epicId, chatId)) return false;
   const state = useEpicCanvasStore.getState();
   const preferredTabId = state.resolveTabIdForEpic(payload.epicId);
   const candidateTabIds = [

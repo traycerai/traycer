@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import type {
   ChatRecordOrigin,
-  ChatRecordSummaryV11,
+  ChatRecordSummaryV17,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -86,8 +86,8 @@ function newSession(): OpenedStoreForTest {
 }
 
 function record(
-  overrides: Partial<ChatRecordSummaryV11>,
-): ChatRecordSummaryV11 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
     chatId: "chat-1",
     ownerUserId: "user-b",
@@ -104,14 +104,16 @@ function record(
     visibility: "private",
     origin: "own",
     docResident: false,
+    evicted: false,
+    pendingMove: false,
     ...overrides,
   };
 }
 
 /** The row a team host serves to an admitted member. */
 function envRecord(
-  overrides: Partial<ChatRecordSummaryV11>,
-): ChatRecordSummaryV11 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return record({ ownerUserId: ENV, ...overrides });
 }
 

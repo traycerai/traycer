@@ -109,6 +109,7 @@ function projectedChat(title: string): ChatProjection {
     hostId: mockLocalHostEntry.hostId,
     isTitleEditedByUser: false,
     docResident: false,
+    pendingMove: false,
     archivedAt: null,
     settings: null,
   };

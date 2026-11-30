@@ -36,6 +36,7 @@ export function chatProjection(
     hostId: "host-a",
     isTitleEditedByUser: false,
     docResident: false,
+    pendingMove: false,
     archivedAt: null,
     settings: null,
     ...overrides,

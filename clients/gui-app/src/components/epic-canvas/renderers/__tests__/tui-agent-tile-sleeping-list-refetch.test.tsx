@@ -67,6 +67,7 @@ vi.mock("@/hooks/agent/use-agent-stop-controls", () => ({
 // A sleeping agent on this host whose idle reap freed its PTY.
 vi.mock("@/lib/epic-selectors", () => ({
   useOpenEpicId: () => "epic-test",
+  useEpicChatPendingMove: () => false,
   useEpicTerminalAgent: (): TuiAgentProjection => ({
     id: "agent-1",
     docResident: false,

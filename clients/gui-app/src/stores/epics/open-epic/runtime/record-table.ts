@@ -182,12 +182,10 @@
  * chat-only pending-creation registry) are each one declaration now, argued at
  * the plane that holds the fact.
  *
- * The delta UNION is deliberately not a type parameter. The two planes' frame
- * grammars are separate unions on purpose (`upsert`/`remove` versus
- * `tuiUpsert`/`tuiRemove`), and narrowing them here would put a dead branch for
- * one plane's frames in the other's path. Each plane narrows its own frame and
- * calls {@link RecordTable.applyUpsert} or {@link RecordTable.applyRemoval},
- * which is two lines and keeps the grammars where the protocol put them.
+ * The delta UNION is deliberately not a type parameter: a plane that takes
+ * deltas narrows its own frame and calls {@link RecordTable.applyUpsert} or
+ * {@link RecordTable.applyRemoval}, which keeps the grammar where the protocol
+ * put it.
  */
 import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
@@ -204,9 +202,7 @@ import {
  * {@link RecordTable.deltaIncompleteSeq}: a row the table did NOT already
  * hold, written with a field the frame had no way to state and no held row to
  * carry forward from. The plane decides, because the field differs (the
- * chat's home, the terminal agent's session facet) and so does what counts as
- * "the frame could not say it" - a `@1.4` `tuiUpsert` states the facet even
- * when its value is `null`, and that is an ANSWER rather than a gap.
+ * chat's home) and so does what counts as "the frame could not say it".
  *
  * A named union rather than a boolean: `applyUpsert(row, true)` at a call
  * site reads as neither of the two things it could mean.

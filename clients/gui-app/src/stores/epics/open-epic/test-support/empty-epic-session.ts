@@ -52,6 +52,23 @@ export function newEmptyEpicSession(
   epicId: string,
   hostId: string,
 ): OpenedStoreForTest {
+  return openEmptyEpicSession(epicId, hostId, null);
+}
+
+/** A loaded empty session bound to a viewer, for tests that apply served rows. */
+export function newEmptyEpicSessionForUser(
+  epicId: string,
+  hostId: string,
+  userId: string,
+): OpenedStoreForTest {
+  return openEmptyEpicSession(epicId, hostId, userId);
+}
+
+function openEmptyEpicSession(
+  epicId: string,
+  hostId: string,
+  userId: string | null,
+): OpenedStoreForTest {
   const captured: { value: EpicStreamCallbacks | null } = { value: null };
   const factory: EpicStreamClientFactory = (_id, callbacks) => {
     captured.value = callbacks;
@@ -66,7 +83,7 @@ export function newEmptyEpicSession(
   };
   const handle = openStoreForTest({
     epicId,
-    userId: null,
+    userId,
     factories: { streamClientFactory: factory, laneSelection: null },
     writeCommand: null,
   });

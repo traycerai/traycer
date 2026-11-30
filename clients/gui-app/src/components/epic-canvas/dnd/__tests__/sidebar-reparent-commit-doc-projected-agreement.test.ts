@@ -29,7 +29,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import type { ChatRecordSummaryV11 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import { QueryClient } from "@tanstack/react-query";
 import { commitSidebarReparentDrop } from "@/components/epic-canvas/dnd/root-dnd-commits";
 import { canReparentProjected } from "@/lib/reparent-projection-rules";
@@ -158,8 +158,8 @@ function makeTerminalAgentEntry(id: string, title: string): Y.Map<unknown> {
  * shaped, so `docResident: false`; a doc-homed case would override it.
  */
 function chatRecord(
-  overrides: Partial<ChatRecordSummaryV11>,
-): ChatRecordSummaryV11 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
     chatId: "chat-1",
     ownerUserId: "user-a",
@@ -176,6 +176,8 @@ function chatRecord(
     visibility: "private",
     origin: "own",
     docResident: false,
+    evicted: false,
+    pendingMove: false,
     ...overrides,
   };
 }

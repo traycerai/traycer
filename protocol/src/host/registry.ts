@@ -966,23 +966,11 @@ import {
   epicGrantAccessUpgradeV10ToV11,
   epicChatBackupStatusV10,
   epicChatReplicaReadV10,
+  epicListChatRecordsV17,
   epicHydrateChatV10,
   epicFetchArtifactAttachmentV10,
   epicFetchArtifactAttachmentV11,
   epicFetchArtifactAttachmentUpgradeV10ToV11,
-  epicListChatRecordsUpgradeV10ToV11,
-  epicListChatRecordsUpgradeV11ToV12,
-  epicListChatRecordsUpgradeV12ToV13,
-  epicListChatRecordsUpgradeV13ToV14,
-  epicListChatRecordsUpgradeV14ToV15,
-  epicListChatRecordsUpgradeV15ToV16,
-  epicListChatRecordsV10,
-  epicListChatRecordsV11,
-  epicListChatRecordsV12,
-  epicListChatRecordsV13,
-  epicListChatRecordsV14,
-  epicListChatRecordsV15,
-  epicListChatRecordsV16,
   epicGetChatRunSettingsDowngradeV20ToV10,
   epicGetChatRunSettingsDowngradeV30ToV10,
   epicGetChatRunSettingsDowngradeV30ToV20,
@@ -1499,14 +1487,7 @@ import {
   hostInventorySubscribeV11,
   hostInventorySubscribeV12,
 } from "@traycer/protocol/host/host-inventory";
-import {
-  hostChatRecordsSubscribeV10,
-  hostChatRecordsSubscribeV11,
-  hostChatRecordsSubscribeV12,
-  hostChatRecordsSubscribeV13,
-  hostChatRecordsSubscribeV14,
-  hostChatRecordsSubscribeV15,
-} from "@traycer/protocol/host/epic/chat-records";
+import { hostChatRecordsSubscribeV16 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
   editorOpenPathsUpgradeV11ToV12,
@@ -11290,121 +11271,25 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   // The store-backed chat RECORD channel (chat-sync-v2 ticket 49). Optional and
   // host-LOCAL for the same reason as the two above: it answers out of this
-  // host's own chat registry, which is the only place those rows exist. A
-  // client talking to a host without it runs doc-only - the record table it
-  // already had before the single-write pivot - so the degrade arm needs no
-  // surface of its own, only the absence of the union.
-  // @1.2 adds the cloud publication head to each row - the freshness fact the
-  // published-copy tile keys its re-read on. One optional nested key under
-  // `chats[]`, which an older peer's schema strips, so the additivity check
-  // admits it as a MINOR; @1.1 stays installed on the pre-`head` response and
-  // its rows upgrade with the key absent.
-  // @1.3 gates the whole answer on a list revision the caller sends back, so a
-  // poll that has nothing to report costs a few hundred bytes instead of the
-  // re-encoded registry. @1.2 stays installed and its callers keep receiving
-  // the unconditional snapshot.
-  // @1.4 says on each row whether this host has dropped the chat's records
-  // (`evicted`). One added key under the snapshot's `chats[]`; a @1.3 peer's
-  // rows upgrade with `false`, which is what every older host's chats are.
-  // @1.5 says on each row who started the chat (`starterUserId`), an optional
-  // added key; a @1.4 peer's rows upgrade unchanged.
-  // @1.6 carries the session host's publication redirect revision on both
-  // answer arms; a @1.5 peer's answers upgrade with `null`.
+  // host's own chat registry, which is the only place those rows exist.
+  // @1.7 is the only installed minor. It adds `pendingMove` to each row, and
+  // @1.0-@1.6 are retired with it: every client at compatibility epoch 4
+  // speaks @1.7, a client below that epoch is refused before it reaches this
+  // method, and an older minor would serve a terminal agent's pending row as
+  // a chat it could open.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
-        0: {
-          contract: epicListChatRecordsV10,
+        7: {
+          contract: epicListChatRecordsV17,
           upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: epicListChatRecordsV11,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV10ToV11,
-          // The chat half of the doc-remainder union, and deliberately the
-          // SAME registry shape as `epic.listTuiAgents@1.1` - including what it
-          // does NOT declare.
-          //
-          // REQUEST: `hasDocReplica` is required at 1.1 and the upgrade path
-          // fills it for a 1.0 caller. That fill is load-bearing rather than
-          // cosmetic - it decides whether the caller is served the doc-resident
-          // rows at all - and it is safe because the dispatcher validates params
-          // against the NEGOTIATED contract and hands the resolver the upgraded
-          // value, so a 1.0 peer can neither send the field nor be read as
-          // having sent one.
-          //
-          // RESPONSE: NO `responseGrowthProjectionGated`. 1.1 does return MORE
-          // ROWS than 1.0, and the instinct to annotate that is strong, but the
-          // annotation covers response VALUE growth an older peer's schema would
-          // actively REFUSE - a new enum member, a new union arm. `docResident`
-          // is a plain added object key, which zod strips unconditionally. Row
-          // COUNT is not something the validator can see at all; the resolver's
-          // request-driven gate is the entire mechanism.
-          //
-          // Declaring it anyway is not inert: `assertSchemaCompatibility`
-          // rejects an annotation it cannot justify, and it runs at MODULE
-          // IMPORT, so the registry would throw for every consumer - the app,
-          // not just a test - while `bun run compile` passed clean through it.
-        },
-        2: {
-          contract: epicListChatRecordsV12,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV11ToV12,
-          // No `responseGrowthProjectionGated` here either, and for the plain
-          // reason rather than 1.1's subtle one: `head` is an OPTIONAL added
-          // key, which an older peer's schema strips unconditionally. Nothing
-          // about the response can be refused by a 1.1 validator.
-        },
-        3: {
-          contract: epicListChatRecordsV13,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV12ToV13,
-          // 1.3 DOES declare it, and the contrast with 1.1 and 1.2 above is
-          // the whole rule rather than an inconsistency - the same contrast
-          // `epic.listTuiAgents@1.2` draws against its own 1.1.
-          //
-          // 1.1 and 1.2 added object KEYS, which zod strips unconditionally.
-          // 1.3 replaces the response OBJECT with a discriminated `kind`
-          // union whose second arm (`unchanged`) carries `touched` where the
-          // 1.2 shape a 1.1/1.2 peer validates against requires `chats`. That
-          // is response VALUE GROWTH an older peer actively refuses, and the
-          // annotation is the reviewed claim that its emission is gated: the
-          // resolver answers `unchanged` only when `ctx.schemaVersion` is at
-          // least 1.3 AND the caller's `knownRevision` matched, so a 1.2
-          // caller receives a `snapshot` every time and keeps parsing every
-          // answer it is handed. The `snapshot` arm is the 1.2 object plus
-          // added keys, which is why the older shape still projects.
-          //
-          // The gate is the NEGOTIATED VERSION, like 1.2 of the TUI list and
-          // unlike this method's own 1.1: the question is what the caller can
-          // PARSE, not what it already holds. `knownRevision` is a second,
-          // independent condition on the same emission - a 1.3 caller that
-          // sends `null` is served a snapshot too - and neither replaces the
-          // other.
-          responseGrowthProjectionGated: true,
-        },
-        4: {
-          contract: epicListChatRecordsV14,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV13ToV14,
-          // No `responseGrowthProjectionGated`: `evicted` is a plain added
-          // key on the `snapshot` arm's rows, which zod strips for a 1.3
-          // peer, and the root union is 1.3's unchanged.
-        },
-        5: {
-          contract: epicListChatRecordsV15,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV14ToV15,
-          // No `responseGrowthProjectionGated`: zod strips the optional `starterUserId` for a 1.4 peer.
-        },
-        6: {
-          contract: epicListChatRecordsV16,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV15ToV16,
-          // Both existing arms gain a key that older schemas strip.
         },
       },
       downgradePathsFromLatest: {},
     },
     degrade: { kind: "unsupported" },
   },
-  // Brings an evicted chat (`evicted` on the row above) back onto its host
-  // before a message is sent to it. A host without it evicts no chat.
   "epic.hydrateChat": {
     1: {
       latestMinor: 0,
@@ -16943,27 +16828,16 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
+  // @1.6 is the only installed minor: it drops the terminal-agent arms and
+  // adds `pendingMove` to the chat row, and dropping arms is not additive, so
+  // @1.0-@1.5 are retired with it. Every client at compatibility epoch 4
+  // speaks @1.6; an older client is refused before it subscribes.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
-        0: {
-          contract: hostChatRecordsSubscribeV10,
-        },
-        1: {
-          contract: hostChatRecordsSubscribeV11,
-        },
-        2: {
-          contract: hostChatRecordsSubscribeV12,
-        },
-        3: {
-          contract: hostChatRecordsSubscribeV13,
-        },
-        4: {
-          contract: hostChatRecordsSubscribeV14,
-        },
-        5: {
-          contract: hostChatRecordsSubscribeV15,
+        6: {
+          contract: hostChatRecordsSubscribeV16,
         },
       },
     },

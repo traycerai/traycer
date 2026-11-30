@@ -52,13 +52,10 @@ import {
   earlyMetaEpicSchema,
   type EarlyMetaEpic,
 } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { ChatRecordSummaryV11 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
-import type {
-  ChatRecordDelta,
-  TuiAgentRecordDelta,
-} from "../../host-transport/chat-records-stream-client";
+import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-client";
 
 /**
  * Bumped when a frame's shape changes incompatibly.
@@ -67,6 +64,11 @@ import type {
  * it is a stale chunk surviving a dev HMR reload, which otherwise presents as
  * a worker that connects and then quietly ignores half its traffic. The
  * handshake turns that into one loud error at startup.
+ *
+ * **16** carries `pendingMove` on every chat record row and drops
+ * `apply-tui-agent-record-delta`. A v15 peer would project a row the host is
+ * still converting as an openable chat, and a v15 main's terminal-agent delta
+ * throws in a v16 worker as an unknown command.
  *
  * **15** adds `expire-pending-chat-creation-for-cloud-row`. A v14 worker
  * throws on the unknown command after its handshake passed, which is fatal
@@ -151,7 +153,7 @@ import type {
  * that does not move with its contract is not a check; it is a comment that
  * looks like one.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 15;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 16;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -521,7 +523,7 @@ export type WorkerToMainEvent =
  */
 /** Renderer-confirmed results; separate from the host stream's coarser deltas. */
 export type ConfirmedChatMutation =
-  | { readonly kind: "upsert"; readonly record: ChatRecordSummaryV11 }
+  | { readonly kind: "upsert"; readonly record: ChatRecordSummaryV17 }
   | {
       readonly kind: "remove";
       readonly ownerUserId: string;
@@ -531,7 +533,7 @@ export type ConfirmedChatMutation =
 
 export interface RuntimeCommandMap {
   "apply-chat-records": {
-    readonly records: readonly ChatRecordSummaryV11[];
+    readonly records: readonly ChatRecordSummaryV17[];
     readonly issuedAtSeq: number | null;
   };
   /**
@@ -558,7 +560,6 @@ export interface RuntimeCommandMap {
   "apply-tui-agent-record-touches": {
     readonly touched: readonly RecordListRecencyPatch[];
   };
-  "apply-tui-agent-record-delta": { readonly delta: TuiAgentRecordDelta };
   "mark-chat-records-authoritative": Record<string, never>;
   "mark-chat-records-not-authoritative": Record<string, never>;
   "mark-tui-agent-records-authoritative": Record<string, never>;
@@ -623,7 +624,6 @@ const RUNTIME_COMMAND_COVERAGE: {
   "apply-confirmed-chat-mutation": true,
   "apply-tui-agent-records": true,
   "apply-tui-agent-record-touches": true,
-  "apply-tui-agent-record-delta": true,
   "mark-chat-records-authoritative": true,
   "mark-chat-records-not-authoritative": true,
   "mark-tui-agent-records-authoritative": true,

@@ -991,6 +991,7 @@ function chat(id: string, harnessId: GuiHarnessId | null): ChatProjection {
     // Ordinary registry-backed chat - this suite exercises selector
     // behavior, not doc residency.
     docResident: false,
+    pendingMove: false,
     archivedAt: null,
     settings,
   };

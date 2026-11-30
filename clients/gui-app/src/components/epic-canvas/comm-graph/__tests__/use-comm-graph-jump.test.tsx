@@ -1,8 +1,25 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
+import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
 import { useCommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import {
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 
@@ -34,7 +51,15 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 
 // One object for the whole file: the real hook memoizes its `openTile`, so the
 // jump callbacks only change identity when the hook's own inputs do.
-const tileNavigation = vi.hoisted(() => ({ openTile: () => null }));
+const tileNavigation = vi.hoisted(() => ({
+  openTile:
+    vi.fn<
+      (
+        intent: TileOpenIntent,
+        provenance: NestedFocusProvenance,
+      ) => NestedFocusTarget | null
+    >(),
+}));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => tileNavigation,
@@ -95,7 +120,6 @@ const AGENT_NAMES: ReadonlyMap<string, string> = new Map(
 
 // Stable, as the compiled graph tile hands them down: a fresh callback per
 // render would re-render the surface for a reason the app never has.
-function ignoreOpenAgent(): void {}
 function ignoreClose(): void {}
 
 /** The hook feeding the agent detail surface, as the graph tile wires them. */
@@ -116,7 +140,7 @@ function JumpSurface() {
       onJumpToSender={jump.jumpToSender}
       canJumpToCreated={jump.canJumpToCreated}
       onJumpToCreated={jump.jumpToCreated}
-      onOpenAgent={ignoreOpenAgent}
+      onOpenAgent={jump.openAgent}
       onClose={ignoreClose}
     />
   );
@@ -125,6 +149,8 @@ function JumpSurface() {
 afterEach(() => {
   cleanup();
   hostDirectory.entries.clear();
+  __getOpenEpicRegistryForTests().disposeAll();
+  tileNavigation.openTile.mockReset();
 });
 
 describe("useCommGraphJump", () => {
@@ -142,5 +168,48 @@ describe("useCommGraphJump", () => {
     });
 
     expect(screen.queryByRole("button", { name: "Open Reviewer" })).toBe(null);
+  });
+
+  it("refuses a Communication Graph node click for a pending chat", () => {
+    const epicId = "epic-1";
+    const chatId = "b";
+    hostDirectory.entries.set("host-a", localHost("dialable"));
+    const session = newEmptyEpicSessionForUser(epicId, "host-a", "user-1");
+    const pendingRow: ChatRecordSummaryV17 = {
+      chatId,
+      ownerUserId: "user-1",
+      originHostId: "host-a",
+      title: "Reviewer",
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      createdAt: 1,
+      updatedAt: 2,
+      archived: false,
+      archivedAt: null,
+      runSettingsSummary: null,
+      revision: 1,
+      visibility: "private",
+      origin: "own",
+      docResident: false,
+      evicted: false,
+      pendingMove: true,
+    };
+    session.store.getState().applyChatRecords([pendingRow], null);
+    tileNavigation.openTile.mockImplementation((intent, provenance) =>
+      openTileWithNavigation(intent, (_epicId, _tabId, prepare) => prepare(), {
+        ...MANUAL_TILE_OPEN,
+        provenance,
+      }),
+    );
+
+    render(<JumpSurface />);
+    const tabsBefore = useEpicCanvasStore.getState().openTabOrder;
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Open Reviewer" }));
+    });
+
+    expect(tileNavigation.openTile).toHaveBeenCalledTimes(1);
+    expect(tileNavigation.openTile.mock.results[0]?.value).toBeNull();
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual(tabsBefore);
   });
 });

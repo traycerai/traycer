@@ -25,13 +25,10 @@ import {
   applyAwarenessUpdate,
   encodeAwarenessUpdate,
 } from "y-protocols/awareness";
-import type { ChatRecordSummaryV11 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
-import type {
-  ChatRecordDelta,
-  TuiAgentRecordDelta,
-} from "@traycer-clients/shared/host-transport/chat-records-stream-client";
+import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type {
   EarlyMetaEpic,
   SnapshotMetaEpic,
@@ -261,7 +258,7 @@ export interface EpicRecordsReplica extends Replica<
 
   // ── Record tables ───────────────────────────────────────────────────────
   applyChatRecords(
-    records: readonly ChatRecordSummaryV11[],
+    records: readonly ChatRecordSummaryV17[],
     issuedAtSeq: number | null,
   ): void;
   /**
@@ -304,7 +301,6 @@ export interface EpicRecordsReplica extends Replica<
   ): void;
   /** The terminal twin of {@link EpicRecordsReplica.applyChatRecordTouches}. */
   applyTuiAgentRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
-  applyTuiAgentRecordDelta(delta: TuiAgentRecordDelta): void;
   peekTuiAgentIngestSeq(): number;
   beginPendingChatCreation(pending: PendingChatCreation): void;
   clearPendingChatCreation(chatId: string): void;
@@ -1679,15 +1675,6 @@ export function createEpicRecordsReplica(
         tuiTable,
         () => tuiTable.applyTouches(patches),
         (publication) => ({ tuiAgentRecords: publication.tuiAgentRecords }),
-      );
-    },
-
-    applyTuiAgentRecordDelta(delta): void {
-      if (isDisposed()) return;
-      publishRecordApply(
-        tuiTable,
-        () => tuiTable.applyDelta(delta),
-        tuiAgentRecordPatch,
       );
     },
 

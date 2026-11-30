@@ -212,16 +212,8 @@ import {
   chatReplicaReadResponseSchema,
 } from "@traycer/protocol/host/epic/chat-replica-read";
 import {
-  listChatRecordsRequestSchema,
-  listChatRecordsRequestV11Schema,
   listChatRecordsRequestV13Schema,
-  listChatRecordsResponseSchema,
-  listChatRecordsResponseV11Schema,
-  listChatRecordsResponseV12Schema,
-  listChatRecordsResponseV13Schema,
-  listChatRecordsResponseV14Schema,
-  listChatRecordsResponseV15Schema,
-  listChatRecordsResponseV16Schema,
+  listChatRecordsResponseV17Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsResponseSchema,
   getChatRunSettingsResponseSchemaV10,
@@ -1991,209 +1983,14 @@ export const epicChatReplicaReadV10 = defineRpcContract({
 // The store-backed chat RECORD channel (chat-sync-v2 ticket 49). Optional, and
 // local like the two reads above it: it answers out of the host's own chat
 // registry, so a host that predates it has no second place to serve it from.
-// A client without it runs DOC-ONLY - exactly the record table that host's own
-// document produces - which is why the degrade arm needs no surface of its own.
-export const epicListChatRecordsV10 = defineRpcContract({
+// `@1.7` says on each row whether the host is still converting it from a
+// terminal agent (`pendingMove`). It is the only installed minor: the older
+// ones are retired with it (see `chat-records.ts`), so it has no upgrade path.
+export const epicListChatRecordsV17 = defineRpcContract({
   method: "epic.listChatRecords",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: listChatRecordsRequestSchema,
-  responseSchema: listChatRecordsResponseSchema,
-});
-
-// `@1.1` - the doc-remainder union, gated on the CALLER'S declaration that it
-// no longer holds an epic-doc replica. Mirrors `epic.listTuiAgents@1.1` field
-// for field; the reasoning lives beside the schemas in `chat-records.ts`.
-export const epicListChatRecordsV11 = defineRpcContract({
-  method: "epic.listChatRecords",
-  schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: listChatRecordsRequestV11Schema,
-  responseSchema: listChatRecordsResponseV11Schema,
-});
-
-/**
- * Both fills are FACTS about a `@1.0` peer, not defaults - which is what makes
- * the upgraded value safe to ACT on rather than merely well-typed.
- *
- * REQUEST, `hasDocReplica: true`: a caller speaking only `@1.0` predates the
- * lane surface entirely - `@1.1` and `epic.state.subscribe` ship in the same
- * `@traycer/protocol`, so there is no build that has one without the other. It
- * therefore holds a doc replica, and the host must serve it registry rows only.
- * A wrong guess here would hand the oldest clients in the fleet the
- * duplicate-row conflict this whole minor exists to avoid.
- *
- * RESPONSE, `docResident: false`: a host serving `@1.0` returns REGISTRY ROWS
- * ONLY by construction, so every row an older host can produce is
- * registry-backed. A `@1.1` client reading an older host still has to union
- * that host's doc map itself - the upgrade path cannot invent rows the wire
- * never carried, and must not pretend it did.
- */
-export const epicListChatRecordsUpgradeV10ToV11 = defineUpgradePath<
-  typeof epicListChatRecordsV10,
-  typeof epicListChatRecordsV11
->({
-  from: epicListChatRecordsV10.schemaVersion,
-  to: epicListChatRecordsV11.schemaVersion,
-  upgradeRequest: (request) => ({ ...request, hasDocReplica: true }),
-  upgradeResponse: (response) => ({
-    ...response,
-    chats: response.chats.map((row) => ({ ...row, docResident: false })),
-  }),
-});
-
-// `@1.2` puts the chat's cloud publication head on each row, so the poll that
-// repairs a lost stream delta carries the same freshness fact the delta does.
-// Request unchanged from `@1.1`; the addition is one optional nested key under
-// `chats[]`, which an older peer's schema strips - the `epic.listTasks@1.1`
-// shape exactly.
-export const epicListChatRecordsV12 = defineRpcContract({
-  method: "epic.listChatRecords",
-  schemaVersion: { major: 1, minor: 2 } as const,
-  requestSchema: listChatRecordsRequestV11Schema,
-  responseSchema: listChatRecordsResponseV12Schema,
-});
-
-/**
- * The IDENTITY, in both directions.
- *
- * REQUEST: `@1.2` takes `@1.1`'s request unchanged, so there is nothing to
- * fill.
- *
- * RESPONSE: a `@1.1` host never reported a head, so the upgrade leaves the key
- * ABSENT rather than writing `null`. `null` is the newer wire's affirmative
- * "this row has no publication", and an upgrade must not put an affirmative
- * claim in an old peer's mouth - the `host.getInstallationInfo` convention.
- * Absent says the only true thing: that host was never asked. Consumers read
- * `head ?? null` and see no difference, which is why the distinction costs
- * them nothing.
- */
-export const epicListChatRecordsUpgradeV11ToV12 = defineUpgradePath<
-  typeof epicListChatRecordsV11,
-  typeof epicListChatRecordsV12
->({
-  from: epicListChatRecordsV11.schemaVersion,
-  to: epicListChatRecordsV12.schemaVersion,
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-// `@1.3` gates the whole answer on a list revision the caller sends back: the
-// 20s poll re-encodes the entire registry today, and on a large epic that is a
-// multi-MB body per open tab per tick that is almost always identical to the
-// last one. Request grows by the stamp; response becomes `snapshot` (the
-// `@1.2` body plus the new keys) or `unchanged` (the stamp plus recency
-// patches). The reasoning lives beside the schemas in `chat-records.ts`.
-export const epicListChatRecordsV13 = defineRpcContract({
-  method: "epic.listChatRecords",
-  schemaVersion: { major: 1, minor: 3 } as const,
+  schemaVersion: { major: 1, minor: 7 } as const,
   requestSchema: listChatRecordsRequestV13Schema,
-  responseSchema: listChatRecordsResponseV13Schema,
-});
-
-/**
- * REQUEST, `knownRevision: null`: a `@1.2` caller holds no stamp because a
- * `@1.2` host never issued one. The only value that is true, not a default.
- *
- * RESPONSE: a `@1.2` host can only ever have produced a snapshot, so `kind` is
- * a FACT about that peer rather than a choice - the same shape as
- * `epicListTuiAgentsUpgradeV11ToV12`'s `origin` derivation. `unchanged` is
- * unreachable through this path by construction: the arm answers a question
- * the older host was never asked.
- *
- * `listStamp: null` says that host issued no gating fact. Inventing an epoch
- * would be worse than a null in a way the `head` convention does not cover:
- * the client sends the stamp BACK, so a fabricated one would be
- * indistinguishable from a real one at the next poll.
- */
-export const epicListChatRecordsUpgradeV12ToV13 = defineUpgradePath<
-  typeof epicListChatRecordsV12,
-  typeof epicListChatRecordsV13
->({
-  from: epicListChatRecordsV12.schemaVersion,
-  to: epicListChatRecordsV13.schemaVersion,
-  upgradeRequest: (request) => ({ ...request, knownRevision: null }),
-  upgradeResponse: (response) => ({
-    kind: "snapshot" as const,
-    listStamp: null,
-    chats: response.chats,
-  }),
-});
-
-// `@1.4` says on each row whether the serving host has dropped the chat's
-// records (`evicted`), so a client routes the chat's tile to the server pool
-// without a witness round trip. Request unchanged from `@1.3`; the row gains
-// one key, which an older peer's schema strips.
-export const epicListChatRecordsV14 = defineRpcContract({
-  method: "epic.listChatRecords",
-  schemaVersion: { major: 1, minor: 4 } as const,
-  requestSchema: listChatRecordsRequestV13Schema,
-  responseSchema: listChatRecordsResponseV14Schema,
-});
-
-/**
- * REQUEST: the identity; `@1.4` takes `@1.3`'s request unchanged.
- *
- * RESPONSE, `evicted: false` on every snapshot row: a FACT about a `@1.3`
- * host, which predates eviction and holds every chat it lists. The
- * `unchanged` arm carries no rows and passes through.
- */
-export const epicListChatRecordsUpgradeV13ToV14 = defineUpgradePath<
-  typeof epicListChatRecordsV13,
-  typeof epicListChatRecordsV14
->({
-  from: epicListChatRecordsV13.schemaVersion,
-  to: epicListChatRecordsV14.schemaVersion,
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) =>
-    response.kind === "unchanged"
-      ? response
-      : {
-          ...response,
-          chats: response.chats.map((row) => ({ ...row, evicted: false })),
-        },
-});
-
-// `@1.5` says on each row who started the chat (`starterUserId`). Request
-// unchanged from `@1.3`; the row gains one optional key, which an older peer's
-// schema strips.
-export const epicListChatRecordsV15 = defineRpcContract({
-  method: "epic.listChatRecords",
-  schemaVersion: { major: 1, minor: 5 } as const,
-  requestSchema: listChatRecordsRequestV13Schema,
-  responseSchema: listChatRecordsResponseV15Schema,
-});
-
-/** A `@1.4` host's rows carry no `starterUserId`, and absent is the honest answer for it. */
-export const epicListChatRecordsUpgradeV14ToV15 = defineUpgradePath<
-  typeof epicListChatRecordsV14,
-  typeof epicListChatRecordsV15
->({
-  from: epicListChatRecordsV14.schemaVersion,
-  to: epicListChatRecordsV15.schemaVersion,
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => response,
-});
-
-// `@1.6` carries the publication redirect revision on either answer arm:
-// redirect freshness is independent of whether the record rows changed.
-export const epicListChatRecordsV16 = defineRpcContract({
-  method: "epic.listChatRecords",
-  schemaVersion: { major: 1, minor: 6 } as const,
-  requestSchema: listChatRecordsRequestV13Schema,
-  responseSchema: listChatRecordsResponseV16Schema,
-});
-
-/** An older host carries no redirect revision; request shape is unchanged. */
-export const epicListChatRecordsUpgradeV15ToV16 = defineUpgradePath<
-  typeof epicListChatRecordsV15,
-  typeof epicListChatRecordsV16
->({
-  from: epicListChatRecordsV15.schemaVersion,
-  to: epicListChatRecordsV16.schemaVersion,
-  upgradeRequest: (request) => request,
-  upgradeResponse: (response) => ({
-    ...response,
-    publicationRedirectRevision: null,
-  }),
+  responseSchema: listChatRecordsResponseV17Schema,
 });
 
 // Brings an evicted chat's records back onto its host before a message is

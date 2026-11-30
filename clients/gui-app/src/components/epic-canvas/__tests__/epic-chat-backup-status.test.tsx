@@ -416,6 +416,7 @@ function chatProjection(id: string, updatedAt: number): ChatProjection {
     // Neutral scaffolding: this suite exercises backup-status derivation,
     // not doc residency.
     docResident: false,
+    pendingMove: false,
     settings: null,
     archivedAt: null,
   };

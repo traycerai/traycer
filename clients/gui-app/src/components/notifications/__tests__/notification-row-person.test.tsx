@@ -28,10 +28,7 @@ import {
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { BotListResponse } from "@traycer/protocol/host/bot/schemas";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
-import type {
-  ChatRecordSummaryV12,
-  ChatRecordSummaryV15,
-} from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { EnvironmentMembersResponseV12 } from "@traycer/protocol/host/environment/contracts";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
@@ -529,8 +526,7 @@ async function waitForStarterStore(): Promise<StarterStore> {
 }
 
 function seedStarter(store: StarterStore, starterUserId: string): void {
-  const record: ChatRecordSummaryV12 &
-    Pick<ChatRecordSummaryV15, "starterUserId"> = {
+  const record: ChatRecordSummaryV17 = {
     chatId: STARTER_CHAT_ID,
     ownerUserId: "user-1",
     originHostId: mockLocalHostEntry.hostId,
@@ -546,6 +542,8 @@ function seedStarter(store: StarterStore, starterUserId: string): void {
     visibility: "private",
     origin: "own",
     docResident: false,
+    evicted: false,
+    pendingMove: false,
     head: null,
     starterUserId,
   };

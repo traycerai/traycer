@@ -165,7 +165,7 @@ const landingMocks = vi.hoisted(() => ({
   },
   /** What a host that serves both record lists to the end negotiates. */
   modernConnection: {
-    "epic.listChatRecords": { major: 1, minor: 3 },
+    "epic.listChatRecords": { major: 1, minor: 7 },
     "epic.listTuiAgents": { major: 1, minor: 3 },
   } as Readonly<Record<string, { major: number; minor: number }>>,
   /** What a host's connection negotiated, where a test says it differs. */
@@ -2285,24 +2285,24 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       "negotiated epic.listTuiAgents@1.0, which withholds agents only the doc holds",
       (): void => undefined,
       {
-        "epic.listChatRecords": { major: 1, minor: 3 },
+        "epic.listChatRecords": { major: 1, minor: 7 },
         "epic.listTuiAgents": { major: 1, minor: 0 },
       },
     ],
     [
       "does not advertise epic.listTuiAgents",
       (): void => undefined,
-      { "epic.listChatRecords": { major: 1, minor: 3 } },
+      { "epic.listChatRecords": { major: 1, minor: 7 } },
     ],
     [
       "negotiated epic.listTuiAgents@1.0 though the cached manifest still says @1.3 (the host was replaced mid-Send)",
       (): void =>
         recordNegotiatedHostManifest(TEST_HOST_ID, {
-          "epic.listChatRecords": { major: 1, minor: 3 },
+          "epic.listChatRecords": { major: 1, minor: 7 },
           "epic.listTuiAgents": { major: 1, minor: 3 },
         }),
       {
-        "epic.listChatRecords": { major: 1, minor: 3 },
+        "epic.listChatRecords": { major: 1, minor: 7 },
         "epic.listTuiAgents": { major: 1, minor: 0 },
       },
     ],
@@ -2326,7 +2326,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       sandboxHostEntry(PLACEMENT_HOST_ID, { id: "team-9", name: "Acme" }),
     ]);
     landingMocks.connections.set(PLACEMENT_HOST_ID, {
-      "epic.listChatRecords": { major: 1, minor: 3 },
+      "epic.listChatRecords": { major: 1, minor: 7 },
       "epic.listTuiAgents": { major: 1, minor: 0 },
     });
     landingMocks.connections.set(TEST_HOST_ID, landingMocks.modernConnection);

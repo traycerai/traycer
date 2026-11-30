@@ -1,15 +1,11 @@
 import { useState, type ReactNode } from "react";
-import type {
-  ChatRecordSummaryV12,
-  ChatRecordSummaryV15,
-} from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 export function ListedEvicted(props: {
   readonly children: ReactNode;
   readonly chatId: string;
-  readonly record: ChatRecordSummaryV12 &
-    Pick<ChatRecordSummaryV15, "starterUserId">;
+  readonly record: ChatRecordSummaryV17;
 }): ReactNode {
   const handle = useOpenEpicHandle();
   const [listed] = useState(() => {

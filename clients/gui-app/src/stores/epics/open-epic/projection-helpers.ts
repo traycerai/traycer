@@ -382,6 +382,7 @@ export function projectChat(
     docResident: true,
     settings: coerceChatRunSettings(entry.get("settings")),
     archivedAt: readMaybeNullableNumber(entry, "archivedAt"),
+    pendingMove: false,
   };
 }
 
@@ -559,6 +560,7 @@ export function chatProjectionsEq(
     // transition would leave every write affordance judging the row on the
     // value it had before the answer arrived.
     a.docResident === b.docResident &&
+    a.pendingMove === b.pendingMove &&
     chatRunSettingsEq(a.settings, b.settings)
   );
 }
@@ -854,7 +856,17 @@ export function chatProjectionFromRecord(
     archivedAt: record.archived
       ? (record.archivedAt ?? record.updatedAt)
       : null,
+    pendingMove: record.pendingMove,
   };
+}
+
+/**
+ * Whether `chatId` is a chat the serving host is still converting from a
+ * terminal agent: nothing may open it or start a session on it. An id with no
+ * chat entry is not pending.
+ */
+export function isChatPendingMove(chats: ChatsSlice, chatId: string): boolean {
+  return Object.hasOwn(chats.byId, chatId) && chats.byId[chatId].pendingMove;
 }
 
 /**
@@ -1409,6 +1421,11 @@ function collectRawTreeRecords(
   }
   for (const id of tuiAgents.allIds) {
     const agent = tuiAgents.byId[id];
+    // A terminal agent the host converts into a chat keeps its id, and while
+    // the conversion runs both planes serve it. The chat row is the agent's
+    // representation from the moment it appears.
+    if (Object.hasOwn(chats.byId, id) && chats.byId[id].userId === agent.userId)
+      continue;
     out.push({
       id,
       parentIdRaw: agent.parentId,

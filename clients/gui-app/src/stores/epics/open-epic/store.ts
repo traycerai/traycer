@@ -50,8 +50,7 @@ import type {
 import type {
   ChatRecordHeadStamp,
   ChatRecordRemovalReason,
-  ChatRecordSummaryV12,
-  ChatRecordSummaryV15,
+  ChatRecordSummaryV17,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   EMPTY_CHAT_RECORD_HEADS,
@@ -63,16 +62,18 @@ import {
   applyChatRecordStarterRows,
 } from "./chat-record-starters";
 import {
+  applyChatRecordInitialPermissionModeRows,
+  EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
+} from "./chat-record-initial-permission-modes";
+import type { PermissionMode } from "@traycer/protocol/persistence/epic/foundation";
+import {
   EMPTY_EVICTED_CHAT_IDS,
   evictedChatIdsOfSnapshot,
   type ChatRecordEvictionRow,
 } from "./chat-record-evictions";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
-import type {
-  ChatRecordDelta,
-  TuiAgentRecordDelta,
-} from "@traycer-clients/shared/host-transport/chat-records-stream-client";
+import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { EpicDeletedAttribution } from "@traycer-clients/shared/host-transport/epic-stream-client";
@@ -395,6 +396,13 @@ export interface OpenEpicState {
   readonly chatRecordHeads: Readonly<Record<string, ChatRecordHeadStamp>>;
   /** Main-thread, like {@link OpenEpicState.chatRecordHeads}. */
   readonly chatRecordStarters: Readonly<Record<string, string>>;
+  /**
+   * The permission mode a settings-less chat's composer seeds from, by record
+   * key. Main-thread, like {@link OpenEpicState.chatRecordStarters}.
+   */
+  readonly chatRecordInitialPermissionModes: Readonly<
+    Record<string, PermissionMode>
+  >;
   /**
    * The chats whose records the serving host has dropped (cold eviction), by
    * `chatId`, as its last `epic.listChatRecords@1.4` snapshot listed them.
@@ -752,8 +760,7 @@ export interface OpenEpicState {
    * `chats` identical to the doc projection.
    */
   applyChatRecords: (
-    records: readonly (ChatRecordSummaryV12 &
-      Pick<ChatRecordSummaryV15, "starterUserId">)[],
+    records: readonly ChatRecordSummaryV17[],
     issuedAtSeq: number | null,
   ) => void;
   /**
@@ -827,11 +834,9 @@ export interface OpenEpicState {
    * with the same contract: idempotent, change-gated, and never called in
    * doc-only mode.
    *
-   * MERGED against what the push has already delivered, not clear-and-replace:
-   * a served row is revision-guarded exactly as a `tuiUpsert` is, and a row the
-   * answer omits is retracted only if it was already held when the answer was
-   * ISSUED. A list read issued before an agent was committed would otherwise
-   * delete the `tuiUpsert` that announced it.
+   * MERGED against what the table already holds, not clear-and-replace: a
+   * served row is revision-guarded, and a row the answer omits is retracted
+   * only if it was already held when the answer was ISSUED.
    */
   applyTuiAgentRecords: (
     records: readonly TuiAgentRecordSummaryV13[],
@@ -874,16 +879,6 @@ export interface OpenEpicState {
    * generations.
    */
   ingestFenceIdentity: number;
-  /**
-   * Applies ONE `host.chatRecords.subscribe@1.1` terminal-agent delta - the
-   * push half of the table {@link OpenEpicState.applyTuiAgentRecords} fills
-   * from the poll, with {@link OpenEpicState.applyChatRecordDelta}'s exact
-   * rules: `tuiUpsert` is revision-guarded (strictly-exceeds or dropped),
-   * `tuiRemove` is unconditional, idempotent and remembered in
-   * {@link OpenEpicState.tuiAgentRetractions}. Callers route by `delta.epicId`
-   * first; the subscription is host-scoped.
-   */
-  applyTuiAgentRecordDelta: (delta: TuiAgentRecordDelta) => void;
   /**
    * Rebuilds the record slices for the CURRENTLY signed-in user from the raw
    * rows this session has retained - both tables, chats and terminal agents,
@@ -2196,6 +2191,8 @@ export function createOpenEpicStore(
           // until a list answer or a delta carries one.
           chatRecordHeads: EMPTY_CHAT_RECORD_HEADS,
           chatRecordStarters: EMPTY_CHAT_RECORD_STARTERS,
+          chatRecordInitialPermissionModes:
+            EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
           // List-only, like the head: restated by each snapshot.
           evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
           chatRecordListFailed: false,
@@ -2337,6 +2334,12 @@ export function createOpenEpicStore(
             );
             if (starters !== get().chatRecordStarters)
               set({ chatRecordStarters: starters });
+            const modes = applyChatRecordInitialPermissionModeRows(
+              get().chatRecordInitialPermissionModes,
+              records,
+            );
+            if (modes !== get().chatRecordInitialPermissionModes)
+              set({ chatRecordInitialPermissionModes: modes });
             runtime.command({
               kind: "apply-chat-records",
               payload: { records, issuedAtSeq },
@@ -2438,6 +2441,15 @@ export function createOpenEpicStore(
                 : dropChatRecordEntriesForChat(heldStarters, delta.chatId);
             if (starters !== heldStarters)
               set({ chatRecordStarters: starters });
+            const heldModes = get().chatRecordInitialPermissionModes;
+            const modes =
+              delta.kind === "upsert"
+                ? applyChatRecordInitialPermissionModeRows(heldModes, [
+                    delta.record,
+                  ])
+                : dropChatRecordEntriesForChat(heldModes, delta.chatId);
+            if (modes !== heldModes)
+              set({ chatRecordInitialPermissionModes: modes });
             runtime.command({
               kind: "apply-chat-record-delta",
               payload: { delta },
@@ -2456,12 +2468,6 @@ export function createOpenEpicStore(
             });
           },
           peekTuiAgentIngestSeq: () => get().tuiAgentIngestSeq,
-          applyTuiAgentRecordDelta: (delta) => {
-            runtime.command({
-              kind: "apply-tui-agent-record-delta",
-              payload: { delta },
-            });
-          },
           republishChatRecordsForCurrentUser: () => {
             runtime.command({
               kind: "republish-records-for-current-user",

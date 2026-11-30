@@ -63,6 +63,7 @@ import type { RemovedProviderProfile } from "@/components/providers/provider-pro
 import { TombstonedProfileProvider } from "@/components/chat/tombstoned-profile-provider";
 import type { InterviewAnswer } from "@traycer/protocol/persistence/epic/schemas";
 import { importedProvenance } from "@traycer/protocol/persistence/epic/chat-events";
+import type { PermissionMode } from "@traycer/protocol/persistence/epic/foundation";
 import type {
   BackgroundItem,
   OpenChatQueuedPromptItem,
@@ -170,6 +171,7 @@ import { visibleWorktreeIntent } from "@/lib/worktree/fork-workspace-seed";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   useChatById,
+  useEpicChatPendingMove,
   useEpicLiveArtifactTitle,
   useOpenEpicId,
 } from "@/lib/epic-selectors";
@@ -246,6 +248,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-ownership";
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
 import { useEpicChatStarter } from "@/hooks/chats/use-epic-chat-starter";
+import { useEpicChatInitialPermissionMode } from "@/hooks/chats/use-epic-chat-initial-permission-mode";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { cloudChatBelongsToViewer } from "@/lib/chats/cloud-chat-view-ownership";
@@ -430,7 +433,10 @@ import {
 } from "./chat-tile-session-state";
 import { toast } from "sonner";
 import type { ChatSurfaceNode } from "./chat-tile-types";
-import { ChatTilePreContent } from "./chat-tile-runtime-gate";
+import {
+  ChatTilePendingMove,
+  ChatTilePreContent,
+} from "./chat-tile-runtime-gate";
 import { MobileDrawerVisibleTilePaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
 import {
   chatPreContentStrip,
@@ -584,7 +590,32 @@ function useChatTilePreContentFrame(
   );
 }
 
+/**
+ * A chat the host is still converting from a terminal agent mounts none of the
+ * live tile: no `chat.subscribe`, so nothing starts a session on it, whichever
+ * path put the tile on the canvas - a restored layout, a notification focusing
+ * an open tile, a drag. The upsert that ends the conversion swaps in the live
+ * tile, which acquires its session and starts its load wait from then.
+ */
 function ChatTileForChat(props: ChatTileProps) {
+  const pendingMove = useEpicChatPendingMove(props.node.id);
+  if (pendingMove) {
+    return (
+      <div
+        data-testid="chat-tile"
+        data-node-id={props.node.id}
+        className="flex h-full min-h-0 flex-col"
+      >
+        <ChatTilePendingMove
+          testId={`chat-tile-pending-move-${props.node.id}`}
+        />
+      </div>
+    );
+  }
+  return <LiveChatTile {...props} />;
+}
+
+function LiveChatTile(props: ChatTileProps) {
   const { node, viewTabId, isActive } = props;
   const epicId = useOpenEpicId();
   // Gate the host `chat.subscribe` on this tile having some EVIDENCE that the
@@ -2892,6 +2923,11 @@ function useChatTileSessionViewModel(
   const chatSettingsSeed = state.chat?.settings ?? null;
   const importedSourceProvider =
     importedProvenance(state.events)?.sourceProvider ?? null;
+  const initialPermissionMode = useEpicChatInitialPermissionMode(
+    currentEpicId,
+    state.chat?.userId ?? null,
+    node.id,
+  );
   const {
     composerFallbackSettingsSeed,
     initialComposerSettings,
@@ -2901,6 +2937,7 @@ function useChatTileSessionViewModel(
     persistedChatSettings: chatSettingsSeed,
     defaultRunSettings,
     importedSourceProvider,
+    initialPermissionMode,
   });
   useInitializeChatComposerSettings({
     snapshotLoaded: state.snapshotLoaded,
@@ -5203,6 +5240,8 @@ function useChatTileComposerSettingsSeeds(input: {
   readonly defaultRunSettings: ChatRunSettings;
   /** The provider an imported chat came from, `null` for a native chat. */
   readonly importedSourceProvider: ProviderId | null;
+  /** The mode the host says this settings-less chat starts in, or `null`. */
+  readonly initialPermissionMode: PermissionMode | null;
 }) {
   // This tile's composer is bound to the TAB host for life, so its last-run
   // fallback seeds read that host's buckets and the on-send write below lands
@@ -5222,7 +5261,8 @@ function useChatTileComposerSettingsSeeds(input: {
     );
   const epicRunSettings =
     settingsFromEpicRunSettingsEntry(epicRunSettingsEntry);
-  const { defaultRunSettings, importedSourceProvider } = input;
+  const { defaultRunSettings, importedSourceProvider, initialPermissionMode } =
+    input;
   const composerFallbackSettingsSeed = useMemo(
     () =>
       fallbackSettingsSeedForChatComposer({
@@ -5230,12 +5270,14 @@ function useChatTileComposerSettingsSeeds(input: {
         globalLastRunSettings,
         defaultRunSettings,
         importedSourceProvider,
+        initialPermissionMode,
       }),
     [
       epicRunSettings,
       globalLastRunSettings,
       defaultRunSettings,
       importedSourceProvider,
+      initialPermissionMode,
     ],
   );
   const initialComposerSettings = currentSettingsForChatTile({
@@ -5351,6 +5393,11 @@ function useChatWorkspaceAvailability(args: {
  * `importedChatSettingsSeed` - because a chat whose own settings never resolved
  * would otherwise continue a Codex transcript under whatever the user last ran.
  *
+ * A chat the host names an initial permission mode for (a terminal agent
+ * moved into chats without a model it could resolve) starts in that mode,
+ * ahead of the remembered one; the toolbar clamps it to the picked harness as
+ * it clamps any mode.
+ *
  * Both readers of an unsettled chat's provider take this one answer: the lower
  * composer as its `fallbackSettingsSeed`, and the tile's own send paths through
  * `currentSettingsForChatTile`. They used to derive it separately, and the tile
@@ -5362,14 +5409,22 @@ function fallbackSettingsSeedForChatComposer(input: {
   readonly globalLastRunSettings: ChatRunSettings | null;
   readonly defaultRunSettings: ChatRunSettings;
   readonly importedSourceProvider: ProviderId | null;
+  readonly initialPermissionMode: PermissionMode | null;
 }): ChatRunSettings | null {
   const remembered = input.epicRunSettings ?? input.globalLastRunSettings;
-  if (input.importedSourceProvider === null) return remembered;
-  return importedChatSettingsSeed(
-    remembered,
-    input.defaultRunSettings,
-    input.importedSourceProvider,
-  );
+  const seed =
+    input.importedSourceProvider === null
+      ? remembered
+      : importedChatSettingsSeed(
+          remembered,
+          input.defaultRunSettings,
+          input.importedSourceProvider,
+        );
+  if (input.initialPermissionMode === null) return seed;
+  return {
+    ...(seed ?? input.defaultRunSettings),
+    permissionMode: input.initialPermissionMode,
+  };
 }
 
 function settingsFromEpicRunSettingsEntry(

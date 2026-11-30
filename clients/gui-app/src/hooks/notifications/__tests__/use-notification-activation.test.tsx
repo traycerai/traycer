@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -84,11 +84,21 @@ import {
   useNotificationActivationWithNavigate,
 } from "@/hooks/notifications/use-notification-activation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
 } from "@/stores/chats/chat-transcript-jump-store";
+import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
 
 function createTestQueryClient(): QueryClient {
   return new QueryClient({
@@ -175,6 +185,10 @@ describe("useNotificationActivation", () => {
       mostRecentTabIdByEpicId: {},
     });
     useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  });
+
+  afterEach(() => {
+    __getOpenEpicRegistryForTests().disposeAll();
   });
 
   it("routes with an explicitly owned router outside ambient router context", () => {
@@ -621,6 +635,175 @@ describe("useNotificationActivation", () => {
     });
     expect(useEpicCanvasStore.getState().openTabOrder).toContain(
       notifiedChatTabId,
+    );
+  });
+
+  it("does not restore a closed terminal-agent tile after its row becomes pending", () => {
+    const epicId = "epic-pending-notification";
+    const chatId = "chat-pending-notification";
+    const session = newEmptyEpicSession(epicId, "stub-host");
+    const row: ChatRecordSummaryV17 = {
+      chatId,
+      ownerUserId: "user-test",
+      originHostId: "stub-host",
+      title: "Moving chat",
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      createdAt: 1,
+      updatedAt: 2,
+      archived: false,
+      archivedAt: null,
+      runSettingsSummary: null,
+      revision: 1,
+      visibility: "private",
+      origin: "own",
+      docResident: false,
+      evicted: false,
+      pendingMove: true,
+    };
+    session.store.getState().applyChatRecords([row], null);
+
+    const canvasStore = useEpicCanvasStore.getState();
+    const tabId = canvasStore.openEpicTab(epicId, "Pending notification");
+    const oldTile = makeOpenableNodeRef({
+      id: chatId,
+      instanceId: "closed-pending-agent-instance",
+      type: "terminal-agent",
+      name: "Moving chat",
+      hostId: "stub-host",
+    });
+    canvasStore.openTileInTab(tabId, oldTile);
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas?.root?.kind !== "pane") {
+      throw new Error("expected a pane for the closed terminal-agent tile");
+    }
+    useEpicCanvasStore
+      .getState()
+      .closeCanvasTab(tabId, canvas.root.id, oldTile.instanceId);
+
+    const closedBefore =
+      useEpicCanvasStore.getState().closedTilePayloadsByTabId[tabId]?.[
+        oldTile.instanceId
+      ];
+    expect(closedBefore?.node).toEqual(oldTile);
+
+    const hook = renderHook(() => useNotificationActivation(), {
+      wrapper: createWrapper(),
+    });
+    act(() => {
+      hook.result.current.activate({
+        payload: { kind: "chat", epicId, chatId },
+        receivedAt: 905,
+        feedId: "host:pending-chat",
+        onResult: null,
+      });
+    });
+
+    expect(
+      useEpicCanvasStore.getState().closedTilePayloadsByTabId[tabId]?.[
+        oldTile.instanceId
+      ],
+    ).toEqual(closedBefore);
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+        oldTile.instanceId
+      ],
+    ).toBeUndefined();
+  });
+
+  it("does not focus an open pending chat or park its jump before the fresh route hits the open gate", () => {
+    const epicId = "epic-open-pending-notification";
+    const chatId = "chat-open-pending-notification";
+    const session = newEmptyEpicSession(epicId, "stub-host");
+    const row: ChatRecordSummaryV17 = {
+      chatId,
+      ownerUserId: "user-test",
+      originHostId: "stub-host",
+      title: "Moving chat",
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      createdAt: 1,
+      updatedAt: 2,
+      archived: false,
+      archivedAt: null,
+      runSettingsSummary: null,
+      revision: 1,
+      visibility: "private",
+      origin: "own",
+      docResident: false,
+      evicted: false,
+      pendingMove: true,
+    };
+    session.store.getState().applyChatRecords([row], null);
+
+    const canvasStore = useEpicCanvasStore.getState();
+    const tabId = canvasStore.openEpicTab(epicId, "Open pending chat");
+    const pendingTile = makeOpenableNodeRef({
+      id: chatId,
+      instanceId: "already-open-pending-chat",
+      type: "chat",
+      name: "Moving chat",
+      hostId: "stub-host",
+    });
+    canvasStore.openTileInTab(tabId, pendingTile);
+    const canvasBefore = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvasBefore === undefined) throw new Error("expected chat canvas");
+
+    const hook = renderHook(() => useNotificationActivation(), {
+      wrapper: createWrapper(),
+    });
+    act(() => {
+      hook.result.current.activate({
+        payload: {
+          kind: "chat",
+          epicId,
+          chatId,
+          messageId: "message-waiting-for-transcript",
+        },
+        receivedAt: 907,
+        feedId: "host:open-pending-chat",
+        onResult: null,
+      });
+    });
+
+    const [navigation] = navigateSpy.mock.calls[0];
+    expect(navigateSpy).toHaveBeenCalledTimes(1);
+    expect(navigation).toMatchObject({
+      params: { epicId },
+      search: { focusArtifactId: chatId, focusedAt: 907 },
+    });
+    expect(navigation.search.focusPaneId).toBeUndefined();
+    expect(navigation.search.focusTileInstanceId).toBeUndefined();
+    expect(useEpicCanvasStore.getState().canvasByTabId[tabId]).toBe(
+      canvasBefore,
+    );
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey("stub-host", chatId)
+      ],
+    ).toBeUndefined();
+
+    const navigateNested: NavigateNestedFocus = (_epicId, _tabId, prepare) =>
+      prepare();
+    const freshOpen = openTileWithNavigation(
+      tileIntent(
+        makeOpenableNodeRef({
+          id: chatId,
+          instanceId: "fresh-notification-route-chat",
+          type: "chat",
+          name: "Moving chat",
+          hostId: "stub-host",
+        }),
+        { epicId },
+        "explicit",
+        "direct_ui",
+      ),
+      navigateNested,
+      { ...MANUAL_TILE_OPEN, provenance: "user" },
+    );
+    expect(freshOpen).toBeNull();
+    expect(useEpicCanvasStore.getState().canvasByTabId[tabId]).toBe(
+      canvasBefore,
     );
   });
 

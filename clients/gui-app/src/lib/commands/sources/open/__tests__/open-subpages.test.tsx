@@ -245,6 +245,7 @@ function chat(
     // Ordinary registry-backed chat - this suite exercises the open
     // command's subpages, not doc residency.
     docResident: false,
+    pendingMove: false,
     archivedAt: null,
     settings: null,
   };

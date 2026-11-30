@@ -81,6 +81,7 @@ function chatProjection(id: string, userId: string): ChatProjection {
     hostId: "host-a",
     isTitleEditedByUser: false,
     docResident: false,
+    pendingMove: false,
     settings: null,
     archivedAt: null,
   };

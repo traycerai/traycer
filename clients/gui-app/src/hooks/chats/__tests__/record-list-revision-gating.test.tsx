@@ -1,6 +1,6 @@
 /**
  * The revision-GATING dispatch contract for the two record-list polls
- * (`epic.listChatRecords@1.6` / `epic.listTuiAgents@1.3`): what goes out as
+ * (`epic.listChatRecords@1.7` / `epic.listTuiAgents@1.3`): what goes out as
  * `knownRevision`, when it moves, and when it resets to `null`.
  *
  * Mirrors `record-reads-per-session-generation.test.tsx`'s harness shape -
@@ -21,11 +21,11 @@
  * happened to check. R6 is a unit test with no React at all: the
  * wire-projection layer that strips `knownRevision` for an older host.
  *
- * R8 and R9 are the other half of the contract, and the one the rest of this
+ * R8 is the other half of the contract, and the one the rest of this
  * file cannot reach: what must NOT be sent. An answer whose rows the store's
  * request-time fence held back is not a description of what this client holds,
  * so its stamp may not go out - see `record-table.ts`'s "Declining a stamp".
- * They drive a real push delta into the store from inside the RPC handler, which
+ * It drives a real push delta into the store from inside the RPC handler, which
  * is the only place a write genuinely lands mid-flight.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -42,7 +42,7 @@ import type {
   RecordListRecencyPatch,
   RecordListStamp,
 } from "@traycer/protocol/host/epic/record-list-revision";
-import type { ChatRecordSummaryV14 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { TuiAgentRecordSummaryV11 } from "@traycer/protocol/host/epic/tui-agent-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
@@ -139,8 +139,8 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 
 function chatRow(
-  overrides: Partial<ChatRecordSummaryV14>,
-): ChatRecordSummaryV14 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
@@ -158,6 +158,7 @@ function chatRow(
     origin: "own",
     docResident: false,
     evicted: false,
+    pendingMove: false,
     ...overrides,
   };
 }
@@ -418,7 +419,7 @@ function createFixture(queuedBridge: boolean): Fixture {
   const handle = newSession(queuedBridge);
   sessionHandle = handle;
   recordNegotiatedHostManifest(HOST_ID, {
-    "epic.listChatRecords": { major: 1, minor: 6 },
+    "epic.listChatRecords": { major: 1, minor: 7 },
   });
   return {
     client,
@@ -864,23 +865,6 @@ describe("R5 - an epic reopen starts the new generation on knownRevision: null",
 });
 
 describe("R6 - an older host never sees the field at all", () => {
-  it("strips knownRevision when projecting onto a @1.2 epic.listChatRecords peer", () => {
-    const request: ChatListRequest = {
-      epicId: EPIC_ID,
-      hasDocReplica: false,
-      knownRevision: { epoch: "E", revision: 1, touchRevision: 1 },
-    };
-    const prepared = prepareRequestPayload(
-      hostRpcRegistry["epic.listChatRecords"],
-      { major: 1, minor: 3 },
-      { major: 1, minor: 2 },
-      request,
-      "req-old-chat-host",
-      "epic.listChatRecords",
-    );
-    expect(Object.hasOwn(prepared.onWirePayload, "knownRevision")).toBe(false);
-  });
-
   it("strips knownRevision when projecting onto a @1.2 epic.listTuiAgents peer", () => {
     const request: TuiListRequest = {
       epicId: EPIC_ID,
@@ -1112,97 +1096,6 @@ describe("R8 - an answer the store did not take whole does not license `unchange
   });
 });
 
-describe("R9 - the terminal twin: a racing tuiUpsert also declines the stamp", () => {
-  it("returns to knownRevision: null after a delta fence-skips the answer's copy of an agent", async () => {
-    // The same race on the terminal plane. The delta renames an agent the store
-    // already holds with its session facet stated, so the facet rides forward
-    // and the apply is COMPLETE; the answer's copy of the same row, at the
-    // same revision, is then held back by the request-time fence. Its stamp
-    // must not be held, or a later `unchanged` would vouch for a row this
-    // client never applied.
-    const stampBefore: RecordListStamp = {
-      epoch: "F",
-      revision: 4,
-      touchRevision: 1,
-    };
-    const stampAfter: RecordListStamp = {
-      epoch: "F",
-      revision: 5,
-      touchRevision: 1,
-    };
-    const statedSeed = {
-      ...tuiRow({ tuiAgentId: "tui-seed" }),
-      sessionState: "sleeping" as const,
-    };
-    fixture.tuiHandler.impl = () => ({
-      kind: "snapshot",
-      listStamp: stampBefore,
-      tuiAgents: [statedSeed],
-    });
-
-    const view = renderHook(useBothRecordSyncHooks, {
-      wrapper: fixture.Wrapper,
-    });
-    await waitFor(() => {
-      expect(fixture.handle.store.getState().tuiAgents.allIds).toContain(
-        "tui-seed",
-      );
-    });
-
-    const deltaSent = { value: false };
-    fixture.tuiHandler.impl = () => {
-      if (!deltaSent.value) {
-        deltaSent.value = true;
-        const {
-          sessionState: _state,
-          lastExit: _exit,
-          ...streamRow
-        } = tuiRow({ tuiAgentId: "tui-seed", revision: 9, title: "renamed" });
-        fixture.handle.store.getState().applyTuiAgentRecordDelta({
-          kind: "tuiUpsert",
-          epicId: EPIC_ID,
-          record: streamRow,
-          // Not stated: the held row's facet is carried forward.
-          sessionFacet: null,
-        });
-      }
-      return {
-        kind: "snapshot",
-        listStamp: stampAfter,
-        tuiAgents: [
-          {
-            ...tuiRow({
-              tuiAgentId: "tui-seed",
-              revision: 9,
-              title: "renamed",
-            }),
-            sessionState: "sleeping" as const,
-          },
-        ],
-      };
-    };
-    invalidateEpicTuiAgentRecords(fixture.queryClient, HOST_ID);
-    // The projected counter is the barrier here for the reason the chat twin
-    // gives: a title wait is satisfied by the delta alone, and invalidating
-    // on it cancels the in-flight answer this case is about.
-    await waitFor(() => {
-      expect(
-        fixture.handle.store.getState().tuiAgentSnapshotIncompleteSeq,
-      ).toBe(1);
-    });
-    expect(tuiCalls(fixture.messenger)[1]?.knownRevision).toEqual(stampBefore);
-
-    // THE CLAIM: the next dispatch asks for a snapshot.
-    invalidateEpicTuiAgentRecords(fixture.queryClient, HOST_ID);
-    await waitFor(() => {
-      expect(tuiCalls(fixture.messenger)).toHaveLength(3);
-    });
-    expect(tuiCalls(fixture.messenger)[2]?.knownRevision).toBeNull();
-
-    view.unmount();
-  });
-});
-
 /**
  * `useRecordListStreamStamp` keeps a held stamp current from the PUSH
  * channel (`publishRecordListDeltaStamp`), so an ordinary change stops costing
@@ -1212,8 +1105,8 @@ describe("R9 - the terminal twin: a racing tuiUpsert also declines the stamp", (
  * otherwise announce on, since this file has no `ChatRecordsStreamMount`
  * mounted.
  *
- * Downstream of R8/R9, and the pairing is the point: those two decide when a
- * stamp may be HELD at all, and this one advances a held stamp without a read.
+ * Downstream of R8, and the pairing is the point: R8 decides when a stamp may
+ * be HELD at all, and this one advances a held stamp without a read.
  * A stamp this client should have dropped is a stamp the push channel would
  * then keep alive indefinitely.
  */
@@ -1847,78 +1740,6 @@ describe("publication targets follow the real chat-record revision", () => {
     expect(
       fixture.queryClient.getQueryState(stableTargetKey)?.dataUpdateCount,
     ).toBe(1);
-
-    paletteTargets.unmount();
-    sidebarTargets.unmount();
-    recordView.unmount();
-  });
-
-  it("refetches a stale legacy target slot when a second observer mounts", async () => {
-    recordNegotiatedHostManifest(HOST_ID, {
-      "epic.listChatRecords": { major: 1, minor: 5 },
-    });
-    fixture.chatHandler.impl = () => ({
-      kind: "snapshot",
-      publicationRedirectRevision: null,
-      listStamp: null,
-      chats: [chatRow({ chatId: "chat-a" })],
-    });
-    fixture.targetRedirects.value = [
-      { chatId: "chat-a", publicationChatId: "published-legacy" },
-    ];
-    const recordView = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
-      wrapper: fixture.Wrapper,
-    });
-    const sidebarTargets = renderHook(useFixturePublicationTargets, {
-      wrapper: fixture.Wrapper,
-    });
-
-    await vi.waitFor(() => {
-      expect(fixture.handle.store.getState().chats.allIds).toEqual(["chat-a"]);
-      expect(
-        fixture.handle.store.getState()
-          .chatPublicationRedirectRevisionSupported,
-      ).toBe(false);
-      expect(fixture.targetRequests).toEqual([["chat-a"]]);
-      expect(sidebarTargets.result.current.data?.redirected).toEqual([
-        { chatId: "chat-a", publicationChatId: "published-legacy" },
-      ]);
-      expect(sidebarTargets.result.current.isFetching).toBe(false);
-    });
-    const legacyTargetKey = [
-      ...queryKeys.hostMethod<
-        HostRpcRegistry,
-        "epic.listChatPublicationTargets"
-      >(HOST_ID, "epic.listChatPublicationTargets", {
-        epicId: EPIC_ID,
-        chatIds: ["chat-a"],
-      }),
-      VIEWER_ID,
-    ] as const;
-    expect(
-      fixture.queryClient.getQueryState(legacyTargetKey)?.dataUpdateCount,
-    ).toBe(1);
-
-    vi.useFakeTimers();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(300_001);
-    });
-    const paletteTargets = renderHook(useFixturePublicationTargets, {
-      wrapper: fixture.Wrapper,
-    });
-    await vi.waitFor(() => {
-      expect(fixture.targetRequests).toEqual([["chat-a"], ["chat-a"]]);
-      expect(paletteTargets.result.current.data?.redirected).toEqual([
-        { chatId: "chat-a", publicationChatId: "published-legacy" },
-      ]);
-      expect(paletteTargets.result.current.isFetching).toBe(false);
-      expect(
-        fixture.queryClient.getQueryState(legacyTargetKey)?.fetchStatus,
-      ).toBe("idle");
-      expect(
-        fixture.queryClient.getQueryState(legacyTargetKey)?.dataUpdateCount,
-      ).toBe(2);
-    });
 
     paletteTargets.unmount();
     sidebarTargets.unmount();
@@ -3149,82 +2970,6 @@ describe("publication targets follow the real chat-record revision", () => {
     expect(fixture.targetRequests).toHaveLength(1);
     expect(targetView.result.current.error?.code).toBe("E_HOST_UNSUPPORTED");
     vi.useRealTimers();
-    targetView.unmount();
-  });
-
-  it("infers an older host's missing revision and retains the sorted full-id query key", async () => {
-    recordNegotiatedHostManifest(HOST_ID, {
-      "epic.listChatRecords": { major: 1, minor: 5 },
-    });
-    fixture.chatHandler.impl = () => ({
-      kind: "snapshot",
-      publicationRedirectRevision: null,
-      listStamp: null,
-      chats: [chatRow({ chatId: "chat-a" })],
-    });
-    const recordView = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
-      wrapper: fixture.Wrapper,
-    });
-    const targetView = renderHook(useFixturePublicationTargets, {
-      wrapper: fixture.Wrapper,
-    });
-
-    await waitFor(() => {
-      expect(
-        fixture.handle.store.getState()
-          .chatPublicationRedirectRevisionSupported,
-      ).toBe(false);
-      expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
-        true,
-      );
-      expect(fixture.targetRequests).toEqual([["chat-a"]]);
-    });
-    const originalKey = [
-      ...queryKeys.hostMethod<
-        HostRpcRegistry,
-        "epic.listChatPublicationTargets"
-      >(HOST_ID, "epic.listChatPublicationTargets", {
-        epicId: EPIC_ID,
-        chatIds: ["chat-a"],
-      }),
-      VIEWER_ID,
-    ] as const;
-    expect(fixture.queryClient.getQueryData(originalKey)).toBeDefined();
-
-    fixture.chatHandler.impl = () => ({
-      kind: "snapshot",
-      publicationRedirectRevision: null,
-      listStamp: null,
-      chats: [chatRow({ chatId: "chat-a" }), chatRow({ chatId: "chat-b" })],
-    });
-    invalidateEpicChatRecords(fixture.queryClient, HOST_ID);
-    await waitFor(() => {
-      expect(fixture.handle.store.getState().chats.allIds).toEqual([
-        "chat-a",
-        "chat-b",
-      ]);
-      expect(fixture.targetRequests).toEqual([
-        ["chat-a"],
-        ["chat-a", "chat-b"],
-      ]);
-    });
-    await waitFor(() =>
-      expect(targetView.result.current.isFetching).toBe(false),
-    );
-    const grownKey = [
-      ...queryKeys.hostMethod<
-        HostRpcRegistry,
-        "epic.listChatPublicationTargets"
-      >(HOST_ID, "epic.listChatPublicationTargets", {
-        epicId: EPIC_ID,
-        chatIds: ["chat-a", "chat-b"],
-      }),
-      VIEWER_ID,
-    ] as const;
-    expect(fixture.queryClient.getQueryData(originalKey)).toBeDefined();
-    expect(fixture.queryClient.getQueryData(grownKey)).toBeDefined();
-    expect(targetView.result.current.data?.redirected).toEqual([]);
-    recordView.unmount();
     targetView.unmount();
   });
 

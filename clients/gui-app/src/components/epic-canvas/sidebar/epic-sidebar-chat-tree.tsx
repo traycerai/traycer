@@ -138,6 +138,8 @@ import {
   SidebarGroupContent,
 } from "@/components/ui/sidebar";
 import { LazySidebarTooltipWrapper } from "@/components/epic-canvas/sidebar/lazy-sidebar-hover";
+import { CHAT_PENDING_MOVE_LINE } from "@/lib/chats/chat-pending-move-copy";
+import { isChatPendingMove } from "@/stores/epics/open-epic/projection-helpers";
 import { TreeChevronSpacer } from "@/components/ui/tree-chevron";
 import { NodeChevron } from "@/components/epic-canvas/sidebar/tree-node-chevron";
 import {
@@ -187,6 +189,7 @@ import {
   useEpicChatPublicationRedirectRevisionSupported,
   useEpicChatRecordListFailed,
   useEpicChatIdsNamedByCloudRows,
+  useEpicChatPendingMove,
   useEpicConnectionStatus,
   useEpicNodeArchived,
   useEpicNodeUpdatedAt,
@@ -1187,7 +1190,9 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
         visibleIds,
         comparator,
         clock: sortClock,
-      }),
+      })
+        // A pending row takes no action, so bulk selection cannot reach it.
+        .filter((id) => !isChatPendingMove(state.chats, id)),
     ),
   );
   const setSelectableIds = bulkSelection?.setSelectableIds ?? null;
@@ -1649,6 +1654,65 @@ function PendingCreateRow({ depth, name }: { depth: number; name: string }) {
   );
 }
 
+/**
+ * A chat row the host is still converting from a terminal agent. It shows the
+ * title and nothing opens, drags, selects or acts on it; the host's next row
+ * for the same id ends the conversion and the ordinary row takes its place.
+ */
+function PendingMoveRow(props: {
+  readonly nodeId: string;
+  readonly nodeName: string;
+  readonly depth: number;
+  readonly hasChildren: boolean;
+  readonly expanded: boolean;
+  readonly onToggle: (event: React.MouseEvent<HTMLSpanElement>) => void;
+}) {
+  const { nodeId, nodeName, depth, hasChildren, expanded, onToggle } = props;
+  return (
+    <LazySidebarTooltipWrapper
+      label={CHAT_PENDING_MOVE_LINE}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <button
+        type="button"
+        aria-disabled="true"
+        // The tooltip hangs off this button, which a screen reader names by
+        // this label alone, so the label carries the same sentence.
+        aria-label={`${nodeName}, ${CHAT_PENDING_MOVE_LINE}`}
+        data-testid={`epic-sidebar-pending-move-${nodeId}`}
+        data-sidebar-node-id={nodeId}
+        data-artifact-type="chat"
+        className="flex min-h-7 w-full min-w-0 cursor-default items-center gap-1.5 rounded-md py-1 pr-2 text-left text-ui-sm font-normal text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        style={{ paddingLeft: `${depth * INDENT_PX + BASE_PAD_LEFT}px` }}
+      >
+        <ChatRowView
+          chevron={
+            <NodeChevron
+              hasChildren={hasChildren}
+              expanded={expanded}
+              onToggle={onToggle}
+            />
+          }
+          selection={null}
+          leadingIcon={
+            <AgentSpinningDots
+              className="shrink-0"
+              testId={`epic-sidebar-pending-move-spinner-${nodeId}`}
+              variant={undefined}
+              tone="muted"
+            />
+          }
+          nodeName={nodeName}
+          isArchived={false}
+          badges={null}
+        />
+      </button>
+    </LazySidebarTooltipWrapper>
+  );
+}
+
 interface ChatNodeProps {
   epicId: string;
   tabId: string;
@@ -1782,11 +1846,9 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
   const recordUpdatedAt = useEpicNodeUpdatedAt(nodeId);
   const sharing = useContext(SidebarChatSharingContext);
   const cloudChat = sharing.ownCloudChatByLocalId.get(nodeId) ?? null;
-  const openableType: OpenableEpicNodeKind | null = isOpenableEpicNodeKind(
-    artifactType,
-  )
-    ? artifactType
-    : null;
+  const pendingMove = useEpicChatPendingMove(nodeId);
+  const openableType: OpenableEpicNodeKind | null =
+    !pendingMove && isOpenableEpicNodeKind(artifactType) ? artifactType : null;
   // Per-node boolean subscription: re-renders this node only when ITS active
   // state flips, not on every selection.
   const isActive = useIsActiveEpicArtifact(tabId, nodeId);
@@ -2130,6 +2192,18 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
   };
 
   if (node === null) return null;
+  if (pendingMove) {
+    return (
+      <PendingMoveRow
+        nodeId={nodeId}
+        nodeName={nodeName}
+        depth={depth}
+        hasChildren={hasChildren}
+        expanded={expanded}
+        onToggle={handleToggle}
+      />
+    );
+  }
 
   const rowClick = (event: React.MouseEvent<HTMLButtonElement>) => {
     if (selectionMode || event.ctrlKey || event.metaKey) {

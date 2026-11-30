@@ -31,6 +31,7 @@ function chat(docResident: boolean | null): ChatProjection {
     hostId: "host-1",
     isTitleEditedByUser: false,
     docResident,
+    pendingMove: false,
     settings: null,
     archivedAt: null,
     ownedByViewer: true,

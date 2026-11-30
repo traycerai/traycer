@@ -32,6 +32,7 @@ function chat(id: string, docResident: boolean | null): ChatProjection {
     hostId: RECORD_PLANE_HOST,
     isTitleEditedByUser: false,
     docResident,
+    pendingMove: false,
     settings: null,
     archivedAt: null,
     ownedByViewer: true,

@@ -1326,8 +1326,8 @@ interface ComputeIsRemoteDeletedArgs {
   readonly recordListAuthorizesTuiAgentAbsence: boolean;
   /**
    * The record plane said this chat or terminal agent was DELETED (a `remove`
-   * or `tuiRemove` delta whose reason is `deleted`), as opposed to merely
-   * absent from a projection.
+   * delta whose reason is `deleted`), as opposed to merely absent from a
+   * projection.
    */
   readonly retractedAsDeleted: boolean;
 }
