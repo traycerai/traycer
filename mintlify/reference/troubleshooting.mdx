@@ -49,11 +49,15 @@ Allow Traycer's data folder in your security software, then restart Traycer. The
 
 For Microsoft Defender, open **Windows Security › Virus & threat protection › Manage settings**. Under **Exclusions**, choose **Add or remove exclusions › Add an exclusion › Folder**, then select Traycer's data folder.
 
+Your security software then stops checking that folder. If startup still fails, remove the exclusion again.
+
 ### The window stays black on Windows
 
 If Traycer opens to a black window that never loads, security software may be stopping the window from starting. This has been reported with Kaspersky.
 
 In Kaspersky, add `Traycer.exe` as a trusted application with **Do not monitor application activity** selected, then restart Traycer.
+
+Kaspersky then stops checking what Traycer does on your computer. If the window is still black, remove `Traycer.exe` from the trusted applications again.
 
 ## Missing Home Activity
 
