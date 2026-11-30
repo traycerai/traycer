@@ -15,6 +15,7 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type {
   SandboxCatalogueFetchResult,
   SandboxListFetchResult,
+  SandboxCreateFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
@@ -31,6 +32,7 @@ import {
   type StagedSandboxRunDeps,
 } from "@/lib/sandboxes/staged-sandbox-run";
 import {
+  composerSurfaceKey,
   landingDraftOwnSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -56,6 +58,7 @@ import {
   holdHandoffOwner,
   ownerGoneOnUnmount,
   readStagedSandbox,
+  retireStagedCreatesBeforeSignOut,
   useStagedSandboxStore,
   type StagedSandbox,
   type StagedSandboxTarget,
@@ -142,7 +145,7 @@ function stageOf() {
 
 beforeEach(() => {
   surfaceCount += 1;
-  surfaceKey = `landing:test-${surfaceCount}`;
+  surfaceKey = composerSurfaceKey(`test-${surfaceCount}`);
   useStagedSandboxStore.setState({ bySurface: {} });
   useSurfaceHostSelectionStore.setState({ selections: {} });
   useLandingPanelStore.getState().resetForTests();
@@ -150,6 +153,493 @@ beforeEach(() => {
 
 afterEach(() => {
   while (directories.length > 0) directories.pop()?.dispose();
+});
+
+describe("replacing a composer sandbox choice", () => {
+  it("does not stop a create whose reply arrives after a different pick", async () => {
+    const store = useStagedSandboxStore.getState();
+    const dispatched = Promise.withResolvers<void>();
+    const discarded = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<SandboxCreateFetchResult>();
+    onTestFinished(() => response.resolve(created));
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          discarded.resolve(store.pick(surfaceKey, RESTING, RESTING.hostId));
+          dispatched.resolve();
+          return response.promise;
+        },
+      },
+      true,
+    );
+    const stop = vi.spyOn(auth, "runSandboxVerb").mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "stopped",
+    });
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const running = run(false, deps);
+    await dispatched.promise;
+
+    response.resolve(created);
+    await Promise.all([running, discarded.promise]);
+
+    expect(stop).not.toHaveBeenCalled();
+    expect(stageOf().target).toEqual(RESTING);
+  });
+
+  it("drops a key that never sent a create when a computer is picked", async () => {
+    const preflight = Promise.withResolvers<void>();
+    const { auth, deps } = harness({}, true);
+    const stop = vi.spyOn(auth, "runSandboxVerb");
+    const catalogue = Promise.withResolvers<SandboxCatalogueFetchResult>();
+    vi.spyOn(auth, "getSandboxCatalogue").mockImplementation(() => {
+      preflight.resolve();
+      return catalogue.promise;
+    });
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const running = run(false, deps);
+    await preflight.promise;
+    expect(stageOf().clientRequestId).not.toBeNull();
+
+    await store.pick(surfaceKey, null, "computer");
+    catalogue.resolve({ kind: "ok", catalogue: { providers: [] } });
+    await running;
+
+    expect(auth.requests).toEqual([]);
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("keeps the listed sandbox when its wake is replaced", async () => {
+    const waking = Promise.withResolvers<void>();
+    const awake = Promise.withResolvers<boolean>();
+    const { auth, deps, wake } = harness({}, true);
+    wake.mockImplementation(() => {
+      waking.resolve();
+      return awake.promise;
+    });
+    const stop = vi.spyOn(auth, "runSandboxVerb");
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, RESTING);
+    const running = run(false, deps);
+    await waking.promise;
+
+    const discarded = store.pick(surfaceKey, PERSONAL_NEW, null);
+    awake.resolve(true);
+    await Promise.all([running, discarded]);
+
+    expect(stop).not.toHaveBeenCalled();
+    expect(stageOf().target).toEqual(PERSONAL_NEW);
+  });
+
+  it("keeps an in-flight create once a pending Send adopts it", async () => {
+    const dispatched = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<SandboxCreateFetchResult>();
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          dispatched.resolve();
+          return response.promise;
+        },
+      },
+      true,
+    );
+    const stop = vi.spyOn(auth, "runSandboxVerb");
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const running = run(false, deps);
+    await dispatched.promise;
+    const key = pendingSendSurfaceKey("adopted");
+
+    store.adopt(surfaceKey, key);
+    await store.pick(surfaceKey, RESTING, RESTING.hostId);
+    response.resolve(created);
+    await running;
+
+    expect(stop).not.toHaveBeenCalled();
+    expect(readStagedSandbox(key)?.clientRequestId).toBe(
+      auth.requests[0]?.clientRequestId,
+    );
+  });
+
+  it("stops the identified row when a failed create is replaced", async () => {
+    const { auth, deps } = harness(
+      {
+        lists: [
+          listOf(
+            row({
+              id: "sbx_failed-create",
+              hostId: "host-failed-create",
+              state: "awake",
+            }),
+          ),
+        ],
+        createSandbox: () => ({
+          ...refusal(502, "provider_failed"),
+          createdSandbox: {
+            sandboxId: "sbx_failed-create",
+            hostId: "host-failed-create",
+          },
+        }),
+      },
+      true,
+    );
+    const stop = vi.spyOn(auth, "runSandboxVerb").mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "stopped",
+    });
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+
+    await run(false, deps);
+    expect(stageOf().failure).toMatchObject({ kind: "refused" });
+    await useStagedSandboxStore.getState().pick(surfaceKey, RESTING, null);
+
+    expect(stop).toHaveBeenCalledExactlyOnceWith(
+      "sbx_failed-create",
+      "stop",
+      null,
+      expect.any(Number),
+    );
+    expect(stageOf().target).toEqual(RESTING);
+  });
+
+  it("stops a known create after Cancel alone and then a different pick", async () => {
+    const settingsRequested = Promise.withResolvers<void>();
+    const settingsAnswer = Promise.withResolvers<"unsupported">();
+    onTestFinished(() => settingsAnswer.resolve("unsupported"));
+    const { auth, deps } = harness(
+      { lists: [listOf(row({ state: "awake", guestConfigured: true }))] },
+      true,
+    );
+    const stop = vi.spyOn(auth, "runSandboxVerb").mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "stopped",
+    });
+    const waitingDeps: StagedSandboxRunDeps = {
+      ...deps,
+      readSettings: () => {
+        settingsRequested.resolve();
+        return settingsAnswer.promise;
+      },
+    };
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const running = run(false, waitingDeps);
+    await settingsRequested.promise;
+    expect(stageOf().createdSandboxId).toBe(SANDBOX_ID);
+
+    store.cancel(surfaceKey);
+    const discarded = store.pick(surfaceKey, RESTING, null);
+    settingsAnswer.resolve("unsupported");
+    await Promise.all([running, discarded]);
+
+    expect(stop).toHaveBeenCalledExactlyOnceWith(
+      SANDBOX_ID,
+      "stop",
+      null,
+      expect.any(Number),
+    );
+    expect(stageOf().target).toEqual(RESTING);
+  });
+
+  it("retires a late create id only if it was known when sign-out began", async () => {
+    const dispatched = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<SandboxCreateFetchResult>();
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          dispatched.resolve();
+          return response.promise;
+        },
+      },
+      true,
+    );
+    const stop = vi.spyOn(auth, "runSandboxVerb");
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    const running = run(false, deps);
+    await dispatched.promise;
+
+    retireStagedCreatesBeforeSignOut();
+    response.resolve(created);
+    await running;
+
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("closing a landing draft stops a known create and returns its shape with a fresh key", async () => {
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    onTestFinished(() => useLandingDraftStore.getState().deleteDraft(draftId));
+    useLandingDraftStore.getState().setDraftContent(
+      draftId,
+      {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "keep me" }],
+          },
+        ],
+      },
+      null,
+    );
+    const settingsAnswer = Promise.withResolvers<"unsupported">();
+    onTestFinished(() => settingsAnswer.resolve("unsupported"));
+    const stopped = Promise.withResolvers<void>();
+    const settingsRequested = Promise.withResolvers<void>();
+    const { auth, deps } = harness(
+      {
+        lists: [listOf(row({ state: "awake", guestConfigured: true }))],
+        createSandbox: () => created,
+      },
+      true,
+    );
+    const waitingDeps: StagedSandboxRunDeps = {
+      ...deps,
+      readSettings: () => {
+        settingsRequested.resolve();
+        return settingsAnswer.promise;
+      },
+    };
+    const firstStop = vi
+      .spyOn(auth, "runSandboxVerb")
+      .mockImplementation(() => {
+        stopped.resolve();
+        return Promise.resolve({
+          kind: "ok",
+          settled: false,
+          state: "stopped",
+        });
+      });
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    useStagedSandboxStore.getState().report(surfaceKey, { ownerId: draftId });
+    const running = run(false, waitingDeps);
+    await settingsRequested.promise;
+    expect(stageOf().createdSandboxId).toBe(SANDBOX_ID);
+    const firstRequestId = stageOf().clientRequestId;
+    const retainedTarget = stageOf().target;
+
+    useLandingDraftStore.getState().closeDraft(draftId);
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    const retained = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId)?.returnedSandbox;
+    expect(retained).toMatchObject({
+      target: retainedTarget,
+      clientRequestId: null,
+    });
+
+    await stopped.promise;
+    await vi.waitFor(() => {
+      const mutation = deps.queryClient
+        .getMutationCache()
+        .find({ mutationKey: sandboxMutationKeys.releaseStop(SANDBOX_ID) });
+      expect(mutation?.state.status).toBe("success");
+    });
+    settingsAnswer.resolve("unsupported");
+    await running;
+    expect(firstStop).toHaveBeenCalledExactlyOnceWith(
+      SANDBOX_ID,
+      "stop",
+      null,
+      expect.any(Number),
+    );
+
+    useLandingDraftStore.getState().openDraft(draftId);
+    if (retained === null || retained === undefined)
+      throw new Error("expected the draft to retain its sandbox shape");
+    useStagedSandboxStore.getState().stage(surfaceKey, retained.target);
+    useStagedSandboxStore.getState().report(surfaceKey, { ownerId: draftId });
+    await run(false, deps);
+
+    expect(auth.requests).toHaveLength(2);
+    expect(auth.requests[1]?.clientRequestId).not.toBe(firstRequestId);
+  });
+
+  it("does not Stop a replaced create after the signed-in account changes", async () => {
+    useAuthStore.getState().setSignedIn(
+      {
+        userId: "user-before",
+        userName: "Before",
+        email: "before@example.com",
+      },
+      { userId: "user-before", username: "Before" },
+      [],
+    );
+    onTestFinished(() => useAuthStore.getState().setSignedOut());
+    const waiting = Promise.withResolvers<void>();
+    const releaseWait = Promise.withResolvers<void>();
+    onTestFinished(() => releaseWait.resolve());
+    const { auth, deps } = harness(
+      { lists: [listOf(row({ state: "creating" }))] },
+      true,
+    );
+    const stop = vi.spyOn(auth, "runSandboxVerb");
+    const waitingDeps: StagedSandboxRunDeps = {
+      ...deps,
+      sleep: () => {
+        waiting.resolve();
+        return releaseWait.promise;
+      },
+    };
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const running = run(false, waitingDeps);
+    await waiting.promise;
+    expect(stageOf().createdSandboxId).toBe(SANDBOX_ID);
+
+    useAuthStore.getState().setSignedIn(
+      {
+        userId: "user-after",
+        userName: "After",
+        email: "after@example.com",
+      },
+      { userId: "user-after", username: "After" },
+      [],
+    );
+    const discarded = store.pick(surfaceKey, RESTING, null);
+    releaseWait.resolve();
+    await Promise.all([running, discarded]);
+
+    expect(stop).not.toHaveBeenCalled();
+    expect(stageOf().target).toEqual(RESTING);
+  });
+
+  it("sends one Stop for a known awake sandbox and does no follow-up after its 409", async () => {
+    const settingsRequested = Promise.withResolvers<void>();
+    const settingsAnswer = Promise.withResolvers<"unsupported">();
+    onTestFinished(() => settingsAnswer.resolve("unsupported"));
+    const { auth, deps, clock } = harness(
+      {
+        lists: [listOf(row({ state: "awake", guestConfigured: true }))],
+        verbs: [refusal(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT)],
+      },
+      true,
+    );
+    const sleep = vi.fn(deps.sleep);
+    const waitingDeps: StagedSandboxRunDeps = {
+      ...deps,
+      sleep,
+      readSettings: () => {
+        settingsRequested.resolve();
+        return settingsAnswer.promise;
+      },
+    };
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const running = run(false, waitingDeps);
+    await settingsRequested.promise;
+    expect(stageOf().createdSandboxId).toBe(SANDBOX_ID);
+
+    const listReadsAtRelease = auth.listReads;
+    const sleepsAtRelease = sleep.mock.calls.length;
+    const clockSleepsAtRelease = clock.sleeps;
+    const timeAtRelease = clock.now;
+    await store.pick(surfaceKey, RESTING, null);
+    await vi.waitFor(() => {
+      const mutation = deps.queryClient
+        .getMutationCache()
+        .find({ mutationKey: sandboxMutationKeys.releaseStop(SANDBOX_ID) });
+      expect(mutation?.state.status).toBe("success");
+    });
+
+    expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
+    expect(auth.listReads).toBe(listReadsAtRelease);
+    expect(sleep).toHaveBeenCalledTimes(sleepsAtRelease);
+    expect(clock.sleeps).toBe(clockSleepsAtRelease);
+    expect(clock.now).toBe(timeAtRelease);
+    settingsAnswer.resolve("unsupported");
+    await running;
+
+    expect(auth.requests).toHaveLength(1);
+    expect(auth.verbs).toEqual([{ sandboxId: SANDBOX_ID, verb: "stop" }]);
+    expect(auth.listReads).toBe(listReadsAtRelease);
+    expect(sleep).toHaveBeenCalledTimes(sleepsAtRelease);
+    expect(clock.sleeps).toBe(clockSleepsAtRelease);
+  });
+
+  it("does not retire a stage tagged with a kept request key when replaced", async () => {
+    const waiting = Promise.withResolvers<void>();
+    const releaseWait = Promise.withResolvers<void>();
+    onTestFinished(() => releaseWait.resolve());
+    const { auth, deps } = harness(
+      { lists: [listOf(row({ state: "creating" }))] },
+      true,
+    );
+    const stop = vi.spyOn(auth, "runSandboxVerb");
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    store.report(surfaceKey, {
+      clientRequestId: "returned-create-key",
+      keptCreateRequestId: "returned-create-key",
+    });
+    const waitingDeps: StagedSandboxRunDeps = {
+      ...deps,
+      sleep: () => {
+        waiting.resolve();
+        return releaseWait.promise;
+      },
+    };
+    const running = run(false, waitingDeps);
+    await waiting.promise;
+    expect(stageOf().createdSandboxId).toBe(SANDBOX_ID);
+
+    const discarded = store.pick(surfaceKey, RESTING, null);
+    releaseWait.resolve();
+    await Promise.all([running, discarded]);
+
+    expect(auth.requests[0]?.clientRequestId).toBe("returned-create-key");
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("keeps a replaced create when the new choice is its listed host", async () => {
+    const sameHost: StagedSandboxTarget = {
+      ...RESTING,
+      hostId: NEW_HOST_ID,
+    };
+    const waiting = Promise.withResolvers<void>();
+    const releaseWait = Promise.withResolvers<void>();
+    onTestFinished(() => releaseWait.resolve());
+    const { auth, deps } = harness(
+      { lists: [listOf(row({ state: "creating" }))] },
+      true,
+    );
+    const stop = vi.spyOn(auth, "runSandboxVerb");
+    const waitingDeps: StagedSandboxRunDeps = {
+      ...deps,
+      sleep: () => {
+        waiting.resolve();
+        return releaseWait.promise;
+      },
+    };
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    const running = run(false, waitingDeps);
+    await waiting.promise;
+    expect(stageOf().createdSandboxId).toBe(SANDBOX_ID);
+
+    const discarded = store.pick(surfaceKey, sameHost, NEW_HOST_ID);
+    releaseWait.resolve();
+    await Promise.all([running, discarded]);
+
+    expect(stop).not.toHaveBeenCalled();
+    expect(stageOf().target).toEqual(sameHost);
+  });
+
+  it("does not Stop a create after its stage reaches handoff", async () => {
+    const { auth, deps } = harness({}, true);
+    const stop = vi.spyOn(auth, "runSandboxVerb");
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+
+    await run(false, deps);
+    expect(stageOf().phase).toBe("handoff");
+    await useStagedSandboxStore.getState().pick(surfaceKey, RESTING, null);
+
+    expect(stop).not.toHaveBeenCalled();
+    expect(stageOf().target).toEqual(RESTING);
+  });
 });
 
 describe("runStagedSandbox creating", () => {

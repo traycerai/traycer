@@ -1,4 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { QueryClient } from "@tanstack/react-query";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { putConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type {
@@ -31,6 +41,7 @@ import {
   ServerTimeOffsetTracker,
 } from "@traycer-clients/shared/clock/server-time-offset-tracker";
 import { appServerClock } from "@/lib/clock/app-server-clock";
+import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   AuthService,
   type AuthSessionSnapshot,
@@ -45,6 +56,24 @@ import {
   AUTH_ERROR_STORE_UNAVAILABLE,
 } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { composerSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import {
+  runStagedSandbox,
+  type StagedSandboxRunDeps,
+} from "@/lib/sandboxes/staged-sandbox-run";
+import {
+  useStagedSandboxStore,
+  type StagedSandboxTarget,
+} from "@/stores/composer/staged-sandbox-store";
+import {
+  DIALABLE,
+  PERSONAL_NEW,
+  ScriptedDirectory,
+  created,
+  listOf,
+  row,
+  scriptFor,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 
 type FetchHandler = (
   input: unknown,
@@ -103,6 +132,87 @@ function makeService(): { service: AuthService; host: MockRunnerHost } {
   });
   const service = trackService(new AuthService({ runnerHost: host }));
   return { service, host };
+}
+
+function startKnownSandboxCreate(
+  service: AuthService,
+  host: MockRunnerHost,
+  surfaceKey: string,
+  options:
+    | {
+        readonly listState: "creating" | "awake";
+        readonly readSettings: StagedSandboxRunDeps["readSettings"];
+      }
+    | undefined,
+): {
+  readonly running: Promise<void>;
+  readonly waiting: Promise<void>;
+  readonly release: () => void;
+  readonly queryClient: QueryClient;
+} {
+  const waitingState = Promise.withResolvers<void>();
+  const releaseState = Promise.withResolvers<void>();
+  const directory = new ScriptedDirectory(
+    scriptFor({
+      lists: [listOf(row({ state: options?.listState ?? "creating" }))],
+      entries: [DIALABLE],
+    }),
+  );
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, queryKeyHashFn: hashAppQueryKey },
+    },
+  });
+  vi.spyOn(host, "listSandboxes").mockResolvedValue(
+    listOf(row({ state: options?.listState ?? "creating" })),
+  );
+  let now = 1_000_000;
+  let firstSleep = true;
+  const deps: StagedSandboxRunDeps = {
+    auth: service,
+    directory,
+    refreshFleet: vi.fn(),
+    queryClient,
+    userId: "user-1",
+    wake: () => Promise.resolve(true),
+    readSettings:
+      options?.readSettings ?? (() => Promise.resolve("unsupported")),
+    windowSurfaceKey: () => composerSurfaceKey("auth-test-window"),
+    now: () => now,
+    sleep: (ms) => {
+      now += ms;
+      if (firstSleep) {
+        firstSleep = false;
+        waitingState.resolve();
+        return releaseState.promise;
+      }
+      return Promise.resolve();
+    },
+  };
+  useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+  return {
+    running: runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      deps,
+    ),
+    waiting: waitingState.promise,
+    release: () => releaseState.resolve(),
+    queryClient,
+  };
+}
+
+async function waitForReleaseStopSettled(
+  queryClient: QueryClient,
+  sandboxId: string,
+): Promise<void> {
+  await vi.waitFor(() => {
+    const mutation = queryClient
+      .getMutationCache()
+      .find({ mutationKey: sandboxMutationKeys.releaseStop(sandboxId) });
+    expect(mutation?.state.status).toBe("success");
+  });
 }
 
 function trackService(service: AuthService): AuthService {
@@ -2404,6 +2514,266 @@ describe("AuthService", () => {
     expect(useAuthStore.getState().status).toBe("signed-out");
     expect(service.getCurrentSessionSnapshot().token).toBeNull();
     expect(await host.tokenStore.get()).toBeNull();
+  });
+
+  it("does not Stop a create whose id arrives after signOut completes", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "outgoing-token", refreshToken: "outgoing-refresh" },
+      { id: "user-1", email: "test@example.com", name: "Test User" },
+    );
+    await service.start();
+    vi.spyOn(host, "getSandboxCatalogue").mockResolvedValue({
+      kind: "ok",
+      catalogue: { providers: [] },
+    });
+    const createAnswer = Promise.withResolvers<typeof created>();
+    const createDispatched = Promise.withResolvers<void>();
+    const create = vi.spyOn(host, "createSandbox").mockImplementation(() => {
+      createDispatched.resolve();
+      return createAnswer.promise;
+    });
+    const stop = vi.spyOn(host, "runSandboxVerb");
+    const surfaceKey = composerSurfaceKey("auth-sign-out-late-create");
+    const run = startKnownSandboxCreate(service, host, surfaceKey, undefined);
+    onTestFinished(() => {
+      useStagedSandboxStore.getState().clear(surfaceKey);
+      run.release();
+    });
+    await createDispatched.promise;
+
+    expect(
+      useStagedSandboxStore.getState().bySurface[surfaceKey]?.createdSandboxId,
+    ).toBeNull();
+    await expect(service.signOut()).resolves.toBe(true);
+    expect(service.getCurrentSessionSnapshot().token).toBeNull();
+    expect(stop).not.toHaveBeenCalled();
+
+    createAnswer.resolve(created);
+    useStagedSandboxStore.getState().clear(surfaceKey);
+    run.release();
+    await run.running;
+
+    expect(create).toHaveBeenCalledOnce();
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("signOut sends one Stop for a known awake create on the outgoing bearer", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "outgoing-token", refreshToken: "outgoing-refresh" },
+      { id: "user-1", email: "test@example.com", name: "Test User" },
+    );
+    await service.start();
+    vi.spyOn(host, "getSandboxCatalogue").mockResolvedValue({
+      kind: "ok",
+      catalogue: { providers: [] },
+    });
+    vi.spyOn(host, "createSandbox").mockResolvedValue(created);
+    const settingsRequested = Promise.withResolvers<void>();
+    const settingsAnswer = Promise.withResolvers<"unsupported">();
+    const stop = vi.spyOn(host, "runSandboxVerb").mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "stopped",
+    });
+    const surfaceKey = composerSurfaceKey("auth-sign-out-known-create");
+    const run = startKnownSandboxCreate(service, host, surfaceKey, {
+      listState: "awake",
+      readSettings: () => {
+        settingsRequested.resolve();
+        return settingsAnswer.promise;
+      },
+    });
+    onTestFinished(() => {
+      useStagedSandboxStore.getState().clear(surfaceKey);
+      run.release();
+      settingsAnswer.resolve("unsupported");
+    });
+    await settingsRequested.promise;
+
+    expect(
+      useStagedSandboxStore.getState().bySurface[surfaceKey]?.createdSandboxId,
+    ).toBe(created.accepted.sandboxId);
+    expect(useStagedSandboxStore.getState().bySurface[surfaceKey]?.phase).toBe(
+      "creating",
+    );
+    await expect(service.signOut()).resolves.toBe(true);
+    await waitForReleaseStopSettled(
+      run.queryClient,
+      created.accepted.sandboxId,
+    );
+    useStagedSandboxStore.getState().clear(surfaceKey);
+    settingsAnswer.resolve("unsupported");
+    await run.running;
+
+    expect(stop).toHaveBeenCalledExactlyOnceWith(
+      "outgoing-token",
+      created.accepted.sandboxId,
+      "stop",
+      null,
+      expect.any(Number),
+    );
+    expect(service.getCurrentSessionSnapshot().token).toBeNull();
+  });
+
+  it("does not Stop a known booting create during signOut", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "outgoing-token", refreshToken: "outgoing-refresh" },
+      { id: "user-1", email: "test@example.com", name: "Test User" },
+    );
+    await service.start();
+    vi.spyOn(host, "getSandboxCatalogue").mockResolvedValue({
+      kind: "ok",
+      catalogue: { providers: [] },
+    });
+    vi.spyOn(host, "createSandbox").mockResolvedValue(created);
+    const stop = vi.spyOn(host, "runSandboxVerb");
+    const surfaceKey = composerSurfaceKey("auth-sign-out-booting-create");
+    const run = startKnownSandboxCreate(service, host, surfaceKey, undefined);
+    onTestFinished(() => {
+      useStagedSandboxStore.getState().clear(surfaceKey);
+      run.release();
+    });
+    await run.waiting;
+
+    await expect(service.signOut()).resolves.toBe(true);
+    expect(stop).not.toHaveBeenCalled();
+    useStagedSandboxStore.getState().clear(surfaceKey);
+    run.release();
+    await run.running;
+  });
+
+  it("keeps a failed signOut create available for a later picker Stop", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "sticky-token", refreshToken: "sticky-refresh" },
+      { id: "user-1", email: "test@example.com", name: "Test User" },
+    );
+    await service.start();
+    vi.spyOn(host, "getSandboxCatalogue").mockResolvedValue({
+      kind: "ok",
+      catalogue: { providers: [] },
+    });
+    vi.spyOn(host, "createSandbox").mockResolvedValue(created);
+    const settingsRequested = Promise.withResolvers<void>();
+    const settingsAnswer = Promise.withResolvers<"unsupported">();
+    const stop = vi.spyOn(host, "runSandboxVerb").mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "stopped",
+    });
+    vi.spyOn(host.tokenStore, "delete").mockRejectedValue(
+      new Error("EACCES: credentials locked"),
+    );
+    const surfaceKey = composerSurfaceKey("auth-sign-out-failed-known-create");
+    const run = startKnownSandboxCreate(service, host, surfaceKey, {
+      listState: "awake",
+      readSettings: () => {
+        settingsRequested.resolve();
+        return settingsAnswer.promise;
+      },
+    });
+    onTestFinished(() => {
+      useStagedSandboxStore.getState().clear(surfaceKey);
+      run.release();
+      settingsAnswer.resolve("unsupported");
+    });
+    await settingsRequested.promise;
+
+    await expect(service.signOut()).resolves.toBe(false);
+    expect(service.getCurrentSessionSnapshot().token).toBe("sticky-token");
+    expect(useAuthStore.getState().status).toBe("signed-in");
+    expect(await host.tokenStore.get()).toMatchObject({
+      token: "sticky-token",
+    });
+
+    const replacement: StagedSandboxTarget = {
+      kind: "existing",
+      hostId: "host-picker",
+      sandboxId: "sbx_picker",
+      name: "picker-box",
+      configuration: { kind: "personal" },
+      verb: "resume",
+    };
+    await useStagedSandboxStore
+      .getState()
+      .pick(surfaceKey, replacement, replacement.hostId);
+    await waitForReleaseStopSettled(
+      run.queryClient,
+      created.accepted.sandboxId,
+    );
+    expect(service.getCurrentSessionSnapshot().token).toBe("sticky-token");
+    expect(stop).toHaveBeenCalledExactlyOnceWith(
+      "sticky-token",
+      created.accepted.sandboxId,
+      "stop",
+      null,
+      expect.any(Number),
+    );
+
+    settingsAnswer.resolve("unsupported");
+    await run.running;
+  });
+
+  it("stops a known create on the old bearer before an external account switch", async () => {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "account-a-token", refreshToken: "account-a-refresh" },
+      { id: "user-1", email: "test@example.com", name: "Test User" },
+    );
+    await service.start();
+    vi.spyOn(host, "getSandboxCatalogue").mockResolvedValue({
+      kind: "ok",
+      catalogue: { providers: [] },
+    });
+    vi.spyOn(host, "createSandbox").mockResolvedValue(created);
+    const settingsRequested = Promise.withResolvers<void>();
+    const settingsAnswer = Promise.withResolvers<"unsupported">();
+    const stop = vi.spyOn(host, "runSandboxVerb").mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "stopped",
+    });
+    const surfaceKey = composerSurfaceKey("auth-switch-known-create");
+    const run = startKnownSandboxCreate(service, host, surfaceKey, {
+      listState: "awake",
+      readSettings: () => {
+        settingsRequested.resolve();
+        return settingsAnswer.promise;
+      },
+    });
+    onTestFinished(() => {
+      useStagedSandboxStore.getState().clear(surfaceKey);
+      run.release();
+      settingsAnswer.resolve("unsupported");
+    });
+    await settingsRequested.promise;
+
+    service.applyExternalSession(
+      externalSessionForUser("user-2", "account-b-token"),
+    );
+    await vi.waitFor(() => {
+      expect(stop).toHaveBeenCalledOnce();
+    });
+    await waitForReleaseStopSettled(
+      run.queryClient,
+      created.accepted.sandboxId,
+    );
+    useStagedSandboxStore.getState().clear(surfaceKey);
+    settingsAnswer.resolve("unsupported");
+    await run.running;
+
+    expect(stop).toHaveBeenCalledExactlyOnceWith(
+      "account-a-token",
+      created.accepted.sandboxId,
+      "stop",
+      null,
+      expect.any(Number),
+    );
+    expect(service.getCurrentSessionSnapshot().token).toBe("account-b-token");
+    expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-2");
   });
 
   it("notifies status listeners on sign-in, sign-out, and token application", async () => {

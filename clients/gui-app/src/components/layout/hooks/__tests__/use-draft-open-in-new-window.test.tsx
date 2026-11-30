@@ -22,6 +22,7 @@ import {
   useDraftOpenInNewWindowFlow,
   type DraftNewWindowFlow,
 } from "@/components/layout/hooks/use-draft-open-in-new-window";
+import { openLandingStagedTerminal } from "@/components/composer/use-staged-sandbox-send";
 import { draftPathname } from "@/lib/routes";
 import type {
   DesktopOpenDraftInNewWindowResult,
@@ -35,8 +36,22 @@ import {
   stageDraftImageHandoff,
 } from "@/lib/composer/landing-image-move";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  readStagedSandbox,
+  useStagedSandboxStore,
+} from "@/stores/composer/staged-sandbox-store";
+import {
+  composerSurfaceKey,
+  landingDraftOwnSurfaceKey,
+} from "@/stores/host/surface-host-selection-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
+import type { StoredReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
+import {
+  created,
+  deferredCreateHarness,
+  PERSONAL_NEW,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 
 vi.mock("@/lib/composer/landing-image-move", () => ({
   draftImageHashes: vi.fn(() => []),
@@ -103,11 +118,13 @@ function buildBridgeWithoutDraftMove(): DesktopWindowsBridge {
 interface ControllableDraftMoveBridge {
   readonly bridge: DesktopWindowsBridge;
   readonly requestedDraftIds: string[];
+  readonly returnedSandboxesAtRequest: Array<StoredReturnedSandbox | null>;
   resolve(result: DesktopOpenDraftInNewWindowResult): void;
 }
 
 function buildControllableDraftMoveBridge(): ControllableDraftMoveBridge {
   const requestedDraftIds: string[] = [];
+  const returnedSandboxesAtRequest: Array<StoredReturnedSandbox | null> = [];
   let resolveLatest:
     | ((result: DesktopOpenDraftInNewWindowResult) => void)
     | null = null;
@@ -116,6 +133,12 @@ function buildControllableDraftMoveBridge(): ControllableDraftMoveBridge {
     ...baseBridgeFields(),
     requestOpenDraftInNewWindow: (draftId: string) => {
       requestedDraftIds.push(draftId);
+      returnedSandboxesAtRequest.push(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === draftId)?.returnedSandbox ??
+          null,
+      );
       return new Promise<DesktopOpenDraftInNewWindowResult>((resolve) => {
         resolveLatest = resolve;
       });
@@ -124,6 +147,7 @@ function buildControllableDraftMoveBridge(): ControllableDraftMoveBridge {
   return {
     bridge,
     requestedDraftIds,
+    returnedSandboxesAtRequest,
     resolve: (result) => resolveLatest?.(result),
   };
 }
@@ -184,6 +208,7 @@ describe("useDraftOpenInNewWindowFlow", () => {
   beforeEach(() => {
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    useStagedSandboxStore.setState({ bySurface: {} });
     flowRef = null;
     vi.clearAllMocks();
     // `clearAllMocks` clears calls, not implementations - a test that arms the
@@ -195,6 +220,7 @@ describe("useDraftOpenInNewWindowFlow", () => {
     cleanup();
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    useStagedSandboxStore.setState({ bySurface: {} });
   });
 
   it("no-ops - no IPC call, no image staging, no store mutation - when the bridge lacks requestOpenDraftInNewWindow", async () => {
@@ -222,35 +248,128 @@ describe("useDraftOpenInNewWindowFlow", () => {
     ]);
   });
 
-  it("stages the image handoff, calls the move IPC, and on a moved result removes the draft via closeRefAfterConfirmed", async () => {
-    seedDraftTab("draft-b");
+  it.each(["window composer", "setup draft"])(
+    "moves a pending create key from the %s and leaves its sandbox alone",
+    async (surface) => {
+      const draftId = surface === "setup draft" ? "draft-own-move" : "draft-b";
+      seedDraftTab(draftId);
+      const windows = buildControllableDraftMoveBridge();
+      const surfaceKey =
+        surface === "setup draft"
+          ? landingDraftOwnSurfaceKey(draftId)
+          : composerSurfaceKey(windows.bridge.windowId);
+      const pending = deferredCreateHarness(Date.now(), "creating");
+      const stop = vi.spyOn(pending.auth, "runSandboxVerb");
+      const { runStagedSandbox: runActual } = await vi.importActual<
+        typeof import("@/lib/sandboxes/staged-sandbox-run")
+      >("@/lib/sandboxes/staged-sandbox-run");
+      const stage = useStagedSandboxStore.getState();
+      stage.stage(surfaceKey, PERSONAL_NEW);
+      stage.report(surfaceKey, { ownerId: draftId });
+      const running = runActual(
+        surfaceKey,
+        false,
+        { taskId: null, resume: false },
+        pending.deps,
+      );
+      await pending.createDispatched;
+      const router = renderFlow(windows.bridge, draftPathname(draftId));
+      await flush();
+
+      act(() => {
+        flowRef?.requestOpenInNewWindow({ draftId });
+      });
+      await vi.waitFor(() => {
+        expect(windows.requestedDraftIds).toEqual([draftId]);
+      });
+
+      const requestId = pending.auth.requests[0]?.clientRequestId;
+      expect(requestId).toEqual(expect.any(String));
+      const target = readStagedSandbox(surfaceKey)?.target;
+      if (target === undefined) throw new Error("expected the staged target");
+      expect(windows.returnedSandboxesAtRequest).toMatchObject([
+        { target, clientRequestId: requestId },
+      ]);
+      expect(vi.mocked(stageDraftImageHandoff)).toHaveBeenCalledWith(
+        draftId,
+        [],
+      );
+
+      act(() => {
+        windows.resolve({ result: "moved", windowId: "window-b" });
+      });
+      await vi.waitFor(() => {
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      });
+      expect(readStagedSandbox(surfaceKey)).toBeNull();
+
+      pending.resolveCreate(created);
+      await running;
+
+      // Removed from BOTH the source-of-truth draft store and the tab strip -
+      // the coordinator's real close path, not a bespoke removal.
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      expect(useTabsStore.getState().items).toEqual([]);
+      expect(vi.mocked(discardDraftImageHandoff)).not.toHaveBeenCalled();
+      expect(stop).not.toHaveBeenCalled();
+      // The moved draft's own route was active - navigates back to landing.
+      expect(router.state.location.pathname).toBe("/");
+    },
+  );
+
+  it("lets a confirmed move absorb a terminal ask for its unsent stage", async () => {
+    seedDraftTab("draft-moving-terminal");
     const windows = buildControllableDraftMoveBridge();
-    const router = renderFlow(windows.bridge, draftPathname("draft-b"));
+    const surfaceKey = composerSurfaceKey(windows.bridge.windowId);
+    const pending = deferredCreateHarness(Date.now(), "creating");
+    const stop = vi.spyOn(pending.auth, "runSandboxVerb");
+    const { runStagedSandbox: runActual } = await vi.importActual<
+      typeof import("@/lib/sandboxes/staged-sandbox-run")
+    >("@/lib/sandboxes/staged-sandbox-run");
+    const stage = useStagedSandboxStore.getState();
+    stage.stage(surfaceKey, PERSONAL_NEW);
+    let running: Promise<void> | null = null;
+    const runner = (
+      key: string,
+      fresh: boolean,
+      request: {
+        readonly taskId: string | null;
+        readonly resume: boolean;
+      },
+    ): void => {
+      running = runActual(key, fresh, request, pending.deps);
+    };
+    renderFlow(windows.bridge, draftPathname("draft-moving-terminal"));
     await flush();
 
     act(() => {
-      flowRef?.requestOpenInNewWindow({ draftId: "draft-b" });
+      flowRef?.requestOpenInNewWindow({ draftId: "draft-moving-terminal" });
     });
-    await flush();
+    await vi.waitFor(() => {
+      expect(windows.requestedDraftIds).toEqual(["draft-moving-terminal"]);
+    });
 
-    expect(windows.requestedDraftIds).toEqual(["draft-b"]);
-    expect(vi.mocked(stageDraftImageHandoff)).toHaveBeenCalledWith(
-      "draft-b",
-      [],
+    const terminalAsk = openLandingStagedTerminal(
+      surfaceKey,
+      surfaceKey,
+      runner,
     );
+    expect(terminalAsk).toEqual({ kind: "moving" });
+    expect(running).toBeNull();
+    expect(pending.auth.requests).toEqual([]);
 
     act(() => {
       windows.resolve({ result: "moved", windowId: "window-b" });
     });
-    await flush();
+    await vi.waitFor(() => {
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    });
 
-    // Removed from BOTH the source-of-truth draft store and the tab strip -
-    // the coordinator's real close path, not a bespoke removal.
-    expect(useLandingDraftStore.getState().drafts).toEqual([]);
-    expect(useTabsStore.getState().items).toEqual([]);
-    expect(vi.mocked(discardDraftImageHandoff)).not.toHaveBeenCalled();
-    // The moved draft's own route was active - navigates back to landing.
-    expect(router.state.location.pathname).toBe("/");
+    expect(windows.returnedSandboxesAtRequest).toMatchObject([
+      { target: PERSONAL_NEW, clientRequestId: null },
+    ]);
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    expect(stop).not.toHaveBeenCalled();
   });
 
   it("leaves the draft open when the move IPC resolves not-found, and discards the staged handoff", async () => {
