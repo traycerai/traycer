@@ -52,7 +52,6 @@ final class PushBindingStore {
     static final int PREFS_JOB_ID = 0x7052_6002;
 
     private static final Logger LOG = Logger.getLogger("PushBindingStore");
-    private static final int MAX_JOURNALED_REMOVES = 16;
     private static final int MAX_PENDING_REGISTERS = 32;
     private static final int MAX_ATTEMPTS = 8;
     private static final long FIRST_RETRY_DELAY_MS = 30_000;
@@ -174,12 +173,14 @@ final class PushBindingStore {
     private static final class PendingRegister {
 
         final String requestId;
+        final String origin;
         final long incarnation;
         final String userId;
         final long prefSeq;
 
-        PendingRegister(String requestId, long incarnation, String userId, long prefSeq) {
+        PendingRegister(String requestId, String origin, long incarnation, String userId, long prefSeq) {
             this.requestId = requestId;
+            this.origin = origin;
             this.incarnation = incarnation;
             this.userId = userId;
             this.prefSeq = prefSeq;
@@ -243,12 +244,9 @@ final class PushBindingStore {
         // A new boot starts its commits from the credential store again, so a
         // failure an earlier boot left is superseded by them.
         pendingTransition = null;
-        // Removes journaled by an earlier process go now, and an edit an
-        // earlier process saved but authn never acknowledged, on the
-        // preference route (it mints no row), without waiting for a register.
+        // Removes journaled by an earlier process go now. An unacknowledged
+        // edit waits for the startup transition to confirm its login.
         if (removes(s).length() > 0) schedule(REMOVE_JOB_ID, 0, null);
-        JSONObject[] due = prefsDue(s);
-        if (due != null) schedule(PREFS_JOB_ID, 0, prefsSnapshot(due[0], due[1]));
         return bootId;
     }
 
@@ -262,6 +260,9 @@ final class PushBindingStore {
         put(staged, "userId", userId);
         put(staged, "familyId", familyId);
         put(staged, "bearer", keys.seal(bearer));
+        // The authn this bearer is presented to: it goes only on a remove for
+        // that issuer.
+        put(staged, "origin", s.optString("origin"));
         // The provider address this login held, fixed now: a callback before
         // the close may move the current one.
         String token = s.optString("token", null);
@@ -277,10 +278,10 @@ final class PushBindingStore {
      */
     synchronized Long[] transition(String bootId, long commitSeq, boolean present, String userId, String familyId)
         throws BindingException {
+        Long[] result;
         try {
-            Long[] result = applyTransition(bootId, commitSeq, present, userId, familyId);
+            result = applyTransition(bootId, commitSeq, present, userId, familyId);
             if (pendingTransition != null && pendingTransition.commitSeq <= lastCommitSeq) pendingTransition = null;
-            return result;
         } catch (BindingException error) {
             // Only the newest unrecorded commit is kept: an older retry that
             // fails again never replaces a newer failure.
@@ -293,6 +294,18 @@ final class PushBindingStore {
             }
             throw error;
         }
+        // The login is confirmed: an edit authn never acknowledged (one an
+        // earlier process saved, say) goes on the preference route, which
+        // mints no row, without waiting for a register.
+        if (result != null) {
+            try {
+                JSONObject[] due = prefsDue(state());
+                if (due != null) schedule(PREFS_JOB_ID, 0, prefsSnapshot(due[0], due[1]));
+            } catch (BindingException error) {
+                LOG.log(Level.WARNING, "push binding edit not handed off", error);
+            }
+        }
+        return result;
     }
 
     /**
@@ -349,7 +362,14 @@ final class PushBindingStore {
             if (userId == null || userId.isEmpty() || familyId == null || familyId.isEmpty()) {
                 throw new BindingException("a present credential needs userId and familyId");
             }
-            if (active != null && userId.equals(active.optString("userId")) && familyId.equals(active.optString("familyId"))) {
+            // The same login at the same endpoint keeps its incarnation. At
+            // another endpoint it is a new binding: the old incarnation closes
+            // at its own issuer and a fresh one opens here.
+            if (
+                atEndpoint(s, active) &&
+                userId.equals(active.optString("userId")) &&
+                familyId.equals(active.optString("familyId"))
+            ) {
                 lastCommitSeq = commitSeq;
                 return new Long[] { active.optLong("incarnation") };
             }
@@ -357,11 +377,11 @@ final class PushBindingStore {
             put(opening, "incarnation", s.optLong("incarnations") + 1);
             put(opening, "userId", userId);
             put(opening, "familyId", familyId);
-            // The authn this login belongs to, fixed when native first sees
-            // it: its sign-out remove is signed for it and sent there, with
-            // its bearer. For a login kept from before native existed, that is
-            // the authn the shell is configured for, which the shell itself
-            // already presents the credential to (credentials carry no issuer).
+            // The endpoint is part of the binding: every register, preference
+            // write and remove of this incarnation is for it. For a login kept
+            // from before native existed, that is the authn the shell is
+            // configured for, which the shell itself already presents the
+            // credential to (credentials carry no issuer).
             put(opening, "origin", s.optString("origin"));
         }
         boolean journaled = false;
@@ -422,7 +442,8 @@ final class PushBindingStore {
         JSONObject active = s.optJSONObject("active");
         String token = s.optString("token", null);
         if (
-            active == null ||
+            pendingTransition != null ||
+            !atEndpoint(s, active) ||
             active.optLong("incarnation") != incarnation ||
             s.optLong("tokenGeneration") != generation ||
             token == null
@@ -434,7 +455,7 @@ final class PushBindingStore {
         JSONArray set = prefs == null ? new JSONArray() : prefs.optJSONArray("set");
         long prefSeq = prefs == null ? 0 : prefs.optLong("prefSeq");
         long revision = nextSeq(s);
-        put(s, "registerStamped", true);
+        put(active, "mayHaveRegistered", true);
         JSONObject fields = new JSONObject();
         put(fields, "kind", "register");
         put(fields, "incarnation", incarnation);
@@ -449,7 +470,7 @@ final class PushBindingStore {
         String[] signed = sign(fields, s);
         save(s);
         String requestId = UUID.randomUUID().toString();
-        pendingRegisters.add(new PendingRegister(requestId, incarnation, userId, prefSeq));
+        pendingRegisters.add(new PendingRegister(requestId, active.optString("origin"), incarnation, userId, prefSeq));
         while (pendingRegisters.size() > MAX_PENDING_REGISTERS) pendingRegisters.removeFirst();
         JSONObject request = new JSONObject();
         put(request, "requestId", requestId);
@@ -807,6 +828,12 @@ final class PushBindingStore {
         if (status < 200 || status >= 300 || answer == null) return false;
         JSONObject s = state();
         if ("applied".equals(answer.outcome) || "replay".equals(answer.outcome)) {
+            // authn now holds this incarnation's register: the installation's
+            // one row is this incarnation's, so no older incarnation at this
+            // issuer has rows left, and an older register that lands late is
+            // superseded. Their closes are settled, except a kept bearer's
+            // cleanup of a pre-migration row.
+            boolean settled = answer.incarnation == pending.incarnation && settleSubsumed(s, pending);
             JSONObject prefs = users(s).optJSONObject(pending.userId);
             if (
                 answer.incarnation == pending.incarnation &&
@@ -825,6 +852,8 @@ final class PushBindingStore {
                 ) {
                     s.remove("prefs");
                 }
+                save(s);
+            } else if (settled) {
                 save(s);
             }
             return false;
@@ -879,10 +908,10 @@ final class PushBindingStore {
                 if ("not-yet".equals(outcome)) {
                     verdict = Verdict.RETRY;
                 } else if ("not-enrolled".equals(outcome)) {
-                    if (s.optBoolean("registerStamped")) {
-                        // A register this installation stamped may still be
-                        // on the wire: the remove is kept and replayed, so a
-                        // late register that lands is closed.
+                    if (remove.optBoolean("mayHaveRegistered")) {
+                        // A register of this incarnation may still be on the
+                        // wire: the remove is kept and replayed, so a late
+                        // register that lands is closed.
                         verdict = Verdict.RETRY;
                     } else if (!hasBearer) {
                         // Never stamped a register: only an authenticated
@@ -955,6 +984,7 @@ final class PushBindingStore {
         if (
             staged != null &&
             !(issuer != null &&
+                issuer.equals(staged.optString("origin", null)) &&
                 active.optString("userId").equals(staged.optString("userId")) &&
                 active.optString("familyId").equals(staged.optString("familyId")))
         ) {
@@ -982,11 +1012,14 @@ final class PushBindingStore {
         put(remove, "stamp", signed[0]);
         put(remove, "signature", signed[1]);
         put(remove, "attempts", 0);
+        // Whether a register of this incarnation may be on its way to authn:
+        // then a not-enrolled answer is not final (it may still land).
+        put(remove, "mayHaveRegistered", active.optBoolean("mayHaveRegistered"));
         if (staged != null && staged.has("bearer")) put(remove, "bearer", staged.optString("bearer"));
         s.remove("staged");
-        JSONArray removes = removes(s);
-        removes.put(remove);
-        while (removes.length() > MAX_JOURNALED_REMOVES) removes.remove(0);
+        // Every close stays until a definitive answer, or until a newer
+        // register applied at its issuer (see ackRegister); none is evicted.
+        removes(s).put(remove);
         s.remove("prefs");
     }
 
@@ -1044,12 +1077,49 @@ final class PushBindingStore {
 
     // ---------------------------------------------------------------- state
 
+    /** Whether `active` is a login bound at the endpoint this process booted for. */
+    private static boolean atEndpoint(JSONObject s, JSONObject active) {
+        return active != null && active.optString("origin", "").equals(s.optString("origin", null));
+    }
+
+    /**
+     * Drops the closes `pending`'s applied register made moot: older
+     * incarnations at its issuer, without a kept bearer. True if any went.
+     *
+     * The journal's rule, from authn's push-binding-registry.ts
+     * (traycerai/traycer-internal#10895): a remove deletes only its own
+     * incarnation's rows (removeInTransaction, ownIncarnationRows, :536-542
+     * and :612-619), and one for an incarnation authn never saw open only
+     * tombstones, leaving older rows (:586-609). So a newer close never
+     * covers an older one, and none may be evicted. An applied register, in
+     * contrast, makes its token row the installation's one row and deletes
+     * every other address the installation held (registerInTransaction,
+     * :405-439), and an older register that lands later is superseded (:342).
+     * So a close settles on a definitive answer to its own remove, or once a
+     * newer incarnation's register applied at the same issuer.
+     */
+    private static boolean settleSubsumed(JSONObject s, PendingRegister pending) {
+        JSONArray removes = removes(s);
+        JSONArray kept = new JSONArray();
+        for (int i = 0; i < removes.length(); i++) {
+            JSONObject remove = removes.optJSONObject(i);
+            boolean moot =
+                pending.origin.equals(remove.optString("origin", null)) &&
+                remove.optLong("incarnation") < pending.incarnation &&
+                !remove.has("bearer");
+            if (!moot) kept.put(remove);
+        }
+        if (kept.length() == removes.length()) return false;
+        put(s, "removes", kept);
+        return true;
+    }
+
     private JSONObject[] prefsDue(JSONObject s) {
         // A credential change native has not recorded yet may close this
         // login: no edit goes for it until that change is recorded.
         if (prefsStoppedThisLaunch || pendingTransition != null) return null;
         JSONObject active = s.optJSONObject("active");
-        if (active == null) return null;
+        if (!atEndpoint(s, active)) return null;
         JSONObject prefs = users(s).optJSONObject(active.optString("userId"));
         if (prefs == null || !prefs.optBoolean("dirty")) return null;
         return new JSONObject[] { active, prefs };

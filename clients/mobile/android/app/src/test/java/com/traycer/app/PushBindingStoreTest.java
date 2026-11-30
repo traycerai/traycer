@@ -220,9 +220,11 @@ public class PushBindingStoreTest {
 
         assertTrue(jobs.scheduled.isEmpty());
         assertEquals(1, disk.json().getJSONObject("active").getLong("incarnation"));
-        // The store still holds the login: a register for it is still stamped.
+        // The store still holds the login (an edit for it is accepted), but
+        // stamps nothing for it while the close is unrecorded.
         long generation = store.providerToken("token-1");
-        assertNotNull(store.stampRegister(1, generation));
+        assertNull(store.stampRegister(1, generation));
+        store.edit(1, "user-a", set("done"));
 
         Long[] closed = store.transition(bootId, 2, false, null, null);
 
@@ -263,11 +265,29 @@ public class PushBindingStoreTest {
 
         RecordingJobs restartedJobs = new RecordingJobs();
         PushBindingStore restarted = restart(restartedJobs);
-        restarted.boot(ORIGIN, "android", "production");
+        String restartedBoot = restarted.boot(ORIGIN, "android", "production");
         assertEquals(set("done").toString(), restarted.mutedSet("user-a").toString());
+        // The edit waits for the startup transition to confirm its login.
+        assertNull(restartedJobs.last(PushBindingStore.PREFS_JOB_ID));
+        restarted.transition(restartedBoot, 1, true, "user-a", "family-a");
         Job recovered = restartedJobs.last(PushBindingStore.PREFS_JOB_ID);
         assertNotNull(recovered);
         assertEquals(prefs.getLong("prefSeq"), recovered.snapshot.prefSeq);
+    }
+
+    @Test
+    public void bootDropsAnEditWhoseLoginTheStartupTransitionClosed() throws Exception {
+        signIn();
+        store.edit(1, "user-a", set("done"));
+        RecordingJobs restartedJobs = new RecordingJobs();
+        PushBindingStore restarted = restart(restartedJobs);
+
+        // The process died between the credential delete and native's close.
+        String restartedBoot = restarted.boot(ORIGIN, "android", "production");
+        restarted.transition(restartedBoot, 1, false, null, null);
+
+        assertNull(restartedJobs.last(PushBindingStore.PREFS_JOB_ID));
+        assertNotNull(restartedJobs.last(PushBindingStore.REMOVE_JOB_ID));
     }
 
     @Test
@@ -402,26 +422,150 @@ public class PushBindingStoreTest {
         assertEquals("bearer-a", transport.sent.get(0).bearer);
     }
 
+    private static JSONObject stampFields(String body) throws JSONException {
+        String stamp = new JSONObject(body).getJSONObject("binding").getString("stamp");
+        return new JSONObject(new String(Base64.getUrlDecoder().decode(stamp), StandardCharsets.UTF_8));
+    }
+
     @Test
-    public void aLoginThatCrossesAnOriginChangeSendsItsBearerOnlyToItsIssuer() throws Exception {
-        String bootId = signIn();
+    public void anEndpointChangeClosesTheBindingAtItsIssuerAndBindsAfreshAtTheNewOne() throws Exception {
+        signIn();
+        long generation = store.providerToken("token-1");
+        assertNotNull(store.stampRegister(1, generation));
+
         // The app is rebuilt against another authn while the login stays.
-        String next = store.boot("https://other.example.test", "android", "production");
-        store.transition(next, 1, true, "user-a", "family-a");
-        store.stageCleanup("user-a", "family-a", "bearer-a");
-        store.transition(next, 2, false, null, null);
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
+        String other = "https://other.example.test";
+        String next = store.boot(other, "android", "production");
+        // Before the startup transition, nothing is stamped for the A binding.
+        assertNull(store.stampRegister(1, generation));
+        Long[] reopened = store.transition(next, 1, true, "user-a", "family-a");
+        assertEquals(Long.valueOf(2), reopened[0]);
+
+        JSONObject register = store.stampRegister(2, generation);
+        assertNotNull(register);
+        assertEquals(other, stampFields(register.toString()).getString("origin"));
+        store.edit(2, "user-a", set("done"));
+        store.appStopped();
+        Job prefsJob = jobs.last(PushBindingStore.PREFS_JOB_ID);
         transport.answer = answer("applied");
+        store.runJob(PushBindingStore.PREFS_JOB_ID, prefsJob.generation, prefsJob.snapshot, new AtomicBoolean());
+        Request prefs = transport.sent.get(0);
+        assertEquals(other + "/api/v3/user/push-tokens/preferences", prefs.url);
+        assertEquals(other, stampFields(prefs.body).getString("origin"));
 
-        store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean());
+        store.appResumed();
+        store.stageCleanup("user-a", "family-a", "bearer-b");
+        store.transition(next, 2, false, null, null);
+        transport.sent.clear();
+        Job removeJob = jobs.last(PushBindingStore.REMOVE_JOB_ID);
+        transport.status = 0;
+        store.runJob(PushBindingStore.REMOVE_JOB_ID, removeJob.generation, null, new AtomicBoolean());
 
-        Request sent = transport.sent.get(0);
-        assertEquals(ORIGIN + "/api/v3/user/push-tokens/remove", sent.url);
-        assertEquals("bearer-a", sent.bearer);
-        String stamp = new JSONObject(sent.body).getJSONObject("binding").getString("stamp");
-        JSONObject fields = new JSONObject(new String(Base64.getUrlDecoder().decode(stamp), StandardCharsets.UTF_8));
-        assertEquals(ORIGIN, fields.getString("origin"));
+        assertEquals(2, transport.sent.size());
+        Request atA = transport.sent.get(0);
+        Request atB = transport.sent.get(1);
+        // The A incarnation's remove: signed for A, sent to A, no bearer.
+        assertEquals(ORIGIN + "/api/v3/user/push-tokens/remove", atA.url);
+        assertEquals(ORIGIN, stampFields(atA.body).getString("origin"));
+        assertEquals(1, stampFields(atA.body).getLong("incarnation"));
+        assertNull(atA.bearer);
+        // The B incarnation's remove: signed for B, sent to B, with B's bearer.
+        assertEquals(other + "/api/v3/user/push-tokens/remove", atB.url);
+        assertEquals(other, stampFields(atB.body).getString("origin"));
+        assertEquals(2, stampFields(atB.body).getLong("incarnation"));
+        assertEquals("bearer-b", atB.bearer);
+    }
+
+    @Test
+    public void aBearerStagedAtAnotherEndpointIsNotPutOnTheRemove() throws Exception {
+        String bootId = signIn();
+        String other = "https://other.example.test";
+        // Staged while the shell talks to B, but the bound login is A's (no
+        // startup transition yet): the bearer's authority is not A.
+        store.boot(other, "android", "production");
+        store.stageCleanup("user-a", "family-a", "bearer-b");
+        String next = store.boot(ORIGIN, "android", "production");
+        store.transition(next, 1, false, null, null);
+
+        JSONObject remove = disk.json().getJSONArray("removes").getJSONObject(0);
+        assertFalse(remove.has("bearer"));
         assertNotNull(bootId);
+    }
+
+    @Test
+    public void anEnrolledLoginsCloseOutlivesManyLaterNeverEnrolledCloses() throws Exception {
+        String bootId = signIn();
+        long generation = store.providerToken("token-1");
+        JSONObject first = store.stampRegister(1, generation);
+        store.ack(first.getString("requestId"), 200, PushBindingStore.Answer.of(answer("applied")));
+        // A signs out while the remove route is unreachable.
+        store.transition(bootId, 2, false, null, null);
+        long seq = 3;
+        for (int i = 0; i < 20; i++) {
+            Long[] opened = store.transition(bootId, seq++, true, "user-" + i, "family-" + i);
+            assertNotNull(store.stampRegister(opened[0], generation));
+            store.transition(bootId, seq++, false, null, null);
+        }
+        transport.status = 0;
+        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
+
+        assertTrue(store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean()));
+
+        JSONArray removes = disk.json().getJSONArray("removes");
+        assertEquals(21, removes.length());
+        assertEquals(1, removes.getJSONObject(0).getLong("incarnation"));
+        assertEquals(1, stampFields(transport.sent.get(0).body).getLong("incarnation"));
+    }
+
+    @Test
+    public void anAppliedNewerRegisterSettlesOlderClosesAtItsIssuer() throws Exception {
+        String bootId = signIn();
+        long generation = store.providerToken("token-1");
+        assertNotNull(store.stampRegister(1, generation));
+        store.transition(bootId, 2, false, null, null);
+        // Never enrolled: the remove's not-enrolled answer is kept, since the
+        // register may still land.
+        transport.answer = answer("not-enrolled");
+        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
+        assertTrue(store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean()));
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+
+        Long[] opened = store.transition(bootId, 3, true, "user-b", "family-b");
+        JSONObject register = store.stampRegister(opened[0], generation);
+        JSONObject applied = answer("applied");
+        applied.put("incarnation", opened[0]);
+        store.ack(register.getString("requestId"), 200, PushBindingStore.Answer.of(applied));
+
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void anAppliedNewerRegisterKeepsAnOlderCloseWithAKeptBearer() throws Exception {
+        String bootId = signIn();
+        long generation = store.providerToken("token-1");
+        store.stageCleanup("user-a", "family-a", "bearer-a");
+        store.transition(bootId, 2, false, null, null);
+
+        Long[] opened = store.transition(bootId, 3, true, "user-b", "family-b");
+        JSONObject register = store.stampRegister(opened[0], generation);
+        JSONObject applied = answer("applied");
+        applied.put("incarnation", opened[0]);
+        store.ack(register.getString("requestId"), 200, PushBindingStore.Answer.of(applied));
+
+        // Its pre-migration cleanup still needs the authenticated remove.
+        JSONArray removes = disk.json().getJSONArray("removes");
+        assertEquals(1, removes.length());
+        assertTrue(removes.getJSONObject(0).has("bearer"));
+    }
+
+    @Test
+    public void noRegisterIsStampedWhileACredentialChangeIsUnrecorded() throws Exception {
+        String bootId = signIn();
+        long generation = store.providerToken("token-1");
+        disk.failWrites = 1;
+        assertThrows(PushBindingStore.BindingException.class, () -> store.transition(bootId, 2, false, null, null));
+
+        assertNull(store.stampRegister(1, generation));
     }
 
     @Test

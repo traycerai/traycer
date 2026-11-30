@@ -173,12 +173,15 @@ final class PushBindingStore {
         var incarnation: Int64
         var userId: String
         var familyId: String
-        /// The authn this login belongs to, fixed when native first sees it:
-        /// its sign-out remove is signed for it and sent there, with its
-        /// bearer. For a login kept from before native existed, that is the
-        /// authn the shell is configured for, which the shell itself already
-        /// presents the credential to (credentials carry no issuer).
+        /// The endpoint this binding is for: every register, preference write
+        /// and remove of this incarnation goes to it. For a login kept from
+        /// before native existed, that is the authn the shell is configured
+        /// for, which the shell itself already presents the credential to
+        /// (credentials carry no issuer).
         var origin: String?
+        /// Whether a register of this incarnation was stamped, so may reach
+        /// authn yet.
+        var mayHaveRegistered: Bool?
     }
 
     private struct UserPrefs: Codable {
@@ -194,6 +197,9 @@ final class PushBindingStore {
         var familyId: String
         var cleanupToken: String?
         var account: String
+        /// The authn the bearer is presented to: it goes only on a remove for
+        /// that issuer.
+        var origin: String?
     }
 
     private struct JournaledRemove: Codable {
@@ -207,10 +213,13 @@ final class PushBindingStore {
         /// authenticated cleanup, or nil once there is none.
         var bearerAccount: String?
         var attempts: Int
-        /// The authn that issued the login (signed into the stamp too). A
-        /// row journaled before rows carried it goes to the current one,
-        /// without its bearer.
+        /// The binding's endpoint (signed into the stamp too). A row
+        /// journaled before rows carried it goes to the current one, without
+        /// its bearer.
         var origin: String?
+        /// A register of this incarnation may still reach authn: a
+        /// not-enrolled answer is then not final.
+        var mayHaveRegistered: Bool?
     }
 
     private struct CachedPrefs: Codable {
@@ -235,13 +244,11 @@ final class PushBindingStore {
         var removes: [JournaledRemove] = []
         var prefs: CachedPrefs?
         var prefsAttempts: Int = 0
-        /// Whether this installation ever stamped a register (optional, so a
-        /// state file written before it decodes).
-        var registerStamped: Bool?
     }
 
     private struct PendingRegister {
         let requestId: String
+        let origin: String?
         let incarnation: Int64
         let userId: String
         let prefSeq: Int64
@@ -249,8 +256,6 @@ final class PushBindingStore {
 
     private enum Verdict { case done, retry, keep }
 
-    /// The stamps a journaled remove is resent from; at most this many are kept.
-    private static let maxJournaledRemoves = 16
     private static let maxAttempts = 8
     private static let firstRetryDelay: TimeInterval = 30
     /// The web layer's own limit for these calls (`PUSH_TOKEN_FETCH_TIMEOUT_MS`).
@@ -335,7 +340,7 @@ final class PushBindingStore {
         // Removes journaled by an earlier process go now, and an edit an
         // earlier process saved but authn never acknowledged, on the
         // preference route (it mints no row), without waiting for a register.
-        flushLocked(edge: true)
+        flushLocked(edge: false)
         return ["bootId": id]
     }
 
@@ -347,7 +352,8 @@ final class PushBindingStore {
         let account = "cleanup:\(UUID().uuidString)"
         try putSecret(bearer, account: account)
         let previous = state.staged?.account
-        state.staged = Staged(userId: userId, familyId: familyId, cleanupToken: state.token, account: account)
+        state.staged = Staged(
+            userId: userId, familyId: familyId, cleanupToken: state.token, account: account, origin: state.origin)
         do {
             try save(state)
         } catch {
@@ -390,6 +396,17 @@ final class PushBindingStore {
                 bootId: bootId, commitSeq: commitSeq, present: present, userId: userId, familyId: familyId,
                 flush: flush)
             if let pending = pendingTransition, pending.commitSeq <= lastCommitSeq { pendingTransition = nil }
+            // The login is confirmed: an edit authn never acknowledged (one an
+            // earlier process saved, say) goes on the preference route, which
+            // mints no row, without waiting for a register. The edge sends its
+            // own.
+            if flush, result?["applied"] as? Bool == true, let state = loadedState, prefsDue(state) != nil {
+                if backgrounded {
+                    handOffLateEdit(attempt: 0)
+                } else {
+                    flushPrefsLocked(viaBackground: false)
+                }
+            }
             return result
         } catch {
             // Only the newest unrecorded commit is kept: an older retry that
@@ -427,7 +444,12 @@ final class PushBindingStore {
             guard let userId, !userId.isEmpty, let familyId, !familyId.isEmpty else {
                 throw BindingError(message: "a present credential needs userId and familyId")
             }
-            if let active = state.active, active.userId == userId, active.familyId == familyId {
+            // The same login at the same endpoint keeps its incarnation. At
+            // another endpoint it is a new binding: the old incarnation closes
+            // at its own issuer and a fresh one opens here.
+            if let active = state.active, atEndpoint(state, active), active.userId == userId,
+               active.familyId == familyId
+            {
                 lastCommitSeq = commitSeq
                 return ["applied": true, "incarnation": active.incarnation]
             }
@@ -447,7 +469,12 @@ final class PushBindingStore {
         try save(state)
         for account in released { deleteSecret(account: account) }
         lastCommitSeq = commitSeq
-        if journaled, flush { flushLocked(edge: false) }
+        if journaled, flush {
+            flushLocked(edge: false)
+            // Closed after the background edge: the edge already ran, so this
+            // remove gets its own durable copy, beside the foreground send.
+            if backgrounded, let remove = state.removes.last { handOff("remove:\(remove.requestId)", attempt: 0) }
+        }
         return ["applied": true, "incarnation": opening.map { $0.incarnation as Any } ?? NSNull()]
     }
 
@@ -494,6 +521,28 @@ final class PushBindingStore {
         return nil
     }
 
+    /// A durable background copy of journaled work `key` while the app is in
+    /// the background. If it cannot be handed off now (the body or the
+    /// attempt count not saved, say), it is tried again after the backoff
+    /// while the app stays runnable; the journal keeps the work for the next
+    /// edge, activation or launch either way. Called on `queue`.
+    private func handOff(_ key: String, attempt: Int) {
+        guard backgrounded, let state = loadedState, stillPending(key, state) else { return }
+        if scheduleBackground(key: key) { return }
+        guard attempt + 1 < Self.maxAttempts else { return }
+        queue.asyncAfter(deadline: .now() + Self.firstRetryDelay * pow(2, Double(attempt))) { [weak self] in
+            self?.handOff(key, attempt: attempt + 1)
+        }
+    }
+
+    /// Whether `key` is still work to deliver: a journaled remove, or the
+    /// due edit's cached stamp.
+    private func stillPending(_ key: String, _ state: State) -> Bool {
+        if key.hasPrefix("remove:") { return state.removes.contains { "remove:\($0.requestId)" == key } }
+        guard prefsDue(state) != nil, let cached = state.prefs else { return false }
+        return key == "prefs:\(cached.incarnation):\(cached.prefSeq)"
+    }
+
     /// A foreground send while the app still runs (its background task holds
     /// the app up), and a durable background copy. The two are independent:
     /// a disk failure on the copy never holds back the send. Until the copy
@@ -512,14 +561,16 @@ final class PushBindingStore {
 
     func stampRegister(incarnation: Int64, generation: Int64) throws -> [String: Any]? {
         var state = try self.state()
-        guard let active = state.active, active.incarnation == incarnation, state.tokenGeneration == generation,
+        guard pendingTransition == nil, var active = state.active, atEndpoint(state, active),
+              active.incarnation == incarnation, state.tokenGeneration == generation,
               let token = state.token
         else {
             return ["request": NSNull()]
         }
         let prefs = state.users[active.userId] ?? UserPrefs(set: [], prefSeq: 0, dirty: false)
         state.seq += 1
-        state.registerStamped = true
+        active.mayHaveRegistered = true
+        state.active = active
         let signed = try sign(
             [
                 "kind": "register",
@@ -537,7 +588,8 @@ final class PushBindingStore {
         let requestId = UUID().uuidString
         pendingRegisters.append(
             PendingRegister(
-                requestId: requestId, incarnation: active.incarnation, userId: active.userId, prefSeq: prefs.prefSeq))
+                requestId: requestId, origin: active.origin, incarnation: active.incarnation, userId: active.userId,
+                prefSeq: prefs.prefSeq))
         if pendingRegisters.count > 32 { pendingRegisters.removeFirst(pendingRegisters.count - 32) }
         let binding = try envelope(stamp: signed.stamp, signature: signed.signature, state: state, withKey: true)
         let request: [String: Any] = [
@@ -675,11 +727,17 @@ final class PushBindingStore {
     private func expire() {
         queue.sync {
             for (key, request) in inFlight {
-                handedOff.insert(request.taskIdentifier)
-                request.cancel()
-                scheduleBackground(key: key)
+                // The send is cancelled only once a durable upload exists. If
+                // the handoff fails, the send keeps running (it settles when
+                // the app next runs) and the handoff is retried while runnable.
+                if scheduleBackground(key: key) {
+                    handedOff.insert(request.taskIdentifier)
+                    request.cancel()
+                    inFlight[key] = nil
+                } else {
+                    handOff(key, attempt: 1)
+                }
             }
-            inFlight.removeAll()
             leaving = false
         }
         endTask()
@@ -699,10 +757,39 @@ final class PushBindingStore {
         return !state.removes.isEmpty || prefsDue(state) != nil
     }
 
+    /// Whether `active` is a login bound at the endpoint this process booted for.
+    private func atEndpoint(_ state: State, _ active: Active) -> Bool {
+        active.origin != nil && active.origin == state.origin
+    }
+
+    /// Drops the closes `pending`'s applied register made moot: older
+    /// incarnations at its issuer, without a kept bearer. True if any went.
+    ///
+    /// The journal's rule, from authn's push-binding-registry.ts
+    /// (traycerai/traycer-internal#10895): a remove deletes only its own
+    /// incarnation's rows (removeInTransaction, ownIncarnationRows, :536-542
+    /// and :612-619), and one for an incarnation authn never saw open only
+    /// tombstones, leaving older rows (:586-609). So a newer close never covers
+    /// an older one, and none may be evicted. An applied register, in
+    /// contrast, makes its token row the installation's one row and deletes
+    /// every other address the installation held (registerInTransaction,
+    /// :405-439), and an older register that lands later is superseded (:342).
+    /// So a close settles on a definitive answer to its own remove, or once a
+    /// newer incarnation's register applied at the same issuer.
+    private func settleSubsumed(_ state: inout State, _ pending: PendingRegister) -> Bool {
+        guard let issuer = pending.origin else { return false }
+        let before = state.removes.count
+        state.removes.removeAll { remove in
+            remove.origin == issuer && remove.incarnation < pending.incarnation && remove.bearerAccount == nil
+        }
+        return state.removes.count != before
+    }
+
     private func prefsDue(_ state: State) -> (Active, UserPrefs)? {
         // A credential change native has not recorded yet may close this
         // login: no edit goes for it until that change is recorded.
-        guard !prefsStoppedThisLaunch, pendingTransition == nil, let active = state.active, let prefs = state.users[active.userId], prefs.dirty
+        guard !prefsStoppedThisLaunch, pendingTransition == nil, let active = state.active, atEndpoint(state, active),
+              let prefs = state.users[active.userId], prefs.dirty
         else { return nil }
         return (active, prefs)
     }
@@ -717,8 +804,9 @@ final class PushBindingStore {
             if viaBackground {
                 // Uncovered: a durable copy even beside a running foreground
                 // copy, which suspension may stall. The attempts
-                // `scheduleBackground` counts bound the duplicates.
-                scheduleBackground(key: key)
+                // `scheduleBackground` counts bound the duplicates; a failed
+                // handoff is retried while the app stays runnable.
+                if !scheduleBackground(key: key) { handOff(key, attempt: 1) }
                 continue
             }
             guard inFlight[key] == nil else { continue }
@@ -726,7 +814,7 @@ final class PushBindingStore {
             guard let request = try? removeRequest(remove, origin: origin, bearer: bearer, state: state) else { continue }
             sendForeground(key: key, request: request, sentWithBearer: bearer != nil)
         }
-        if edge { flushPrefsLocked(viaBackground: viaBackground) }
+        if edge, !flushPrefsLocked(viaBackground: viaBackground), viaBackground { handOffLateEdit(attempt: 1) }
     }
 
     /// Sends the active account's unacknowledged switch set, if any: on the
@@ -772,8 +860,9 @@ final class PushBindingStore {
                     key: key, status: status, answer: Self.answer(data), sentWithBearer: sentWithBearer)) ?? .retry
                 if verdict == .retry {
                     // Bearerless on the background session, so the binding
-                    // closes even if the app is suspended...
-                    self.scheduleBackground(key: key)
+                    // closes even if the app is suspended (tried again while
+                    // the app runs, if it cannot be handed off now)...
+                    if !self.scheduleBackground(key: key), self.backgrounded { self.handOff(key, attempt: 1) }
                     // ...and the authenticated copy again on this no-redirect
                     // session while the app is up, until its attempts are spent.
                     if sentWithBearer { self.retryForeground(key: key) }
@@ -824,7 +913,10 @@ final class PushBindingStore {
             state.removes[index].attempts += 1
             request = built
         } else {
-            guard let cached = state.prefs, key == "prefs:\(cached.incarnation):\(cached.prefSeq)",
+            // The same eligibility as the edge: never while a credential
+            // change is unrecorded, or once the edit is acknowledged.
+            guard prefsDue(state) != nil, let cached = state.prefs,
+                  key == "prefs:\(cached.incarnation):\(cached.prefSeq)",
                   state.prefsAttempts < Self.maxAttempts,
                   let built = try? prefsRequest(cached, origin: origin, state: state)
             else { return false }
@@ -920,6 +1012,10 @@ final class PushBindingStore {
         if (200..<300).contains(status), let answer {
             switch answer.outcome {
             case "applied", "replay":
+                // authn now holds this incarnation's register: older closes at
+                // its issuer are moot (see settleSubsumed).
+                var settled = false
+                if answer.incarnation == pending.incarnation { settled = settleSubsumed(&state, pending) }
                 if answer.incarnation == pending.incarnation, answer.prefRevision >= pending.prefSeq,
                    var prefs = state.users[pending.userId], prefs.prefSeq == pending.prefSeq, prefs.dirty
                 {
@@ -931,6 +1027,8 @@ final class PushBindingStore {
                     {
                         state.prefs = nil
                     }
+                    try save(state)
+                } else if settled {
                     try save(state)
                 }
             case "closed":
@@ -984,7 +1082,7 @@ final class PushBindingStore {
                     // A register this installation stamped may still be on
                     // the wire: the remove is kept and replayed, so a late
                     // register that lands is closed.
-                    if state.registerStamped == true {
+                    if state.removes[index].mayHaveRegistered == true {
                         verdict = .retry
                     } else if !hasBearer {
                         // Never stamped a register: only an authenticated
@@ -1057,7 +1155,9 @@ final class PushBindingStore {
         // older record) the remove goes bearerless to the current authn.
         let issuer = active.origin
         if let staged = state.staged {
-            if staged.userId == active.userId, staged.familyId == active.familyId, issuer != nil {
+            if staged.userId == active.userId, staged.familyId == active.familyId, issuer != nil,
+               staged.origin == issuer
+            {
                 bearerAccount = staged.account
                 cleanupToken = staged.cleanupToken ?? state.token
             } else {
@@ -1079,11 +1179,10 @@ final class PushBindingStore {
             JournaledRemove(
                 requestId: UUID().uuidString, incarnation: active.incarnation, revision: state.seq,
                 cleanupToken: cleanupToken, stamp: signed.stamp, signature: signed.signature,
-                bearerAccount: bearerAccount, attempts: 0, origin: issuer))
-        while state.removes.count > Self.maxJournaledRemoves {
-            let dropped = state.removes.removeFirst()
-            if let account = dropped.bearerAccount { released.append(account) }
-        }
+                bearerAccount: bearerAccount, attempts: 0, origin: issuer,
+                mayHaveRegistered: active.mayHaveRegistered))
+        // Every close stays until a definitive answer, or until a newer
+        // register applied at its issuer (see settleSubsumed); none is evicted.
         state.prefs = nil
         return released
     }
@@ -1272,19 +1371,20 @@ final class PushBindingStore {
     private func state() throws -> State {
         if let loadedState { return loadedState }
         let file = try stateFile()
-        if FileManager.default.fileExists(atPath: file.path) {
-            // A read failure (the file still locked, say) is the store's:
-            // a later call reads it again.
-            let data: Data
-            do {
-                data = try Data(contentsOf: file)
-            } catch {
-                throw BindingError(message: "reading the push binding failed")
-            }
-            if let decoded = try? JSONDecoder().decode(State.self, from: data) {
-                loadedState = decoded
-                return decoded
-            }
+        // Read directly: only a missing file means there is no state. Any
+        // other read failure (the file still protected, say) is the store's,
+        // and a later call reads it again.
+        var data: Data?
+        do {
+            data = try Data(contentsOf: file)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            data = nil
+        } catch {
+            throw BindingError(message: "reading the push binding failed")
+        }
+        if let data, let decoded = try? JSONDecoder().decode(State.self, from: data) {
+            loadedState = decoded
+            return decoded
         }
         // No file, or one that can never be decoded: a new installation with
         // its own id and key.

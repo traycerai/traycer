@@ -987,6 +987,7 @@ export class MobilePushRegistration {
             this.scheduleRegistration(PROVIDER_HANDOFF_RETRY_MS);
             return;
           }
+          const mutedBefore = this.nativeMuted.get(userId);
           stamped = (await binding.stampRegister({ incarnation, generation }))
             .request;
           stampedIncarnation = incarnation;
@@ -994,10 +995,31 @@ export class MobilePushRegistration {
           // address moved since this request began; the change that moved it
           // registers again.
           if (stamped === null || stamped.token !== token) return;
-          // The native record is what authn is told; the cache follows it,
-          // so the key a later edge compares against is the one sent.
+          // A commit that failed, or a login or address that moved, while
+          // native stamped: this request is no longer theirs.
+          if (this.failedCommit !== null) {
+            this.retryFailedCommit(binding, true);
+            return;
+          }
+          const committed = this.bindingLogin;
+          if (
+            this.bearerToken !== bearer ||
+            this.deviceToken !== token ||
+            committed === null ||
+            committed.userId !== login.userId ||
+            committed.familyId !== login.familyId ||
+            this.incarnation !== incarnation
+          ) {
+            return;
+          }
+          // The native record is what authn is told, and the key a later edge
+          // compares against is the one sent. An edit made while native
+          // stamped is newer than this set: it stays the wanted set, so the
+          // follow-up sends it.
           mutedSeverities = normalizeMutedSeverities(stamped.mutedSeverities);
-          this.rememberMuted(userId, mutedSeverities);
+          if (this.nativeMuted.get(userId) === mutedBefore) {
+            this.rememberMuted(userId, mutedSeverities);
+          }
           key = registrationKey(userId, stamped.token, mutedSeverities);
         }
       }
@@ -1120,9 +1142,16 @@ export class MobilePushRegistration {
     );
   }
 
-  /** The muted set a register for `userId` carries: native's, else the local one. */
+  /**
+   * The muted set a register for `userId` carries: native's while native
+   * holds this account's login, else the local one.
+   */
   private mutedFor(userId: string): readonly PushSeverity[] {
-    return this.nativeMuted.get(userId) ?? readMutedSeverities(userId);
+    const held =
+      this.bindingLogin?.userId === userId
+        ? this.nativeMuted.get(userId)
+        : undefined;
+    return held ?? readMutedSeverities(userId);
   }
 
   /** Records native's set for `userId`, and rewrites the cache from it. */

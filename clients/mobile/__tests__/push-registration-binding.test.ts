@@ -223,6 +223,8 @@ class FakeBinding implements PushBindingPluginSlice {
   transitionStarted: () => void = () => undefined;
   ackGate: Promise<void> | null = null;
   ackStarted: () => void = () => undefined;
+  stampGate: Promise<void> | null = null;
+  stampStarted: () => void = () => undefined;
   cacheValueWhenEdited: string | null = null;
 
   constructor(events: string[]) {
@@ -331,6 +333,11 @@ class FakeBinding implements PushBindingPluginSlice {
     readonly generation: number;
   }): Promise<{ readonly request: StampedRegister | null }> {
     this.stampCalls.push(options);
+    const gate = this.stampGate;
+    if (gate !== null) {
+      this.stampStarted();
+      await gate;
+    }
     return { request: this.stampQueue.shift() ?? null };
   }
 
@@ -1180,6 +1187,248 @@ describe("MobilePushRegistration native binding", () => {
     expect(input.registers[0].body.binding).toEqual(ENVELOPE);
   });
 
+  it("does not send a stamp after sign-out transition failure and retries the close", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "stamped-before-signout",
+        token: "provider-token",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    const stampControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("stamp gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const stampGate = new Promise<void>((resolve) => {
+      stampControl.release = resolve;
+    });
+    const stampStarted = new Promise<void>((resolve) => {
+      stampControl.started = resolve;
+    });
+    binding.stampGate = stampGate;
+    binding.stampStarted = () => stampControl.started();
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await stampStarted;
+
+    binding.transitionFailuresRemaining = 1;
+    await input.source.signOut();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+
+    binding.stampGate = null;
+    stampControl.release();
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(3));
+
+    expect(binding.transitions[1].present).toBe(false);
+    expect(binding.transitions[2].present).toBe(false);
+    expect(input.registers).toEqual([]);
+    expect(binding.acknowledgements).toEqual([]);
+    expect(binding.stampCalls).toHaveLength(1);
+  });
+
+  it("drops an A stamp when B commits before the stamp resolves", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "login-a-stamp",
+        token: "provider-token",
+        set: [],
+        binding: ENVELOPE,
+      }),
+      stampedRegister({
+        requestId: "login-b-stamp",
+        token: "provider-token",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    const stampControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("stamp gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const stampGate = new Promise<void>((resolve) => {
+      stampControl.release = resolve;
+    });
+    const stampStarted = new Promise<void>((resolve) => {
+      stampControl.started = resolve;
+    });
+    binding.stampGate = stampGate;
+    binding.stampStarted = () => stampControl.started();
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await stampStarted;
+
+    await input.source.signIn(credentials(bearer("family-b"), "user-b"));
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+
+    binding.stampGate = null;
+    stampControl.release();
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+    expect(input.registers).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    expect(input.registers[0].bearer).toBe(bearer("family-b"));
+    expect(input.registers[0].body.binding).toEqual(ENVELOPE);
+    expect(
+      input.registers.some(
+        ({ bearer: sentBearer }) => sentBearer === bearer("family-a"),
+      ),
+    ).toBe(false);
+  });
+
+  it("drops a T1 stamp after the provider token moves and follows up with T2", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "provider-token-one-stamp",
+        token: "provider-token-one",
+        set: [],
+        binding: ENVELOPE,
+      }),
+      stampedRegister({
+        requestId: "provider-token-two-stamp",
+        token: "provider-token-two",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    const stampControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("stamp gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const stampGate = new Promise<void>((resolve) => {
+      stampControl.release = resolve;
+    });
+    const stampStarted = new Promise<void>((resolve) => {
+      stampControl.started = resolve;
+    });
+    binding.stampGate = stampGate;
+    binding.stampStarted = () => stampControl.started();
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token-one");
+    await stampStarted;
+
+    input.plugin.emitRegistration("provider-token-two");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toContain("provider-token-two"),
+    );
+    binding.stampGate = null;
+    stampControl.release();
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+    expect(input.registers).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    expect(input.registers[0].body.token).toBe("provider-token-two");
+    expect(
+      input.registers.some(({ body }) => body.token === "provider-token-one"),
+    ).toBe(false);
+  });
+
+  it("keeps an edit made during stamping and follows up with the newer muted set", async () => {
+    vi.useFakeTimers();
+    const cacheKey = "traycer.push.mutedSeverities:user-a";
+    window.localStorage.setItem(cacheKey, JSON.stringify(["info"]));
+    const binding = new FakeBinding([]);
+    binding.muted.set = ["info"];
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "old-muted-set",
+        token: "provider-token",
+        set: ["info"],
+        binding: ENVELOPE,
+      }),
+      stampedRegister({
+        requestId: "new-muted-set",
+        token: "provider-token",
+        set: ["done"],
+        binding: ENVELOPE,
+      }),
+    );
+    const stampControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("stamp gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const stampGate = new Promise<void>((resolve) => {
+      stampControl.release = resolve;
+    });
+    const stampStarted = new Promise<void>((resolve) => {
+      stampControl.started = resolve;
+    });
+    binding.stampGate = stampGate;
+    binding.stampStarted = () => stampControl.started();
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await stampStarted;
+
+    await input.push.setMutedSeverities("user-a", ["done"]);
+    expect(binding.edits).toEqual([
+      { incarnation: 7, userId: "user-a", set: ["done"] },
+    ]);
+    expect(window.localStorage.getItem(cacheKey)).toBe(
+      JSON.stringify(["done"]),
+    );
+
+    binding.stampGate = null;
+    stampControl.release();
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    expect(input.registers[0].body.mutedSeverities).toEqual(["info"]);
+    expect(window.localStorage.getItem(cacheKey)).toBe(
+      JSON.stringify(["done"]),
+    );
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(input.registers[1].body.mutedSeverities).toEqual(["done"]);
+    expect(binding.stampCalls).toHaveLength(2);
+    expect(window.localStorage.getItem(cacheKey)).toBe(
+      JSON.stringify(["done"]),
+    );
+  });
+
   it("retries a failed transition before sending a stamped register", async () => {
     vi.useFakeTimers();
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -1549,6 +1798,7 @@ describe("MobilePushRegistration native binding", () => {
     input.plugin.emitRegistration("provider-token-a");
     await vi.waitFor(() => expect(input.registers).toHaveLength(1));
     const sentBeforeRefresh = input.registers.slice();
+    const stampsBeforeRefresh = binding.stampCalls.length;
 
     input.source.current = credentials(bearer("family-b"), "user-a");
     input.source.notifyCurrent();
@@ -1557,10 +1807,17 @@ describe("MobilePushRegistration native binding", () => {
     );
     for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
 
+    input.plugin.emitRegistration("provider-token-b");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toContain("provider-token-b"),
+    );
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+
     expect(input.registers).toEqual(sentBeforeRefresh);
     expect(input.registers[0].bearer).toBe(bearer("family-a"));
     expect(input.registers[0].body.binding).toEqual(ENVELOPE);
-    expect(binding.stampCalls).toHaveLength(1);
+    expect(binding.stampCalls).toHaveLength(stampsBeforeRefresh);
+    expect(binding.stampCalls[0].incarnation).toBe(APPLIED.incarnation);
   });
 
   it("does not stamp a same-user bearer until its family is committed natively", async () => {
@@ -1602,6 +1859,106 @@ describe("MobilePushRegistration native binding", () => {
     expect(input.registers[0].bearer).toBe(bearer("family-a"));
     expect(input.registers[0].body.binding).toEqual(ENVELOPE);
     expect(binding.stampCalls).toHaveLength(1);
+  });
+
+  it("drops a stamp when an ack reopen changes its incarnation in flight", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "first-request",
+        token: "provider-token-one",
+        set: [],
+        binding: ENVELOPE,
+      }),
+      stampedRegister({
+        requestId: "stale-second-request",
+        token: "provider-token-two",
+        set: [],
+        binding: ENVELOPE,
+      }),
+      stampedRegister({
+        requestId: "reopened-request",
+        token: "provider-token-three",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    binding.ackQueue.push({ reopen: true, incarnation: 99 });
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+
+    const ackControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("ack gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const ackGate = new Promise<void>((resolve) => {
+      ackControl.release = resolve;
+    });
+    const ackStarted = new Promise<void>((resolve) => {
+      ackControl.started = resolve;
+    });
+    binding.ackGate = ackGate;
+    binding.ackStarted = () => ackControl.started();
+
+    input.plugin.emitRegistration("provider-token-one");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    await ackStarted;
+
+    const stampControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("stamp gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const stampGate = new Promise<void>((resolve) => {
+      stampControl.release = resolve;
+    });
+    const stampStarted = new Promise<void>((resolve) => {
+      stampControl.started = resolve;
+    });
+    binding.stampGate = stampGate;
+    binding.stampStarted = () => stampControl.started();
+    input.plugin.emitRegistration("provider-token-two");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toContain("provider-token-two"),
+    );
+    await stampStarted;
+
+    binding.ackGate = null;
+    ackControl.release();
+    await vi.advanceTimersByTimeAsync(0);
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+
+    binding.stampGate = null;
+    stampControl.release();
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+    expect(input.registers).toHaveLength(1);
+    expect(
+      input.registers.some(({ body }) => body.token === "provider-token-two"),
+    ).toBe(false);
+    expect(
+      binding.acknowledgements.some(
+        ({ requestId }) => requestId === "stale-second-request",
+      ),
+    ).toBe(false);
+
+    input.plugin.emitRegistration("provider-token-three");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toContain("provider-token-three"),
+    );
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(input.registers[1].body.token).toBe("provider-token-three");
+    expect(binding.stampCalls.map(({ incarnation }) => incarnation)).toEqual([
+      7, 7, 99,
+    ]);
   });
 
   it("ignores an ack reopen after another login advances the incarnation", async () => {
@@ -1707,6 +2064,96 @@ describe("MobilePushRegistration native binding", () => {
       "info",
     ]);
     expect(binding.mutedSetCalls).not.toContain("user-b");
+  });
+
+  it("does not send an unbound bearer after another login commits while binding settles", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const transitionControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("transition gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const transitionGate = new Promise<void>((resolve) => {
+      transitionControl.release = resolve;
+    });
+    const transitionStarted = new Promise<void>((resolve) => {
+      transitionControl.started = resolve;
+    });
+    binding.transitionGate = transitionGate;
+    binding.transitionStarted = () => transitionControl.started();
+    const input = setup({
+      current: credentials("opaque-bearer-a", "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    input.push.start(input.source, NO_RESUME);
+    await transitionStarted;
+    await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
+
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("pending"),
+    );
+    await input.source.signIn(credentials("opaque-bearer-b", "user-b"));
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+
+    binding.transitionGate = null;
+    transitionControl.release();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+    expect(input.registers).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    expect(input.registers[0].bearer).toBe("opaque-bearer-b");
+    expect(
+      input.registers.some(
+        ({ bearer: sentBearer }) => sentBearer === "opaque-bearer-a",
+      ),
+    ).toBe(false);
+  });
+
+  it("uses localStorage instead of stale native muted state after the login is released", async () => {
+    const cacheKey = "traycer.push.mutedSeverities:user-a";
+    window.localStorage.setItem(cacheKey, JSON.stringify(["info"]));
+    const binding = new FakeBinding([]);
+    binding.muted.set = ["done"];
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "bound-login",
+        token: "provider-token-bound",
+        set: ["done"],
+        binding: ENVELOPE,
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+
+    input.plugin.emitRegistration("provider-token-bound");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    await input.source.signOut();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+
+    window.localStorage.setItem(cacheKey, JSON.stringify(["info"]));
+    await input.source.signIn(credentials("opaque-bearer", "user-a"));
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(3));
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+
+    expect(input.registers[1].bearer).toBe("opaque-bearer");
+    expect(input.registers[1].body.mutedSeverities).toEqual(["info"]);
+    expect(input.registers[1].body.binding).toBeUndefined();
+    expect(binding.stampCalls).toHaveLength(1);
   });
 
   it("does not register after a credential commit when permission is denied", async () => {

@@ -7,10 +7,14 @@ import android.content.Context;
 import android.os.Build;
 import android.os.PersistableBundle;
 import android.security.keystore.KeyGenParameterSpec;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 import android.util.Log;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -78,6 +82,26 @@ final class PushBindingAndroid {
                 throw error;
             }
             Files.move(next, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            syncDirectory();
+        }
+
+        /**
+         * Puts the rename itself on disk. Best effort: some filesystems refuse
+         * a directory sync, and the renamed file is already the whole state.
+         */
+        private void syncDirectory() {
+            Path parent = file.getParent();
+            if (parent == null) return;
+            try {
+                FileDescriptor directory = Os.open(parent.toString(), OsConstants.O_RDONLY, 0);
+                try {
+                    Os.fsync(directory);
+                } finally {
+                    Os.close(directory);
+                }
+            } catch (ErrnoException error) {
+                Log.w(TAG, "push binding directory not synced", error);
+            }
         }
     }
 
