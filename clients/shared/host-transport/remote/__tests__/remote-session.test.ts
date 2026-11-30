@@ -25,11 +25,13 @@ import {
   defineUpgradePath,
   defineVersionedRpcRegistry,
   HOST_RESTARTING_FATAL_CODE,
+  HOST_STOPPING_FATAL_CODE,
   CURRENT_CLIENT_COMPATIBILITY_EPOCH,
   UNARY_CAPABILITY_IDEMPOTENCY_KEY,
   type FatalErrorDetails,
   type VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
+import { CLIENT_CAPABILITY_FINAL_STOP } from "@traycer/protocol/framework/ws-protocol";
 import {
   defineStreamRpcContract,
   defineVersionedStreamRpcRegistry,
@@ -339,6 +341,7 @@ type RecordedEvidenceCall =
       readonly hostId: string;
       readonly sessionId: string;
       readonly transportKind: SelectionTransportKind;
+      readonly hostInstanceId?: string | null;
     }
   | {
       readonly method: "sessionLost";
@@ -351,6 +354,7 @@ type RecordedEvidenceCall =
       readonly hostId: string;
       readonly attemptId: string;
       readonly transportKind: SelectionTransportKind;
+      readonly hostInstanceId?: string;
     }
   | {
       readonly method: "reportDialRefusal";
@@ -384,6 +388,11 @@ type RecordedEvidenceCall =
       readonly hostId: string;
       readonly tombstoneId: string;
       readonly expiresAt: number | null;
+    }
+  | {
+      readonly method: "reportFinalStop";
+      readonly hostId: string;
+      readonly hostInstanceId: string;
     };
 
 /**
@@ -393,17 +402,24 @@ type RecordedEvidenceCall =
  */
 class RecordingEvidence implements TransportEvidenceReporter {
   readonly calls: RecordedEvidenceCall[] = [];
+  private readonly finalStopReported = Promise.withResolvers<void>();
+
+  waitForFinalStop(): Promise<void> {
+    return this.finalStopReported.promise;
+  }
 
   sessionEstablished(
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
+    hostInstanceId: string | null | undefined,
   ): void {
     this.calls.push({
       method: "sessionEstablished",
       hostId,
       sessionId,
       transportKind,
+      ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
     });
   }
 
@@ -424,12 +440,14 @@ class RecordingEvidence implements TransportEvidenceReporter {
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
+    hostInstanceId: string | undefined,
   ): void {
     this.calls.push({
       method: "reportDialSuccess",
       hostId,
       attemptId,
       transportKind,
+      ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
     });
   }
 
@@ -502,6 +520,11 @@ class RecordingEvidence implements TransportEvidenceReporter {
       tombstoneId,
       expiresAt,
     });
+  }
+
+  reportFinalStop(hostId: string, hostInstanceId: string): void {
+    this.calls.push({ method: "reportFinalStop", hostId, hostInstanceId });
+    this.finalStopReported.resolve();
   }
 }
 
@@ -1379,6 +1402,57 @@ describe("RemoteSession terminal close notification", () => {
         expect(closedEvents).toBe(1);
         expect(revalidate).not.toHaveBeenCalled();
         expect(relay.errors).toEqual([]);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+});
+
+describe("RemoteSession final-stop producer evidence", () => {
+  it(
+    "reports the ACK-matched host instance and reconnects without a dial refusal",
+    async () => {
+      const relay = new FakeRelayHost();
+      const hostInstanceId = "00000000-0000-4000-8000-000000000123";
+      relay.openAckHostInstanceId = hostInstanceId;
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const recorder = new RecordingEvidence();
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        evidence: recorder,
+      });
+      try {
+        session.start();
+        await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+        expect(relay.openCapabilities[0]).toContain(
+          CLIENT_CAPABILITY_FINAL_STOP,
+        );
+        expect(
+          recorder.callsNamed("sessionEstablished")[0]?.hostInstanceId,
+        ).toBe(hostInstanceId);
+
+        relay.stallOpens = true;
+        const finalStopReported = recorder.waitForFinalStop();
+        const retryOpen = relay.waitForOpenCount(2);
+        await relay.sendSessionFatal({
+          code: HOST_STOPPING_FATAL_CODE,
+          reason: "The host is shutting down",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: true,
+          finalStop: { hostInstanceId },
+        });
+        await finalStopReported;
+        await retryOpen;
+
+        expect(recorder.callsNamed("reportFinalStop")).toEqual([
+          { method: "reportFinalStop", hostId: "host-1", hostInstanceId },
+        ]);
+        expect(recorder.callsNamed("reportDialRefusal")).toEqual([]);
+        expect(session.isClosed()).toBe(false);
+        expect(session.isReady()).toBe(false);
       } finally {
         session.close();
       }
