@@ -335,20 +335,21 @@ export function reserveEpicSessionBodyCarry(
       remaining = captures.length;
       const adopted = await place(artifactId, seed, captures, {
         ownsCut,
-        adopt() {
+        adopt(publish) {
           if (!ownsCut()) return false;
-          installation.done = registry.releaseHeldArtifactBody(body, successor);
-          if (!installation.done) return false;
-          if (remaining === 0) {
-            retireSources();
-          } else {
-            const pending = pendingByArtifact.get(artifactId) ?? 0;
-            pendingByArtifact.set(artifactId, pending + remaining);
-            // Keep the successor resident between releasing the held source and
-            // rebinding its editor, even if coverage arrives in that interval.
-            leasePendingPlacement(artifactId, "linger");
-          }
-          return true;
+          return registry.releaseHeldArtifactBody(body, successor, () => {
+            installation.done = true;
+            publish();
+            if (!ownsSuccessor()) return;
+            if (remaining === 0) {
+              retireSources();
+            } else {
+              const pending = pendingByArtifact.get(artifactId) ?? 0;
+              pendingByArtifact.set(artifactId, pending + remaining);
+              // Keep the successor resident while its editor rebinds.
+              leasePendingPlacement(artifactId, "linger");
+            }
+          });
         },
       });
       return adopted ? "joined" : "retry";

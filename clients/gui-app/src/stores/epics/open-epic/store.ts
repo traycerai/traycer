@@ -1251,7 +1251,7 @@ export interface OpenEpicBodyCarryPin {
 
 interface HeldBodyCarryAdoption {
   readonly ownsCut: () => boolean;
-  readonly adopt: () => boolean;
+  readonly adopt: (publish: () => void) => boolean;
 }
 
 interface StagedBodyCarries {
@@ -2441,18 +2441,23 @@ export function createOpenEpicStore(
     const resident =
       storeApi?.getState().getArtifactFragment(artifactId)?.doc ?? null;
     function canAdopt(): boolean {
+      const rooms = storeApi?.getState().artifactRooms;
       return (
         sessionEndedReason === null &&
         resident !== null &&
         bodyDocs.isResidentDoc(artifactId, resident) &&
         bodyDocs.docGuid(artifactId) === at.docGuid &&
-        writableCarryGeneration(artifactId, at.docGuid) === at.generation &&
+        rooms?.bodyGenerationByArtifactId?.[artifactId] === at.generation &&
+        rooms.reconnectingByArtifactId?.[artifactId] !== true &&
         !incomingBodyCarries.has(artifactId) &&
         ownsCut()
       );
     }
     if (resident === null || !canAdopt()) return false;
-    if (captures.length === 0) return adopt();
+    if (captures.length === 0) return adopt(() => {});
+    if (writableCarryGeneration(artifactId, at.docGuid) !== at.generation) {
+      return false;
+    }
 
     const candidate = new Y.Doc();
     let staged: StagedBodyCarries;
@@ -2474,7 +2479,7 @@ export function createOpenEpicStore(
       attemptId,
     };
     heldBodyCarryAttempts.set(artifactId, attemptId);
-    let committing = false;
+    const publication = { started: false };
     try {
       const answer = await callOrNullOnTeardown(() =>
         runtime.port.call(
@@ -2493,27 +2498,29 @@ export function createOpenEpicStore(
       if (
         answer?.admitted !== true ||
         heldBodyCarryAttempts.get(artifactId) !== attemptId ||
-        !canAdopt()
+        !canAdopt() ||
+        writableCarryGeneration(artifactId, at.docGuid) !== at.generation
       ) {
         return false;
       }
-      incomingBodyCarries.set(artifactId, {
-        placements: [...captures],
-        byDocGuid: new Map(),
+      return adopt(() => {
+        incomingBodyCarries.set(artifactId, {
+          placements: [...captures],
+          byDocGuid: new Map(),
+        });
+        const start = prepareBodyCarry(artifactId, at.docGuid, resident, {
+          staged,
+          attemptId,
+        });
+        start?.();
+        publication.started = true;
+        if (staged.update !== null)
+          bodyDocs.applyRemote(artifactId, staged.update);
       });
-      const start = prepareBodyCarry(artifactId, at.docGuid, resident, {
-        staged,
-        attemptId,
-      });
-      start?.();
-      committing = true;
-      if (staged.update !== null)
-        bodyDocs.applyRemote(artifactId, staged.update);
-      return adopt();
     } finally {
       if (heldBodyCarryAttempts.get(artifactId) === attemptId)
         heldBodyCarryAttempts.delete(artifactId);
-      if (!committing) {
+      if (!publication.started) {
         // The worker may have reserved this exact attempt before its reply failed.
         void callOrNullOnTeardown(() =>
           runtime.port.call(

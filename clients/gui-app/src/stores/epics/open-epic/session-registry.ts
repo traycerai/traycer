@@ -1734,6 +1734,7 @@ export class OpenEpicSessionRegistry {
   releaseHeldArtifactBody(
     body: HeldArtifactBody,
     successor: OpenEpicStoreHandle,
+    publish: () => void,
   ): boolean {
     const epicId = body.source.epicId;
     return this.sessions.transact(() => {
@@ -1747,8 +1748,14 @@ export class OpenEpicSessionRegistry {
       }
       held.delete(body.artifactId);
       if (held.size === 0) this.heldBodiesByEpic.delete(epicId);
-      body.release();
-      this.sessions.notify();
+      // Publish after removing the exact hold. Synchronous document observers
+      // can replace the session, and then see the authorized successor.
+      try {
+        publish();
+      } finally {
+        body.release();
+        this.sessions.notify();
+      }
       return true;
     });
   }
