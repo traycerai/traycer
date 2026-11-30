@@ -174,8 +174,16 @@ function drawChipsAsTwinsForCopy(event: ClipboardEvent): void {
   if (event.defaultPrevented) return;
   const selection = document.getSelection();
   if (selection === null || selection.isCollapsed) return;
-  selectWholeChips(selection);
-  drawChipsAsTwinsUntilNextFrame();
+  const whole = selectWholeChips(selection);
+  // A copy with no chip in it is left as it is, without redrawing every chip.
+  const scope = elementOf(whole.commonAncestorContainer);
+  if (scope === null) return;
+  const holdsChip =
+    scope.closest(COMPOSER_CHIP_SELECTOR) !== null ||
+    Array.from(scope.querySelectorAll(COMPOSER_CHIP_SELECTOR)).some((chip) =>
+      whole.intersectsNode(chip),
+    );
+  if (holdsChip) drawChipsAsTwinsUntilNextFrame();
 }
 
 /**
