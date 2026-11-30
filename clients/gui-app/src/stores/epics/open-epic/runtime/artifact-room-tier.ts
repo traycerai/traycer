@@ -1906,17 +1906,28 @@ export function createArtifactRoomTier(
   function coverRendererCuts(
     docKey: string,
     entry: ArtifactRoomReplicaEntry,
-    acknowledged: Uint8Array | undefined,
+    authorityUpdate: Uint8Array,
+    deltaSeedHostVector: string | null,
   ): void {
     if (entry.rendererCutCoverage.size === 0 || entry.coveredDoc === null)
       return;
     const covered = Y.snapshot(entry.coveredDoc);
-    const batch =
-      acknowledged === undefined ? null : readBodyBatchProof(acknowledged);
+    const batch = readBodyBatchProof(authorityUpdate);
+    // A seed delta may omit structs the client offered. The fresh host vector
+    // proves those clocks and the delta itself supplies the delete ranges.
+    const deltaSeed =
+      deltaSeedHostVector === null
+        ? null
+        : Y.createSnapshot(
+            batch.deletes,
+            Y.decodeStateVector(decodeBase64(deltaSeedHostVector)),
+          );
     publishCoveredRendererCuts(docKey, entry, ({ proof }) =>
       proof.kind === "ordinary"
         ? snapshotContainsBodyProof(covered, proof.offered) &&
-          (batch === null || bodyBatchContainsProof(batch, proof.offered))
+          (deltaSeed === null
+            ? bodyBatchContainsProof(batch, proof.offered)
+            : snapshotContainsBodyProof(deltaSeed, proof.offered))
         : hasReplayCoverage(covered, proof.coverage),
     );
   }
@@ -3030,7 +3041,12 @@ export function createArtifactRoomTier(
       const entry = getOrCreateReplica(artifactRoomId);
       applyAuthorityUpdate(artifactRoomId, entry, snapshotBytes);
       coverAcknowledgedReplays(artifactRoomId, entry);
-      coverRendererCuts(artifactRoomId, entry, undefined);
+      coverRendererCuts(
+        artifactRoomId,
+        entry,
+        snapshotBytes,
+        seed === "delta-against-offer" ? hostStateVectorBase64 : null,
+      );
       if (hostStateVectorBase64 !== null) {
         entry.latestHostStateVectorBase64 = hostStateVectorBase64;
       }
@@ -3148,7 +3164,7 @@ export function createArtifactRoomTier(
         entry.inFlightUpdate = null;
         coverAcknowledgedCarries(entry);
         coverAcknowledgedReplays(artifactRoomId, entry);
-        coverRendererCuts(artifactRoomId, entry, batch);
+        coverRendererCuts(artifactRoomId, entry, batch, null);
       }
       entry.latestHostStateVectorBase64 = coverageStateVectorBase64;
       if (

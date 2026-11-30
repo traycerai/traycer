@@ -1614,6 +1614,91 @@ describe("outbound body updates — the transport's ANSWER decides whether bytes
 });
 
 describe("atomic named body admission", () => {
+  it.each(["insert", "delete"] as const)(
+    "requires current seed evidence to cover a reflected %s",
+    (kind) => {
+      const covered = vi.fn();
+      const tier = createArtifactRoomTier({
+        environment: createFakeEnvironment(),
+        session: createFakeSession(),
+        send: () => ({ kind: "sent" }),
+        onDivergenceChanged: () => undefined,
+        onBodyCutCoverage: covered,
+        isDisposed: () => false,
+        budget: null,
+      });
+      trackTierDisposal(tier);
+      const room = "room-authority-reseed";
+      const docGuid = "same-guid";
+      const seed = makeSnapshotBytes("original body");
+      const staleSnapshot = {
+        artifactRoomId: room,
+        snapshotBytes: seed.bytes,
+        hostStateVectorBase64: seed.hostStateVectorBase64,
+        seed: "full",
+        docGuid,
+      } as const;
+      tier.acquireSync(room);
+      tier.applySnapshot(staleSnapshot);
+      const attachment = tier.statedAttachment(room);
+      if (attachment === null) throw new Error("Expected an attachment");
+
+      const editor = new Y.Doc();
+      try {
+        Y.applyUpdate(editor, seed.bytes);
+        const beforeEdit = Y.encodeStateVector(editor);
+        const text = editor.getText("body");
+        if (kind === "delete") text.delete(0, "original ".length);
+        else text.insert(text.length, " appended");
+        const update = Y.encodeStateAsUpdate(editor, beforeEdit);
+        expect(
+          tier.admitLocalEdit(room, {
+            attachment,
+            binding: "original-binding",
+            docGuid,
+            localSequence: 1,
+            update,
+          }),
+        ).toBe("worker-owned");
+        tier.applyUpdate(room, update, null, docGuid);
+        expect(covered).not.toHaveBeenCalled();
+
+        tier.applySnapshot(staleSnapshot);
+        expect(covered).not.toHaveBeenCalled();
+
+        const hostVector = encodeDocStateVectorBase64(editor);
+        const delta = Y.encodeStateAsUpdate(
+          editor,
+          Y.encodeStateVector(editor),
+        );
+        expect(Y.decodeUpdate(delta).structs).toEqual([]);
+        if (kind === "delete") {
+          expect(hostVector).toBe(seed.hostStateVectorBase64);
+          // Same vector without the delete set cannot settle the operation.
+          tier.applySnapshot({
+            ...staleSnapshot,
+            seed: "delta-against-offer",
+            snapshotBytes: Uint8Array.of(0, 0),
+          });
+          expect(covered).not.toHaveBeenCalled();
+        }
+        tier.applySnapshot({
+          ...staleSnapshot,
+          seed: "delta-against-offer",
+          snapshotBytes: delta,
+          hostStateVectorBase64: hostVector,
+        });
+        expect(covered).toHaveBeenCalledExactlyOnceWith({
+          docKey: room,
+          binding: "original-binding",
+          sequences: [1],
+        });
+      } finally {
+        editor.destroy();
+      }
+    },
+  );
+
   it("retains one exact read-only basis until the replay batch is covered", () => {
     const { tier, sent } = createHarness();
     trackTierDisposal(tier);
