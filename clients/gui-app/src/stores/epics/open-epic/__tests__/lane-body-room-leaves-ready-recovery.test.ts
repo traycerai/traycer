@@ -217,6 +217,8 @@ interface HeldBodyMaterialize {
   runWorker(): Promise<BodyMaterializeResponse>;
   /** Deliver the materialize reply to the renderer-side attempt. */
   deliver(): Promise<BodyMaterializeResponse>;
+  /** Replace only the bytes delivered to the renderer after B has answered. */
+  deliverWithUpdate(update: Uint8Array): Promise<BodyMaterializeResponse>;
 }
 
 function bodyAck(docGuid: string, authorityEpoch: string, authority: Y.Doc) {
@@ -244,6 +246,23 @@ function bodyDocument(content: string): Y.Doc {
   paragraph.insert(0, [new Y.XmlText(content)]);
   doc.getXmlFragment(artifactBodyFragmentName(ARTIFACT)).insert(0, [paragraph]);
   return doc;
+}
+
+function appendUnsupportedXmlElement(
+  base: Y.Doc,
+  update: Uint8Array,
+): { readonly update: Uint8Array; readonly bodyJson: string } {
+  const candidate = new Y.Doc();
+  Y.applyUpdate(candidate, Y.encodeStateAsUpdate(base));
+  Y.applyUpdate(candidate, update);
+  const body = candidate.getXmlFragment(artifactBodyFragmentName(ARTIFACT));
+  body.insert(body.length, [new Y.XmlElement("unsupported")]);
+  const result = {
+    update: Y.encodeStateAsUpdate(candidate),
+    bodyJson: JSON.stringify(body.toJSON()),
+  };
+  candidate.destroy();
+  return result;
 }
 
 function appendText(fragment: Y.XmlFragment, suffix: string): void {
@@ -402,19 +421,26 @@ function createRecoveryRig(): RecoveryRig {
         );
         return workerResponse;
       };
+      const deliverResponse = (
+        response: BodyMaterializeResponse,
+      ): BodyMaterializeResponse => {
+        if (settleForRenderer === null) {
+          throw new Error("materialize renderer response was already settled");
+        }
+        settleForRenderer(response);
+        settleForRenderer = null;
+        return response;
+      };
       const held: HeldBodyMaterialize = {
         request: materializeRequest,
         runWorker,
         async deliver(): Promise<BodyMaterializeResponse> {
-          const response = await runWorker();
-          if (settleForRenderer === null) {
-            throw new Error(
-              "materialize renderer response was already settled",
-            );
-          }
-          settleForRenderer(response);
-          settleForRenderer = null;
-          return response;
+          return deliverResponse(await runWorker());
+        },
+        async deliverWithUpdate(
+          update: Uint8Array,
+        ): Promise<BodyMaterializeResponse> {
+          return deliverResponse({ ...(await runWorker()), update });
         },
       };
       resolveHeldMaterialize?.(held);
@@ -1680,6 +1706,100 @@ describe("a body whose room leaves ready while a lease is still held", () => {
 
     expect(rig.subscriptionIsOpen()).toBe(false);
     expect(rig.closeCount()).toBe(1);
+  });
+
+  it("refuses repairing same-GUID bytes while the worker owes an admitted edit", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    const authority = await rig.seed("base");
+    const oldFragment = residentFragment(rig);
+    const oldDoc = oldFragment.doc;
+    if (oldDoc === null) throw new Error("expected the old body document");
+
+    const updateReady = rig.holdNextBodyUpdate();
+    const edit = editBody(rig, " worker-owned");
+    const update = await updateReady;
+    const admission = await update.runWorker();
+    expectAdmission(admission, "worker-owned");
+    expect(admission).toHaveProperty("admission.dirtyRevision");
+    await update.deliver();
+    await edit;
+    await rig.handle.flush();
+    await rig.handle.flush();
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    expect(rig.writes()).toHaveLength(1);
+
+    await rig.disconnect();
+    await rig.recoverRecords(RESTARTED_EPOCH, "authorityEpochChanged");
+    await rig.recoverBodyTransport();
+
+    const materializeReady = rig.holdNextBodyMaterialize();
+    const targetSeed = rig.reseed(authority, DOC_GUID, RESTARTED_EPOCH);
+    const materialize = await materializeReady;
+    const actualResponse = await materialize.runWorker();
+    expect(actualResponse).toHaveProperty("workerOwesBodyWork", true);
+    expect(actualResponse.replay).toBeUndefined();
+    expect(actualResponse.sources ?? []).toEqual([]);
+    expect(actualResponse.docGuid).toBe(DOC_GUID);
+    if (actualResponse.update === null) {
+      throw new Error("expected worker materialize bytes");
+    }
+    const repairingCandidate = appendUnsupportedXmlElement(
+      authority,
+      actualResponse.update,
+    );
+    expect(repairingCandidate.bodyJson).toContain("worker-owned");
+    expect(repairingCandidate.bodyJson).toContain("unsupported");
+
+    const writesBeforeRefusal = rig.writes().length;
+    await materialize.deliverWithUpdate(repairingCandidate.update);
+    await targetSeed;
+
+    expect(rig.handle.store.getState().getArtifactFragment(ARTIFACT)).toBe(
+      oldFragment,
+    );
+    expect(bodyText(oldDoc)).toContain("worker-owned");
+    expect(bodyText(oldDoc)).not.toContain("unsupported");
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    expect(rig.writes()).toHaveLength(writesBeforeRefusal);
+    tile.release();
+
+    const cleanRig = rigUnderTest();
+    await cleanRig.announceEpoch();
+    const cleanTile = await cleanRig.mountTile();
+    await cleanRig.reseedFresh(authority);
+    const cleanOldFragment = residentFragment(cleanRig);
+    const cleanOldDoc = cleanOldFragment.doc;
+    if (cleanOldDoc === null)
+      throw new Error("expected the clean body's original document");
+    const cleanBodyBefore = bodyText(cleanOldDoc);
+    expect(cleanRig.handle.store.getState().isDirty).toBe(false);
+    expect(cleanRig.writes()).toHaveLength(0);
+    await cleanRig.disconnect();
+    await cleanRig.recoverRecords(RESTARTED_EPOCH, "authorityEpochChanged");
+    await cleanRig.recoverBodyTransport();
+
+    const cleanMaterializeReady = cleanRig.holdNextBodyMaterialize();
+    const cleanSeed = cleanRig.reseed(authority, DOC_GUID, RESTARTED_EPOCH);
+    const cleanMaterialize = await cleanMaterializeReady;
+    const cleanResponse = await cleanMaterialize.runWorker();
+    expect(cleanResponse.workerOwesBodyWork).toBeUndefined();
+    expect(cleanResponse.replay).toBeUndefined();
+    expect(cleanResponse.sources ?? []).toEqual([]);
+    await cleanMaterialize.deliverWithUpdate(repairingCandidate.update);
+    await cleanSeed;
+
+    const cleanInstalled = residentFragment(cleanRig);
+    const cleanInstalledDoc = cleanInstalled.doc;
+    if (cleanInstalledDoc === null)
+      throw new Error("expected the clean body to remain resident");
+    expect(bodyText(cleanInstalledDoc)).not.toBe(cleanBodyBefore);
+    expect(bodyText(cleanInstalledDoc)).toBe(repairingCandidate.bodyJson);
+    expect(cleanInstalled.toJSON()).toContain("unsupported");
+    expect(cleanRig.handle.store.getState().isDirty).toBe(false);
+    expect(cleanRig.writes()).toHaveLength(0);
+    cleanTile.release();
   });
 
   it("a last release must not drop the worker's demand while another acquire is still resolving it", async () => {
