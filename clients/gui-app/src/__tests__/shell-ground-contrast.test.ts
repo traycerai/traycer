@@ -109,3 +109,46 @@ describe("--shell-ground", () => {
     expect(Math.abs(canvas.l - DARK_OFFSET)).toBeCloseTo(DARK_OFFSET, 5);
   });
 });
+
+/**
+ * Inside a task `.task-ground-scope` lifts the canvas to another token, the
+ * task's ground, and the task list beside the task stands on the shell ground.
+ * The list has to read as the darker of the two in every preset, light and
+ * dark: lighter, or level, and the task loses its edge against the list.
+ */
+const TASK_GROUND =
+  /\.task-ground-scope\s*\{\s*--canvas:\s*var\((--[\w-]+)\);\s*\}/.exec(css);
+if (TASK_GROUND === null) {
+  throw new Error(".task-ground-scope: not the expected `--canvas` remap");
+}
+const TASK_GROUND_TOKEN = TASK_GROUND[1];
+
+// Floors below the weakest measured step per mode (amoled/dark ΔL ~0.0378,
+// tokyo-night/light ΔL ~0.0399).
+const MIN_TASK_STEP_L: Record<ResolvedThemeMode, number> = {
+  light: 0.035,
+  dark: 0.03,
+};
+
+describe("the task list beside a task", () => {
+  it.each(["light", "dark"] as const)(
+    "stands on a darker ground than the task's in every preset, mode=%s",
+    (mode) => {
+      const offset = mode === "light" ? LIGHT_OFFSET : DARK_OFFSET;
+      const violations: string[] = [];
+      for (const preset of themePresets()) {
+        const tokens = resolveThemeTokens(preset, mode);
+        const groundL = Math.abs(
+          parseOklch(themeToken(tokens, "--canvas")).l - offset,
+        );
+        const taskL = parseOklch(themeToken(tokens, TASK_GROUND_TOKEN)).l;
+        if (taskL - groundL < MIN_TASK_STEP_L[mode]) {
+          violations.push(
+            `${preset}: task ground L ${taskL.toFixed(4)}, list ${groundL.toFixed(4)} (step floor ${MIN_TASK_STEP_L[mode]})`,
+          );
+        }
+      }
+      expect(violations).toEqual([]);
+    },
+  );
+});

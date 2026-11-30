@@ -354,8 +354,9 @@
    pseudo-elements are the concave corners that flare out along the
    surface's edge. One mechanism for both placements.
 
-   The fill is the pane's: `data-join-pane` names it (a panel in the
-   sidebar's fill, a surface's own ground, or the canvas, the default). `surface-join-pane.ts` says which one each
+   The fill is the pane's: `data-join-pane` names it (a task's ground, a
+   panel in the sidebar's fill, a surface's own ground, or the canvas, the
+   default). `surface-join-pane.ts` says which one each
    kind of surface shows its tab.
 
    Arc geometry: absolute offsets resolve against the bridge's padding box.
@@ -378,6 +379,13 @@
   [data-sheet-joined][data-join-pane="panel"],
   [data-sheet-join-bridge][data-join-pane="panel"] {
     --join-fill: var(--sidebar);
+  }
+
+  /* The join sits outside the task, so it names the card tone the task's
+     ground resolves to (`.task-ground-scope`). */
+  [data-sheet-joined][data-join-pane="task"],
+  [data-sheet-join-bridge][data-join-pane="task"] {
+    --join-fill: var(--card);
   }
 
   [data-sheet-joined][data-join-pane="surface"],
@@ -892,6 +900,17 @@
     --border: var(--canvas-border);
   }
 
+  /*
+   * Inside a task the ground is the card tone, so the task list beside it,
+   * which sits on the shell ground, reads as the darker surface in every
+   * palette. Set on a task's surface and on the chat tiles hosted over it.
+   * A surface whose colour is resolved outside the cascade from the
+   * document's canvas (the terminal's grid) restores `--app-canvas`.
+   */
+  .task-ground-scope {
+    --canvas: var(--card);
+  }
+
   h1,
   h2,
   h3,
@@ -1267,6 +1286,7 @@ html[data-chips-as-twins]
     monospace;
 
   --app-background: var(--background);
+  --app-canvas: var(--canvas);
   /* Reflect at black so AMOLED also has a distinct ground. */
   --shell-ground: light-dark(
     oklch(from var(--canvas) max(calc(l - 0.08), calc(0.08 - l)) c h),

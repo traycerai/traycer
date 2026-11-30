@@ -849,21 +849,21 @@ function seedTwoEpicTabs(): { readonly alpha: TabRef; readonly beta: TabRef } {
 }
 
 // The pane an active tab joins is the ground its own surface paints along
-// the top edge (`surfaceJoinPane`): a task, a draft and Settings paint
-// `--background`, so their tab takes it; History paints nothing and shows
-// the sheet's canvas. The bridge under the tab paints that same fill onto
+// the top edge (`surfaceJoinPane`): a task paints its ground, a draft and
+// Settings paint `--background`, so their tab takes it; History paints
+// nothing and shows the sheet's canvas. The bridge under the tab paints that same fill onto
 // the sheet, so it must name the box's pane - a canvas bridge under a
 // background tab (or the reverse) would be the two-colour seam this fixes.
 interface ActiveTabCase {
   readonly kind: string;
-  readonly pane: "surface" | "canvas";
+  readonly pane: "task" | "surface" | "canvas";
   /** Opens the tab the way the app does and says where to land and what to click. */
   readonly open: () => { readonly path: string; readonly testId: string };
 }
 const ACTIVE_TAB_CASES: ReadonlyArray<ActiveTabCase> = [
   {
     kind: "epic",
-    pane: "surface",
+    pane: "task",
     open: () => {
       seedTwoEpicTabs();
       return { path: "/epics/e-a/e-a", testId: "tab-epic-e-a" };
@@ -897,12 +897,13 @@ const ACTIVE_TAB_CASES: ReadonlyArray<ActiveTabCase> = [
 ];
 
 // A split pair joins as one box, in the pane its members paint
-// (`splitPairJoinPane`): `--background` when a member that holds a tab paints
-// it, the canvas otherwise. An empty slot paints neither, so History beside
+// (`splitPairJoinPane`): a task's ground when a member is a task,
+// `--background` when a member that holds a tab paints it, the canvas
+// otherwise. An empty slot paints neither, so History beside
 // one is the pair that keeps History's canvas.
 interface ActiveSplitCase {
   readonly pair: string;
-  readonly pane: "surface" | "canvas";
+  readonly pane: "task" | "surface" | "canvas";
   readonly left: SplitSide;
   readonly right: SplitSide;
   /** The route the focused (left) side backs. */
@@ -911,21 +912,21 @@ interface ActiveSplitCase {
 const ACTIVE_SPLIT_CASES: ReadonlyArray<ActiveSplitCase> = [
   {
     pair: "two tasks",
-    pane: "surface",
+    pane: "task",
     left: { kind: "tab", ref: { kind: "epic", id: EPIC_A.id } },
     right: { kind: "tab", ref: { kind: "epic", id: EPIC_B.id } },
     path: "/epics/e-a/e-a",
   },
   {
     pair: "a task and an empty slot",
-    pane: "surface",
+    pane: "task",
     left: { kind: "tab", ref: { kind: "epic", id: EPIC_A.id } },
     right: { kind: "empty" },
     path: "/epics/e-a/e-a",
   },
   {
     pair: "History and a task",
-    pane: "surface",
+    pane: "task",
     left: { kind: "tab", ref: { kind: "history", id: "history" } },
     right: { kind: "tab", ref: { kind: "epic", id: EPIC_A.id } },
     path: "/epics",

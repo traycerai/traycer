@@ -1212,9 +1212,12 @@ function TabItemBody(
             className={cn(
               "group relative flex shrink-0 cursor-pointer items-center gap-1.5 border-r border-canvas-border/70 px-3 pt-px text-ui-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               "transition-[background-color,color] duration-300 ease-spring",
-              "hover:bg-card/60 active:scale-97",
-              isActive && "bg-(--app-background) text-canvas-foreground",
-              !isActive && "text-muted-foreground hover:text-foreground/90",
+              "active:scale-97",
+              // Foreground alphas, as the task list's rows: a task's ground is
+              // the card tone, which a token fill can equal in a palette.
+              isActive && "bg-foreground/8 text-canvas-foreground",
+              !isActive &&
+                "text-muted-foreground hover:bg-foreground/5 hover:text-foreground/90",
             )}
           >
             <TabStripDropIndicator visible={showDropIndicatorBefore} />

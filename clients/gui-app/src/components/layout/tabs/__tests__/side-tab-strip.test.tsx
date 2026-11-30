@@ -479,8 +479,8 @@ async function renderStrip(
 }
 
 /**
- * The shipped layout with the sidebar open in a new tab - the join cases read
- * which pane a tab meets, and an open panel is one of the answers -
+ * The shipped layout with the sidebar open in a new tab - the join cases hold
+ * a task's pane with its panel open as well as collapsed -
  * and the strip in Tabs only, the view the row and group cases are written
  * about; `setSideStripView` picks the one listing the agents.
  */
@@ -3603,37 +3603,43 @@ describe("<SideTabStrip />", () => {
         });
       });
 
-      it("meets the sidebar panel when the panel is on the strip's own edge, and the canvas once that panel collapses", async () => {
-        setSidebarSide("left");
-        openSplitPair("left");
-        await renderStrip("/elsewhere", LEFT_STRIP);
+      it.each(["left", "right"] as const)(
+        "meets the task's ground with its panel on the %s, open or collapsed",
+        async (side) => {
+          setSidebarSide(side);
+          openSplitPair("left");
+          await renderStrip("/elsewhere", LEFT_STRIP);
 
-        expect(pairPane()).toBe("panel");
-        collapse("e-alpha");
-        expect(pairPane()).toBe("canvas");
-      });
+          expect(pairPane()).toBe("task");
+          collapse("e-alpha");
+          expect(pairPane()).toBe("task");
+        },
+      );
 
-      it("meets the canvas when the sidebar is on the far edge", async () => {
-        setSidebarSide("right");
-        openSplitPair("left");
-        await renderStrip("/elsewhere", LEFT_STRIP);
+      // Beside an empty slot the two edges meet different panes, so the strip
+      // has to read its own edge's member: the slot chooser paints none.
+      it.each([
+        { edge: "left", pane: "task" },
+        { edge: "right", pane: "canvas" },
+      ] as const)(
+        "reads the member on its own edge: beside an empty right slot, the $edge strip meets the $pane pane",
+        async ({ edge, pane }) => {
+          openSplitPair("left");
+          act(() => {
+            useTabsStore.setState((state) => ({
+              items: state.items.map((item) =>
+                item.kind === "split"
+                  ? { ...item, right: { kind: "empty" } }
+                  : item,
+              ),
+              stripOrder: [{ kind: "epic", id: "e-alpha" }],
+            }));
+          });
+          await renderStrip("/elsewhere", { ...LEFT_STRIP, edge });
 
-        expect(pairPane()).toBe("canvas");
-        collapse("e-alpha");
-        expect(pairPane()).toBe("canvas");
-      });
-
-      it("reads the member on the RIGHT strip's edge, not the left one, whichever half is focused", async () => {
-        setSidebarSide("right");
-        openSplitPair("left");
-        await renderStrip("/elsewhere", { ...LEFT_STRIP, edge: "right" });
-
-        // The left member's panel state must not move a pair on the right edge.
-        collapse("e-alpha");
-        expect(pairPane()).toBe("panel");
-        collapse("e-beta");
-        expect(pairPane()).toBe("canvas");
-      });
+          expect(pairPane()).toBe(pane);
+        },
+      );
     });
   });
 
