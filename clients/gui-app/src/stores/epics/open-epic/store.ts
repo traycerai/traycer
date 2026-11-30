@@ -2659,6 +2659,11 @@ export function createOpenEpicStore(
         ? null
         : { docGuid, attachment };
     },
+    isRoomUnavailable: (key) => {
+      const availability =
+        storeApi?.getState().artifactRooms.stateByArtifactId[key];
+      return availability !== undefined && availability !== "ready";
+    },
     beforeMaterialize: () => bodyCarryBarrier,
     materialize: ({
       key: artifactId,

@@ -100,6 +100,7 @@ interface Options {
   readonly maxHotDocs: number;
   readonly beforeMaterialize: () => Promise<void> | null;
   readonly readProof: (key: string) => BodyProof | null;
+  readonly isRoomUnavailable: (key: string) => boolean;
   readonly materialize: (input: {
     readonly key: string;
     readonly binding: WriteBinding;
@@ -599,6 +600,14 @@ export function createNamedBodyObligations(options: Options) {
 
   function advance(room: Room, proof: BodyProof | null): void {
     const previous = room.desired;
+    // A transport reset can withdraw the attachment before the room is
+    // declared unavailable. Keep the displayed editor observing local edits.
+    if (
+      proof === null &&
+      options.isRoomUnavailable(room.key) &&
+      !hasOwedWork(room)
+    )
+      dropDisplay(room);
     if (sameProof(previous, proof)) return;
     room.desired = proof;
     room.cursor += 1;
@@ -609,7 +618,6 @@ export function createNamedBodyObligations(options: Options) {
       drive(room);
       return;
     }
-    if (!hasOwedWork(room)) dropDisplay(room);
     if (room.holders.size === 0) afterLastHolder(room, "immediate");
   }
 
