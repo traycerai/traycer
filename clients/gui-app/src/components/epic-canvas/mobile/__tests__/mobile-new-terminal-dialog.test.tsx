@@ -1,11 +1,12 @@
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -100,18 +101,37 @@ vi.mock(
     useSandboxStaging: () => null,
   }),
 );
-vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
-  useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
-}));
+vi.mock(
+  "@/components/composer/use-staged-sandbox-send",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/composer/use-staged-sandbox-send")
+    >()),
+    useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+  }),
+);
 // No sandbox is staged here, so the picker names no sandbox host to read.
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: (hostId: string | null) =>
-    hostId === sandboxHost.id ? { hostId } : null,
+    hostId === sandboxHost.id || hostId === "host-new" ? { hostId } : null,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
-    hostId === sandboxHost.id ? sandboxHost.id : null,
+    hostId === sandboxHost.id || hostId === "host-new" ? hostId : null,
 }));
+vi.mock("@/lib/host/transport-key", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/host/transport-key")>();
+  return {
+    ...actual,
+    dialableHostEndpoint: (
+      entry: Parameters<typeof actual.dialableHostEndpoint>[0],
+    ) =>
+      entry?.hostId === "host-new"
+        ? "staged-sandbox-endpoint"
+        : actual.dialableHostEndpoint(entry),
+  };
+});
 
 vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useHostReachability: () => ({
@@ -148,7 +168,20 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-1",
 }));
 
-vi.mock("@/lib/host", () => ({
+vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/host/use-effective-host-id")>();
+  return {
+    ...actual,
+    useEffectiveHostId: () => {
+      const hostId = actual.useEffectiveHostId();
+      return hostOptionsInputs.bindToAuthority ? hostId : "host-1";
+    },
+  };
+});
+
+vi.mock("@/lib/host", async () => ({
+  ...(await vi.importActual<typeof import("@/lib/host")>("@/lib/host")),
   useHostBinding: () => ({
     auth: null,
     directory: {
@@ -161,13 +194,10 @@ vi.mock("@/lib/host", () => ({
 
 import { MobileNewTerminalDialog } from "../mobile-new-terminal-dialog";
 import { SwitcherNewTerminalRow } from "../switcher-create-actions";
+import { NewTerminalStagedHandoff } from "@/components/epic-canvas/sidebar/new-terminal-staged-handoff";
 import { notifyStagedTerminalLaunch } from "@/components/epic-canvas/sidebar/new-terminal-staged-launch";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import {
-  tabSurfaceKey,
-  useSurfaceHostSelectionStore,
-} from "@/stores/host/surface-host-selection-store";
 import { hasTerminalPendingCreate } from "@/lib/terminals/pending-create-identity";
 import { paneTabRefs } from "@/stores/epics/canvas/actions";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
@@ -183,6 +213,23 @@ import {
 } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  tabSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
+import {
+  readStagedSandbox,
+  useStagedSandboxStore,
+} from "@/stores/composer/staged-sandbox-store";
+import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
+import { sandboxMutationKeys } from "@/lib/query-keys";
+import {
+  created,
+  harness as stagedSandboxHarness,
+  listOf,
+  PERSONAL_NEW,
+  row,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 
 const SEARCH_PLACEHOLDER = "Search repo, branch, or path…";
 
@@ -321,6 +368,43 @@ function renderNewTerminalRowForLaunch(): {
   return { tabId, onClose };
 }
 
+function DismissibleDialog(props: {
+  readonly tabId: string;
+  readonly onOpenChange: Mock<(open: boolean) => void>;
+  readonly onLaunched: (() => void) | null;
+}): ReactNode {
+  const [open, setOpen] = useState(true);
+  return (
+    <MobileNewTerminalDialog
+      epicId="epic-1"
+      tabId={props.tabId}
+      open={open}
+      onOpenChange={(nextOpen) => {
+        props.onOpenChange(nextOpen);
+        setOpen(nextOpen);
+      }}
+      onLaunched={props.onLaunched}
+    />
+  );
+}
+
+function renderDialogForDismissal(onLaunched: (() => void) | null): {
+  readonly tabId: string;
+  readonly onOpenChange: Mock<(open: boolean) => void>;
+} {
+  const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+  const onOpenChange = vi.fn();
+  render(
+    <DismissibleDialog
+      tabId={tabId}
+      onOpenChange={onOpenChange}
+      onLaunched={onLaunched}
+    />,
+    { wrapper: TestProviders },
+  );
+  return { tabId, onOpenChange };
+}
+
 function tabTiles(tabId: string): ReadonlyArray<EpicCanvasTileRef> {
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   if (canvas === undefined) return [];
@@ -372,6 +456,7 @@ describe("<MobileNewTerminalDialog />", () => {
     hostOptionsInputs.bindToAuthority = false;
     sandboxWake.pick.mockReset();
     useSelectionAuthorityStore.getState().reset();
+    useStagedSandboxStore.setState({ bySurface: {} });
     useSurfaceHostSelectionStore.getState().resetForTests();
   });
 
@@ -380,6 +465,7 @@ describe("<MobileNewTerminalDialog />", () => {
     cleanup();
     resetEpicTerminalDurableCreatesForTests();
     useSelectionAuthorityStore.getState().reset();
+    useStagedSandboxStore.setState({ bySurface: {} });
     useSurfaceHostSelectionStore.getState().resetForTests();
   });
 
@@ -403,6 +489,76 @@ describe("<MobileNewTerminalDialog />", () => {
     notifyStagedTerminalLaunch("tab-1");
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(onLaunched).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops a known create on explicit dialog dismissal and never launches it later", async () => {
+    const onLaunched = vi.fn();
+    const { tabId, onOpenChange } = renderDialogForDismissal(onLaunched);
+    const surfaceKey = tabSurfaceKey("new-terminal", tabId);
+    const settingsRequested = Promise.withResolvers<void>();
+    const settingsAnswer = Promise.withResolvers<"unsupported">();
+    onTestFinished(() => settingsAnswer.resolve("unsupported"));
+    const { auth, deps } = stagedSandboxHarness(
+      {
+        lists: [listOf(row({ state: "awake", guestConfigured: true }))],
+      },
+      true,
+      Date.now(),
+    );
+    const stop = vi.spyOn(auth, "runSandboxVerb");
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    useStagedSandboxStore.getState().report(surfaceKey, { sendTaken: true });
+    const running = runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      {
+        ...deps,
+        readSettings: () => {
+          settingsRequested.resolve();
+          return settingsAnswer.promise;
+        },
+      },
+    );
+    await settingsRequested.promise;
+    expect(readStagedSandbox(surfaceKey)?.createdSandboxId).toBe(
+      created.accepted.sandboxId,
+    );
+    render(<NewTerminalStagedHandoff epicId="epic-1" tabId={tabId} />, {
+      wrapper: TestProviders,
+    });
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    await vi.waitFor(() => {
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(
+        screen.queryByTestId("mobile-epic-new-terminal-dialog"),
+      ).toBeNull();
+      const mutation = deps.queryClient.getMutationCache().find({
+        mutationKey: sandboxMutationKeys.releaseStop(
+          created.accepted.sandboxId,
+        ),
+      });
+      expect(mutation?.state.status).toBe("success");
+    });
+    expect(stop).toHaveBeenCalledExactlyOnceWith(
+      created.accepted.sandboxId,
+      "stop",
+      null,
+      expect.any(Number),
+    );
+
+    await act(async () => {
+      settingsAnswer.resolve("unsupported");
+      await running;
+    });
+
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    expect(onLaunched).not.toHaveBeenCalled();
+    expect(tabTiles(tabId).filter((tile) => tile.type === "terminal")).toEqual(
+      [],
+    );
   });
 
   it("caps its height and pins Launch outside the scrolled region", () => {

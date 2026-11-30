@@ -9,6 +9,7 @@ import { applyInterviewHostDocument } from "@/stores/composer/interview-draft-st
 import { readInterviewDraftSnapshot } from "@/stores/composer/interview-draft-store";
 import type { DraftDocument } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 const HASH = "ab".repeat(32);
 
@@ -44,7 +45,6 @@ describe("interview answers across the host round-trip", () => {
       draft: {
         draftId: "draft-rt",
         hostRevision: 0,
-        targetEpicId: "epic-1",
         lastTouchedAt: 7,
         generation: 1,
         syncedGeneration: 0,
@@ -101,7 +101,10 @@ describe("interview answers across the host round-trip", () => {
       },
     };
     applyInterviewHostDocument(document);
-    const restored = readInterviewDraftSnapshot("chat-rt", "block-rt");
+    const restored = readInterviewDraftSnapshot(
+      epic1Chat("chat-rt"),
+      "block-rt",
+    );
     expect(restored?.answers[0]).toEqual({
       questionIdentity: "q-1",
       selected: ["Beta"],

@@ -17,6 +17,7 @@ import {
 } from "@/lib/chat/chat-dock-sections";
 import { CHAT_DOCK_FAILURE_PULSE_PREFIX } from "@/components/chat/chat-dock-compact-chip";
 import {
+  chatDockKey,
   useChatDockOpenSection,
   useChatDockOpenStore,
 } from "@/stores/chats/chat-dock-open-store";
@@ -51,6 +52,7 @@ export interface ChatDockChrome {
 
 interface ChatDockChromeInput {
   readonly snapshotLoaded: boolean;
+  readonly epicId: string;
   readonly chatId: string;
   readonly restore: ChatRestoreContextValue;
   readonly selfAgent: AgentRow | null;
@@ -138,17 +140,17 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   // same-pane chat switch is a full remount, and losing the open panel to one
   // is not what "I opened Files changed in this conversation" means. Nothing
   // ever opens on its own - a chat with no entry has no panel attached.
-  const storedOpenSection = useChatDockOpenSection(input.chatId);
+  const chatKey = chatDockKey(input.epicId, input.chatId);
+  const storedOpenSection = useChatDockOpenSection(chatKey);
   const toggleOpenSection = useChatDockOpenStore(
     (state) => state.toggleSection,
   );
   const closeOpenSection = useChatDockOpenStore((state) => state.closeSection);
-  const chatId = input.chatId;
   const onToggle = useCallback(
     (section: ChatDockSection) => {
-      toggleOpenSection(chatId, section);
+      toggleOpenSection(chatKey, section);
     },
-    [toggleOpenSection, chatId],
+    [toggleOpenSection, chatKey],
   );
   // One id per dock, for the open pill's `aria-controls` and the panel it
   // names. `useId` because two chat tiles can be on screen at once.
@@ -316,13 +318,13 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     if (storedOpenSection === null) return;
     if (!input.snapshotLoaded) return;
     if (openSectionPillPresent) return;
-    closeOpenSection(chatId);
+    closeOpenSection(chatKey);
   }, [
     storedOpenSection,
     input.snapshotLoaded,
     openSectionPillPresent,
     closeOpenSection,
-    chatId,
+    chatKey,
   ]);
 
   // Every pill-sized member is folded, open or not: an open pill's panel is

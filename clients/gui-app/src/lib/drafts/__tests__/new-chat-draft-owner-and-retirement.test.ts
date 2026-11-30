@@ -191,7 +191,7 @@ describe("new-chat owner host capture", () => {
       landing: [],
       composer: {},
       newChat: useNewConversationModalStore.getState().draftPatchesByEpicId,
-      openChatIds: new Set(),
+      openChatDraftKeys: new Set(),
       liveSessionHostIds: new Set([HOST_ID]),
     });
     expect(rows.map((row) => row.id)).toEqual([draftId]);

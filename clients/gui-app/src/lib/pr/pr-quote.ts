@@ -173,8 +173,9 @@ export function buildPrDescriptionQuote(core: PrDetailCore): JsonContent {
  * so a PR quote and a transcript quote can never drift apart.
  */
 export function sendPrQuoteToTarget(
+  epicId: string,
   target: PrQuoteTarget,
   node: JsonContent,
 ): void {
-  appendQuoteToDraft(target.id, node);
+  appendQuoteToDraft({ epicId, chatId: target.id }, node);
 }

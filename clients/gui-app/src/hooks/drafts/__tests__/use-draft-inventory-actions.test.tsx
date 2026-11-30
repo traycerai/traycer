@@ -13,6 +13,7 @@ import {
   type InstallLandingDraftInput,
 } from "@/stores/home/landing-draft-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const navigateMock = vi.fn();
 vi.mock("@tanstack/react-router", () => ({
@@ -389,14 +390,12 @@ describe("useDraftInventoryActions", () => {
   });
 
   it("shows a skip toast and fires no draft_delete_undone when Undo cannot apply", () => {
+    const address = { epicId: "epic-undo-skip", chatId: "chat-undo-skip" };
     useComposerDraftStore
       .getState()
-      .bindTarget("chat-undo-skip", "epic-undo-skip");
-    useComposerDraftStore
-      .getState()
-      .setSnapshot("chat-undo-skip", typed("original"), null);
+      .setSnapshot(address, typed("original"), null);
     const draftId =
-      useComposerDraftStore.getState().drafts["chat-undo-skip"]?.draftId;
+      useComposerDraftStore.getState().drafts[chatDraftKey(address)]?.draftId;
     if (draftId === undefined || draftId === null) {
       throw new Error("expected a draft id");
     }
@@ -419,7 +418,7 @@ describe("useDraftInventoryActions", () => {
     act(() => {
       useComposerDraftStore
         .getState()
-        .setSnapshot("chat-undo-skip", typed("new work"), null);
+        .setSnapshot(address, typed("new work"), null);
     });
 
     const lastToastCall = toastFn.mock.calls.at(-1) as
@@ -441,7 +440,7 @@ describe("useDraftInventoryActions", () => {
       expect.anything(),
     );
     expect(
-      useComposerDraftStore.getState().drafts["chat-undo-skip"]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(address)]?.content,
     ).toEqual(typed("new work"));
 
     useComposerDraftStore.setState({

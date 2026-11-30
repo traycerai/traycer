@@ -4527,9 +4527,10 @@ export function createChatSessionStoreWithNotificationDependencies(
    * already there: this store answers that message by resending the
    * acknowledgement, never by taking the prompt again.
    */
-  const inheritedDeliveryRestoreAck = readPersistedDeliveryRestoreAck(
-    options.chatId,
-  );
+  const inheritedDeliveryRestoreAck = readPersistedDeliveryRestoreAck({
+    epicId: options.epicId,
+    chatId: options.chatId,
+  });
   if (inheritedDeliveryRestoreAck !== null) {
     handledMessageDeliveryIds.add(inheritedDeliveryRestoreAck.messageId);
   }
@@ -4567,7 +4568,10 @@ export function createChatSessionStoreWithNotificationDependencies(
     if (state.messageDelivery === null) return null;
     if (!deliveryAwaitsRestoreAck(state.messageDelivery, marker.messageId)) {
       set(() => ({ unacknowledgedDeliveryRestore: null }));
-      writePersistedDeliveryRestoreAck(options.chatId, null);
+      writePersistedDeliveryRestoreAck(
+        { epicId: options.epicId, chatId: options.chatId },
+        null,
+      );
       return null;
     }
     const clientActionId = uuidv4();
@@ -4609,7 +4613,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       return;
     }
     set(() => ({ unacknowledgedDeliveryRestore: null }));
-    writePersistedDeliveryRestoreAck(options.chatId, null);
+    writePersistedDeliveryRestoreAck(
+      { epicId: options.epicId, chatId: options.chatId },
+      null,
+    );
   };
 
   const closeStreamClient = (): void => {
@@ -5490,7 +5497,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       useInterviewDraftStore
         .getState()
         .pruneChatDrafts(
-          options.chatId,
+          { epicId: options.epicId, chatId: options.chatId },
           new Set(
             frame.snapshot.pendingInterviews.map(
               (interview) => interview.blockId,
@@ -10242,7 +10249,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (resolvedPendingOwner) {
           useInterviewDraftStore
             .getState()
-            .clearDraft(frame.chatId, frame.blockId);
+            .clearDraft(
+              { epicId: options.epicId, chatId: options.chatId },
+              frame.blockId,
+            );
         }
       },
       onInterviewErrored: (frame) => {
@@ -10305,7 +10315,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (resolvedPendingOwner) {
           useInterviewDraftStore
             .getState()
-            .clearDraft(frame.chatId, frame.blockId);
+            .clearDraft(
+              { epicId: options.epicId, chatId: options.chatId },
+              frame.blockId,
+            );
         }
       },
       onEventAppended: (frame) => {
@@ -12025,10 +12038,13 @@ export function createChatSessionStoreWithNotificationDependencies(
           // Kept beside the persisted draft the prompt just went into, so a
           // reload before the host answers resends this rather than restoring
           // the prompt a second time.
-          writePersistedDeliveryRestoreAck(options.chatId, {
-            messageId: input.messageId,
-            expectedRevision: input.expectedRevision,
-          });
+          writePersistedDeliveryRestoreAck(
+            { epicId: options.epicId, chatId: options.chatId },
+            {
+              messageId: input.messageId,
+              expectedRevision: input.expectedRevision,
+            },
+          );
         }
         return flushUnacknowledgedDeliveryRestore(set, get);
       },
@@ -12851,8 +12867,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         // before a reload - and the host has not answered yet. Taking it again
         // would merge it into that composer a second time.
         if (
-          readPersistedDeliveryRestoreAck(options.chatId)?.messageId ===
-          messageId
+          readPersistedDeliveryRestoreAck({
+            epicId: options.epicId,
+            chatId: options.chatId,
+          })?.messageId === messageId
         ) {
           handledMessageDeliveryIds.add(messageId);
           return null;

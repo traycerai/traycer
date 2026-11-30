@@ -751,7 +751,9 @@ function ComputerLandingComposer(
     chooseAnotherHostLabel,
     onOpenTerminalInstead: openStagedTerminal,
     onChooseAnotherHost: () => {
-      useStagedSandboxStore.getState().clear(composerSurfaceKey);
+      void useStagedSandboxStore
+        .getState()
+        .pick(composerSurfaceKey, null, resolvedHostId);
       dismissHostNotice();
     },
   });

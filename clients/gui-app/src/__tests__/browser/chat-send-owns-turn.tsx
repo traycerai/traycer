@@ -567,6 +567,7 @@ export function Fixture(): ReactElement {
   );
   const chrome = useChatDockChrome({
     snapshotLoaded: state.snapshotLoaded,
+    epicId: EPIC_ID,
     chatId: CHAT_ID,
     restore: RESTORE,
     selfAgent: null,
