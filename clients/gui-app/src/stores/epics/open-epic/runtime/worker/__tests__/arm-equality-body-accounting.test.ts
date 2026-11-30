@@ -303,7 +303,12 @@ interface ArmCalls {
 function directCalls(ports: EpicRuntimeCorePorts): ArmCalls {
   return {
     materialize: async (artifactId) => {
-      const answer = await ports.bodies.materialize(artifactId, null);
+      const answer = await ports.bodies.materialize(
+        artifactId,
+        null,
+        undefined,
+        undefined,
+      );
       // The ports answer `null` for not-held; the wire answers `docKey: null`.
       // Normalised HERE rather than asserted apart, so the comparison below is
       // between two identical shapes and a difference is a difference in fact,
@@ -318,7 +323,8 @@ function directCalls(ports: EpicRuntimeCorePorts): ArmCalls {
       };
     },
     settle: (input) => ports.bodies.settle(input),
-    release: (docKey) => Promise.resolve(ports.bodies.release(docKey)),
+    release: (docKey) =>
+      Promise.resolve(ports.bodies.release(docKey, undefined, undefined)),
   };
 }
 

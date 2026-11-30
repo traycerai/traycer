@@ -92,7 +92,12 @@ import {
   INITIAL_CONTROL_PROJECTION,
 } from "./epic-runtime-projection";
 import type { EpicRuntimeDelivery } from "./projection-delivery";
-import type { RuntimeWriteAdoptionRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  Admission,
+  AttachmentId,
+  OwedSource,
+  RuntimeWriteAdoptionRequest,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   ConfirmedStructuralWrite,
   DependentAdoptionProof,
@@ -416,6 +421,16 @@ export interface EpicReplicaRuntime {
    * availability alone would strand the lease on the stale doc.
    */
   getArtifactBodyDocKey(artifactId: string): string | null;
+  getArtifactBodyAttachment(docKey: string): AttachmentId | null;
+  noteOfferedArtifactBodyAttachment(
+    docKey: string,
+    attachment: AttachmentId,
+  ): void;
+  getArtifactBodyWriteEpoch(): number;
+  readArtifactBodyOwedSources(docKey: string): readonly OwedSource[];
+  admitArtifactBodyUpdate(
+    input: RuntimeWorkerCallRequest<"body/update">,
+  ): Admission["kind"];
   /**
    * The cold bytes for a body doc, or `null` when the tier does not hold it.
    *
@@ -2098,6 +2113,7 @@ export function createEpicReplicaRuntime(
     discardUnsyncedEdits(): void {
       delivery.batch(() => {
         records.discardUnsyncedEdits(() => tier.clearAllPending());
+        rooms.republishAvailability();
       });
     },
 
@@ -2284,6 +2300,39 @@ export function createEpicReplicaRuntime(
     // tier by artifact id instead, because `artifact.subscribe` serves one body
     // per doc - that arm returns the artifact id here unchanged.
     getArtifactBodyDocKey: (artifactId) => artifactBodyDocKey(artifactId),
+    getArtifactBodyAttachment: (docKey) => tier.statedAttachment(docKey),
+    noteOfferedArtifactBodyAttachment: (docKey, attachment) =>
+      tier.noteOfferedAttachment(docKey, attachment),
+    getArtifactBodyWriteEpoch: () => tier.writeEpoch(),
+    readArtifactBodyOwedSources: (docKey) => tier.readOwedSources(docKey),
+    admitArtifactBodyUpdate: ({
+      docKey,
+      docGuid,
+      attachment,
+      update,
+      localSequence,
+      completion,
+    }) => {
+      if (
+        disposed ||
+        transportDetached ||
+        installedArm !== "lanes" ||
+        docGuid === null ||
+        roomsSink.read().artifactRooms.readOnlyByArtifactId?.[docKey] === true
+      ) {
+        return "refused";
+      }
+      if (completion !== undefined)
+        return tier.admitReplay(docKey, completion, update);
+      return attachment === undefined
+        ? "refused"
+        : tier.admitLocalEdit(docKey, {
+            docGuid,
+            attachment,
+            update,
+            localSequence,
+          });
+    },
 
     encodeArtifactBodyColdState: (docKey) => tier.encodeColdState(docKey),
     observeArtifactBodyDoc: (docKey, onUpdate) => {

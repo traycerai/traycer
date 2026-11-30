@@ -204,13 +204,17 @@ export function createEpicRoomsReplica(
   function deriveArtifactRooms(): ArtifactRoomsSlice {
     const stateByArtifactId: Record<string, EpicArtifactRoomAvailability> = {};
     const docGuidByArtifactId: Record<string, string> = {};
+    const attachmentByArtifactId: Record<string, string> = {};
     const bodyGenerationByArtifactId: Record<string, number> = {};
     for (const [artifactRoomId, availability] of availabilityByRoom) {
       const docGuid = tier.statedDocGuid(artifactRoomId);
+      const attachment = tier.statedAttachment(artifactRoomId);
       const generation = bodyGenerationByRoom.get(artifactRoomId);
       for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
         stateByArtifactId[artifactId] = availability;
         if (docGuid !== null) docGuidByArtifactId[artifactId] = docGuid;
+        if (attachment !== null)
+          attachmentByArtifactId[artifactId] = attachment;
         if (generation !== undefined)
           bodyGenerationByArtifactId[artifactId] = generation;
       }
@@ -240,6 +244,9 @@ export function createEpicRoomsReplica(
         ? { readOnlyByArtifactId }
         : {}),
       docGuidByArtifactId,
+      ...(Object.keys(attachmentByArtifactId).length === 0
+        ? {}
+        : { attachmentByArtifactId }),
       bodyGenerationByArtifactId,
       reconnectingByArtifactId,
     };
@@ -254,6 +261,26 @@ export function createEpicRoomsReplica(
     return nextKeys.every((key) => held[key] === next[key]);
   }
 
+  function sameBodyProofs(
+    held: ArtifactRoomsSlice,
+    next: ArtifactRoomsSlice,
+  ): boolean {
+    return (
+      sameRecord(
+        held.docGuidByArtifactId ?? {},
+        next.docGuidByArtifactId ?? {},
+      ) &&
+      sameRecord(
+        held.attachmentByArtifactId ?? {},
+        next.attachmentByArtifactId ?? {},
+      ) &&
+      sameRecord(
+        held.bodyGenerationByArtifactId ?? {},
+        next.bodyGenerationByArtifactId ?? {},
+      )
+    );
+  }
+
   function artifactRoomsUnchanged(next: ArtifactRoomsSlice): boolean {
     const held = sink.read().artifactRooms;
     return (
@@ -263,14 +290,7 @@ export function createEpicRoomsReplica(
         held.readOnlyByArtifactId ?? {},
         next.readOnlyByArtifactId ?? {},
       ) &&
-      sameRecord(
-        held.docGuidByArtifactId ?? {},
-        next.docGuidByArtifactId ?? {},
-      ) &&
-      sameRecord(
-        held.bodyGenerationByArtifactId ?? {},
-        next.bodyGenerationByArtifactId ?? {},
-      ) &&
+      sameBodyProofs(held, next) &&
       sameRecord(
         held.reconnectingByArtifactId ?? {},
         next.reconnectingByArtifactId ?? {},
@@ -311,8 +331,9 @@ export function createEpicRoomsReplica(
     bindingEpoch.next();
   }
 
-  function resetInternal(): void {
-    tier.destroyAll();
+  function resetInternal(keepLocalCuts: boolean): void {
+    if (!keepLocalCuts) tier.clearAllPending();
+    tier.destroyAll(keepLocalCuts);
     availabilityByRoom.clear();
     bodySyncingByRoom.clear();
     readOnlyByRoom.clear();
@@ -529,8 +550,13 @@ export function createEpicRoomsReplica(
      * torn down and availability empties either way - and differ only in what
      * may be claimed about why, which is what the cause's `origin` carries.
      */
-    reset(_cause: ReplicaResetCause): void {
-      resetInternal();
+    reset(cause: ReplicaResetCause): void {
+      const endsWriteBinding =
+        cause.origin === "authority" &&
+        (cause.reason === "host-repointed" ||
+          cause.reason === "security-epoch-changed" ||
+          cause.reason === "manifest-changed");
+      resetInternal(!endsWriteBinding);
     },
 
     dispose(): void {
@@ -566,7 +592,7 @@ export function createEpicRoomsReplica(
     dropAllOnViewerDowngrade(): boolean {
       const hadRoomState = availabilityByRoom.size > 0;
       tier.clearAllPending();
-      tier.destroyAll();
+      tier.destroyAll(false);
       // The ROOM-KEYED state, not just the published projection. Publishing an
       // empty slice below says what the epic looks like NOW; it does not undo
       // what this map remembers, and `republishAvailability` derives from the
