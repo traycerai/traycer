@@ -1196,6 +1196,77 @@ describe("account records", () => {
     expect(valueOf(reopened, RUN_KEY)).toEqual(record("saved-run"));
   });
 
+  it("answers an unlisted marked account read while its recovered ledger write is held", async () => {
+    const dir = requireDirectory();
+    const seed = start(dir, new FsControl());
+    await seed.service.load();
+    const saved = record("marked-account-with-lost-ledger");
+    await load(
+      seed.service,
+      "seed-marked-account-with-lost-ledger",
+      ACCOUNT_A,
+      scan({ [RUN_KEY]: JSON.stringify(saved) }),
+    );
+    const runPath = accountPath(dir, RUN_FILE, ACCOUNT_A);
+    expect(await readFile(runPath, "utf8")).toContain('"imported": true');
+    await seed.service.flush();
+    await rm(join(dir, "import.json"), { force: true });
+
+    const control = new FsControl();
+    const hold = holdFirstWrite(control, (path) => isStoreTemp(path, "import"));
+    const fs = createTrackedFs(control);
+    fs.readdir = async () => {
+      throw transientIoError();
+    };
+    const unlisted = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
+    const serviceBudgetScheduled = Promise.withResolvers<void>();
+    const schedule = unlisted.clock.schedule.bind(unlisted.clock);
+    let observedServiceBudget = false;
+    unlisted.clock.schedule = (delayMs, callback) => {
+      const timer = schedule(delayMs, callback);
+      if (!observedServiceBudget && delayMs === OPEN_IMPORT_WAIT_MS) {
+        observedServiceBudget = true;
+        serviceBudgetScheduled.resolve();
+      }
+      return timer;
+    };
+    await unlisted.service.load();
+    const loading = load(
+      unlisted.service,
+      "load-marked-account-with-held-ledger",
+      ACCOUNT_A,
+      scan({}),
+    );
+    const held = await hold.wait();
+    const fallback = Promise.withResolvers<void>();
+    schedule(OPEN_IMPORT_WAIT_MS + 1, () => fallback.resolve());
+    unlisted.clock.advance(OPEN_IMPORT_WAIT_MS + 1);
+    const returnedWithinBudget = await Promise.race([
+      serviceBudgetScheduled.promise.then(() => true),
+      fallback.promise.then(() => false),
+    ]);
+    if (!returnedWithinBudget) {
+      held.finish(null);
+      expect(returnedWithinBudget).toBe(true);
+      return;
+    }
+    const answered = await loading;
+    expect(valueOf(answered, RUN_KEY)).toEqual(saved);
+
+    held.finish(null);
+    await unlisted.service.flush();
+    const fresh = start(dir, new FsControl());
+    await fresh.service.load();
+    const reopened = await load(
+      fresh.service,
+      "reopen-marked-account-with-held-ledger",
+      ACCOUNT_A,
+      scan({}),
+    );
+    expect(valueOf(reopened, RUN_KEY)).toEqual(saved);
+    expect(reopened.retiredKeys).toContain(RUN_KEY);
+  });
+
   it("keeps an unreadable account file blocked when the folder cannot be listed", async () => {
     const dir = requireDirectory();
     await seedAccountPicks(dir);

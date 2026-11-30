@@ -236,7 +236,16 @@ function signedOut(): DesktopAuthSessionSnapshot {
     status: "signed-out",
     token: null,
     profile: null,
-    signedOutCause: null,
+    signedOutCause: "retired",
+  };
+}
+
+function signedOutUnclassified(): DesktopAuthSessionSnapshot {
+  return {
+    status: "signed-out",
+    token: null,
+    profile: null,
+    signedOutCause: "unclassified",
   };
 }
 
@@ -475,6 +484,12 @@ describe("desktop state admissions", () => {
         });
 
         session.set(attemptFailed());
+        expect(accounts.current()).toEqual({
+          admissionId: 2,
+          accountId: ACCOUNT_A,
+        });
+
+        session.set(signedOutUnclassified());
         expect(accounts.current()).toEqual({
           admissionId: 2,
           accountId: ACCOUNT_A,

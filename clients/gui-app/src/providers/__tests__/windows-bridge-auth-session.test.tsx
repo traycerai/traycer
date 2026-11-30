@@ -59,7 +59,7 @@ const SIGNED_OUT_DESKTOP_SNAPSHOT: DesktopAuthSessionSnapshot = {
   status: "signed-out",
   token: null,
   profile: null,
-  signedOutCause: null,
+  signedOutCause: "retired",
 };
 
 const UNVERIFIED_DESKTOP_SNAPSHOT: DesktopAuthSessionSnapshot = {
@@ -631,7 +631,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
       token: null,
       profile: null,
       contextMetadata: null,
-      signedOutCause: null,
+      signedOutCause: "retired",
     });
 
     harness.resolveSet({
@@ -751,7 +751,7 @@ const SIGNED_OUT_SNAPSHOT: AuthSessionSnapshot = {
   token: null,
   profile: null,
   contextMetadata: null,
-  signedOutCause: null,
+  signedOutCause: "retired",
 };
 
 const READ_FAILED_TOAST =
@@ -1034,7 +1034,7 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
         status: "signed-out",
         token: null,
         profile: null,
-        signedOutCause: null,
+        signedOutCause: "retired",
       });
       const handedOver = harness.set.mock.calls.length;
       await tick(RESEND_MS * 5);
@@ -1068,7 +1068,7 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
         status: "signed-out",
         token: null,
         profile: null,
-        signedOutCause: null,
+        signedOutCause: "retired",
       });
     });
 

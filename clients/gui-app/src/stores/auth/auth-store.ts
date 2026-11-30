@@ -178,23 +178,22 @@ export type SignInAttemptKind = "device" | "link";
 
 /**
  * WHY the current `signed-out` was projected - the one fact the status alone
- * cannot carry and that the identity-transition hook needs.
+ * cannot carry, and the only one any consumer reads to decide whether a
+ * `signed-out` deletes account-scoped state.
  *
- * - `retired` - the identity the local plane was held for is gone: an
- *   explicit `signOut()` after the credentials file was deleted, a file found
- *   deleted / tombstoned / owned by another user, or another window's
- *   sign-out projected into this one. Account-scoped state is purged.
+ * - `retired` - the identity is gone: an explicit `signOut()` that deleted
+ *   the credentials file, a file found deleted / tombstoned / owned by another
+ *   user, or another window's retirement projected into this one. The only
+ *   destructive cause: account-scoped state is purged.
  * - `attempt-failed` - an interactive sign-in attempt failed. `applyFailure`
- *   never touches the shared credentials file, so a stored identity may still
- *   be on disk and recovery may re-admit it; a `signed-out` reached this way
- *   from a held attempt is NOT a retirement, and the lifecycle bridges keep the
- *   pre-attempt account's state bound across it.
- *
- * Two reducers rather than one parameterised `setSignedOut`: every retirement
- * site in the service and every test that signs out already calls the bare
- * form, and the failure path is the single caller that means something else.
+ *   never touches the shared credentials file, so the stored identity is still
+ *   on disk and recovery re-admits it. Held.
+ * - `unclassified` - no retirement was established: the launch default before
+ *   any session is read, a credentials store that could not be read, or a
+ *   verdict the file is deliberately kept through. Held, and never applied by
+ *   a sibling window.
  */
-export type SignedOutCause = "retired" | "attempt-failed";
+export type SignedOutCause = "retired" | "attempt-failed" | "unclassified";
 
 /**
  * Subset of the AuthnV3 `/api/v3/user` response that the GUI surfaces in the
@@ -337,8 +336,7 @@ export interface AuthState {
   readonly signingInAttempt: SignInAttemptKind | null;
   /**
    * Set while `status === "signed-out"`, `null` under every other status. See
-   * {@link SignedOutCause}; `useAuthIdentityTransition` reads it to decide
-   * whether a `signed-out` that ends a held attempt retires the identity.
+   * {@link SignedOutCause}: only `retired` lets a consumer delete anything.
    */
   readonly signedOutCause: SignedOutCause | null;
   setCloudVerdictLoss(loss: CloudVerdictLoss): void;
@@ -378,6 +376,11 @@ export interface AuthState {
    * only caller.
    */
   setInteractiveAttemptFailed(): void;
+  /**
+   * Project `signed-out` with cause `unclassified`: this window holds no
+   * session, and nothing established that the identity is gone.
+   */
+  setSignedOutUnclassified(): void;
 }
 
 function signedOutState(
@@ -424,9 +427,8 @@ export const useAuthStore = create<AuthState>()((set) => ({
   setSignInStorageLow: (low) => set({ signInStorageLow: low }),
   status: "signed-out",
   signingInAttempt: null,
-  // The initial `signed-out` is the absence of any identity, which is a
-  // retirement as far as a bridge is concerned: there is nothing to hold.
-  signedOutCause: "retired",
+  // No session has been read yet, which retires nothing.
+  signedOutCause: "unclassified",
   profile: null,
   contextMetadata: null,
   shareableTeams: [],
@@ -526,6 +528,10 @@ export const useAuthStore = create<AuthState>()((set) => ({
     // The analytics identity is reset exactly as for a retirement: the failed
     // attempt held no verified account, and whatever `unverified` identity
     // recovery re-admits was never `identify`-ed (see `setUnverifiedSession`).
+    Analytics.getInstance().reset();
+  },
+  setSignedOutUnclassified: () => {
+    set(signedOutState("unclassified"));
     Analytics.getInstance().reset();
   },
 }));

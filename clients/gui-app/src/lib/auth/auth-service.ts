@@ -1156,6 +1156,16 @@ export class AuthService
       return;
     }
     const generation = this.identityGeneration;
+    // A signed-out no window classified - main's launch baseline, or a
+    // sibling whose credentials store could not be read - says nothing about
+    // the identity: it changes nothing here, not even a validation in flight.
+    if (
+      snapshot.status === "signed-out" &&
+      snapshot.signedOutCause !== "retired" &&
+      snapshot.signedOutCause !== "attempt-failed"
+    ) {
+      return;
+    }
     this.inboundSnapshotGeneration += 1;
     const inbound = this.inboundSnapshotGeneration;
     if (snapshot.status === "signing-in") {
@@ -1175,19 +1185,6 @@ export class AuthService
         return;
       }
       const state = useAuthStore.getState();
-      const cause = snapshot.signedOutCause;
-      // A signed-out no window caused can be main's initial baseline, delayed
-      // or from an older shell that cannot restore a local identity. It must
-      // not erase the session this window restored from disk. A real sign-out
-      // deletes the shared credentials; the reconcile watcher and recovery
-      // loop retire that session independently of this projection.
-      if (state.status === "unverified" && cause === null) {
-        appLogger.debug(
-          "[auth] withholding an inbound signed-out from an unverified session",
-          {},
-        );
-        return;
-      }
       const live =
         this.contextProvider.current() !== null ||
         this.currentBearer !== null ||
@@ -1195,18 +1192,16 @@ export class AuthService
       // Every window ends where the window that acted did. A sign-in that
       // failed there touched no stored identity: this window holds the
       // account too, and looks for the stored session again.
-      if (cause === "attempt-failed") {
+      if (snapshot.signedOutCause === "attempt-failed") {
         if (live) {
           this.applySignedOut("attempt-failed");
           this.scheduleSessionRecovery("interactive-failure");
         }
         return;
       }
-      // A retirement there also ends an attempt this window is holding.
-      const held =
-        state.status === "signed-out" &&
-        state.signedOutCause === "attempt-failed";
-      if (live || (cause === "retired" && held)) {
+      // A retirement there also ends the account this window holds signed
+      // out (a failed attempt, an unreadable store).
+      if (live || state.signedOutCause !== "retired") {
         this.applySignedOut("retired");
       }
       return;
@@ -4460,7 +4455,7 @@ export class AuthService
       case "deleted":
       case "tombstoned":
         // The shared file moved to another account or was signed out - UI-only.
-        this.clearUiSession();
+        this.clearUiSession("retired");
         return { status: "signed-out" };
       case "refresh-rejected-account":
       case "refresh-rejected-credential":
@@ -4533,7 +4528,7 @@ export class AuthService
     ) {
       // No live identity to hold a plane FOR. Nothing to demote, so take the
       // old behaviour rather than inventing a session.
-      this.clearUiSession();
+      this.clearUiSession("unclassified");
       return { status: "signed-out" };
     }
     // NOT `signed-out` (the session was demoted, not cleared) and NOT
@@ -4546,10 +4541,11 @@ export class AuthService
    * UI-only sign-out: abort the live context + project signed-out WITHOUT
    * touching the shared credentials file (only explicit user intent destroys it,
    * settled decision). Used by every automatic failure path; the watch
-   * re-adopts if a sibling rotation later lands.
+   * re-adopts if a sibling rotation later lands. `retired` only when the file
+   * shows the identity is gone; every other fault is `unclassified`.
    */
-  private clearUiSession(): void {
-    this.applySignedOut("retired");
+  private clearUiSession(cause: "retired" | "unclassified"): void {
+    this.applySignedOut(cause);
   }
 
   private hasProjectedSession(): boolean {
@@ -4562,25 +4558,26 @@ export class AuthService
 
   // Clear the UI session only when one is actually projected — avoids a redundant
   // signed-out emit when reconcile just confirms an already-absent session.
+  // Both callers keep the file through a verdict, so nothing retires.
   private clearUiSessionIfSignedIn(): void {
     if (this.hasProjectedSession()) {
-      this.clearUiSession();
+      this.clearUiSession("unclassified");
     }
   }
 
   /**
-   * The shared credentials file is gone. A held failed attempt kept its
-   * account only because that identity was still on disk, so it retires
-   * here like a projected session does.
+   * The shared credentials file is gone. A window signed out on a cause that
+   * held the account (a failed attempt, an unreadable store) kept it only
+   * because that identity was still on disk, so it retires here like a
+   * projected session does.
    */
   private clearUiSessionForMissingFile(): void {
     const state = useAuthStore.getState();
     if (
       this.hasProjectedSession() ||
-      (state.status === "signed-out" &&
-        state.signedOutCause === "attempt-failed")
+      (state.status === "signed-out" && state.signedOutCause !== "retired")
     ) {
-      this.clearUiSession();
+      this.clearUiSession("retired");
     }
   }
 
@@ -4595,7 +4592,8 @@ export class AuthService
       error: describeLogError(error),
     });
     this.setLastError(AUTH_ERROR_STORE_UNAVAILABLE);
-    this.clearUiSession();
+    // An unreadable store shows nothing about the identity.
+    this.clearUiSession("unclassified");
     // Every store fault is transient from the session's point of view, so the
     // signed-out projection must never latch: arm the recovery loop here, at
     // the one seam every fault path passes through (the loop's own store read
@@ -5903,14 +5901,11 @@ export class AuthService
    * state. Idempotent - a second call while already signed-out is a
    * no-op for the provider.
    *
-   * `cause` is what the projection cannot say on its own and what
-   * `useAuthIdentityTransition` needs: every caller but one has retired the
-   * identity (the file is gone, or another window says so), and that one -
-   * `applyInteractiveFailure` - has not touched the file. A `signed-out` that
-   * ends a held attempt is a retirement in the first case and a hold in the
-   * second, and the two arrive through the identical `unverified ->
-   * signing-in -> signed-out` sequence when an explicit `signOut()`'s delete
-   * lands after a sign-in began.
+   * `cause` is what the projection cannot say on its own, and the only thing
+   * every consumer decides deletion by (see {@link SignedOutCause}): the same
+   * `unverified -> signing-in -> signed-out` sequence is a retirement when an
+   * explicit `signOut()`'s delete lands after a sign-in began, and a hold when
+   * the attempt failed.
    */
   private applySignedOut(cause: SignedOutCause): void {
     if (this.disposed) {
@@ -5938,10 +5933,16 @@ export class AuthService
     // list can be projected against the departed account's entitlement.
     this.currentSubscription = null;
     this.contextProvider.signOut();
-    if (cause === "attempt-failed") {
-      useAuthStore.getState().setInteractiveAttemptFailed();
-    } else {
-      useAuthStore.getState().setSignedOut();
+    switch (cause) {
+      case "attempt-failed":
+        useAuthStore.getState().setInteractiveAttemptFailed();
+        break;
+      case "unclassified":
+        useAuthStore.getState().setSignedOutUnclassified();
+        break;
+      case "retired":
+        useAuthStore.getState().setSignedOut();
+        break;
     }
     this.emitSessionSnapshot();
     // The cached identity goes with the session. HERE rather than only in

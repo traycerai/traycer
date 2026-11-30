@@ -58,7 +58,7 @@ export class DesktopStateTestAuthSession implements DesktopStateAdmissionSession
     status: "signed-out",
     token: null,
     profile: null,
-    signedOutCause: null,
+    signedOutCause: "unclassified",
   };
   private readonly listeners = new Set<
     (snapshot: DesktopAuthSessionSnapshot) => void
@@ -226,7 +226,7 @@ export class DesktopStateTestMain {
       status: "signed-out",
       token: null,
       profile: null,
-      signedOutCause: null,
+      signedOutCause: "retired",
     });
   }
 

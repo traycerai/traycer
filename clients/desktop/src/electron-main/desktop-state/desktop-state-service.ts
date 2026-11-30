@@ -482,8 +482,12 @@ export class DesktopStateService {
         discovered.resolve();
         return;
       }
-      await this.readUndiscoveredRecords(request.accountId);
+      const retiredByName = await this.readUndiscoveredRecords(
+        request.accountId,
+      );
       discovered.resolve();
+      // The ledger and the scan stay inside the open import budget.
+      if (retiredByName) await this.flushLedger();
       await this.applyAccountScan(request);
     });
     applied.catch((error: unknown) => {
@@ -1117,10 +1121,11 @@ export class DesktopStateService {
    * device records are read: a missing file is no record, and an unreadable
    * one stays blocked. A record this launch already decided is left as it
    * is, and nothing is read while a clear's sweep is owed, since a file it
-   * is about to delete is no longer the account's.
+   * is about to delete is no longer the account's. Answers whether a mark it
+   * read retired keys in memory, which the ledger is still to record.
    */
-  private async readUndiscoveredRecords(accountId: string): Promise<void> {
-    if (this.clearWork.owed) return;
+  private async readUndiscoveredRecords(accountId: string): Promise<boolean> {
+    if (this.clearWork.owed) return false;
     const marked: RecordUnit[] = [];
     for (const unit of this.accountRecords(accountId)) {
       if (!unit.undiscovered || unit.current.revision > 0 || unit.unlinkOwed) {
@@ -1131,13 +1136,13 @@ export class DesktopStateService {
       await this.loadRecord(unit);
       if (unit.marked) marked.push(unit);
     }
-    if (marked.length === 0) return;
+    if (marked.length === 0) return false;
     // As `loadFiles` does for a listed file: its mark retires its key and
     // the email-named bucket it came from.
     this.retireInMemory(
       marked.flatMap((unit) => [unit.retireKey, ...emailSourceKeys(unit)]),
     );
-    await this.flushLedger();
+    return true;
   }
 
   /** `applyScan` for one account's own buckets. */

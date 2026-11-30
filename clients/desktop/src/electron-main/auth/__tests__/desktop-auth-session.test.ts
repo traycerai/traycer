@@ -165,7 +165,7 @@ describe("DesktopAuthSession.revokeVerification", () => {
       status: "signed-out",
       token: null,
       profile: null,
-      signedOutCause: null,
+      signedOutCause: "retired",
     });
 
     session.setVerified(SIGNED_IN, generationA);
@@ -282,7 +282,7 @@ describe("DesktopAuthSession.revokeVerification", () => {
       status: "signed-out",
       token: null,
       profile: null,
-      signedOutCause: null,
+      signedOutCause: "retired",
     });
 
     expect(
@@ -300,7 +300,7 @@ describe("DesktopAuthSession.revokeVerification", () => {
       status: "signed-out",
       token: null,
       profile: null,
-      signedOutCause: null,
+      signedOutCause: "retired",
       verified: false,
     });
   });
@@ -372,8 +372,9 @@ describe("DesktopAuthSession.revokeVerification", () => {
 });
 
 describe("DesktopAuthSession signed-out causes", () => {
-  it("fans out distinct causes and parses only valid signed-out causes", () => {
+  it("defaults and parses missing or invalid signed-out causes as unclassified", () => {
     const session = new DesktopAuthSession();
+    expect(session.get().signedOutCause).toBe("unclassified");
     const causes: Array<string | null> = [];
     session.on("change", (snapshot) => causes.push(snapshot.signedOutCause));
 
@@ -415,7 +416,19 @@ describe("DesktopAuthSession signed-out causes", () => {
       status: "signed-out",
       token: null,
       profile: null,
-      signedOutCause: null,
+      signedOutCause: "unclassified",
+    });
+    expect(
+      parseDesktopAuthSession({
+        status: "signed-out",
+        token: null,
+        profile: null,
+      }),
+    ).toEqual({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      signedOutCause: "unclassified",
     });
     expect(
       normalizeDesktopAuthSession({

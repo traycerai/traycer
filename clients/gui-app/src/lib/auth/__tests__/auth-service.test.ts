@@ -10,7 +10,7 @@ import {
 import { QueryClient } from "@tanstack/react-query";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { createElement } from "react";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { putConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { DesktopAuthSession } from "../../../../../desktop/src/electron-main/auth/desktop-auth-session";
@@ -32,6 +32,7 @@ import type {
   TokenRotateResult,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { UserSessionListItem } from "@traycer/protocol/auth/devices-sessions";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { EnvironmentConfigurationMcpServerPutRequestV11 } from "@traycer/protocol/host/environment/configuration-contracts";
 import type {
   BotDeleteRequest,
@@ -68,6 +69,7 @@ import {
   seedAllAccountRoutes,
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { composerSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
 import {
   runStagedSandbox,
   type StagedSandboxRunDeps,
@@ -1542,6 +1544,10 @@ describe("AuthService", () => {
       await import("@/stores/host/surface-host-selection-store");
     const firstStorage = await import("@/lib/persist/preference-storage");
     const firstEdge = await import("@/providers/account-preference-edge");
+    const firstStaging =
+      await import("@/stores/worktree/worktree-intent-staging-store");
+    const firstStagingBridge =
+      await import("@/providers/worktree-intent-staging-persist-lifecycle-bridge");
     const first = trackService(new firstAuth.AuthService({ runnerHost: host }));
     await first.start();
     await firstStorage.openDesktopPreferences(main.bridge);
@@ -1556,6 +1562,10 @@ describe("AuthService", () => {
       await import("@/stores/host/surface-host-selection-store");
     const secondStorage = await import("@/lib/persist/preference-storage");
     const secondEdge = await import("@/providers/account-preference-edge");
+    const secondStaging =
+      await import("@/stores/worktree/worktree-intent-staging-store");
+    const secondStagingBridge =
+      await import("@/providers/worktree-intent-staging-persist-lifecycle-bridge");
     const second = trackService(
       new secondAuth.AuthService({ runnerHost: host }),
     );
@@ -1637,6 +1647,58 @@ describe("AuthService", () => {
         secondSurface.useSurfaceHostSelectionStore.getState().selections,
       ).toEqual({ surface: "saved-a" });
     });
+
+    render(
+      createElement(
+        firstStagingBridge.WorktreeIntentStagingPersistLifecycleBridge,
+        {
+          children: createElement("div"),
+        },
+      ),
+    );
+    render(
+      createElement(
+        secondStagingBridge.WorktreeIntentStagingPersistLifecycleBridge,
+        {
+          children: createElement("div"),
+        },
+      ),
+    );
+    const stagingKey: WorktreeStagingKey = {
+      surface: "landing",
+      hostId: null,
+      draftId: "auth-window-signout",
+    };
+    const stagingIntent: WorktreeIntent = {
+      entries: [
+        {
+          kind: "local",
+          workspacePath: "/repo-auth-window-signout",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+      ],
+    };
+    act(() =>
+      firstStaging.useWorktreeIntentStagingStore
+        .getState()
+        .setIntent(stagingKey, stagingIntent),
+    );
+    act(() =>
+      secondStaging.useWorktreeIntentStagingStore
+        .getState()
+        .setIntent(stagingKey, stagingIntent),
+    );
+    const stagingBucket = await import("@/lib/persist/keys");
+    const persistedStagingKey =
+      stagingBucket.worktreeIntentStagingKey("user-1");
+    expect(localStorage.getItem(persistedStagingKey)).not.toBeNull();
+    expect(firstStaging.readStagedWorktreeIntent(stagingKey)).toEqual(
+      stagingIntent,
+    );
+    expect(secondStaging.readStagedWorktreeIntent(stagingKey)).toEqual(
+      stagingIntent,
+    );
     const admissionA = main.admissions.current();
     expect(admissionA.accountId).toBe("user-1");
 
@@ -1710,7 +1772,9 @@ describe("AuthService", () => {
       secondSurface.useSurfaceHostSelectionStore.getState().selections,
     ).toEqual({ surface: "saved-a" });
 
-    await first.signOut();
+    await act(async () => {
+      await first.signOut();
+    });
     await vi.waitFor(() => {
       expect(secondStore.useAuthStore.getState().status).toBe("signed-out");
       expect(secondStore.useAuthStore.getState().signedOutCause).toBe(
@@ -1724,6 +1788,11 @@ describe("AuthService", () => {
       signedOutCause: "retired",
       userId: null,
       boundAccount: null,
+    });
+    await vi.waitFor(() => {
+      expect(localStorage.getItem(persistedStagingKey)).toBeNull();
+      expect(firstStaging.readStagedWorktreeIntent(stagingKey)).toBeNull();
+      expect(secondStaging.readStagedWorktreeIntent(stagingKey)).toBeNull();
     });
     await main.flush();
     const retiredA = await freshAccountRecords(main, "user-1");
@@ -1784,6 +1853,343 @@ describe("AuthService", () => {
     expect(
       secondSurface.useSurfaceHostSelectionStore.getState().selections,
     ).toEqual({ surface: "saved-b" });
+  });
+
+  it("keeps A admitted when W2 cannot read the shared credentials file at startup", async () => {
+    vi.useFakeTimers();
+    const host = new MockRunnerHost({
+      signInUrl:
+        "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+    });
+    await host.tokenStore.signIn(
+      { token: "account-a-token", refreshToken: "account-a-refresh" },
+      { ...DEFAULT_IDENTITY },
+    );
+    restoreFetch = installFetch(() =>
+      Promise.reject(new Error("authn is unavailable")),
+    );
+
+    const mainSession = new DesktopAuthSession();
+    mainSession.set({
+      status: "signed-in",
+      token: "account-a-token",
+      profile: {
+        userId: "user-1",
+        userName: DEFAULT_IDENTITY.name,
+        email: DEFAULT_IDENTITY.email,
+      },
+      signedOutCause: null,
+    });
+    const main = await DesktopStateTestMain.createWithSession(mainSession);
+    trackedDesktopMains.push(main);
+    await seedAllAccountRoutes(main, "user-1", "saved-a");
+    vi.resetModules();
+    const firstAuth = await import("@/lib/auth/auth-service");
+    const firstStore = await import("@/stores/auth/auth-store");
+    const firstSurface =
+      await import("@/stores/host/surface-host-selection-store");
+    const firstStorage = await import("@/lib/persist/preference-storage");
+    const firstEdge = await import("@/providers/account-preference-edge");
+    const first = trackService(new firstAuth.AuthService({ runnerHost: host }));
+    const firstStarting = first.start();
+    for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
+      await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
+    }
+    await firstStarting;
+    await firstStorage.openDesktopPreferences(main.bridge);
+    trackedProjectionDisposers.push(
+      firstEdge.startAccountPreferenceEdge({ onLaterEdge: () => undefined }),
+    );
+    const firstWindow: ProjectedTestWindow = {
+      service: first,
+      auth: firstStore,
+      surface: firstSurface,
+      storage: firstStorage,
+    };
+    expect(firstWindow.auth.useAuthStore.getState().status).toBe("unverified");
+
+    const firstToMain = first.onSessionSnapshotChange((snapshot) => {
+      if (snapshot.status === "unverified") return;
+      mainSession.set(desktopSnapshot(snapshot));
+    });
+    trackedProjectionDisposers.push(() => firstToMain.dispose());
+
+    vi.resetModules();
+    const secondAuth = await import("@/lib/auth/auth-service");
+    const secondStore = await import("@/stores/auth/auth-store");
+    const secondSurface =
+      await import("@/stores/host/surface-host-selection-store");
+    const secondStorage = await import("@/lib/persist/preference-storage");
+    const secondEdge = await import("@/providers/account-preference-edge");
+    const second = trackService(
+      new secondAuth.AuthService({ runnerHost: host }),
+    );
+    await secondStorage.openDesktopPreferences(main.openWindow("window-2-eio"));
+    trackedProjectionDisposers.push(
+      secondEdge.startAccountPreferenceEdge({ onLaterEdge: () => undefined }),
+    );
+
+    const mainToWindows = (snapshot: DesktopAuthSessionSnapshot): void => {
+      const projected: AuthSessionSnapshot = {
+        status: snapshot.status,
+        token: snapshot.token,
+        profile:
+          snapshot.profile === null
+            ? null
+            : { ...snapshot.profile, avatarUrl: null },
+        contextMetadata: null,
+        signedOutCause: snapshot.signedOutCause,
+      };
+      void first.ingestProjectedSessionSnapshot(projected);
+      void second.ingestProjectedSessionSnapshot(projected);
+    };
+    mainSession.on("change", mainToWindows);
+    trackedProjectionDisposers.push(() =>
+      mainSession.off("change", mainToWindows),
+    );
+    const secondToMain = second.onSessionSnapshotChange((snapshot) => {
+      if (snapshot.status === "unverified") return;
+      mainSession.set(desktopSnapshot(snapshot));
+    });
+    trackedProjectionDisposers.push(() => secondToMain.dispose());
+
+    const get = host.tokenStore.get.bind(host.tokenStore);
+    let failFirstRead = true;
+    vi.spyOn(host.tokenStore, "get").mockImplementation(async () => {
+      if (failFirstRead) {
+        failFirstRead = false;
+        throw Object.assign(new Error("credentials read failed"), {
+          code: "EIO",
+        });
+      }
+      return get();
+    });
+    const admissionA = main.admissions.current();
+    await second.start();
+
+    expect(secondStore.useAuthStore.getState().status).toBe("signed-out");
+    expect(secondStore.useAuthStore.getState().signedOutCause).toBe(
+      "unclassified",
+    );
+    expect(second.getLastError()).toBe(AUTH_ERROR_STORE_UNAVAILABLE);
+    expect(firstWindow.auth.useAuthStore.getState().status).toBe("unverified");
+    expect(firstWindow.auth.useAuthStore.getState().profile?.userId).toBe(
+      "user-1",
+    );
+    expect(firstWindow.storage.boundAccountPreferences()?.accountId).toBe(
+      "user-1",
+    );
+    expect(
+      firstWindow.surface.useSurfaceHostSelectionStore.getState().selections,
+    ).toEqual({ surface: "saved-a" });
+    expect(main.admissions.current()).toEqual(admissionA);
+    expect(main.bridge.retireCalls).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
+      await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
+    }
+    await vi.waitFor(() => {
+      expect(secondStore.useAuthStore.getState().profile?.userId).toBe(
+        "user-1",
+      );
+      expect(secondStorage.boundAccountPreferences()?.accountId).toBe("user-1");
+      expect(
+        secondSurface.useSurfaceHostSelectionStore.getState().selections,
+      ).toEqual({ surface: "saved-a" });
+      expect(
+        secondStore.useAuthStore.getState().status === "unverified" ||
+          secondStore.useAuthStore.getState().status === "signed-in",
+      ).toBe(true);
+    });
+    expect(secondStorage.boundAccountPreferences()?.accountId).toBe("user-1");
+    const reopened = await freshAccountRecords(main, "user-1");
+    for (const key of ACCOUNT_PREFERENCE_KEYS) {
+      expect(reopened?.records[key]?.value).not.toBeNull();
+    }
+    expect(main.admissions.current()).toEqual(admissionA);
+    expect(main.bridge.retireCalls).toEqual([]);
+
+    expect(firstWindow.auth.useAuthStore.getState().status).toBe("unverified");
+  });
+
+  it("publishes the unclassified default when a window subscribes before reading credentials", async () => {
+    vi.resetModules();
+    const authModule = await import("@/lib/auth/auth-service");
+    const authStore = await import("@/stores/auth/auth-store");
+    const host = new MockRunnerHost({
+      signInUrl:
+        "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+    });
+    const service = new authModule.AuthService({ runnerHost: host });
+    const snapshots: Array<AuthSessionSnapshot> = [];
+    const subscription = service.onSessionSnapshotChange((snapshot) =>
+      snapshots.push(snapshot),
+    );
+
+    expect(authStore.useAuthStore.getState().signedOutCause).toBe(
+      "unclassified",
+    );
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0]?.signedOutCause).toBe("unclassified");
+
+    subscription.dispose();
+    service.dispose();
+  });
+
+  it("keeps a mounted sibling's staging bucket through a batched failed-attempt projection", async () => {
+    vi.useFakeTimers();
+    const host = new MockRunnerHost({
+      signInUrl:
+        "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+    });
+    const {
+      main,
+      mainSession,
+      window: first,
+    } = await createAccountAWindowFixture(host);
+
+    const firstToMain = first.service.onSessionSnapshotChange((snapshot) => {
+      if (snapshot.status === "unverified") return;
+      mainSession.set(desktopSnapshot(snapshot));
+    });
+    trackedProjectionDisposers.push(() => firstToMain.dispose());
+
+    vi.resetModules();
+    const secondAuth = await import("@/lib/auth/auth-service");
+    const secondStore = await import("@/stores/auth/auth-store");
+    const secondStorage = await import("@/lib/persist/preference-storage");
+    const secondEdge = await import("@/providers/account-preference-edge");
+    const secondStaging =
+      await import("@/stores/worktree/worktree-intent-staging-store");
+    const secondBridge =
+      await import("@/providers/worktree-intent-staging-persist-lifecycle-bridge");
+    const second = trackService(
+      new secondAuth.AuthService({ runnerHost: host }),
+    );
+    await secondStorage.openDesktopPreferences(
+      main.openWindow("window-2-staging"),
+    );
+    trackedProjectionDisposers.push(
+      secondEdge.startAccountPreferenceEdge({ onLaterEdge: () => undefined }),
+    );
+    const mainToWindows = (snapshot: DesktopAuthSessionSnapshot): void => {
+      const projected: AuthSessionSnapshot = {
+        status: snapshot.status,
+        token: snapshot.token,
+        profile:
+          snapshot.profile === null
+            ? null
+            : { ...snapshot.profile, avatarUrl: null },
+        contextMetadata: null,
+        signedOutCause: snapshot.signedOutCause,
+      };
+      void first.service.ingestProjectedSessionSnapshot(projected);
+      void second.ingestProjectedSessionSnapshot(projected);
+    };
+    mainSession.on("change", mainToWindows);
+    trackedProjectionDisposers.push(() =>
+      mainSession.off("change", mainToWindows),
+    );
+    const secondToMain = second.onSessionSnapshotChange((snapshot) => {
+      if (snapshot.status === "unverified") return;
+      mainSession.set(desktopSnapshot(snapshot));
+    });
+    trackedProjectionDisposers.push(() => secondToMain.dispose());
+    await second.start();
+
+    const renderedStatuses: string[] = [];
+    function StatusProbe(): null {
+      renderedStatuses.push(secondStore.useAuthStore((state) => state.status));
+      return null;
+    }
+    render(
+      createElement(secondBridge.WorktreeIntentStagingPersistLifecycleBridge, {
+        children: createElement(StatusProbe),
+      }),
+    );
+    const stagingKey: WorktreeStagingKey = {
+      surface: "landing",
+      hostId: null,
+      draftId: "failed-attempt-projection",
+    };
+    const stagingIntent: WorktreeIntent = {
+      entries: [
+        {
+          kind: "local",
+          workspacePath: "/repo-failed-attempt-projection",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+      ],
+    };
+    act(() =>
+      secondStaging.useWorktreeIntentStagingStore
+        .getState()
+        .setIntent(stagingKey, stagingIntent),
+    );
+    const keyBuilder = await import("@/lib/persist/keys");
+    const bucketKey = keyBuilder.worktreeIntentStagingKey("user-1");
+    const savedBucket = localStorage.getItem(bucketKey);
+    expect(savedBucket).not.toBeNull();
+
+    const failedProjection = Promise.withResolvers<void>();
+    const stopFailureWatch = secondStore.useAuthStore.subscribe((state) => {
+      if (
+        state.status === "signed-out" &&
+        state.signedOutCause === "attempt-failed"
+      ) {
+        failedProjection.resolve();
+      }
+    });
+    await act(async () => {
+      await first.service.signIn();
+      host.deviceFlow.emitResult({ kind: "error" });
+      await failedProjection.promise;
+    });
+    stopFailureWatch();
+
+    expect(renderedStatuses).not.toContain("signing-in");
+    expect(secondStore.useAuthStore.getState().signedOutCause).toBe(
+      "attempt-failed",
+    );
+    expect(localStorage.getItem(bucketKey)).toBe(savedBucket);
+    expect(secondStaging.readStagedWorktreeIntent(stagingKey)).toEqual(
+      stagingIntent,
+    );
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
+      await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
+    }
+    await vi.waitFor(() => {
+      expect(secondStore.useAuthStore.getState().profile?.userId).toBe(
+        "user-1",
+      );
+      expect(secondStorage.boundAccountPreferences()?.accountId).toBe("user-1");
+    });
+    expect(localStorage.getItem(bucketKey)).toBe(savedBucket);
+    expect(secondStaging.readStagedWorktreeIntent(stagingKey)).toEqual(
+      stagingIntent,
+    );
   });
 
   it("applies and clears a reserve-pressure event while keeping the live session", async () => {

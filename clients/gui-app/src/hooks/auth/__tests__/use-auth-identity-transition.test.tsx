@@ -46,6 +46,8 @@ function setupTransitionProbe(initial: Props): {
       act(() => {
         if (cause === "attempt-failed") {
           useAuthStore.getState().setInteractiveAttemptFailed();
+        } else if (cause === "unclassified") {
+          useAuthStore.getState().setSignedOutUnclassified();
         } else {
           useAuthStore.getState().setSignedOut();
         }
@@ -112,6 +114,32 @@ describe("useAuthIdentityTransition", () => {
 
     rerenderSignedOut("retired");
     expect(transitions).toEqual([{ kind: "signedOut" }]);
+  });
+
+  it("holds a failed or unclassified sign-out without a rendered signing-in state", () => {
+    const failed = setupTransitionProbe({
+      status: "signed-in",
+      userId: "user-a",
+    });
+    failed.transitions.length = 0;
+    failed.rerenderSignedOut("attempt-failed");
+    expect(failed.transitions).toEqual([]);
+
+    const unavailable = setupTransitionProbe({
+      status: "signed-in",
+      userId: "user-a",
+    });
+    unavailable.transitions.length = 0;
+    unavailable.rerenderSignedOut("unclassified");
+    expect(unavailable.transitions).toEqual([]);
+
+    const retired = setupTransitionProbe({
+      status: "signed-in",
+      userId: "user-a",
+    });
+    retired.transitions.length = 0;
+    retired.rerenderSignedOut("retired");
+    expect(retired.transitions).toEqual([{ kind: "signedOut" }]);
   });
 
   it("emits signedOut for an explicit sign-out whose delete lands after a sign-in attempt began", () => {

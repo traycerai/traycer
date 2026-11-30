@@ -10,8 +10,8 @@ import { useBotDraftsStore } from "@/stores/bots/bot-drafts-store";
  * shows none of it (`BotTabSurface`). The tab waits for their text only: a
  * box whose stored draft names images still being read back waits on its own
  * (`boxesReading`), so an image read that never ends holds that box, never
- * the tab. A sign-in attempt in flight, or one that failed, keeps
- * the identity it started from, as the bridge does
+ * the tab. A sign-in attempt in flight, or a sign-out on any cause but
+ * `retired`, keeps the identity it started from, as the bridge does
  * (`useAuthIdentityTransition`), and waits as it does for the read of that
  * identity's own drafts.
  */
@@ -23,7 +23,7 @@ export function useBotDraftsAdmitted(): boolean {
   const ownDraftsRead = useBotDraftsStore((state) => state.ownDraftsRead);
   if (
     status === "signing-in" ||
-    (status === "signed-out" && signedOutCause === "attempt-failed")
+    (status === "signed-out" && signedOutCause !== "retired")
   ) {
     return owner === null || ownDraftsRead;
   }

@@ -355,7 +355,7 @@ function toDesktopSnapshot(
     status: "signed-out",
     token: null,
     profile: null,
-    signedOutCause: snapshot.signedOutCause,
+    signedOutCause: snapshot.signedOutCause ?? "unclassified",
   };
 }
 
@@ -385,7 +385,7 @@ function fromDesktopSnapshot(
     token: null,
     profile: null,
     contextMetadata: null,
-    signedOutCause: snapshot.signedOutCause,
+    signedOutCause: snapshot.signedOutCause ?? "unclassified",
   };
 }
 

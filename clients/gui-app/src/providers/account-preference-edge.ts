@@ -103,10 +103,11 @@ const ACCOUNT_STORES: readonly AccountStore[] = [
 
 /**
  * What one auth projection asks of the binding. `held`: keep it, because an
- * interactive attempt is in flight or has failed and the identity it would
- * replace is still on disk. Otherwise the account to bind (`null` for none),
- * and whether the identity left (`retired`), which deletes the account's
- * records. An `unverified` identity is the same account, still bound.
+ * interactive attempt is in flight, or the window signed out on any cause but
+ * `retired`, and the identity is still on disk. Otherwise the account to bind
+ * (`null` for none), and whether the identity left (`retired`), which deletes
+ * the account's records. An `unverified` identity is the same account, still
+ * bound.
  */
 type AccountProjection =
   | { readonly kind: "held" }
@@ -118,10 +119,7 @@ type AccountProjection =
 
 function projectAccount(state: AuthState): AccountProjection {
   if (state.status === "signing-in") return { kind: "held" };
-  if (
-    state.status === "signed-out" &&
-    state.signedOutCause === "attempt-failed"
-  ) {
+  if (state.status === "signed-out" && state.signedOutCause !== "retired") {
     return { kind: "held" };
   }
   if (!admitsLocalPlane(state.status)) {

@@ -493,7 +493,7 @@ export function parseDesktopAuthSession(
       obj.signedOutCause === "retired" ||
       obj.signedOutCause === "attempt-failed"
         ? obj.signedOutCause
-        : null,
+        : "unclassified",
   });
 }
 

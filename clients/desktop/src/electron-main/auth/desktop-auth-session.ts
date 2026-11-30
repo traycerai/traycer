@@ -43,7 +43,7 @@ export class DesktopAuthSession {
     status: "signed-out",
     token: null,
     profile: null,
-    signedOutCause: null,
+    signedOutCause: "unclassified",
     verified: false,
   };
   /**
@@ -287,7 +287,9 @@ export function normalizeDesktopAuthSession(
     token: null,
     profile: null,
     signedOutCause:
-      snapshot.status === "signed-out" ? snapshot.signedOutCause : null,
+      snapshot.status === "signed-out"
+        ? (snapshot.signedOutCause ?? "unclassified")
+        : "unclassified",
   };
 }
 

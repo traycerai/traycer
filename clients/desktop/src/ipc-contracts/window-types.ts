@@ -154,11 +154,17 @@ export interface DesktopAuthSessionProfile {
 }
 
 /**
- * Why a window signed out: `attempt-failed` ends an interactive sign-in that
- * failed and leaves the stored identity where it was, so every window holds
- * the account; `retired` means the identity is gone.
+ * Why a window signed out: `retired` means the identity is gone, and is the
+ * only cause that deletes anything; `attempt-failed` ends an interactive
+ * sign-in that failed and leaves the stored identity where it was, so every
+ * window holds the account; `unclassified` establishes nothing (main's launch
+ * baseline, a window whose credentials store could not be read), and no other
+ * window applies it.
  */
-export type DesktopSignedOutCause = "retired" | "attempt-failed";
+export type DesktopSignedOutCause =
+  | "retired"
+  | "attempt-failed"
+  | "unclassified";
 
 export interface DesktopAuthSessionSnapshot {
   readonly status: DesktopAuthSessionStatus;
