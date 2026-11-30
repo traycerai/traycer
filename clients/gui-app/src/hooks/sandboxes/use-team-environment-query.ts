@@ -12,7 +12,7 @@ import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 export function teamEnvironmentQueryOptions(
-  auth: AuthService | null,
+  auth: Pick<AuthService, "getTeamEnvironment"> | null,
   userId: string | null,
   teamId: string | null,
   enabled: boolean,

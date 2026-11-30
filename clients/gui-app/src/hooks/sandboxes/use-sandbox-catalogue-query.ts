@@ -18,7 +18,7 @@ import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbo
 const SANDBOX_CATALOGUE_STALE_MS = 10 * 60_000;
 
 export function sandboxCatalogueQueryOptions(
-  auth: AuthService | null,
+  auth: Pick<AuthService, "getSandboxCatalogue"> | null,
   userId: string | null,
   enabled: boolean,
   context: SandboxCatalogueReadinessRequest | null,
