@@ -366,7 +366,10 @@ function TopLevelSurfaceMount(props: {
     >
       <div
         aria-hidden={!mount.activity.visible}
-        className={surfaceClassName(mount.placement)}
+        className={cn(
+          surfaceClassName(mount.placement),
+          mount.tab.kind === "epic" && "task-ground-scope canvas-token-scope",
+        )}
         data-focused={mount.activity.focused ? "true" : "false"}
         data-shell-sheet={mount.tab.kind === "epic" ? undefined : "route"}
         data-surface-kind={mount.tab.kind}

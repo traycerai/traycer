@@ -3,19 +3,17 @@ import { usePublishSheetJoin } from "../sheet-join-context";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
-import { useArrangementValue } from "@/lib/layout-overrides";
-import { useMainPanelCollapsed } from "@/stores/epics/left-panel-store";
 import type { SideRowFrame } from "./side-tab-row";
 import { useSurfaceJoinPane } from "../surface-join-pane";
 import { useWhollyInTabStrip } from "../use-wholly-in-tab-strip";
 
 /**
  * Which pane of its sheet the tab meets, so the join takes that pane's fill:
- * a panel in the sidebar's fill (the epic sidebar panel when it sits on the
- * strip's side, Settings' rail), the epic panel's collapsed rail, a surface's
- * own ground, or the canvas. `surfaceJoinPane` says which.
+ * a task's ground (its panel included), a panel in the sidebar's fill
+ * (Settings' rail), a surface's own ground, or the canvas. `surfaceJoinPane`
+ * says which.
  */
-export type SheetJoinPane = "panel" | "rail" | "surface" | "canvas";
+export type SheetJoinPane = "task" | "panel" | "surface" | "canvas";
 
 export interface SheetJoin {
   readonly edge: EdgeSide;
@@ -37,8 +35,6 @@ export function useSideTabJoin(
   tab: HeaderTab | null,
 ): SheetJoin | null {
   const edge = use(ColumnEdgeContext);
-  const sidebarSide = useArrangementValue("sidebarSide");
-  const collapsed = useMainPanelCollapsed(tab?.id ?? "");
   // The layout editor's session tab is its own solid amber object, never
   // joined: the join's fill would paint over it, and the top strip
   // leaves it unjoined for the same reason (`TabChromeBackground`).
@@ -48,30 +44,10 @@ export function useSideTabJoin(
   // tab (an empty split side) keeps the canvas fill it always had: the slot
   // chooser there paints none of the panes.
   const surfacePane = useSurfaceJoinPane(joins ? tab : null, edge ?? "left");
-  const pane =
-    joins && inList
-      ? sideJoinPane({
-          surfacePane,
-          panelOnThisSide: tab?.kind === "epic" && sidebarSide === edge,
-          collapsed,
-        })
-      : null;
+  const pane = joins && inList ? (surfacePane ?? "canvas") : null;
   // The side strip's colour is its accent bar / ring, never its join outline.
   usePublishSheetJoin(pane, null);
   return edge === null || pane === null ? null : { edge, pane };
-}
-
-/**
- * A task with its panel on the strip's side shows the strip that panel, or
- * its rail once collapsed; every other surface shows what it paints there.
- */
-function sideJoinPane(input: {
-  readonly surfacePane: SheetJoinPane | null;
-  readonly panelOnThisSide: boolean;
-  readonly collapsed: boolean;
-}): SheetJoinPane {
-  if (input.panelOnThisSide) return input.collapsed ? "rail" : "panel";
-  return input.surfacePane ?? "canvas";
 }
 
 /** The marker the sheet join in `index.css` keys on. */
