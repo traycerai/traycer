@@ -690,7 +690,7 @@ function retainCreateForCleanup(
   deps: StagedSandboxRunDeps,
 ): Promise<SandboxCreateFetchResult> {
   let created: AttributableCreate | null = null;
-  trackStagedCreate(surfaceKey, clientRequestId, async (reason) => {
+  trackStagedCreate(surfaceKey, clientRequestId, (reason) => {
     const signingOut = reason.kind === "sign-out";
     if (
       created === null ||
@@ -711,7 +711,7 @@ function retainCreateForCleanup(
       const row = cached?.sandboxes.find((item) => item.id === sandboxId);
       if ((row?.state ?? state) !== "awake") return;
     }
-    await stopOrphan(sandboxId, deps, orphaned, signingOut);
+    return () => stopOrphan(sandboxId, deps, orphaned, signingOut);
   });
   return deps.auth.createSandbox(request).then((answer) => {
     if (answer.kind === "ok") {

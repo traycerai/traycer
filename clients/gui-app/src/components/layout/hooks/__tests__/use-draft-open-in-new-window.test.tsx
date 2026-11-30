@@ -10,7 +10,15 @@
  * `src/lib/composer/__tests__/landing-image-move.test.ts`.
  */
 import { useEffect, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import {
   createMemoryHistory,
@@ -45,8 +53,10 @@ import {
   landingDraftOwnSurfaceKey,
 } from "@/stores/host/surface-host-selection-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import type { TabRef } from "@/stores/tabs/types";
 import type { StoredReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
+import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   created,
   deferredCreateHarness,
@@ -369,6 +379,155 @@ describe("useDraftOpenInNewWindowFlow", () => {
       { target: PERSONAL_NEW, clientRequestId: null },
     ]);
     expect(readStagedSandbox(surfaceKey)).toBeNull();
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it.each(["refused", "confirmed"] as const)(
+    "holds a known create's Close stop until the move is %s",
+    async (outcome) => {
+      const draftId = `draft-close-during-move-${outcome}`;
+      seedDraftTab(draftId);
+      const windows = buildControllableDraftMoveBridge();
+      const surfaceKey = composerSurfaceKey(windows.bridge.windowId);
+      const pending = deferredCreateHarness(Date.now(), "awake");
+      const settingsRequested = Promise.withResolvers<void>();
+      const settingsAnswer = Promise.withResolvers<"unsupported">();
+      onTestFinished(() => {
+        settingsAnswer.resolve("unsupported");
+        windows.resolve({ result: "not-found", windowId: "" });
+      });
+      const stop = vi.spyOn(pending.auth, "runSandboxVerb");
+      const { runStagedSandbox: runActual } = await vi.importActual<
+        typeof import("@/lib/sandboxes/staged-sandbox-run")
+      >("@/lib/sandboxes/staged-sandbox-run");
+      const stage = useStagedSandboxStore.getState();
+      stage.stage(surfaceKey, PERSONAL_NEW);
+      stage.report(surfaceKey, { ownerId: draftId });
+      const running = runActual(
+        surfaceKey,
+        false,
+        { taskId: null, resume: false },
+        {
+          ...pending.deps,
+          readSettings: () => {
+            settingsRequested.resolve();
+            return settingsAnswer.promise;
+          },
+        },
+      );
+      await pending.createDispatched;
+      pending.resolveCreate(created);
+      await settingsRequested.promise;
+      expect(readStagedSandbox(surfaceKey)?.createdSandboxId).toBe(
+        created.accepted.sandboxId,
+      );
+
+      renderFlow(windows.bridge, draftPathname(draftId));
+      await flush();
+      act(() => {
+        flowRef?.requestOpenInNewWindow({ draftId });
+      });
+      await vi.waitFor(() => {
+        expect(windows.requestedDraftIds).toEqual([draftId]);
+      });
+      const movedStage = readStagedSandbox(surfaceKey);
+      if (movedStage === null) throw new Error("expected the moved stage");
+      expect(windows.returnedSandboxesAtRequest).toMatchObject([
+        {
+          target: movedStage.target,
+          clientRequestId: movedStage.clientRequestId,
+        },
+      ]);
+
+      expect(
+        tabCommandCoordinator.closeRefAfterConfirmed({
+          kind: "draft",
+          id: draftId,
+        }),
+      ).toBe(true);
+      expect(readStagedSandbox(surfaceKey)).toBeNull();
+
+      if (outcome === "confirmed") {
+        act(() => {
+          windows.resolve({ result: "moved", windowId: "window-b" });
+        });
+        await vi.waitFor(() => {
+          expect(useLandingDraftStore.getState().drafts).toEqual([]);
+        });
+        expect(stop).not.toHaveBeenCalled();
+      } else {
+        act(() => {
+          windows.resolve({ result: "not-found", windowId: "" });
+        });
+        await vi.waitFor(() => {
+          const mutation = pending.deps.queryClient.getMutationCache().find({
+            mutationKey: sandboxMutationKeys.releaseStop(
+              created.accepted.sandboxId,
+            ),
+          });
+          expect(mutation?.state.status).toBe("success");
+        });
+        expect(stop).toHaveBeenCalledExactlyOnceWith(
+          created.accepted.sandboxId,
+          "stop",
+          null,
+          expect.any(Number),
+        );
+      }
+
+      settingsAnswer.resolve("unsupported");
+      await running;
+    },
+  );
+
+  it("does not wait for a create id when Close happens during a refused move", async () => {
+    const draftId = "draft-late-close-during-move";
+    seedDraftTab(draftId);
+    const windows = buildControllableDraftMoveBridge();
+    const surfaceKey = composerSurfaceKey(windows.bridge.windowId);
+    const pending = deferredCreateHarness(Date.now(), "awake");
+    onTestFinished(() => {
+      pending.resolveCreate(created);
+      windows.resolve({ result: "not-found", windowId: "" });
+    });
+    const stop = vi.spyOn(pending.auth, "runSandboxVerb");
+    const { runStagedSandbox: runActual } = await vi.importActual<
+      typeof import("@/lib/sandboxes/staged-sandbox-run")
+    >("@/lib/sandboxes/staged-sandbox-run");
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    useStagedSandboxStore.getState().report(surfaceKey, { ownerId: draftId });
+    const running = runActual(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      pending.deps,
+    );
+    await pending.createDispatched;
+
+    renderFlow(windows.bridge, draftPathname(draftId));
+    await flush();
+    act(() => {
+      flowRef?.requestOpenInNewWindow({ draftId });
+    });
+    await vi.waitFor(() => {
+      expect(windows.requestedDraftIds).toEqual([draftId]);
+    });
+
+    expect(
+      tabCommandCoordinator.closeRefAfterConfirmed({
+        kind: "draft",
+        id: draftId,
+      }),
+    ).toBe(true);
+    act(() => {
+      windows.resolve({ result: "not-found", windowId: "" });
+    });
+    await vi.waitFor(() => {
+      expect(vi.mocked(discardDraftImageHandoff)).toHaveBeenCalledWith(draftId);
+    });
+
+    pending.resolveCreate(created);
+    await running;
     expect(stop).not.toHaveBeenCalled();
   });
 

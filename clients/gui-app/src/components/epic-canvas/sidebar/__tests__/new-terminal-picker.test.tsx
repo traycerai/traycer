@@ -51,6 +51,15 @@ import {
 import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 import { resetEpicTerminalDurableCreatesForTests } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
 import { modLabel } from "@/lib/keybindings/platform";
+import { sandboxMutationKeys } from "@/lib/query-keys";
+import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
+import {
+  created,
+  harness as stagedSandboxHarness,
+  listOf,
+  PERSONAL_NEW,
+  row,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 
 const selectById = vi.fn();
 const refreshDirectory = vi.fn(() => Promise.resolve([]));
@@ -79,7 +88,7 @@ const staged = vi.hoisted(() => ({
 }));
 
 /** The staged sandbox's host: dialable, with its own folderless cwd. */
-const SANDBOX_HOST = "sbx-host";
+const SANDBOX_HOST = "host-new";
 
 // Sandbox staging has its own suites (`composer/__tests__`): here the picker
 // stages nothing and the send is never intercepted.
@@ -212,7 +221,8 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-1",
 }));
 
-vi.mock("@/lib/host", () => ({
+vi.mock("@/lib/host", async () => ({
+  ...(await vi.importActual<typeof import("@/lib/host")>("@/lib/host")),
   useHostBinding: () => ({
     directory: { refresh: refreshDirectory, selectById },
   }),
@@ -379,6 +389,78 @@ describe("<NewTerminalPicker />", () => {
 
     expect(screen.queryByTestId("new-terminal-picker-popover")).toBeNull();
     expect(dialogClosed).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops a known create on explicit Escape and does not launch it after settings resolve", async () => {
+    const tabId = openPicker();
+    const surfaceKey = tabSurfaceKey("new-terminal", tabId);
+    const settingsRequested = Promise.withResolvers<void>();
+    const settingsAnswer = Promise.withResolvers<"unsupported">();
+    onTestFinished(() => settingsAnswer.resolve("unsupported"));
+    const { auth, deps } = stagedSandboxHarness(
+      {
+        lists: [listOf(row({ state: "awake", guestConfigured: true }))],
+      },
+      true,
+      Date.now(),
+    );
+    const stop = vi.spyOn(auth, "runSandboxVerb");
+    const onStagedTerminalLaunch = vi.fn();
+    const unsubscribe = subscribeStagedTerminalLaunch(
+      tabId,
+      onStagedTerminalLaunch,
+    );
+    onTestFinished(unsubscribe);
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    useStagedSandboxStore.getState().report(surfaceKey, { sendTaken: true });
+    const running = runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      {
+        ...deps,
+        readSettings: () => {
+          settingsRequested.resolve();
+          return settingsAnswer.promise;
+        },
+      },
+    );
+    await settingsRequested.promise;
+    expect(readStagedSandbox(surfaceKey)?.createdSandboxId).toBe(
+      created.accepted.sandboxId,
+    );
+    renderWithClient(
+      <NewTerminalStagedHandoff epicId="epic-1" tabId={tabId} />,
+    );
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    await vi.waitFor(() => {
+      expect(screen.queryByTestId("new-terminal-picker-popover")).toBeNull();
+      const mutation = deps.queryClient.getMutationCache().find({
+        mutationKey: sandboxMutationKeys.releaseStop(
+          created.accepted.sandboxId,
+        ),
+      });
+      expect(mutation?.state.status).toBe("success");
+    });
+    expect(stop).toHaveBeenCalledExactlyOnceWith(
+      created.accepted.sandboxId,
+      "stop",
+      null,
+      expect.any(Number),
+    );
+
+    await act(async () => {
+      settingsAnswer.resolve("unsupported");
+      await running;
+    });
+
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    expect(onStagedTerminalLaunch).not.toHaveBeenCalled();
+    expect(tabTiles(tabId).filter((tile) => tile.type === "terminal")).toEqual(
+      [],
+    );
   });
 
   it("opens a popover with the host section and workspace rows", () => {
@@ -951,6 +1033,11 @@ describe("<NewTerminalPicker /> focus-loss dismissal (MED4)", () => {
     stubLoadedBindings();
   });
 
+  afterEach(() => {
+    useStagedSandboxStore.setState({ bySurface: {} });
+    useSurfaceHostSelectionStore.getState().resetForTests();
+  });
+
   function paneUi(focused: boolean, tabId: string) {
     return (
       <PaneSurfaceActivityContext.Provider value={{ visible: true, focused }}>
@@ -967,16 +1054,64 @@ describe("<NewTerminalPicker /> focus-loss dismissal (MED4)", () => {
     );
   }
 
-  it("dismisses an open picker when its pane loses focus, rather than leaving a logically-open root with reset content", () => {
+  it("keeps a known create on pane focus loss while dismissing the picker", async () => {
     const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
     const { rerender } = renderWithClient(paneUi(true, tabId));
     fireEvent.click(screen.getByTestId("epic-terminals-panel-add"));
     expect(screen.queryByTestId("new-terminal-picker-popover")).not.toBeNull();
+    const surfaceKey = tabSurfaceKey("new-terminal", tabId);
+    const settingsRequested = Promise.withResolvers<void>();
+    const settingsAnswer = Promise.withResolvers<"unsupported">();
+    onTestFinished(() => settingsAnswer.resolve("unsupported"));
+    const { auth, deps } = stagedSandboxHarness(
+      {
+        lists: [listOf(row({ state: "awake", guestConfigured: true }))],
+      },
+      true,
+      Date.now(),
+    );
+    const stop = vi.spyOn(auth, "runSandboxVerb");
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    useStagedSandboxStore.getState().report(surfaceKey, { sendTaken: true });
+    const running = runStagedSandbox(
+      surfaceKey,
+      false,
+      { taskId: null, resume: false },
+      {
+        ...deps,
+        readSettings: () => {
+          settingsRequested.resolve();
+          return settingsAnswer.promise;
+        },
+      },
+    );
+    await settingsRequested.promise;
+    renderWithClient(
+      <NewTerminalStagedHandoff epicId="epic-1" tabId={tabId} />,
+    );
 
     // Pane backgrounded (e.g. a native/deep-link activation of the partner).
     act(() => {
       rerender(paneUi(false, tabId));
     });
     expect(screen.queryByTestId("new-terminal-picker-popover")).toBeNull();
+    expect(readStagedSandbox(surfaceKey)?.createdSandboxId).toBe(
+      created.accepted.sandboxId,
+    );
+    expect(stop).not.toHaveBeenCalled();
+    await act(async () => {
+      settingsAnswer.resolve("unsupported");
+      await running;
+    });
+    await vi.waitFor(() => {
+      expect(
+        tabTiles(tabId).filter((tile) => tile.type === "terminal"),
+      ).toHaveLength(1);
+    });
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    expect(stop).not.toHaveBeenCalled();
+    expect(
+      tabTiles(tabId).filter((tile) => tile.type === "terminal"),
+    ).toHaveLength(1);
   });
 });

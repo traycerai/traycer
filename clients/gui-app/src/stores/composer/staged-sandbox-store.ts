@@ -347,12 +347,15 @@ type StageCreateRetirement =
   | { readonly kind: "close" }
   | { readonly kind: "sign-out" };
 
-type StageCreateCleanup = (reason: StageCreateRetirement) => Promise<void>;
+type StopRetiredCreate = () => Promise<void>;
+type StageCreateCleanup = (
+  reason: StageCreateRetirement,
+) => StopRetiredCreate | undefined;
 
 interface TrackedStageCreates {
   ownerId: string | null;
   cleanup?: StageCreateCleanup;
-  move?: true;
+  move?: { stopOnFailure: StopRetiredCreate | undefined };
 }
 
 const stageCreates = new WeakMap<StagedSandbox, TrackedStageCreates>();
@@ -363,10 +366,16 @@ async function retireStageCreates(
 ): Promise<void> {
   if (stage === undefined) return;
   const creates = stageCreates.get(stage);
-  // A destination may already have adopted a draft whose move is pending.
-  if (creates === undefined || creates.move !== undefined) return;
+  if (creates === undefined) return;
   stageCreates.delete(stage);
-  await creates.cleanup?.(reason);
+  const stop = creates.cleanup?.(reason);
+  if (creates.move !== undefined) {
+    // The destination may already own the draft. Capture only what Close or
+    // Pick already knew, and release it only if the move fails.
+    if (reason.kind !== "sign-out") creates.move.stopOnFailure = stop;
+    return;
+  }
+  await stop?.();
 }
 
 function withStage(
@@ -642,7 +651,10 @@ export function holdStagedSandboxMove(
     ownerId: stage.ownerId,
   };
   if (creates.move !== undefined) return null;
-  creates.move = true;
+  const move: NonNullable<TrackedStageCreates["move"]> = {
+    stopOnFailure: undefined,
+  };
+  creates.move = move;
   stageCreates.set(stage, creates);
   const attached = (): boolean => {
     const active = readStagedSandbox(surfaceKey);
@@ -654,9 +666,14 @@ export function holdStagedSandboxMove(
       readStagedSandbox(surfaceKey)?.clientRequestId === stage.clientRequestId,
     finish: (transferred) => {
       delete creates.move;
+      if (!transferred) {
+        void move.stopOnFailure?.();
+        // An own-stage release may have stood down while the move was pending.
+        for (const listener of handoffOwnerGoneListeners) listener(surfaceKey);
+        return;
+      }
       const active = readStagedSandbox(surfaceKey);
       if (
-        transferred &&
         active !== null &&
         active.clientRequestId === stage.clientRequestId &&
         stageCreates.get(active) === creates
