@@ -12,10 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import {
-  factoryAppearance,
-  type TaskListGroupInput,
-} from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { factoryAppearance } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { useEpicSetTaskKind } from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
@@ -25,7 +22,11 @@ import {
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { FactoryBadge } from "./factory-badge";
-import { useListedTask, useNextFactoryBadgeColor } from "./listed-task";
+import {
+  useListedTask,
+  useNextFactoryBadgeColor,
+  type ListedTask,
+} from "./listed-task";
 import {
   closeFactoryOffer,
   factoryOfferApplies,
@@ -60,7 +61,7 @@ export function FactoryOfferDialogMount(props: {
  */
 export function FactoryMenuItem(): ReactNode {
   const handle = useOpenEpicHandle();
-  const row = useListedTask(handle.epicId);
+  const { row } = useListedTask(handle.epicId);
   const hostCanMake = useHostSupportsMethod(handle.hostId, "epic.setTaskKind");
   if (row === null || !hostCanMake || !factoryOfferApplies(row)) return null;
   return (
@@ -78,11 +79,12 @@ export function FactoryMenuItem(): ReactNode {
 /**
  * What a factory is, offered for one open task. Confirming makes the task a
  * factory in place: it keeps its title and its bots, moves under Factories
- * and stays open. It confirms only while the task's own read names it a task
- * that can become one, and closes once the task is refused.
+ * and stays open. It confirms only once the task's own read names it a task
+ * that can become one, says so when that read answered nothing, and closes
+ * once the task is refused.
  */
 function FactoryOfferDialog(props: { readonly taskId: string }): ReactNode {
-  const row = useListedTask(props.taskId);
+  const listed = useListedTask(props.taskId);
   const environmentBadgeColor = useListedTaskFactoryBadgeColor(props.taskId);
   const loadedBadgeColor = useNextFactoryBadgeColor();
   const badgeColor = environmentBadgeColor ?? loadedBadgeColor;
@@ -91,7 +93,7 @@ function FactoryOfferDialog(props: { readonly taskId: string }): ReactNode {
     session === null ? null : getEpicSessionHandleHostId(session);
   const hostCanMake = useHostSupportsMethod(taskHostId, "epic.setTaskKind");
   const setTaskKind = useEpicSetTaskKind();
-  const blocker = offerBlocker(row, session !== null, hostCanMake);
+  const blocker = offerBlocker(listed, session !== null, hostCanMake);
   return (
     <Dialog
       open
@@ -169,11 +171,13 @@ function FactoryOfferDialog(props: { readonly taskId: string }): ReactNode {
 
 /** Why the task cannot be made a factory from here, or `null`. */
 function offerBlocker(
-  row: TaskListGroupInput | null,
+  listed: ListedTask,
   open: boolean,
   hostCanMake: boolean,
 ): string | null {
-  if (!open || row === null) return "Opening this task…";
+  const { row } = listed;
+  if (!open || listed.reading) return "Opening this task…";
+  if (row === null || row.kind === null) return "This task couldn't be read.";
   if (row.kind === "factory") return "This task is already a factory.";
   if (!factoryOfferApplies(row)) return "This task can't become a factory.";
   if (!hostCanMake) return "This task's computer can't make factories yet.";

@@ -43,6 +43,8 @@ export interface TaskListTabRow extends TaskListGroupInput {
 export interface OpenTaskFacts {
   /** Each open task's row as the task list reads it, where a read has one. */
   readonly byId: ReadonlyMap<string, TaskListGroupInput>;
+  /** The open tasks whose read by id is still on its way, with no answer yet. */
+  readonly readingIds: ReadonlySet<string>;
   readonly viewerId: string | null;
   /** The computer the list was read from, which serves a task it opens. */
   readonly listHostId: string | null;
@@ -91,25 +93,28 @@ export function useOpenTaskFacts(
       const row = groupInputFromTask(task);
       if (row === null) continue;
       const listedRow = map.get(id);
-      if (listedRow === undefined) {
-        map.set(
-          id,
-          contexts.localHomedTaskIds.has(id)
-            ? { ...row, homeLocal: true }
-            : row,
-        );
-      } else if (listedRow.kind === null && row.kind !== null) {
-        map.set(id, {
-          ...listedRow,
-          kind: row.kind,
-          badgeColor: row.badgeColor,
-        });
+      if (
+        listedRow !== undefined &&
+        (listedRow.kind !== null || row.kind === null)
+      ) {
+        continue;
       }
+      const read =
+        listedRow === undefined
+          ? row
+          : { ...listedRow, kind: row.kind, badgeColor: row.badgeColor };
+      map.set(
+        id,
+        contexts.localHomedTaskIds.has(id)
+          ? { ...read, homeLocal: true }
+          : read,
+      );
     }
     return map;
   }, [contexts.localHomedTaskIds, contexts.tasksById, listed]);
   return {
     byId,
+    readingIds: contexts.pendingTaskIds,
     viewerId: tasksQuery.currentUserId,
     listHostId: tasksQuery.hostId,
   };

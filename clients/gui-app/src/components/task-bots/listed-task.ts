@@ -8,13 +8,22 @@ import { nextFactoryBadgeColor } from "./intro-draft-list";
 
 const NO_TASK_IDS: readonly string[] = [];
 
-/**
- * `taskId`'s row as the task list reads it; `null` until a read names the
- * task.
- */
-export function useListedTask(taskId: string): TaskListGroupInput | null {
+/** A task as the task list reads it. */
+export interface ListedTask {
+  /** `null` until a read names the task. */
+  readonly row: TaskListGroupInput | null;
+  /** Its read by id is still on its way. */
+  readonly reading: boolean;
+}
+
+/** `taskId` as the task list reads it. */
+export function useListedTask(taskId: string): ListedTask {
   const taskIds = useMemo(() => [taskId], [taskId]);
-  return useOpenTaskFacts(taskIds).byId.get(taskId) ?? null;
+  const facts = useOpenTaskFacts(taskIds);
+  return {
+    row: facts.byId.get(taskId) ?? null,
+    reading: facts.readingIds.has(taskId),
+  };
 }
 
 /** The colour a task takes when it is made a factory now. */

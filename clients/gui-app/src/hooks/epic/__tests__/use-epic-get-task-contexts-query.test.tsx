@@ -18,6 +18,7 @@ import {
   type ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { z } from "zod";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -43,6 +44,7 @@ import {
   useFactoryOfferStore,
 } from "@/components/task-bots/new-conversation-actions";
 import { useEpicGetTaskContexts } from "@/hooks/epic/use-epic-get-task-contexts-query";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const HOST_ID = "host-test";
@@ -373,6 +375,7 @@ describe("a task the list reads by id", () => {
   const TASK_ID = "epic-task";
   const UNSTATED_ID = "epic-unstated";
   const LOCAL_ID = "epic-local";
+  const DENIED_ID = "epic-denied";
   const FACTS: Readonly<Record<string, TaskKindFacts>> = {
     [FACTORY_ID]: {
       kind: "factory",
@@ -383,11 +386,18 @@ describe("a task the list reads by id", () => {
   };
   const MAKE_FACTORY = "Make this task a factory";
 
-  /** The host's answer: every id found, each with the kind its row names. */
+  /**
+   * The host's answer: every id found with the kind its row names, except one
+   * the cloud refused to say anything about.
+   */
   function answer(taskIds: readonly string[]): GetTaskContextsResponse {
     const tasks: GetTaskContextsResponse["tasks"] = {};
     const taskKindByTaskId: Record<string, TaskKindFacts> = {};
     for (const id of taskIds) {
+      if (id === DENIED_ID) {
+        tasks[id] = { status: "unknown", reason: "denied" };
+        continue;
+      }
       tasks[id] = { status: "found", task: listTaskLight(id, id) };
       if (Object.hasOwn(FACTS, id)) taskKindByTaskId[id] = FACTS[id];
     }
@@ -408,7 +418,9 @@ describe("a task the list reads by id", () => {
     return Promise.resolve(answer((params as { taskIds: string[] }).taskIds));
   }
 
-  function refused(code: "FORBIDDEN" | "E_WRITE_NOT_APPLIED"): HostRpcError {
+  function refused(
+    code: "FORBIDDEN" | "E_WRITE_NOT_APPLIED" | "RPC_ERROR",
+  ): HostRpcError {
     return new HostRpcError({
       code,
       message: "Not saved",
@@ -416,6 +428,18 @@ describe("a task the list reads by id", () => {
       method: "epic.setTaskKind",
       fatalDetails: null,
     });
+  }
+
+  /** The new factories a reload would still finish, read where a reload reads them. */
+  function persistedLandingIds(): readonly string[] {
+    const raw = localStorage.getItem(persistKey(STORE_KEYS.factoryLandings));
+    if (raw === null) return [];
+    const persisted = z
+      .object({
+        state: z.object({ byEpicId: z.record(z.string(), z.unknown()) }),
+      })
+      .parse(JSON.parse(raw));
+    return Object.keys(persisted.state.byEpicId);
   }
 
   function setTaskKindCalls(): number {
@@ -430,7 +454,7 @@ describe("a task the list reads by id", () => {
 
   /** What the task's own read says it is, beside the panel's menu. */
   function ReadKind(props: { readonly taskId: string }): ReactNode {
-    const row = useListedTask(props.taskId);
+    const { row } = useListedTask(props.taskId);
     return (
       <span data-testid="read-kind">
         {row === null
@@ -582,6 +606,15 @@ describe("a task the list reads by id", () => {
     expect(screen.queryByRole("menuitem", { name: MAKE_FACTORY })).toBeNull();
   });
 
+  it("offers no conversion on a listed task its read finds kept only on this computer", async () => {
+    listPage.tasks = [listTaskLight(LOCAL_ID, LOCAL_ID)];
+    renderPanelMenu(LOCAL_ID);
+    await waitFor(() => {
+      expect(screen.getByTestId("read-kind").textContent).toBe("task:true");
+    });
+    expect(screen.queryByRole("menuitem", { name: MAKE_FACTORY })).toBeNull();
+  });
+
   it("offers conversion on a task whose read names it a task", async () => {
     renderPanelMenu(TASK_ID);
     await waitFor(() => {
@@ -613,6 +646,29 @@ describe("a task the list reads by id", () => {
     expect(confirm.hasAttribute("disabled")).toBe(true);
     fireEvent.click(confirm);
     expect(setTaskKindCalls()).toBe(0);
+  });
+
+  it("says a task whose read answered nothing could not be read, and still closes", async () => {
+    renderOffer(DENIED_ID);
+    await screen.findByText("This task couldn't be read.");
+    expect(
+      screen
+        .getByRole("button", { name: "Make it a factory" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    expect(useFactoryOfferStore.getState().target).toBeNull();
+  });
+
+  it("says a listed task whose kind its read leaves unknown could not be read", async () => {
+    listPage.tasks = [listTaskLight(UNSTATED_ID, UNSTATED_ID)];
+    renderOffer(UNSTATED_ID);
+    await screen.findByText("This task couldn't be read.");
+    expect(
+      screen
+        .getByRole("button", { name: "Make it a factory" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
   });
 
   it("closes the offer with a plain message when the conversion is refused", async () => {
@@ -654,6 +710,23 @@ describe("a task the list reads by id", () => {
     expect(setTaskKindCalls()).toBe(1);
     expect(toastError.mock.calls).toHaveLength(1);
     expect(toastError.mock.calls[0]?.[1]).not.toHaveProperty("action");
+    expect(persistedLandingIds()).not.toContain("epic-landing-refused");
+  });
+
+  it("keeps a new factory's landing, with Try again, when the host's answer is not a refusal", async () => {
+    vi.useFakeTimers();
+    const toastError = vi.spyOn(toast, "error");
+    request.mockImplementation(() => Promise.reject(refused("RPC_ERROR")));
+    landFactory({
+      hostId: HOST_ID,
+      epicId: "epic-landing-unreached",
+      badgeColor: "green",
+    });
+    await vi.advanceTimersByTimeAsync(200_000);
+
+    expect(setTaskKindCalls()).toBe(1);
+    expect(toastError.mock.calls[0]?.[1]).toHaveProperty("action");
+    expect(persistedLandingIds()).toContain("epic-landing-unreached");
   });
 
   it("sends a new factory's kind again when the cloud did not save it", async () => {

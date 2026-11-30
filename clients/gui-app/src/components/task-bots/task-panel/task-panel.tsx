@@ -643,7 +643,7 @@ function TaskPanelFooter(props: {
   readonly view: TaskPanelView;
 }): ReactNode {
   const threadFilter = useTaskThreadFilter(props.tabId);
-  const factory = useListedTask(props.epicId)?.kind === "factory";
+  const factory = useListedTask(props.epicId).row?.kind === "factory";
   if (props.view === "changes") {
     return <TaskChangesFooter epicId={props.epicId} />;
   }
