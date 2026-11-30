@@ -91,7 +91,7 @@ function chatRow(
     origin: "own",
     docResident: false,
     evicted: false,
-    creatorOrigin: "person",
+    chatKind: "bot",
     ...overrides,
   };
 }
@@ -120,6 +120,8 @@ interface App {
   /** The chat's session as its tab acquires it: present, not yet loaded. */
   readonly acquireSession: (chatId: string) => ChatSessionFixture;
   readonly chatTabIds: () => string[];
+  /** Every chat the task's store shows, pending creations included. */
+  readonly taskChatIds: () => string[];
   /** Opens a chat in the task's bots pane, as a restored bot opens. */
   readonly openBotsPaneTab: (chatId: string) => void;
   /** The person closes the task's tab. */
@@ -140,7 +142,13 @@ interface App {
  * A fresh module graph of the app with one task open on one host. Booting
  * again is a reload: module state is gone, localStorage is not.
  */
-async function bootApp(createChat: "answer" | "never" | "held"): Promise<App> {
+/**
+ * How the host answers `epic.createChat`: at once, never, when the test
+ * says, or refusing a thread the task's chat store cannot hold yet.
+ */
+type CreateChatAnswer = "answer" | "never" | "held" | "store-not-ready";
+
+async function bootApp(createChat: CreateChatAnswer): Promise<App> {
   vi.resetModules();
   const [
     { HostClient: HostClientClass },
@@ -164,6 +172,7 @@ async function bootApp(createChat: "answer" | "never" | "held"): Promise<App> {
     { createHostQueryInvalidator },
     { ClosedChatTabsWatcher },
     snapshotLoading,
+    { HostRpcError: HostRpcErrorClass },
   ] = await Promise.all([
     import("@traycer-clients/shared/host-client/host-client"),
     import("@traycer-clients/shared/host-client/mock/mock-host-messenger"),
@@ -186,6 +195,7 @@ async function bootApp(createChat: "answer" | "never" | "held"): Promise<App> {
     import("@/lib/host/query-invalidator"),
     import("@/components/task-bots/closed-chat-tabs"),
     import("@/components/epic-canvas/snapshots/snapshot-loading-context-value"),
+    import("@traycer-clients/shared/host-transport/host-messenger"),
   ]);
 
   // The task's session is stamped with the harness's own host id.
@@ -205,6 +215,16 @@ async function bootApp(createChat: "answer" | "never" | "held"): Promise<App> {
       "epic.createChat": (request: CreateChatRequestV16) => {
         createChatRequests.push(request);
         if (createChat === "never") return new Promise(() => undefined);
+        if (createChat === "store-not-ready") {
+          throw new HostRpcErrorClass({
+            code: "CHAT_STORE_FEATURE_UNAVAILABLE",
+            message:
+              "The host can't save this until it finishes updating this task's chats. Nothing was changed; try again shortly.",
+            requestId: "store-not-ready",
+            method: "epic.createChat",
+            fatalDetails: null,
+          });
+        }
         if (createChat === "held") {
           return new Promise<{ chatId: string }>((resolve) => {
             heldCreates.push(() => resolve({ chatId: request.chatId }));
@@ -381,6 +401,7 @@ async function bootApp(createChat: "answer" | "never" | "held"): Promise<App> {
         },
       };
     },
+    taskChatIds: () => epic.store.getState().chats.allIds.slice(),
     chatTabIds: () => {
       const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
       if (tabCanvas === undefined) return [];
@@ -466,7 +487,7 @@ async function bootApp(createChat: "answer" | "never" | "held"): Promise<App> {
 
 const booted: App[] = [];
 
-async function boot(createChat: "answer" | "never" | "held"): Promise<App> {
+async function boot(createChat: CreateChatAnswer): Promise<App> {
   const app = await bootApp(createChat);
   booted.push(app);
   return app;
@@ -508,6 +529,30 @@ describe("the thread plus", () => {
     session.loadEmpty();
     await settle();
     expect(app.chatTabIds()).toEqual([threadId]);
+  });
+});
+
+describe("a thread the task's chat store cannot hold yet", () => {
+  it("says so in one sentence and leaves no tab, no thread row and no held click", async () => {
+    const app = await boot("store-not-ready");
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    const { toast } = await import("sonner");
+    vi.mocked(toast.error).mockClear();
+
+    app.startFreshThread();
+    await settle();
+
+    expect(app.createChatRequests).toHaveLength(1);
+    expect(vi.mocked(toast.error).mock.calls.map((call) => call[0])).toEqual([
+      "This task can't hold threads yet.",
+    ]);
+    expect(app.chatTabIds()).toEqual([]);
+    expect(app.taskChatIds()).toEqual([BOT_ID]);
+
+    app.startFreshThread();
+    await settle();
+
+    expect(app.createChatRequests).toHaveLength(2);
   });
 });
 

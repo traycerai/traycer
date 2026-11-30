@@ -1,6 +1,6 @@
 /**
  * Regression pin for the doc-over-doc waiver in
- * `chatRowSupersedesOnSnapshot` (`runtime/chat-record-table.ts`).
+ * `snapshotReplacesHeld` (`runtime/chat-record-table.ts`).
  *
  * A doc-resident chat has no registry head seq, so the host reports
  * `revision: 0` on EVERY answer (`chat-record-summary.ts`, which says so).
@@ -21,15 +21,15 @@
  * header explains the `getCurrentUserId: () => null` convention.
  */
 import { describe, expect, it } from "vitest";
-import type { ChatRecordSummaryV11 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import { createChatRecordTable } from "../runtime/chat-record-table";
 
 const CHAT_ID = "chat-doc-1";
 
 function record(
-  overrides: Partial<ChatRecordSummaryV11>,
-): ChatRecordSummaryV11 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
     chatId: CHAT_ID,
     ownerUserId: "user-a",
@@ -46,6 +46,7 @@ function record(
     visibility: "private",
     origin: "own",
     docResident: false,
+    evicted: false,
     ...overrides,
   };
 }
@@ -261,5 +262,52 @@ describe("createChatRecordTable - confirmed mutation caller revision guard", () 
     });
     expect(table.current().byId[CHAT_ID].title).toBe("Pushed");
     expect(table.current().byId[CHAT_ID].docResident).toBe(false);
+  });
+});
+
+/**
+ * A chat's kind is written once, so a row at the held revision that states a
+ * kind the held row is missing fills it, on every path a row arrives by, and
+ * moves nothing else.
+ */
+describe("createChatRecordTable - a missing kind at the same revision", () => {
+  it("fills it from a list answer, keeping every other held field", () => {
+    const table = freshTable();
+    table.applyRecords([record({ revision: 4, title: "Held" })], null);
+
+    table.applyRecords(
+      [record({ revision: 4, title: "Same revision", chatKind: "bot" })],
+      table.ingestSeq(),
+    );
+
+    expect(table.current().byId[CHAT_ID].chatKind).toBe("bot");
+    expect(table.current().byId[CHAT_ID].title).toBe("Held");
+  });
+
+  it("fills it from a pushed row, keeping every other held field", () => {
+    const table = freshTable();
+    table.applyRecords([record({ revision: 4, title: "Held" })], null);
+
+    table.applyDelta({
+      kind: "upsert",
+      epicId: "epic-doc",
+      record: record({ revision: 4, title: "Pushed", chatKind: "agent" }),
+    });
+
+    expect(table.current().byId[CHAT_ID].chatKind).toBe("agent");
+    expect(table.current().byId[CHAT_ID].title).toBe("Held");
+  });
+
+  it("never replaces a kind already held", () => {
+    const table = freshTable();
+    table.applyRecords([record({ revision: 4, chatKind: "bot" })], null);
+
+    table.applyDelta({
+      kind: "upsert",
+      epicId: "epic-doc",
+      record: record({ revision: 4, chatKind: "agent" }),
+    });
+
+    expect(table.current().byId[CHAT_ID].chatKind).toBe("bot");
   });
 });

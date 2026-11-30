@@ -1,5 +1,5 @@
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import type { ChatCreatorOrigin } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 import {
   botsForPane,
@@ -21,8 +21,7 @@ export interface TaskChatRow {
   readonly title: string;
   readonly parentId: string | null;
   readonly threadOf: string | null;
-  readonly creatorIsAgent: boolean | null;
-  readonly creatorOrigin: ChatCreatorOrigin | null;
+  readonly chatKind: ChatKind | null;
   readonly appearance: ChatAppearance | undefined;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -73,8 +72,7 @@ export function taskChatRowOf(chat: ChatProjection): TaskChatRow {
     title: chat.title,
     parentId: chat.parentId,
     threadOf: nonEmpty(chat.threadOf),
-    creatorIsAgent: chat.creatorIsAgent ?? null,
-    creatorOrigin: chat.creatorOrigin ?? null,
+    chatKind: chat.chatKind ?? null,
     appearance: chat.appearance,
     createdAt: chat.createdAt,
     updatedAt: chat.updatedAt,

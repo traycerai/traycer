@@ -3655,17 +3655,17 @@ describe("<SideTabStrip />", () => {
     const BOT = chatProjection("c-bot", {
       title: "Builder",
       parentId: null,
-      creatorOrigin: "person",
+      chatKind: "bot",
     });
     const AGENT = chatProjection("c-agent", {
       title: "Helper",
       parentId: "c-bot",
-      creatorOrigin: "agent",
+      chatKind: "agent",
     });
     const OTHER_BOT = chatProjection("c-other", {
       title: "Other",
       parentId: null,
-      creatorOrigin: "person",
+      chatKind: "bot",
     });
     const ARCHIVED_BOT = { ...BOT, archivedAt: 5 };
 

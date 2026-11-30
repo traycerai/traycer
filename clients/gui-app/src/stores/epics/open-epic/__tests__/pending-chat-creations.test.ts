@@ -102,7 +102,7 @@ describe("chatProjectionFromPendingCreation", () => {
       docResident: false,
       settings: null,
       archivedAt: null,
-      creatorOrigin: "person",
+      chatKind: "bot",
     });
   });
 });

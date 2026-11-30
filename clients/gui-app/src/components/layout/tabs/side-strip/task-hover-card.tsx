@@ -198,8 +198,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
           chat.threadOf === undefined || chat.threadOf.length === 0
             ? null
             : chat.threadOf,
-        creatorIsAgent: chat.creatorIsAgent ?? null,
-        creatorOrigin: chat.creatorOrigin ?? null,
+        chatKind: chat.chatKind ?? null,
         appearance: chat.appearance,
         createdAt: chat.createdAt,
         updatedAt: chat.updatedAt,

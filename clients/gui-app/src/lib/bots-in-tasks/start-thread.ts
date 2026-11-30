@@ -21,7 +21,10 @@ import {
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
-import { toastFromHostErrorWithDetail } from "@/lib/host-error-toast";
+import {
+  toastFromHostError,
+  toastFromHostErrorWithDetail,
+} from "@/lib/host-error-toast";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { queryClient } from "@/lib/query-client";
 import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
@@ -65,6 +68,13 @@ export interface BotThreadAnchor {
 }
 
 const TITLE_MAX_CHARS = 48;
+
+/**
+ * What a person reads when the host refuses a thread because the task's chats
+ * on it cannot hold one yet. The host's own message is left out: it is written
+ * for the CLI and agents.
+ */
+const THREADS_NOT_YET_HELD_MESSAGE = "This task can't hold threads yet.";
 
 /**
  * Whether a host's `epic.createChat` reads `thread`. A host below `@1.6`
@@ -435,10 +445,14 @@ function sendTaskChatCreate(input: {
       release();
       input.failed();
       clearPendingChatCreation(taskId, chatId);
-      toastFromHostErrorWithDetail(
-        toHostRpcError(error, "epic.createChat"),
-        input.failure,
-      );
+      const hostError = toHostRpcError(error, "epic.createChat");
+      // Only a thread meets it: the host refuses a thread origin its store
+      // has no column for, and writes nothing.
+      if (hostError.code === "CHAT_STORE_FEATURE_UNAVAILABLE") {
+        toastFromHostError(hostError, THREADS_NOT_YET_HELD_MESSAGE);
+        return;
+      }
+      toastFromHostErrorWithDetail(hostError, input.failure);
     });
 }
 

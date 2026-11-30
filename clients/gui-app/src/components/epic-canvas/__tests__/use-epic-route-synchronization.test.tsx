@@ -642,7 +642,7 @@ function settledBotChat(id: string): ChatProjection {
     id,
     title: id,
     parentId: null,
-    creatorOrigin: "person",
+    chatKind: "bot",
     createdAt: 1,
     updatedAt: 1,
     userId: "user-1",

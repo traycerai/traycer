@@ -31,7 +31,7 @@ import type {
 import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
-  ChatCreatorOrigin,
+  ChatKind,
   ChatRecordSummary,
   ChatRecordSummaryV17,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -107,15 +107,14 @@ export interface ChatProjection {
   readonly parentId: string | null;
   /**
    * Bot facts the chat-record summary carries. Absent on a row whose plane
-   * predates them, which reads as "not a thread, no chosen look, not known to
-   * be agent-created".
+   * predates them, which reads as "not a thread, no chosen look, no stated
+   * kind".
    */
   readonly appearance?: ChatAppearance | undefined;
   readonly threadOf?: string | undefined;
   readonly anchorMessageId?: string | undefined;
   readonly anchorAt?: number | undefined;
-  readonly creatorIsAgent?: boolean | undefined;
-  readonly creatorOrigin?: ChatCreatorOrigin | undefined;
+  readonly chatKind?: ChatKind | undefined;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly userId: string | null;
@@ -198,12 +197,7 @@ export interface HeldChatRecordRow
     ChatRecordSummary,
     Pick<
       ChatRecordSummaryV17,
-      | "appearance"
-      | "threadOf"
-      | "anchorMessageId"
-      | "anchorAt"
-      | "creatorIsAgent"
-      | "creatorOrigin"
+      "appearance" | "threadOf" | "anchorMessageId" | "anchorAt" | "chatKind"
     > {
   readonly docResident: boolean | null;
 }

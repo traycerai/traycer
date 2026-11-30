@@ -151,7 +151,7 @@ function renderBots(): { readonly panelLine: () => string } {
     chatProjection(CHAT_ID, {
       title: "Builder",
       parentId: null,
-      creatorOrigin: "person",
+      chatKind: "bot",
       updatedAt: 1,
     }),
   ]);

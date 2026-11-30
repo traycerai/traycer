@@ -1,4 +1,4 @@
-import type { ChatCreatorOrigin } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type {
   ArtifactsSlice,
   DeletedArtifactsSlice,
@@ -21,19 +21,15 @@ export type TaskChatRole =
 
 /**
  * One chat or terminal-agent row, reduced to the fields classification reads.
- *
- * `threadOf`, `creatorIsAgent` and `creatorOrigin` are `null` when the record
- * plane has not stated them. `null` on `creatorIsAgent` is not `false`:
- * absence still means "a parent that is a chat of this task is a child
- * agent".
+ * `threadOf` and `chatKind` are `null` when the record plane has not stated
+ * them.
  */
 export interface ClassifiableTaskChat {
   readonly id: string;
   readonly kind: "chat" | "terminal-agent";
   readonly parentId: string | null;
   readonly threadOf: string | null;
-  readonly creatorIsAgent: boolean | null;
-  readonly creatorOrigin: ChatCreatorOrigin | null;
+  readonly chatKind: ChatKind | null;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly archivedAt: number | null;
@@ -50,8 +46,7 @@ export interface TaskChatSource {
   readonly updatedAt: number;
   readonly archivedAt: number | null;
   readonly threadOf?: string | null;
-  readonly creatorIsAgent?: boolean | null;
-  readonly creatorOrigin?: ChatCreatorOrigin | null;
+  readonly chatKind?: ChatKind | null;
 }
 
 /**
@@ -98,8 +93,7 @@ export function classifiableChat(source: TaskChatSource): ClassifiableTaskChat {
     kind: "chat",
     parentId: statedString(source.parentId),
     threadOf: statedString(source.threadOf),
-    creatorIsAgent: source.creatorIsAgent ?? null,
-    creatorOrigin: source.creatorOrigin ?? null,
+    chatKind: source.chatKind ?? null,
     createdAt: source.createdAt,
     updatedAt: source.updatedAt,
     archivedAt: source.archivedAt,
@@ -114,8 +108,7 @@ export function classifiableTerminalAgent(
     kind: "terminal-agent",
     parentId: statedString(source.parentId),
     threadOf: null,
-    creatorIsAgent: null,
-    creatorOrigin: null,
+    chatKind: null,
     createdAt: source.createdAt,
     updatedAt: source.updatedAt,
     archivedAt: source.archivedAt,
@@ -139,28 +132,17 @@ function settled(role: TaskChatRole): TaskChatReading {
 /**
  * Order is the classification: a terminal-agent row is that kind before any
  * parent rule; a stated `threadOf` is a thread before the parent rules; then
- * a parent among this task's artifacts is an artifact chat.
+ * a parent among this task's artifacts is an artifact chat; then the kind the
+ * chat's creating host stated.
  *
- * With the origin unknown or not stated, a chat an agent created
- * (`creatorIsAgent`) is an agent's, under any parent or none, as the host
- * reads it: a parent this task has not shown may be a same-task agent's chat
+ * A chat with no stated kind reads by its parent: none makes it a bot, a chat
+ * or terminal agent of this task makes it a child, and any other parent leaves
+ * it a bot that is not settled, since the parent may be a chat of this task
  * that has not arrived.
  *
- * With `creatorOrigin` stated it decides the rest: a person's chat, or one
- * another task's agent started, is a bot; a same-task agent's is a child,
- * whether or not its parent has arrived; a chat nobody recorded the creator
- * of is a child of a parent that is a chat or terminal agent of this task,
- * and otherwise a bot.
- *
- * Without it, the reading that predates the fact: a parent that is neither a
- * chat nor a terminal agent of this task is a bot (a task another task's
- * agent started names that agent's chat); a child of a chat is an agent;
- * everything else is a bot, including a top-level chat whose parent is null.
- *
  * With the artifacts unknown, a parent this task holds no chat or terminal
- * agent under reads as an artifact unless an agent created the chat: people
- * open chats on artifacts, and an agent's chat outside this task's chats is
- * the one that started the task.
+ * agent under reads as an artifact unless the chat states a kind: a host
+ * states none on an artifact's chat, and people open chats on artifacts.
  */
 function readTaskChat(
   record: ClassifiableTaskChat,
@@ -169,23 +151,20 @@ function readTaskChat(
   if (record.kind === "terminal-agent") return settled("terminal-agent");
   if (record.threadOf !== null) return settled("thread");
   const parentId = record.parentId;
-  const origin = record.creatorOrigin;
-  const agentWithoutOrigin =
-    (origin === null || origin === "unknown") && record.creatorIsAgent === true;
-  if (parentId === null) {
-    return settled(origin === "agent" || agentWithoutOrigin ? "agent" : "bot");
-  }
   const parentInTask =
-    census.chatIds.has(parentId) || census.terminalAgentIds.has(parentId);
-  if (!parentInTask && isArtifactParent(record, parentId, census)) {
+    parentId !== null &&
+    (census.chatIds.has(parentId) || census.terminalAgentIds.has(parentId));
+  if (
+    parentId !== null &&
+    !parentInTask &&
+    isArtifactParent(record, parentId, census)
+  ) {
     return settled("artifact-chat");
   }
-  if (agentWithoutOrigin) return settled("agent");
-  if (origin !== null) return readByOrigin(origin, parentInTask);
-  if (!parentInTask) return { role: "bot", parentUnresolved: true };
-  const parentIsChat = census.chatIds.has(parentId);
-  if (record.creatorIsAgent === null && parentIsChat) return settled("agent");
-  return settled("bot");
+  if (record.chatKind !== null) return settled(record.chatKind);
+  if (parentId === null) return settled("bot");
+  if (parentInTask) return settled("agent");
+  return { role: "bot", parentUnresolved: true };
 }
 
 /** Whether a parent this task holds no chat or terminal agent under is an artifact. */
@@ -195,30 +174,7 @@ function isArtifactParent(
   census: TaskChatCensus,
 ): boolean {
   if (census.artifactIds !== null) return census.artifactIds.has(parentId);
-  const origin = record.creatorOrigin;
-  const agentCreated =
-    origin === null
-      ? record.creatorIsAgent === true
-      : origin === "agent" || origin === "agent-other-task";
-  return !agentCreated;
-}
-
-/** The role a stated creator decides, for a chat with a parent that is not an artifact. */
-function readByOrigin(
-  origin: ChatCreatorOrigin,
-  parentInTask: boolean,
-): TaskChatReading {
-  switch (origin) {
-    case "person":
-    case "agent-other-task":
-      return settled("bot");
-    case "agent":
-      return settled("agent");
-    case "unknown":
-      return parentInTask
-        ? settled("agent")
-        : { role: "bot", parentUnresolved: true };
-  }
+  return record.chatKind === null;
 }
 
 /** Classify one row against the task's own ids ({@link readTaskChat}). */

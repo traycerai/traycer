@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  TASK_CHAT_ROLE_CASES,
+  type TaskChatRoleCaseParent,
+  type TaskChatRoleCaseRole,
+} from "@traycer/protocol/host/epic/__fixtures__/task-chat-role-cases";
+import {
   botsForPane,
   censusOf,
   classifiableChat,
@@ -40,194 +45,54 @@ function chat(overrides: Partial<TaskChatSource>): ClassifiableTaskChat {
   });
 }
 
-const THREAD = { threadOf: PARENT_CHAT };
-
-type Case = {
-  readonly name: string;
-  readonly source: Partial<TaskChatSource>;
-  readonly role: TaskChatRole;
-  readonly settled: boolean;
+const PARENT_ID: Record<TaskChatRoleCaseParent, string | null> = {
+  none: null,
+  "task-chat": PARENT_CHAT,
+  "task-terminal-agent": PARENT_TUI,
+  artifact: LIVE_ARTIFACT,
+  "not-shown": FOREIGN,
 };
 
-const OPEN_CASES: ReadonlyArray<Case> = [
-  // creatorOrigin recorded
-  {
-    name: "person, top level",
-    source: { creatorOrigin: "person" },
-    role: "bot",
-    settled: true,
-  },
-  {
-    name: "person's copy of a task chat",
-    source: { creatorOrigin: "person", parentId: PARENT_CHAT },
-    role: "bot",
-    settled: true,
-  },
-  {
-    name: "thread",
-    source: { creatorOrigin: "person", parentId: PARENT_CHAT, ...THREAD },
-    role: "thread",
-    settled: false,
-  },
-  {
-    name: "same-task agent child, parent present",
-    source: { creatorOrigin: "agent", parentId: PARENT_CHAT },
-    role: "agent",
-    settled: false,
-  },
-  {
-    name: "same-task agent child, parent missing",
-    source: { creatorOrigin: "agent", parentId: FOREIGN },
-    role: "agent",
-    settled: false,
-  },
-  {
-    name: "another task's agent, foreign parent",
-    source: { creatorOrigin: "agent-other-task", parentId: FOREIGN },
-    role: "bot",
-    settled: true,
-  },
-  {
-    name: "person on a live artifact",
-    source: { creatorOrigin: "person", parentId: LIVE_ARTIFACT },
-    role: "artifact-chat",
-    settled: false,
-  },
-  {
-    name: "person on a deleted artifact",
-    source: { creatorOrigin: "person", parentId: DELETED_ARTIFACT },
-    role: "artifact-chat",
-    settled: false,
-  },
-  {
-    name: "unknown, parent a chat of the task",
-    source: { creatorOrigin: "unknown", parentId: PARENT_CHAT },
-    role: "agent",
-    settled: false,
-  },
-  {
-    name: "unknown, parent a terminal agent of the task",
-    source: { creatorOrigin: "unknown", parentId: PARENT_TUI },
-    role: "agent",
-    settled: false,
-  },
-  {
-    name: "unknown, no parent",
-    source: { creatorOrigin: "unknown" },
-    role: "bot",
-    settled: true,
-  },
-  {
-    name: "unknown, foreign parent",
-    source: { creatorOrigin: "unknown", parentId: FOREIGN },
-    role: "bot",
-    settled: false,
-  },
-  {
-    name: "unknown, by an agent, foreign parent",
-    source: {
-      creatorOrigin: "unknown",
-      creatorIsAgent: true,
-      parentId: FOREIGN,
-    },
-    role: "agent",
-    settled: false,
-  },
-  {
-    name: "unknown, by an agent, no parent",
-    source: { creatorOrigin: "unknown", creatorIsAgent: true },
-    role: "agent",
-    settled: false,
-  },
-  // creatorOrigin absent (created before the fact)
-  {
-    name: "pre-fact person, top level",
-    source: { creatorIsAgent: false },
-    role: "bot",
-    settled: true,
-  },
-  {
-    name: "pre-fact person's copy of a task chat",
-    source: { creatorIsAgent: false, parentId: PARENT_CHAT },
-    role: "bot",
-    settled: true,
-  },
-  {
-    name: "pre-fact chat of a task chat, creator unstated",
-    source: { creatorIsAgent: null, parentId: PARENT_CHAT },
-    role: "agent",
-    settled: false,
-  },
-  {
-    name: "pre-fact thread",
-    source: { creatorIsAgent: false, parentId: PARENT_CHAT, ...THREAD },
-    role: "thread",
-    settled: false,
-  },
-  {
-    name: "pre-fact agent child, parent present",
-    source: { creatorIsAgent: true, parentId: PARENT_CHAT },
-    role: "agent",
-    settled: false,
-  },
-  {
-    name: "pre-fact agent, parent missing",
-    source: { creatorIsAgent: true, parentId: FOREIGN },
-    role: "agent",
-    settled: false,
-  },
-  {
-    name: "pre-fact agent, top level",
-    source: { creatorIsAgent: true },
-    role: "agent",
-    settled: false,
-  },
-
-  {
-    name: "pre-fact chat on a live artifact",
-    source: { creatorIsAgent: false, parentId: LIVE_ARTIFACT },
-    role: "artifact-chat",
-    settled: false,
-  },
-  {
-    name: "pre-fact chat on a deleted artifact",
-    source: { creatorIsAgent: false, parentId: DELETED_ARTIFACT },
-    role: "artifact-chat",
-    settled: false,
-  },
-];
+const READING: Record<
+  TaskChatRoleCaseRole,
+  { readonly role: TaskChatRole; readonly settled: boolean }
+> = {
+  bot: { role: "bot", settled: true },
+  "unresolved-bot": { role: "bot", settled: false },
+  thread: { role: "thread", settled: false },
+  agent: { role: "agent", settled: false },
+  "artifact-chat": { role: "artifact-chat", settled: false },
+};
 
 describe("classifyTaskChat", () => {
-  it.each(OPEN_CASES)("$name", ({ source, role, settled }) => {
-    const record = chat(source);
-    expect(classifyTaskChat(record, OPEN_TASK)).toBe(role);
-    expect(isSettledBot(record, OPEN_TASK)).toBe(settled);
+  it.each(TASK_CHAT_ROLE_CASES)("$name", (shared) => {
+    const record = chat({
+      parentId: PARENT_ID[shared.parent],
+      threadOf: shared.isThread ? PARENT_CHAT : null,
+      chatKind: shared.chatKind,
+    });
+    const reading = READING[shared.role];
+    expect(classifyTaskChat(record, OPEN_TASK)).toBe(reading.role);
+    expect(isSettledBot(record, OPEN_TASK)).toBe(reading.settled);
+  });
+
+  it("reads a chat on a deleted artifact as the artifact's", () => {
+    const record = chat({ chatKind: null, parentId: DELETED_ARTIFACT });
+    expect(classifyTaskChat(record, OPEN_TASK)).toBe("artifact-chat");
   });
 
   it.each([
-    {
-      name: "person on a parent that is no chat of the task",
-      origin: "person",
-      role: "artifact-chat",
+    { name: "an unlabelled chat", chatKind: null, role: "artifact-chat" },
+    { name: "a stated bot", chatKind: "bot", role: "bot" },
+    { name: "a stated agent", chatKind: "agent", role: "agent" },
+  ] as const)(
+    "with the artifacts unknown, a parent that is no chat of the task: $name",
+    ({ chatKind, role }) => {
+      expect(
+        classifyTaskChat(chat({ chatKind, parentId: FOREIGN }), CLOSED_TASK),
+      ).toBe(role);
     },
-    {
-      name: "unknown on a parent that is no chat of the task",
-      origin: "unknown",
-      role: "artifact-chat",
-    },
-    {
-      name: "another task's agent, same parent",
-      origin: "agent-other-task",
-      role: "bot",
-    },
-  ] as const)("with the artifacts unknown, $name", ({ origin, role }) => {
-    expect(
-      classifyTaskChat(
-        chat({ creatorOrigin: origin, parentId: FOREIGN }),
-        CLOSED_TASK,
-      ),
-    ).toBe(role);
-  });
+  );
 
   it("reads a terminal-agent row as one, whatever its parent", () => {
     const row = classifiableTerminalAgent({
@@ -245,33 +110,33 @@ describe("classifyTaskChat", () => {
 describe("bot panes", () => {
   const person = chat({
     id: "person",
-    creatorOrigin: "person",
+    chatKind: "bot",
     createdAt: 2,
     updatedAt: 1,
   });
   const otherTask = chat({
     id: "other-task",
-    creatorOrigin: "agent-other-task",
+    chatKind: "bot",
     parentId: FOREIGN,
     createdAt: 3,
     updatedAt: 3,
   });
   const unresolved = chat({
     id: "unresolved",
-    creatorOrigin: "unknown",
+    chatKind: null,
     parentId: FOREIGN,
     createdAt: 1,
     updatedAt: 2,
   });
   const archived = chat({
     id: "archived",
-    creatorOrigin: "person",
+    chatKind: "bot",
     archivedAt: 9,
     updatedAt: 9,
   });
   const child = chat({
     id: "child",
-    creatorOrigin: "agent",
+    chatKind: "agent",
     parentId: PARENT_CHAT,
     updatedAt: 8,
   });
