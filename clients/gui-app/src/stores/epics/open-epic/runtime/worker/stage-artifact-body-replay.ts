@@ -1,5 +1,7 @@
 import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
 import { placeUncoveredBodyChanges } from "@/lib/editor/place-uncovered-body-changes";
+import { isRecord } from "@/lib/editor/prosemirror-json";
+import type { Mark, Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   applyCanvasJson,
@@ -12,11 +14,7 @@ import {
   projectCanvasJson,
   readCanvasLayout,
 } from "@traycer/protocol/persistence/epic/canvas-layout";
-import {
-  initProseMirrorDoc,
-  updateYFragment,
-  yXmlFragmentToProseMirrorRootNode,
-} from "@tiptap/y-tiptap";
+import { updateYFragment } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
 import type {
   BodyTarget,
@@ -48,10 +46,9 @@ export function stageArtifactBodyReplay(
     Y.applyUpdate(local, source.localUpdate);
     for (const update of tail) Y.applyUpdate(local, update);
 
-    if (!hasCompleteHistory(base) || !hasCompleteHistory(local)) {
+    if (![base, local, fresh].every(hasCompleteHistory)) {
       return { kind: "unplaced" };
     }
-    assertCompleteReplayHistory(fresh);
 
     const layoutRoots = [
       canvasLayoutRootKey(artifactId),
@@ -68,18 +65,19 @@ export function stageArtifactBodyReplay(
     ) {
       return { kind: "unplaced" };
     }
+    const applyMarkdown =
+      base.share.has(bodyName) || local.share.has(bodyName)
+        ? prepareMarkdownPlacement(base, local, fresh, bodyName)
+        : undefined;
+    if (applyMarkdown === null) return { kind: "unplaced" };
+
     const updates: Uint8Array[] = [];
     const record = (update: Uint8Array): void => {
       updates.push(update);
     };
     fresh.on("update", record);
     try {
-      if (
-        (base.share.has(bodyName) || local.share.has(bodyName)) &&
-        !placeMarkdownBody(base, local, fresh, bodyName)
-      ) {
-        return { kind: "unplaced" };
-      }
+      applyMarkdown?.();
       if (
         layoutRoots.some((key) => base.share.has(key) || local.share.has(key))
       ) {
@@ -411,67 +409,116 @@ export function assertOwedBodyCandidateCanInstall(
   assertCompleteReplayHistory(doc);
   const bodyName = artifactBodyFragmentName(artifactId);
   if (!doc.share.has(bodyName)) return;
-  const decoded = decodeWithoutRepair(doc, () =>
-    yXmlFragmentToProseMirrorRootNode(
-      doc.getXmlFragment(bodyName),
-      artifactDocumentBundle.schema,
-    ),
-  );
-  if (decoded === null) {
+  if (readReplayBody(doc, bodyName) === null) {
     throw new Error("Cannot decode the body seed without changing it");
   }
 }
 
-/** The editor converter can repair unreadable nodes by deleting them. */
-function decodeWithoutRepair<T>(doc: Y.Doc, decode: () => T): T | null {
-  const conversion = { repaired: false };
-  const markRepair = () => {
-    conversion.repaired = true;
+type ReplayBindingMetadata = Parameters<typeof updateYFragment>[3];
+
+/** y-tiptap appends an eight-character hash to overlapping mark names. */
+const OVERLAPPING_MARK_SUFFIX = /--[a-zA-Z0-9+/=]{8}$/;
+
+function readReplayMarks(schema: Schema, attributes: unknown): Mark[] {
+  if (attributes === undefined) return [];
+  if (!isRecord(attributes)) throw new Error("Invalid body text attributes");
+  return Object.entries(attributes).map(([name, value]) => {
+    if (value !== null && !isRecord(value))
+      throw new Error("Invalid body mark attributes");
+    return schema.mark(name.replace(OVERLAPPING_MARK_SUFFIX, ""), value);
+  });
+}
+
+function readReplayText(schema: Schema, text: Y.XmlText): ProseMirrorNode[] {
+  const delta: unknown = text.toDelta();
+  if (!Array.isArray(delta)) throw new Error("Invalid body text delta");
+  return delta.map((operation: unknown) => {
+    if (!isRecord(operation) || typeof operation.insert !== "string")
+      throw new Error("Invalid body text insertion");
+    return schema.text(
+      operation.insert,
+      readReplayMarks(schema, operation.attributes),
+    );
+  });
+}
+
+function readReplayElement(
+  schema: Schema,
+  element: Y.XmlElement,
+  meta: ReplayBindingMetadata,
+): ProseMirrorNode {
+  const content: ProseMirrorNode[] = [];
+  let previousWasText = false;
+  for (const child of element.toArray()) {
+    if (child instanceof Y.XmlElement) {
+      content.push(readReplayElement(schema, child, meta));
+      previousWasText = false;
+      continue;
+    }
+    if (!(child instanceof Y.XmlText))
+      throw new Error("Invalid body element child");
+
+    // The mounted binding joins adjacent text owned by its current client.
+    // Reject the same repair during replay rather than changing this seed.
+    if (
+      previousWasText &&
+      child.doc !== null &&
+      child._item?.id.client === child.doc.clientID
+    )
+      throw new Error("Body text requires Yjs normalization");
+    for (const node of readReplayText(schema, child)) content.push(node);
+    previousWasText = true;
+  }
+  const node = schema.node(element.nodeName, element.getAttributes(), content);
+  meta.mapping.set(element, node);
+  return node;
+}
+
+function readReplayBody(doc: Y.Doc, bodyName: string) {
+  const { schema } = artifactDocumentBundle;
+  const meta: ReplayBindingMetadata = {
+    mapping: new Map(),
+    isOMark: new Map(),
   };
-  doc.on("update", markRepair);
   try {
-    const result = decode();
-    return conversion.repaired ? null : result;
+    const fragment = doc.getXmlFragment(bodyName);
+    const nodes = fragment.toArray().map((element) => {
+      if (!(element instanceof Y.XmlElement))
+        throw new Error("Invalid body root child");
+      return readReplayElement(schema, element, meta);
+    });
+    const root =
+      nodes.length === 0
+        ? schema.topNodeType.create()
+        : schema.topNodeType.createChecked(null, nodes);
+    return { doc: root, fragment, meta };
   } catch {
     return null;
-  } finally {
-    doc.off("update", markRepair);
   }
 }
 
-function placeMarkdownBody(
+function prepareMarkdownPlacement(
   base: Y.Doc,
   local: Y.Doc,
   fresh: Y.Doc,
   bodyName: string,
-): boolean {
-  const { schema } = artifactDocumentBundle;
-  const original = decodeWithoutRepair(base, () =>
-    yXmlFragmentToProseMirrorRootNode(base.getXmlFragment(bodyName), schema),
+): (() => void) | null {
+  const original = readReplayBody(base, bodyName);
+  const edited = readReplayBody(local, bodyName);
+  const seed = readReplayBody(fresh, bodyName);
+  if (original === null || edited === null || seed === null) return null;
+  const placement = placeUncoveredBodyChanges(
+    original.doc,
+    edited.doc,
+    seed.doc,
   );
-  const edited = decodeWithoutRepair(local, () =>
-    yXmlFragmentToProseMirrorRootNode(local.getXmlFragment(bodyName), schema),
-  );
-  if (original === null || edited === null) return false;
-  const freshBody = fresh.getXmlFragment(bodyName);
-  const decoded = decodeWithoutRepair(fresh, () =>
-    initProseMirrorDoc(freshBody, schema),
-  );
-  if (decoded === null) {
-    // The seed is a detached candidate. Aborting prevents an editor repair
-    // during decoding from becoming either a placement or a coverage proof.
-    throw new Error("Cannot decode the body seed without changing it");
-  }
-  const { doc: seed, meta } = decoded;
-  const placement = placeUncoveredBodyChanges(original, edited, seed);
-  if (placement.unplaced.length > 0) return false;
-  if (placement.steps.length === 0) return true;
-  let merged = seed;
+  if (placement.unplaced.length > 0) return null;
+  if (placement.steps.length === 0) return () => {};
+  let merged = seed.doc;
   for (const step of placement.steps) {
     const result = step.apply(merged);
-    if (result.doc === null) return false;
+    if (result.doc === null) return null;
     merged = result.doc;
   }
-  updateYFragment(fresh, freshBody, merged, meta);
-  return true;
+  return () => updateYFragment(fresh, seed.fragment, merged, seed.meta);
 }

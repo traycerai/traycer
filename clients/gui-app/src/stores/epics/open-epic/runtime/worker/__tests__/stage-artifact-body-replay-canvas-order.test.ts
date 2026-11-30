@@ -1,3 +1,10 @@
+import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
+import { EditorState } from "@tiptap/pm/state";
+import { EditorView } from "@tiptap/pm/view";
+import {
+  ySyncPlugin,
+  yXmlFragmentToProseMirrorRootNode,
+} from "@tiptap/y-tiptap";
 import * as Y from "yjs";
 import { describe, expect, it } from "vitest";
 import {
@@ -145,6 +152,135 @@ function stageCanvas(
     persisted?.destroy();
   }
 }
+
+/** #4423: heading accepts text, while Yjs permits this nested paragraph. */
+function nestedHeadingSeed(): Y.Doc {
+  const seed = bodyDoc("host lead");
+  const heading = new Y.XmlElement("heading");
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText("incoming nested text")]);
+  heading.insert(0, [paragraph]);
+  seed
+    .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+    .insert(1, [heading]);
+  return seed;
+}
+
+function appendLocalHeading(doc: Y.Doc): void {
+  const heading = new Y.XmlElement("heading");
+  heading.insert(0, [new Y.XmlText("authored heading")]);
+  doc
+    .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+    .insert(1, [heading]);
+}
+
+describe("strict replay decode", () => {
+  it("keeps encoded comment-anchor and formatting marks on unaffected text", () => {
+    const base = bodyDoc("marked text");
+    const name = artifactBodyFragmentName(ARTIFACT_ID);
+    const paragraph = base.getXmlFragment(name).get(0);
+    if (!(paragraph instanceof Y.XmlElement))
+      throw new Error("expected the base paragraph");
+    const text = paragraph.get(0);
+    if (!(text instanceof Y.XmlText)) throw new Error("expected base text");
+    text.format(0, 6, {
+      "threadAnchor--YWJjZA==": { threadId: "thread-1" },
+      bold: {},
+    });
+    const baseUpdate = Y.encodeStateAsUpdate(base);
+    const local = cloneFromUpdate(baseUpdate);
+    appendLocalHeading(local);
+    const seed = cloneFromUpdate(baseUpdate);
+    try {
+      const { schema } = artifactDocumentBundle;
+      const before = yXmlFragmentToProseMirrorRootNode(
+        seed.getXmlFragment(name),
+        schema,
+      ).firstChild;
+      const placed = stageArtifactBodyReplay(
+        ARTIFACT_ID,
+        seed,
+        {
+          sourceDocGuid: base.guid,
+          baseUpdate,
+          localUpdate: Y.encodeStateAsUpdate(local),
+          includedLocalSequence: 1,
+        },
+        [],
+      );
+      expect(placed.kind).toBe("placed");
+      const after = yXmlFragmentToProseMirrorRootNode(
+        seed.getXmlFragment(name),
+        schema,
+      );
+      expect(after.firstChild?.toJSON()).toEqual(before?.toJSON());
+      expect(after.lastChild?.textContent).toBe("authored heading");
+    } finally {
+      seed.destroy();
+      local.destroy();
+      base.destroy();
+    }
+  });
+
+  it("returns unplaced and leaves the nested-heading seed byte-identical", () => {
+    const base = bodyDoc("source text");
+    const baseUpdate = Y.encodeStateAsUpdate(base);
+    const local = cloneFromUpdate(baseUpdate);
+    appendLocalHeading(local);
+    const seed = nestedHeadingSeed();
+    const before = Y.encodeStateAsUpdate(seed);
+    const recorded: Uint8Array[] = [];
+    seed.on("update", (update: Uint8Array) => recorded.push(update));
+    try {
+      expect(
+        stageArtifactBodyReplay(
+          ARTIFACT_ID,
+          seed,
+          {
+            sourceDocGuid: base.guid,
+            baseUpdate,
+            localUpdate: Y.encodeStateAsUpdate(local),
+            includedLocalSequence: 1,
+          },
+          [],
+        ),
+      ).toEqual({ kind: "unplaced" });
+      expect(Y.encodeStateAsUpdate(seed)).toEqual(before);
+      expect(recorded).toEqual([]);
+      expect(bodyText(seed)).toContain("incoming nested text");
+    } finally {
+      seed.destroy();
+      local.destroy();
+      base.destroy();
+    }
+  });
+
+  it("keeps normal mounted provider repair for a clean malformed seed", () => {
+    const seed = nestedHeadingSeed();
+    const body = seed.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID));
+    const before = Y.encodeStateAsUpdate(seed);
+    const element = document.createElement("div");
+    document.body.append(element);
+    try {
+      const view = new EditorView(element, {
+        state: EditorState.create({
+          schema: artifactDocumentBundle.schema,
+          plugins: [ySyncPlugin(body)],
+        }),
+      });
+      try {
+        expect(Y.encodeStateAsUpdate(seed)).not.toEqual(before);
+        expect(body.toJSON()).not.toContain("incoming nested text");
+        expect(view.state.doc.textContent).toBe("host lead");
+      } finally {
+        view.destroy();
+      }
+    } finally {
+      element.remove();
+      seed.destroy();
+    }
+  });
+});
 
 describe("stageArtifactBodyReplay canvas ordering", () => {
   it("combines disjoint page and board moves from encoded Y.Doc states", () => {
@@ -326,24 +462,8 @@ describe("stageArtifactBodyReplay canvas ordering", () => {
     const base = bodyDoc("source text");
     const baseUpdate = Y.encodeStateAsUpdate(base);
     const local = cloneFromUpdate(baseUpdate);
-    const localParagraph = local
-      .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
-      .get(0);
-    if (!(localParagraph instanceof Y.XmlElement)) {
-      throw new Error("expected source paragraph");
-    }
-    const localText = localParagraph.get(0);
-    if (!(localText instanceof Y.XmlText)) {
-      throw new Error("expected source text node");
-    }
-    localText.insert(localText.length, " local edit");
-
-    const seed = bodyDoc("target text");
-    const unsupported = new Y.XmlElement("legacy-widget");
-    unsupported.insert(0, [new Y.XmlText("target-only payload")]);
-    seed
-      .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
-      .insert(1, [unsupported]);
+    appendLocalHeading(local);
+    const seed = nestedHeadingSeed();
     const seedUpdate = Y.encodeStateAsUpdate(seed);
     const sentUpdates: Uint8Array[] = [];
     const store = createMainThreadBodyDocStore({
@@ -381,29 +501,34 @@ describe("stageArtifactBodyReplay canvas ordering", () => {
           seedMode: "full",
           hostStateVector: null,
           stage: (fresh) => {
-            stageBodyObligation({
-              key: ARTIFACT_ID,
-              target: {
-                docGuid: targetGuid,
-                attachment: "target-attachment",
-                hold: "target-hold",
-              },
-              fresh,
-              sources: [
-                {
-                  cutId: "valid-source-cut",
-                  sourceDocGuid: "valid-source-history",
-                  baseUpdate,
-                  localUpdate: Y.encodeStateAsUpdate(local),
-                  includedLocalSequence: 1,
+            const before = Y.encodeStateAsUpdate(fresh);
+            try {
+              stageBodyObligation({
+                key: ARTIFACT_ID,
+                target: {
+                  docGuid: targetGuid,
+                  attachment: "target-attachment",
+                  hold: "target-hold",
                 },
-              ],
-              edits: [],
-              previous: null,
-            });
+                fresh,
+                sources: [
+                  {
+                    cutId: "valid-source-cut",
+                    sourceDocGuid: "valid-source-history",
+                    baseUpdate,
+                    localUpdate: Y.encodeStateAsUpdate(local),
+                    includedLocalSequence: 1,
+                  },
+                ],
+                edits: [],
+                previous: null,
+              });
+            } finally {
+              expect(Y.encodeStateAsUpdate(fresh)).toEqual(before);
+            }
           },
         });
-      }).toThrow("Cannot decode the body seed without changing it");
+      }).toThrow("Could not place the owed body changes");
 
       expect(store.fragment(ARTIFACT_ID, ARTIFACT_ID)).toBe(oldFragment);
       expect(store.fragment(ARTIFACT_ID, ARTIFACT_ID)?.doc).toBe(oldDoc);
