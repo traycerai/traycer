@@ -732,11 +732,16 @@ vi.mock("@/lib/commands/actions/new-chat", () => ({
   openCreatedChatWhenProjectedWithNavigation: vi.fn(),
 }));
 
+// The control plane's sandbox session: it advances whenever the signed-in
+// account changes, sign-out included, as `AuthService`'s does.
+const sandboxSession = vi.hoisted(() => ({ generation: 0 }));
+
 // The control plane and the account's host directory.
 // One binding for the whole run, as the app's is, so what is derived from it
 // keeps its identity between renders.
 const hostBinding = vi.hoisted(() => ({
   auth: {
+    getSandboxSessionGeneration: () => sandboxSession.generation,
     environmentCloud: () => ({ onOriginSignIn: () => true }),
     readSandboxSetupBuildLog: (
       environmentId: string,
@@ -757,6 +762,15 @@ const hostBinding = vi.hoisted(() => ({
     findById: (hostId: string) => mocks.findById(hostId),
   },
 }));
+
+let sandboxSessionUserId: string | null =
+  useAuthStore.getState().contextMetadata?.userId ?? null;
+useAuthStore.subscribe((state) => {
+  const userId = state.contextMetadata?.userId ?? null;
+  if (userId === sandboxSessionUserId) return;
+  sandboxSessionUserId = userId;
+  sandboxSession.generation += 1;
+});
 
 // The hosts the "Use <host>" action names, as the host chips list them.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
