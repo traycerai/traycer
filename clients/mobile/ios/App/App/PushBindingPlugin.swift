@@ -1,0 +1,1065 @@
+import Capacitor
+import Foundation
+import Security
+import UIKit
+
+/// The web layer's door to the native push-binding store (see
+/// `src/push-binding.ts`). Every method runs on the store's one queue.
+@objc(PushBindingPlugin)
+public class PushBindingPlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "PushBindingPlugin"
+    public let jsName = "PushBinding"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "boot", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stageCleanup", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "transition", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "providerToken", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "mutedSet", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "importMutedSet", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "edit", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "stampRegister", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pendingRemove", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "ack", returnType: CAPPluginReturnPromise),
+    ]
+
+    private var store: PushBindingStore { PushBindingStore.shared }
+
+    override public func load() {
+        store.observeLifecycle()
+    }
+
+    @objc func boot(_ call: CAPPluginCall) {
+        guard let origin = call.getString("origin"), let platform = call.getString("platform"),
+              let environment = call.getString("environment")
+        else {
+            call.reject("origin, platform and environment are required")
+            return
+        }
+        store.run(call) { try $0.boot(origin: origin, platform: platform, environment: environment) }
+    }
+
+    @objc func stageCleanup(_ call: CAPPluginCall) {
+        guard let userId = call.getString("userId"), let familyId = call.getString("familyId"),
+              let bearer = call.getString("bearer"), !bearer.isEmpty
+        else {
+            call.reject("userId, familyId and bearer are required")
+            return
+        }
+        store.run(call) { try $0.stageCleanup(userId: userId, familyId: familyId, bearer: bearer) }
+    }
+
+    @objc func transition(_ call: CAPPluginCall) {
+        guard let bootId = call.getString("bootId"), let commitSeq = call.getDouble("commitSeq"),
+              let present = call.getBool("present")
+        else {
+            call.reject("bootId, commitSeq and present are required")
+            return
+        }
+        let userId = call.getString("userId")
+        let familyId = call.getString("familyId")
+        store.run(call) {
+            try $0.transition(
+                bootId: bootId, commitSeq: Int64(commitSeq), present: present, userId: userId, familyId: familyId)
+        }
+    }
+
+    @objc func providerToken(_ call: CAPPluginCall) {
+        guard let token = call.getString("token"), !token.isEmpty else {
+            call.reject("token is required")
+            return
+        }
+        store.run(call) { try $0.providerToken(token) }
+    }
+
+    @objc func mutedSet(_ call: CAPPluginCall) {
+        guard let userId = call.getString("userId") else {
+            call.reject("userId is required")
+            return
+        }
+        store.run(call) { try $0.mutedSet(userId: userId) }
+    }
+
+    @objc func importMutedSet(_ call: CAPPluginCall) {
+        guard let userId = call.getString("userId"), let set = Self.severities(call.getArray("set")) else {
+            call.reject("userId and set are required")
+            return
+        }
+        store.run(call) { try $0.importMutedSet(userId: userId, set: set) }
+    }
+
+    @objc func edit(_ call: CAPPluginCall) {
+        guard let incarnation = call.getDouble("incarnation"), let set = Self.severities(call.getArray("set")) else {
+            call.reject("incarnation and set are required")
+            return
+        }
+        store.run(call) { try $0.edit(incarnation: Int64(incarnation), set: set) }
+    }
+
+    @objc func stampRegister(_ call: CAPPluginCall) {
+        guard let incarnation = call.getDouble("incarnation"), let generation = call.getDouble("generation") else {
+            call.reject("incarnation and generation are required")
+            return
+        }
+        store.run(call) { try $0.stampRegister(incarnation: Int64(incarnation), generation: Int64(generation)) }
+    }
+
+    @objc func pendingRemove(_ call: CAPPluginCall) {
+        store.run(call) { try $0.pendingRemove() }
+    }
+
+    @objc func ack(_ call: CAPPluginCall) {
+        guard let requestId = call.getString("requestId"), let status = call.getDouble("status") else {
+            call.reject("requestId and status are required")
+            return
+        }
+        let answer = PushBindingStore.Answer(call.getObject("answer").map { $0 as [String: Any] })
+        store.run(call) { try $0.ack(requestId: requestId, status: Int(status), answer: answer) }
+    }
+
+    private static func severities(_ array: JSArray?) -> [String]? {
+        guard let array else { return nil }
+        var result: [String] = []
+        for value in array {
+            guard let text = value as? String else { return nil }
+            result.append(text)
+        }
+        return result
+    }
+}
+
+/// The phone's authority for what authn is told about its push binding, and in
+/// which order (traycerai/traycer-internal#10895).
+///
+/// State lives in one file in Application Support, excluded from backup, so a
+/// restored phone never reuses another installation's id or sequence. The
+/// P-256 key is created in the Secure Enclave (a software key in the Keychain
+/// on the simulator) and never leaves it. A bearer kept for a sign-out
+/// cleanup is held in the Keychain, this device only, and used for that one
+/// remove alone.
+///
+/// Native delivers what must survive the WebView being frozen or the process
+/// dying: the journaled sign-out removes, and the active account's switch set
+/// when the app leaves the foreground with an edit authn has not acknowledged.
+/// A background task covers the first send from the edge; a request that gets
+/// no definitive answer moves to a background URLSession, bearerless, and is
+/// retried at most eight times, from 30 seconds and doubling. An iOS force quit
+/// can still cancel a handed-off send (owner ruling D1).
+final class PushBindingStore {
+    static let shared = PushBindingStore()
+    static let backgroundSessionIdentifier = "com.traycer.app.push-binding"
+
+    struct BindingError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    struct Answer {
+        let outcome: String
+        let closedReason: String?
+        let incarnation: Int64
+        let prefRevision: Int64
+
+        init?(_ object: [String: Any]?) {
+            guard let object, let outcome = object["outcome"] as? String,
+                  let incarnation = (object["incarnation"] as? NSNumber)?.int64Value,
+                  let prefRevision = (object["prefRevision"] as? NSNumber)?.int64Value
+            else { return nil }
+            if let version = object["v"], (version as? NSNumber)?.intValue != 1 { return nil }
+            self.outcome = outcome
+            self.closedReason = object["closedReason"] as? String
+            self.incarnation = incarnation
+            self.prefRevision = prefRevision
+        }
+    }
+
+    private struct Active: Codable {
+        var incarnation: Int64
+        var userId: String
+        var familyId: String
+    }
+
+    private struct UserPrefs: Codable {
+        var set: [String]
+        var prefSeq: Int64
+        var dirty: Bool
+    }
+
+    private struct Staged: Codable {
+        var userId: String
+        var familyId: String
+    }
+
+    private struct JournaledRemove: Codable {
+        var requestId: String
+        var incarnation: Int64
+        var revision: Int64
+        var cleanupToken: String?
+        var stamp: String
+        var signature: String
+        var hasBearer: Bool
+        var attempts: Int
+    }
+
+    private struct CachedPrefs: Codable {
+        var incarnation: Int64
+        var prefSeq: Int64
+        var stamp: String
+        var signature: String
+    }
+
+    private struct State: Codable {
+        var installationId: String
+        var seq: Int64 = 0
+        var incarnations: Int64 = 0
+        var origin: String?
+        var platform: String = "ios"
+        var environment: String = "production"
+        var active: Active?
+        var token: String?
+        var tokenGeneration: Int64 = 0
+        var users: [String: UserPrefs] = [:]
+        var staged: Staged?
+        var removes: [JournaledRemove] = []
+        var prefs: CachedPrefs?
+        var prefsAttempts: Int = 0
+    }
+
+    private struct PendingRegister {
+        let requestId: String
+        let incarnation: Int64
+        let userId: String
+        let prefSeq: Int64
+    }
+
+    private enum Verdict { case done, retry, keep }
+
+    /// The stamps a journaled remove is resent from; at most this many are kept.
+    private static let maxJournaledRemoves = 16
+    private static let maxAttempts = 8
+    private static let firstRetryDelay: TimeInterval = 30
+    /// The web layer's own limit for these calls (`PUSH_TOKEN_FETCH_TIMEOUT_MS`).
+    private static let requestTimeout: TimeInterval = 10
+    private static let keychainService = "com.traycer.push-binding.cleanup"
+    private static let stagedAccount = "staged"
+    private static let spkiHeader: [UInt8] = [
+        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A,
+        0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+    ]
+
+    // Everything below is read and written on `queue` only, except the
+    // background-task fields, which belong to the main queue.
+    private let queue = DispatchQueue(label: "com.traycer.push-binding")
+    private var loadedState: State?
+    private var bootId: String?
+    private var lastCommitSeq: Int64 = 0
+    private var pendingRegisters: [PendingRegister] = []
+    private var prefsStoppedThisLaunch = false
+    private var inFlight: [String: URLSessionDataTask] = [:]
+    /// Foreground sends the background-task expiry moved to the background session.
+    private var handedOff: Set<String> = []
+    /// True from willResignActive until the edge's sends have started.
+    private var leaving = false
+    private var backgrounded = false
+
+    // Main queue only.
+    private var observing = false
+    private var task: UIBackgroundTaskIdentifier = .invalid
+    private var backgroundEventsDone: (() -> Void)?
+
+    private lazy var foregroundSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = Self.requestTimeout
+        configuration.timeoutIntervalForResource = Self.requestTimeout
+        return URLSession(configuration: configuration, delegate: RefuseRedirects(), delegateQueue: nil)
+    }()
+
+    private lazy var backgroundDelegate = BackgroundDelegate(store: self)
+    private lazy var backgroundSession: URLSession = {
+        let configuration = URLSessionConfiguration.background(withIdentifier: Self.backgroundSessionIdentifier)
+        configuration.isDiscretionary = false
+        configuration.sessionSendsLaunchEvents = true
+        return URLSession(configuration: configuration, delegate: backgroundDelegate, delegateQueue: nil)
+    }()
+
+    // MARK: Plugin calls
+
+    func run(_ call: CAPPluginCall, _ body: @escaping (PushBindingStore) throws -> [String: Any]?) {
+        queue.async {
+            do {
+                if let result = try body(self) {
+                    call.resolve(result)
+                } else {
+                    call.resolve()
+                }
+            } catch {
+                call.reject(error.localizedDescription)
+            }
+        }
+    }
+
+    func boot(origin: String, platform: String, environment: String) throws -> [String: Any]? {
+        guard URL(string: origin) != nil, origin.count <= 256 else { throw BindingError(message: "origin is invalid") }
+        var state = try self.state()
+        state.origin = origin
+        state.platform = platform
+        state.environment = environment
+        state.prefsAttempts = 0
+        for index in state.removes.indices { state.removes[index].attempts = 0 }
+        try save(state)
+        _ = try publicKey(installationId: state.installationId)
+        let id = UUID().uuidString
+        bootId = id
+        lastCommitSeq = 0
+        // Removes journaled by an earlier process go now.
+        flushLocked(edge: false)
+        return ["bootId": id]
+    }
+
+    func stageCleanup(userId: String, familyId: String, bearer: String) throws -> [String: Any]? {
+        var state = try self.state()
+        guard let active = state.active, active.userId == userId, active.familyId == familyId else { return nil }
+        try putSecret(bearer, account: Self.stagedAccount)
+        state.staged = Staged(userId: userId, familyId: familyId)
+        try save(state)
+        return nil
+    }
+
+    func transition(bootId: String, commitSeq: Int64, present: Bool, userId: String?, familyId: String?) throws
+        -> [String: Any]?
+    {
+        guard bootId == self.bootId, commitSeq > lastCommitSeq else {
+            return ["applied": false, "incarnation": NSNull()]
+        }
+        var state = try self.state()
+        var opening: Active?
+        if present {
+            guard let userId, !userId.isEmpty, let familyId, !familyId.isEmpty else {
+                throw BindingError(message: "a present credential needs userId and familyId")
+            }
+            if let active = state.active, active.userId == userId, active.familyId == familyId {
+                lastCommitSeq = commitSeq
+                return ["applied": true, "incarnation": active.incarnation]
+            }
+            opening = Active(incarnation: state.incarnations + 1, userId: userId, familyId: familyId)
+        }
+        var journaled = false
+        if let active = state.active {
+            try close(active, &state)
+            journaled = true
+        }
+        if let opening {
+            state.incarnations = opening.incarnation
+        }
+        state.active = opening
+        try save(state)
+        lastCommitSeq = commitSeq
+        if journaled { flushLocked(edge: false) }
+        return ["applied": true, "incarnation": opening.map { $0.incarnation as Any } ?? NSNull()]
+    }
+
+    func providerToken(_ token: String) throws -> [String: Any]? {
+        var state = try self.state()
+        if state.token != token {
+            state.token = token
+            state.tokenGeneration += 1
+            try save(state)
+        }
+        return ["generation": state.tokenGeneration]
+    }
+
+    func mutedSet(userId: String) throws -> [String: Any]? {
+        let state = try self.state()
+        return ["set": state.users[userId].map { $0.set as Any } ?? NSNull()]
+    }
+
+    func importMutedSet(userId: String, set: [String]) throws -> [String: Any]? {
+        var state = try self.state()
+        guard state.users[userId] == nil else { return nil }
+        state.seq += 1
+        state.users[userId] = UserPrefs(set: set, prefSeq: state.seq, dirty: false)
+        try save(state)
+        return nil
+    }
+
+    func edit(incarnation: Int64, set: [String]) throws -> [String: Any]? {
+        var state = try self.state()
+        guard let active = state.active, active.incarnation == incarnation else {
+            throw BindingError(message: "the edit is for an incarnation that is no longer active")
+        }
+        state.seq += 1
+        state.users[active.userId] = UserPrefs(set: set, prefSeq: state.seq, dirty: true)
+        state.prefs = nil
+        state.prefsAttempts = 0
+        try save(state)
+        return nil
+    }
+
+    func stampRegister(incarnation: Int64, generation: Int64) throws -> [String: Any]? {
+        var state = try self.state()
+        guard let active = state.active, active.incarnation == incarnation, state.tokenGeneration == generation,
+              let token = state.token
+        else {
+            return ["request": NSNull()]
+        }
+        let prefs = state.users[active.userId] ?? UserPrefs(set: [], prefSeq: 0, dirty: false)
+        state.seq += 1
+        let signed = try sign(
+            [
+                "kind": "register",
+                "incarnation": active.incarnation,
+                "revision": state.seq,
+                "userId": active.userId,
+                "familyId": active.familyId,
+                "token": token,
+                "platform": state.platform,
+                "environment": state.environment,
+                "prefRevision": prefs.prefSeq,
+                "mutedSeverities": prefs.set,
+            ], state: state)
+        try save(state)
+        let requestId = UUID().uuidString
+        pendingRegisters.append(
+            PendingRegister(
+                requestId: requestId, incarnation: active.incarnation, userId: active.userId, prefSeq: prefs.prefSeq))
+        if pendingRegisters.count > 32 { pendingRegisters.removeFirst(pendingRegisters.count - 32) }
+        let binding = try envelope(stamp: signed.stamp, signature: signed.signature, state: state, withKey: true)
+        let request: [String: Any] = [
+            "requestId": requestId,
+            "token": token,
+            "mutedSeverities": prefs.set,
+            "binding": binding,
+        ]
+        return ["request": request]
+    }
+
+    func pendingRemove() throws -> [String: Any]? {
+        let state = try self.state()
+        guard let newest = state.removes.max(by: { $0.revision < $1.revision }) else {
+            return ["request": NSNull()]
+        }
+        let binding = try envelope(stamp: newest.stamp, signature: newest.signature, state: state, withKey: true)
+        let request: [String: Any] = [
+            "requestId": newest.requestId,
+            "token": newest.cleanupToken.map { $0 as Any } ?? NSNull(),
+            "binding": binding,
+        ]
+        return ["request": request]
+    }
+
+    func ack(requestId: String, status: Int, answer: Answer?) throws -> [String: Any]? {
+        if let index = pendingRegisters.firstIndex(where: { $0.requestId == requestId }) {
+            let pending = pendingRegisters.remove(at: index)
+            return try ackRegister(pending, status: status, answer: answer)
+        }
+        // The web layer sends its copy of a journaled remove with its bearer.
+        let verdict = try settle(key: "remove:\(requestId)", status: status, answer: answer, sentWithBearer: true)
+        if verdict == .retry { flushLocked(edge: false) }
+        let state = try self.state()
+        return ["reopen": false, "incarnation": state.active.map { $0.incarnation as Any } ?? NSNull()]
+    }
+
+    // MARK: Background URLSession relaunch
+
+    func resumeBackgroundEvents(_ completion: @escaping () -> Void) {
+        DispatchQueue.main.async { self.backgroundEventsDone = completion }
+        queue.async { _ = self.backgroundSession }
+    }
+
+    fileprivate func backgroundEventsFinished() {
+        DispatchQueue.main.async {
+            let done = self.backgroundEventsDone
+            self.backgroundEventsDone = nil
+            done?()
+        }
+    }
+
+    fileprivate func finishBackground(key: String, status: Int, body: Data?) {
+        queue.async {
+            let verdict = (try? self.settle(key: key, status: status, answer: Self.answer(body), sentWithBearer: false))
+                ?? .keep
+            if verdict == .retry { self.scheduleBackground(key: key) }
+        }
+    }
+
+    // MARK: Lifecycle
+
+    func observeLifecycle() {
+        DispatchQueue.main.async {
+            guard !self.observing else { return }
+            self.observing = true
+            let center = NotificationCenter.default
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                guard let self else { return }
+                self.queue.sync { self.leaving = true }
+                self.refreshTask()
+            }
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                guard let self else { return }
+                self.queue.sync {
+                    self.backgrounded = true
+                    self.flushLocked(edge: true)
+                    self.leaving = false
+                }
+                self.refreshTask()
+            }
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) {
+                [weak self] _ in
+                guard let self else { return }
+                self.queue.sync {
+                    self.leaving = false
+                    self.backgrounded = false
+                    if var state = self.loadedState {
+                        state.prefsAttempts = 0
+                        for index in state.removes.indices { state.removes[index].attempts = 0 }
+                        try? self.save(state)
+                    }
+                    if self.bootId != nil { self.flushLocked(edge: false) }
+                }
+                self.refreshTask()
+            }
+        }
+    }
+
+    /// Holds a background task while a send is out, or while the app is
+    /// leaving with edge work not yet started; ends it otherwise. Main queue.
+    private func refreshTask() {
+        let wanted = queue.sync { !inFlight.isEmpty || (leaving && edgeWorkPending()) }
+        if wanted, task == .invalid {
+            task = UIApplication.shared.beginBackgroundTask(withName: "traycer.push-binding") { [weak self] in
+                self?.expire()
+            }
+        } else if !wanted, task != .invalid {
+            endTask()
+        }
+    }
+
+    private func expire() {
+        queue.sync {
+            for (key, request) in inFlight {
+                handedOff.insert(key)
+                request.cancel()
+                scheduleBackground(key: key)
+            }
+            inFlight.removeAll()
+            leaving = false
+        }
+        endTask()
+    }
+
+    private func endTask() {
+        guard task != .invalid else { return }
+        let ending = task
+        task = .invalid
+        UIApplication.shared.endBackgroundTask(ending)
+    }
+
+    // MARK: Sending
+
+    private func edgeWorkPending() -> Bool {
+        guard let state = loadedState else { return false }
+        return !state.removes.isEmpty || prefsDue(state) != nil
+    }
+
+    private func prefsDue(_ state: State) -> (Active, UserPrefs)? {
+        guard !prefsStoppedThisLaunch, let active = state.active, let prefs = state.users[active.userId], prefs.dirty
+        else { return nil }
+        return (active, prefs)
+    }
+
+    /// Sends every journaled remove, and at the background edge the dirty switch
+    /// set, on the foreground session. Called on `queue`.
+    private func flushLocked(edge: Bool) {
+        guard var state = loadedState, let origin = state.origin else { return }
+        for remove in state.removes where inFlight["remove:\(remove.requestId)"] == nil {
+            let bearer = remove.hasBearer ? secret(account: remove.requestId) : nil
+            guard let request = try? removeRequest(remove, origin: origin, bearer: bearer, state: state) else { continue }
+            sendForeground(key: "remove:\(remove.requestId)", request: request, sentWithBearer: bearer != nil)
+        }
+        guard edge, let due = prefsDue(state) else { return }
+        guard let cached = try? prefsStamp(active: due.0, prefs: due.1, state: &state) else { return }
+        let key = "prefs:\(cached.incarnation):\(cached.prefSeq)"
+        guard inFlight[key] == nil, let request = try? prefsRequest(cached, origin: origin, state: state) else { return }
+        sendForeground(key: key, request: request, sentWithBearer: false)
+    }
+
+    private func sendForeground(key: String, request: URLRequest, sentWithBearer: Bool) {
+        let dataTask = foregroundSession.dataTask(with: request) { [weak self] data, response, error in
+            guard let self else { return }
+            let status = error == nil ? ((response as? HTTPURLResponse)?.statusCode ?? 0) : 0
+            self.queue.async {
+                self.inFlight[key] = nil
+                if self.handedOff.remove(key) != nil { return }
+                let verdict = (try? self.settle(
+                    key: key, status: status, answer: Self.answer(data), sentWithBearer: sentWithBearer)) ?? .keep
+                if verdict == .retry { self.scheduleBackground(key: key) }
+                DispatchQueue.main.async { self.refreshTask() }
+            }
+        }
+        inFlight[key] = dataTask
+        dataTask.resume()
+        DispatchQueue.main.async { self.refreshTask() }
+    }
+
+    /// The next bearerless try of `key` on the background session, after the
+    /// backoff, unless its attempts are spent. Called on `queue`.
+    private func scheduleBackground(key: String) {
+        guard var state = loadedState, let origin = state.origin else { return }
+        let request: URLRequest
+        let attempt: Int
+        if key.hasPrefix("remove:") {
+            let requestId = String(key.dropFirst("remove:".count))
+            guard let index = state.removes.firstIndex(where: { $0.requestId == requestId }),
+                  state.removes[index].attempts < Self.maxAttempts,
+                  let built = try? removeRequest(state.removes[index], origin: origin, bearer: nil, state: state)
+            else { return }
+            attempt = state.removes[index].attempts
+            state.removes[index].attempts += 1
+            request = built
+        } else {
+            guard let cached = state.prefs, key == "prefs:\(cached.incarnation):\(cached.prefSeq)",
+                  state.prefsAttempts < Self.maxAttempts,
+                  let built = try? prefsRequest(cached, origin: origin, state: state)
+            else { return }
+            attempt = state.prefsAttempts
+            state.prefsAttempts += 1
+            request = built
+        }
+        guard (try? save(state)) != nil, let body = request.httpBody else { return }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("push-binding", isDirectory: true)
+        let file = directory.appendingPathComponent(UUID().uuidString)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try body.write(to: file, options: .atomic)
+        } catch {
+            return
+        }
+        var upload = request
+        upload.httpBody = nil
+        let task = backgroundSession.uploadTask(with: upload, fromFile: file)
+        task.taskDescription = key
+        task.earliestBeginDate = Date().addingTimeInterval(Self.firstRetryDelay * pow(2, Double(attempt)))
+        task.resume()
+    }
+
+    private func removeRequest(_ remove: JournaledRemove, origin: String, bearer: String?, state: State) throws
+        -> URLRequest
+    {
+        let binding = try envelope(stamp: remove.stamp, signature: remove.signature, state: state, withKey: true)
+        let body: [String: Any] = ["token": remove.cleanupToken ?? "", "binding": binding]
+        return try post(origin: origin, path: "api/v3/user/push-tokens/remove", body: body, bearer: bearer)
+    }
+
+    private func prefsRequest(_ cached: CachedPrefs, origin: String, state: State) throws -> URLRequest {
+        let binding = try envelope(stamp: cached.stamp, signature: cached.signature, state: state, withKey: false)
+        return try post(
+            origin: origin, path: "api/v3/user/push-tokens/preferences", body: ["binding": binding], bearer: nil)
+    }
+
+    private func post(origin: String, path: String, body: [String: Any], bearer: String?) throws -> URLRequest {
+        let base = origin.hasSuffix("/") ? origin : origin + "/"
+        guard let url = URL(string: path, relativeTo: URL(string: base))?.absoluteURL else {
+            throw BindingError(message: "origin is invalid")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let bearer { request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization") }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.withoutEscapingSlashes])
+        return request
+    }
+
+    private static func answer(_ body: Data?) -> Answer? {
+        guard let body, let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              (object["v"] as? NSNumber)?.intValue == 1
+        else { return nil }
+        return Answer(object)
+    }
+
+    // MARK: Answers
+
+    private func ackRegister(_ pending: PendingRegister, status: Int, answer: Answer?) throws -> [String: Any]? {
+        var state = try self.state()
+        var reopen = false
+        if (200..<300).contains(status), let answer {
+            switch answer.outcome {
+            case "applied", "replay":
+                if answer.incarnation == pending.incarnation, answer.prefRevision >= pending.prefSeq,
+                   var prefs = state.users[pending.userId], prefs.prefSeq == pending.prefSeq, prefs.dirty
+                {
+                    prefs.dirty = false
+                    state.users[pending.userId] = prefs
+                    state.prefs = nil
+                    try save(state)
+                }
+            case "closed":
+                // A downgraded build's unstamped remove closed this login's
+                // binding; the same login opens a fresh incarnation.
+                if answer.closedReason == "legacy", var active = state.active,
+                   active.incarnation == pending.incarnation, active.userId == pending.userId
+                {
+                    state.incarnations += 1
+                    active.incarnation = state.incarnations
+                    state.active = active
+                    state.prefs = nil
+                    try save(state)
+                    reopen = true
+                }
+            default:
+                break
+            }
+        }
+        return ["reopen": reopen, "incarnation": state.active.map { $0.incarnation as Any } ?? NSNull()]
+    }
+
+    /// What one answer to `key` settles. Called on `queue`.
+    private func settle(key: String, status: Int, answer: Answer?, sentWithBearer: Bool) throws -> Verdict {
+        var state = try self.state()
+        let transient = status == 0 || status == 408 || status == 429 || status >= 500
+        if key.hasPrefix("remove:") {
+            let requestId = String(key.dropFirst("remove:".count))
+            guard let index = state.removes.firstIndex(where: { $0.requestId == requestId }) else { return .done }
+            let hasBearer = state.removes[index].hasBearer
+            var verdict: Verdict
+            if transient {
+                verdict = .retry
+            } else if status == 401 || status == 403 {
+                if sentWithBearer {
+                    // The kept bearer no longer verifies: the signature alone goes on.
+                    deleteSecret(account: requestId)
+                    state.removes[index].hasBearer = false
+                    verdict = .retry
+                } else {
+                    verdict = hasBearer ? .keep : .done
+                }
+            } else if (200..<300).contains(status) {
+                switch answer?.outcome ?? "" {
+                case "not-yet":
+                    verdict = .retry
+                case "not-enrolled":
+                    // Never enrolled: only an authenticated copy can clean up,
+                    // and without a bearer the row lingers (owner ruling D6).
+                    if !hasBearer {
+                        verdict = .done
+                    } else if sentWithBearer {
+                        verdict = .retry
+                    } else {
+                        verdict = .keep
+                    }
+                default:
+                    verdict = .done
+                }
+            } else {
+                verdict = .done
+            }
+            if verdict == .done {
+                deleteSecret(account: requestId)
+                state.removes.remove(at: index)
+            }
+            try save(state)
+            return verdict
+        }
+        let parts = key.split(separator: ":")
+        guard parts.count == 3, let incarnation = Int64(parts[1]), let prefSeq = Int64(parts[2]) else { return .done }
+        if transient { return .retry }
+        if status == 404 {
+            // An authn without the preference route: the edit stays dirty for
+            // the next register.
+            prefsStoppedThisLaunch = true
+            return .done
+        }
+        guard (200..<300).contains(status), let answer else { return .done }
+        switch answer.outcome {
+        case "applied", "replay":
+            if let active = state.active, active.incarnation == incarnation, var prefs = state.users[active.userId],
+               prefs.prefSeq == prefSeq
+            {
+                prefs.dirty = false
+                state.users[active.userId] = prefs
+                state.prefs = nil
+                try save(state)
+            }
+            return .done
+        case "not-yet", "not-enrolled":
+            return .retry
+        default:
+            return .done
+        }
+    }
+
+    // MARK: Stamps
+
+    /// Closes `active`: journals its signed remove, with the staged bearer when
+    /// it belongs to this login, in the same state write as the close.
+    private func close(_ active: Active, _ state: inout State) throws {
+        state.seq += 1
+        let signed = try sign(
+            [
+                "kind": "remove",
+                "incarnation": active.incarnation,
+                "revision": state.seq,
+                "userId": active.userId,
+                "familyId": active.familyId,
+                "cleanupToken": state.token.map { $0 as Any } ?? NSNull(),
+            ], state: state)
+        let requestId = UUID().uuidString
+        var hasBearer = false
+        if let staged = state.staged, staged.userId == active.userId, staged.familyId == active.familyId,
+           let bearer = secret(account: Self.stagedAccount)
+        {
+            try putSecret(bearer, account: requestId)
+            hasBearer = true
+        }
+        if state.staged != nil {
+            deleteSecret(account: Self.stagedAccount)
+            state.staged = nil
+        }
+        state.removes.append(
+            JournaledRemove(
+                requestId: requestId, incarnation: active.incarnation, revision: state.seq,
+                cleanupToken: state.token, stamp: signed.stamp, signature: signed.signature, hasBearer: hasBearer,
+                attempts: 0))
+        while state.removes.count > Self.maxJournaledRemoves {
+            let dropped = state.removes.removeFirst()
+            deleteSecret(account: dropped.requestId)
+        }
+        state.prefs = nil
+    }
+
+    private func prefsStamp(active: Active, prefs: UserPrefs, state: inout State) throws -> CachedPrefs {
+        if let cached = state.prefs, cached.incarnation == active.incarnation, cached.prefSeq == prefs.prefSeq {
+            return cached
+        }
+        let signed = try sign(
+            [
+                "kind": "preferences",
+                "incarnation": active.incarnation,
+                "prefRevision": prefs.prefSeq,
+                "mutedSeverities": prefs.set,
+            ], state: state)
+        let cached = CachedPrefs(
+            incarnation: active.incarnation, prefSeq: prefs.prefSeq, stamp: signed.stamp, signature: signed.signature)
+        state.prefs = cached
+        try save(state)
+        return cached
+    }
+
+    private func sign(_ fields: [String: Any], state: State) throws -> (stamp: String, signature: String) {
+        guard let origin = state.origin else { throw BindingError(message: "the push binding is not booted") }
+        var stamp = fields
+        stamp["v"] = 1
+        stamp["origin"] = origin
+        stamp["installationId"] = state.installationId
+        let bytes = try JSONSerialization.data(withJSONObject: stamp, options: [.sortedKeys, .withoutEscapingSlashes])
+        let key = try signingKey(installationId: state.installationId)
+        var error: Unmanaged<CFError>?
+        guard let signature = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, bytes as CFData, &error)
+            as Data?
+        else {
+            throw BindingError(message: "signing the stamp failed")
+        }
+        return (Self.base64url(bytes), Self.base64url(signature))
+    }
+
+    private func envelope(stamp: String, signature: String, state: State, withKey: Bool) throws -> [String: Any] {
+        var key: Any = NSNull()
+        if withKey {
+            key = try publicKey(installationId: state.installationId)
+        }
+        return ["stamp": stamp, "signature": signature, "publicKey": key]
+    }
+
+    private static func base64url(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    // MARK: Key
+
+    private func keyTag(_ installationId: String) -> Data {
+        Data("com.traycer.push-binding.key.\(installationId)".utf8)
+    }
+
+    private func signingKey(installationId: String) throws -> SecKey {
+        let tag = keyTag(installationId)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrApplicationTag as String: tag,
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecReturnRef as String: true,
+        ]
+        var item: CFTypeRef?
+        if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let item {
+            return item as! SecKey  // swiftlint:disable:this force_cast
+        }
+        #if targetEnvironment(simulator)
+            return try createSoftwareKey(tag: tag)
+        #else
+            if let key = createEnclaveKey(tag: tag) { return key }
+            return try createSoftwareKey(tag: tag)
+        #endif
+    }
+
+    private func createEnclaveKey(tag: Data) -> SecKey? {
+        guard let access = SecAccessControlCreateWithFlags(
+            nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage, nil)
+        else { return nil }
+        let attributes: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeySizeInBits as String: 256,
+            kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
+            kSecPrivateKeyAttrs as String: [
+                kSecAttrIsPermanent as String: true,
+                kSecAttrApplicationTag as String: tag,
+                kSecAttrAccessControl as String: access,
+            ] as [String: Any],
+        ]
+        return SecKeyCreateRandomKey(attributes as CFDictionary, nil)
+    }
+
+    private func createSoftwareKey(tag: Data) throws -> SecKey {
+        let attributes: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeySizeInBits as String: 256,
+            kSecPrivateKeyAttrs as String: [
+                kSecAttrIsPermanent as String: true,
+                kSecAttrApplicationTag as String: tag,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            ] as [String: Any],
+        ]
+        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, nil) else {
+            throw BindingError(message: "creating the installation key failed")
+        }
+        return key
+    }
+
+    /// The installation's SPKI, standard base64.
+    private func publicKey(installationId: String) throws -> String {
+        let key = try signingKey(installationId: installationId)
+        guard let pub = SecKeyCopyPublicKey(key), let raw = SecKeyCopyExternalRepresentation(pub, nil) as Data?,
+              raw.count == 65
+        else {
+            throw BindingError(message: "reading the installation key failed")
+        }
+        return (Data(Self.spkiHeader) + raw).base64EncodedString()
+    }
+
+    // MARK: Keychain secrets (a cleanup bearer, this device only)
+
+    private func secretQuery(account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.keychainService,
+            kSecAttrAccount as String: account,
+        ]
+    }
+
+    private func putSecret(_ value: String, account: String) throws {
+        SecItemDelete(secretQuery(account: account) as CFDictionary)
+        var item = secretQuery(account: account)
+        item[kSecValueData as String] = Data(value.utf8)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(item as CFDictionary, nil)
+        guard status == errSecSuccess else { throw BindingError(message: "keeping the cleanup bearer failed") }
+    }
+
+    private func secret(account: String) -> String? {
+        var query = secretQuery(account: account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private func deleteSecret(account: String) {
+        SecItemDelete(secretQuery(account: account) as CFDictionary)
+    }
+
+    // MARK: State file
+
+    private func stateFile() throws -> URL {
+        var directory = try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        ).appendingPathComponent("push-binding", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+        return directory.appendingPathComponent("state.json")
+    }
+
+    private func state() throws -> State {
+        if let loadedState { return loadedState }
+        let file = try stateFile()
+        if let data = try? Data(contentsOf: file), let decoded = try? JSONDecoder().decode(State.self, from: data) {
+            loadedState = decoded
+            return decoded
+        }
+        // No state, or unreadable state: a new installation with its own id and key.
+        let fresh = State(installationId: UUID().uuidString)
+        try save(fresh)
+        return fresh
+    }
+
+    private func save(_ state: State) throws {
+        let data = try JSONEncoder().encode(state)
+        try data.write(to: try stateFile(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        loadedState = state
+    }
+}
+
+/// Redirects are answers, not detours, as for the web layer's `redirect: "manual"`.
+private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+/// The background session's answers, delivered to the store even when iOS
+/// relaunched the app in the background for them.
+private final class BackgroundDelegate: NSObject, URLSessionDataDelegate {
+    private unowned let store: PushBindingStore
+    private var bodies: [Int: Data] = [:]
+
+    init(store: PushBindingStore) {
+        self.store = store
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        bodies[dataTask.taskIdentifier, default: Data()].append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let body = bodies.removeValue(forKey: task.taskIdentifier)
+        guard let key = task.taskDescription else { return }
+        let status = error == nil ? ((task.response as? HTTPURLResponse)?.statusCode ?? 0) : 0
+        store.finishBackground(key: key, status: status, body: body)
+    }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        store.backgroundEventsFinished()
+    }
+}
