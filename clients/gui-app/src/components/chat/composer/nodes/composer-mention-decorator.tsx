@@ -7,7 +7,7 @@ import {
   Layers,
   Monitor,
 } from "lucide-react";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import type {
   BrowserTabMentionAttachment,
   MentionAttachment,
@@ -35,6 +35,8 @@ import {
 interface ComposerMentionDecoratorProps {
   readonly mention: MentionAttachment;
   readonly density: ComposerInlineChipDensity;
+  /** A sent message's `ComposerChipClipboardTwin`; `null` in a prompt box. */
+  readonly clipboardTwin: ReactNode;
 }
 
 interface DecoratorIconProps {
@@ -118,13 +120,26 @@ function DecoratorIcon({
 }
 
 export function ComposerMentionDecorator({
+  clipboardTwin,
   density,
   mention,
 }: ComposerMentionDecoratorProps): ReactElement {
   if (mention.contextType === "browser-tab") {
-    return <BrowserTabMentionDecorator density={density} mention={mention} />;
+    return (
+      <BrowserTabMentionDecorator
+        density={density}
+        mention={mention}
+        clipboardTwin={clipboardTwin}
+      />
+    );
   }
-  return <StaticMentionDecorator density={density} mention={mention} />;
+  return (
+    <StaticMentionDecorator
+      density={density}
+      mention={mention}
+      clipboardTwin={clipboardTwin}
+    />
+  );
 }
 
 /**
@@ -141,11 +156,13 @@ export function ComposerMentionDecorator({
  * picker legitimately offers tabs from every host with a coordinator.
  */
 function BrowserTabMentionDecorator({
+  clipboardTwin,
   density,
   mention,
 }: {
   readonly density: ComposerInlineChipDensity;
   readonly mention: BrowserTabMentionAttachment;
+  readonly clipboardTwin: ReactNode;
 }): ReactElement {
   const classNames = composerInlineChipClassNames(density);
   const session = useLiveBrowserSession(mention.sessionId);
@@ -177,12 +194,14 @@ function BrowserTabMentionDecorator({
           className={classNames.icon}
         />
         <span className={classNames.text}>{label}</span>
+        {clipboardTwin}
       </span>
     </TooltipWrapper>
   );
 }
 
 function StaticMentionDecorator({
+  clipboardTwin,
   density,
   mention,
 }: ComposerMentionDecoratorProps): ReactElement {
@@ -214,6 +233,7 @@ function StaticMentionDecorator({
           className={classNames.icon}
         />
         <span className={classNames.text}>{label}</span>
+        {clipboardTwin}
       </span>
     </TooltipWrapper>
   );

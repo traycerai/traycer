@@ -143,6 +143,18 @@ function buildFakeBridge(
     releaseTeamComputer: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     deregisterHostFromAccount: async () => ({ kind: "network-error" as const }),
+    listSandboxSetupBuilds: vi.fn(async () => ({
+      kind: "route-missing" as const,
+    })),
+    readSandboxSetupBuildLog: vi.fn(async () => ({
+      kind: "route-missing" as const,
+    })),
+    rebuildSandboxSetup: vi.fn(async () => ({
+      kind: "route-missing" as const,
+    })),
+    useSandboxSetupBuild: vi.fn(async () => ({
+      kind: "route-missing" as const,
+    })),
     listSandboxes: async () => ({
       kind: "network-error" as const,
       detail: "test",
@@ -1042,6 +1054,53 @@ function buildDroppedFile(name: string, type: string, content: string): File {
   });
   return file;
 }
+
+describe("DesktopRunnerHost sandbox setup build adapters", () => {
+  it("forwards all four typed calls and their exact arguments to the preload", async () => {
+    const fake = buildFakeBridge(null);
+    const host = new DesktopRunnerHost({
+      bridge: fake.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const approval = {
+      os: "linux" as const,
+      turnOnCount: 7,
+      approvalNumber: 3,
+    };
+
+    await host.listSandboxSetupBuilds("bearer", "env-1");
+    await host.readSandboxSetupBuildLog(
+      "bearer",
+      "env-1",
+      "build-1",
+      "page/older",
+    );
+    await host.rebuildSandboxSetup("bearer", "env-1", approval);
+    await host.useSandboxSetupBuild("bearer", "env-1", "build-1", 7);
+
+    expect(fake.bridge.listSandboxSetupBuilds).toHaveBeenCalledWith(
+      "bearer",
+      "env-1",
+    );
+    expect(fake.bridge.readSandboxSetupBuildLog).toHaveBeenCalledWith(
+      "bearer",
+      "env-1",
+      "build-1",
+      "page/older",
+    );
+    expect(fake.bridge.rebuildSandboxSetup).toHaveBeenCalledWith(
+      "bearer",
+      "env-1",
+      approval,
+    );
+    expect(fake.bridge.useSandboxSetupBuild).toHaveBeenCalledWith(
+      "bearer",
+      "env-1",
+      "build-1",
+      7,
+    );
+  });
+});
 
 describe("DesktopRunnerHost.sandboxControlUnavailableReason", () => {
   function hostFor(environment: "dev" | "staging" | "production") {

@@ -108,6 +108,7 @@ export interface PerWindowLandingDraft {
    * Present only while the draft has one.
    */
   readonly namedHostId?: string;
+  readonly sandboxSetupFixFile?: JsonValue;
 }
 
 export interface PerWindowSnapshot {

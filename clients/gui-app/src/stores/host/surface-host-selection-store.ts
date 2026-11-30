@@ -87,6 +87,14 @@ export function composerSurfaceKey(windowId: string | null): string {
   return surfaceHostKey("composer", resolveSurfaceWindowId(windowId));
 }
 
+/** Whether this is the shared window stage, rather than a named draft's. */
+export function isWindowComposerSurfaceKey(surfaceKey: string): boolean {
+  return (
+    surfaceKey.startsWith(surfaceHostKey("composer", "")) &&
+    !surfaceKey.startsWith(surfaceHostKey("composer", "draft:"))
+  );
+}
+
 /**
  * The staging surface a start-page draft composes under: the window's
  * {@link composerSurfaceKey}, or - for a draft opened FOR one machine
@@ -100,7 +108,38 @@ export function landingDraftSurfaceKey(
   namedHostId: string | null,
 ): string {
   if (draftId === null || namedHostId === null) return windowSurfaceKey;
-  return surfaceHostKey("composer", `draft:${draftId}`);
+  return landingDraftOwnSurfaceKey(draftId);
+}
+
+const LANDING_DRAFT_OWN_SURFACE_PREFIX = surfaceHostKey("composer", "draft:");
+
+export function landingDraftOwnSurfaceKey(draftId: string): string {
+  return `${LANDING_DRAFT_OWN_SURFACE_PREFIX}${draftId}`;
+}
+
+/** The draft a {@link landingDraftOwnSurfaceKey} names, or `null` for any other key. */
+export function landingDraftIdOfOwnSurfaceKey(
+  surfaceKey: string,
+): string | null {
+  return surfaceKey.startsWith(LANDING_DRAFT_OWN_SURFACE_PREFIX)
+    ? surfaceKey.slice(LANDING_DRAFT_OWN_SURFACE_PREFIX.length)
+    : null;
+}
+
+/**
+ * The pin a sandbox handed to a staging surface is written to. A stage under
+ * a landing draft's own key ({@link landingDraftOwnSurfaceKey}) is a setup
+ * draft's, kept apart only so that the window's other drafts never take it (a
+ * draft opened for one machine stages nothing: its picker is fixed). That
+ * draft is placed by the window's pin, so its sandbox goes there.
+ */
+export function stagedSandboxPinSurfaceKey(
+  stageSurfaceKey: string,
+  windowSurfaceKey: string,
+): string {
+  return stageSurfaceKey.startsWith(LANDING_DRAFT_OWN_SURFACE_PREFIX)
+    ? windowSurfaceKey
+    : stageSurfaceKey;
 }
 
 /**

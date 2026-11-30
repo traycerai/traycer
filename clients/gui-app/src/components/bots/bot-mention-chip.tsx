@@ -32,9 +32,10 @@ export function BotBoxMentionChip(props: {
     <span
       data-testid="bot-box-mention"
       data-token={props.token}
+      data-composer-chip="mention"
       className={cn(
         CHIP_CLASS,
-        "inline-block max-w-full truncate bg-info/10 align-bottom text-info-foreground",
+        "inline-block max-w-full truncate bg-info/10 align-bottom text-info-foreground select-none",
       )}
     >
       {props.children}

@@ -26,6 +26,7 @@ import {
   type PastedComposerImageOutcome,
 } from "./extensions/chat-paste-handler";
 import { ChatCopySerializer } from "./extensions/chat-copy-serializer";
+import { ChipPointerExtension } from "./extensions/chip-pointer-extension";
 
 export interface BuildComposerExtensionsArgs {
   readonly pickerStore: ComposerPickerStore;
@@ -136,5 +137,6 @@ export function buildComposerExtensions(
     // Cmd+C / Cmd+X -> structured plain text (list markers, mentions, slash
     // commands) instead of ProseMirror's default blank-line-joined textContent.
     ChatCopySerializer,
+    ChipPointerExtension,
   ];
 }

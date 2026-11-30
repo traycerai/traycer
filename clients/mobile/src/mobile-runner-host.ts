@@ -1,4 +1,8 @@
 import {
+  createSandboxSetupBuildCalls,
+  type SandboxSetupBuildCalls,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import {
   readBrowserSandboxCostsForAccount,
   readSandboxCostsForAccount,
 } from "@traycer-clients/shared/host-client/sandbox-cost-list";
@@ -953,6 +957,53 @@ export class MobileRunnerHost implements IRunnerHost {
 
   // The sandbox control plane, from the phone directly: `fetch` is patched by
   // CapacitorHttp, so traycer-server's CORS allow-list does not apply.
+  private sandboxSetupBuildCalls(): SandboxSetupBuildCalls {
+    return createSandboxSetupBuildCalls(
+      this.serverBaseUrl,
+      async () => null,
+      nativeEnvironmentTransport,
+    );
+  }
+
+  listSandboxSetupBuilds: SandboxSetupBuildCalls["listSandboxSetupBuilds"] = (
+    bearer,
+    environmentId,
+  ) =>
+    this.sandboxSetupBuildCalls().listSandboxSetupBuilds(bearer, environmentId);
+
+  readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"] =
+    (bearer, environmentId, buildId, before) =>
+      this.sandboxSetupBuildCalls().readSandboxSetupBuildLog(
+        bearer,
+        environmentId,
+        buildId,
+        before,
+      );
+
+  rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"] = (
+    bearer,
+    environmentId,
+    approval,
+  ) =>
+    this.sandboxSetupBuildCalls().rebuildSandboxSetup(
+      bearer,
+      environmentId,
+      approval,
+    );
+
+  useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"] = (
+    bearer,
+    environmentId,
+    buildId,
+    turnOnCount,
+  ) =>
+    this.sandboxSetupBuildCalls().useSandboxSetupBuild(
+      bearer,
+      environmentId,
+      buildId,
+      turnOnCount,
+    );
+
   listSandboxes(bearerToken: string): Promise<SandboxListFetchResult> {
     return listSandboxesViaHttp(this.serverBaseUrl, bearerToken, null);
   }
@@ -2129,12 +2180,15 @@ class MobilePushPermissionHost implements IPushPermissionHost {
     return state;
   }
 
-  getMutedSeverities(): Promise<readonly PushSeverity[]> {
-    return this.registration.getMutedSeverities();
+  getMutedSeverities(userId: string): Promise<readonly PushSeverity[]> {
+    return this.registration.getMutedSeverities(userId);
   }
 
-  async setMutedSeverities(set: readonly PushSeverity[]): Promise<void> {
-    await this.registration.setMutedSeverities(set);
+  async setMutedSeverities(
+    userId: string,
+    set: readonly PushSeverity[],
+  ): Promise<void> {
+    await this.registration.setMutedSeverities(userId, set);
     this.notifyChange();
   }
 

@@ -692,3 +692,23 @@ fields through legacy regeneration by stripping them: it must refuse an
 unrepresentable projection before mutation. This additive reader does not
 enable the producer. Older bot readers see the post's standalone text, with
 no promised notification fallback or inline Send action.
+
+### Sandbox setup proposal stamps (chat-sync 1.16)
+
+The ordinary tool-call leaf accepts an optional `sandboxSetupProposal` with
+the version and environment identifiers and the ordered repository names.
+Checkout paths are execution inputs and are not persisted in the stamp or the
+tool input detail. Pre-existing blocks omit the stamp. A reader with the
+previous interpreted schema strips the key and renders the ordinary tool call.
+
+Chat-sync 1.16 records the stamp on the ordinary block. Head and shard move
+together, and the minimum reader floor stays unchanged. An older reader's
+canonical publication uses the preserved message body, so the uninterpreted
+key survives a raw re-publication. A writer that rebuilds a block solely from
+its older interpreted shape would drop the stamp from that copy.
+
+Epic 4.0 retains its frozen pre-HTML chat message leaf. Its surface stays
+unchanged, and the live stamped leaf is used by the chat store and chat-sync.
+`chat.subscribe@1.48` carries the optional stamp in tool completions and
+message blocks. Earlier negotiated streams receive the ordinary tool call.
+The offer's task links belong to the origin host's local offer record.

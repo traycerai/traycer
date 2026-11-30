@@ -96,6 +96,7 @@ const hostIndicatorTestState = vi.hoisted(
 vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
   useHostNotificationIndicators: () => ({
     data: hostIndicatorTestState.data,
+    copy: { kind: "released" as const },
     isPending: false,
     isFetching: false,
     error: null,

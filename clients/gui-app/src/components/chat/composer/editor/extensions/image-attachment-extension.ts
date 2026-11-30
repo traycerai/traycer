@@ -13,7 +13,11 @@ import {
   dataAttributeMap,
   IMAGE_ATTACHMENT_ATTRIBUTE_NAMES,
 } from "./attribute-helpers";
-import { buildImageAttachmentDisplayLabels } from "@/lib/composer/image-attachment-labels";
+import {
+  buildImageAttachmentDisplayLabels,
+  type ImageAttachmentDisplayLabel,
+} from "@/lib/composer/image-attachment-labels";
+import { COMPOSER_CHIP_HTML_MARKERS } from "@/lib/composer/composer-chip-html";
 import { stringValue } from "@/lib/composer/tiptap-json-content";
 
 interface ImageAttachmentBaseAttrs {
@@ -123,14 +127,14 @@ export const ImageAttachmentNode = TiptapNode.create({
   },
 
   parseHTML() {
-    return [{ tag: "span[data-composer-image-attachment]" }];
+    return [{ tag: `span[${COMPOSER_CHIP_HTML_MARKERS.imageAttachment}]` }];
   },
 
   renderHTML({ HTMLAttributes }) {
     return [
       "span",
       mergeAttributes(HTMLAttributes, {
-        "data-composer-image-attachment": "",
+        [COMPOSER_CHIP_HTML_MARKERS.imageAttachment]: "",
       }),
     ];
   },
@@ -278,6 +282,15 @@ function buildImageAttachmentLabelPluginState(
   return {
     decorations: DecorationSet.create(doc, decorations),
   };
+}
+
+/** The labels the prompt box shows on its images, numbered across `doc`. */
+export function imageAttachmentLabelsForDoc(
+  doc: ProseMirrorNode,
+): ReadonlyMap<string, ImageAttachmentDisplayLabel> {
+  return buildImageAttachmentDisplayLabels(
+    imageAttachmentLabelNodesFromDoc(doc),
+  );
 }
 
 function imageAttachmentLabelNodesFromDoc(

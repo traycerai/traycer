@@ -59,21 +59,21 @@ import { useSampledNow } from "@/lib/relative-time";
 import {
   type MergedNotificationRow,
   useAttentionNotificationIds,
+  useCloudModeHostUnreadCount,
   useMergedNotificationOccurrenceEntries,
   useMergedNotificationRow,
   useMergedNotificationUnreadCount,
   useMergedNotificationsActions,
   useNotificationCenterHostState,
   useRecentNotificationIds,
-  useShownHostNotificationUnreadCount,
+  useListedNotificationUnreadCounts,
+  type ListedNotificationUnreadCounts,
 } from "@/stores/notifications/merged-notifications";
 import {
   type CloudNotificationsConnectionState,
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
-import { useAppLocalNotificationUnreadCount } from "@/stores/notifications/app-local-notifications-store";
-import { useNotificationUnreadCount } from "@/stores/notifications/notifications-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
@@ -149,15 +149,25 @@ function isAttentionSectionVisible(input: {
   return input.loadedAttentionCount > 0 || input.canLoadMoreAttention;
 }
 
+/**
+ * Mark all acts on what is listed, not on what is counted: the counted
+ * `unreadCount` leaves invitations and app-local rows out
+ * (`notificationCountsTowardUnread`), and a control disabled beside an
+ * unread row would be broken. So every leg reads the listed unread rows
+ * (`useListedNotificationUnreadCounts`); `unreadCount` adds the cloud's
+ * unread rows this client lists none of (kinds it cannot render), and
+ * `cloudModeHostUnread` the host's unread rows past the loaded page
+ * (`useCloudModeHostUnreadCount`).
+ */
 function isMarkAllReadDisabled(input: {
   readonly unreadCount: number;
   readonly loadedHostAttentionCount: number;
-  readonly hostUnreadCount: number;
-  readonly appLocalUnreadCount: number;
-  readonly globalUnreadCount: number;
+  readonly listedUnread: ListedNotificationUnreadCounts;
+  readonly cloudModeHostUnread: number;
   readonly hasActiveHost: boolean;
   readonly cloudConnectionState: CloudNotificationsConnectionState | null;
 }): boolean {
+  const listed = input.listedUnread;
   const actionableHostAttention = input.hasActiveHost
     ? input.loadedHostAttentionCount
     : 0;
@@ -172,16 +182,14 @@ function isMarkAllReadDisabled(input: {
     // Everything on the CLOUD-INDEPENDENT side of the fan-out counts here:
     // the host plane's own unread rows (its liveness is the notification
     // host's, not the relay's), plus the app-local and collaboration rows,
-    // which are client-side state. The merged `unreadCount` cannot stand in
-    // for them - it deliberately reads 0 while either summary is null, so a
-    // cloud feed that has not produced a snapshot yet would disable a button
-    // whose host leg is fully actionable.
+    // which are client-side state.
     const cloudIndependentWork =
       actionableHostAttention +
-      (input.hasActiveHost ? input.hostUnreadCount : 0) +
-      input.appLocalUnreadCount +
-      input.globalUnreadCount;
-    if (input.unreadCount === 0 && cloudIndependentWork === 0) return true;
+      (input.hasActiveHost ? listed.host + input.cloudModeHostUnread : 0) +
+      listed.appLocal +
+      listed.global;
+    const cloudWork = input.unreadCount + listed.cloud;
+    if (cloudWork === 0 && cloudIndependentWork === 0) return true;
     // Only the cloud LEG needs its connection: with no cloud-independent work
     // left, a disconnected relay is the one thing standing between the click
     // and a no-op.
@@ -189,7 +197,13 @@ function isMarkAllReadDisabled(input: {
       cloudIndependentWork === 0 && input.cloudConnectionState !== "connected"
     );
   }
-  return input.unreadCount === 0 && actionableHostAttention === 0;
+  return (
+    input.unreadCount === 0 &&
+    actionableHostAttention === 0 &&
+    listed.host === 0 &&
+    listed.appLocal === 0 &&
+    listed.global === 0
+  );
 }
 
 /**
@@ -329,13 +343,9 @@ export function NotificationsPopover(
   const attentionIds = useWithoutNeedsYouRows(allAttentionIds, needsYouItems);
   const recentIds = useWithoutNeedsYouRows(allRecentIds, needsYouItems);
   const unreadCount = useMergedNotificationUnreadCount();
-  const appLocalUnreadCount = useAppLocalNotificationUnreadCount();
-  // The cloud-independent planes, read for the Mark-all gate: the merged
-  // count deliberately reads 0 while either summary is null, which must not
-  // disable a button whose host/global/app-local legs are fully actionable.
-  // The host leg is the same adjusted count the merged count reads.
-  const hostUnreadCount = useShownHostNotificationUnreadCount();
-  const globalUnreadCount = useNotificationUnreadCount();
+  // What Mark all can act on: every unread row the list shows.
+  const listedUnread = useListedNotificationUnreadCounts();
+  const cloudModeHostUnread = useCloudModeHostUnreadCount();
   const actions = useMergedNotificationsActions();
   const [clearAllConfirmOpen, setClearAllConfirmOpen] = useState(false);
   const hostState = useNotificationCenterHostState();
@@ -640,9 +650,8 @@ export function NotificationsPopover(
           isMarkAllReadDisabled={isMarkAllReadDisabled({
             unreadCount,
             loadedHostAttentionCount,
-            hostUnreadCount,
-            appLocalUnreadCount,
-            globalUnreadCount,
+            listedUnread,
+            cloudModeHostUnread,
             hasActiveHost: notificationHostId !== null,
             cloudConnectionState: cloudPresentationState,
           })}

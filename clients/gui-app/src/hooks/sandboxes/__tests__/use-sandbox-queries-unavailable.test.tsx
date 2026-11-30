@@ -8,6 +8,7 @@ import {
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { SANDBOXES_UNAVAILABLE_IN_STAGING } from "@traycer-clients/shared/host-client/sandbox-control";
 
 /**
  * A build that cannot reach the sandbox control plane (staging) reads nothing:
@@ -35,6 +36,7 @@ import { useSandboxAutomation } from "@/hooks/sandboxes/use-sandbox-automation-q
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useChatSandboxTarget } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 
 function wrapper() {
   const client = new QueryClient({
@@ -143,5 +145,68 @@ describe("the sandbox queries on a build that cannot reach the control plane", (
       });
     });
     expect(mocks.binding?.auth.getSandboxAutomation).toHaveBeenCalledTimes(1);
+  });
+
+  describe("a chat tile's setup target read shares the list query with the pickers", () => {
+    function renderTargetAndList() {
+      return renderHook(
+        () => ({
+          target: useChatSandboxTarget("host-1", true),
+          list: useSandboxList(),
+        }),
+        { wrapper: wrapper() },
+      );
+    }
+
+    it.each([
+      ["a staging mobile build", "staging"],
+      ["a signed-out window", "signed-out"],
+    ] as const)(
+      "sends no list request on %s, so the list is not in error",
+      (_label, cause) => {
+        if (cause === "staging")
+          mocks.unavailableReason = SANDBOXES_UNAVAILABLE_IN_STAGING;
+        else useAuthStore.setState({ status: "signed-out" });
+        // The answer the control plane gives where it cannot be read; a sent
+        // request would be thrown and put the shared list query into error.
+        mocks.binding?.auth.listSandboxes.mockResolvedValue({
+          kind: "unavailable",
+          reason: SANDBOXES_UNAVAILABLE_IN_STAGING,
+        });
+        // The mount's effects have run when this returns, so a fetch that was
+        // going to start has started.
+        const { result } = renderTargetAndList();
+
+        expect(mocks.binding?.auth.listSandboxes).not.toHaveBeenCalled();
+        expect(result.current.list.isError).toBe(false);
+        expect(result.current.list.fetchStatus).toBe("idle");
+        expect(result.current.target).toBeNull();
+      },
+    );
+
+    it("control: signed in with the control plane reachable, the target resolves from the list", async () => {
+      mocks.binding?.auth.listSandboxes.mockResolvedValue({
+        kind: "ok",
+        response: {
+          sandboxes: [
+            sandboxSummaryFixture({
+              id: "sbx_1",
+              hostId: "host-1",
+              environmentId: "environment-1",
+              os: "linux",
+            }),
+          ],
+        },
+      });
+      const { result } = renderTargetAndList();
+
+      await waitFor(() => {
+        expect(result.current.target).toEqual({
+          environmentId: "environment-1",
+          os: "linux",
+        });
+      });
+      expect(mocks.binding?.auth.listSandboxes).toHaveBeenCalledTimes(1);
+    });
   });
 });
