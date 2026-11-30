@@ -27,6 +27,7 @@ import {
   buildMainCall,
   buildRuntimeWorkerCall,
   CALL_RESPONSE_PARSERS,
+  hasValidBodyCallRequest,
   isMainToWorkerFrame,
   isWorkerToMainFrame,
   MAIN_CALL_RESPONSE_PARSERS,
@@ -531,6 +532,9 @@ async function serve(
   call: RuntimeWorkerCall,
 ): Promise<ServedReply> {
   try {
+    if (!hasValidBodyCallRequest(call)) {
+      throw new TypeError(`Invalid request for ${call.kind}`);
+    }
     switch (call.kind) {
       case "attachment/read": {
         const reply = await handlers["attachment/read"](call.request);
