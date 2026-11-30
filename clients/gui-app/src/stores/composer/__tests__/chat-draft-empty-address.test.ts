@@ -1,14 +1,21 @@
 import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { DraftDocument } from "@traycer/protocol/host";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   insertAppMessageDraft,
   useAppMessageDraftName,
 } from "../app-message-draft-store";
-import { useComposerDraftStore } from "../composer-draft-store";
-import { useInterviewDraftStore } from "../interview-draft-store";
+import {
+  applyComposerHostDocument,
+  useComposerDraftStore,
+} from "../composer-draft-store";
+import {
+  applyInterviewHostDocument,
+  useInterviewDraftStore,
+} from "../interview-draft-store";
 
 const INTERVIEW_PREFIX = "traycer-gui-app:interview-drafts-by-task";
 const NO_TASK: ChatDraftAddress = { epicId: "", chatId: "chat-1" };
@@ -100,5 +107,107 @@ describe.each([
     expect(
       renderHook(() => useAppMessageDraftName(address)).result.current,
     ).toBeNull();
+  });
+});
+
+const HOST_DOCUMENT_BASE = {
+  revision: 1,
+  lastTouchedAt: 1,
+  workspace: null,
+  ownerHostId: "host-a",
+  origin: "own",
+  adoption: { state: "adopted", hostId: "host-a" },
+  supersedes: null,
+  publication: {
+    status: "unpublished",
+    lastPublishedAt: null,
+    publishedRevision: null,
+    halted: null,
+  },
+} as const;
+
+function composerHostDocument(address: ChatDraftAddress): DraftDocument {
+  return {
+    ...HOST_DOCUMENT_BASE,
+    draftId: "composer-doc",
+    kind: "chat-composer",
+    target: { ...address, blockId: null },
+    portable: {
+      content: TEXT,
+      selection: null,
+      runSettings: null,
+      composerMode: "chat",
+      blobHashes: [],
+      closed: false,
+    },
+  };
+}
+
+function interviewHostDocument(address: ChatDraftAddress): DraftDocument {
+  return {
+    ...HOST_DOCUMENT_BASE,
+    draftId: "interview-doc",
+    kind: "interview",
+    target: { ...address, blockId: "block-1" },
+    portable: { pageIndex: 0, answers: [] },
+  };
+}
+
+describe("a host chat-composer document", () => {
+  it("lands under a real task and chat", () => {
+    expect(
+      applyComposerHostDocument(
+        composerHostDocument({ epicId: "task-1", chatId: "chat-1" }),
+      ),
+    ).toBe(true);
+
+    expect(Object.keys(useComposerDraftStore.getState().drafts)).toHaveLength(
+      1,
+    );
+    expect(
+      window.localStorage.getItem("traycer-gui-app:composer-drafts-by-task"),
+    ).toContain("composer-doc");
+  });
+
+  it.each([
+    ["an empty task", NO_TASK],
+    ["an empty chat", NO_CHAT],
+  ])("with %s is refused and saves no row", (_name, address) => {
+    expect(applyComposerHostDocument(composerHostDocument(address))).toBe(
+      false,
+    );
+
+    expect(useComposerDraftStore.getState().drafts).toEqual({});
+    expect(
+      window.localStorage.getItem("traycer-gui-app:composer-drafts-by-task") ??
+        "",
+    ).not.toContain("composer-doc");
+  });
+});
+
+describe("a host interview document", () => {
+  it("lands under a real task and chat", () => {
+    applyInterviewHostDocument(
+      interviewHostDocument({ epicId: "task-1", chatId: "chat-1" }),
+    );
+
+    expect(
+      Object.keys(useInterviewDraftStore.getState().draftsByAddress),
+    ).toHaveLength(1);
+    expect(
+      storedKeys().filter((key) => key.startsWith(INTERVIEW_PREFIX)),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    ["an empty task", NO_TASK],
+    ["an empty chat", NO_CHAT],
+  ])("with %s saves no row", (_name, address) => {
+    applyInterviewHostDocument(interviewHostDocument(address));
+
+    expect(useInterviewDraftStore.getState().draftsByAddress).toEqual({});
+    expect(
+      storedKeys().filter((key) => key.startsWith(INTERVIEW_PREFIX)),
+    ).toEqual([]);
   });
 });

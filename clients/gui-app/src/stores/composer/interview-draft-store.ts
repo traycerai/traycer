@@ -583,9 +583,11 @@ export function applyInterviewHostDocument(document: DraftDocument): void {
   if (document.kind !== "interview") return;
   const { epicId, chatId, blockId } = document.target;
   // A row is its interview in its chat in its task: a document that names no
-  // task has no row to land on.
+  // task, or an empty one, has no row to land on. A row saved under an empty
+  // task or chat would not survive the next load, which skips such keys.
   if (epicId === null || chatId === null || blockId === null) return;
   const address = { epicId, chatId };
+  if (writableChatDraftKey(address) === null) return;
   useInterviewDraftStore.setState((state) => {
     const current = selectInterviewDraft(
       state.draftsByAddress,

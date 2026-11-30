@@ -919,10 +919,12 @@ export function composerDraftRememberSynced(
 export function applyComposerHostDocument(document: DraftDocument): boolean {
   if (document.kind !== "chat-composer") return false;
   const { epicId, chatId } = document.target;
-  // A row is its chat in its task: a document that names no task has no row
-  // to land on. Hosts take a chat composer write only with both.
+  // A row is its chat in its task: a document that names no task, or an
+  // empty one, has no row to land on. A row saved under an empty task or chat
+  // would not survive the next load, which skips such keys.
   if (epicId === null || chatId === null) return false;
-  const key = chatDraftKey({ epicId, chatId });
+  const key = writableChatDraftKey({ epicId, chatId });
+  if (key === null) return false;
   // A row re-keyed by the fork rule (or fenced after a submit) must not be
   // pulled back to a retired identity by an echo for the old id that was
   // already in flight; the host only ever echoes ids this client minted.
