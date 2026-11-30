@@ -170,6 +170,7 @@ ReturnType<typeof fn>          // name the concrete type
 | Export a module-only implementation with no external consumer.  | Keep it private; retain public and registered contracts.                              |
 | Require port members that no consumer reads or calls.           | Keep only the members consumers use; remove fixture no-ops.                           |
 | Repeat an assertion implied by an exact result check.           | Keep the exact check and assertions for distinct effects.                             |
+| Repeat identical bodies in cases of the same switch.            | Group the case labels above one shared body.                                          |
 | Assert only that a required field exists.                       | Exercise its effect through the real consumer.                                        |
 | Keep comments or test titles that describe a retired contract.  | Update or remove stale claims when the contract changes.                              |
 | Assert only a test double's implementation.                     | Assert production behavior through the real consumer.                                 |
