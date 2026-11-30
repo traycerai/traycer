@@ -145,12 +145,14 @@ import {
   SERVICE_TASK_NOT_OWNED_MESSAGE,
   SERVICE_TASK_OWNER_UNCONFIRMED_MESSAGE,
   HOST_UPDATED_SERVICE_DISABLED_MESSAGE,
+  LAUNCH_APPLY_ACTIVATION_FAILED,
   serviceTaskLeftInPlaceMessage,
   serviceTaskNotOwnedMessage,
   serviceTaskNotOwnedReason,
   type AbandonedByGuard,
   type ActivateInstalledOk,
   type ApplyStagedOk,
+  type ApplyStagedOutcome,
   type ApplyStagedTrigger,
   type BusyContinuation,
   type ConvergeReadyOk,
@@ -4912,7 +4914,7 @@ export class HostController {
   applyStaged(
     trigger: ApplyStagedTrigger,
     force: boolean,
-  ): Promise<MutationOutcome<ApplyStagedOk>> {
+  ): Promise<ApplyStagedOutcome> {
     // An apply restarts the host onto the staged bytes, whichever trigger
     // asked. Refused here as well as by `enqueueHostStart`, so a suspended
     // apply does not first wait on the preflight's download lane.
@@ -5044,7 +5046,7 @@ export class HostController {
     force: boolean,
     stage: { readonly version: string; readonly fingerprint: string },
     respectHold: boolean,
-  ): Promise<MutationOutcome<ApplyStagedOk>> {
+  ): Promise<ApplyStagedOutcome> {
     let outcome: PackagedMacApplyOutcome;
     try {
       outcome = (await this.isPackagedMacOwned())
@@ -5059,7 +5061,11 @@ export class HostController {
       );
       throw err;
     }
-    if (outcome.kind === "handoff-failed") return outcome.outcome;
+    if (outcome.kind === "handoff-failed") {
+      return respectHold
+        ? { ...outcome.outcome, [LAUNCH_APPLY_ACTIVATION_FAILED]: true }
+        : outcome.outcome;
+    }
     await this.concludeLastAttempt(
       stage.version,
       outcome,
@@ -5131,7 +5137,7 @@ export class HostController {
     force: boolean,
     stage: { readonly version: string; readonly fingerprint: string },
     respectHold: boolean,
-  ): Promise<MutationOutcome<ApplyStagedOk>> {
+  ): Promise<ApplyStagedOutcome> {
     const expectedStageFingerprint = stage.fingerprint;
     const prePid = (await readRunningHostIdentity(this.layout))?.pid ?? null;
     let raw: unknown;
@@ -5209,8 +5215,9 @@ export class HostController {
       };
     }
     if (result.postSwapError !== null) {
-      return this.installedNotConverged(
+      return this.failedStagedApplyActivation(
         `Host bytes were applied, but the background service failed to start after the swap: ${result.postSwapError}. Open Doctor or run 'traycer host doctor' to recover.`,
+        respectHold,
       );
     }
     // A CLI-owned apply can itself restart the supervisor. Readiness is
@@ -5226,11 +5233,15 @@ export class HostController {
           false,
         );
       } catch (err) {
-        return this.installedNotConverged(describeError(err));
+        return this.failedStagedApplyActivation(
+          describeError(err),
+          respectHold,
+        );
       }
     } else {
-      return this.installedNotConverged(
+      return this.failedStagedApplyActivation(
         "Host bytes were applied, but the background service was not started. Open Doctor or run 'traycer host doctor' to recover.",
+        respectHold,
       );
     }
     return {
@@ -5241,6 +5252,16 @@ export class HostController {
         applied: true,
       },
     };
+  }
+
+  private async failedStagedApplyActivation(
+    message: string,
+    respectHold: boolean,
+  ): Promise<ApplyStagedOutcome> {
+    const outcome = await this.installedNotConverged<ApplyStagedOk>(message);
+    return respectHold
+      ? { ...outcome, [LAUNCH_APPLY_ACTIVATION_FAILED]: true }
+      : outcome;
   }
 
   private async applyStagedPackagedMac(
@@ -5296,13 +5317,11 @@ export class HostController {
         raw.desktopActivationHandoff === "not-activated"
       ) {
         const activated = raw.desktopActivationHandoff === "activated";
-        if (activated && !(await this.publishReachableHostSnapshot())) {
-          return {
-            kind: "handoff-failed",
-            outcome: await this.installedNotConverged(
-              "Traycer Host became unavailable while activation was being published - run `traycer host doctor` to recover.",
-            ),
-          };
+        if (activated) {
+          const publication = await this.publishHandoffActivation();
+          if (publication.kind !== "ok") {
+            return { kind: "handoff-failed", outcome: publication };
+          }
         }
         return {
           kind: "ok",
@@ -5550,16 +5569,22 @@ export class HostController {
     if (handoff?.activationTarget !== undefined) {
       this.idleActivationHandoffListener?.(handoff.activationTarget);
     }
-    if (
-      handoff?.kind === "ok" &&
-      handoff.value.activated &&
-      !(await this.publishReachableHostSnapshot())
-    ) {
-      return this.installedNotConverged(
-        "Traycer Host became unavailable while activation was being published - run `traycer host doctor` to recover.",
-      );
+    return handoff?.kind === "ok" && handoff.value.activated
+      ? this.publishHandoffActivation()
+      : handoff;
+  }
+
+  private async publishHandoffActivation(): Promise<IdleHandoffOutcome> {
+    try {
+      if (await this.publishReachableHostSnapshot()) {
+        return { kind: "ok", value: { activated: true } };
+      }
+    } catch (err) {
+      return this.installedNotConverged(describeError(err));
     }
-    return handoff;
+    return this.installedNotConverged(
+      "Traycer Host became unavailable while activation was being published - run `traycer host doctor` to recover.",
+    );
   }
 
   private async submitIdleActivation(

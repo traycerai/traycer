@@ -154,7 +154,7 @@ import {
 } from "./lifecycle-ipc";
 import type {
   ActivateInstalledOk,
-  ApplyStagedOk,
+  ApplyStagedOutcome,
   ApplyStagedTrigger,
   ConvergeReadyOk,
   ConvergeReadyVersionPolicy,
@@ -546,7 +546,7 @@ export interface IpcHostController {
   applyStaged(
     trigger: ApplyStagedTrigger,
     force: boolean,
-  ): Promise<MutationOutcome<ApplyStagedOk>>;
+  ): Promise<ApplyStagedOutcome>;
   activateInstalled(
     force: boolean,
     // When false, activate the installed bytes WITHOUT promoting a ready newer
