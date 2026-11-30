@@ -8,6 +8,7 @@ import type { BrowserDebugLease } from "../debug/browser-debug-session";
 import { isRecord } from "../guards";
 import type {
   NativeCaptureDrawState,
+  NativeCaptureNavigationEvent,
   NativeCaptureSource,
   NativeCaptureSourceSink,
 } from "./native-capture-source";
@@ -28,6 +29,33 @@ export interface NativeCaptureDebuggerRenewals {
   /** After a renewal's detach: whether the fresh attachment came up. */
   readonly onRenewed: (listener: (attached: boolean) => void) => () => void;
 }
+
+/**
+ * The guest's cross-document navigations of its top frame, from the
+ * browser's own events, which run before any picture of the new document
+ * can be captured.
+ */
+export interface NativeCaptureNavigations {
+  /**
+   * Where the guest stands as a capture starts: whether a navigation has
+   * started and neither committed nor stopped, and when (monotonic) the
+   * latest document committed.
+   */
+  readonly current: () => {
+    readonly inFlight: boolean;
+    readonly committedAtMs: number | null;
+  };
+  readonly subscribe: (
+    listener: (event: NativeCaptureNavigationEvent) => void,
+  ) => () => void;
+}
+
+/**
+ * How long after a commit the previous document's picture can still be on
+ * screen. Chromium holds it until the new document's first contentful paint,
+ * or for at most 4 s (`kNewContentRenderingDelay`), and then clears it.
+ */
+export const PAINT_HOLDING_LIMIT_MS = 5_000;
 
 /** How long a return to drawing waits for a frame newer than the block. */
 export const RECOVERY_FENCE_MS = 1_000;
@@ -82,6 +110,28 @@ export interface CdpScreencastSourceDeps {
   /** Milliseconds on a clock that no wall-clock step moves. */
   readonly monotonicMs: () => number;
   readonly renewals: NativeCaptureDebuggerRenewals;
+  readonly navigations: NativeCaptureNavigations;
+}
+
+/** A top-level navigation whose new document may not be on screen yet. */
+interface PendingNavigation {
+  /** A document committed since the navigation started. */
+  committed: boolean;
+  /** The committed document as `frameId loaderId`, once the guest names it. */
+  document: string | null;
+  /** Documents whose first paint has been presented, as `frameId loaderId`. */
+  readonly painted: Set<string>;
+  /**
+   * The committed document is on screen: its first paint was presented, or
+   * the paint-holding limit has passed. The navigation ends at a frame
+   * captured after the next screencast start.
+   */
+  settled: boolean;
+  /** Seconds since the epoch: a frame stamped later ends the navigation. */
+  endAfterSeconds: number | null;
+  fallback: NodeJS.Timeout | null;
+  /** Which document query may name {@link document}. */
+  query: number;
 }
 
 /**
@@ -128,6 +178,33 @@ export interface CdpScreencastSourceDeps {
  *   makes that restart unnecessary. A frame under a floor less than the
  *   precision ahead of the clock is not a step, but may be the page's last
  *   paint, so it waits for the same restart.
+ *
+ * Every frame carries a navigation generation, and no two frames with the
+ * same one show different top-level documents. Chromium's paint holding is
+ * why the generation cannot just follow commits: after a commit, the
+ * previous document's picture stays on screen until the new document's first
+ * paint, for up to {@link PAINT_HOLDING_LIMIT_MS}. So from a navigation's
+ * start until a frame provably shows the new document, every frame gets a
+ * value of its own, and the first frame after gets one more that later
+ * frames share:
+ *
+ * - The navigation begins at the browser's `start` event, which runs before
+ *   the commit and so before any picture of the new document; a `commit`
+ *   with no `start` seen begins it too, and so does a capture starting in
+ *   the middle of one.
+ * - Once the browser reports the commit, the guest names its committed
+ *   document (`Page.getFrameTree`), and the navigation settles when that
+ *   document's first paint has been presented (`Page.lifecycleEvent`
+ *   `firstPaint` or `firstContentfulPaint`, which Blink sends on
+ *   presentation), or once the paint-holding limit has passed since the
+ *   commit. Nothing from the old document is on screen after either.
+ * - Settling restarts the screencast. A frame is stamped as Chromium hands
+ *   it to the screencast, and the stop ends the old capturer's frames, so a
+ *   frame stamped after the restart's start comes from the new capturer,
+ *   which captures only what is on screen from then on: that frame ends the
+ *   navigation.
+ * - A `stop` with no commit since the start is a navigation that never
+ *   replaced the document (cancelled, a download, a 204); it ends there.
  */
 export class CdpScreencastSource implements NativeCaptureSource {
   private readonly deps: CdpScreencastSourceDeps;
@@ -156,6 +233,11 @@ export class CdpScreencastSource implements NativeCaptureSource {
   /** The restart for when the clock passes {@link preStepSeconds}. */
   private preStepRestart: NodeJS.Timeout | null = null;
   private lastZoom: number | null = null;
+  /** The newest frame's navigation generation. */
+  private navigationGeneration = 0;
+  private navigation: PendingNavigation | null = null;
+  private documentQueries = 0;
+  private unsubscribeNavigations: (() => void) | null = null;
   private stopped = false;
   private readonly onMessage = (...args: unknown[]): void => {
     this.handleMessage(args);
@@ -190,6 +272,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.unsubscribeDraw = this.deps.drawSignal.subscribe(() => {
       this.handleDrawSignal();
     });
+    this.joinNavigation();
+    this.unsubscribeNavigations = this.deps.navigations.subscribe((event) => {
+      this.handleNavigation(event);
+    });
     const lease = this.deps.acquireDebugger();
     this.lease = lease;
     void lease
@@ -207,7 +293,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
         this.unsubscribeRenewed = this.deps.renewals.onRenewed((attached) => {
           this.handleRenewed(attached);
         });
-        this.enableDialogEvents();
+        this.enablePageEvents();
+        this.queryDocument();
         this.startScreencast();
       })
       .catch((error: unknown) => {
@@ -230,6 +317,12 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.stopped = true;
     this.endRecovery();
     this.endPreStep();
+    if (this.navigation !== null) {
+      this.clearNavigationFallback(this.navigation);
+    }
+    this.navigation = null;
+    this.unsubscribeNavigations?.();
+    this.unsubscribeNavigations = null;
     this.unsubscribeDraw?.();
     this.unsubscribeDraw = null;
     this.unsubscribeRenewed?.();
@@ -252,11 +345,22 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.sink = null;
   }
 
-  /** The dialog events need the Page domain; the screencast does not. */
-  private enableDialogEvents(): void {
-    if (!this.deps.dialogsUnrelayed()) return;
-    void this.attached
-      ?.sendCommand("Page.enable", {}, undefined)
+  /**
+   * The Page domain for the dialog events, and its lifecycle events for the
+   * first paint that settles a navigation.
+   */
+  private enablePageEvents(): void {
+    const browserDebugger = this.attached;
+    if (browserDebugger === null) return;
+    void browserDebugger
+      .sendCommand("Page.enable", {}, undefined)
+      .catch(() => undefined);
+    void browserDebugger
+      .sendCommand(
+        "Page.setLifecycleEventsEnabled",
+        { enabled: true },
+        undefined,
+      )
       .catch(() => undefined);
   }
 
@@ -271,9 +375,158 @@ export class CdpScreencastSource implements NativeCaptureSource {
       this.sink?.failed("capture_failed");
       return;
     }
-    this.enableDialogEvents();
+    this.enablePageEvents();
+    this.queryDocument();
     this.beginRecovery();
     this.restartScreencast();
+  }
+
+  /** A capture starting in the middle of a navigation takes it up. */
+  private joinNavigation(): void {
+    const { inFlight, committedAtMs } = this.deps.navigations.current();
+    if (inFlight) {
+      this.pendingNavigation();
+      return;
+    }
+    if (committedAtMs === null) return;
+    const sinceCommitMs = this.deps.monotonicMs() - committedAtMs;
+    if (sinceCommitMs >= PAINT_HOLDING_LIMIT_MS) return;
+    this.navigationCommitted(PAINT_HOLDING_LIMIT_MS - sinceCommitMs);
+  }
+
+  private handleNavigation(event: NativeCaptureNavigationEvent): void {
+    if (this.stopped) return;
+    if (event === "start") {
+      // Whatever the previous navigation was waiting for is not this one's.
+      if (this.navigation !== null) {
+        this.clearNavigationFallback(this.navigation);
+      }
+      this.navigation = null;
+      this.pendingNavigation();
+      return;
+    }
+    if (event === "commit") {
+      this.navigationCommitted(PAINT_HOLDING_LIMIT_MS);
+      return;
+    }
+    if (this.navigation !== null && !this.navigation.committed) {
+      this.endNavigation();
+    }
+  }
+
+  private pendingNavigation(): PendingNavigation {
+    this.navigation ??= {
+      committed: false,
+      document: null,
+      painted: new Set(),
+      settled: false,
+      endAfterSeconds: null,
+      fallback: null,
+      query: -1,
+    };
+    return this.navigation;
+  }
+
+  private navigationCommitted(holdingMs: number): void {
+    const navigation = this.pendingNavigation();
+    this.clearNavigationFallback(navigation);
+    navigation.committed = true;
+    navigation.document = null;
+    navigation.settled = false;
+    navigation.endAfterSeconds = null;
+    navigation.fallback = setTimeout(() => {
+      navigation.fallback = null;
+      this.settleNavigation(navigation);
+    }, holdingMs);
+    this.queryDocument();
+  }
+
+  /** Asks the guest which document its top frame committed. */
+  private queryDocument(): void {
+    const browserDebugger = this.attached;
+    const navigation = this.navigation;
+    if (
+      browserDebugger === null ||
+      navigation === null ||
+      !navigation.committed ||
+      navigation.settled
+    ) {
+      return;
+    }
+    this.documentQueries += 1;
+    const query = this.documentQueries;
+    navigation.query = query;
+    void browserDebugger
+      .sendCommand("Page.getFrameTree", {}, undefined)
+      .then((result: unknown) => {
+        if (this.navigation !== navigation || navigation.query !== query) {
+          return;
+        }
+        const document = readTopDocument(result);
+        if (document === null) return;
+        navigation.document = document;
+        if (navigation.painted.has(document)) {
+          this.settleNavigation(navigation);
+        }
+      })
+      .catch(() => undefined);
+  }
+
+  private handleLifecycleEvent(params: unknown): void {
+    const navigation = this.navigation;
+    if (navigation === null || !isRecord(params)) return;
+    const { frameId, loaderId, name } = params;
+    if (
+      typeof frameId !== "string" ||
+      typeof loaderId !== "string" ||
+      (name !== "firstPaint" && name !== "firstContentfulPaint")
+    ) {
+      return;
+    }
+    const document = documentKey(frameId, loaderId);
+    navigation.painted.add(document);
+    if (navigation.document === document) {
+      this.settleNavigation(navigation);
+    }
+  }
+
+  private settleNavigation(navigation: PendingNavigation): void {
+    if (this.stopped || this.navigation !== navigation || navigation.settled) {
+      return;
+    }
+    navigation.settled = true;
+    this.clearNavigationFallback(navigation);
+    this.restartScreencast();
+  }
+
+  /** The frames from here on share one value, new to them. */
+  private endNavigation(): void {
+    const navigation = this.navigation;
+    if (navigation === null) return;
+    this.clearNavigationFallback(navigation);
+    this.navigation = null;
+    this.navigationGeneration += 1;
+  }
+
+  private clearNavigationFallback(navigation: PendingNavigation): void {
+    if (navigation.fallback !== null) clearTimeout(navigation.fallback);
+    navigation.fallback = null;
+  }
+
+  /** The value a frame stamped `stamp` goes out with. */
+  private stampNavigation(stamp: number | null): number {
+    const navigation = this.navigation;
+    if (navigation === null) return this.navigationGeneration;
+    if (
+      stamp !== null &&
+      navigation.endAfterSeconds !== null &&
+      stamp > navigation.endAfterSeconds
+    ) {
+      this.endNavigation();
+      return this.navigationGeneration;
+    }
+    this.navigationGeneration += 1;
+    return this.navigationGeneration;
   }
 
   private currentDrawState(): NativeCaptureDrawState {
@@ -429,6 +682,12 @@ export class CdpScreencastSource implements NativeCaptureSource {
     // The zoom the first frame is checked against: one that changes before
     // that frame arrives is a layout change like any other.
     this.lastZoom ??= this.currentZoom();
+    const navigation = this.navigation;
+    if (navigation?.settled === true) {
+      // The previous capturer stamped its last frame before this start, and
+      // `Date.now()` drops the part of the millisecond already gone.
+      navigation.endAfterSeconds = (Date.now() + 1) / 1_000;
+    }
     const attachment = this.retiredAttachments;
     void browserDebugger
       .sendCommand(
@@ -469,6 +728,10 @@ export class CdpScreencastSource implements NativeCaptureSource {
       if (!this.deps.dialogsUnrelayed()) return;
       this.unrelayedDialogOpen = method === "Page.javascriptDialogOpening";
       this.handleDrawSignal();
+      return;
+    }
+    if (method === "Page.lifecycleEvent") {
+      this.handleLifecycleEvent(args[2]);
       return;
     }
     if (method !== "Page.screencastFrame") return;
@@ -532,8 +795,24 @@ export class CdpScreencastSource implements NativeCaptureSource {
         height,
         dpr: this.deps.devicePixelRatio(),
       },
+      navigationGeneration: this.stampNavigation(stamp),
     });
   }
+}
+
+function documentKey(frameId: string, loaderId: string): string {
+  return `${frameId} ${loaderId}`;
+}
+
+/** The top frame's document in a `Page.getFrameTree` result. */
+function readTopDocument(result: unknown): string | null {
+  if (!isRecord(result) || !isRecord(result.frameTree)) return null;
+  const frame = result.frameTree.frame;
+  if (!isRecord(frame)) return null;
+  const { id, loaderId } = frame;
+  return typeof id === "string" && typeof loaderId === "string"
+    ? documentKey(id, loaderId)
+    : null;
 }
 
 function readMetadata(value: unknown): BrowserScreencastMetadata | null {

@@ -27,6 +27,7 @@ import {
   nativeBrowserViewGuestKey as nativeGuestKey,
   type BrowserViewEntryRegistry,
 } from "./browser-view-entry-registry";
+import type { NativeCaptureNavigationEvent } from "../capture/native-capture-source";
 import type { BrowserViewFind } from "./browser-view-find";
 import type { BrowserViewTakeoverTrigger } from "./browser-view-native-capture";
 import type { BrowserViewPopups } from "./browser-view-popups";
@@ -68,6 +69,11 @@ interface BrowserViewEntryFactoryOptions {
     entry: BrowserViewEntry,
     trigger: BrowserViewTakeoverTrigger,
   ) => void;
+  /** The guest's top frame changing documents, for its captures. */
+  readonly observeNavigation: (
+    entry: BrowserViewEntry,
+    event: NativeCaptureNavigationEvent,
+  ) => void;
 }
 
 /**
@@ -105,6 +111,10 @@ export class BrowserViewEntryFactory {
     entry: BrowserViewEntry,
     trigger: BrowserViewTakeoverTrigger,
   ) => void;
+  private readonly observeNavigation: (
+    entry: BrowserViewEntry,
+    event: NativeCaptureNavigationEvent,
+  ) => void;
 
   constructor(options: BrowserViewEntryFactoryOptions) {
     this.entries = options.entries;
@@ -121,6 +131,7 @@ export class BrowserViewEntryFactory {
     this.emitFocus = options.emitFocus;
     this.closeEntry = options.closeEntry;
     this.observeDesktopInput = options.observeDesktopInput;
+    this.observeNavigation = options.observeNavigation;
   }
 
   createFromWebContents(
@@ -163,14 +174,16 @@ export class BrowserViewEntryFactory {
           _url: string,
           _httpResponseCode: number,
           _httpStatusText: string,
-          _isMainFrame: boolean,
+          isMainFrame: boolean,
           processId: number,
           routingId: number,
         ): void => {
           this.agentFocus.frameCommitted(entry, { processId, routingId });
+          if (isMainFrame) this.observeNavigation(entry, "commit");
         },
         "did-stop-loading": (): void => {
           this.agentFocus.loadingStopped(entry);
+          this.observeNavigation(entry, "stop");
         },
         [READY_TO_COMMIT_EVENT]: (
           _event: Event,
@@ -198,6 +211,7 @@ export class BrowserViewEntryFactory {
           isMainFrame: boolean,
         ): void => {
           this.handleViewStartNavigation(entry, isInPlace, isMainFrame);
+          if (isMainFrame && !isInPlace) this.observeNavigation(entry, "start");
         },
         // Deliberately NOT `did-fail-load` - see `handleFailedLoad`. Electron
         // reports this only for an error page that committed.
@@ -211,6 +225,7 @@ export class BrowserViewEntryFactory {
           routingId: number,
         ): void => {
           this.agentFocus.frameCommitted(entry, { processId, routingId });
+          if (isMainFrame) this.observeNavigation(entry, "commit");
           this.handleFailedLoad(
             entry,
             errorCode,

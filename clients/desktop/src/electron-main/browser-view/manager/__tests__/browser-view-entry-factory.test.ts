@@ -70,6 +70,7 @@ function createHarness() {
     send,
   });
   const observed: string[] = [];
+  const navigations: string[] = [];
   const factory = new BrowserViewEntryFactory({
     entries,
     annotations: new BrowserViewAnnotationHost({
@@ -101,6 +102,7 @@ function createHarness() {
     emitFocus: () => undefined,
     closeEntry: () => undefined,
     observeDesktopInput: (_entry, trigger) => observed.push(trigger),
+    observeNavigation: (_entry, event) => navigations.push(event),
   });
   const contents = new FakeWebContents();
   factory.createFromWebContents(
@@ -109,7 +111,7 @@ function createHarness() {
     "primary",
     contents,
   );
-  return { agentFocus, contents, observed };
+  return { agentFocus, contents, observed, navigations };
 }
 
 describe("BrowserViewEntryFactory", () => {
@@ -177,6 +179,7 @@ describe("BrowserViewEntryFactory", () => {
       emitFocus: () => undefined,
       closeEntry: () => undefined,
       observeDesktopInput: () => undefined,
+      observeNavigation: () => undefined,
     });
     const contents = new FakeWebContents();
     const entry = factory.createFromWebContents(
@@ -259,5 +262,56 @@ describe("BrowserViewEntryFactory", () => {
       [entry, { processId: 8, routingId: 9 }],
     ]);
     expect(loadingStopped.mock.calls).toEqual([[entry]]);
+  });
+
+  it("reports the top frame's cross-document starts, reloads and commits for its captures, and nothing for a hash change or a subframe", () => {
+    const { contents, navigations } = createHarness();
+    const url = "https://example.test/";
+    // A hash change: a same-document start, then an in-page commit.
+    contents.emit("did-start-navigation", {}, `${url}#b`, true, true, 1, 2);
+    contents.emit("did-navigate-in-page", {}, `${url}#b`, true, 1, 2);
+    // A subframe changing documents.
+    contents.emit("did-start-navigation", {}, url, false, false, 3, 4);
+    contents.emit("did-frame-navigate", {}, url, 200, "OK", false, 3, 4);
+    contents.emit(
+      "did-fail-provisional-load",
+      {},
+      -105,
+      "name not resolved",
+      url,
+      false,
+      3,
+      4,
+    );
+    expect(navigations).toEqual([]);
+
+    // A navigation, then a reload of the same URL.
+    for (let load = 0; load < 2; load += 1) {
+      contents.emit("did-start-navigation", {}, url, false, true, 1, 2);
+      contents.emit("did-frame-navigate", {}, url, 200, "OK", true, 1, 2);
+      contents.emit("did-stop-loading");
+    }
+    // An error page committing.
+    contents.emit("did-start-navigation", {}, url, false, true, 1, 2);
+    contents.emit(
+      "did-fail-provisional-load",
+      {},
+      -105,
+      "name not resolved",
+      url,
+      true,
+      1,
+      2,
+    );
+    expect(navigations).toEqual([
+      "start",
+      "commit",
+      "stop",
+      "start",
+      "commit",
+      "stop",
+      "start",
+      "commit",
+    ]);
   });
 });

@@ -9,7 +9,16 @@ export interface NativeCaptureSourceFrame {
   readonly jpeg: Uint8Array;
   readonly metadata: BrowserScreencastMetadata;
   readonly logicalViewport: BrowserViewportGeometry;
+  /** Two frames with the same value show the same top-level document. */
+  readonly navigationGeneration: number;
 }
+
+/**
+ * The guest's top frame changing documents, as the browser sees it: `start`
+ * for a cross-document navigation beginning, `commit` for a document (or an
+ * error page) committing, `stop` for the guest's loading stopping.
+ */
+export type NativeCaptureNavigationEvent = "start" | "commit" | "stop";
 
 /**
  * `drawing`: the guest can paint, so silence means an idle page. `blocked`:

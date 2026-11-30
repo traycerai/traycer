@@ -20,6 +20,7 @@ export interface NativeCaptureFrameHeader {
   readonly sequence: number;
   readonly metadata: BrowserScreencastMetadata;
   readonly logicalViewport: BrowserViewportGeometry;
+  readonly navigationGeneration: number;
 }
 
 export interface NativeCaptureDrawStateReport {
@@ -193,6 +194,7 @@ export class NativeCaptureProducer {
         sequence,
         metadata: frame.metadata,
         logicalViewport: frame.logicalViewport,
+        navigationGeneration: frame.navigationGeneration,
       },
       frame.jpeg,
     );

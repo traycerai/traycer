@@ -207,6 +207,76 @@ describe("BrowserViewNativeCapture window drawing", () => {
   });
 });
 
+describe("BrowserViewNativeCapture navigations", () => {
+  async function captureFrames(h: {
+    readonly contents: FakeWebContents;
+    readonly entry: BrowserViewEntry;
+    readonly capture: BrowserViewNativeCapture;
+  }) {
+    const generations: number[] = [];
+    const source = h.capture.createSource(h.entry);
+    source.start(CAPTURE_PARAMS, {
+      ...SILENT_SINK,
+      frame: (frame) => generations.push(frame.navigationGeneration),
+    });
+    await vi.waitFor(() =>
+      expect(
+        h.contents.debugger.commands.some(
+          (command) => command.method === "Page.startScreencast",
+        ),
+      ).toBe(true),
+    );
+    let sessionId = 30;
+    const frame = (): void => {
+      sessionId += 1;
+      h.contents.debugger.emitMessage(
+        "Page.screencastFrame",
+        {
+          sessionId,
+          data: "AQI=",
+          metadata: {
+            offsetTop: 0,
+            pageScaleFactor: 1,
+            deviceWidth: 800,
+            deviceHeight: 500,
+            scrollOffsetX: 0,
+            scrollOffsetY: 0,
+            timestamp: Date.now() / 1_000,
+          },
+        },
+        undefined,
+      );
+    };
+    return { source, generations, frame };
+  }
+
+  it("gives a capture the guest's navigations, including one in flight when it starts", async () => {
+    const h = setup();
+    h.capture.observeNavigation(h.entry, "start");
+    const capture = await captureFrames(h);
+    capture.frame();
+    capture.frame();
+    h.capture.observeNavigation(h.entry, "stop");
+    capture.frame();
+    capture.frame();
+
+    expect(capture.generations).toEqual([1, 2, 3, 3]);
+    capture.source.stop();
+  });
+
+  it("starts a capture outside any navigation once the last one stopped", async () => {
+    const h = setup();
+    h.capture.observeNavigation(h.entry, "start");
+    h.capture.observeNavigation(h.entry, "stop");
+    const capture = await captureFrames(h);
+    capture.frame();
+    capture.frame();
+
+    expect(capture.generations).toEqual([0, 0]);
+    capture.source.stop();
+  });
+});
+
 describe("BrowserViewNativeCapture logical viewport", () => {
   it("uses the guest's page zoom when reporting a captured frame", async () => {
     const h = setup();

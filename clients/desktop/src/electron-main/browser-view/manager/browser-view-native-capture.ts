@@ -8,6 +8,7 @@ import {
   type NativeCaptureDrawSignal,
 } from "../capture/cdp-screencast-source";
 import type {
+  NativeCaptureNavigationEvent,
   NativeCaptureSource,
   NativeCaptureSourceSink,
 } from "../capture/native-capture-source";
@@ -77,6 +78,14 @@ export interface BrowserViewNativeCaptureOptions {
   readonly now: () => number;
 }
 
+interface NavigationState {
+  /** A cross-document navigation started and neither committed nor stopped. */
+  inFlight: boolean;
+  /** When (monotonic) the latest document committed. */
+  committedAtMs: number | null;
+  readonly listeners: Set<(event: NativeCaptureNavigationEvent) => void>;
+}
+
 interface InputState {
   /** Curated Input commands in flight, plus their grace. */
   injecting: number;
@@ -97,6 +106,7 @@ export class BrowserViewNativeCapture {
   private readonly options: BrowserViewNativeCaptureOptions;
   private readonly inputs = new Map<BrowserViewEntry, InputState>();
   private readonly captures = new Map<BrowserViewEntry, number>();
+  private readonly navigations = new Map<BrowserViewEntry, NavigationState>();
   private readonly relays = new Map<BrowserViewEntry, NativeDialogRelay>();
   private readonly dialogListeners = new Set<
     (event: BrowserViewNativeDialogEvent) => void
@@ -167,6 +177,22 @@ export class BrowserViewNativeCapture {
           entry.debugSession !== null && entry.debugSession.isRenewing(),
         onRenewed: (listener) =>
           this.options.debugSessions.ensure(entry).onRenewed(listener),
+      },
+      navigations: {
+        current: () => {
+          const state = this.navigations.get(entry);
+          return {
+            inFlight: state?.inFlight ?? false,
+            committedAtMs: state?.committedAtMs ?? null,
+          };
+        },
+        subscribe: (listener) => {
+          const { listeners } = this.navigationFor(entry);
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
       },
     });
     let started = false;
@@ -257,12 +283,36 @@ export class BrowserViewNativeCapture {
     }
   }
 
+  /** The guest's top frame started, committed or stopped loading. */
+  observeNavigation(
+    entry: BrowserViewEntry,
+    event: NativeCaptureNavigationEvent,
+  ): void {
+    const state = this.navigationFor(entry);
+    state.inFlight = event === "start";
+    if (event === "commit") state.committedAtMs = performance.now();
+    for (const listener of Array.from(state.listeners)) listener(event);
+  }
+
   /** The guest is gone. */
   forget(entry: BrowserViewEntry): void {
     this.inputs.delete(entry);
+    this.navigations.delete(entry);
     this.captures.delete(entry);
     this.relays.get(entry)?.dispose();
     this.relays.delete(entry);
+  }
+
+  private navigationFor(entry: BrowserViewEntry): NavigationState {
+    const existing = this.navigations.get(entry);
+    if (existing !== undefined) return existing;
+    const state: NavigationState = {
+      inFlight: false,
+      committedAtMs: null,
+      listeners: new Set(),
+    };
+    this.navigations.set(entry, state);
+    return state;
   }
 
   private inputFor(entry: BrowserViewEntry): InputState {

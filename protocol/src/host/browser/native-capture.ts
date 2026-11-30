@@ -80,6 +80,13 @@ const nativeCaptureFrameSchema = lazySchema(() =>
       metadata: browserScreencastMetadataSchema,
       /** The CSS layout viewport the frame was drawn at. */
       logicalViewport: browserViewportGeometrySchema,
+      /**
+       * Two frames of the generation with the same value show the same
+       * top-level document. A cross-document navigation of the top frame
+       * (a reload, history, a back-forward cache restore) changes it; a
+       * same-document one (a hash or `pushState`) does not.
+       */
+      navigationGeneration: z.number().int().nonnegative(),
     })
     .strict(),
 );

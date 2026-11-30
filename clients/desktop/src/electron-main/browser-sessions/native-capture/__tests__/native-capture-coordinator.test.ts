@@ -198,6 +198,7 @@ describe("NativeCaptureCoordinator", () => {
         timestamp: 0,
       },
       logicalViewport: { width: 1, height: 1, dpr: 1 },
+      navigationGeneration: 0,
     });
     expect(h.frames).toEqual([]);
     expect(h.reported).toEqual([{ generation: 1, reason: "capture_failed" }]);
@@ -219,6 +220,7 @@ describe("NativeCaptureCoordinator", () => {
         timestamp: 0,
       },
       logicalViewport: { width: 1, height: 1, dpr: 1 },
+      navigationGeneration: 0,
     });
     h.handlers.get(1)?.onEnded(true);
     h.handlers.get(1)?.onAck(0);
@@ -259,6 +261,7 @@ describe("NativeCaptureCoordinator", () => {
         timestamp: 0,
       },
       logicalViewport: { width: 1, height: 1, dpr: 1 },
+      navigationGeneration: 0,
     });
     expect(h.frames).toEqual([1]);
   });

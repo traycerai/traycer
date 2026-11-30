@@ -188,6 +188,7 @@ function frameHeader() {
       timestamp: 1,
     },
     logicalViewport: { width: 1, height: 1, dpr: 1 },
+    navigationGeneration: 3,
   };
 }
 
@@ -264,6 +265,7 @@ describe("openNativeCaptureStream", () => {
           hasBinaryPayload: true,
           captureGeneration: 2,
           sequence: 0,
+          navigationGeneration: 3,
         },
         payload: jpeg,
       },

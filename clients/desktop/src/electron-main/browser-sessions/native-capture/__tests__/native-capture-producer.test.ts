@@ -27,6 +27,7 @@ const frame = (id: number): NativeCaptureSourceFrame => ({
     timestamp: id,
   },
   logicalViewport: { width: id, height: 1, dpr: 1 },
+  navigationGeneration: id * 10,
 });
 const params: NativeCaptureParams = {
   quality: 80,
@@ -74,7 +75,7 @@ function setup(maxFrameBytes: number) {
 afterEach(() => vi.useRealTimers());
 
 describe("NativeCaptureProducer", () => {
-  it("keeps two frames in flight and retains only the newest queued frame", () => {
+  it("keeps two frames in flight and retains only the newest queued frame, with its own navigation generation", () => {
     vi.useFakeTimers();
     const h = setup(10);
     h.frame(1);
@@ -87,6 +88,9 @@ describe("NativeCaptureProducer", () => {
     vi.advanceTimersByTime(17);
     expect(h.sent.map((item) => item.header.sequence)).toEqual([0, 1, 2]);
     expect(h.sent[2]?.bytes).toEqual(new Uint8Array([4]));
+    expect(h.sent.map((item) => item.header.navigationGeneration)).toEqual([
+      10, 20, 40,
+    ]);
   });
 
   it("drops a queued pre-block frame when drawing becomes blocked", () => {

@@ -404,6 +404,9 @@ export class BrowserViewManager {
       observeDesktopInput: (entry, trigger) => {
         this.nativeCapture.observeDesktopInput(entry, trigger);
       },
+      observeNavigation: (entry, event) => {
+        this.nativeCapture.observeNavigation(entry, event);
+      },
     });
     this.provisioning = new BrowserViewProvisioning({
       entries: this.entries,
