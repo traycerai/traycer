@@ -2800,9 +2800,116 @@ describe("openHostNotificationsStream cloud lane presence", () => {
       },
     });
     lane.setCopyVersion(8);
+    lane.setCopyVersion(null);
+    lane.setCopyVersion(9);
 
     expect(client.subscribeCount).toBe(1);
     close();
+  });
+
+  it("ends another origin's stream and slice when its report is withdrawn, and opens it again when one returns", () => {
+    const client = new MockWsStreamClient();
+    client.negotiatedVersion = { major: 1, minor: 9 };
+    const lane = laneOf(false, 7);
+    const close = openOrigin(client, lane.lane);
+    const first = client.sessions[0];
+    first.emitServerFrame({
+      kind: "copyDelta",
+      hasBinaryPayload: false,
+      rows: [promptEntry("origin-row")],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 7,
+    });
+
+    lane.setCopyVersion(null);
+
+    expect(first.closed).toBe(true);
+    expect(client.subscribeCount).toBe(1);
+    expect(
+      useHostNotificationsStore.getState().otherOrigins,
+    ).not.toHaveProperty("host-b");
+
+    lane.setCopyVersion(8);
+
+    expect(client.subscribeCount).toBe(2);
+    expect(client.lastSubscribeParams).toMatchObject({
+      cloudLanePresence: { serving: false, copyVersion: 8 },
+    });
+    close();
+  });
+
+  it("drops another origin's due reopen when its report is withdrawn, and keeps the session a returning report opens", () => {
+    vi.useFakeTimers();
+    try {
+      const client = new MockWsStreamClient();
+      client.negotiatedVersion = { major: 1, minor: 9 };
+      const lane = laneOf(false, 7);
+      const close = openOrigin(client, lane.lane);
+      const reopenableClose: StreamCloseReason = {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "INTERNAL",
+          reason: "host closed the stream",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      };
+
+      client.sessions[0].emitClosed(reopenableClose);
+      lane.setCopyVersion(null);
+      vi.advanceTimersByTime(2 * HOST_STREAM_REOPEN_MAX_BACKOFF_MS);
+      expect(client.subscribeCount).toBe(1);
+
+      lane.setCopyVersion(8);
+      expect(client.subscribeCount).toBe(2);
+
+      // A report that returns before the due reopen fires.
+      client.sessions[1].emitClosed(reopenableClose);
+      lane.setCopyVersion(null);
+      lane.setCopyVersion(9);
+      expect(client.subscribeCount).toBe(3);
+      vi.advanceTimersByTime(2 * HOST_STREAM_REOPEN_MAX_BACKOFF_MS);
+
+      expect(client.subscribeCount).toBe(3);
+      expect(client.sessions[2].closed).toBe(false);
+      close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves a closed origin session to its due reopen, which attaches at the copy version as it stands", () => {
+    vi.useFakeTimers();
+    try {
+      const client = new MockWsStreamClient();
+      client.negotiatedVersion = { major: 1, minor: 9 };
+      const lane = laneOf(false, 7);
+      const close = openOrigin(client, lane.lane);
+      client.sessions[0].emitClosed({
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "INTERNAL",
+          reason: "host closed the stream",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      });
+
+      lane.setCopyVersion(8);
+      expect(client.subscribeCount).toBe(1);
+
+      vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS);
+      expect(client.subscribeCount).toBe(2);
+      expect(client.lastSubscribeParams).toMatchObject({
+        cloudLanePresence: { serving: false, copyVersion: 8 },
+      });
+      close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("stops listening to the lane on dispose", () => {

@@ -1357,6 +1357,50 @@ describe("<NotificationsSessionProvider />", () => {
     });
   });
 
+  // A live snapshot moves the copy's version and serves the lane in one
+  // update, before this component unmounts the stream.
+  it("ends the origin stream on a live snapshot without subscribing it again", async () => {
+    otherOriginTestState.enabled = true;
+    otherOriginTestState.entries = [
+      { ...mockRemoteHostEntry, hostId: "host-b" },
+    ];
+    const streamClient = new MockWsStreamClient();
+    streamState.client = streamClient;
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      version: 7,
+    });
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+
+    const view = render(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.feed.subscribe",
+      );
+    });
+    const session = streamClient.sessionFor(
+      "host.notifications.feed.subscribe",
+    );
+
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [],
+        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+        version: 8,
+      });
+    });
+    view.rerender(<OtherOriginCopyDeltaStreams servingHostId="host-a" />);
+
+    expect(session.closeCount).toBe(1);
+    expect(
+      streamClient.subscribedMethods.filter(
+        (method) => method === "host.notifications.feed.subscribe",
+      ),
+    ).toHaveLength(1);
+  });
+
   it("does not open an origin stream for a host below feed.subscribe 1.9", () => {
     otherOriginTestState.enabled = true;
     otherOriginTestState.entries = [

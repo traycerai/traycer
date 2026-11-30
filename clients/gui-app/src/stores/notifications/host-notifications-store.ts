@@ -892,6 +892,13 @@ export function openHostNotificationsStream(
   let lastSentPresenceKey: string | null = null;
   let lastNotifiedPresenceKey: string | null = null;
   let lastSentCloudLaneKey: string | null = null;
+  let currentSessionClosed = false;
+  // Another origin's report as its current session was opened with it,
+  // whether the report is withdrawn, and whether its host closed the stream
+  // as one it does not serve (`followOriginReport`).
+  let openedOriginReport: HostNotificationsCloudLanePresenceV19 | null = null;
+  let originWithdrawn = false;
+  let originNotServed = false;
 
   // A terminal close ("closed" + fatalError) DISPOSES the transport session:
   // `requestReconnect` and wake-time `forceReconnect` are both no-ops on it,
@@ -899,9 +906,13 @@ export function openHostNotificationsStream(
   // to validate bearers) leaves notifications dead until app restart while
   // the rest of the app self-heals through per-interaction re-subscribes.
   // Another origin's stream is one its host may not serve: that answer is
-  // the caller's (`onNotServed`), never this lane's to retry.
+  // the caller's (`onNotServed`), never this lane's to retry. A reopen
+  // replaces a closed session only: a withdrawn origin has none to replace,
+  // and one opened since the close stands.
   const reopenScheduler = reconnectEngine.openReopenLane(
     () => {
+      if (originWithdrawn) return;
+      if (currentSession !== null && !currentSessionClosed) return;
       currentSession?.close();
       currentSession = null;
       openSession();
@@ -1088,41 +1099,56 @@ export function openHostNotificationsStream(
     lastSentCloudLaneKey = key;
     session.sendClientFrame(frame, null);
   };
-  // Another origin's pinned subscribe carries the report its session was
-  // opened with into every attach, a reconnect's included. A changed report
-  // therefore re-opens a session that is attaching or attached; a closed
-  // one reopens, if it does, with the report as it stands then.
-  let openedOriginReport: HostNotificationsCloudLanePresenceV19 | null = null;
-  let currentSessionClosed = false;
-  const reopenOriginForReport = (): boolean => {
+  const endCurrentSession = (): void => {
     const session = currentSession;
+    currentSession = null;
+    streamOpen = false;
+    session?.close();
+  };
+  // Another origin's pinned subscribe carries the report its session was
+  // opened with into every attach, a reconnect's included, so the session
+  // follows the report itself rather than waiting for its caller to
+  // unmount it:
+  // - a withdrawn report (no copy shown, or the lane serving again) ends
+  //   the session and its slice at once, and a due reopen with it;
+  // - a report that returns while this stream stands opens a session again;
+  // - a changed report re-opens a session that is attaching or attached.
+  // A closed session is left to its reopen, which reads the report as it
+  // stands, and a host that does not serve the stream is not asked again.
+  // `true` when the report is handled here and no frame follows.
+  const followOriginReport = (): boolean => {
     const lane = options.cloudLane;
-    if (
-      origin === null ||
-      lane === null ||
-      session === null ||
-      currentSessionClosed
-    ) {
-      return false;
-    }
+    if (origin === null || lane === null || originNotServed) return false;
     const report = lanePresenceV19(lane);
+    if (report === null) {
+      if (!originWithdrawn) {
+        originWithdrawn = true;
+        endCurrentSession();
+        useHostNotificationsStore.getState().dropOrigin(origin);
+      }
+      return true;
+    }
+    if (originWithdrawn) {
+      originWithdrawn = false;
+      openSession();
+      return true;
+    }
     if (
-      report === null ||
+      currentSession === null ||
+      currentSessionClosed ||
       (openedOriginReport !== null &&
         report.serving === openedOriginReport.serving &&
         report.copyVersion === openedOriginReport.copyVersion)
     ) {
       return false;
     }
-    currentSession = null;
-    streamOpen = false;
-    session.close();
+    endCurrentSession();
     openSession();
     return true;
   };
   const unsubscribeCloudLane =
     options.cloudLane?.subscribe(() => {
-      if (reopenOriginForReport()) return;
+      if (followOriginReport()) return;
       emitCloudLanePresence(false);
     }) ?? null;
 
@@ -1323,7 +1349,10 @@ export function openHostNotificationsStream(
     useHostNotificationsStore.getState().dropOrigin(hostId);
     reopenScheduler.scheduleAfterClose(reason);
     handleHostNotificationsCloseReason(reason, onAuthError);
-    if (isNotServed(reason)) onNotServed?.();
+    if (isNotServed(reason)) {
+      originNotServed = true;
+      onNotServed?.();
+    }
   }
 
   openSession();

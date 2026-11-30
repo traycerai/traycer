@@ -86,11 +86,17 @@ export function OtherOriginCopyDeltaStreams(props: {
 
 /**
  * The cloud lane as another origin's stream reports it: never serving, with
- * the shown copy's version. Only mounted while that holds.
+ * the shown copy's version while the outage holds. The version is withdrawn
+ * (`null`) the moment the lane serves, as when the copy goes: a live snapshot
+ * moves the version and serves the lane in one update, and the stream ends
+ * on it before this component unmounts it.
  */
 const OTHER_ORIGIN_CLOUD_LANE: HostNotificationsCloudLane = {
   serving: () => false,
-  copyVersion: () => useCloudNotificationsStore.getState().copyVersion,
+  copyVersion: () => {
+    const state = useCloudNotificationsStore.getState();
+    return selectCloudLaneServing(state) ? null : state.copyVersion;
+  },
   subscribe: (listener) => useCloudNotificationsStore.subscribe(listener),
 };
 
