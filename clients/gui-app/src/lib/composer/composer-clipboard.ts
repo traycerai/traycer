@@ -1,12 +1,19 @@
 import type { Slice } from "@tiptap/pm/model";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
+import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import {
+  buildImageAttachmentDisplayLabels,
+  fallbackImageAttachmentDisplayLabel,
+  type ImageAttachmentDisplayLabel,
+} from "@/lib/composer/image-attachment-labels";
 import {
   mentionChipText,
   numberValue,
   quotePrefixLines,
   slashCommandLabelFromAttrs,
   slashCommandPlainTextFromAttrs,
+  stringValue,
 } from "@/lib/composer/tiptap-json-content";
 import { appLogger } from "@/lib/logger";
 import {
@@ -30,8 +37,8 @@ interface ComposerClipboardCopyArgs {
 export interface ComposerClipboardCopyResult {
   /**
    * True when the structured (rich HTML) payload reached the clipboard; false
-   * when the write degraded to plain text only. Image attachment nodes serialize
-   * to no plain text, so on a `false` result any images in `content` were
+   * when the write degraded to plain text only. Plain text names an image but
+   * cannot carry it, so on a `false` result any images in `content` were
    * dropped — the caller surfaces that instead of reporting a clean copy.
    */
   readonly richContentWritten: boolean;
@@ -53,7 +60,16 @@ interface ClipboardTextContext {
    * match is either unfindable or counted with no node to highlight.
    */
   readonly slashText: (attrs: Record<string, unknown> | undefined) => string;
+  /**
+   * How an image or file attachment serializes. The clipboard names it the way
+   * its chip reads (`Image#2`, the file's name without its size); the chat-find
+   * index leaves it out, since what it indexes is the text the message paints.
+   */
+  readonly attachmentText: (node: JsonContent) => string;
 }
+
+/** The label each image chip shows, by image id. */
+type ImageAttachmentLabels = ReadonlyMap<string, ImageAttachmentDisplayLabel>;
 
 export async function copyComposerContentToClipboard(
   args: ComposerClipboardCopyArgs,
@@ -84,11 +100,26 @@ export async function copyComposerContentToClipboard(
   return { richContentWritten: false };
 }
 
+/**
+ * The clipboard text of a whole document, its images numbered across it as
+ * their chips show them.
+ */
 export function composerClipboardPlainText(content: JsonContent): string {
+  return clipboardPlainText(
+    content,
+    buildImageAttachmentDisplayLabels(collectImageAtoms(content)),
+  );
+}
+
+function clipboardPlainText(
+  content: JsonContent,
+  imageLabels: ImageAttachmentLabels,
+): string {
   return normalizeClipboardText(
     composerClipboardPlainTextFromNode(content, {
       listDepth: 0,
       slashText: slashCommandPlainTextFromAttrs,
+      attachmentText: (node) => attachmentClipboardText(node, imageLabels),
     }),
   );
 }
@@ -104,6 +135,7 @@ export function composerDisplayPlainText(content: JsonContent): string {
     composerClipboardPlainTextFromNode(content, {
       listDepth: 0,
       slashText: slashCommandLabelFromAttrs,
+      attachmentText: () => "",
     }),
   );
 }
@@ -115,10 +147,13 @@ export function composerDisplayPlainText(content: JsonContent): string {
  * composer's structured plain-text serializer instead keeps `-` / `1.` markers,
  * mentions, and slash commands intact on Cmd+C / Cmd+X.
  */
-export function composerClipboardTextSerializer(slice: Slice): string {
+export function composerClipboardTextSerializer(
+  slice: Slice,
+  documentImageLabels: ImageAttachmentLabels,
+): string {
   const doc = sliceToDocJson(slice);
   if (doc === null) return "";
-  return composerClipboardPlainText(doc);
+  return clipboardPlainText(doc, documentImageLabels);
 }
 
 export function buildComposerClipboardHtml(
@@ -232,10 +267,28 @@ function composerClipboardInlinePlainText(
   if (node.type === "hardBreak") return "\n";
   if (node.type === "mention") return mentionChipText(node.attrs);
   if (node.type === "slashCommand") return ctx.slashText(node.attrs);
-  if (node.type === "imageAttachment" || node.type === "attachmentGroup") {
-    return "";
+  if (node.type === "imageAttachment" || node.type === "fileAttachment") {
+    return ctx.attachmentText(node);
   }
+  if (node.type === "attachmentGroup") return "";
   return null;
+}
+
+function attachmentClipboardText(
+  node: JsonContent,
+  imageLabels: ImageAttachmentLabels,
+): string {
+  if (node.type === "fileAttachment") {
+    return stringValue(node.attrs?.fileName) ?? "";
+  }
+  const id = stringValue(node.attrs?.id) ?? "";
+  const label =
+    imageLabels.get(id) ??
+    fallbackImageAttachmentDisplayLabel({
+      id,
+      fileName: stringValue(node.attrs?.fileName) ?? "Image",
+    });
+  return label.inlineLabel;
 }
 
 function composerClipboardBlockPlainText(
