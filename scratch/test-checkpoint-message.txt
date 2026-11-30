@@ -1,0 +1,3 @@
+Add T13b transport and auth client tests
+
+Checkpoint the completed shared identity and terminal stream/store cases.

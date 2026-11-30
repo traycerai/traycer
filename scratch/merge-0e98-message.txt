@@ -1,0 +1,1 @@
+Merge builder's former-member identity implementation

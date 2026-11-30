@@ -1,0 +1,3 @@
+Merge chat starter attribution contract
+
+Merge the host record contract that introduces starterUserId.

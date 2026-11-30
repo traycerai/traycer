@@ -1,0 +1,3 @@
+Merge terminal viewer fallback fix
+
+Merge the builder's viewer-name fallback change for T13b.
