@@ -298,6 +298,30 @@ describe("cloud notifications store", () => {
     vi.useRealTimers();
   });
 
+  it("tracks the version of the shown copy through snapshots, replica seeds, revocation, and reset", () => {
+    const store = useCloudNotificationsStore.getState();
+    store.applySnapshot({
+      rows: [cloudRow("snapshot", 1, "host-a")],
+      summary,
+      version: 12,
+    });
+    expect(useCloudNotificationsStore.getState().copyVersion).toBe(12);
+
+    store.reset();
+    store.seedFromReplica({
+      accountId: "user-a",
+      rows: [cloudRow("seed", 2, "host-a")],
+      summary,
+      sourceGeneration: 8,
+    });
+    expect(useCloudNotificationsStore.getState().copyVersion).toBe(8);
+
+    useCloudNotificationsStore.getState().revokeReplicaSeed();
+    expect(useCloudNotificationsStore.getState().copyVersion).toBeNull();
+    useCloudNotificationsStore.getState().reset();
+    expect(useCloudNotificationsStore.getState().copyVersion).toBeNull();
+  });
+
   it("replaces the whole feed on every snapshot - an entry absent from it is gone", () => {
     const first = cloudRow("entry-a", 1, "host-a");
     useCloudNotificationsStore.getState().applySnapshot({
@@ -502,6 +526,7 @@ describe("cloud notifications store", () => {
       accountId: "user-a",
       rows: [cloudRow("entry-stale", 1, "host-a")],
       summary: staleSummary,
+      sourceGeneration: 4,
     });
     useCloudNotificationsStore.getState().revokeReplicaSeed();
 
@@ -509,6 +534,8 @@ describe("cloud notifications store", () => {
       rows: { [cloudNotificationFeedId("entry-a")]: kept },
       summary,
       version: null,
+      // The kept rows are still the copy at 10, so the host still hears 10.
+      copyVersion: 10,
       hasSnapshot: false,
       connectionState: "reconnecting",
       sessionEpoch: epochBefore + 1,
@@ -534,14 +561,17 @@ describe("cloud notifications store", () => {
       accountId: "user-a",
       rows: [cloudRow("entry-seeded", 1, "host-a")],
       summary,
+      sourceGeneration: 6,
     });
     useCloudNotificationsStore.getState().retainRowsForNewSession();
+    expect(useCloudNotificationsStore.getState().copyVersion).toBe(6);
 
     useCloudNotificationsStore.getState().revokeReplicaSeed();
 
     expect(useCloudNotificationsStore.getState()).toMatchObject({
       rows: {},
       summary: null,
+      copyVersion: null,
       paintedFrom: "none",
     });
   });

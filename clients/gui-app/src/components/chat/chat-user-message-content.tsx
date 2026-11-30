@@ -13,10 +13,16 @@ import { MaterialFileIcon } from "@/components/material-file-icon";
 import { NamedBotAvatar } from "@/components/bots/bot-avatars";
 import { useOpenBotChannel } from "@/hooks/bots/use-open-bot-channel";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { ComposerChipClipboardTwin } from "@/components/chat/composer/nodes/composer-chip-clipboard-twin";
+import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
 import {
   createLegacyMentionAttachment,
   inferPathKind,
 } from "@/lib/composer/mentions";
+import {
+  mentionAttrsFromAttachment,
+  mentionChipText,
+} from "@/lib/composer/tiptap-json-content";
 import { splitPromptIntoComposerSegments } from "@/lib/composer/segments";
 import type {
   Attachment,
@@ -33,7 +39,7 @@ import {
 const MENTION_ICON_CLASS = "size-3.5 shrink-0 text-muted-foreground";
 // muted-fill-ok: transcript chip on bg-background, bordered besides
 const SENT_CHIP_CLASS =
-  "mx-px inline-flex items-center gap-1 rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 align-baseline text-ui-sm font-medium text-foreground/90";
+  "mx-px inline-flex items-center gap-1 rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 align-baseline text-ui-sm font-medium text-foreground/90 select-none";
 const NODE_MENTION_ICON_CLASS = "size-3.5 shrink-0";
 
 function isGithubMentionContextType(
@@ -106,6 +112,7 @@ const ChatUserMessageMentionChip = memo(ChatUserMessageMentionChipImpl);
 function ChatUserMessageMentionChipImpl({
   mention,
 }: ChatUserMessageMentionChipProps): ReactNode {
+  useComposerChipSelection();
   if (mention.contextType === "bot") {
     return <BotMentionChip mention={mention} />;
   }
@@ -148,8 +155,23 @@ function ChatUserMessageMentionChipImpl({
           filename={filename}
         />
         <span className="truncate">{label}</span>
+        <MentionClipboardTwin mention={mention} />
       </span>
     </TooltipWrapper>
+  );
+}
+
+function MentionClipboardTwin({
+  mention,
+}: {
+  readonly mention: MentionAttachment;
+}): ReactElement {
+  const attrs = mentionAttrsFromAttachment(mention);
+  return (
+    <ComposerChipClipboardTwin
+      node={{ type: "mention", attrs }}
+      text={mentionChipText(attrs)}
+    />
   );
 }
 
@@ -179,6 +201,7 @@ function BotMentionChip({
       >
         <NamedBotAvatar botId={botId} size="xs" />
         <span className="truncate">{mention.label}</span>
+        <MentionClipboardTwin mention={mention} />
       </button>
     </TooltipWrapper>
   );

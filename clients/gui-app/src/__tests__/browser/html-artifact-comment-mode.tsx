@@ -517,6 +517,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         epics: {},
         chats: {},
         complete: true,
+        copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
       "epic.readArtifactObject": (request: EpicReadArtifactObjectRequest) => {

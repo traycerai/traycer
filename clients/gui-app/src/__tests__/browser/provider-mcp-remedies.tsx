@@ -301,6 +301,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         epics: {},
         chats: {},
         complete: true,
+        copyDelta: null,
       }),
       "providers.list": () => listResult(),
       "providers.nativeMutate": (params) => {

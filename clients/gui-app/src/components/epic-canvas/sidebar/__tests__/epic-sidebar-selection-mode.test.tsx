@@ -448,6 +448,7 @@ vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
           : testState.indicatorChatsByHost[args.hostId]) ??
         testState.indicatorChats,
     },
+    copy: { kind: "released" as const },
     isPending: false,
     isFetching: false,
     error: null,

@@ -33,7 +33,10 @@ function signInAs(userId: string): void {
 }
 
 function pushHost(
-  setMutedSeverities: (set: readonly PushSeverity[]) => Promise<void>,
+  setMutedSeverities: (
+    userId: string,
+    set: readonly PushSeverity[],
+  ) => Promise<void>,
 ): IPushPermissionHost {
   return {
     get: () => Promise.resolve("granted"),
@@ -41,7 +44,7 @@ function pushHost(
     retryRegistration: () => Promise.resolve(),
     request: () => Promise.resolve("granted"),
     openSettings: () => Promise.resolve(),
-    getMutedSeverities: () => Promise.resolve([]),
+    getMutedSeverities: (_userId) => Promise.resolve([]),
     setMutedSeverities,
     onChange: () => ({ dispose: () => undefined }),
   };
@@ -77,10 +80,13 @@ afterEach(() => {
 
 describe("usePushMutedSeveritiesMutation", () => {
   it("writes the set while the account it was derived from is still signed in", async () => {
-    const written: Array<readonly PushSeverity[]> = [];
+    const written: Array<{
+      readonly userId: string;
+      readonly set: readonly PushSeverity[];
+    }> = [];
     const { result } = renderMutation(
-      pushHost((set) => {
-        written.push(set);
+      pushHost((userId, set) => {
+        written.push({ userId, set });
         return Promise.resolve();
       }),
     );
@@ -92,11 +98,14 @@ describe("usePushMutedSeveritiesMutation", () => {
     await waitFor(() => {
       expect(result.current.isSuccess).toBe(true);
     });
-    expect(written).toEqual([["done"]]);
+    expect(written).toEqual([{ userId: "A", set: ["done"] }]);
   });
 
   it("writes nothing and raises no toast once another account is signed in", async () => {
-    const setMutedSeverities = vi.fn((): Promise<void> => Promise.resolve());
+    const setMutedSeverities = vi.fn(
+      (_userId: string, _set: readonly PushSeverity[]): Promise<void> =>
+        Promise.resolve(),
+    );
     const { result } = renderMutation(pushHost(setMutedSeverities));
     signInAs("B");
 
@@ -113,7 +122,7 @@ describe("usePushMutedSeveritiesMutation", () => {
 
   it("raises its toast for a failed write by the signed-in account", async () => {
     const { result } = renderMutation(
-      pushHost(() => Promise.reject(new Error("storage full"))),
+      pushHost((_userId, _set) => Promise.reject(new Error("storage full"))),
     );
 
     act(() => {
@@ -128,7 +137,7 @@ describe("usePushMutedSeveritiesMutation", () => {
   it("drops the toast of a write that failed after another account signed in", async () => {
     const gate: { fail: (error: Error) => void } = { fail: () => undefined };
     const setMutedSeverities = vi.fn(
-      () =>
+      (_userId: string, _set: readonly PushSeverity[]) =>
         new Promise<void>((_resolve, reject) => {
           gate.fail = reject;
         }),
