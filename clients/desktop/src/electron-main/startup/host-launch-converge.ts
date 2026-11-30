@@ -5,10 +5,12 @@ import {
   AUTOMATIC_INTENTS_HELD_MESSAGE,
   AUTOMATIC_INTENTS_QUIESCED_MESSAGE,
   HOST_UPDATE_SERVICE_DISABLED_MESSAGE,
+  LAUNCH_APPLY_ACTIVATION_FAILED,
   isServiceTaskNotOwnedMessage,
   backgroundMutationOutcome,
   type ActivateInstalledOk,
   type ApplyStagedOk,
+  type ApplyStagedOutcome,
   type ConvergeReadyOk,
   type HostControllerStatus,
   type MutationOutcome,
@@ -639,8 +641,10 @@ export async function runLaunchHostConvergeReconcile(
  * and returned, leaving the machine unreachable until the next launch or a
  * manual repair - through the one pass that exists to guarantee the opposite.
  *
- * Only `busy` passes through untouched: it is the controller's own gate saying
- * the host has work in progress, and `convergeReady` consults the same gate.
+ * A failed activation after a committed launch apply ends that launch attempt.
+ * A generic recovery could bypass the update's authority to stop or start.
+ * `busy` also passes through untouched because the host has work in progress
+ * and `convergeReady` consults the same gate.
  * `deferred` does NOT pass through, because it is not one fact. The same arm
  * carries at least three: another Traycer process holding the CLI lock, a
  * launch-trigger apply on a removed host, and - the one that broke this - a
@@ -659,9 +663,13 @@ export async function runLaunchHostConvergeReconcile(
  */
 async function recoverAfterFailedApply(
   hostController: IpcHostController,
-  applied: MutationOutcome<ApplyStagedOk>,
+  applied: ApplyStagedOutcome,
 ): Promise<MutationOutcome<ApplyStagedOk | ConvergeReadyOk>> {
-  if (applied.kind === "ok" || applied.kind === "busy") {
+  if (
+    applied.kind === "ok" ||
+    applied.kind === "busy" ||
+    applied[LAUNCH_APPLY_ACTIVATION_FAILED] === true
+  ) {
     return applied;
   }
   // The apply waits on a service this account cannot start: a registration

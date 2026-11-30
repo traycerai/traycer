@@ -76,6 +76,10 @@ vi.mock("../../cli/traycer-cli", () => ({
   },
 }));
 
+vi.mock("../../ipc/host-management-ipc", () => ({
+  refreshRegistryUpdateState: vi.fn(),
+}));
+
 vi.mock("../../cli/cli-discovery", () => ({
   resolveBundledCliPath: vi.fn(async () => null),
   // Q8's compatibility fence reads the installed CLI's version at the
@@ -323,6 +327,7 @@ import {
   setLocalHostStillUnresponsiveCheck,
 } from "../local-host-unresponsive";
 import { unresponsiveHostRestartIntent } from "../../ipc/host-ipc";
+import { runLaunchHostConvergeReconcile } from "../../startup/host-launch-converge";
 import { probeHostActivityBusy } from "@traycer-clients/shared/host-client/host-activity-probe";
 import { ownProcessStartIdentity } from "@traycer-clients/shared/host-lock/process-identity";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
@@ -4499,6 +4504,54 @@ describe("platform matrix", () => {
     expectNoNativeActivation(lifecycle);
   });
 
+  it("ends launch after a strict activation child exits without reporting and the host is unavailable", async () => {
+    const layout = getHostFsLayout("production");
+    const recorded = {
+      command: "host apply",
+      initiator: "desktop",
+      outcome: "applied",
+      targetVersion: "1.8.0",
+      attemptId: null,
+      code: null,
+      message: null,
+    } as const;
+    const handoffFailure = "traycer-cli was killed by SIGKILL";
+    const handoffResponse = vi.fn(async () => {
+      await writeHostUpdateLastAttempt(layout.rootDir, recorded, {
+        info: vi.fn(),
+      });
+      removePidMetadata("production");
+      throw Object.assign(new TraycerCliError("unused", handoffFailure), {
+        code: null,
+      });
+    });
+    const { controller, lifecycle } = stagePackagedMacBytesOnlyApply(
+      "installed-generation-1.8.0",
+      handoffResponse,
+    );
+    const applyStaged = vi.spyOn(controller, "applyStaged");
+    const convergeReady = vi.spyOn(controller, "convergeReady");
+
+    await runLaunchHostConvergeReconcile(controller, {
+      setHostUpdateAvailableVersion: vi.fn(),
+    });
+
+    expect(handoffResponse).toHaveBeenCalledOnce();
+    await expect(applyStaged.mock.results[0]?.value).resolves.toMatchObject({
+      kind: "failed",
+      message: handoffFailure,
+    });
+    await expect(controller.getStatus()).resolves.toMatchObject({
+      installedVersion: "1.8.0",
+      activation: "unavailable",
+    });
+    expect(convergeReady).not.toHaveBeenCalled();
+    expectNoNativeActivation(lifecycle);
+    expect(await readHostUpdateLastAttempt(layout.rootDir)).toMatchObject(
+      recorded,
+    );
+  });
+
   it("routes implicit activateInstalled(false, false) through the strict handoff", async () => {
     const handoffResponse = vi.fn(async () => ({
       data: { outcome: "nothing-to-do" },
@@ -4780,6 +4833,27 @@ describe("platform matrix", () => {
         outcome: "failed",
         targetVersion: "1.8.0",
         message: expect.stringContaining("Doctor"),
+      });
+    });
+
+    it("ends a CLI-owned launch apply after the bytes commit without a service start", async () => {
+      const controller = stagedUpdate();
+      removePidMetadata("production");
+      appliesTheBytes();
+      const convergeReady = vi.spyOn(controller, "convergeReady");
+
+      await runLaunchHostConvergeReconcile(controller, {
+        setHostUpdateAvailableVersion: vi.fn(),
+      });
+
+      expect(readInstallRecordVersion("production")).toBe("1.8.0");
+      expect(convergeReady).not.toHaveBeenCalled();
+      expect(await lastAttempt()).toMatchObject({
+        outcome: "failed",
+        targetVersion: "1.8.0",
+        message: expect.stringContaining(
+          "the background service was not started",
+        ),
       });
     });
 
