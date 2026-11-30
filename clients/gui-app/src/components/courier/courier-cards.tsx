@@ -9,9 +9,13 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
 
-/** The frame every card under a bot bubble is drawn in. */
+/**
+ * The frame every card under a bot bubble is drawn in, on the bot's hairline.
+ * An answered question keeps the round corners of the bubble that asked it.
+ */
 export function CourierCard(props: {
   readonly tone: "plain" | "waiting";
+  readonly shape: "card" | "answered";
   readonly testId: string;
   readonly children: ReactNode;
 }) {
@@ -19,8 +23,9 @@ export function CourierCard(props: {
     <div
       data-testid={props.testId}
       className={cn(
-        "flex w-full max-w-lg min-w-0 flex-col overflow-hidden rounded-xl border bg-card text-ui-sm",
-        props.tone === "waiting" ? "border-warning/45" : "border-border",
+        "flex w-full max-w-xl min-w-0 flex-col overflow-hidden border bg-card text-ui-sm",
+        props.shape === "answered" ? "rounded-4xl" : "rounded-lg",
+        props.tone === "waiting" ? "border-warning/45" : "border-input",
       )}
     >
       {props.children}
@@ -63,7 +68,7 @@ export function CourierCardCommand(props: {
   return (
     <div
       className={cn(
-        "mx-3 mb-2.5 rounded-md bg-foreground/6 px-2.5 py-2 font-mono text-code-sm text-foreground/85",
+        "mx-3 mb-2.5 rounded-md bg-foreground/6 px-2.5 py-2 font-mono text-code-sm text-foreground",
         props.whole
           ? "max-h-48 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]"
           : "truncate",
@@ -138,7 +143,7 @@ export function CourierSettledApprovalCard(props: {
       ? segment.inputDetail.command
       : null;
   return (
-    <CourierCard tone="plain" testId="courier-settled-approval">
+    <CourierCard tone="plain" shape="card" testId="courier-settled-approval">
       <CourierCardRow
         icon={
           approved ? (
@@ -178,7 +183,7 @@ export function CourierPullRequestCard(props: {
   const { pr } = props;
   const number = pr.base === null ? null : `#${pr.base.prNumber}`;
   return (
-    <CourierCard tone="plain" testId="courier-pull-request">
+    <CourierCard tone="plain" shape="card" testId="courier-pull-request">
       <CourierCardRow
         icon={<FileText className="size-4" aria-hidden />}
         title={pr.title ?? number ?? "Pull request"}
@@ -187,7 +192,7 @@ export function CourierPullRequestCard(props: {
           <Button
             type="button"
             variant="outline"
-            size="xs"
+            size="sm"
             onClick={props.onOpen}
           >
             Open

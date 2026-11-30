@@ -34,7 +34,7 @@ import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
 /** The marker on a card the bot is waiting on the person to answer. */
 function WaitingForYou() {
   return (
-    <div className="flex items-center gap-1.5 bg-warning/10 px-3 py-1.5 text-ui-xs font-semibold text-warning-foreground">
+    <div className="flex items-center gap-2 bg-warning/10 px-3 py-2 text-ui-xs font-semibold text-warning-foreground">
       <span aria-hidden className="size-1.5 rounded-full bg-warning" />
       Waiting for you
     </div>
@@ -120,11 +120,15 @@ function CourierPendingApprovalCard(props: {
         navigationHighlighted ? String(props.highlightGeneration) : undefined
       }
       className={cn(
-        "w-full rounded-xl transition-[background-color,box-shadow] duration-300",
+        "w-full rounded-lg transition-[background-color,box-shadow] duration-300",
         navigationHighlighted && PENDING_CARD_HIGHLIGHT_CLASSNAME,
       )}
     >
-      <CourierCard tone="waiting" testId="courier-pending-approval">
+      <CourierCard
+        tone="waiting"
+        shape="card"
+        testId="courier-pending-approval"
+      >
         <WaitingForYou />
         <CourierCardRow
           icon={
@@ -144,7 +148,7 @@ function CourierPendingApprovalCard(props: {
         <div className="flex flex-wrap justify-end gap-2 px-3 pb-3">
           <Button
             type="button"
-            variant="ghost"
+            variant="muted"
             size="sm"
             disabled={!canAct}
             onClick={() => {
@@ -316,7 +320,7 @@ function CourierQuestionBody(props: CourierQuestionProps) {
         data-testid="courier-question-chips"
       >
         <CourierBotBubble focusable={false}>
-          <p className="m-0 text-ui leading-7 text-foreground">
+          <p className="m-0 text-ui leading-normal text-foreground">
             {question.question}
           </p>
         </CourierBotBubble>
@@ -326,7 +330,6 @@ function CourierQuestionBody(props: CourierQuestionProps) {
               key={option.label}
               type="button"
               variant="outline"
-              size="sm"
               className="rounded-full"
               disabled={disabled}
               onClick={() => {
@@ -340,7 +343,6 @@ function CourierQuestionBody(props: CourierQuestionProps) {
             <Button
               type="button"
               variant="muted"
-              size="sm"
               className="rounded-full"
               disabled={disabled}
               onClick={props.onSomethingElse}
@@ -351,7 +353,6 @@ function CourierQuestionBody(props: CourierQuestionProps) {
           <Button
             type="button"
             variant="ghost"
-            size="sm"
             className="rounded-full"
             disabled={skipDisabled}
             onClick={props.onSkip ?? undefined}
@@ -363,7 +364,7 @@ function CourierQuestionBody(props: CourierQuestionProps) {
     );
   }
   return (
-    <CourierCard tone="waiting" testId="courier-question-list">
+    <CourierCard tone="waiting" shape="card" testId="courier-question-list">
       <WaitingForYou />
       <div className="flex flex-col gap-2 p-3">
         <h3 className="m-0 px-1 pb-1 text-ui-sm font-semibold text-foreground">
