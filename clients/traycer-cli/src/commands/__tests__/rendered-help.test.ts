@@ -1670,6 +1670,7 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         // The host and Desktop poll send this on an unattended bound restart.
         // A CLI that lacks the cooperative stop contract must refuse the argv.
         "traycer host update --require-cooperative-stop",
+        "traycer host activation-handoff --require-cooperative-stop",
         "traycer host restart --if-idle",
         "traycer host install --if-idle",
         "traycer host install --desktop-replace-park",

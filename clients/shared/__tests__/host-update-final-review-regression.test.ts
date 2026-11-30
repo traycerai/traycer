@@ -410,9 +410,20 @@ describe("Ticket 02 final-review OSS enforcement", () => {
     const recoveryHelperClassifies =
       recoveryHelper.includes("classifyMutationSubprocessError") ||
       recoveryHelper.includes("classifyApplyLikeError");
+    const stagedApplyFailureHelper = sliceFrom(
+      controller,
+      "private async failedStagedApplyCommand(",
+      "private async applyStagedCliOwned(",
+    );
     for (const [route, end] of routes) {
       const body = sliceFrom(controller, `async ${route}(`, end);
-      if (route === "activateInstalledCliOwned") {
+      if (
+        route === "applyStagedCliOwned" ||
+        route === "applyStagedPackagedMac"
+      ) {
+        expect(body).toContain("failedStagedApplyCommand");
+        expect(stagedApplyFailureHelper).toContain("classifyApplyLikeError");
+      } else if (route === "activateInstalledCliOwned") {
         // Was three inline CLI_LOCK_BUSY/HOST_UPDATE_ATTEMPT_ACTIVE/HOST_BUSY
         // branches, then one inline call of the shared classifier table. It
         // now runs the recovery routes' `runCliRecoveryServiceCycle` (for
