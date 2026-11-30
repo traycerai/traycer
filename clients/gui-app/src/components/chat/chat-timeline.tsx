@@ -47,6 +47,7 @@ import {
 } from "@/components/chat/chat-message";
 import {
   CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
+  COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME,
   NavigationHighlightStoreContext,
   useNavigationHighlightStore,
   useRowNavigationHighlight,
@@ -1173,7 +1174,7 @@ function CourierNewDivider() {
   return (
     <div
       data-unread-divider
-      className="flex items-center gap-2.5 pb-3 text-ui-xs font-semibold text-primary before:h-px before:flex-1 before:bg-primary/45 after:h-px after:flex-1 after:bg-primary/45"
+      className="flex items-center gap-2.5 pb-3 text-ui-xs font-semibold text-info-foreground before:h-px before:flex-1 before:bg-info-foreground/45 after:h-px after:flex-1 after:bg-info-foreground/45"
     >
       New
     </div>
@@ -1239,7 +1240,7 @@ function CourierTimelineRow({
           phone,
         ),
         readingWidth.className,
-        highlightRow && CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
+        highlightRow && COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME,
         chatTimelineRowSizeHintClassName(message.role),
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
