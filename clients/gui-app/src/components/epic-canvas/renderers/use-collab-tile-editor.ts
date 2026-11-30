@@ -1,4 +1,6 @@
 import { useEditor, type Editor } from "@tiptap/react";
+import { Extension } from "@tiptap/core";
+import { Plugin } from "@tiptap/pm/state";
 import * as Y from "yjs";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import type { Awareness } from "y-protocols/awareness";
@@ -15,6 +17,7 @@ interface UseCollabTileEditorParams {
   readonly fragment: Y.XmlFragment;
   readonly awareness: Awareness;
   readonly editable: boolean;
+  readonly isWriteSealed?: () => boolean;
   /**
    * Caret identity for CollaborationCaret. Resolved by the consumer from
    * the auth store so two tabs on the same machine logged into different
@@ -65,6 +68,7 @@ export function useCollabTileEditor(
     fragment,
     awareness,
     editable,
+    isWriteSealed,
     user,
     onCommentShortcut,
     anchorScope,
@@ -84,6 +88,31 @@ export function useCollabTileEditor(
           placeholderText,
           titlePlaceholderText,
         }),
+        ...(isWriteSealed === undefined
+          ? []
+          : [
+              Extension.create({
+                name: "artifactBodyWriteSeal",
+                addProseMirrorPlugins() {
+                  return [
+                    new Plugin({
+                      filterTransaction(transaction) {
+                        if (!transaction.docChanged || !isWriteSealed())
+                          return true;
+                        const sync: unknown =
+                          transaction.getMeta(ySyncPluginKey);
+                        return (
+                          typeof sync === "object" &&
+                          sync !== null &&
+                          "isChangeOrigin" in sync &&
+                          sync.isChangeOrigin === true
+                        );
+                      },
+                    }),
+                  ];
+                },
+              }),
+            ]),
         ...(anchorScope === null
           ? []
           : [
@@ -114,6 +143,7 @@ export function useCollabTileEditor(
       fragment,
       awareness,
       editable,
+      isWriteSealed,
       anchorScope?.epicId,
       anchorScope?.artifactId,
       placeholderText,

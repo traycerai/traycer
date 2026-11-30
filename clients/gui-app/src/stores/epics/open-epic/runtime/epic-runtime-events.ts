@@ -1,3 +1,4 @@
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 /**
  * The vocabulary the epic adapters decode INTO and the epic replicas apply.
  *
@@ -122,6 +123,7 @@ export type EpicRoomEvent =
       readonly update: Uint8Array;
       readonly hostStateVectorBase64: string | null;
       readonly seed: DocSeedMode;
+      readonly seedCoverage?: ArtifactSeedCoverage;
       readonly docGuid: string | null;
     }
   | {

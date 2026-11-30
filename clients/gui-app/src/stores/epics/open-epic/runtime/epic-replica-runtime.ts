@@ -1,4 +1,7 @@
-import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ArtifactBodyCarryManifest,
+  ArtifactBodyTakeoverSeed,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { RuntimeWorkerCallRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -506,7 +509,12 @@ export interface EpicReplicaRuntime {
   acceptArtifactBodyCarry(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
   ): Promise<boolean>;
-  readArtifactBodyCarryManifest(): ArtifactBodyCarryManifest;
+  readArtifactBodyTakeoverSeed(
+    input: RuntimeWorkerCallRequest<"body/takeover-seed">,
+  ): Promise<ArtifactBodyTakeoverSeed | null>;
+  readArtifactBodyCarryManifest(
+    input: RuntimeWorkerCallRequest<"body/read-carry">,
+  ): ArtifactBodyCarryManifest;
   readArtifactBodyReplaySource(
     docKey: string,
     sourceDocGuid: string | null,
@@ -2041,6 +2049,7 @@ export function createEpicReplicaRuntime(
     if (disposed || transportDetached) return;
     transportDetached = true;
     tier.cancelCarryWaiters();
+    rooms.cancelTakeoverSeedReads();
     // Fence incoming frames and end subscriptions while keeping the local
     // replica and its unsynced work available for the registry to retain.
     delivery.batch(() => {
@@ -2323,13 +2332,8 @@ export function createEpicReplicaRuntime(
     retryArtifactBody: (artifactId) => {
       if (installedArm === "lanes") laneArm?.bodies.retry(artifactId);
     },
-    acceptArtifactBodyCarry: async ({
-      artifactId,
-      docGuid,
-      generation,
-      update,
-      seedSnapshot,
-    }) => {
+    acceptArtifactBodyCarry: async (input) => {
+      const { artifactId, docGuid, generation } = input;
       function isCurrentAttachment(): boolean {
         const rooms = roomsSink.read().artifactRooms;
         return (
@@ -2342,20 +2346,27 @@ export function createEpicReplicaRuntime(
           rooms.readOnlyByArtifactId?.[artifactId] !== true
         );
       }
-      if (!isCurrentAttachment()) return false;
-      const covered = await tier.acceptExternalCarry(
-        artifactId,
-        docGuid,
-        update,
-        seedSnapshot,
-      );
-      return covered && isCurrentAttachment();
+      const current = isCurrentAttachment();
+      if (
+        !current &&
+        input.admission !== "commit" &&
+        input.admission !== "cancel"
+      ) {
+        return false;
+      }
+      const accepted = await tier.acceptExternalCarry(input, current);
+      return accepted && isCurrentAttachment();
     },
-    readArtifactBodyCarryManifest: () => {
-      const manifest = tier.readCarryManifest();
+    readArtifactBodyTakeoverSeed: ({ artifactId, cursor }) =>
+      disposed || transportDetached
+        ? Promise.resolve(null)
+        : rooms.readTakeoverSeed(artifactId, cursor),
+    readArtifactBodyCarryManifest: (input) => {
+      const manifest = tier.readCarryManifest(input);
       const root = recordsSink.read();
       return {
-        bodies: manifest.bodies,
+        ...manifest,
+        bodyComplete: manifest.complete,
         complete:
           manifest.complete &&
           root.dirtyWatermarkStateVectorBase64 === null &&
