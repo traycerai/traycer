@@ -214,6 +214,17 @@ function gate(): {
   return { promise, open };
 }
 
+function failingGate(): {
+  readonly promise: Promise<void>;
+  readonly fail: (reason: Error) => void;
+} {
+  let fail!: (reason: Error) => void;
+  const promise = new Promise<void>((_resolve, reject) => {
+    fail = reject;
+  });
+  return { promise, fail };
+}
+
 function dialogEvent(
   debuggerPort: FakeDebugger,
   method: "Page.javascriptDialogOpening" | "Page.javascriptDialogClosed",
@@ -2163,6 +2174,85 @@ describe("CdpScreencastSource", () => {
       ["Page.startScreencast", "capture-2"],
       ["Page.startScreencast", "capture-3"],
     ]);
+    h.source.stop();
+  });
+
+  it("takes no proof from an enable answer that lands after its events session was replaced", async () => {
+    const answering = gate();
+    const h = setup({
+      dialogsUnrelayed: () => true,
+      enableGate: answering.promise,
+    });
+    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(1));
+    const replacing = gate();
+    h.debuggerPort.enableGate = replacing.promise;
+
+    // The old enable is answered, and its session ends before the answer's
+    // continuation runs.
+    answering.open();
+    h.endSession("capture-1");
+    await vi.waitFor(() => expect(h.debuggerPort.events()).toBe("capture-3"));
+    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(1));
+    expect(h.states).toEqual(["blocked"]);
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ),
+    ).toEqual([]);
+
+    replacing.open();
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    expect(h.states).toEqual(["blocked", "drawing"]);
+    h.source.stop();
+  });
+
+  it("fails the capture when its events session refuses to enable, rather than staying blocked", async () => {
+    const refusing = failingGate();
+    const h = setup({
+      dialogsUnrelayed: () => true,
+      enableGate: refusing.promise,
+    });
+    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(1));
+
+    refusing.fail(new Error("enable refused"));
+    await vi.waitFor(() => expect(h.failures).toEqual(["capture_failed"]));
+    h.source.stop();
+  });
+
+  it("ignores an enable refused on an events session it has since replaced", async () => {
+    const refusing = failingGate();
+    const h = setup({
+      dialogsUnrelayed: () => true,
+      enableGate: refusing.promise,
+    });
+    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(1));
+    h.debuggerPort.enableGate = null;
+    h.endSession("capture-1");
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+
+    refusing.fail(new Error("the session is gone"));
+    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
+    expect(h.failures).toEqual([]);
+    expect(h.states).toEqual(["blocked", "drawing"]);
+    h.source.stop();
+  });
+
+  it("ignores an enable a debugger renewal rejects", async () => {
+    const refusing = failingGate();
+    const h = setup({
+      dialogsUnrelayed: () => true,
+      enableGate: refusing.promise,
+    });
+    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(1));
+    h.debuggerPort.enableGate = null;
+
+    // Electron rejects every command in flight when the renewal detaches.
+    h.renew();
+    refusing.fail(new Error("the debugger detached"));
+    await waitForScreencastStarts(h.debuggerPort, undefined);
+    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
+    expect(h.failures).toEqual([]);
+    expect(h.debuggerPort.events()).toBe("capture-3");
     h.source.stop();
   });
 

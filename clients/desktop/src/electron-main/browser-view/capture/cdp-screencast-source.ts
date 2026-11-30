@@ -398,14 +398,25 @@ export class CdpScreencastSource implements NativeCaptureSource {
       () => this.eventsOpens === open,
       (sessionId) => {
         this.events = sessionId;
-        void sessions
-          .send(sessionId, "Page.enable", {})
-          .then(() => {
-            if (this.dialog !== "unknown") return;
+        // Only the current session's answer speaks for the page: an answer
+        // can land after its session ended, or after the capture stopped.
+        void sessions.send(sessionId, "Page.enable", {}).then(
+          () => {
+            if (this.events !== sessionId || this.dialog !== "unknown") return;
             this.dialog = "closed";
             this.handleDrawSignal();
-          })
-          .catch(() => undefined);
+          },
+          (error: unknown) => {
+            // Without its Page domain the session reports no dialog and no
+            // first paint: with dialogs unrelayed the capture could never
+            // leave blocked.
+            if (this.events !== sessionId) return;
+            log.warn("[native-capture] capture events failed", {
+              error: describeLogError(error),
+            });
+            this.sink?.failed("capture_failed");
+          },
+        );
         void sessions
           .send(sessionId, "Page.setLifecycleEventsEnabled", { enabled: true })
           .catch(() => undefined);
