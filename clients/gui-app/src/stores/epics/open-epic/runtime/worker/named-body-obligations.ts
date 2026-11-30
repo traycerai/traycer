@@ -59,10 +59,12 @@ type Frame = {
 
 interface Attempt {
   readonly binding: WriteBinding;
+  readonly demandContinuity: object;
   readonly proof: BodyProof | null;
   readonly cursor: number;
   readonly frames: Frame[];
   completionIds: readonly CompletionId[];
+  deferredSeed: Materialize | null;
 }
 
 interface RendererPlacement {
@@ -100,6 +102,7 @@ interface Room {
   desired: BodyProof | null;
   displayed: BodyTarget | null;
   hold: HoldId | null;
+  adoptedHold: HoldId | null;
   ending: HoldId | null;
   attempt: Attempt | null;
   pending: PendingSettlement | null;
@@ -123,7 +126,9 @@ interface Options {
   readonly readCarryWork: (
     key: string,
   ) => Pick<BodyWorkHolders, "incomingCarry" | "outgoingCarry">;
-  readonly beforeMaterialize: () => Promise<void> | null;
+  readonly needsCarryInstall?: (key: string) => boolean;
+  readonly retainsProgressDemand?: (key: string) => boolean;
+  readonly beforeInstall: () => Promise<void> | null;
   readonly readProof: (key: string) => BodyProof | null;
   readonly isRoomUnavailable: (key: string) => boolean;
   readonly materialize: (input: {
@@ -192,12 +197,23 @@ function hasUnadmittedEdits(room: Room): boolean {
 export function createNamedBodyObligations(options: Options) {
   const rooms = new Map<string, Room>();
   const cutObservers = new Set<(event: RendererBodyCutEvent) => void>();
+  const progressListeners = new Map<string, Set<() => void>>();
+  const bindingListeners = new Set<() => void>();
   let binding: WriteBinding = crypto.randomUUID();
+  let demandContinuity = {};
   let appliedDirtyRevision = -1;
   let rank = 0;
   let active = true;
   let attached = true;
   let workerAlive = true;
+
+  function publishRoomProgress(key: string): void {
+    for (const listener of progressListeners.get(key) ?? []) listener();
+  }
+
+  function publishBindingProgress(): void {
+    for (const listener of bindingListeners) listener();
+  }
 
   function hasOwedWork(room: Room, seed: Materialize | undefined): boolean {
     return bodyOwesWork({
@@ -240,6 +256,7 @@ export function createNamedBodyObligations(options: Options) {
   function dropDisplay(room: Room): void {
     if (room.displayed === null) return;
     room.displayed = null;
+    room.adoptedHold = null;
     options.budget.settleCold(room.key, 0);
     options.docs.drop(room.key);
   }
@@ -305,9 +322,21 @@ export function createNamedBodyObligations(options: Options) {
   }
 
   function afterLastHolder(room: Room, retention: ArtifactBodyRetention): void {
+    const deferred = room.attempt?.deferredSeed ?? null;
+    if (
+      deferred !== null &&
+      room.holders.size === 0 &&
+      !hasOwedWork(room, deferred) &&
+      options.retainsProgressDemand?.(room.key) !== true
+    ) {
+      abandonMaterialize(room)?.();
+    }
     removeEmpty(room);
     if (!canEnd(room)) return;
-    if (retention === "immediate" || !canEvict(room)) {
+    // A probe can acquire and release during hand-back. Keep the existing
+    // linger for the adopted grant while the successor editor rebinds.
+    const adopted = room.adoptedHold === room.hold;
+    if (!canEvict(room) || (retention === "immediate" && !adopted)) {
       endGrant(room);
       return;
     }
@@ -568,18 +597,37 @@ export function createNamedBodyObligations(options: Options) {
     else options.docs.applyRemoteAwareness(room.key, frame.bytes);
   }
 
-  function releaseOrphan(hold: HoldId | undefined, room: Room): void {
-    if (hold === undefined || !active || rooms.get(room.key)?.hold === hold)
+  function releaseOrphan(
+    hold: HoldId | undefined,
+    room: Room,
+    attempt: Attempt,
+  ): void {
+    if (
+      hold === undefined ||
+      !workerAlive ||
+      rooms.get(room.key)?.hold === hold
+    ) {
       return;
-    // A continuing discard can carry an old grant for release only. The
-    // current binding and exact hold cannot release a newer worker grant.
-    const expected = binding;
+    }
+    // Only a continuing discard transfers the worker's still-held demand.
+    // A terminal fence leaves the late result scoped to its origin.
+    const expected =
+      attempt.demandContinuity === demandContinuity ? binding : attempt.binding;
     void options
       .endGrant(room.key, expected, hold, null)
       .catch((error: unknown) => {
         if (roomIsCurrent(room, expected))
           options.reportFailure(room.key, error);
       });
+  }
+
+  function abandonMaterialize(room: Room): (() => void) | undefined {
+    const attempt = room.attempt;
+    room.attempt = null;
+    if (attempt === null || attempt.deferredSeed === null) return undefined;
+    const { hold } = attempt.deferredSeed;
+    attempt.deferredSeed = null;
+    return () => releaseOrphan(hold, room, attempt);
   }
 
   function installGrant(
@@ -691,21 +739,11 @@ export function createNamedBodyObligations(options: Options) {
     return target;
   }
 
-  function finishMaterialize(
+  function settleMaterializedGrant(
     room: Room,
     attempt: Attempt,
     seed: Materialize | null,
   ): void {
-    if (!roomIsCurrent(room, attempt.binding) || room.attempt !== attempt) {
-      releaseOrphan(seed?.hold, room);
-      return;
-    }
-    room.attempt = null;
-    if (seed?.hold !== undefined) {
-      room.hold = seed.hold;
-      room.ending = null;
-      observeMaterializedReceipts(room, attempt, seed);
-    }
     const target =
       seed === null ? null : installableTarget(room, attempt, seed);
     if (seed !== null && seed.update !== null && target !== null) {
@@ -714,12 +752,58 @@ export function createNamedBodyObligations(options: Options) {
       settleAcquires(room, "awaiting-seed");
     } else if (
       !hasOwedWork(room, undefined) &&
+      options.retainsProgressDemand?.(room.key) !== true &&
       room.cursor === attempt.cursor
     ) {
       settleAcquires(room, "unavailable");
     }
+  }
+
+  function discardRoom(
+    room: Room,
+    { continuing, terminal }: { continuing: boolean; terminal: boolean },
+  ): (() => void) | undefined {
+    cancelLinger(room);
+    // Handle disposal drops its live replica. The registry may still own
+    // the exact cut references for recovery onto its successor.
+    if (!terminal) {
+      for (const edit of room.edits.values()) edit.releaseCut?.();
+    }
+    room.edits.clear();
+    room.submissions.clear();
+    room.pending = null;
+    room.transferRevision = null;
+    if (!continuing) room.hold = null;
+    room.ending = null;
+    const release = abandonMaterialize(room);
+    room.desired = null;
+    room.cursor += 1;
+    settleAcquires(room, terminal ? "unavailable" : "awaiting-seed");
+    dropDisplay(room);
+    if (terminal || (!continuing && room.holders.size === 0))
+      rooms.delete(room.key);
+    return release;
+  }
+
+  function finishMaterialize(
+    room: Room,
+    attempt: Attempt,
+    seed: Materialize | null,
+  ): void {
+    if (!roomIsCurrent(room, attempt.binding) || room.attempt !== attempt) {
+      releaseOrphan(seed?.hold, room, attempt);
+      return;
+    }
+    room.attempt = null;
+    if (seed?.hold !== undefined) {
+      room.hold = seed.hold;
+      room.ending = null;
+      observeMaterializedReceipts(room, attempt, seed);
+    }
+    settleMaterializedGrant(room, attempt, seed);
     if (room.cursor > attempt.cursor) drive(room);
     if (room.holders.size === 0) afterLastHolder(room, "immediate");
+    publishRoomProgress(room.key);
   }
 
   function drive(room: Room): void {
@@ -742,14 +826,20 @@ export function createNamedBodyObligations(options: Options) {
           submitSettlement(room, pending);
         return;
       }
-      if (!hasUnadmittedEdits(room)) return;
+      if (
+        !hasUnadmittedEdits(room) &&
+        options.needsCarryInstall?.(room.key) !== true
+      )
+        return;
     }
     const attempt: Attempt = {
       binding,
+      demandContinuity,
       proof: room.desired,
       cursor: room.cursor,
       frames: [],
       completionIds: [],
+      deferredSeed: null,
     };
     room.attempt = attempt;
     room.attempted = attempt.cursor;
@@ -765,17 +855,46 @@ export function createNamedBodyObligations(options: Options) {
         completionIds: attempt.completionIds,
       });
     };
-    const barrier = options.beforeMaterialize();
-    void (
-      barrier === null ? Promise.resolve(request()) : barrier.then(request)
-    ).then(
-      (seed) => finishMaterialize(room, attempt, seed),
-      (error: unknown) => {
-        if (roomIsCurrent(room, attempt.binding))
-          options.reportFailure(room.key, error);
-        finishMaterialize(room, attempt, null);
-      },
-    );
+    const reportFailure = (error: unknown) => {
+      if (roomIsCurrent(room, attempt.binding))
+        options.reportFailure(room.key, error);
+      finishMaterialize(room, attempt, null);
+    };
+    function finishWhenDiscovered(seed: Materialize | null): void {
+      const barrier =
+        seed !== null &&
+        seed.update !== null &&
+        roomIsCurrent(room, attempt.binding) &&
+        room.attempt === attempt
+          ? options.beforeInstall()
+          : null;
+      if (barrier === null || seed === null) {
+        finishMaterialize(room, attempt, seed);
+        return;
+      }
+      attempt.deferredSeed = seed;
+      void barrier.then(
+        () => {
+          if (attempt.deferredSeed !== seed) return;
+          attempt.deferredSeed = null;
+          finishWhenDiscovered(seed);
+        },
+        (error: unknown) => {
+          if (attempt.deferredSeed !== seed) return;
+          attempt.deferredSeed = null;
+          releaseOrphan(seed.hold, room, attempt);
+          reportFailure(error);
+        },
+      );
+      if (room.holders.size === 0) afterLastHolder(room, "immediate");
+    }
+    // A cold grant starts the lane even when legacy carry discovery is still
+    // reading another body. Only a resident seed can require carry staging.
+    try {
+      void Promise.resolve(request()).then(finishWhenDiscovered, reportFailure);
+    } catch (error: unknown) {
+      reportFailure(error);
+    }
   }
 
   function advance(room: Room, proof: BodyProof | null): void {
@@ -792,13 +911,14 @@ export function createNamedBodyObligations(options: Options) {
     room.desired = proof;
     room.cursor += 1;
     const pendingProof = room.attempt?.proof ?? previous;
-    if (pendingProof !== null && !sameProof(pendingProof, proof))
-      room.attempt = null;
-    if (proof !== null) {
-      drive(room);
-      return;
-    }
-    if (room.holders.size === 0) afterLastHolder(room, "immediate");
+    const releaseDeferred =
+      pendingProof !== null && !sameProof(pendingProof, proof)
+        ? abandonMaterialize(room)
+        : undefined;
+    if (proof !== null) drive(room);
+    else if (room.holders.size === 0) afterLastHolder(room, "immediate");
+    releaseDeferred?.();
+    publishRoomProgress(room.key);
   }
 
   async function acquire(
@@ -819,6 +939,7 @@ export function createNamedBodyObligations(options: Options) {
         desired: options.readProof(key),
         displayed: null,
         hold: null,
+        adoptedHold: null,
         ending: null,
         attempt: null,
         pending: null,
@@ -961,6 +1082,18 @@ export function createNamedBodyObligations(options: Options) {
       if (room.holders.size === 0) afterLastHolder(room, "linger");
     },
     binding: () => binding,
+    demandBinding: () => (active && attached && workerAlive ? binding : null),
+    observeProgress(key: string, listener: () => void): () => void {
+      const listeners = progressListeners.get(key) ?? new Set<() => void>();
+      listeners.add(listener);
+      progressListeners.set(key, listeners);
+      bindingListeners.add(listener);
+      return () => {
+        bindingListeners.delete(listener);
+        listeners.delete(listener);
+        if (listeners.size === 0) progressListeners.delete(key);
+      };
+    },
     displayed: (key: string) => rooms.get(key)?.displayed ?? null,
     target(key: string): BodyTarget | null {
       const room = rooms.get(key);
@@ -984,6 +1117,11 @@ export function createNamedBodyObligations(options: Options) {
       }
       return false;
     },
+    retainAdoptedHold(key: string, target: BodyTarget): void {
+      const room = rooms.get(key);
+      if (room !== undefined && usableDisplay(room) === target)
+        room.adoptedHold = target.hold;
+    },
     carryWorkChanged(key: string): void {
       const room = rooms.get(key);
       if (room !== undefined && room.holders.size === 0)
@@ -1004,9 +1142,10 @@ export function createNamedBodyObligations(options: Options) {
       attached = false;
       for (const room of rooms.values()) {
         cancelLinger(room);
-        room.attempt = null;
+        abandonMaterialize(room)?.();
         settleAcquires(room, "unavailable");
       }
+      publishBindingProgress();
     },
     updateProofs(): void {
       for (const room of rooms.values())
@@ -1051,7 +1190,7 @@ export function createNamedBodyObligations(options: Options) {
       let unreflectedOwnership = false;
       for (const room of rooms.values()) {
         cancelLinger(room);
-        room.attempt = null;
+        abandonMaterialize(room);
         room.hold = null;
         room.ending = null;
         room.desired = null;
@@ -1062,6 +1201,7 @@ export function createNamedBodyObligations(options: Options) {
         settleAcquires(room, "unavailable");
         if (room.edits.size > 0) wakeCapture(room);
       }
+      publishBindingProgress();
       return unreflectedOwnership;
     },
     regrant(): void {
@@ -1071,6 +1211,7 @@ export function createNamedBodyObligations(options: Options) {
         advance(room, options.readProof(room.key));
         drive(room);
       }
+      publishBindingProgress();
     },
     discard(
       reason: BindingEnd,
@@ -1085,30 +1226,16 @@ export function createNamedBodyObligations(options: Options) {
       binding = crypto.randomUUID();
       active = false;
       const continuing = reason === "replace";
+      if (!continuing) demandContinuity = {};
       const terminal = reason === "dispose";
+      const releases: (() => void)[] = [];
       for (const room of rooms.values()) {
-        cancelLinger(room);
-        // Handle disposal drops its live replica. The registry may still own
-        // the exact cut references for recovery onto its successor.
-        if (!terminal) {
-          for (const edit of room.edits.values()) edit.releaseCut?.();
-        }
-        room.edits.clear();
-        room.submissions.clear();
-        room.pending = null;
-        room.transferRevision = null;
-        if (!continuing) room.hold = null;
-        room.ending = null;
-        room.attempt = null;
-        room.desired = null;
-        room.cursor += 1;
-        settleAcquires(room, terminal ? "unavailable" : "awaiting-seed");
-        dropDisplay(room);
-        if (terminal || (!continuing && room.holders.size === 0))
-          rooms.delete(room.key);
+        const release = discardRoom(room, { continuing, terminal });
+        if (release !== undefined) releases.push(release);
       }
       fence?.({ previousBinding, nextBinding: binding });
       if (!terminal) publishCut({ kind: "fenced", binding: previousBinding });
+      for (const release of releases) release();
       if (continuing) {
         active = true;
         for (const room of rooms.values()) {
@@ -1117,6 +1244,7 @@ export function createNamedBodyObligations(options: Options) {
         }
       }
       options.onDirtyChange();
+      publishBindingProgress();
     },
   };
 }

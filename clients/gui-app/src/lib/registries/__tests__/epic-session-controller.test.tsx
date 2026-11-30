@@ -61,6 +61,8 @@ import {
   RUNTIME_BRIDGE_PROTOCOL_VERSION,
   isMainToWorkerFrame,
   isWorkerToMainFrame,
+  type RuntimeWorkerCallRequest,
+  type RuntimeWorkerCallResponse,
   type WorkerToMainEvent,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { BridgeMessageEventLike } from "@traycer-clients/shared/replica-runtime/worker/bridge-transports";
@@ -103,7 +105,10 @@ import {
   createProxiedInProcessEpicRuntimeWorker,
 } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicBodyCarryPin,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import type {
@@ -697,11 +702,242 @@ interface BodyMaterializeGateEvidence {
   readonly workerOwesBodyWork?: true;
 }
 
+type BodyLifecycleCallKind =
+  | "body/materialize"
+  | "body/demote"
+  | "body/release";
+
+type BodyMaterializeReply = RuntimeWorkerCallResponse<"body/materialize">;
+
+interface BodyLifecycleGateEvidence {
+  readonly callId: number;
+  readonly kind: BodyLifecycleCallKind;
+  readonly request: unknown;
+  readonly reply?: BodyMaterializeReply;
+}
+
+interface BodyLifecycleGateRule {
+  readonly point: "request" | "reply";
+  readonly kind: BodyLifecycleCallKind;
+  readonly artifactId: string | undefined;
+}
+
+interface BodyLifecycleGate {
+  readonly waitUntilHeld: (index: number) => Promise<BodyLifecycleGateEvidence>;
+  readonly release: (index: number) => void;
+  readonly observedCalls: () => readonly BodyLifecycleGateEvidence[];
+}
+
+function isBodyLifecycleCallKind(
+  value: string,
+): value is BodyLifecycleCallKind {
+  return (
+    value === "body/materialize" ||
+    value === "body/demote" ||
+    value === "body/release"
+  );
+}
+
+function bodyLifecycleArtifactId(request: unknown): string | undefined {
+  if (typeof request !== "object" || request === null) return undefined;
+  const record = request as Record<string, unknown>;
+  const value = record.artifactId ?? record.docKey;
+  return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * Gates physical body grant/release calls by bridge callId. The worker is real:
+ * materialize runs before a gated reply, and an end call is held before the
+ * worker can consume that exact grant.
+ */
+function createBodyLifecycleGate(
+  worker: RuntimeWorkerLike,
+  rules: readonly BodyLifecycleGateRule[],
+): BodyLifecycleGate & { readonly worker: RuntimeWorkerLike } {
+  const observedCalls: BodyLifecycleGateEvidence[] = [];
+  const slots = rules.map(() => {
+    let resolvePromise!: (evidence: BodyLifecycleGateEvidence) => void;
+    const promise = new Promise<BodyLifecycleGateEvidence>((resolve) => {
+      resolvePromise = resolve;
+    });
+    return {
+      promise,
+      resolve: resolvePromise,
+      matched: false,
+      evidence: null as BodyLifecycleGateEvidence | null,
+      deliver: null as (() => void) | null,
+    };
+  });
+  const replyByCallId = new Map<
+    number,
+    { readonly index: number; readonly evidence: BodyLifecycleGateEvidence }
+  >();
+  const listenerWrappers = new Map<
+    (event: BridgeMessageEventLike) => void,
+    (event: BridgeMessageEventLike) => void
+  >();
+
+  function findNextSlot(
+    point: BodyLifecycleGateRule["point"],
+    kind: BodyLifecycleCallKind,
+    request: unknown,
+  ): number | null {
+    const artifactId = bodyLifecycleArtifactId(request);
+    for (let index = 0; index < rules.length; index += 1) {
+      const rule = rules.at(index);
+      const slot = slots.at(index);
+      assertTestFixture(rule, "expected a body lifecycle gate rule");
+      assertTestFixture(slot, "expected a body lifecycle gate slot");
+      if (
+        !slot.matched &&
+        rule.point === point &&
+        rule.kind === kind &&
+        (rule.artifactId === undefined || rule.artifactId === artifactId)
+      ) {
+        slot.matched = true;
+        return index;
+      }
+    }
+    return null;
+  }
+
+  function hold(
+    index: number,
+    evidence: BodyLifecycleGateEvidence,
+    deliver: () => void,
+  ): void {
+    const slot = slots.at(index);
+    assertTestFixture(slot, "unknown body lifecycle gate slot");
+    slot.evidence = evidence;
+    slot.deliver = deliver;
+    slot.resolve(evidence);
+  }
+
+  const gatedWorker: RuntimeWorkerLike = {
+    postMessage(message, transfer) {
+      if (isMainToWorkerFrame(message) && message.frame === "call") {
+        const { call, callId } = message;
+        if (isBodyLifecycleCallKind(call.kind)) {
+          const evidence: BodyLifecycleGateEvidence = {
+            callId,
+            kind: call.kind,
+            request: call.request,
+          };
+          const artifactId = bodyLifecycleArtifactId(call.request);
+          if (
+            rules.some(
+              (rule) =>
+                rule.kind === call.kind &&
+                (rule.artifactId === undefined ||
+                  rule.artifactId === artifactId),
+            )
+          ) {
+            observedCalls.push(evidence);
+          }
+          const requestIndex = findNextSlot("request", call.kind, call.request);
+          if (requestIndex !== null) {
+            hold(requestIndex, evidence, () =>
+              worker.postMessage(message, transfer),
+            );
+            return;
+          }
+          const replyIndex = findNextSlot("reply", call.kind, call.request);
+          if (replyIndex !== null) {
+            replyByCallId.set(callId, { index: replyIndex, evidence });
+          }
+        }
+      }
+      worker.postMessage(message, transfer);
+    },
+    addEventListener(_type, listener) {
+      const wrapped = (event: BridgeMessageEventLike): void => {
+        const frame = event.data;
+        if (isWorkerToMainFrame(frame) && frame.frame === "result") {
+          const pending = replyByCallId.get(frame.callId);
+          if (pending !== undefined) {
+            replyByCallId.delete(frame.callId);
+            const reply =
+              frame.result.outcome === "ok"
+                ? CALL_RESPONSE_PARSERS["body/materialize"](frame.result.value)
+                : null;
+            hold(
+              pending.index,
+              { ...pending.evidence, ...(reply === null ? {} : { reply }) },
+              () => listener(event),
+            );
+            return;
+          }
+        }
+        listener(event);
+      };
+      listenerWrappers.set(listener, wrapped);
+      worker.addEventListener("message", wrapped);
+    },
+    removeEventListener(_type, listener) {
+      const wrapped = listenerWrappers.get(listener);
+      if (wrapped === undefined) return;
+      listenerWrappers.delete(listener);
+      worker.removeEventListener("message", wrapped);
+    },
+    terminate: () => worker.terminate(),
+    onWorkerFault: (listener) => worker.onWorkerFault(listener),
+  };
+
+  return {
+    worker: gatedWorker,
+    waitUntilHeld: (index) => {
+      const slot = slots.at(index);
+      assertTestFixture(slot, "unknown body lifecycle gate slot");
+      return slot.promise;
+    },
+    release: (index) => {
+      const slot = slots.at(index);
+      if (slot === undefined || slot.evidence === null) {
+        throw new Error("body lifecycle call is not held");
+      }
+      const deliver = slot.deliver;
+      if (deliver === null) {
+        throw new Error("body lifecycle call release is unavailable");
+      }
+      slot.evidence = null;
+      slot.deliver = null;
+      deliver();
+    },
+    observedCalls: () => [...observedCalls],
+  };
+}
+
+function gateNextRuntimeWorkerBodyLifecycle(
+  spy: PoolTaskTransportSpy,
+  rules: readonly BodyLifecycleGateRule[],
+): Promise<BodyLifecycleGate> {
+  const constructWorker = getEpicRuntimeWorkerFactoryOverride();
+  assertTestFixture(
+    constructWorker,
+    "expected the current runtime worker factory",
+  );
+  const priorWorkerCount = spy.workers.length;
+  const gated = Promise.withResolvers<BodyLifecycleGate>();
+  __setEpicRuntimeWorkerFactoryForTests(() => {
+    const worker = constructWorker();
+    if (spy.workers.length === priorWorkerCount + 1) {
+      const gate = createBodyLifecycleGate(worker, rules);
+      gated.resolve(gate);
+      return gate.worker;
+    }
+    return worker;
+  });
+  return gated.promise;
+}
+
 interface BodyCarryAdmissionGate {
   readonly waitUntilHeld: (
     index: number,
   ) => Promise<BodyCarryAdmissionGateEvidence>;
   readonly release: (index: number) => void;
+  readonly heldEvidence: (
+    index: number,
+  ) => BodyCarryAdmissionGateEvidence | null;
   readonly observedRequests: () => readonly BodyCarryAdmissionGateEvidence[];
   readonly observedMaterializeReplies: () => readonly BodyMaterializeGateEvidence[];
 }
@@ -954,6 +1190,7 @@ function createBodyCarryAdmissionGateSequence(
       slot.deliver = null;
       deliver();
     },
+    heldEvidence: (index) => slots.at(index)?.evidence ?? null,
     observedRequests: () => [...observedRequests],
     observedMaterializeReplies: () => [...observedMaterializeReplies],
   };
@@ -1010,6 +1247,108 @@ function gateNextRuntimeWorkerBodyCarryAdmissionSequence(
     return worker;
   });
   return gated.promise;
+}
+
+interface HeldOrdinaryBodyUpdateCall {
+  readonly request: RuntimeWorkerCallRequest<"body/update">;
+  release(): void;
+}
+
+interface OrdinaryBodyUpdateCallGate {
+  readonly held: Promise<HeldOrdinaryBodyUpdateCall>;
+  readonly response: Promise<{
+    readonly value: RuntimeWorkerCallResponse<"body/update">;
+    deliver(): void;
+  }>;
+  hasHeldRequest(): boolean;
+  hasObservedResponse(): boolean;
+}
+
+/** Hold one real ordinary body/update at the bridge, then observe its real reply. */
+function gateNextOrdinaryBodyUpdateCall(
+  worker: RuntimeWorkerLike,
+): OrdinaryBodyUpdateCallGate {
+  const held = Promise.withResolvers<HeldOrdinaryBodyUpdateCall>();
+  const response =
+    Promise.withResolvers<Awaited<OrdinaryBodyUpdateCallGate["response"]>>();
+  const originalPostMessage = worker.postMessage.bind(worker);
+  const listenerWrappers = new Map<
+    (event: BridgeMessageEventLike) => void,
+    (event: BridgeMessageEventLike) => void
+  >();
+  const originalAddEventListener = worker.addEventListener.bind(worker);
+  const originalRemoveEventListener = worker.removeEventListener.bind(worker);
+  let callId: number | null = null;
+  let requestHeld = false;
+  let responseObserved = false;
+
+  worker.postMessage = (message, transfer) => {
+    if (
+      !requestHeld &&
+      isMainToWorkerFrame(message) &&
+      message.frame === "call" &&
+      message.call.kind === "body/update" &&
+      message.call.request.completion === undefined
+    ) {
+      requestHeld = true;
+      callId = message.callId;
+      held.resolve({
+        request: message.call.request,
+        release: () => originalPostMessage(message, transfer),
+      });
+      return;
+    }
+    originalPostMessage(message, transfer);
+  };
+  worker.addEventListener = (type, listener) => {
+    const wrapped = (event: BridgeMessageEventLike): void => {
+      const frame = event.data;
+      if (
+        callId !== null &&
+        isWorkerToMainFrame(frame) &&
+        frame.frame === "result" &&
+        frame.callId === callId
+      ) {
+        callId = null;
+        responseObserved = true;
+        if (frame.result.outcome !== "ok") {
+          response.reject(
+            new Error(
+              `ordinary body/update call failed: ${frame.result.outcome}`,
+            ),
+          );
+          return;
+        }
+        let delivered = false;
+        const value = CALL_RESPONSE_PARSERS["body/update"](frame.result.value);
+        assertTestFixture(value, "expected an ordinary body/update result");
+        response.resolve({
+          value,
+          deliver: () => {
+            if (delivered) return;
+            delivered = true;
+            listener(event);
+          },
+        });
+        return;
+      }
+      listener(event);
+    };
+    listenerWrappers.set(listener, wrapped);
+    originalAddEventListener(type, wrapped);
+  };
+  worker.removeEventListener = (type, listener) => {
+    const wrapped = listenerWrappers.get(listener);
+    if (wrapped === undefined) return;
+    listenerWrappers.delete(listener);
+    originalRemoveEventListener(type, wrapped);
+  };
+  return {
+    held: held.promise,
+    response: response.promise,
+    hasHeldRequest: () => requestHeld,
+    hasObservedResponse: () => responseObserved,
+  };
 }
 
 function createAdoptionPrepareReplyGate(
@@ -1110,15 +1449,24 @@ interface DirtyComputerBodyRigOptions {
   readonly sourceClientId: number;
   readonly sourceEdit?: string | null;
   readonly sourceTextRuns?: readonly string[];
+  readonly additionalArtifacts?: readonly {
+    readonly artifactId: string;
+    readonly kind: "spec" | "ticket";
+    readonly title: string;
+  }[];
+  readonly mountedSourceHold?: boolean;
+  readonly wrapSourceWorker?: (worker: RuntimeWorkerLike) => RuntimeWorkerLike;
 }
 
 interface DirtyComputerBodyRig {
   readonly epicId: string;
   readonly artifactId: string;
+  readonly additionalArtifacts: DirtyComputerBodyRigOptions["additionalArtifacts"];
   readonly registry: OpenEpicSessionRegistry;
   readonly spy: PoolTaskTransportSpy;
   readonly sourceHandle: OpenEpicStoreHandle;
   readonly sourceLane: CapturedPoolBodyLane;
+  readonly releaseSourceBody?: () => void;
 }
 
 interface CleanMountedComputerBodyRig extends DirtyComputerBodyRig {
@@ -1212,6 +1560,7 @@ async function openCleanMountedComputerBodyRig(
   return {
     epicId,
     artifactId,
+    additionalArtifacts: options.additionalArtifacts,
     registry,
     spy,
     sourceHandle,
@@ -1231,6 +1580,19 @@ async function openDirtyComputerBodyRig(
   const controller = getEpicSessionController();
   const registry = __getOpenEpicRegistryForTests();
   const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+  if (options.wrapSourceWorker !== undefined) {
+    const constructWorker = getEpicRuntimeWorkerFactoryOverride();
+    assertTestFixture(
+      constructWorker,
+      "expected the source runtime worker factory",
+    );
+    __setEpicRuntimeWorkerFactoryForTests(() => {
+      const worker = constructWorker();
+      return spy.workers.length === 1
+        ? (options.wrapSourceWorker?.(worker) ?? worker)
+        : worker;
+    });
+  }
   setTestEffectiveHost("host-a", true);
   openTestEpicTab(tabId, epicId, "Body carry race task");
   controller.attachSurface(epicId, tabId);
@@ -1248,20 +1610,33 @@ async function openDirtyComputerBodyRig(
         artifactId,
         artifactKind: undefined,
         includeParent: undefined,
+        additionalArtifacts: options.additionalArtifacts,
       }),
     );
   });
   await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
   const sourceHandle = registry.peek(epicId);
   assertTestFixture(sourceHandle, "expected the outgoing computer handle");
+  expect(sourceHandle.hostId).toBe("host-a");
   const releaseBody = sourceHandle.store
     .getState()
     .acquireArtifactBodyLease(artifactId);
-  const unmountBody = sourceHandle.observeMountedBody?.(artifactId);
-  assertTestFixture(unmountBody, "expected the outgoing mounted body");
-  onTestFinished(() => {
-    unmountBody();
+  let sourceBodyReleased = false;
+  const releaseSourceBody = (): void => {
+    if (sourceBodyReleased) return;
+    sourceBodyReleased = true;
     releaseBody();
+  };
+  const unmountBody =
+    options.mountedSourceHold === false
+      ? undefined
+      : sourceHandle.observeMountedBody?.(artifactId);
+  if (options.mountedSourceHold !== false) {
+    assertTestFixture(unmountBody, "expected the outgoing mounted body");
+  }
+  onTestFinished(() => {
+    unmountBody?.();
+    releaseSourceBody();
   });
   await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(1));
   const sourceLane = sourceSession.bodyLanes.at(0);
@@ -1310,10 +1685,12 @@ async function openDirtyComputerBodyRig(
   return {
     epicId,
     artifactId,
+    additionalArtifacts: options.additionalArtifacts,
     registry,
     spy,
     sourceHandle,
     sourceLane,
+    releaseSourceBody,
   };
 }
 
@@ -1338,10 +1715,16 @@ interface PoolCarrySuccessorRig {
   readonly firstLane: CapturedPoolBodyLane;
 }
 
-async function openPoolCarrySuccessor(
+interface PoolCarrySuccessorTaskRig {
+  readonly session: CapturedPoolTaskSession;
+  readonly handle: OpenEpicStoreHandle;
+  readonly worker: InProcessEpicRuntimeWorker;
+}
+
+async function openPoolCarrySuccessorTask(
   rig: DirtyComputerBodyRig,
   authorityEpoch: string,
-): Promise<PoolCarrySuccessorRig> {
+): Promise<PoolCarrySuccessorTaskRig> {
   setTestEffectiveHost(POOL_HOST_ID, true);
   await waitFor(() => expect(rig.spy.sessions).toHaveLength(2));
   const session = rig.spy.sessions.at(1);
@@ -1357,6 +1740,7 @@ async function openPoolCarrySuccessor(
         artifactId: rig.artifactId,
         artifactKind: undefined,
         includeParent: undefined,
+        additionalArtifacts: rig.additionalArtifacts,
       }),
     );
   });
@@ -1367,11 +1751,67 @@ async function openPoolCarrySuccessor(
   });
   const handle = rig.registry.peek(rig.epicId);
   assertTestFixture(handle, "expected the pool successor handle");
-  await waitFor(() => expect(session.bodyLanes.length).toBeGreaterThan(0));
-  const firstLane = session.bodyLanes.at(0);
-  assertTestFixture(firstLane, "expected the first successor body lane");
+  expect(handle.hostId).toBe(POOL_HOST_ID);
   const worker = rig.spy.workers.at(1);
   assertTestFixture(worker, "expected the successor runtime worker");
+  return { session, handle, worker };
+}
+
+async function openPoolCarrySuccessor(
+  rig: DirtyComputerBodyRig,
+  authorityEpoch: string,
+): Promise<PoolCarrySuccessorRig> {
+  return openPoolCarrySuccessorWithDemand(
+    rig,
+    authorityEpoch,
+    false,
+    undefined,
+  );
+}
+
+async function openPoolCarrySuccessorWithDemand(
+  rig: DirtyComputerBodyRig,
+  authorityEpoch: string,
+  ensureBodyDemand: boolean,
+  diagnosticEvent: string | undefined,
+): Promise<PoolCarrySuccessorRig> {
+  const { session, handle, worker } = await openPoolCarrySuccessorTask(
+    rig,
+    authorityEpoch,
+  );
+  if (ensureBodyDemand) {
+    const releaseBody = handle.store
+      .getState()
+      .acquireArtifactBodyLease(rig.artifactId);
+    onTestFinished(releaseBody);
+  }
+  await waitFor(() => {
+    const lane = session.bodyLanes.find(
+      (candidate) =>
+        candidate.artifactId === rig.artifactId &&
+        candidate.authorityEpoch === authorityEpoch &&
+        !candidate.closed,
+    );
+    if (lane === undefined) {
+      throw new Error(
+        diagnosticEvent === undefined
+          ? "expected the first successor body lane"
+          : `[progress witness] ${diagnosticEvent} invariant=current eligible successor has no exact live body lane`,
+      );
+    }
+  });
+  const firstLane = session.bodyLanes.find(
+    (candidate) =>
+      candidate.artifactId === rig.artifactId &&
+      candidate.authorityEpoch === authorityEpoch &&
+      !candidate.closed,
+  );
+  assertTestFixture(
+    firstLane,
+    diagnosticEvent === undefined
+      ? "expected the first successor body lane"
+      : `[progress witness] ${diagnosticEvent} invariant=exact live successor body lane absent`,
+  );
   return { session, handle, worker, firstLane };
 }
 
@@ -1573,6 +2013,11 @@ interface PoolStateSnapshotWithArtifactOptions {
   readonly artifactKind: "spec" | "ticket" | undefined;
   readonly includeParent: boolean | undefined;
   readonly parentCreatedAt?: number;
+  readonly additionalArtifacts?: readonly {
+    readonly artifactId: string;
+    readonly kind: "spec" | "ticket";
+    readonly title: string;
+  }[];
 }
 
 function poolStateSnapshotWithArtifact(
@@ -1608,6 +2053,34 @@ function poolStateSnapshotWithArtifact(
           parentId: null,
           revision: 1,
         };
+  const additionalArtifactRecords = (options.additionalArtifacts ?? []).map(
+    (artifact) =>
+      artifact.kind === "ticket"
+        ? {
+            kind: "ticket",
+            id: artifact.artifactId,
+            folderName: artifact.artifactId + "-folder",
+            title: artifact.title,
+            assignee: "",
+            status: 0,
+            createdAt: 1000,
+            updatedAt: 1000,
+            createdManually: true,
+            parentId: null,
+            revision: 1,
+          }
+        : {
+            kind: "spec",
+            id: artifact.artifactId,
+            folderName: artifact.artifactId + "-folder",
+            title: artifact.title,
+            createdAt: 1000,
+            updatedAt: 1000,
+            createdManually: true,
+            parentId: null,
+            revision: 1,
+          },
+  );
   const frame = epicStateSubscribeServerFrameSchemaV11.parse({
     kind: "snapshot",
     hasBinaryPayload: false,
@@ -1619,6 +2092,7 @@ function poolStateSnapshotWithArtifact(
     artifactRecords: includeParent
       ? [
           artifactRecord,
+          ...additionalArtifactRecords,
           {
             kind: "spec",
             id: "synthetic-parent",
@@ -1631,7 +2105,7 @@ function poolStateSnapshotWithArtifact(
             revision: 1,
           },
         ]
-      : [artifactRecord],
+      : [artifactRecord, ...additionalArtifactRecords],
     deletedArtifacts: [],
     roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
@@ -1765,6 +2239,87 @@ function appendArtifactParagraph(fragment: Y.XmlFragment, text: string): void {
   const paragraph = new Y.XmlElement("paragraph");
   paragraph.insert(0, [new Y.XmlText(text)]);
   fragment.insert(fragment.length, [paragraph]);
+}
+
+type Run3WitnessEvent =
+  | "proof withdrawal"
+  | "lease release"
+  | "supersession"
+  | "refused capture"
+  | "stale ACK"
+  | "target-ready";
+
+interface Run3WitnessSchedule {
+  readonly seed: number;
+  readonly label: string;
+  readonly beforeSupersession: readonly (
+    | "proof withdrawal"
+    | "lease release"
+  )[];
+  readonly afterSupersession: readonly (
+    | "refused capture"
+    | "stale ACK"
+    | "target-ready"
+  )[];
+  readonly events: readonly Run3WitnessEvent[];
+}
+
+type Run3AfterSupersessionEvent =
+  Run3WitnessSchedule["afterSupersession"][number];
+
+const RUN3_AFTER_SUPERSESSION_PROGRESS_EVENT: Record<
+  Run3AfterSupersessionEvent,
+  string
+> = {
+  "refused capture": "superseded pool grant refused",
+  "stale ACK": "stale source ACK",
+  "target-ready": "first returned computer frame delivered",
+};
+
+interface FirstComputerFrameResult {
+  readonly firstComputerUpdate: CapturedPoolBodyLane["updates"][number];
+  readonly firstComputerCoverage: string;
+}
+
+function permutations<T>(values: readonly T[]): T[][] {
+  if (values.length <= 1) return [[...values]];
+  return values.flatMap((value, index) =>
+    permutations([...values.slice(0, index), ...values.slice(index + 1)]).map(
+      (tail) => [value, ...tail],
+    ),
+  );
+}
+
+function generateRun3WitnessSchedules(): Run3WitnessSchedule[] {
+  const beforeOrders = permutations([
+    "proof withdrawal",
+    "lease release",
+  ] as const);
+  const afterOrders = permutations([
+    "refused capture",
+    "stale ACK",
+    "target-ready",
+  ] as const);
+  const schedules: Run3WitnessSchedule[] = [];
+  let seed = 4425;
+  for (const beforeSupersession of beforeOrders) {
+    for (const afterSupersession of afterOrders) {
+      const events = [
+        ...beforeSupersession,
+        "supersession" as const,
+        ...afterSupersession,
+      ];
+      schedules.push({
+        seed,
+        label: `seed-${seed}-${events.join("-").replaceAll(" ", "-")}`,
+        beforeSupersession,
+        afterSupersession,
+        events,
+      });
+      seed += 1;
+    }
+  }
+  return schedules;
 }
 
 function appendArtifactHeading(fragment: Y.XmlFragment, text: string): void {
@@ -8372,6 +8927,203 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(successor.firstLane.updates).toEqual([authorizedWrite]);
   });
 
+  it("starts a restored unrelated ticket before an older writer drain completes", async () => {
+    const writerArtifactId = "spec-transition-writer-room";
+    const restoredTicketId = "ticket-restored-unrelated-r2";
+    const rig = await openDirtyComputerBodyRig({
+      epicId: "epic-transition-unrelated-ticket-gate",
+      tabId: "tab-transition-unrelated-ticket-gate",
+      artifactId: "spec-transition-held-room-a",
+      sourceEpoch: "transition-writer-source-epoch",
+      sourceGuid: "transition-writer-source-guid",
+      sourceClientId: 921,
+      additionalArtifacts: [
+        {
+          artifactId: writerArtifactId,
+          kind: "spec",
+          title: "Older outgoing writer room",
+        },
+        {
+          artifactId: restoredTicketId,
+          kind: "ticket",
+          title: "Restored inactive R2",
+        },
+      ],
+    });
+
+    const writerLease = rig.sourceHandle.store
+      .getState()
+      .acquireArtifactBodyLease(writerArtifactId);
+    onTestFinished(writerLease);
+    const sourceSession = rig.spy.sessions.at(0);
+    assertPoolTaskLanes(sourceSession, "expected the outgoing source lanes");
+    await waitFor(() =>
+      expect(
+        sourceSession.bodyLanes.some(
+          (lane) => lane.artifactId === writerArtifactId,
+        ),
+      ).toBe(true),
+    );
+    const writerLane = sourceSession.bodyLanes.find(
+      (lane) => lane.artifactId === writerArtifactId,
+    );
+    assertTestFixture(writerLane, "expected the older writer's body lane");
+    const writerSeed = paragraphBodyDoc(
+      writerArtifactId,
+      "clean writer room",
+      922,
+    );
+    onTestFinished(() => writerSeed.destroy());
+    deliverArtifactDoc(
+      writerLane,
+      "transition-writer-source-epoch",
+      "transition-writer-room-guid",
+      writerSeed,
+    );
+    const sourceWorker = rig.spy.workers.at(0);
+    assertTestFixture(sourceWorker, "expected the outgoing runtime worker");
+    await act(async () => {
+      await sourceWorker.flush();
+    });
+
+    const releaseWriterRegistration = rig.sourceHandle.registerBodyWriter?.(
+      writerArtifactId,
+      () => {},
+    );
+    assertTestFixture(
+      releaseWriterRegistration,
+      "expected a registered outgoing writer drain",
+    );
+    let writerRegistered = true;
+    const releaseWriterDrain = (): void => {
+      if (!writerRegistered) return;
+      writerRegistered = false;
+      releaseWriterRegistration();
+    };
+    onTestFinished(releaseWriterDrain);
+
+    const lifecycleGatePromise = gateNextRuntimeWorkerBodyLifecycle(rig.spy, [
+      {
+        point: "reply",
+        kind: "body/materialize",
+        artifactId: restoredTicketId,
+      },
+    ]);
+    // The normal helper waits for any successor body lane. The outgoing writer
+    // drain intentionally blocks that lane, so keep its promise pending while
+    // observing the real replacement handle and selecting R2.
+    const successorPromise = openPoolCarrySuccessor(
+      rig,
+      "transition-writer-successor-epoch",
+    );
+    await waitFor(() => {
+      const current = rig.registry.peek(rig.epicId);
+      expect(current).not.toBeNull();
+      expect(current).not.toBe(rig.sourceHandle);
+    });
+    const handle = rig.registry.peek(rig.epicId);
+    assertTestFixture(handle, "expected the pool successor handle");
+    const session = rig.spy.sessions.at(1);
+    assertPoolTaskLanes(session, "expected the pool successor task lanes");
+    const worker = rig.spy.workers.at(1);
+    assertTestFixture(worker, "expected the successor runtime worker");
+    assertHeldBodyAtTakeover(rig);
+    const lifecycleGate = await lifecycleGatePromise;
+
+    const unmountRestoredTicket = handle.observeMountedBody?.(restoredTicketId);
+    assertTestFixture(
+      unmountRestoredTicket,
+      "expected the restored R2 view mount",
+    );
+    onTestFinished(unmountRestoredTicket);
+    const releaseRestoredTicket = handle.store
+      .getState()
+      .acquireArtifactBodyLease(restoredTicketId);
+    onTestFinished(releaseRestoredTicket);
+
+    await waitFor(
+      () => {
+        expect(
+          session.bodyLanes.some(
+            (lane) => lane.artifactId === restoredTicketId,
+          ),
+        ).toBe(true);
+        expect(
+          lifecycleGate
+            .observedCalls()
+            .filter(
+              (call) =>
+                call.kind === "body/materialize" &&
+                bodyLifecycleArtifactId(call.request) === restoredTicketId,
+            ),
+        ).toHaveLength(1);
+      },
+      { timeout: 500 },
+    ).then(
+      () => undefined,
+      () => undefined,
+    );
+    const subscribedBeforeWriterRelease = session.bodyLanes.some(
+      (lane) => lane.artifactId === restoredTicketId,
+    );
+    const materializedBeforeWriterRelease = lifecycleGate
+      .observedCalls()
+      .some(
+        (call) =>
+          call.kind === "body/materialize" &&
+          bodyLifecycleArtifactId(call.request) === restoredTicketId,
+      );
+
+    // This is the only event that ends the unrelated outgoing writer drain.
+    releaseWriterDrain();
+    const materializeCall = await lifecycleGate.waitUntilHeld(0);
+    expect(materializeCall.kind).toBe("body/materialize");
+    expect(materializeCall.request).toMatchObject({
+      artifactId: restoredTicketId,
+    });
+    expect(
+      session.bodyLanes.some((lane) => lane.artifactId === restoredTicketId),
+    ).toBe(true);
+    const successor = await successorPromise;
+    expect(successor.handle).toBe(handle);
+    const restoredLane = session.bodyLanes.find(
+      (lane) => lane.artifactId === restoredTicketId,
+    );
+    assertTestFixture(restoredLane, "expected the subscribed restored R2 lane");
+    const restoredSeed = paragraphBodyDoc(
+      restoredTicketId,
+      "clean restored R2",
+      923,
+    );
+    onTestFinished(() => restoredSeed.destroy());
+    deliverArtifactDoc(
+      restoredLane,
+      "transition-writer-successor-epoch",
+      "transition-restored-r2-guid",
+      restoredSeed,
+    );
+    await worker.flush();
+    lifecycleGate.release(0);
+    await worker.flush();
+    await waitFor(() => {
+      const state = handle.store.getState();
+      expect(state.artifactRooms.docGuidByArtifactId?.[restoredTicketId]).toBe(
+        "transition-restored-r2-guid",
+      );
+      expect(state.getArtifactBodyAvailability(restoredTicketId)).toBe("ready");
+    });
+
+    // On 9c85 the unrelated capture barrier prevents this until the line above
+    // releases the writer; keep the post-release proof so the failure is local.
+    expect({
+      subscribedBeforeWriterRelease,
+      materializedBeforeWriterRelease,
+    }).toEqual({
+      subscribedBeforeWriterRelease: true,
+      materializedBeforeWriterRelease: true,
+    });
+  });
+
   it("keeps a malformed same-GUID seed unchanged when a held carry cannot be staged", async () => {
     const rig = await openDirtyComputerBodyRig({
       epicId: "epic-carry-malformed-held-heading",
@@ -9535,6 +10287,2167 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
   it("replays a held normal G2 carry request on same-GUID reset before the current ACK", async () =>
     verifyPoolCarryTargetGuidReset(true));
+
+  it.each(generateRun3WitnessSchedules())(
+    "keeps an independent progress witness through Run 3 event order $label",
+    async ({
+      seed: scheduleSeed,
+      beforeSupersession,
+      afterSupersession,
+      events,
+    }) => {
+      expect(events).toHaveLength(6);
+      expect(new Set(events).size).toBe(6);
+      const seed = `run3-computer-pool-computer-${scheduleSeed}`;
+      const rig = await openDirtyComputerBodyRig({
+        epicId: `epic-progress-witness-${seed}`,
+        tabId: `tab-progress-witness-${seed}`,
+        artifactId: "spec-progress-witness-run3",
+        sourceEpoch: "progress-witness-source-epoch",
+        sourceGuid: "progress-witness-source-guid",
+        sourceClientId: 911,
+        sourceEdit: null,
+      });
+      const registry = rig.registry;
+      const sourceSession = rig.spy.sessions.at(0);
+      assertPoolTaskLanes(sourceSession, "expected the original source lanes");
+      const sourceFragment = rig.sourceHandle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(sourceFragment, "expected the source editor document");
+      const sourceDoc = sourceFragment.doc;
+      assertTestFixture(sourceDoc, "expected the source editor Y.Doc");
+      const publishedBase = Y.encodeStateAsUpdate(sourceDoc);
+      const oracleDoc = new Y.Doc();
+      onTestFinished(() => oracleDoc.destroy());
+      Y.applyUpdate(oracleDoc, Y.encodeStateAsUpdate(sourceDoc));
+      const owed = new Map<
+        string,
+        { update: Uint8Array; coverage: Uint8Array }
+      >();
+      let firstWordCoverage: string | null = null;
+      const cutPins: Array<{
+        readonly controller: AbortController;
+        readonly pin: OpenEpicBodyCarryPin;
+      }> = [];
+      let latestSourceCut: {
+        readonly sourceDocGuid: string;
+        readonly baseUpdate: Uint8Array;
+        readonly localUpdate: Uint8Array;
+        readonly includedLocalSequence: number;
+        readonly cutId: string;
+        readonly binding: string;
+      } | null = null;
+      const event = (name: string): string => `seed=${seed} event=${name}`;
+      const recordPublicEdit = (name: string): void => {
+        // This next public edit advances beyond the last immutable production
+        // cut. Keep its edit bytes in the independent ledger until the next
+        // worker cut is captured; do not mistake a stale cut for new coverage.
+        latestSourceCut = null;
+        const before = Y.encodeStateVector(sourceDoc);
+        appendArtifactParagraph(sourceFragment, name);
+        const bytes = Y.encodeStateAsUpdate(sourceDoc, before);
+        owed.set(name, {
+          update: bytes,
+          coverage: Y.encodeStateVector(sourceDoc),
+        });
+        Y.applyUpdate(oracleDoc, bytes);
+        if (name === "run3 word one") {
+          firstWordCoverage = encodeDocStateVectorBase64(sourceDoc);
+        }
+        expect(
+          artifactParagraphTexts(
+            oracleDoc.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+          ),
+        ).toContain(name);
+      };
+      const pinCurrentPublicCut = async (at: string): Promise<void> => {
+        const controller = new AbortController();
+        const pin = rig.sourceHandle.pinBodyCarry?.(controller.signal, {
+          artifactId: rig.artifactId,
+        });
+        assertTestFixture(
+          pin,
+          `[progress witness] ${event(at)} invariant=production source cut pin unavailable`,
+        );
+        cutPins.push({ controller, pin });
+        onTestFinished(() => controller.abort());
+        let manifest: Awaited<typeof pin.manifest>;
+        try {
+          manifest = await pin.manifest;
+        } catch (cause) {
+          throw new Error(
+            `[progress witness] ${event(at)} invariant=production source cut capture failed`,
+            { cause },
+          );
+        }
+        const cut = manifest.bodies.find(
+          (body) => body.artifactId === rig.artifactId,
+        );
+        if (
+          !manifest.complete ||
+          cut === undefined ||
+          cut.cutId === undefined ||
+          cut.source.sourceDocGuid !== "progress-witness-source-guid" ||
+          !pin.isBindingCurrent() ||
+          !pin.isCurrent() ||
+          rig.sourceHandle.getBodyWriteBinding?.() !== pin.binding
+        ) {
+          throw new Error(
+            `[progress witness] ${event(at)} invariant=production cut is not current, complete, and bound to the source editor`,
+          );
+        }
+        const cutPeer = new Y.Doc();
+        Y.applyUpdate(cutPeer, cut.source.baseUpdate);
+        Y.applyUpdate(cutPeer, cut.source.localUpdate);
+        const cutBody = cutPeer.getXmlFragment(
+          artifactBodyFragmentName(rig.artifactId),
+        );
+        const cutJson = JSON.stringify(cutBody.toJSON());
+        const oracleJson = JSON.stringify(
+          oracleDoc
+            .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
+            .toJSON(),
+        );
+        cutPeer.destroy();
+        if (cutJson !== oracleJson || cut.source.includedLocalSequence < 1) {
+          throw new Error(
+            `[progress witness] ${event(at)} invariant=production cut basis plus ordered local update does not reconstruct the independent authored oracle (cut=${cutJson}; oracle=${oracleJson}; sequence=${cut.source.includedLocalSequence})`,
+          );
+        }
+        latestSourceCut = {
+          ...cut.source,
+          cutId: cut.cutId,
+          binding: pin.binding,
+        };
+      };
+      const assertPinnedSourceCut = (at: string): void => {
+        const cut = latestSourceCut;
+        if (cut === null) {
+          throw new Error(
+            `[progress witness] ${event(at)} invariant=no production source cut retains the authored basis and local update`,
+          );
+        }
+        const recovered = new Y.Doc();
+        Y.applyUpdate(recovered, cut.baseUpdate);
+        Y.applyUpdate(recovered, cut.localUpdate);
+        const recoveredJson = JSON.stringify(
+          recovered
+            .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
+            .toJSON(),
+        );
+        recovered.destroy();
+        const oracleJson = JSON.stringify(
+          oracleDoc
+            .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
+            .toJSON(),
+        );
+        if (recoveredJson !== oracleJson) {
+          throw new Error(
+            `[progress witness] ${event(at)} invariant=pinned source basis plus exact local update no longer reconstructs every outstanding edit`,
+          );
+        }
+      };
+      const assertCurrentDestinationTarget = (
+        current: OpenEpicStoreHandle,
+        docGuid: string,
+        at: string,
+      ): void => {
+        const target = current.getBodyTarget?.(rig.artifactId);
+        if (
+          target === null ||
+          target === undefined ||
+          target.docGuid !== docGuid ||
+          target.attachment.length === 0 ||
+          current !== registry.peek(rig.epicId)
+        ) {
+          throw new Error(
+            `[progress witness] ${event(at)} invariant=current host has no exact body target attachment for ${docGuid}`,
+          );
+        }
+      };
+      const assertCurrentDemand = (
+        at: string,
+        current: OpenEpicStoreHandle,
+        session: CapturedPoolTaskSession,
+        expectedEpoch: string,
+      ): void => {
+        const detail = event(at);
+        const activeLane = session.bodyLanes.find(
+          (lane) =>
+            lane.artifactId === rig.artifactId &&
+            lane.authorityEpoch === expectedEpoch &&
+            !lane.closed,
+        );
+        if (
+          registry.peek(rig.epicId) !== current ||
+          activeLane === undefined ||
+          !session.bodyLanes.includes(activeLane) ||
+          typeof activeLane.callbacks.onDoc !== "function" ||
+          typeof activeLane.callbacks.onDocAck !== "function"
+        ) {
+          throw new Error(
+            `[progress witness] ${detail} invariant=current eligible handle has no live body demand or target-specific wake-up for epoch ${expectedEpoch} before reading body state`,
+          );
+        }
+      };
+      const registeredCustodyOwners = (
+        at: string,
+        current: OpenEpicStoreHandle,
+      ): Map<OpenEpicStoreHandle, string> => {
+        const detail = event(at);
+        const heldBody = registry.heldArtifactBody(rig.epicId, rig.artifactId);
+        const carriedSources = registry.bodyCarrySources(rig.epicId);
+        if (
+          current !== rig.sourceHandle &&
+          !carriedSources.includes(rig.sourceHandle) &&
+          heldBody?.source !== rig.sourceHandle
+        ) {
+          throw new Error(
+            `[progress witness] ${detail} invariant=original source cut owner was released before attributable destination coverage`,
+          );
+        }
+        const custodyOwners = new Map<OpenEpicStoreHandle, string>([
+          [current, "current handle"],
+          ...carriedSources.map(
+            (owner, index) =>
+              [owner, `registered carry source ${index}`] as const,
+          ),
+          ...(heldBody === null
+            ? []
+            : [[heldBody.source, "registered held body source"] as const]),
+        ]);
+        if (custodyOwners.size === 0) {
+          throw new Error(
+            `[progress witness] ${detail} invariant=no live owner for outstanding edit`,
+          );
+        }
+        return custodyOwners;
+      };
+      const assertOwedBytesHaveRegisteredOwner = (
+        at: string,
+        custodyOwners: Map<OpenEpicStoreHandle, string>,
+      ): void => {
+        const detail = event(at);
+        const ownerDocs = Array.from(custodyOwners.entries()).flatMap(
+          ([handle, ownerLabel]) => {
+            const fragment = handle.store
+              .getState()
+              .getArtifactFragment(rig.artifactId);
+            return fragment === null
+              ? []
+              : [
+                  {
+                    ownerLabel,
+                    body: fragment,
+                    doc: fragment.doc,
+                  },
+                ];
+          },
+        );
+        const oracleText = JSON.stringify(
+          oracleDoc
+            .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
+            .toJSON(),
+        );
+        const oracleParagraphs = artifactParagraphTexts(
+          oracleDoc.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        );
+        const recoveredDoc = new Y.Doc();
+        Y.applyUpdate(recoveredDoc, publishedBase);
+        for (const owedEdit of owed.values()) {
+          Y.applyUpdate(recoveredDoc, owedEdit.update);
+        }
+        const exactOwners = ownerDocs.flatMap(({ body, ownerLabel }) => {
+          if (JSON.stringify(body.toJSON()) === oracleText) {
+            return [ownerLabel];
+          }
+          return [];
+        });
+        const recoveredParagraphs = artifactParagraphTexts(
+          recoveredDoc.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        );
+        if (
+          JSON.stringify(recoveredParagraphs) !==
+            JSON.stringify(oracleParagraphs) ||
+          JSON.stringify(
+            recoveredDoc
+              .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
+              .toJSON(),
+          ) !== oracleText
+        ) {
+          recoveredDoc.destroy();
+          throw new Error(
+            `[progress witness] ${detail} invariant=exact outstanding update bytes cannot reconstruct the independent oracle`,
+          );
+        }
+        recoveredDoc.destroy();
+        for (const word of owed.keys()) {
+          if (
+            !oracleParagraphs.includes(word) ||
+            !oracleText.includes(word) ||
+            exactOwners.length === 0
+          ) {
+            throw new Error(
+              `[progress witness] ${detail} invariant=outstanding edit bytes absent from a single registered owner: ${word}`,
+            );
+          }
+        }
+      };
+      const assertProgress = (
+        at: string,
+        current: OpenEpicStoreHandle,
+        session: CapturedPoolTaskSession,
+        expectedEpoch: string,
+      ): void => {
+        assertCurrentDemand(at, current, session, expectedEpoch);
+        const owners = registeredCustodyOwners(at, current);
+        assertOwedBytesHaveRegisteredOwner(at, owners);
+        if (latestSourceCut !== null) assertPinnedSourceCut(at);
+      };
+
+      const assertRegisteredOwedBytesBeforeDrain = (
+        at: string,
+        current: OpenEpicStoreHandle,
+      ): void => {
+        if (registry.peek(rig.epicId) !== current) {
+          throw new Error(
+            `[progress witness] ${event(at)} invariant=current handle changed before callback drain`,
+          );
+        }
+        const expected = artifactParagraphTexts(
+          oracleDoc.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        );
+        const expectedBodyJson = JSON.stringify(
+          oracleDoc
+            .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
+            .toJSON(),
+        );
+        const heldBody = registry.heldArtifactBody(rig.epicId, rig.artifactId);
+        const registeredOwners = new Map<OpenEpicStoreHandle, string>([
+          [current, "current handle"],
+          ...registry
+            .bodyCarrySources(rig.epicId)
+            .map((owner) => [owner, "registered carry source"] as const),
+          ...(heldBody === null
+            ? []
+            : [[heldBody.source, "registered held body source"] as const]),
+        ]);
+        const exactOwners: string[] = [];
+        for (const [owner, label] of registeredOwners) {
+          const body = owner.store
+            .getState()
+            .getArtifactFragment(rig.artifactId);
+          if (body === null) continue;
+          if (
+            JSON.stringify(artifactParagraphTexts(body)) ===
+              JSON.stringify(expected) &&
+            JSON.stringify(body.toJSON()) === expectedBodyJson
+          ) {
+            exactOwners.push(label);
+          }
+        }
+        if (exactOwners.length === 0) {
+          throw new Error(
+            `[progress witness] ${event(at)} invariant=no registered owner contains the authored outstanding body before callback drain`,
+          );
+        }
+        assertPinnedSourceCut(at);
+      };
+
+      recordPublicEdit("run3 word one");
+      assertProgress(
+        "first public edit before worker drain",
+        rig.sourceHandle,
+        sourceSession,
+        "progress-witness-source-epoch",
+      );
+      const sourceWorker = rig.spy.workers.at(0);
+      assertTestFixture(sourceWorker, "expected the source worker");
+      await sourceWorker.flush();
+      await waitFor(() => expect(rig.sourceLane.updates).toHaveLength(1));
+      await pinCurrentPublicCut("first authored cut pinned");
+      recordPublicEdit("run3 word two before pool proof");
+      assertProgress(
+        "second public edit before worker drain",
+        rig.sourceHandle,
+        sourceSession,
+        "progress-witness-source-epoch",
+      );
+      await sourceWorker.flush();
+      await pinCurrentPublicCut("second authored cut pinned");
+      assertProgress(
+        "computer edits before pool reservation",
+        rig.sourceHandle,
+        sourceSession,
+        "progress-witness-source-epoch",
+      );
+      const firstSourceUpdate = rig.sourceLane.updates.at(0);
+      assertTestFixture(firstSourceUpdate, "expected the first source write");
+      const firstSourceGuid = firstSourceUpdate.docGuid;
+      assertTestFixture(
+        firstSourceGuid,
+        "expected the first source write GUID",
+      );
+      const sourceCoverage = firstWordCoverage;
+      assertTestFixture(sourceCoverage, "expected first-word coverage");
+
+      const poolGuid = "progress-witness-pool-guid";
+      const poolGrantPromise = gateNextRuntimeWorkerBodyCarryAdmission(
+        rig.spy,
+        "reply",
+        "prepare",
+        poolGuid,
+      );
+      const pool = await openPoolCarrySuccessorWithDemand(
+        rig,
+        "progress-witness-pool-epoch",
+        false,
+        event("pool target-specific wake-up"),
+      );
+      const releasePoolBody = pool.handle.store
+        .getState()
+        .acquireArtifactBodyLease(rig.artifactId);
+      onTestFinished(releasePoolBody);
+      assertProgress(
+        "pool demand installed before proof read",
+        pool.handle,
+        pool.session,
+        "progress-witness-pool-epoch",
+      );
+
+      const poolSeed = new Y.Doc();
+      Y.applyUpdate(poolSeed, publishedBase);
+      onTestFinished(() => poolSeed.destroy());
+      deliverArtifactDoc(
+        pool.firstLane,
+        "progress-witness-pool-epoch",
+        poolGuid,
+        poolSeed,
+      );
+      await pool.worker.flush();
+      const poolGrantGate = await poolGrantPromise;
+      if (
+        !poolGrantGate
+          .observedRequests()
+          .some(
+            (request) =>
+              request.admission === "prepare" && request.docGuid === poolGuid,
+          )
+      ) {
+        throw new Error(
+          `[progress witness] ${event("pool proof read after worker drain")} invariant=real pool worker emitted no exact-GUID prepared carry admission`,
+        );
+      }
+      if (poolGrantGate.heldEvidence(0) === null) {
+        throw new Error(
+          `[progress witness] ${event("pool prepare reply after worker drain")} invariant=exact prepared carry reply was not held after the controlled worker drain`,
+        );
+      }
+      const supersededPoolPrepare = await poolGrantGate.waitUntilHeld(0);
+      expect(supersededPoolPrepare.admission).toBe("prepare");
+      expect(supersededPoolPrepare.docGuid).toBe(poolGuid);
+      assertTestFixture(
+        supersededPoolPrepare.update,
+        "expected the prepared pool carry bytes",
+      );
+      expect(
+        supersededPoolPrepare.reply,
+        event("pool prepare reply held before supersession"),
+      ).toEqual({ covered: false, admitted: true });
+      const preparedPeer = new Y.Doc();
+      Y.applyUpdate(preparedPeer, publishedBase);
+      Y.applyUpdate(preparedPeer, supersededPoolPrepare.update);
+      expect(
+        artifactParagraphTexts(
+          preparedPeer.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        ),
+        event("prepared pool carry payload"),
+      ).toEqual(
+        artifactParagraphTexts(
+          oracleDoc.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        ),
+      );
+      preparedPeer.destroy();
+      if (pool.firstLane.updates.length !== 0) {
+        throw new Error(
+          `[progress witness] ${event("pool proof before grant refusal")} invariant=prepared carry was placed before its superseded grant was refused`,
+        );
+      }
+      assertProgress(
+        "pool proof while prepared grant is held",
+        pool.handle,
+        pool.session,
+        "progress-witness-pool-epoch",
+      );
+      const processBeforeSupersessionEvents = async (): Promise<void> => {
+        for (const eventName of beforeSupersession) {
+          if (eventName === "proof withdrawal") {
+            reportBodyMoved(pool.firstLane, "progress-witness-pool-epoch");
+            assertRegisteredOwedBytesBeforeDrain(
+              "proof withdrawal before worker drain",
+              pool.handle,
+            );
+            if (
+              supersededPoolPrepare.admission !== "prepare" ||
+              supersededPoolPrepare.reply?.admitted !== true ||
+              supersededPoolPrepare.reply.covered
+            ) {
+              throw new Error(
+                `[progress witness] ${event("proof withdrawal before worker drain")} invariant=specific prepared carry reply is no longer the outstanding operation`,
+              );
+            }
+            await pool.worker.flush();
+            await waitFor(() => {
+              if (pool.session.bodyLanes.at(1) === undefined) {
+                throw new Error(
+                  `[progress witness] ${event("proof withdrawal after worker drain")} invariant=withdrawal did not open a replacement body lane`,
+                );
+              }
+            });
+            const replacementLane = pool.session.bodyLanes.find(
+              (lane) =>
+                lane !== pool.firstLane &&
+                lane.artifactId === rig.artifactId &&
+                lane.authorityEpoch === "progress-witness-pool-epoch" &&
+                !lane.closed,
+            );
+            assertTestFixture(
+              replacementLane,
+              `[progress witness] ${event("proof withdrawal after worker drain")} invariant=exact live replacement lane absent`,
+            );
+            if (
+              replacementLane === pool.firstLane ||
+              replacementLane.closed ||
+              replacementLane.artifactId !== rig.artifactId ||
+              replacementLane.authorityEpoch !==
+                "progress-witness-pool-epoch" ||
+              typeof replacementLane.callbacks.onDoc !== "function"
+            ) {
+              throw new Error(
+                `[progress witness] ${event("proof withdrawal")} invariant=withdrawal did not install the exact replacement lane and wake-up`,
+              );
+            }
+            assertProgress(
+              "pool proof withdrawn before computer supersession",
+              pool.handle,
+              pool.session,
+              "progress-witness-pool-epoch",
+            );
+          } else {
+            assertTestFixture(
+              rig.releaseSourceBody,
+              "expected the outgoing source lease",
+            );
+            rig.releaseSourceBody();
+            assertProgress(
+              "outgoing lease release before worker drain",
+              pool.handle,
+              pool.session,
+              "progress-witness-pool-epoch",
+            );
+            await Promise.all([sourceWorker.flush(), pool.worker.flush()]);
+            assertProgress(
+              "outgoing lease released while pool demand remains",
+              pool.handle,
+              pool.session,
+              "progress-witness-pool-epoch",
+            );
+          }
+        }
+      };
+      await processBeforeSupersessionEvents();
+
+      const prepareFirstComputerReturn = async (): Promise<{
+        readonly computerSession: CapturedPoolTaskSession;
+        readonly computerHandle: OpenEpicStoreHandle;
+        readonly firstComputerLane: CapturedPoolBodyLane;
+      }> => {
+        setTestEffectiveHost("host-b", true);
+        await waitFor(() => expect(rig.spy.sessions).toHaveLength(3));
+        const computerSession = rig.spy.sessions.at(2);
+        assertPoolTaskLanes(
+          computerSession,
+          "expected the returning computer lanes",
+        );
+        act(() => {
+          computerSession.status.onConnectionStatus("open", null, null, null);
+          computerSession.state.onConnectionStatus("open", null, null, null);
+          computerSession.status.onSnapshot(
+            statusLaneSnapshot("progress-witness-computer-epoch"),
+            true,
+          );
+          computerSession.state.onSnapshot(
+            poolStateSnapshotWithArtifact({
+              authorityEpoch: "progress-witness-computer-epoch",
+              title: "Body carry race successor",
+              artifactId: rig.artifactId,
+              artifactKind: undefined,
+              includeParent: undefined,
+            }),
+          );
+        });
+        const currentAfterComputerSnapshot = registry.peek(rig.epicId);
+        if (currentAfterComputerSnapshot === null) {
+          throw new Error(
+            `[progress witness] ${event("first computer snapshot applied")} invariant=no current handle immediately after target snapshot`,
+          );
+        }
+        assertRegisteredOwedBytesBeforeDrain(
+          "first computer snapshot before handle wait",
+          currentAfterComputerSnapshot,
+        );
+        await waitFor(() => {
+          const current = registry.peek(rig.epicId);
+          if (current === null || current === pool.handle) {
+            throw new Error(
+              `[progress witness] ${event("first computer handle eligible")} invariant=host supersession did not install the returning computer handle`,
+            );
+          }
+        });
+        const computerHandle = registry.peek(rig.epicId);
+        assertTestFixture(
+          computerHandle,
+          "expected the returning computer handle",
+        );
+        expect(
+          computerHandle.hostId,
+          event("first computer eligibility host"),
+        ).toBe("host-b");
+        assertRegisteredOwedBytesBeforeDrain(
+          "first computer handle eligible before view lease",
+          computerHandle,
+        );
+        const releaseComputerBody = computerHandle.store
+          .getState()
+          .acquireArtifactBodyLease(rig.artifactId);
+        onTestFinished(releaseComputerBody);
+        await waitFor(() => {
+          const lane = computerSession.bodyLanes.find(
+            (candidate) =>
+              candidate.artifactId === rig.artifactId &&
+              candidate.authorityEpoch === "progress-witness-computer-epoch" &&
+              !candidate.closed,
+          );
+          if (lane === undefined) {
+            throw new Error(
+              `[progress witness] ${event("first computer body demand")} invariant=no exact live body lane/wake-up at the current host`,
+            );
+          }
+        });
+        const firstComputerLane = computerSession.bodyLanes.find(
+          (candidate) =>
+            candidate.artifactId === rig.artifactId &&
+            candidate.authorityEpoch === "progress-witness-computer-epoch" &&
+            !candidate.closed,
+        );
+        assertTestFixture(
+          firstComputerLane,
+          `[progress witness] ${event("first computer body demand")} invariant=exact live lane absent`,
+        );
+        assertProgress(
+          "returning computer demand installed before proof read",
+          computerHandle,
+          computerSession,
+          "progress-witness-computer-epoch",
+        );
+        const hasFirstFrameWakeup =
+          computerSession.bodyLanes.includes(firstComputerLane) &&
+          !firstComputerLane.closed &&
+          firstComputerLane.artifactId === rig.artifactId &&
+          typeof firstComputerLane.callbacks.onDoc === "function";
+        if (!hasFirstFrameWakeup) {
+          throw new Error(
+            `[progress witness] ${event("first returned computer frame withheld")} invariant=no live target-specific body wake-up installed before reading body state`,
+          );
+        }
+        return { computerSession, computerHandle, firstComputerLane };
+      };
+      const { computerSession, computerHandle, firstComputerLane } =
+        await prepareFirstComputerReturn();
+      const owedWords = Array.from(owed.keys());
+      const deliverTargetReady =
+        async (): Promise<FirstComputerFrameResult> => {
+          const waitingState = computerHandle.store.getState();
+          const waitingAvailability = waitingState.getArtifactBodyAvailability(
+            rig.artifactId,
+          );
+          const waitingFragment = waitingState.getArtifactFragment(
+            rig.artifactId,
+          );
+          if (
+            waitingAvailability !== "unavailable" ||
+            waitingFragment !== null
+          ) {
+            throw new Error(
+              "[progress witness] " +
+                event("first returned computer frame withheld") +
+                " invariant=body state is not truthful while the real first frame is withheld (state=" +
+                waitingAvailability +
+                ", fragment=" +
+                (waitingFragment === null ? "absent" : "present") +
+                ")",
+            );
+          }
+          expect(
+            registry.hasUnsyncedEdits(rig.epicId),
+            event("withheld frame dirty state"),
+          ).toBe(true);
+          const { result: syncPill } = renderHook(
+            () => useEpicSyncPillState(),
+            {
+              wrapper: ({ children }) => (
+                <EpicSessionContext.Provider value={computerHandle}>
+                  {children}
+                </EpicSessionContext.Provider>
+              ),
+            },
+          );
+          expect(syncPill.current, event("withheld frame sync indicator")).toBe(
+            "reconnecting",
+          );
+          assertProgress(
+            "first returned computer frame withheld",
+            computerHandle,
+            computerSession,
+            "progress-witness-computer-epoch",
+          );
+          expect(
+            firstComputerLane.updates,
+            event("first returned computer frame withheld"),
+          ).toHaveLength(0);
+
+          const computerSeed = new Y.Doc();
+          Y.applyUpdate(computerSeed, publishedBase);
+          onTestFinished(() => computerSeed.destroy());
+          const computerGuid = "progress-witness-computer-guid";
+          const firstPlacementBaseline = firstComputerLane.updates.length;
+          deliverArtifactDoc(
+            firstComputerLane,
+            "progress-witness-computer-epoch",
+            computerGuid,
+            computerSeed,
+          );
+          assertProgress(
+            "first target-ready callback before worker drain",
+            computerHandle,
+            computerSession,
+            "progress-witness-computer-epoch",
+          );
+          expect(
+            firstComputerLane.updates.length,
+            event("first target-ready callback before worker drain"),
+          ).toBe(firstPlacementBaseline);
+          const computerWorker = rig.spy.workers.at(2);
+          assertTestFixture(
+            computerWorker,
+            "expected the returning computer worker",
+          );
+          await computerWorker.flush();
+          const firstFramePlacements = firstComputerLane.updates.slice(
+            firstPlacementBaseline,
+          );
+          if (firstFramePlacements.length === 0) {
+            throw new Error(
+              "[progress witness] " +
+                event("first computer frame delivered") +
+                " invariant=real frame produced no newly captured placement for uncovered bytes",
+            );
+          }
+          for (const placement of firstFramePlacements) {
+            if (placement.docGuid !== computerGuid) {
+              throw new Error(
+                "[progress witness] " +
+                  event("first computer frame delivered") +
+                  " invariant=placement belongs to unexpected docGuid " +
+                  placement.docGuid,
+              );
+            }
+          }
+          assertCurrentDestinationTarget(
+            computerHandle,
+            computerGuid,
+            "first computer host-bound placement",
+          );
+          assertProgress(
+            "first computer proof delivered before replay drain",
+            computerHandle,
+            computerSession,
+            "progress-witness-computer-epoch",
+          );
+          const targetFragment = computerHandle.store
+            .getState()
+            .getArtifactFragment(rig.artifactId);
+          assertTestFixture(
+            targetFragment,
+            "expected the delivered computer body",
+          );
+          const targetParagraphs = artifactParagraphTexts(targetFragment);
+          const firstAttemptPeer = new Y.Doc();
+          Y.applyUpdate(firstAttemptPeer, publishedBase);
+          onTestFinished(() => firstAttemptPeer.destroy());
+          const firstAttemptPeerBody = firstAttemptPeer.getXmlFragment(
+            artifactBodyFragmentName(rig.artifactId),
+          );
+          for (const placement of firstFramePlacements) {
+            Y.applyUpdate(firstAttemptPeer, placement.update);
+          }
+          const firstAttemptPeerText =
+            artifactParagraphTexts(firstAttemptPeerBody);
+          expect(targetParagraphs, event("computer target body")).toEqual([
+            "published words",
+            ...owedWords,
+          ]);
+          expect(
+            firstAttemptPeerText,
+            event("first attempt peer drain"),
+          ).toEqual(["published words", ...owedWords]);
+          for (const word of owedWords) {
+            expect(
+              firstAttemptPeerText.filter((paragraph) => paragraph === word),
+              event("first attempt peer word count"),
+            ).toHaveLength(1);
+          }
+          expect(
+            JSON.stringify(targetParagraphs),
+            event("computer target semantic result"),
+          ).toBe(JSON.stringify(["published words", ...owedWords]));
+          const firstComputerUpdate = firstFramePlacements.at(0);
+          assertTestFixture(
+            firstComputerUpdate,
+            "expected first computer write",
+          );
+          expect(
+            registry.hasUnsyncedEdits(rig.epicId),
+            event("first placement before ACK"),
+          ).toBe(true);
+          return {
+            firstComputerUpdate,
+            firstComputerCoverage: encodeDocStateVectorBase64(firstAttemptPeer),
+          };
+        };
+
+      const processAfterSupersessionEvents =
+        async (): Promise<FirstComputerFrameResult> => {
+          let firstFrame: FirstComputerFrameResult | null = null;
+          for (const eventName of afterSupersession) {
+            if (eventName === "refused capture") {
+              poolGrantGate.release(0);
+              if (registry.peek(rig.epicId) !== computerHandle) {
+                throw new Error(
+                  "[progress witness] " +
+                    event("superseded pool grant refused") +
+                    " invariant=old prepared grant displaced the current computer handle",
+                );
+              }
+              expect(
+                pool.firstLane.updates,
+                event("superseded pool grant before worker drain"),
+              ).toHaveLength(0);
+              assertProgress(
+                "superseded pool grant released before worker drain",
+                computerHandle,
+                computerSession,
+                "progress-witness-computer-epoch",
+              );
+              await pool.worker.flush();
+              expect(
+                pool.firstLane.updates,
+                event("superseded pool refusal after worker drain"),
+              ).toHaveLength(0);
+              assertProgress(
+                "superseded pool grant refusal after worker drain",
+                computerHandle,
+                computerSession,
+                "progress-witness-computer-epoch",
+              );
+            } else if (eventName === "stale ACK") {
+              act(() => {
+                deliverArtifactDocAck(
+                  rig.sourceLane,
+                  "progress-witness-source-epoch",
+                  firstSourceGuid,
+                  sourceCoverage,
+                );
+              });
+              assertProgress(
+                "stale source ACK before worker drain",
+                computerHandle,
+                computerSession,
+                "progress-witness-computer-epoch",
+              );
+              await act(async () => sourceWorker.flush());
+            } else {
+              if (firstFrame !== null) {
+                throw new Error(
+                  "[progress witness] " +
+                    event("target-ready") +
+                    " invariant=generated schedule delivered the target frame twice",
+                );
+              }
+              firstFrame = await deliverTargetReady();
+            }
+            assertProgress(
+              RUN3_AFTER_SUPERSESSION_PROGRESS_EVENT[eventName],
+              computerHandle,
+              computerSession,
+              "progress-witness-computer-epoch",
+            );
+          }
+          if (firstFrame === null) {
+            throw new Error(
+              "[progress witness] " +
+                event("target-ready") +
+                " invariant=generated schedule omitted the target-ready event",
+            );
+          }
+          return firstFrame;
+        };
+      const firstFrame = await processAfterSupersessionEvents();
+      const { firstComputerUpdate, firstComputerCoverage } = firstFrame;
+      const firstComputerGuid = firstComputerUpdate.docGuid;
+      assertTestFixture(
+        firstComputerGuid,
+        "expected the first returning computer update GUID",
+      );
+      const computerWorker = rig.spy.workers.at(2);
+      assertTestFixture(
+        computerWorker,
+        "expected the first returning computer worker",
+      );
+
+      const runSecondRestartAndAckSequence = async (): Promise<void> => {
+        // A second serving-host restart loses the first computer attachment
+        // before its ACK. The next reader starts from the published base.
+        setTestEffectiveHost("host-a", true);
+        assertRegisteredOwedBytesBeforeDrain(
+          "second restart requested before callback drain",
+          computerHandle,
+        );
+        await waitFor(() => expect(rig.spy.sessions).toHaveLength(4));
+        const secondComputerSession = rig.spy.sessions.at(3);
+        assertPoolTaskLanes(
+          secondComputerSession,
+          "expected the second returning computer lanes",
+        );
+        act(() => {
+          secondComputerSession.status.onConnectionStatus(
+            "open",
+            null,
+            null,
+            null,
+          );
+          secondComputerSession.state.onConnectionStatus(
+            "open",
+            null,
+            null,
+            null,
+          );
+          secondComputerSession.status.onSnapshot(
+            statusLaneSnapshot("progress-witness-computer-return-2-epoch"),
+            true,
+          );
+          secondComputerSession.state.onSnapshot(
+            poolStateSnapshotWithArtifact({
+              authorityEpoch: "progress-witness-computer-return-2-epoch",
+              title: "Body carry race successor",
+              artifactId: rig.artifactId,
+              artifactKind: undefined,
+              includeParent: undefined,
+            }),
+          );
+        });
+        const currentAfterSecondSnapshot = registry.peek(rig.epicId);
+        if (currentAfterSecondSnapshot === null) {
+          throw new Error(
+            `[progress witness] ${event("second restart snapshot applied")} invariant=no current handle immediately after target snapshot`,
+          );
+        }
+        assertRegisteredOwedBytesBeforeDrain(
+          "second restart snapshot before handle wait",
+          currentAfterSecondSnapshot,
+        );
+        await waitFor(() => {
+          const current = registry.peek(rig.epicId);
+          if (current === null || current === computerHandle) {
+            throw new Error(
+              `[progress witness] ${event("second computer handle eligible")} invariant=second host restart did not install a new serving handle`,
+            );
+          }
+        });
+        const secondComputerHandle = registry.peek(rig.epicId);
+        assertTestFixture(
+          secondComputerHandle,
+          "expected the second returning computer handle",
+        );
+        expect(
+          secondComputerHandle.hostId,
+          event("second computer eligibility host"),
+        ).toBe("host-a");
+        assertRegisteredOwedBytesBeforeDrain(
+          "second computer handle eligible before view lease",
+          secondComputerHandle,
+        );
+        const releaseSecondComputerBody = secondComputerHandle.store
+          .getState()
+          .acquireArtifactBodyLease(rig.artifactId);
+        onTestFinished(releaseSecondComputerBody);
+        await waitFor(() => {
+          const lane = secondComputerSession.bodyLanes.find(
+            (candidate) =>
+              candidate.artifactId === rig.artifactId &&
+              candidate.authorityEpoch ===
+                "progress-witness-computer-return-2-epoch" &&
+              !candidate.closed,
+          );
+          if (lane === undefined) {
+            throw new Error(
+              `[progress witness] ${event("second restart body demand")} invariant=no exact live body lane/wake-up at the current host`,
+            );
+          }
+        });
+        const secondComputerLane = secondComputerSession.bodyLanes.find(
+          (candidate) =>
+            candidate.artifactId === rig.artifactId &&
+            candidate.authorityEpoch ===
+              "progress-witness-computer-return-2-epoch" &&
+            !candidate.closed,
+        );
+        assertTestFixture(
+          secondComputerLane,
+          `[progress witness] ${event("second restart body demand")} invariant=exact live lane absent`,
+        );
+        assertProgress(
+          "second restart demand installed before proof read",
+          secondComputerHandle,
+          secondComputerSession,
+          "progress-witness-computer-return-2-epoch",
+        );
+        const firstComputerWorker = rig.spy.workers.at(2);
+        assertTestFixture(
+          firstComputerWorker,
+          "expected the first returning computer worker",
+        );
+        act(() => {
+          deliverArtifactDocAck(
+            firstComputerLane,
+            "progress-witness-computer-epoch",
+            firstComputerGuid,
+            firstComputerCoverage,
+          );
+        });
+        expect(
+          registry.hasUnsyncedEdits(rig.epicId),
+          event("stale first computer ACK before worker drain"),
+        ).toBe(true);
+        assertRegisteredOwedBytesBeforeDrain(
+          "stale first computer ACK before worker drain",
+          secondComputerHandle,
+        );
+        await act(async () => firstComputerWorker.flush());
+        expect(
+          registry.hasUnsyncedEdits(rig.epicId),
+          event("stale first computer ACK after worker drain"),
+        ).toBe(true);
+        assertProgress(
+          "stale first computer ACK after second restart",
+          secondComputerHandle,
+          secondComputerSession,
+          "progress-witness-computer-return-2-epoch",
+        );
+
+        // This second reader starts from the published base again. It must
+        // receive the uncovered edits as a new placement from this attachment;
+        // the first reader's already-updated peer cannot satisfy this check.
+        const secondStablePeer = new Y.Doc();
+        Y.applyUpdate(secondStablePeer, publishedBase);
+        onTestFinished(() => secondStablePeer.destroy());
+        const secondComputerSeed = new Y.Doc();
+        Y.applyUpdate(secondComputerSeed, publishedBase);
+        onTestFinished(() => secondComputerSeed.destroy());
+        const secondComputerGuid = "progress-witness-computer-return-2-guid";
+        const secondComputerWakeup =
+          !secondComputerLane.closed &&
+          secondComputerLane.artifactId === rig.artifactId &&
+          typeof secondComputerLane.callbacks.onDoc === "function";
+        if (!secondComputerWakeup) {
+          throw new Error(
+            `[progress witness] ${event("second restart frame withheld")} invariant=no target-specific wake-up installed before reading body state`,
+          );
+        }
+        const secondWaitingState = secondComputerHandle.store.getState();
+        const secondWaitingAvailability =
+          secondWaitingState.getArtifactBodyAvailability(rig.artifactId);
+        const secondWaitingFragment = secondWaitingState.getArtifactFragment(
+          rig.artifactId,
+        );
+        if (
+          secondWaitingAvailability !== "unavailable" ||
+          secondWaitingFragment !== null
+        ) {
+          throw new Error(
+            `[progress witness] ${event("second restart frame withheld")} invariant=body state is not truthful before its first frame (state=${secondWaitingAvailability}, fragment=${secondWaitingFragment === null ? "absent" : "present"})`,
+          );
+        }
+        const secondPlacementBaseline = secondComputerLane.updates.length;
+        if (secondPlacementBaseline !== 0) {
+          throw new Error(
+            `[progress witness] ${event("second restart frame withheld")} invariant=lane placed an update before the real restart frame`,
+          );
+        }
+        deliverArtifactDoc(
+          secondComputerLane,
+          "progress-witness-computer-return-2-epoch",
+          secondComputerGuid,
+          secondComputerSeed,
+        );
+        assertRegisteredOwedBytesBeforeDrain(
+          "second target-ready callback before worker drain",
+          secondComputerHandle,
+        );
+        if (secondComputerLane.updates.length !== secondPlacementBaseline) {
+          throw new Error(
+            `[progress witness] ${event("second target-ready before worker drain")} invariant=placement appeared before the genuine frame's worker operation was drained`,
+          );
+        }
+        const secondComputerWorker = rig.spy.workers.at(3);
+        assertTestFixture(
+          secondComputerWorker,
+          "expected the second returning computer worker",
+        );
+        await secondComputerWorker.flush();
+        const secondFramePlacements = secondComputerLane.updates.slice(
+          secondPlacementBaseline,
+        );
+        if (secondFramePlacements.length === 0) {
+          throw new Error(
+            `[progress witness] ${event("second restart frame delivered")} invariant=current restart produced no newly captured placement for the uncovered edit bytes`,
+          );
+        }
+        for (const placement of secondFramePlacements) {
+          if (placement.docGuid !== secondComputerGuid) {
+            throw new Error(
+              `[progress witness] ${event("second restart frame delivered")} invariant=placement belongs to unexpected docGuid ${placement.docGuid}`,
+            );
+          }
+        }
+        assertCurrentDestinationTarget(
+          secondComputerHandle,
+          secondComputerGuid,
+          "second computer host-bound placement",
+        );
+        assertProgress(
+          "second restart exact placement before body read",
+          secondComputerHandle,
+          secondComputerSession,
+          "progress-witness-computer-return-2-epoch",
+        );
+        const secondTargetFragment = secondComputerHandle.store
+          .getState()
+          .getArtifactFragment(rig.artifactId);
+        assertTestFixture(
+          secondTargetFragment,
+          "expected the second delivered computer body",
+        );
+        const secondTargetParagraphs =
+          artifactParagraphTexts(secondTargetFragment);
+        const secondStablePeerBody = secondStablePeer.getXmlFragment(
+          artifactBodyFragmentName(rig.artifactId),
+        );
+        for (const placement of secondFramePlacements) {
+          Y.applyUpdate(secondStablePeer, placement.update);
+        }
+        const finalPeerText = artifactParagraphTexts(secondStablePeerBody);
+        expect(secondTargetParagraphs, event("second target body")).toEqual([
+          "published words",
+          ...owedWords,
+        ]);
+        expect(
+          finalPeerText,
+          event("second computer stable peer drain"),
+        ).toEqual(["published words", ...owedWords]);
+        for (const word of owedWords) {
+          expect(
+            finalPeerText.filter((paragraph) => paragraph === word),
+            event("second peer word count"),
+          ).toHaveLength(1);
+        }
+        expect(
+          JSON.stringify(secondTargetParagraphs),
+          event("second target semantic result"),
+        ).toBe(JSON.stringify(["published words", ...owedWords]));
+        expect(
+          secondFramePlacements.length,
+          event("new attachment replay count"),
+        ).toBeGreaterThan(0);
+        expect(
+          registry.hasUnsyncedEdits(rig.epicId),
+          event("second placement before ACK"),
+        ).toBe(true);
+        assertProgress(
+          "second computer placement before current ACK",
+          secondComputerHandle,
+          secondComputerSession,
+          "progress-witness-computer-return-2-epoch",
+        );
+        const currentCoverage = encodeDocStateVectorBase64(secondStablePeer);
+        const allBodyLanes = () =>
+          rig.spy.sessions.flatMap((session) => session.bodyLanes);
+        const placementCountsBeforeStaleAcks = new Map(
+          allBodyLanes().map((lane) => [lane, lane.updates.length] as const),
+        );
+        await act(async () => {
+          deliverArtifactDocAck(
+            rig.sourceLane,
+            "progress-witness-source-epoch",
+            firstSourceGuid,
+            sourceCoverage,
+          );
+          deliverArtifactDocAck(
+            pool.firstLane,
+            "progress-witness-pool-epoch",
+            poolGuid,
+            firstComputerCoverage,
+          );
+          deliverArtifactDocAck(
+            firstComputerLane,
+            "progress-witness-computer-epoch",
+            firstComputerGuid,
+            firstComputerCoverage,
+          );
+          await Promise.all([
+            sourceWorker.flush(),
+            pool.worker.flush(),
+            computerWorker.flush(),
+          ]);
+        });
+        expect(
+          registry.hasUnsyncedEdits(rig.epicId),
+          event("stale coverage while second placement is pending"),
+        ).toBe(true);
+        for (const [lane, count] of placementCountsBeforeStaleAcks) {
+          expect(
+            lane.updates.length,
+            event(`stale coverage placement count ${lane.authorityEpoch}`),
+          ).toBe(count);
+        }
+        await act(async () => {
+          deliverArtifactDocAck(
+            secondComputerLane,
+            "progress-witness-computer-return-2-epoch",
+            secondComputerGuid,
+            currentCoverage,
+          );
+          await secondComputerWorker.flush();
+        });
+        expect(
+          registry.hasUnsyncedEdits(rig.epicId),
+          event("attributed current attachment ACK"),
+        ).toBe(false);
+        owed.clear();
+        const placementCountsAfterCurrentAck = new Map(
+          allBodyLanes().map((lane) => [lane, lane.updates.length] as const),
+        );
+        const replayOldAndDuplicateAcks = async (): Promise<void> => {
+          await act(async () => {
+            deliverArtifactDocAck(
+              rig.sourceLane,
+              "progress-witness-source-epoch",
+              firstSourceGuid,
+              sourceCoverage,
+            );
+            deliverArtifactDocAck(
+              pool.firstLane,
+              "progress-witness-pool-epoch",
+              poolGuid,
+              currentCoverage,
+            );
+            deliverArtifactDocAck(
+              firstComputerLane,
+              "progress-witness-computer-epoch",
+              firstComputerGuid,
+              currentCoverage,
+            );
+            deliverArtifactDocAck(
+              secondComputerLane,
+              "progress-witness-computer-return-2-epoch",
+              secondComputerGuid,
+              currentCoverage,
+            );
+            await Promise.all([
+              sourceWorker.flush(),
+              pool.worker.flush(),
+              computerWorker.flush(),
+              secondComputerWorker.flush(),
+            ]);
+          });
+          for (const [lane, count] of placementCountsAfterCurrentAck) {
+            expect(
+              lane.updates.length,
+              event(
+                `old and duplicate ACK replay placement count ${lane.authorityEpoch}`,
+              ),
+            ).toBe(count);
+          }
+          expect(registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+        };
+        await replayOldAndDuplicateAcks();
+      };
+      await runSecondRestartAndAckSequence();
+    },
+  );
+
+  it("keeps an edit across a held prepare refusal before capture with a mounted source body", async () => {
+    const seed = "prepare-refusal-mounted-true";
+    const rig = await openDirtyComputerBodyRig({
+      epicId: `epic-progress-witness-${seed}`,
+      tabId: `tab-progress-witness-${seed}`,
+      artifactId: `spec-progress-witness-${seed}`,
+      sourceEpoch: `source-epoch-${seed}`,
+      sourceGuid: `source-guid-${seed}`,
+      sourceClientId: 925,
+      sourceEdit: null,
+      mountedSourceHold: true,
+    });
+    const sourceFragment = rig.sourceHandle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(sourceFragment, "expected the source editor body");
+    const sourceDoc = sourceFragment.doc;
+    assertTestFixture(sourceDoc, "expected the source editor Y.Doc");
+    const publishedBase = Y.encodeStateAsUpdate(sourceDoc);
+    const before = Y.encodeStateVector(sourceDoc);
+    appendArtifactParagraph(sourceFragment, "prepare-refusal word");
+    const owedBytes = Y.encodeStateAsUpdate(sourceDoc, before);
+    const oracle = new Y.Doc();
+    onTestFinished(() => oracle.destroy());
+    Y.applyUpdate(oracle, publishedBase);
+    Y.applyUpdate(oracle, owedBytes);
+    const detail = (eventName: string): string =>
+      `seed=${seed} event=${eventName}`;
+    const sourceSession = rig.spy.sessions.at(0);
+    assertPoolTaskLanes(sourceSession, "expected the original source lanes");
+    const assertRefusalProgress = (
+      eventName: string,
+      current: OpenEpicStoreHandle,
+      session: CapturedPoolTaskSession,
+      authorityEpoch: string,
+    ): void => {
+      const lane = session.bodyLanes.find(
+        (candidate) =>
+          candidate.artifactId === rig.artifactId &&
+          candidate.authorityEpoch === authorityEpoch &&
+          !candidate.closed,
+      );
+      if (
+        rig.registry.peek(rig.epicId) !== current ||
+        lane === undefined ||
+        typeof lane.callbacks.onDoc !== "function"
+      ) {
+        throw new Error(
+          `[progress witness] ${detail(eventName)} invariant=current handle has no exact live demand and frame wake-up before reading body state`,
+        );
+      }
+      const held = rig.registry.heldArtifactBody(rig.epicId, rig.artifactId);
+      const owners = new Set<OpenEpicStoreHandle>([
+        current,
+        ...rig.registry.bodyCarrySources(rig.epicId),
+        ...(held === null ? [] : [held.source]),
+      ]);
+      const ownerHasBytes = Array.from(owners).some((handle) => {
+        const body = handle.store
+          .getState()
+          .getArtifactFragment(rig.artifactId);
+        if (body === null) return false;
+        return (
+          JSON.stringify(body.toJSON()) ===
+          JSON.stringify(
+            oracle
+              .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
+              .toJSON(),
+          )
+        );
+      });
+      const reconstructed = new Y.Doc();
+      Y.applyUpdate(reconstructed, publishedBase);
+      Y.applyUpdate(reconstructed, owedBytes);
+      const reconstructedParagraphs = artifactParagraphTexts(
+        reconstructed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+      );
+      reconstructed.destroy();
+      const oracleParagraphs = artifactParagraphTexts(
+        oracle.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+      );
+      if (
+        !ownerHasBytes ||
+        JSON.stringify(reconstructedParagraphs) !==
+          JSON.stringify(oracleParagraphs)
+      ) {
+        throw new Error(
+          `[progress witness] ${detail(eventName)} invariant=exact owed bytes have no registered live owner or cannot reconstruct the independent oracle`,
+        );
+      }
+    };
+    assertRefusalProgress(
+      "public edit before prepare capture",
+      rig.sourceHandle,
+      sourceSession,
+      `source-epoch-${seed}`,
+    );
+
+    const poolGuid = `pool-guid-${seed}`;
+    const prepareRequestPromise = gateNextRuntimeWorkerBodyCarryAdmission(
+      rig.spy,
+      "request",
+      "prepare",
+      poolGuid,
+    );
+    const pool = await openPoolCarrySuccessorWithDemand(
+      rig,
+      `pool-epoch-${seed}`,
+      true,
+      undefined,
+    );
+    const prepareRequestGate = await prepareRequestPromise;
+    const staleSeed = new Y.Doc();
+    Y.applyUpdate(staleSeed, publishedBase);
+    onTestFinished(() => staleSeed.destroy());
+    deliverArtifactDoc(
+      pool.firstLane,
+      `pool-epoch-${seed}`,
+      poolGuid,
+      staleSeed,
+    );
+    await pool.worker.flush();
+    if (
+      rig.registry.peek(rig.epicId) !== pool.handle ||
+      pool.firstLane.closed ||
+      typeof pool.firstLane.callbacks.onDoc !== "function"
+    ) {
+      throw new Error(
+        `[progress witness] ${detail("prepare capture attempt")} invariant=pool current handle has no live demand and target-specific frame wake-up`,
+      );
+    }
+    assertRefusalProgress(
+      "prepare capture attempt",
+      pool.handle,
+      pool.session,
+      `pool-epoch-${seed}`,
+    );
+    const observedPrepare = prepareRequestGate
+      .observedRequests()
+      .find(
+        (request) =>
+          request.admission === "prepare" && request.docGuid === poolGuid,
+      );
+    assertTestFixture(
+      observedPrepare,
+      `[progress witness] ${detail("prepare capture before refusal")} invariant=real host-bound prepare was not observed for the owed bytes`,
+    );
+    const heldPrepare = await prepareRequestGate.waitUntilHeld(0);
+    expect(heldPrepare.admission).toBe("prepare");
+    expect(heldPrepare.docGuid).toBe(poolGuid);
+    assertTestFixture(heldPrepare.update, "expected the owed prepare bytes");
+    assertRefusalProgress(
+      "prepare request held before supersession",
+      pool.handle,
+      pool.session,
+      `pool-epoch-${seed}`,
+    );
+    const capturedPreparePeer = new Y.Doc();
+    Y.applyUpdate(capturedPreparePeer, publishedBase);
+    Y.applyUpdate(capturedPreparePeer, heldPrepare.update);
+    expect(
+      artifactParagraphTexts(
+        capturedPreparePeer.getXmlFragment(
+          artifactBodyFragmentName(rig.artifactId),
+        ),
+      ),
+      detail("held prepare payload bytes"),
+    ).toEqual(
+      artifactParagraphTexts(
+        oracle.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+      ),
+    );
+    capturedPreparePeer.destroy();
+    const preRefusalPlacements = pool.firstLane.updates.length;
+
+    setTestEffectiveHost("host-b", true);
+    await waitFor(() => expect(rig.spy.sessions).toHaveLength(3));
+    const computerSession = rig.spy.sessions.at(2);
+    assertPoolTaskLanes(computerSession, "expected the serving computer lanes");
+    const computerEpoch = `computer-epoch-${seed}`;
+    act(() => {
+      computerSession.status.onConnectionStatus("open", null, null, null);
+      computerSession.state.onConnectionStatus("open", null, null, null);
+      computerSession.status.onSnapshot(
+        statusLaneSnapshot(computerEpoch),
+        true,
+      );
+      computerSession.state.onSnapshot(
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: computerEpoch,
+          title: "Prepare refusal successor",
+          artifactId: rig.artifactId,
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
+      );
+    });
+    await waitFor(() => {
+      const current = rig.registry.peek(rig.epicId);
+      expect(current).not.toBeNull();
+      expect(current).not.toBe(pool.handle);
+    });
+    const computerHandle = rig.registry.peek(rig.epicId);
+    assertTestFixture(computerHandle, "expected the current computer handle");
+    const releaseComputerBody = computerHandle.store
+      .getState()
+      .acquireArtifactBodyLease(rig.artifactId);
+    onTestFinished(releaseComputerBody);
+    await waitFor(() => expect(computerSession.bodyLanes).toHaveLength(1));
+    const computerLane = computerSession.bodyLanes.at(0);
+    assertTestFixture(computerLane, "expected the current computer body lane");
+    assertRefusalProgress(
+      "computer supersession while prepare held",
+      computerHandle,
+      computerSession,
+      computerEpoch,
+    );
+
+    // Let the real registry evaluate the held prepare against the superseded
+    // attachment. No test-generated host reply or body frame is involved.
+    prepareRequestGate.release(0);
+    expect(pool.firstLane.updates.length).toBe(preRefusalPlacements);
+    await pool.worker.flush();
+    if (
+      prepareRequestGate
+        .observedRequests()
+        .some(
+          (request) =>
+            request.admission === "commit" && request.docGuid === poolGuid,
+        )
+    ) {
+      throw new Error(
+        `[progress witness] ${detail("stale prepare refusal before capture")} invariant=refused prepare reached pool commit`,
+      );
+    }
+    if (
+      rig.registry.peek(rig.epicId) !== computerHandle ||
+      computerLane.closed ||
+      computerLane.authorityEpoch !== computerEpoch ||
+      typeof computerLane.callbacks.onDoc !== "function"
+    ) {
+      throw new Error(
+        `[progress witness] ${detail("stale prepare refusal before capture")} invariant=current eligible handle has no exact live demand or frame wake-up`,
+      );
+    }
+    assertRefusalProgress(
+      "stale prepare refused before capture",
+      computerHandle,
+      computerSession,
+      computerEpoch,
+    );
+
+    const recovered = new Y.Doc();
+    Y.applyUpdate(recovered, publishedBase);
+    Y.applyUpdate(recovered, owedBytes);
+    const recoveredParagraphs = artifactParagraphTexts(
+      recovered.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+    );
+    recovered.destroy();
+    expect(
+      recoveredParagraphs,
+      detail("prepare refusal exact recoverable bytes"),
+    ).toEqual(
+      artifactParagraphTexts(
+        oracle.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+      ),
+    );
+    const computerSeed = new Y.Doc();
+    Y.applyUpdate(computerSeed, publishedBase);
+    onTestFinished(() => computerSeed.destroy());
+    const computerGuid = `computer-guid-${seed}`;
+    const placementBaseline = computerLane.updates.length;
+    if (placementBaseline !== 0) {
+      throw new Error(
+        `[progress witness] ${detail("computer frame withheld after refusal")} invariant=computer lane placed bytes before its genuine first frame`,
+      );
+    }
+    deliverArtifactDoc(computerLane, computerEpoch, computerGuid, computerSeed);
+    const computerWorker = rig.spy.workers.at(2);
+    assertTestFixture(computerWorker, "expected the current computer worker");
+    await computerWorker.flush();
+    const placements = computerLane.updates.slice(placementBaseline);
+    if (
+      placements.length === 0 ||
+      placements.some((placement) => placement.docGuid !== computerGuid)
+    ) {
+      throw new Error(
+        `[progress witness] ${detail("genuine computer frame delivered")} invariant=current frame produced no exact-GUID placement for the refused bytes`,
+      );
+    }
+    const servingPeer = new Y.Doc();
+    Y.applyUpdate(servingPeer, publishedBase);
+    onTestFinished(() => servingPeer.destroy());
+    for (const placement of placements) {
+      Y.applyUpdate(servingPeer, placement.update);
+    }
+    const peerParagraphs = artifactParagraphTexts(
+      servingPeer.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+    );
+    expect(peerParagraphs, detail("serving peer after refusal")).toEqual([
+      "published words",
+      "prepare-refusal word",
+    ]);
+    const currentCoverage = encodeDocStateVectorBase64(servingPeer);
+    await act(async () => {
+      deliverArtifactDocAck(
+        computerLane,
+        computerEpoch,
+        computerGuid,
+        currentCoverage,
+      );
+      await computerWorker.flush();
+    });
+    await waitFor(() =>
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false),
+    );
+  });
+
+  it.each([true, false] as const)(
+    "keeps an ordinary source body/update refused before capture with mounted hold=%s",
+    async (mountedSourceHold) => {
+      const seed = "ordinary-update-refused-mounted-" + mountedSourceHold;
+      const updateGate: { current: OrdinaryBodyUpdateCallGate | null } = {
+        current: null,
+      };
+      const rig = await openDirtyComputerBodyRig({
+        epicId: "epic-progress-witness-" + seed,
+        tabId: "tab-progress-witness-" + seed,
+        artifactId: "spec-progress-witness-" + seed,
+        sourceEpoch: "source-epoch-" + seed,
+        sourceGuid: "source-guid-" + seed,
+        sourceClientId: mountedSourceHold ? 931 : 932,
+        sourceEdit: null,
+        mountedSourceHold,
+        wrapSourceWorker: (worker) => {
+          updateGate.current = gateNextOrdinaryBodyUpdateCall(worker);
+          return worker;
+        },
+      });
+      const sourceFragment = rig.sourceHandle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(sourceFragment, "expected the source editor body");
+      const sourceWorker = rig.spy.workers.at(0);
+      assertTestFixture(sourceWorker, "expected the authorized source worker");
+      const sourceUpdateGate = updateGate.current;
+      assertTestFixture(
+        sourceUpdateGate,
+        "expected the source body/update gate",
+      );
+      const sourceDoc = sourceFragment.doc;
+      assertTestFixture(sourceDoc, "expected the source document");
+      const publishedBase = Y.encodeStateAsUpdate(sourceDoc);
+      const oracle = new Y.Doc();
+      onTestFinished(() => oracle.destroy());
+      Y.applyUpdate(oracle, publishedBase);
+      const detail = (at: string): string => "seed=" + seed + " event=" + at;
+      const poolEpoch = "pool-epoch-" + seed;
+      const poolGuid = "pool-guid-" + seed;
+      const getSourceBinding = rig.sourceHandle.getBodyWriteBinding;
+      const getSourceTarget = rig.sourceHandle.getBodyTarget;
+      assertTestFixture(
+        getSourceBinding,
+        "expected the source body binding reader",
+      );
+      assertTestFixture(
+        getSourceTarget,
+        "expected the source body target reader",
+      );
+      const sourceWriteBinding = getSourceBinding();
+      const sourceBodyTarget = getSourceTarget(rig.artifactId);
+      assertTestFixture(
+        sourceBodyTarget,
+        "expected the exact source body target",
+      );
+      const publishedCoverage = encodeDocStateVectorBase64(sourceDoc);
+      const before = Y.encodeStateVector(sourceDoc);
+      // This edit is made through the original authorized editor while its
+      // worker and attachment are still serving. The bridge gate holds the
+      // actual ordinary body/update before the task changes hosts.
+      appendArtifactParagraph(sourceFragment, "ordinary refused word");
+      const owedBytes = Y.encodeStateAsUpdate(sourceDoc, before);
+      Y.applyUpdate(oracle, owedBytes);
+      const oracleParagraphs = artifactParagraphTexts(
+        oracle.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+      );
+      const cutPeer = new Y.Doc();
+      Y.applyUpdate(cutPeer, publishedBase);
+      Y.applyUpdate(cutPeer, owedBytes);
+      expect(
+        artifactParagraphTexts(
+          cutPeer.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        ),
+        detail("public edit cut bytes"),
+      ).toEqual(oracleParagraphs);
+      cutPeer.destroy();
+
+      await sourceWorker.flush();
+      if (!sourceUpdateGate.hasHeldRequest()) {
+        throw new Error(
+          "[progress witness] " +
+            detail("public edit before source capture") +
+            " invariant=the real source worker did not post an ordinary body/update",
+        );
+      }
+      const heldUpdate = await sourceUpdateGate.held;
+      expect(
+        heldUpdate.request.docKey,
+        detail("ordinary update captured"),
+      ).toBe(rig.artifactId);
+      expect(
+        heldUpdate.request.docGuid,
+        detail("ordinary update captured"),
+      ).toBe(sourceBodyTarget.docGuid);
+      expect(heldUpdate.request.attachment).toBe(sourceBodyTarget.attachment);
+      expect(heldUpdate.request.binding).toBe(sourceWriteBinding);
+      expect(heldUpdate.request.completion).toBeUndefined();
+      expect(
+        heldUpdate.request.update,
+        detail("ordinary update exact bytes"),
+      ).toEqual(owedBytes);
+      expect(
+        rig.sourceLane.updates,
+        detail("source placement before refusal"),
+      ).toHaveLength(0);
+
+      const sourceSession = rig.spy.sessions.at(0);
+      assertPoolTaskLanes(
+        sourceSession,
+        "expected the original source session",
+      );
+      const assertOwedOwner = (
+        at: string,
+        current: OpenEpicStoreHandle,
+      ): void => {
+        if (rig.registry.peek(rig.epicId) !== current) {
+          throw new Error(
+            "[progress witness] " +
+              detail(at) +
+              " invariant=current registry handle changed before owner inspection",
+          );
+        }
+        const held = rig.registry.heldArtifactBody(rig.epicId, rig.artifactId);
+        const carriedSources = rig.registry.bodyCarrySources(rig.epicId);
+        if (
+          current !== rig.sourceHandle &&
+          !carriedSources.includes(rig.sourceHandle) &&
+          held?.source !== rig.sourceHandle
+        ) {
+          throw new Error(
+            `[progress witness] ${detail(at)} invariant=original refused-edit owner was released before destination coverage`,
+          );
+        }
+        const oracleBodyJson = JSON.stringify(
+          oracle
+            .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
+            .toJSON(),
+        );
+        const registeredOwners = new Map<OpenEpicStoreHandle, string>([
+          [current, "current handle"],
+          ...rig.registry
+            .bodyCarrySources(rig.epicId)
+            .map((owner) => [owner, "registered carry source"] as const),
+          ...(held === null
+            ? []
+            : [[held.source, "registered held body source"] as const]),
+        ]);
+        const exactOwners: string[] = [];
+        for (const [owner, ownerLabel] of registeredOwners) {
+          const body = owner.store
+            .getState()
+            .getArtifactFragment(rig.artifactId);
+          if (body === null) continue;
+          if (
+            JSON.stringify(artifactParagraphTexts(body)) ===
+              JSON.stringify(oracleParagraphs) &&
+            JSON.stringify(body.toJSON()) === oracleBodyJson
+          ) {
+            exactOwners.push(ownerLabel);
+          }
+        }
+        if (exactOwners.length === 0) {
+          throw new Error(
+            "[progress witness] " +
+              detail(at) +
+              " invariant=no registered owner contains the exact owed cut bytes",
+          );
+        }
+      };
+      assertOwedOwner(
+        "public source edit before worker drain",
+        rig.sourceHandle,
+      );
+      expect(sourceSession.bodyLanes).toEqual([rig.sourceLane]);
+      expect(rig.sourceLane.closed).toBe(false);
+      expect(rig.sourceLane.authorityEpoch).toBe("source-epoch-" + seed);
+      expect(typeof rig.sourceLane.callbacks.onDoc).toBe("function");
+
+      const refuseSourceUpdateAfterProofWithdrawal = async (
+        heldCall: HeldOrdinaryBodyUpdateCall,
+      ): Promise<void> => {
+        // A server bodyMoved frame withdraws the source attachment while its
+        // ordinary update is held at the renderer/worker bridge. The worker's
+        // real response to that stale attachment is the refusal boundary.
+        reportBodyMoved(rig.sourceLane, "source-epoch-" + seed);
+        assertOwedOwner(
+          "source proof withdrawal before worker drain",
+          rig.sourceHandle,
+        );
+        expect(
+          heldCall.request.update,
+          detail("in-flight refused source operation"),
+        ).toEqual(owedBytes);
+        await sourceWorker.flush();
+        assertOwedOwner(
+          "source proof withdrawn before refusal",
+          rig.sourceHandle,
+        );
+        heldCall.release();
+        await sourceWorker.flush();
+        if (!sourceUpdateGate.hasObservedResponse()) {
+          throw new Error(
+            "[progress witness] " +
+              detail("source update refusal after worker drain") +
+              " invariant=the real worker did not answer the held ordinary body/update",
+          );
+        }
+        const refusal = await sourceUpdateGate.response;
+        expect(
+          refusal.value,
+          detail("actual ordinary body/update refusal"),
+        ).toMatchObject({
+          outcome: { kind: "dropped" },
+          admission: { kind: "refused" },
+        });
+        assertOwedOwner(
+          "real source refusal before successor capture",
+          rig.sourceHandle,
+        );
+        const refusalCallbackApplied = Promise.withResolvers<void>();
+        const unsubscribeRefusalObserver = rig.sourceHandle.store.subscribe(
+          () => {
+            unsubscribeRefusalObserver();
+            refusalCallbackApplied.resolve();
+          },
+        );
+        onTestFinished(unsubscribeRefusalObserver);
+        refusal.deliver();
+        await refusalCallbackApplied.promise;
+        assertOwedOwner(
+          "source refusal callback before successor capture",
+          rig.sourceHandle,
+        );
+        if (!mountedSourceHold) {
+          assertTestFixture(
+            rig.releaseSourceBody,
+            "expected the last source view lease release",
+          );
+          rig.releaseSourceBody();
+          await sourceWorker.flush();
+          assertOwedOwner(
+            "last source view lease released before supersession",
+            rig.sourceHandle,
+          );
+        }
+      };
+      await refuseSourceUpdateAfterProofWithdrawal(heldUpdate);
+
+      const successorTask = await openPoolCarrySuccessorTask(rig, poolEpoch);
+      const successorWorker = rig.spy.workers.at(1);
+      assertTestFixture(successorWorker, "expected the real successor worker");
+      assertOwedOwner(
+        "pool handle eligible before runnable work drain",
+        successorTask.handle,
+      );
+      expect(successorTask.handle.hostId, detail("pool eligibility host")).toBe(
+        POOL_HOST_ID,
+      );
+      // Drain all work already runnable on the real worker before deciding
+      // that a missing lane is a liveness failure.
+      await successorWorker.flush();
+      const firstPoolLane = successorTask.session.bodyLanes.find(
+        (lane) =>
+          lane.artifactId === rig.artifactId &&
+          lane.authorityEpoch === poolEpoch &&
+          !lane.closed,
+      );
+      if (firstPoolLane === undefined) {
+        throw new Error(
+          "[progress witness] " +
+            detail("successor eligible before first frame") +
+            " invariant=current eligible pool handle has no live artifact/epoch body demand or installed frame wake-up without a successor view lease",
+        );
+      }
+      expect(successorTask.handle.hostId, detail("pool eligibility host")).toBe(
+        POOL_HOST_ID,
+      );
+      const pool: PoolCarrySuccessorRig = {
+        ...successorTask,
+        firstLane: firstPoolLane,
+      };
+      const poolSeed = new Y.Doc();
+      Y.applyUpdate(poolSeed, publishedBase);
+      onTestFinished(() => poolSeed.destroy());
+      if (
+        pool.firstLane.closed ||
+        pool.firstLane.artifactId !== rig.artifactId ||
+        pool.firstLane.authorityEpoch !== poolEpoch ||
+        !pool.session.bodyLanes.includes(pool.firstLane) ||
+        typeof pool.firstLane.callbacks.onDoc !== "function" ||
+        typeof pool.firstLane.callbacks.onDocAck !== "function"
+      ) {
+        throw new Error(
+          "[progress witness] " +
+            detail("pool demand before first frame") +
+            " invariant=current eligible handle has no exact artifact/epoch lane wait installed",
+        );
+      }
+      assertOwedOwner("pool eligible before first frame", pool.handle);
+      expect(
+        pool.firstLane.updates,
+        detail("placement before genuine frame"),
+      ).toHaveLength(0);
+
+      const placementBaseline = pool.firstLane.updates.length;
+      deliverArtifactDoc(pool.firstLane, poolEpoch, poolGuid, poolSeed);
+      assertOwedOwner(
+        "pool target-ready callback before worker drain",
+        pool.handle,
+      );
+      expect(
+        pool.firstLane.updates.length,
+        detail("pool target-ready before worker drain"),
+      ).toBe(placementBaseline);
+      await pool.worker.flush();
+      const placements = pool.firstLane.updates.slice(placementBaseline);
+      if (
+        placements.length === 0 ||
+        placements.some((placement) => placement.docGuid !== poolGuid)
+      ) {
+        throw new Error(
+          "[progress witness] " +
+            detail("genuine pool frame delivered") +
+            " invariant=current host frame produced no exact-GUID outgoing placement for the refused source edit",
+        );
+      }
+      const currentPoolTarget = pool.handle.getBodyTarget?.(rig.artifactId);
+      assertTestFixture(
+        currentPoolTarget,
+        `[progress witness] ${detail("genuine pool frame current body target")} invariant=current destination attachment absent`,
+      );
+      expect(currentPoolTarget.docGuid, detail("current pool docGuid")).toBe(
+        poolGuid,
+      );
+      expect(
+        currentPoolTarget.attachment.length,
+        detail("current pool attachment"),
+      ).toBeGreaterThan(0);
+      const stablePeer = new Y.Doc();
+      Y.applyUpdate(stablePeer, publishedBase);
+      onTestFinished(() => stablePeer.destroy());
+      for (const placement of placements) {
+        Y.applyUpdate(stablePeer, placement.update);
+      }
+      const peerParagraphs = artifactParagraphTexts(
+        stablePeer.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+      );
+      expect(peerParagraphs, detail("host-bound placement")).toEqual(
+        oracleParagraphs,
+      );
+      expect(
+        JSON.stringify(
+          stablePeer
+            .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
+            .toJSON(),
+        ),
+        detail("host-bound semantic body"),
+      ).toBe(
+        JSON.stringify(
+          oracle
+            .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
+            .toJSON(),
+        ),
+      );
+      const currentPoolBody = pool.handle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      assertTestFixture(currentPoolBody, "expected the materialized pool body");
+      expect(
+        JSON.stringify(currentPoolBody.toJSON()),
+        detail("pool materialized semantic body"),
+      ).toBe(
+        JSON.stringify(
+          oracle
+            .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
+            .toJSON(),
+        ),
+      );
+      expect(
+        peerParagraphs.filter(
+          (paragraph) => paragraph === "ordinary refused word",
+        ),
+        detail("host-bound word count"),
+      ).toHaveLength(1);
+      expect(
+        rig.registry.hasUnsyncedEdits(rig.epicId),
+        detail("placement before attributable ACK"),
+      ).toBe(true);
+      const allBodyLanes = () =>
+        rig.spy.sessions.flatMap((session) => session.bodyLanes);
+      const placementCountsBeforeStaleAck = new Map(
+        allBodyLanes().map((lane) => [lane, lane.updates.length] as const),
+      );
+      const coverage = encodeDocStateVectorBase64(stablePeer);
+      await act(async () => {
+        deliverArtifactDocAck(
+          rig.sourceLane,
+          "source-epoch-" + seed,
+          sourceBodyTarget.docGuid,
+          publishedCoverage,
+        );
+        await sourceWorker.flush();
+      });
+      expect(
+        rig.registry.hasUnsyncedEdits(rig.epicId),
+        detail("stale source coverage while pool placement is pending"),
+      ).toBe(true);
+      for (const [lane, count] of placementCountsBeforeStaleAck) {
+        expect(
+          lane.updates.length,
+          detail("stale source ACK placement count " + lane.authorityEpoch),
+        ).toBe(count);
+      }
+      await act(async () => {
+        deliverArtifactDocAck(pool.firstLane, poolEpoch, poolGuid, coverage);
+        await pool.worker.flush();
+      });
+      expect(
+        rig.registry.hasUnsyncedEdits(rig.epicId),
+        detail("current pool ACK attributed to placement"),
+      ).toBe(false);
+
+      const placementCountsAfterCurrentAck = new Map(
+        allBodyLanes().map((lane) => [lane, lane.updates.length] as const),
+      );
+      await act(async () => {
+        deliverArtifactDocAck(
+          rig.sourceLane,
+          "source-epoch-" + seed,
+          sourceBodyTarget.docGuid,
+          publishedCoverage,
+        );
+        deliverArtifactDocAck(pool.firstLane, poolEpoch, poolGuid, coverage);
+        await Promise.all([sourceWorker.flush(), pool.worker.flush()]);
+      });
+      for (const [lane, count] of placementCountsAfterCurrentAck) {
+        expect(
+          lane.updates.length,
+          detail(
+            "old and duplicate ACK replay placement count " +
+              lane.authorityEpoch,
+          ),
+        ).toBe(count);
+      }
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+    },
+  );
+
+  it("keeps a snapshot artifact demand-free until an editor mount observer and body lease are acquired", async () => {
+    const EPIC_ID = "epic-progress-inactive-tile-demand";
+    const TAB_ID = "tab-progress-inactive-tile-demand";
+    const ARTIFACT_ID = "spec-progress-inactive-tile-demand";
+    const EPOCH = "inactive-tile-demand-epoch";
+    resetAuth("signed-in", "synthetic-user");
+    const controller = getEpicSessionController();
+    const registry = __getOpenEpicRegistryForTests();
+    const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+    setTestEffectiveHost("host-a", true);
+    openTestEpicTab(TAB_ID, EPIC_ID, "Inactive artifact tile task");
+    controller.attachSurface(EPIC_ID, TAB_ID);
+    await waitFor(() => expect(spy.sessions).toHaveLength(1));
+    const session = spy.sessions.at(0);
+    assertPoolTaskLanes(session, "expected the current serving task lanes");
+    act(() => {
+      session.status.onConnectionStatus("open", null, null, null);
+      session.state.onConnectionStatus("open", null, null, null);
+      session.status.onSnapshot(statusLaneSnapshot(EPOCH), true);
+      session.state.onSnapshot(
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: EPOCH,
+          title: "Inactive artifact tile task",
+          artifactId: ARTIFACT_ID,
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
+      );
+    });
+    await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
+    const worker = spy.workers.at(0);
+    assertTestFixture(worker, "expected the serving worker");
+    await worker.flush();
+    const handle = registry.peek(EPIC_ID);
+    assertTestFixture(handle, "expected the current serving handle");
+    expect(handle.hostId).toBe("host-a");
+    expect(registry.peek(EPIC_ID)).toBe(handle);
+
+    // The artifact is present in the task snapshot, but no tile is selected.
+    expect(handle.store.getState().artifacts.byId[ARTIFACT_ID]).toBeDefined();
+    expect(session.bodyLanes).toHaveLength(0);
+    expect(handle.store.getState().getArtifactFragment(ARTIFACT_ID)).toBeNull();
+
+    const stopMountedBody = observeArtifactBodyEditorMount(
+      ARTIFACT_ID,
+      handle,
+      undefined,
+    );
+    assertTestFixture(stopMountedBody, "expected the selected body mount");
+    const releaseBody = handle.store
+      .getState()
+      .acquireArtifactBodyLease(ARTIFACT_ID);
+    onTestFinished(() => {
+      stopMountedBody();
+      releaseBody();
+    });
+    await waitFor(() => expect(session.bodyLanes).toHaveLength(1));
+    const selectedLane = session.bodyLanes.at(0);
+    assertTestFixture(selectedLane, "expected the selected body subscription");
+    expect(selectedLane.artifactId).toBe(ARTIFACT_ID);
+    expect(selectedLane.authorityEpoch).toBe(EPOCH);
+    expect(selectedLane.closed).toBe(false);
+    expect(selectedLane.callbacks.onDoc).toEqual(expect.any(Function));
+    expect(spy.sessions).toHaveLength(1);
+
+    const selectedSeed = paragraphBodyDoc(
+      ARTIFACT_ID,
+      "selected artifact body",
+      931,
+    );
+    onTestFinished(() => selectedSeed.destroy());
+    deliverArtifactDoc(selectedLane, EPOCH, "selected-body-guid", selectedSeed);
+    await worker.flush();
+    await waitFor(() =>
+      expect(
+        handle.store.getState().getArtifactBodyAvailability(ARTIFACT_ID),
+      ).toBe("ready"),
+    );
+    expect(session.bodyLanes).toEqual([selectedLane]);
+    expect(
+      handle.store.getState().getArtifactFragment(ARTIFACT_ID)?.toJSON(),
+    ).toContain("selected artifact body");
+  });
 
   it("a named hidden tab at restore stays suspended and builds nothing", () => {
     const EPIC_ID = "epic-named-hidden-suspended";

@@ -1187,6 +1187,221 @@ describe("applyCoverage — the body lane's own retirement path for local diverg
  * bytes into cold state, where the reconcile never looks — the edits are not
  * dropped loudly, they are filed somewhere nothing reads.
  */
+describe("zero-byte carry authority coverage", () => {
+  function withUntrackedLiveBatch() {
+    const { tier, sent } = createHarness();
+    trackTierDisposal(tier);
+    const artifactId = "carry-awaiting-authority";
+    const docGuid = "same-guid";
+    const seed = makeSnapshotBytes("authority");
+    tier.acquireSync(artifactId);
+    tier.applySnapshot({
+      artifactRoomId: artifactId,
+      snapshotBytes: seed.bytes,
+      hostStateVectorBase64: seed.hostStateVectorBase64,
+      seed: "full",
+      docGuid,
+    });
+    const entry = requireHotEntry(tier, artifactId);
+    // A worker-local edit has a real outstanding batch and no renderer cut.
+    entry.doc.getText("body").insert(0, "worker-owned ");
+    expect(sent).toHaveLength(1);
+    expect(entry.inFlightUpdate).not.toBeNull();
+    const request = {
+      artifactId,
+      docGuid,
+      binding: "binding",
+      target: { docGuid, attachment: "attachment", hold: "hold" },
+      generation: 1,
+      attemptId: "attempt",
+      update: null,
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+    };
+    return { tier, entry, seed, request };
+  }
+
+  it("waits through an irrelevant ACK for the exact batch on the same attachment", async () => {
+    const { tier, entry, seed, request } = withUntrackedLiveBatch();
+    const prepare = { ...request, admission: "prepare" } as const;
+    const finished = vi.fn();
+    const preparing = tier.acceptExternalCarry(prepare, () => true);
+    void preparing.then(finished);
+    await Promise.resolve();
+    expect(finished).not.toHaveBeenCalled();
+    expect(entry.carryAdmission).toBeNull();
+
+    tier.applyCoverage(
+      request.artifactId,
+      seed.hostStateVectorBase64,
+      request.docGuid,
+    );
+    await Promise.resolve();
+    expect(finished).not.toHaveBeenCalled();
+    expect(entry.carryAdmission).toBeNull();
+
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+    );
+    expect(await preparing).toBe(true);
+    expect(entry.carryAdmission).toMatchObject({
+      attemptId: request.attemptId,
+    });
+    expect(
+      await tier.acceptExternalCarry(
+        { ...request, admission: "commit" },
+        () => true,
+      ),
+    ).toBe(true);
+  });
+
+  it("cancels a pending exact prepare without consuming the batch it needed", async () => {
+    const { tier, entry, request } = withUntrackedLiveBatch();
+    const preparing = tier.acceptExternalCarry(
+      { ...request, admission: "prepare" },
+      () => true,
+    );
+    await tier.acceptExternalCarry(
+      { ...request, admission: "cancel" },
+      () => true,
+    );
+    expect(await preparing).toBe(false);
+    expect(entry.inFlightUpdate).not.toBeNull();
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+    );
+    expect(entry.carryAdmission).toBeNull();
+    expect(
+      await tier.acceptExternalCarry(
+        { ...request, admission: "commit" },
+        () => true,
+      ),
+    ).toBe(false);
+  });
+
+  it("waits for the sent batch and the queued continuation on the same attachment", async () => {
+    const { tier, entry, seed, request } = withUntrackedLiveBatch();
+    const firstVector = encodeDocStateVectorBase64(entry.doc);
+    entry.doc.getText("body").insert(0, "queued ");
+    expect(entry.pendingUpdates).toHaveLength(1);
+    const prepare = {
+      ...request,
+      admission: "prepare",
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+    } as const;
+    const finished = vi.fn();
+    const preparing = tier.acceptExternalCarry(prepare, () => true);
+    void preparing.then(finished);
+    await Promise.resolve();
+    expect(finished).not.toHaveBeenCalled();
+
+    tier.applyCoverage(
+      request.artifactId,
+      seed.hostStateVectorBase64,
+      request.docGuid,
+    );
+    await Promise.resolve();
+    expect(finished).not.toHaveBeenCalled();
+
+    tier.applyCoverage(request.artifactId, firstVector, request.docGuid);
+    await Promise.resolve();
+    expect(entry.inFlightUpdate).not.toBeNull();
+    expect(entry.pendingUpdates).toHaveLength(0);
+    expect(entry.carryAdmission).toBeNull();
+    expect(finished).not.toHaveBeenCalled();
+
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+    );
+    expect(await preparing).toBe(true);
+    expect(entry.carryAdmission).toMatchObject({
+      attemptId: request.attemptId,
+    });
+  });
+
+  it("continues waiting for the frozen seed after a later worker-local edit", async () => {
+    const { tier, entry, seed, request } = withUntrackedLiveBatch();
+    const firstVector = encodeDocStateVectorBase64(entry.doc);
+    entry.doc.getText("body").insert(0, "queued ");
+    expect(entry.pendingUpdates).toHaveLength(1);
+    const prepare = {
+      ...request,
+      admission: "prepare",
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+    } as const;
+    const finished = vi.fn();
+    const preparing = tier.acceptExternalCarry(prepare, () => true);
+    void preparing.then(finished);
+    await Promise.resolve();
+    expect(finished).not.toHaveBeenCalled();
+
+    tier.applyCoverage(
+      request.artifactId,
+      seed.hostStateVectorBase64,
+      request.docGuid,
+    );
+    await Promise.resolve();
+    expect(finished).not.toHaveBeenCalled();
+
+    entry.doc.getText("body").insert(0, "later ");
+    expect(entry.pendingUpdates).toHaveLength(2);
+
+    tier.applyCoverage(request.artifactId, firstVector, request.docGuid);
+    await Promise.resolve();
+    expect(entry.inFlightUpdate).not.toBeNull();
+    expect(entry.pendingUpdates).toHaveLength(0);
+    expect(entry.carryAdmission).toBeNull();
+    expect(finished).not.toHaveBeenCalled();
+
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+    );
+    expect(await preparing).toBe(true);
+    expect(entry.carryAdmission).toMatchObject({
+      attemptId: request.attemptId,
+    });
+  });
+
+  it("binds the continued receipt to the frozen seed through commit", async () => {
+    const { tier, entry, request } = withUntrackedLiveBatch();
+    const firstVector = encodeDocStateVectorBase64(entry.doc);
+    entry.doc.getText("body").delete(0, 1);
+    const frozen = {
+      ...request,
+      seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)),
+    };
+    const preparing = tier.acceptExternalCarry(
+      { ...frozen, admission: "prepare" },
+      () => true,
+    );
+    entry.doc.getText("body").insert(0, "later ");
+    tier.applyCoverage(request.artifactId, firstVector, request.docGuid);
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+    );
+    expect(await preparing).toBe(true);
+
+    const commit = { ...frozen, admission: "commit" } as const;
+    expect(
+      await tier.acceptExternalCarry(
+        { ...commit, seedSnapshot: Y.encodeSnapshot(Y.snapshot(entry.doc)) },
+        () => true,
+      ),
+    ).toBe(false);
+    expect(await tier.acceptExternalCarry(commit, () => true)).toBe(true);
+    expect(await tier.acceptExternalCarry(commit, () => true)).toBe(false);
+  });
+});
+
 describe("permission-loss fallback receipt fence", () => {
   it.each(["local observer", "queue flush"])(
     "retires the sent batch before clearing it through the %s",

@@ -7,6 +7,10 @@ import type {
 import { appLogger } from "@/lib/logger";
 import { seedCoversOutgoingBody } from "@/stores/epics/open-epic/runtime/artifact-seed-coverage";
 import {
+  isUncoveredBodyCarry as isUncovered,
+  markBodyCarryCovered as markCovered,
+} from "@/stores/epics/open-epic/runtime/worker/body-carry-coverage";
+import {
   liveHandleHasUnsyncedEdits,
   type HeldArtifactBody,
   type OpenEpicSessionRegistry,
@@ -38,41 +42,6 @@ interface BodyCarryReservation {
   readonly heldBodies: readonly HeldArtifactBody[];
   readonly start: () => void;
   readonly cancel: () => void;
-}
-
-type BodyCapture = ArtifactBodyCarryManifest["bodies"][number];
-
-const settledBodyCuts = new WeakMap<OpenEpicStoreHandle, Map<string, number>>();
-
-function bodyCutKey(binding: WriteBinding, capture: BodyCapture): string {
-  return JSON.stringify(
-    capture.cutId === undefined
-      ? [binding, capture.artifactId, capture.source.sourceDocGuid]
-      : [binding, capture.artifactId, "cut", capture.cutId],
-  );
-}
-
-function isUncovered(
-  source: OpenEpicStoreHandle,
-  binding: WriteBinding,
-  capture: BodyCapture,
-): boolean {
-  const last = settledBodyCuts.get(source)?.get(bodyCutKey(binding, capture));
-  return last === undefined || last < capture.source.includedLocalSequence;
-}
-
-function markCovered(
-  source: OpenEpicStoreHandle,
-  binding: WriteBinding,
-  capture: BodyCapture,
-): void {
-  const previous = settledBodyCuts.get(source) ?? new Map<string, number>();
-  const key = bodyCutKey(binding, capture);
-  previous.set(
-    key,
-    Math.max(previous.get(key) ?? 0, capture.source.includedLocalSequence),
-  );
-  settledBodyCuts.set(source, previous);
 }
 
 function holdMountedBodies(
@@ -137,6 +106,7 @@ export function reserveEpicSessionBodyCarry(
 ): BodyCarryReservation | null {
   const { epicId, userId } = successor;
   if (userId === null || successor.reserveBodyCarry === undefined) return null;
+  const reserve = successor.reserveBodyCarry;
   const inherited = registry
     .bodyCarrySources(epicId)
     .filter((source) => source.userId === userId);
@@ -168,6 +138,9 @@ export function reserveEpicSessionBodyCarry(
 
   const abort = new AbortController();
   const releases = new Map<string, () => void>();
+  const heldProbes = new Map<string, () => void>();
+  const claimed = new Set<string>();
+  const legacyEpochs = new Map<string, object>();
   const pendingByArtifact = new Map<string, number>();
   const ownsSuccessor = () =>
     !abort.signal.aborted && registry.peek(epicId) === successor;
@@ -175,10 +148,42 @@ export function reserveEpicSessionBodyCarry(
     ownsSuccessor() && registry.bodyCarrySources(epicId).includes(source);
   const scope =
     heldArtifactIds.size === 0 ? undefined : { exclude: heldArtifactIds };
-  const placements = Promise.all(
-    sources.map((source) => readSource(source, scope)),
-  ).then((bySource) => {
-    const pending = bySource.flat();
+  const placements = readPlacements(sources, scope, undefined);
+  reserve(placements);
+
+  const registryDrives = (artifactId: string): boolean => {
+    if (!registry.hasBodyProgress(epicId, artifactId)) return false;
+    claimed.add(artifactId);
+    legacyEpochs.delete(artifactId);
+    pendingByArtifact.delete(artifactId);
+    return true;
+  };
+
+  function legacyEpoch(artifactId: string): object {
+    const epoch = legacyEpochs.get(artifactId) ?? {};
+    legacyEpochs.set(artifactId, epoch);
+    return epoch;
+  }
+
+  function ownsLegacyEpoch(artifactId: string, epoch: object): boolean {
+    return (
+      ownsSuccessor() &&
+      !registryDrives(artifactId) &&
+      legacyEpochs.get(artifactId) === epoch
+    );
+  }
+
+  async function readPlacements(
+    origins: readonly OpenEpicStoreHandle[],
+    roomScope: OpenEpicBodyCarryScope | undefined,
+    exactEpoch: object | undefined,
+  ): Promise<readonly OpenEpicBodyCarryPlacement[]> {
+    const captured = await Promise.all(
+      origins.map((source) => readSource(source, roomScope, exactEpoch)),
+    );
+    const pending = captured
+      .flat()
+      .filter((carry) => carry.isCurrent?.() !== false);
     for (const { artifactId } of pending) {
       pendingByArtifact.set(
         artifactId,
@@ -186,14 +191,13 @@ export function reserveEpicSessionBodyCarry(
       );
     }
     return pending;
-  });
-  successor.reserveBodyCarry(placements);
+  }
 
   function leasePendingPlacement(
     artifactId: string,
     retention: "immediate" | "linger",
   ): void {
-    if (releases.has(artifactId)) return;
+    if (releases.has(artifactId) || registryDrives(artifactId)) return;
     const lease = successor.store
       .getState()
       .acquireResidentArtifactBodyLease(artifactId, retention);
@@ -219,13 +223,14 @@ export function reserveEpicSessionBodyCarry(
   async function captureSource(
     source: OpenEpicStoreHandle,
     scope: OpenEpicBodyCarryScope | undefined,
+    signal: AbortSignal,
   ): Promise<{
     readonly manifest: ArtifactBodyCarryManifest;
     readonly cut: OpenEpicBodyCarryPin;
   } | null> {
     let binding: WriteBinding | undefined;
     for (;;) {
-      const cut = source.pinBodyCarry?.(abort.signal, scope);
+      const cut = source.pinBodyCarry?.(signal, scope);
       if (
         cut === undefined ||
         (binding !== undefined && cut.binding !== binding)
@@ -233,7 +238,8 @@ export function reserveEpicSessionBodyCarry(
         return null;
       binding = cut.binding;
       const manifest = await cut.manifest;
-      if (!ownsSource(source) || !cut.isBindingCurrent()) return null;
+      if (signal.aborted || !ownsSource(source) || !cut.isBindingCurrent())
+        return null;
       if (cut.isCurrent()) return { manifest, cut };
     }
   }
@@ -241,40 +247,50 @@ export function reserveEpicSessionBodyCarry(
   async function readSource(
     source: OpenEpicStoreHandle,
     scope: OpenEpicBodyCarryScope | undefined,
+    exactEpoch: object | undefined,
   ): Promise<readonly OpenEpicBodyCarryPlacement[]> {
     try {
-      const captured = await captureSource(source, scope);
+      const captured = await captureSource(source, scope, abort.signal);
       if (captured === null) return [];
       const { manifest, cut } = captured;
       const outstanding = manifest.bodies.filter((body) =>
         isUncovered(source, cut.binding, body),
       );
       const pending = outstanding.filter(
-        ({ artifactId }) => scope?.exclude?.has(artifactId) !== true,
+        ({ artifactId }) =>
+          scope?.exclude?.has(artifactId) !== true &&
+          !registryDrives(artifactId),
       );
       let remaining = outstanding.length;
       const retireWhenCovered = () => {
-        if (
-          remaining === 0 &&
-          manifest.complete &&
-          cut.isCurrent() &&
-          ownsSource(source)
-        ) {
+        if (remaining !== 0 || !cut.isCurrent() || !ownsSource(source)) return;
+        if (scope?.artifactId !== undefined) {
+          void retireCoveredSource(source).catch(reportRetirementFailure);
+        } else if (manifest.complete) {
           registry.retireCoveredBodyCarrySource(source, successor);
         }
       };
       retireWhenCovered();
-      return pending.map((capture) => ({
-        artifactId: capture.artifactId,
-        source: capture.source,
-        covered: () => {
-          if (!ownsSource(source) || !cut.isBindingCurrent()) return;
-          markCovered(source, cut.binding, capture);
-          markArtifactPlacementCovered(capture.artifactId);
-          remaining -= 1;
-          retireWhenCovered();
-        },
-      }));
+      return pending.map((capture) => {
+        const { artifactId } = capture;
+        const epoch = exactEpoch ?? legacyEpoch(artifactId);
+        const isCurrent = () =>
+          ownsSource(source) &&
+          cut.isBindingCurrent() &&
+          ownsLegacyEpoch(artifactId, epoch);
+        return {
+          artifactId,
+          source: capture.source,
+          isCurrent,
+          covered: () => {
+            if (!isCurrent()) return;
+            markCovered(source, cut.binding, capture);
+            markArtifactPlacementCovered(artifactId);
+            remaining -= 1;
+            retireWhenCovered();
+          },
+        };
+      });
     } catch (cause: unknown) {
       appLogger.error(
         "[open-epic] could not capture carried edits",
@@ -288,7 +304,7 @@ export function reserveEpicSessionBodyCarry(
   async function retireCoveredSource(
     source: OpenEpicStoreHandle,
   ): Promise<void> {
-    const captured = await captureSource(source, undefined);
+    const captured = await captureSource(source, undefined, abort.signal);
     if (
       captured !== null &&
       captured.manifest.complete &&
@@ -302,23 +318,44 @@ export function reserveEpicSessionBodyCarry(
     }
   }
 
+  function reportRetirementFailure(cause: unknown): void {
+    appLogger.error(
+      "[open-epic] could not retire the covered body",
+      { epicId },
+      cause,
+    );
+  }
+
   async function joinHeldBody(
     body: HeldArtifactBody,
     seed: ArtifactBodyTakeoverSeed,
-    place: NonNullable<OpenEpicStoreHandle["placeHeldBodyCarry"]>,
-    seal: NonNullable<OpenEpicStoreHandle["sealBodyWriter"]>,
+    operations: {
+      readonly place: NonNullable<OpenEpicStoreHandle["placeHeldBodyCarry"]>;
+      readonly seal: NonNullable<OpenEpicStoreHandle["sealBodyWriter"]>;
+      readonly isCurrent: () => boolean;
+      readonly signal: AbortSignal;
+    },
   ): Promise<"joined" | "retry" | "stop"> {
+    const { place, seal, isCurrent, signal } = operations;
     const { artifactId } = body;
-    const unseal = seal(artifactId);
+    let releaseWriter: (() => void) | undefined = seal(artifactId);
     const installation = { done: false };
+    const unseal = () => {
+      if (installation.done) return;
+      const release = releaseWriter;
+      releaseWriter = undefined;
+      release?.();
+    };
     try {
+      if (signal.aborted) return "stop";
+      signal.addEventListener("abort", unseal, { once: true });
       const relevant = registry
         .bodyCarrySources(epicId)
         .filter((source) => source.userId === userId);
       const cuts = await Promise.all(
         relevant.map(async (source) => ({
           source,
-          captured: await captureSource(source, { artifactId }),
+          captured: await captureSource(source, { artifactId }, signal),
         })),
       );
       if (
@@ -328,7 +365,7 @@ export function reserveEpicSessionBodyCarry(
         return "stop";
       }
       const ownsCut = () =>
-        ownsSuccessor() &&
+        isCurrent() &&
         body.ownsBinding() &&
         registry.heldArtifactBody(epicId, artifactId) === body &&
         cuts.every(({ captured }) => captured?.cut.isCurrent() === true);
@@ -366,6 +403,7 @@ export function reserveEpicSessionBodyCarry(
       remaining = captures.length;
       const adopted = await place(artifactId, seed, captures, {
         ownsCut,
+        signal,
         adopt(publish) {
           if (!ownsCut()) return false;
           return registry.releaseHeldArtifactBody(body, successor, () => {
@@ -385,7 +423,8 @@ export function reserveEpicSessionBodyCarry(
       });
       return adopted ? "joined" : "retry";
     } finally {
-      if (!installation.done) unseal();
+      signal.removeEventListener("abort", unseal);
+      unseal();
     }
   }
 
@@ -394,9 +433,19 @@ export function reserveEpicSessionBodyCarry(
     const readSeed = successor.readTakeoverSeed;
     const place = successor.placeHeldBodyCarry;
     const seal = body.source.sealBodyWriter;
-    if (readSeed === undefined || place === undefined || seal === undefined)
+    if (
+      registryDrives(artifactId) ||
+      readSeed === undefined ||
+      place === undefined ||
+      seal === undefined
+    )
       return;
 
+    const epoch = legacyEpoch(artifactId);
+    const isCurrent = () =>
+      !stopped &&
+      ownsLegacyEpoch(artifactId, epoch) &&
+      registry.heldArtifactBody(epicId, artifactId) === body;
     const readNext = (generation: number | null) =>
       readSeed(artifactId, generation).catch((cause: unknown) => {
         if (ownsSuccessor()) {
@@ -415,26 +464,45 @@ export function reserveEpicSessionBodyCarry(
     // A reset may leave the original hold editable while the target waits
     // for another seed. Only this body and this successor own this probe.
     let stopped = false;
+    const probe = new AbortController();
     const stopProbe = () => {
       if (stopped) return;
       stopped = true;
+      probe.abort();
       lease.release();
-      void readSeed(artifactId, "release").catch(() => undefined);
+      if (heldProbes.get(artifactId) !== stopProbe) return;
+      heldProbes.delete(artifactId);
+      // Ownership of the existing watch transfers with the registry claim.
+      if (!registryDrives(artifactId))
+        void readSeed(artifactId, "release").catch(() => undefined);
     };
+    heldProbes.set(artifactId, stopProbe);
     abort.signal.addEventListener("abort", stopProbe, { once: true });
     try {
       const requirement = await body.requirement;
       if (requirement === null) return;
       await lease.resident;
-      while (
-        ownsSuccessor() &&
-        registry.heldArtifactBody(epicId, artifactId) === body
-      ) {
+      while (isCurrent()) {
         const seed = await nextSeed;
-        if (seed === null || !ownsSuccessor() || !body.ownsBinding()) return;
+        if (
+          seed === null ||
+          !isCurrent() ||
+          !body.ownsBinding() ||
+          registryDrives(artifactId)
+        )
+          return;
         if (seedCoversOutgoingBody(requirement, seed.receipt, seed.update)) {
-          if ((await joinHeldBody(body, seed, place, seal)) !== "retry") return;
+          if (
+            (await joinHeldBody(body, seed, {
+              place,
+              seal,
+              isCurrent,
+              signal: probe.signal,
+            })) !== "retry"
+          )
+            return;
         }
+        if (!isCurrent()) return;
         nextSeed = readNext(seed.generation);
       }
     } catch (cause: unknown) {
@@ -451,8 +519,47 @@ export function reserveEpicSessionBodyCarry(
     }
   }
 
+  function observeOwnership(artifactId: string, owned: boolean): void {
+    if (!ownsSuccessor()) return;
+    if (owned) {
+      const tracked = legacyEpochs.has(artifactId) || claimed.has(artifactId);
+      if (!tracked || !registryDrives(artifactId)) return;
+      releases.get(artifactId)?.();
+      heldProbes.get(artifactId)?.();
+      return;
+    }
+    if (
+      registry.hasBodyProgress(epicId, artifactId) ||
+      !claimed.delete(artifactId)
+    )
+      return;
+    const retainedSources = registry
+      .bodyCarrySources(epicId)
+      .filter((source) => source.userId === userId);
+    if (retainedSources.length === 0) return;
+    const held = registry.heldArtifactBody(epicId, artifactId);
+    if (held !== null) {
+      void followHeldBody(held);
+      return;
+    }
+    const epoch = legacyEpoch(artifactId);
+    leasePendingPlacement(artifactId, "immediate");
+    const pending = readPlacements(retainedSources, { artifactId }, epoch);
+    const resume = successor.resumeBodyCarry;
+    if (resume === undefined) reserve(pending);
+    else resume(pending, artifactId);
+    void pending.then((work) => {
+      if (work.length === 0 && ownsLegacyEpoch(artifactId, epoch))
+        releases.get(artifactId)?.();
+    });
+  }
+
   const start = (): void => {
-    const stop = registry.subscribe(() => {
+    const stopOwnership = registry.observeBodyProgressOwnership(
+      epicId,
+      observeOwnership,
+    );
+    const stopRegistry = registry.subscribe(() => {
       if (ownsSuccessor() && registry.bodyCarrySources(epicId).length > 0)
         return;
       abort.abort();
@@ -460,12 +567,17 @@ export function reserveEpicSessionBodyCarry(
       releases.clear();
       stop();
     });
+    const stop = () => {
+      stopOwnership();
+      stopRegistry();
+    };
     void placements.then((pending) => {
       if (!ownsSuccessor()) return;
       for (const { artifactId } of pending) {
         leasePendingPlacement(artifactId, "immediate");
       }
-      if (pending.length === 0 && allHolds.length === 0) stop();
+      if (pending.length === 0 && allHolds.length === 0 && claimed.size === 0)
+        stop();
     });
     for (const body of allHolds) void followHeldBody(body);
   };

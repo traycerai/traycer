@@ -1,4 +1,5 @@
 import type { HeldArtifactBody } from "./session-registry";
+import type { OpenEpicStoreHandle } from "./store";
 
 /**
  * The lifecycle of one owed logical body. The registry supplies cut ownership
@@ -18,6 +19,8 @@ export type BodyProgressResult =
 export interface BodyProgressHeldContext {
   getHeldBody(): HeldArtifactBody | null;
   adoptHeldBody(held: HeldArtifactBody, publish: () => void): boolean;
+  readCarrySources(): readonly OpenEpicStoreHandle[];
+  retireCoveredSource(source: OpenEpicStoreHandle): void;
 }
 
 export interface BodyProgressDestination<Cut, Proof, Origin = never> {
@@ -48,6 +51,16 @@ interface BodyProgressScope<Cut, Proof, Origin> {
   changed: boolean;
 }
 
+export interface ArtifactBodyConvergence<Cut, Proof, Origin> {
+  add(cut: Cut): void;
+  repoint(
+    destination: BodyProgressDestination<Cut, Proof, Origin> | null,
+  ): void;
+  cuts(): readonly Cut[];
+  notify(producer: BodyProgressProducer): void;
+  retire(cuts: readonly Cut[]): void;
+}
+
 export function createArtifactBodyConvergence<
   Cut extends object,
   Proof extends object,
@@ -55,8 +68,9 @@ export function createArtifactBodyConvergence<
 >(options: {
   readonly retireCut: (cut: Cut) => void;
   readonly reportFailure: (cause: unknown) => void;
+  readonly onDemandAcquired?: () => void;
   readonly getOrigin?: (cut: Cut) => Origin | undefined;
-}) {
+}): ArtifactBodyConvergence<Cut, Proof, Origin> {
   const owed = new Set<Cut>();
   type Scope = BodyProgressScope<Cut, Proof, Origin>;
   type Destination = BodyProgressDestination<Cut, Proof, Origin>;
@@ -141,23 +155,30 @@ export function createArtifactBodyConvergence<
     return null;
   }
 
+  function refreshProof(
+    scope: Scope,
+    demand: object | null,
+    proof: Proof | null,
+  ): boolean {
+    if (scope.proof === proof) return true;
+    scope.proof = proof;
+    scope.proofEpoch += 1;
+    endAttempt(scope);
+    scope.awaiting = null;
+    if (current !== scope) return false;
+    const afterAbort = scope.destination.read();
+    if (afterAbort.demand === demand && afterAbort.proof === proof) return true;
+    scope.changed = true;
+    return false;
+  }
+
   function reconcile(scope: Scope): void {
     const facts = readWithDemand(scope);
     if (facts === null) return;
     const { demand, proof } = facts;
-    if (scope.proof !== proof) {
-      scope.proof = proof;
-      scope.proofEpoch += 1;
-      endAttempt(scope);
-      scope.awaiting = null;
-      if (current !== scope) return;
-      const afterAbort = scope.destination.read();
-      if (afterAbort.demand !== demand || afterAbort.proof !== proof) {
-        scope.changed = true;
-        return;
-      }
-    }
-    if (current !== scope) return;
+    if (demand !== null) options.onDemandAcquired?.();
+    if (current !== scope || scope.changed) return;
+    if (!refreshProof(scope, demand, proof) || current !== scope) return;
     if (scope.attempt !== null) return;
     if (demand === null) {
       scope.awaiting = "demand";

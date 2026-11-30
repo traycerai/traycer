@@ -100,6 +100,17 @@ import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
 } from "./pending-chat-creations";
+import type {
+  BodyProgressDestination,
+  BodyProgressHeldContext,
+  BodyProgressResult,
+} from "./artifact-body-convergence";
+import { createBodyProgressDestination } from "./runtime/worker/body-progress-destination";
+import {
+  captureBodyProgress,
+  type ProgressCapture,
+} from "./runtime/worker/capture-body-progress";
+import { seedCoversOutgoingBody } from "./runtime/artifact-seed-coverage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hasDirectTaskTitleReservation } from "@/lib/registries/task-title-admission";
 import { appLogger } from "@/lib/logger";
@@ -1273,6 +1284,7 @@ export interface OpenEpicBodyCarryPin {
 interface HeldBodyCarryAdoption {
   readonly ownsCut: () => boolean;
   readonly adopt: (publish: () => void) => boolean;
+  readonly signal?: AbortSignal;
 }
 
 type HeldBodyCarryCommit = RuntimeWorkerCallRequest<"body/accept-carry"> &
@@ -1285,6 +1297,19 @@ interface StagedBodyCarries {
   readonly unplacedCarries: OpenEpicBodyCarryPlacement[];
 }
 
+interface PlacementSettlement {
+  readonly settlement: BodyProgressResult | Promise<BodyProgressResult>;
+}
+
+interface ManagedHeldBodyCarry {
+  readonly stage: (resident: Y.Doc) => StagedBodyCarries | null;
+  readonly commit: (
+    request: HeldBodyCarryCommit,
+    staged: StagedBodyCarries,
+  ) => void;
+  readonly onBlocked: () => void;
+}
+
 interface PendingBodyCarries {
   readonly placements: OpenEpicBodyCarryPlacement[];
   readonly byDocGuid: Map<string, StagedBodyCarries>;
@@ -1293,6 +1318,7 @@ interface PendingBodyCarries {
 export interface OpenEpicBodyCarryPlacement {
   readonly artifactId: string;
   readonly source: ArtifactBodyReplaySource;
+  readonly isCurrent?: () => boolean;
   readonly covered: () => void;
 }
 
@@ -1348,6 +1374,14 @@ export interface OpenEpicStoreHandle {
   readonly readOwedBodyCuts?: (
     artifactId: string | undefined,
   ) => readonly RendererBodyCutRef[];
+  readonly bodyProgressDestination?: (
+    artifactId: string,
+    held: BodyProgressHeldContext,
+  ) => BodyProgressDestination<
+    RendererBodyCutRef,
+    BodyTarget,
+    OpenEpicStoreHandle
+  > | null;
   readonly getBodyTarget?: (docKey: string) => BodyTarget | null;
   readonly registerBodyWriter?: (
     artifactId: string,
@@ -1377,6 +1411,10 @@ export interface OpenEpicStoreHandle {
   ) => Promise<boolean>;
   readonly reserveBodyCarry?: (
     incoming: Promise<readonly OpenEpicBodyCarryPlacement[]>,
+  ) => void;
+  readonly resumeBodyCarry?: (
+    incoming: Promise<readonly OpenEpicBodyCarryPlacement[]>,
+    artifactId: string,
   ) => void;
   readonly store: UseBoundStore<StoreApi<OpenEpicState>>;
   readonly dispose: () => void;
@@ -2336,6 +2374,9 @@ export function createOpenEpicStore(
   let bodyCarryBarrier: Promise<void> | null = null;
   const incomingBodyCarries = new Map<string, PendingBodyCarries>();
   const heldBodyCarryAttempts = new Map<string, CompletionId>();
+  const bodyProgressDestinations = new Map<string, { placed: boolean }>();
+  const takeoverWatchOwners = new Map<string, object>();
+  const legacyTakeoverWatch = {};
 
   const viewedBodies = new Map<string, number>();
   const bodyWriters = new Map<string, Set<(suspended: boolean) => void>>();
@@ -2504,14 +2545,15 @@ export function createOpenEpicStore(
 
   function reserveBodyCarry(
     incoming: Promise<readonly OpenEpicBodyCarryPlacement[]>,
+    resumeArtifactId: string | undefined,
   ): void {
     const binding = getBodyWriteBinding();
-    const barrier = incoming.then((placements) => {
-      if (bodyCarryBarrier !== barrier) return;
-      bodyCarryBarrier = null;
+    function install(placements: readonly OpenEpicBodyCarryPlacement[]): void {
       if (sessionEndedReason !== null || getBodyWriteBinding() !== binding)
         return;
       for (const placement of placements) {
+        if (placement.isCurrent?.() === false) continue;
+        retireInactiveCarryFollower(placement.artifactId);
         const held = incomingBodyCarries.get(placement.artifactId);
         if (held === undefined) {
           incomingBodyCarries.set(placement.artifactId, {
@@ -2522,6 +2564,19 @@ export function createOpenEpicStore(
           held.placements.push(placement);
         }
       }
+    }
+    if (resumeArtifactId !== undefined) {
+      void incoming.then((placements) => {
+        install(placements);
+        if (incomingBodyCarries.has(resumeArtifactId))
+          namedBodies.retry(resumeArtifactId);
+      });
+      return;
+    }
+    const barrier = incoming.then((placements) => {
+      if (bodyCarryBarrier !== barrier) return;
+      bodyCarryBarrier = null;
+      install(placements);
     });
     bodyCarryBarrier = barrier;
   }
@@ -2536,6 +2591,7 @@ export function createOpenEpicStore(
     const placedCarries: OpenEpicBodyCarryPlacement[] = [];
     const unplacedCarries: OpenEpicBodyCarryPlacement[] = [];
     for (const carry of carries) {
+      if (carry.isCurrent?.() === false) continue;
       const placed = stageArtifactBodyReplay(artifactId, doc, carry.source, []);
       if (placed.kind === "unplaced") {
         unplacedCarries.push(carry);
@@ -2556,12 +2612,22 @@ export function createOpenEpicStore(
     artifactId: string,
     resident: Y.Doc,
     captures: readonly OpenEpicBodyCarryPlacement[],
+    placedUpdate: Uint8Array | null,
   ): StagedBodyCarries | null {
     const candidate = new Y.Doc();
     try {
       Y.applyUpdate(candidate, Y.encodeStateAsUpdate(resident));
-      const staged = stageBodyCarries(artifactId, candidate, captures);
+      const staged =
+        placedUpdate === null
+          ? stageBodyCarries(artifactId, candidate, captures)
+          : {
+              seedSnapshot: Y.encodeSnapshot(Y.snapshot(candidate)),
+              update: placedUpdate,
+              placedCarries: captures,
+              unplacedCarries: [],
+            };
       if (staged.unplacedCarries.length > 0) return null;
+      if (placedUpdate !== null) Y.applyUpdate(candidate, placedUpdate);
       assertOwedBodyCandidateCanInstall(artifactId, candidate);
       return staged;
     } catch (cause: unknown) {
@@ -2580,7 +2646,14 @@ export function createOpenEpicStore(
     artifactId: string,
     at: ArtifactBodyTakeoverSeed,
     captures: readonly OpenEpicBodyCarryPlacement[],
-    { ownsCut, adopt }: HeldBodyCarryAdoption,
+    {
+      ownsCut,
+      adopt,
+      signal,
+      managed,
+    }: HeldBodyCarryAdoption & {
+      readonly managed?: ManagedHeldBodyCarry;
+    },
   ): Promise<boolean> {
     const fragment = bodyDocs.fragment(artifactId, artifactId);
     if (fragment === null || fragment.doc === null) return false;
@@ -2602,14 +2675,21 @@ export function createOpenEpicStore(
         ownsCut()
       );
     }
-    if (!canAdopt(target)) return false;
-    if (captures.length === 0) return adopt(() => {});
+    if (signal?.aborted === true || !canAdopt(target)) return false;
+    if (captures.length === 0)
+      return adopt(() => namedBodies.retainAdoptedHold(artifactId, target));
     if (writableCarryGeneration(artifactId, at.docGuid) !== at.generation) {
       return false;
     }
 
-    const staged = stageHeldCarryCandidate(artifactId, resident, captures);
-    if (staged === null) return false;
+    const staged =
+      managed === undefined
+        ? stageHeldCarryCandidate(artifactId, resident, captures, null)
+        : managed.stage(resident);
+    if (staged === null) {
+      managed?.onBlocked();
+      return false;
+    }
 
     const attemptId = crypto.randomUUID();
     const request = {
@@ -2623,66 +2703,506 @@ export function createOpenEpicStore(
       attemptId,
     };
     heldBodyCarryAttempts.set(artifactId, attemptId);
-    const publication = { started: false };
-    try {
-      const answer = await callOrNullOnTeardown(() =>
+    const attempt = { committed: false, cancelled: false };
+    const cancel = () => {
+      if (attempt.committed || attempt.cancelled) return;
+      attempt.cancelled = true;
+      // A parked coverage check or a lost reply can still own this attempt.
+      void callOrNullOnTeardown(() =>
         runtime.port.call(
           "body/accept-carry",
-          { ...request, admission: "prepare" },
+          { ...request, admission: "cancel" },
           NO_TRANSFER,
         ),
       ).catch((cause: unknown) => {
         appLogger.error(
-          "[open-epic] could not prepare a held body carry",
+          "[open-epic] could not release a carry reservation",
           { artifactId },
           cause,
         );
-        return null;
       });
-      if (
-        answer?.admitted !== true ||
-        heldBodyCarryAttempts.get(artifactId) !== attemptId ||
-        !canAdopt(target) ||
-        writableCarryGeneration(artifactId, at.docGuid) !== at.generation
-      ) {
-        return false;
-      }
-      return adopt(() => {
-        incomingBodyCarries.set(artifactId, {
-          placements: [...captures],
-          byDocGuid: new Map(),
-        });
-        const start = prepareBodyCarry(artifactId, at.docGuid, resident, {
-          staged,
-          request: { ...request, admission: "commit" },
-        });
-        start?.(resident);
-        publication.started = true;
-        if (staged.update !== null)
-          bodyDocs.applyRemote(artifactId, staged.update);
-      });
-    } finally {
-      if (heldBodyCarryAttempts.get(artifactId) === attemptId) {
-        heldBodyCarryAttempts.delete(artifactId);
-        namedBodies.carryWorkChanged(artifactId);
-      }
-      if (!publication.started) {
-        // The worker may have reserved this exact attempt before its reply failed.
-        void callOrNullOnTeardown(() =>
+    };
+    return prepareAndCommit(staged, target);
+
+    async function prepareAndCommit(
+      staged: StagedBodyCarries,
+      target: BodyTarget,
+    ): Promise<boolean> {
+      signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        const answer = await callOrNullOnTeardown(() =>
           runtime.port.call(
             "body/accept-carry",
-            { ...request, admission: "cancel" },
+            { ...request, admission: "prepare" },
             NO_TRANSFER,
           ),
         ).catch((cause: unknown) => {
           appLogger.error(
-            "[open-epic] could not release a carry reservation",
+            "[open-epic] could not prepare a held body carry",
             { artifactId },
             cause,
           );
+          return null;
         });
+        if (
+          answer?.admitted !== true ||
+          attempt.cancelled ||
+          heldBodyCarryAttempts.get(artifactId) !== attemptId ||
+          !canAdopt(target) ||
+          writableCarryGeneration(artifactId, at.docGuid) !== at.generation
+        ) {
+          return false;
+        }
+        return adopt(() => {
+          namedBodies.retainAdoptedHold(artifactId, target);
+          attempt.committed = true;
+          const commit = { ...request, admission: "commit" } as const;
+          if (managed !== undefined) managed.commit(commit, staged);
+          else {
+            incomingBodyCarries.set(artifactId, {
+              placements: [...captures],
+              byDocGuid: new Map(),
+            });
+            const start = prepareBodyCarry(artifactId, at.docGuid, resident, {
+              staged,
+              request: commit,
+            });
+            start?.(resident);
+          }
+          if (staged.update !== null)
+            bodyDocs.applyRemote(artifactId, staged.update);
+        });
+      } finally {
+        signal?.removeEventListener("abort", cancel);
+        if (heldBodyCarryAttempts.get(artifactId) === attemptId) {
+          heldBodyCarryAttempts.delete(artifactId);
+          namedBodies.carryWorkChanged(artifactId);
+        }
+        cancel();
       }
     }
+  }
+
+  function retireInactiveCarryFollower(artifactId: string): void {
+    const pending = incomingBodyCarries.get(artifactId);
+    if (
+      pending !== undefined &&
+      pending.placements.every((placement) => placement.isCurrent?.() === false)
+    ) {
+      retryBodyCarryByArtifact.delete(artifactId);
+      incomingBodyCarries.delete(artifactId);
+      namedBodies.carryWorkChanged(artifactId);
+    }
+  }
+
+  function sameBodyCarrySources(
+    previous: readonly OpenEpicBodyCarryPlacement[],
+    next: readonly OpenEpicBodyCarryPlacement[],
+  ): boolean {
+    const equal = (a: Uint8Array, b: Uint8Array) =>
+      a.length === b.length && a.every((byte, index) => byte === b[index]);
+    return (
+      previous.length === next.length &&
+      previous.every(({ source }, index) => {
+        const candidate = next[index].source;
+        return (
+          source.sourceDocGuid === candidate.sourceDocGuid &&
+          source.includedLocalSequence === candidate.includedLocalSequence &&
+          equal(source.baseUpdate, candidate.baseUpdate) &&
+          equal(source.localUpdate, candidate.localUpdate)
+        );
+      })
+    );
+  }
+
+  function bodyProgressDestination(
+    artifactId: string,
+    heldContext: BodyProgressHeldContext,
+  ): BodyProgressDestination<
+    RendererBodyCutRef,
+    BodyTarget,
+    OpenEpicStoreHandle
+  > | null {
+    if (storeApi?.getState().installedArm === "legacy") return null;
+    let stagedCarry: {
+      readonly guid: string;
+      readonly captures: readonly OpenEpicBodyCarryPlacement[];
+      readonly update: Uint8Array;
+    } | null = null;
+    const watch = {};
+
+    let seedRead: Promise<ArtifactBodyTakeoverSeed | null> | null = null;
+    const readGeneration = () =>
+      storeApi?.getState().artifactRooms.bodyGenerationByArtifactId?.[
+        artifactId
+      ];
+    function readTarget(): BodyTarget | null {
+      const target = getBodyTarget(artifactId);
+      const rooms = storeApi?.getState().artifactRooms;
+      if (
+        target === null ||
+        rooms?.attachmentByArtifactId?.[artifactId] !== target.attachment ||
+        rooms.docGuidByArtifactId?.[artifactId] !== target.docGuid ||
+        rooms.reconnectingByArtifactId?.[artifactId] === true
+      )
+        return null;
+      return target;
+    }
+    return createBodyProgressDestination({
+      readBinding: () =>
+        storeApi?.getState().installedArm === "lanes" &&
+        sessionEndedReason === null
+          ? namedBodies.demandBinding()
+          : null,
+      readTarget,
+      observeNamedRoom: (listener) =>
+        namedBodies.observeProgress(artifactId, listener),
+      observePlacement(wake) {
+        const subscription = { placed: false };
+        bodyProgressDestinations.set(artifactId, subscription);
+        const unsubscribe = storeApi?.subscribe((state, previous) => {
+          const rooms = state.artifactRooms;
+          const oldRooms = previous.artifactRooms;
+          if (state.installedArm !== previous.installedArm) wake("demand");
+          if (
+            rooms.bodyGenerationByArtifactId?.[artifactId] !==
+            oldRooms.bodyGenerationByArtifactId?.[artifactId]
+          ) {
+            if (heldContext.getHeldBody() !== null) {
+              seedRead = readBodyProgressSeed(artifactId, watch, null);
+            }
+            wake("proof");
+          }
+          if (
+            oldRooms.readOnlyByArtifactId?.[artifactId] === true &&
+            rooms.readOnlyByArtifactId?.[artifactId] !== true
+          )
+            wake("admission");
+        });
+        if (heldContext.getHeldBody() !== null) {
+          seedRead = readBodyProgressSeed(artifactId, watch, null);
+        }
+        return () => {
+          unsubscribe?.();
+          const close = () => {
+            void readBodyProgressSeed(artifactId, watch, "release");
+            if (bodyProgressDestinations.get(artifactId) !== subscription)
+              return;
+            bodyProgressDestinations.delete(artifactId);
+            namedBodies.carryWorkChanged(artifactId);
+          };
+          if (heldContext.readCarrySources().length === 0) close();
+          else {
+            // A synchronous registry hand-back can take the existing seed
+            // watch and acquire its own room lease before this pin clears.
+            queueMicrotask(close);
+          }
+          seedRead = null;
+        };
+      },
+      acquire() {
+        const lease = acquireResidentBodyLease(artifactId, "immediate");
+        void lease.resident.catch(() => undefined);
+        return lease.release;
+      },
+      async place(...[target, cuts, signal, onCovered, getOrigin]) {
+        const binding = getBodyWriteBinding();
+        const isCurrent = () =>
+          !signal.aborted &&
+          namedBodies.demandBinding() === binding &&
+          isSameCarryTarget(readTarget(), target);
+        if (!isCurrent()) return { kind: "wait", for: "proof" };
+        const held = heldContext.getHeldBody();
+        let seed: ArtifactBodyTakeoverSeed | null = null;
+        if (held !== null) {
+          const requirement = await held.requirement;
+          if (requirement === null) return { kind: "blocked" };
+          if (!isCurrent()) return { kind: "wait", for: "proof" };
+          seed = await (seedRead ??= readBodyProgressSeed(
+            artifactId,
+            watch,
+            null,
+          ));
+          const qualifiesSeed = (
+            candidate: ArtifactBodyTakeoverSeed | null,
+          ): boolean =>
+            isCurrent() &&
+            candidate !== null &&
+            candidate.generation === readGeneration() &&
+            candidate.docGuid === target.docGuid &&
+            seedCoversOutgoingBody(
+              requirement,
+              candidate.receipt,
+              candidate.update,
+            );
+          if (!qualifiesSeed(seed)) return { kind: "wait", for: "proof" };
+        }
+        let releaseWriter = held?.source.sealBodyWriter?.(artifactId);
+        let adopted = false;
+        const unseal = () => {
+          if (adopted) return;
+          const release = releaseWriter;
+          releaseWriter = undefined;
+          release?.();
+        };
+        if (signal.aborted) {
+          unseal();
+          return { kind: "wait", for: "proof" };
+        }
+        signal.addEventListener("abort", unseal, { once: true });
+        let settlement: BodyProgressResult | Promise<BodyProgressResult>;
+        try {
+          const capture = await captureBodyProgress({
+            artifactId,
+            binding,
+            target,
+            cuts,
+            signal,
+            onCovered,
+            getOrigin,
+            retainedSources: heldContext.readCarrySources(),
+            retireCoveredSource: (source) =>
+              heldContext.retireCoveredSource(source),
+          });
+          if (!isCurrent()) return { kind: "wait", for: "proof" };
+          if (capture.kind !== "captured") return capture;
+          if (!capture.isCurrent()) return { kind: "wait", for: "capture" };
+          ({ settlement } = await placeCaptured(capture));
+        } finally {
+          signal.removeEventListener("abort", unseal);
+          unseal();
+        }
+        return settlement;
+
+        async function placeCaptured(
+          capture: ProgressCapture,
+        ): Promise<PlacementSettlement> {
+          retireInactiveCarryFollower(artifactId);
+          const ownsPlacement = () => isCurrent() && capture.isCurrent();
+          const adoption: HeldBodyCarryAdoption | null =
+            held === null
+              ? null
+              : {
+                  signal,
+                  ownsCut: () =>
+                    ownsPlacement() &&
+                    held.ownsBinding() &&
+                    heldContext.getHeldBody() === held,
+                  adopt: (publish) =>
+                    heldContext.adoptHeldBody(held, () => {
+                      adopted = true;
+                      publish();
+                    }),
+                };
+          if (capture.placements.length === 0) {
+            if (adoption !== null && seed !== null) {
+              const adoptedClean = await placeHeldBodyCarry(
+                artifactId,
+                seed,
+                [],
+                adoption,
+              );
+              if (!adoptedClean)
+                return { settlement: { kind: "wait", for: "proof" } };
+            }
+            if (isCurrent()) capture.covered();
+            return { settlement: { kind: "wait", for: "coverage" } };
+          }
+          const generation = writableCarryGeneration(
+            artifactId,
+            target.docGuid,
+          );
+          if (generation === undefined)
+            return { settlement: { kind: "wait", for: "admission" } };
+          function stage(resident: Y.Doc): StagedBodyCarries | null {
+            const reuse =
+              stagedCarry?.guid === target.docGuid &&
+              sameBodyCarrySources(stagedCarry.captures, capture.placements)
+                ? stagedCarry.update
+                : null;
+            const staged = stageHeldCarryCandidate(
+              artifactId,
+              resident,
+              capture.placements,
+              reuse,
+            );
+            if (staged !== null && staged.update !== null) {
+              stagedCarry = {
+                guid: target.docGuid,
+                captures: capture.placements,
+                update: staged.update,
+              };
+            }
+            return staged;
+          }
+          if (adoption !== null && seed !== null)
+            return placeManagedHeld({ seed, adoption, stage, capture });
+          return placeUnheld({ generation, stage, ownsPlacement, capture });
+        }
+
+        async function placeManagedHeld({
+          seed,
+          adoption,
+          stage,
+          capture,
+        }: {
+          seed: ArtifactBodyTakeoverSeed;
+          adoption: HeldBodyCarryAdoption;
+          stage: (resident: Y.Doc) => StagedBodyCarries | null;
+          capture: ProgressCapture;
+        }): Promise<PlacementSettlement> {
+          const state: {
+            blocked: boolean;
+            attemptedNoOp: boolean;
+            pending: Promise<BodyProgressResult> | null;
+          } = { blocked: false, attemptedNoOp: false, pending: null };
+          await placeHeldBodyCarry(artifactId, seed, capture.placements, {
+            ...adoption,
+            managed: {
+              stage: (doc) => {
+                const staged = stage(doc);
+                state.attemptedNoOp = staged?.update === null;
+                return staged;
+              },
+              commit: (request, staged) => {
+                state.pending = dispatchBodyProgressCarry(
+                  request,
+                  staged,
+                  isCurrent,
+                  capture.covered,
+                );
+              },
+              onBlocked: () => {
+                state.blocked = true;
+              },
+            },
+          });
+          if (state.pending !== null) return { settlement: state.pending };
+          if (state.blocked) return { settlement: { kind: "blocked" } };
+          return {
+            settlement: {
+              kind: "wait",
+              for: state.attemptedNoOp ? "coverage" : "proof",
+            },
+          };
+        }
+
+        function placeUnheld({
+          generation,
+          stage,
+          ownsPlacement,
+          capture,
+        }: {
+          generation: number;
+          stage: (resident: Y.Doc) => StagedBodyCarries | null;
+          ownsPlacement: () => boolean;
+          capture: ProgressCapture;
+        }): PlacementSettlement {
+          const resident = bodyDocs.fragment(artifactId, artifactId)?.doc;
+          if (resident === null || resident === undefined)
+            return { settlement: { kind: "wait", for: "proof" } };
+          const staged = stage(resident);
+          if (staged === null) return { settlement: { kind: "blocked" } };
+          if (!ownsPlacement())
+            return { settlement: { kind: "wait", for: "capture" } };
+          if (
+            writableCarryGeneration(artifactId, target.docGuid) !== generation
+          )
+            return { settlement: { kind: "wait", for: "proof" } };
+          const result = dispatchBodyProgressCarry(
+            {
+              artifactId,
+              binding,
+              target,
+              docGuid: target.docGuid,
+              generation,
+              update: staged.update,
+              seedSnapshot: staged.seedSnapshot,
+            },
+            staged,
+            isCurrent,
+            capture.covered,
+          );
+          if (staged.update !== null && isCurrent())
+            bodyDocs.applyRemote(artifactId, staged.update);
+          return { settlement: result };
+        }
+      },
+    });
+  }
+
+  async function readBodyProgressSeed(
+    artifactId: string,
+    watch: object,
+    cursor: null | "release",
+  ): Promise<ArtifactBodyTakeoverSeed | null> {
+    try {
+      return await readOwnedTakeoverSeed(artifactId, cursor, watch);
+    } catch (cause: unknown) {
+      appLogger.error(
+        "[open-epic] could not read a body progress seed",
+        { artifactId },
+        cause,
+      );
+      return null;
+    }
+  }
+
+  async function readOwnedTakeoverSeed(
+    artifactId: string,
+    cursor: number | null | "release",
+    owner: object,
+  ): Promise<ArtifactBodyTakeoverSeed | null> {
+    if (cursor === "release") {
+      if (takeoverWatchOwners.get(artifactId) !== owner) return null;
+      takeoverWatchOwners.delete(artifactId);
+    } else {
+      takeoverWatchOwners.set(artifactId, owner);
+    }
+    const answer = await callOrNullOnTeardown(() =>
+      runtime.port.call(
+        "body/takeover-seed",
+        { artifactId, cursor },
+        NO_TRANSFER,
+      ),
+    );
+    return answer?.seed ?? null;
+  }
+
+  async function dispatchBodyProgressCarry(
+    request: RuntimeWorkerCallRequest<"body/accept-carry">,
+    staged: StagedBodyCarries,
+    isCurrent: () => boolean,
+    onCovered: () => void,
+  ): Promise<BodyProgressResult> {
+    const answer = await callOrNullOnTeardown(() => {
+      const placement = bodyProgressDestinations.get(request.artifactId);
+      if (placement !== undefined) placement.placed = true;
+      return runtime.port.call("body/accept-carry", request, NO_TRANSFER);
+    }).catch((cause: unknown) => {
+      appLogger.error(
+        "[open-epic] carried artifact edits remain pending",
+        { artifactId: request.artifactId },
+        cause,
+      );
+      return null;
+    });
+    const covered =
+      answer?.covered === true &&
+      isCurrent() &&
+      writableCarryGeneration(request.artifactId, request.docGuid) ===
+        request.generation;
+    if (covered) {
+      for (const carry of staged.placedCarries) carry.covered();
+      onCovered();
+    }
+    return {
+      kind: "wait",
+      for:
+        covered || (staged.update === null && isCurrent())
+          ? "coverage"
+          : "proof",
+    };
   }
 
   const retryBodyCarryByArtifact = new Map<
@@ -2844,7 +3364,11 @@ export function createOpenEpicStore(
       waitingForWritable = false;
 
       const submitted = placementForAttempt();
-      if (submitted === null) return;
+      if (
+        submitted === null ||
+        submitted.placedCarries.some((carry) => carry.isCurrent?.() === false)
+      )
+        return;
       attemptedGeneration = generation;
       attemptedTarget = target;
       if (submitted.placedCarries.length === 0) return;
@@ -2885,7 +3409,9 @@ export function createOpenEpicStore(
             placement = null;
             incomingBodyCarries.set(artifactId, pending);
           }
-          for (const carry of submitted.placedCarries) carry.covered();
+          for (const carry of submitted.placedCarries) {
+            if (carry.isCurrent?.() !== false) carry.covered();
+          }
         })
         .catch((cause: unknown) => {
           appLogger.error(
@@ -3042,9 +3568,14 @@ export function createOpenEpicStore(
 
   const namedBodies = createNamedBodyObligations({
     readCarryWork: (key) => ({
-      incomingCarry: incomingBodyCarries.has(key),
+      incomingCarry:
+        incomingBodyCarries.has(key) ||
+        bodyProgressDestinations.get(key)?.placed === true,
       outgoingCarry: heldBodyCarryAttempts.has(key),
     }),
+    retainsProgressDemand: (key) => bodyProgressDestinations.has(key),
+    needsCarryInstall: (key) =>
+      incomingBodyCarries.has(key) && !retryBodyCarryByArtifact.has(key),
     docs: bodyDocs,
     budget: bodyBudget,
     scheduler: bodyScheduler,
@@ -3064,7 +3595,7 @@ export function createOpenEpicStore(
         storeApi?.getState().artifactRooms.stateByArtifactId[key];
       return availability !== undefined && availability !== "ready";
     },
-    beforeMaterialize: () => bodyCarryBarrier,
+    beforeInstall: () => bodyCarryBarrier,
     materialize: ({
       key: artifactId,
       binding,
@@ -4250,6 +4781,7 @@ export function createOpenEpicStore(
     observeBodyCuts: (observer) => namedBodies.observeBodyCuts(observer),
     readOwedBodyCuts: (artifactId) => namedBodies.readOwedBodyCuts(artifactId),
     getBodyTarget,
+    bodyProgressDestination,
     registerBodyWriter,
     observeMountedBody,
     mountedBodyIds: () => Array.from(viewedBodies.keys()),
@@ -4265,18 +4797,11 @@ export function createOpenEpicStore(
       );
       return answer.seedRequirements;
     },
-    readTakeoverSeed: async (artifactId, cursor) => {
-      const answer = await callOrNullOnTeardown(() =>
-        runtime.port.call(
-          "body/takeover-seed",
-          { artifactId, cursor },
-          NO_TRANSFER,
-        ),
-      );
-      return answer?.seed ?? null;
-    },
+    readTakeoverSeed: (artifactId, cursor) =>
+      readOwnedTakeoverSeed(artifactId, cursor, legacyTakeoverWatch),
     placeHeldBodyCarry,
-    reserveBodyCarry,
+    reserveBodyCarry: (incoming) => reserveBodyCarry(incoming, undefined),
+    resumeBodyCarry: reserveBodyCarry,
     body: {
       onBodyCutCoverage: (coverage) =>
         namedBodies.noteBodyCutCoverage(coverage),

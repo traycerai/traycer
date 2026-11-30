@@ -525,8 +525,9 @@ export interface EpicReplicaRuntime {
   ): SendOutcome;
   acceptArtifactBodyCarry(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
-    currentTarget: boolean,
+    isCurrentTarget: () => boolean,
   ): Promise<boolean>;
+  cancelArtifactBodyCarryAvailability(docKey: string): void;
   readArtifactBodyTakeoverSeed(
     input: RuntimeWorkerCallRequest<"body/takeover-seed">,
   ): Promise<ArtifactBodyTakeoverSeed | null>;
@@ -2411,7 +2412,9 @@ export function createEpicReplicaRuntime(
     retryArtifactBody: (artifactId) => {
       if (installedArm === "lanes") laneArm?.bodies.retry(artifactId);
     },
-    acceptArtifactBodyCarry: async (input, currentTarget) => {
+    cancelArtifactBodyCarryAvailability: (docKey) =>
+      tier.cancelCarryAvailability(docKey),
+    acceptArtifactBodyCarry: async (input, isCurrentTarget) => {
       const { artifactId, docGuid, generation } = input;
       function isCurrentAttachment(): boolean {
         const rooms = roomsSink.read().artifactRooms;
@@ -2422,19 +2425,22 @@ export function createEpicReplicaRuntime(
           rooms.docGuidByArtifactId?.[artifactId] === docGuid &&
           rooms.bodyGenerationByArtifactId?.[artifactId] === generation &&
           rooms.reconnectingByArtifactId?.[artifactId] !== true &&
-          rooms.readOnlyByArtifactId?.[artifactId] !== true
+          rooms.readOnlyByArtifactId?.[artifactId] !== true &&
+          isCurrentTarget()
         );
       }
-      const current = currentTarget && isCurrentAttachment();
       if (
-        !current &&
+        !isCurrentAttachment() &&
         input.admission !== "commit" &&
         input.admission !== "cancel"
       ) {
         return false;
       }
-      const accepted = await tier.acceptExternalCarry(input, current);
-      return accepted && current && isCurrentAttachment();
+      const accepted = await tier.acceptExternalCarry(
+        input,
+        isCurrentAttachment,
+      );
+      return accepted && isCurrentAttachment();
     },
     readArtifactBodyTakeoverSeed: ({ artifactId, cursor }) =>
       disposed || transportDetached

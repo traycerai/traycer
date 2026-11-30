@@ -5,6 +5,17 @@ import type {
   PoolReplacementWriteSettlements,
 } from "@/stores/epics/open-epic/store";
 import type { PoolReplacementWriteEvidence } from "./runtime/epic-runtime-projection";
+import {
+  createArtifactBodyConvergence,
+  type ArtifactBodyConvergence,
+  type BodyProgressDestination,
+  type BodyProgressHeldContext,
+} from "./artifact-body-convergence";
+import type { BodyTarget } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  RendererBodyCutEvent,
+  RendererBodyCutRef,
+} from "./runtime/worker/renderer-body-cut";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
   AdoptedCommand,
@@ -796,6 +807,25 @@ function findMergeTarget(
  *     used clean/inactive entries until size <= maxLive, skipping dirty or
  *     active entries.
  */
+type RegistryBodyDestination = BodyProgressDestination<
+  RendererBodyCutRef,
+  BodyTarget,
+  OpenEpicStoreHandle
+>;
+
+interface RegistryBodyProgress {
+  readonly userId: string;
+  readonly driver: ArtifactBodyConvergence<
+    RendererBodyCutRef,
+    BodyTarget,
+    OpenEpicStoreHandle
+  >;
+  destination: {
+    readonly handle: OpenEpicStoreHandle;
+    readonly port: RegistryBodyDestination | null;
+  } | null;
+}
+
 export class OpenEpicSessionRegistry {
   private readonly environment: RendererRuntimeEnvironment =
     createRendererRuntimeEnvironment();
@@ -835,6 +865,24 @@ export class OpenEpicSessionRegistry {
     string,
     Map<string, HeldArtifactBody>
   >();
+  private readonly bodyProgress = new Map<
+    string,
+    Map<string, RegistryBodyProgress>
+  >();
+  private readonly bodyCutObservers = new Map<
+    OpenEpicStoreHandle,
+    { unsubscribe: (() => void) | null }
+  >();
+  private readonly bodyCutOrigins = new WeakMap<
+    RendererBodyCutRef,
+    OpenEpicStoreHandle
+  >();
+  private readonly bodyProgressFences = new Set<string>();
+  private readonly bodyProgressObservers = new Map<
+    string,
+    Set<(artifactId: string, owned: boolean) => void>
+  >();
+  private disposingBodyProgress = false;
   private readonly retained = new Map<string, RetainedUnsyncedBuffer[]>();
   private retainedCount: number = 0;
   private retainedSoftCapLogged: boolean = false;
@@ -901,8 +949,10 @@ export class OpenEpicSessionRegistry {
         // Never evict a session holding unsynced edits or unflushed writes.
         // The transport is NOT consulted - see `holdsNothingToLose`.
         isEvictable: (session) =>
+          !this.bodyProgress.has(session.epicId) &&
           holdsNothingToLose(session.handle.store.getState()),
         onBeforeDispose: (session, cause) => {
+          this.repointBodyProgress(session.epicId, null);
           if (cause !== "replaced") {
             this.capExemptionEpisodes.delete(session.epicId);
             this.capExemptionSeenReasons.delete(session.epicId);
@@ -967,7 +1017,7 @@ export class OpenEpicSessionRegistry {
           return "retain";
         },
         dispose: (session) => {
-          session.handle.dispose();
+          this.disposeHandle(session.handle);
         },
         onParked: () => {},
         onRevived: () => {},
@@ -977,6 +1027,279 @@ export class OpenEpicSessionRegistry {
 
   size(): number {
     return this.sessions.size();
+  }
+
+  private publishBodyProgress(epicId: string): void {
+    const live = this.peek(epicId);
+    if (live !== null) {
+      setRetainedUnsyncedEdits(
+        live,
+        this.retained.has(epicId) || this.bodyProgress.has(epicId),
+      );
+    }
+    this.sessions.notify();
+  }
+
+  private repointBodyProgress(
+    epicId: string,
+    handle: OpenEpicStoreHandle | null,
+  ): void {
+    const rooms = this.bodyProgress.get(epicId);
+    if (rooms === undefined) return;
+    for (const [artifactId, room] of rooms) {
+      room.driver.repoint(
+        this.bodyProgressDestination(epicId, artifactId, room, handle),
+      );
+    }
+  }
+
+  hasBodyProgress(epicId: string, artifactId: string): boolean {
+    return this.bodyProgress.get(epicId)?.has(artifactId) === true;
+  }
+
+  observeBodyProgressOwnership(
+    epicId: string,
+    listener: (artifactId: string, owned: boolean) => void,
+  ): () => void {
+    const observers = this.bodyProgressObservers.get(epicId) ?? new Set();
+    observers.add(listener);
+    this.bodyProgressObservers.set(epicId, observers);
+    return () => {
+      observers.delete(listener);
+      if (
+        observers.size === 0 &&
+        this.bodyProgressObservers.get(epicId) === observers
+      )
+        this.bodyProgressObservers.delete(epicId);
+    };
+  }
+
+  private publishBodyProgressOwnership(
+    epicId: string,
+    artifactId: string,
+    owned: boolean,
+  ): void {
+    if (this.isBodyProgressFenced(epicId)) return;
+    for (const listener of this.bodyProgressObservers.get(epicId) ?? []) {
+      if (this.hasBodyProgress(epicId, artifactId) !== owned) break;
+      listener(artifactId, owned);
+    }
+  }
+
+  private isBodyProgressFenced(epicId: string): boolean {
+    return this.disposingBodyProgress || this.bodyProgressFences.has(epicId);
+  }
+
+  private bodyProgressDestination(
+    epicId: string,
+    artifactId: string,
+    room: RegistryBodyProgress,
+    handle: OpenEpicStoreHandle | null,
+  ): RegistryBodyDestination | null {
+    if (
+      handle?.userId !== room.userId ||
+      !this.bodyCutObservers.has(handle) ||
+      this.isBodyProgressFenced(epicId)
+    ) {
+      room.destination = null;
+      return null;
+    }
+    if (room.destination?.handle === handle) return room.destination.port;
+    const port =
+      handle.bodyProgressDestination?.(artifactId, {
+        getHeldBody: () => this.heldArtifactBody(epicId, artifactId),
+        adoptHeldBody: (held, publish) =>
+          this.releaseHeldArtifactBody(held, handle, publish),
+        readCarrySources: () =>
+          this.peek(epicId) === handle && !this.isBodyProgressFenced(epicId)
+            ? this.bodyCarrySources(epicId).filter(
+                (source) =>
+                  source.epicId === epicId && source.userId === room.userId,
+              )
+            : [],
+        retireCoveredSource: (source) => {
+          if (
+            !this.isBodyProgressFenced(epicId) &&
+            source.epicId === epicId &&
+            source.userId === room.userId
+          ) {
+            this.retireCoveredBodyCarrySource(source, handle);
+          }
+        },
+      } satisfies BodyProgressHeldContext) ?? null;
+    room.destination = { handle, port };
+    return port;
+  }
+
+  private addBodyCut(
+    handle: OpenEpicStoreHandle,
+    cut: RendererBodyCutRef,
+  ): void {
+    const { epicId, userId } = handle;
+    const { artifactId } = cut;
+    if (userId === null || this.isBodyProgressFenced(epicId) || !cut.isOwed())
+      return;
+    const live = this.peek(epicId);
+    if (live !== null && live.userId !== userId) return;
+    const rooms =
+      this.bodyProgress.get(epicId) ?? new Map<string, RegistryBodyProgress>();
+    const room = rooms.get(artifactId);
+    if (room !== undefined) {
+      if (room.userId === userId) {
+        this.bodyCutOrigins.set(cut, handle);
+        room.driver.add(cut);
+      }
+      return;
+    }
+    let ownershipAnnounced = false;
+    const driver = createArtifactBodyConvergence<
+      RendererBodyCutRef,
+      BodyTarget,
+      OpenEpicStoreHandle
+    >({
+      getOrigin: (owing) => this.bodyCutOrigins.get(owing),
+      onDemandAcquired: () => {
+        if (ownershipAnnounced) return;
+        ownershipAnnounced = true;
+        this.publishBodyProgressOwnership(epicId, artifactId, true);
+      },
+      retireCut: (covered) => {
+        this.bodyCutOrigins.delete(covered);
+        covered.retire();
+        if (
+          driver.cuts().length !== 0 ||
+          rooms.get(artifactId)?.driver !== driver
+        )
+          return;
+        rooms.delete(artifactId);
+        if (rooms.size === 0 && this.bodyProgress.get(epicId) === rooms)
+          this.bodyProgress.delete(epicId);
+        this.publishBodyProgressOwnership(epicId, artifactId, false);
+        this.publishBodyProgress(epicId);
+      },
+      reportFailure: (cause) => {
+        appLogger.error(
+          "[open-epic-session-registry] body progress failed",
+          { epicId, artifactId },
+          cause,
+        );
+      },
+    });
+    const created: RegistryBodyProgress = { userId, driver, destination: null };
+    rooms.set(artifactId, created);
+    this.bodyProgress.set(epicId, rooms);
+    this.bodyCutOrigins.set(cut, handle);
+    driver.add(cut);
+    this.publishBodyProgress(epicId);
+    driver.repoint(
+      this.bodyProgressDestination(
+        epicId,
+        artifactId,
+        created,
+        this.peek(epicId),
+      ),
+    );
+  }
+
+  private applyBodyCutEvent(
+    handle: OpenEpicStoreHandle,
+    event: RendererBodyCutEvent,
+  ): void {
+    if (this.isBodyProgressFenced(handle.epicId)) return;
+    const rooms = this.bodyProgress.get(handle.epicId);
+    switch (event.kind) {
+      case "owed":
+        this.addBodyCut(handle, event.cut);
+        return;
+      case "covered":
+        if (this.bodyCutOrigins.get(event.cut) === handle) {
+          rooms?.get(event.cut.artifactId)?.driver.retire([event.cut]);
+        }
+        return;
+      case "capture-ready": {
+        const driver = rooms?.get(event.artifactId)?.driver;
+        if (
+          driver
+            ?.cuts()
+            .some(
+              (cut) =>
+                cut.binding === event.binding &&
+                this.bodyCutOrigins.get(cut) === handle,
+            )
+        )
+          driver.notify("capture");
+        return;
+      }
+      case "fenced":
+        for (const { driver } of rooms?.values() ?? []) {
+          driver.retire(
+            driver
+              .cuts()
+              .filter(
+                (cut) =>
+                  cut.binding === event.binding &&
+                  this.bodyCutOrigins.get(cut) === handle,
+              ),
+          );
+        }
+    }
+  }
+
+  private observeBodyProgress(handle: OpenEpicStoreHandle): void {
+    if (
+      this.bodyCutObservers.has(handle) ||
+      handle.observeBodyCuts === undefined
+    )
+      return;
+    const observer: { unsubscribe: (() => void) | null } = {
+      unsubscribe: null,
+    };
+    this.bodyCutObservers.set(handle, observer);
+    const unsubscribe = handle.observeBodyCuts((event) => {
+      if (this.bodyCutObservers.get(handle) !== observer) return;
+      this.sessions.transact(() => this.applyBodyCutEvent(handle, event));
+    });
+    if (this.bodyCutObservers.get(handle) !== observer) {
+      unsubscribe();
+      return;
+    }
+    observer.unsubscribe = unsubscribe;
+    for (const cut of handle.readOwedBodyCuts?.(undefined) ?? []) {
+      if (this.bodyCutObservers.get(handle) !== observer) break;
+      this.addBodyCut(handle, cut);
+    }
+    if (this.peek(handle.epicId) === handle) {
+      this.repointBodyProgress(handle.epicId, handle);
+    }
+  }
+
+  private discardBodyProgress(epicId: string): void {
+    for (const { driver } of this.bodyProgress.get(epicId)?.values() ?? []) {
+      driver.repoint(null);
+      driver.retire(driver.cuts());
+    }
+  }
+
+  private discardEpicBodyProgress(
+    epicId: string,
+    fenceHandles: () => void,
+  ): void {
+    if (this.isBodyProgressFenced(epicId)) return;
+    this.bodyProgressFences.add(epicId);
+    try {
+      this.repointBodyProgress(epicId, null);
+      fenceHandles();
+      this.discardBodyProgress(epicId);
+    } finally {
+      this.bodyProgressFences.delete(epicId);
+    }
+  }
+
+  private disposeHandle(handle: OpenEpicStoreHandle): void {
+    const observer = this.bodyCutObservers.get(handle);
+    this.bodyCutObservers.delete(handle);
+    observer?.unsubscribe?.();
+    handle.dispose();
   }
 
   private epicCapActivityBlocker(
@@ -995,6 +1318,7 @@ export class OpenEpicSessionRegistry {
     return (
       entry !== null &&
       entry.demand === 0 &&
+      !this.bodyProgress.has(epicId) &&
       this.epicCapActivityBlocker(entry.session) === null &&
       holdsNothingToLose(entry.session.handle.store.getState())
     );
@@ -1014,6 +1338,7 @@ export class OpenEpicSessionRegistry {
     let nextDeadlineMs: number | null = null;
     for (const entry of this.sessions.entries()) {
       if (entry.demand > 0) continue;
+      if (this.bodyProgress.has(entry.key)) continue;
       if (!holdsNothingToLose(entry.session.handle.store.getState())) continue;
       const sinceMs = entry.session.unknownActivitySinceMs;
       if (sinceMs === null) continue;
@@ -1210,6 +1535,7 @@ export class OpenEpicSessionRegistry {
       const handle = this.sessions.materialize(epicId, EPIC_SESSION_SCOPE, () =>
         this.createSession(epicId, factory(epicId), false),
       ).handle;
+      this.observeBodyProgress(handle);
       this.sessions.pruneWarm();
       this.sessions.notify();
       return handle;
@@ -1232,6 +1558,7 @@ export class OpenEpicSessionRegistry {
       const handle = this.sessions.acquire(epicId, EPIC_SESSION_SCOPE, () =>
         this.createSession(epicId, factory(epicId), false),
       ).handle;
+      this.observeBodyProgress(handle);
       this.sessions.pruneWarm();
       this.sessions.notify();
       return handle;
@@ -1328,6 +1655,7 @@ export class OpenEpicSessionRegistry {
     // for a draft re-attempts the moment the draft is submitted or cleared,
     // rather than waiting for a fresh hide edge that may never come.
     if (epicHoldsUnsavedDraft(epicId)) return false;
+    if (this.bodyProgress.has(epicId)) return false;
     const entry = this.sessions.peekEntry(epicId);
     const chat = chatWorkProbe?.(epicId) ?? {
       unsettled: false,
@@ -1485,6 +1813,7 @@ export class OpenEpicSessionRegistry {
         }
         this.heldBodiesByEpic.set(epicId, held);
       }
+      this.observeBodyProgress(nextHandle);
       this.sessions.pruneWarm();
       this.sessions.notify();
       return true;
@@ -1626,7 +1955,7 @@ export class OpenEpicSessionRegistry {
         // for the same reason, and a discard is the user having said so. The
         // target keeps its optimistic credit rather than having it reverted —
         // the credit is bookkeeping for a `target` that no longer exists.
-        source.handle.dispose();
+        this.disposeHandle(source.handle);
         return;
       }
       // The credit named a transfer that did not happen.
@@ -1641,7 +1970,7 @@ export class OpenEpicSessionRegistry {
           keepSourceAsItsOwnBuffer();
           return;
         }
-        source.handle.dispose();
+        this.disposeHandle(source.handle);
       })
       .catch(() => {
         // "I could not ask." The edits are still only here.
@@ -1795,9 +2124,9 @@ export class OpenEpicSessionRegistry {
       this.retainedCount -= 1;
       if (bucket.length === 0) {
         this.retained.delete(epicId);
-        setRetainedUnsyncedEdits(successor, false);
+        setRetainedUnsyncedEdits(successor, this.bodyProgress.has(epicId));
       }
-      source.dispose();
+      this.disposeHandle(source);
       this.sessions.notify();
       return true;
     });
@@ -1837,9 +2166,10 @@ export class OpenEpicSessionRegistry {
     this.retained.delete(epicId);
     this.retainedCount -= bucket.length;
     const live = this.peek(epicId);
-    if (live !== null) setRetainedUnsyncedEdits(live, false);
+    if (live !== null)
+      setRetainedUnsyncedEdits(live, this.bodyProgress.has(epicId));
     for (const buffer of bucket) {
-      buffer.handle.dispose();
+      this.disposeHandle(buffer.handle);
     }
   }
 
@@ -1852,7 +2182,9 @@ export class OpenEpicSessionRegistry {
     // outgoing handle is detached inside the same registry transaction.
     setRetainedUnsyncedEdits(
       handle,
-      retainsOutgoingHandle || (this.retained.get(epicId)?.length ?? 0) > 0,
+      retainsOutgoingHandle ||
+        this.retained.has(epicId) ||
+        this.bodyProgress.has(epicId),
     );
     const session: EpicRegistrySession = {
       epicId,
@@ -2014,7 +2346,7 @@ export class OpenEpicSessionRegistry {
     dirtyLiveHandle: RetainedHandleIdentity | null,
     trigger: EpicSessionTransportCloseTrigger,
   ): void {
-    this.sessions.transact(() => {
+    const releaseSession = () => {
       if (retainedBuffers === "discard") {
         // Ordered before the early return: a retention must not outlive the tab
         // that could have acted on it, even if the live entry is already gone.
@@ -2022,7 +2354,6 @@ export class OpenEpicSessionRegistry {
       }
       const entry = this.sessions.peekEntry(epicId);
       if (entry === null) {
-        this.sessions.notify();
         return;
       }
       // Must precede `discard`: `onBeforeDispose` sees only the shared
@@ -2037,6 +2368,13 @@ export class OpenEpicSessionRegistry {
         ? dirtyLiveHandle
         : null;
       this.sessions.discard(epicId, "released");
+    };
+    this.sessions.transact(() => {
+      if (retainedBuffers === "discard") {
+        this.discardEpicBodyProgress(epicId, releaseSession);
+      } else {
+        releaseSession();
+      }
       this.sessions.notify();
     });
   }
@@ -2056,11 +2394,13 @@ export class OpenEpicSessionRegistry {
    */
   drainUnsyncedEdits(epicId: string): void {
     this.sessions.transact(() => {
-      const session = this.sessions.peek(epicId);
-      if (session !== null) {
-        session.handle.store.getState().discardUnsyncedEdits();
-      }
-      this.disposeRetainedForEpic(epicId);
+      this.discardEpicBodyProgress(epicId, () => {
+        this.sessions
+          .peek(epicId)
+          ?.handle.store.getState()
+          .discardUnsyncedEdits();
+        this.disposeRetainedForEpic(epicId);
+      });
       this.sessions.notify();
     });
   }
@@ -2075,38 +2415,54 @@ export class OpenEpicSessionRegistry {
   }
 
   disposeAll(): void {
+    if (this.disposingBodyProgress) return;
     this.scheduleCapGraceRecheck(null);
     this.sessions.transact(() => {
-      this.sessions.disposeAll();
-      this.capExemptionEpisodes.clear();
-      this.capExemptionSeenReasons.clear();
-      Object.assign(this.capExemptionOccurrences, emptyCapExemptionCounts());
-      // Retentions go too. This is the auth lifecycle's hook - sign-out,
-      // user-switch, token expiry - and its whole contract is that no prior
-      // identity's Y.Doc survives into the next session. A retention that
-      // outlived it would be that leak with an unsynced buffer attached, and
-      // disposing the live entries alone would not touch it. The edits are
-      // lost, which is the same policy already applied to a dirty live session
-      // here.
-      for (const bucket of this.retained.values()) {
-        for (const buffer of bucket) {
-          buffer.handle.dispose();
+      this.disposingBodyProgress = true;
+      try {
+        for (const epicId of this.bodyProgress.keys()) {
+          this.repointBodyProgress(epicId, null);
         }
+        this.disposeAllSessions();
+      } finally {
+        this.disposingBodyProgress = false;
       }
-      for (const held of this.heldBodiesByEpic.values()) {
-        for (const body of held.values()) body.release();
-      }
-      this.heldBodiesByEpic.clear();
-      this.retained.clear();
-      this.retainedCount = 0;
-      this.retainedSoftCapLogged = false;
-      // Fences every merge currently in flight. Those sources are in neither
-      // collection above, so the two loops cannot reach them; without this a
-      // late refusal or rejection re-appends a PREVIOUS identity's handle into
-      // the registry this method just emptied.
-      this.disposalGeneration += 1;
-      this.sessions.notify();
     });
+  }
+
+  private disposeAllSessions(): void {
+    this.sessions.disposeAll();
+    this.capExemptionEpisodes.clear();
+    this.capExemptionSeenReasons.clear();
+    Object.assign(this.capExemptionOccurrences, emptyCapExemptionCounts());
+    // Retentions go too. This is the auth lifecycle's hook - sign-out,
+    // user-switch, token expiry - and its whole contract is that no prior
+    // identity's Y.Doc survives into the next session. A retention that
+    // outlived it would be that leak with an unsynced buffer attached, and
+    // disposing the live entries alone would not touch it. The edits are
+    // lost, which is the same policy already applied to a dirty live session
+    // here.
+    for (const bucket of this.retained.values()) {
+      for (const buffer of bucket) {
+        this.disposeHandle(buffer.handle);
+      }
+    }
+    for (const epicId of this.bodyProgress.keys()) {
+      this.discardBodyProgress(epicId);
+    }
+    for (const held of this.heldBodiesByEpic.values()) {
+      for (const body of held.values()) body.release();
+    }
+    this.heldBodiesByEpic.clear();
+    this.retained.clear();
+    this.retainedCount = 0;
+    this.retainedSoftCapLogged = false;
+    // Fences every merge currently in flight. Those sources are in neither
+    // collection above, so the two loops cannot reach them; without this a
+    // late refusal or rejection re-appends a PREVIOUS identity's handle into
+    // the registry this method just emptied.
+    this.disposalGeneration += 1;
+    this.sessions.notify();
   }
 
   /**
@@ -2132,6 +2488,7 @@ export class OpenEpicSessionRegistry {
       const liveIsDirty = liveHandleHasUnsyncedEdits(state);
       const retainedBucket = this.retained.get(session.epicId) ?? [];
       const retainedQueueSize = sumRetainedQueueSize(retainedBucket);
+      const bodyIsDirty = this.bodyProgress.has(session.epicId);
       seen.add(session.epicId);
       // The row's EXISTENCE condition, not just its content: a clean live
       // session beside a dirty retained buffer must still produce a row.
@@ -2139,7 +2496,7 @@ export class OpenEpicSessionRegistry {
       // leaves behind - new session established and clean, retained buffer
       // holding everything unsynced - so the first moment this matters is the
       // first moment F10 does.
-      if (!liveIsDirty && retainedBucket.length === 0) continue;
+      if (!bodyIsDirty && !liveIsDirty && retainedBucket.length === 0) continue;
       out.push({
         epicId: session.epicId,
         title: resolveUnsyncedTitle(
@@ -2149,7 +2506,7 @@ export class OpenEpicSessionRegistry {
           session.epicId,
         ),
         queueSize: state.unsyncedQueueSize + retainedQueueSize,
-        isDirty: liveIsDirty || retainedBucket.length > 0,
+        isDirty: bodyIsDirty || liveIsDirty || retainedBucket.length > 0,
         // Keyed on the RETENTION alone, never on the live session's state: the
         // live half's dirtiness is a different question and must not enter.
         // An epic can hold both at once, and the retained half is destroyed
@@ -2162,6 +2519,7 @@ export class OpenEpicSessionRegistry {
     for (const [epicId, bucket] of this.retained) {
       if (seen.has(epicId)) continue;
       if (bucket.length === 0) continue;
+      seen.add(epicId);
       out.push({
         epicId,
         title: resolveUnsyncedTitle(retainedTitleCandidates(bucket), epicId),
@@ -2169,6 +2527,16 @@ export class OpenEpicSessionRegistry {
         isDirty: true,
         // This loop IS the retained-only arm, so every row it emits is
         // unsyncable by construction.
+        unsyncable: true,
+      });
+    }
+    for (const epicId of this.bodyProgress.keys()) {
+      if (seen.has(epicId)) continue;
+      out.push({
+        epicId,
+        title: resolveUnsyncedTitle([], epicId),
+        queueSize: 0,
+        isDirty: true,
         unsyncable: true,
       });
     }

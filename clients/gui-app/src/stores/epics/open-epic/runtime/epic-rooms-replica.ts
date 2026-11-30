@@ -418,6 +418,7 @@ export function createEpicRoomsReplica(
     // the tier applies the rule. That is what lets one rooms replica serve
     // both heads.
     if (event.docGuid !== null) {
+      tier.cancelCarryAvailability(event.artifactRoomId);
       bodyGenerationByRoom.set(event.artifactRoomId, nextBodyGeneration);
       nextBodyGeneration += 1;
     }

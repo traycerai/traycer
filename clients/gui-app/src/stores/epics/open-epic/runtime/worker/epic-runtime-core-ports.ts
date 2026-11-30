@@ -81,6 +81,7 @@ export interface EpicRuntimeCorePortSource {
   encodeColdState(docKey: string): ArtifactRoomColdState | null;
   bodyAttachment?(docKey: string): AttachmentId | null;
   noteOfferedAttachment?(docKey: string, attachment: AttachmentId): void;
+  cancelBodyCarryAvailability?(docKey: string): void;
   bodyWriteEpoch?(): number;
   dirtyProjectionRevision?(): number;
   readOwedSources?(docKey: string): readonly OwedSource[];
@@ -92,7 +93,7 @@ export interface EpicRuntimeCorePortSource {
   ): Promise<ArtifactBodyTakeoverSeed | null>;
   acceptBodyCarry?(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
-    currentTarget: boolean,
+    isCurrentTarget: () => boolean,
   ): Promise<boolean>;
   readBodyCarryManifest?(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
@@ -313,7 +314,7 @@ export function buildEpicRuntimeCorePorts(
     const release = heldLeases.get(docKey) ?? awaitingDemand.get(docKey);
     heldLeases.delete(docKey);
     awaitingDemand.delete(docKey);
-    namedHolds.delete(docKey);
+    if (namedHolds.delete(docKey)) source.cancelBodyCarryAvailability?.(docKey);
     release?.();
   }
 
@@ -373,6 +374,7 @@ export function buildEpicRuntimeCorePorts(
     // Materialize supersedes the old hold in worker order and retains only
     // the same room's receipts that the caller says it still needs.
     namedHolds.set(docKey, { id: hold, docGuid, attachment, receipts });
+    if (previous !== undefined) source.cancelBodyCarryAvailability?.(docKey);
     if (attachment !== null) source.noteOfferedAttachment?.(docKey, attachment);
     return settledCompletions.length === 0
       ? { hold }
@@ -837,10 +839,10 @@ export function buildEpicRuntimeCorePorts(
         if (!matchesBodyBinding(expected) || target.docGuid !== docGuid) {
           return Promise.resolve(false);
         }
-        const currentTarget = matchesBodyTarget(artifactId, expected, target);
         return (
-          source.acceptBodyCarry?.(input, currentTarget) ??
-          Promise.resolve(false)
+          source.acceptBodyCarry?.(input, () =>
+            matchesBodyTarget(artifactId, expected, target),
+          ) ?? Promise.resolve(false)
         );
       },
       readCarryManifest: (input) =>
