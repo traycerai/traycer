@@ -335,6 +335,22 @@ function expectNoAckCall(): void {
   ).toBe(false);
 }
 
+// Captured before any case runs: every runMonitor replaces console.log/info/
+// debug, and afterEach puts these back.
+const originalConsole = {
+  log: console.log,
+  info: console.info,
+  debug: console.debug,
+};
+
+// A stream write stand-in that still completes the write callback, so
+// std-write's shared tail settles instead of staying pending.
+function completeWrite(...args: unknown[]): boolean {
+  const callback = args.find((arg) => typeof arg === "function");
+  if (typeof callback === "function") callback();
+  return true;
+}
+
 // The person this case signs in as, one no earlier case used.
 let person: CasePerson = nextCasePerson();
 
@@ -402,36 +418,46 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  const cleanupStartedAt = performance.now();
-  const pendingAtCleanup = activeMonitorRuns.size;
-  if (activeMonitorRuns.size > 0) {
-    await vi.waitFor(
-      () => {
-        expect(sessions.length > 0 || activeMonitorRuns.size === 0).toBe(true);
-      },
-      { timeout: 10_000 },
-    );
-    for (const session of sessions) {
-      session.statusChange?.("closed", incompatibleFatal(), null);
+  try {
+    const cleanupStartedAt = performance.now();
+    const pendingAtCleanup = activeMonitorRuns.size;
+    if (activeMonitorRuns.size > 0) {
+      await vi.waitFor(
+        () => {
+          expect(sessions.length > 0 || activeMonitorRuns.size === 0).toBe(
+            true,
+          );
+        },
+        { timeout: 10_000 },
+      );
+      for (const session of sessions) {
+        session.statusChange?.("closed", incompatibleFatal(), null);
+      }
+      await Promise.all([...activeMonitorRuns]);
     }
-    await Promise.all([...activeMonitorRuns]);
+    const lockPath = `${cliCredentialsPath(config.environment)}.lock`;
+    const lockPresentAtCleanup = existsSync(lockPath);
+    if (lockPresentAtCleanup) {
+      await vi.waitFor(() => expect(existsSync(lockPath)).toBe(false), {
+        timeout: 10_000,
+      });
+    }
+    console.info(
+      `[timing] monitor cleanup-at=${performance.now().toFixed(1)} elapsed=${(performance.now() - cleanupStartedAt).toFixed(1)}ms pending-at-entry=${pendingAtCleanup} token-lock-at-entry=${lockPresentAtCleanup}`,
+    );
+  } finally {
+    // Every runMonitor replaces these (keepConsoleOffStdout); a rejected wait
+    // above must not leave them, the fake timers or the stubs in place.
+    console.log = originalConsole.log;
+    console.info = originalConsole.info;
+    console.debug = originalConsole.debug;
+    vi.clearAllTimers();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    const home = testHome.path;
+    testHome.path = null;
+    if (home !== null) await rm(home, { recursive: true, force: true });
   }
-  const lockPath = `${cliCredentialsPath(config.environment)}.lock`;
-  const lockPresentAtCleanup = existsSync(lockPath);
-  if (lockPresentAtCleanup) {
-    await vi.waitFor(() => expect(existsSync(lockPath)).toBe(false), {
-      timeout: 10_000,
-    });
-  }
-  console.info(
-    `[timing] monitor cleanup-at=${performance.now().toFixed(1)} elapsed=${(performance.now() - cleanupStartedAt).toFixed(1)}ms pending-at-entry=${pendingAtCleanup} token-lock-at-entry=${lockPresentAtCleanup}`,
-  );
-  vi.clearAllTimers();
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
-  const home = testHome.path;
-  testHome.path = null;
-  if (home !== null) await rm(home, { recursive: true, force: true });
 }, 15_000);
 
 describe("runMonitor recovery", () => {
@@ -464,6 +490,42 @@ describe("runMonitor recovery", () => {
       message: "traycer monitor: host closed the stream: version mismatch",
     });
   }, 15_000);
+
+  it("keeps the shared stream client's console diagnostics off stdout", async () => {
+    const stdoutSpy = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation(completeWrite);
+    const stderrSpy = vi
+      .spyOn(process.stderr, "write")
+      .mockImplementation(completeWrite);
+    const settled = runMonitor({ agentId: "a1", epicId: "e1" }).catch(
+      () => undefined,
+    );
+    try {
+      await waitForSessions(1);
+
+      console.debug(
+        "[stream] pong gap of 31872ms was the client's own late ping (host answered in 9ms) - no recovery",
+      );
+
+      const stdout = stdoutSpy.mock.calls.map((call) => String(call[0]));
+      const stderr = stderrSpy.mock.calls.map((call) => String(call[0]));
+      expect(stdout.join("")).not.toContain("late ping");
+      expect(stderr.join("")).toContain("late ping");
+    } finally {
+      // A monitor still starting up has no session to close, so awaiting it
+      // here would outlive this case's timeout with the spies installed;
+      // afterEach settles it once it subscribes.
+      if (sessions.length > 0) {
+        for (const session of sessions) {
+          session.statusChange?.("closed", incompatibleFatal(), null);
+        }
+        await settled;
+      }
+      stdoutSpy.mockRestore();
+      stderrSpy.mockRestore();
+    }
+  });
 
   it("refuses an agent session without a capability before auth or stream creation", async () => {
     agentEnvironment.agentId = "agent-from-fake-environment";
