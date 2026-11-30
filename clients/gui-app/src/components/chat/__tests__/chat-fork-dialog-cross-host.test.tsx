@@ -1951,13 +1951,26 @@ describe("ChatForkDialog cross-host routing", () => {
       fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
 
       await submitFork();
-      expect(readComposerDraftSnapshot("source-chat").content).toEqual(REFUSED);
+      expect(
+        readComposerDraftSnapshot({
+          epicId: "epic-test",
+          chatId: "source-chat",
+        }).content,
+      ).toEqual(REFUSED);
 
       cloneCreated("clone-chat");
 
-      expect(readComposerDraftSnapshot("clone-chat").content).toEqual(REFUSED);
       expect(
-        contentIsSubmittable(readComposerDraftSnapshot("source-chat").content),
+        readComposerDraftSnapshot({ epicId: "epic-test", chatId: "clone-chat" })
+          .content,
+      ).toEqual(REFUSED);
+      expect(
+        contentIsSubmittable(
+          readComposerDraftSnapshot({
+            epicId: "epic-test",
+            chatId: "source-chat",
+          }).content,
+        ),
       ).toBe(false);
       expect(dialogMocks.createVariables).toMatchObject({
         hostId: OTHER_HOST_ID,
@@ -1983,7 +1996,12 @@ describe("ChatForkDialog cross-host routing", () => {
       fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
 
       await submitFork();
-      expect(readComposerDraftSnapshot("source-chat").content).toEqual(REFUSED);
+      expect(
+        readComposerDraftSnapshot({
+          epicId: "epic-test",
+          chatId: "source-chat",
+        }).content,
+      ).toEqual(REFUSED);
 
       dialogMocks.createError = { code: "RPC_ERROR" };
       view.rerender(
@@ -1991,9 +2009,19 @@ describe("ChatForkDialog cross-host routing", () => {
       );
 
       expect(onOpenChange).not.toHaveBeenCalled();
-      expect(readComposerDraftSnapshot("source-chat").content).toEqual(REFUSED);
       expect(
-        contentIsSubmittable(readComposerDraftSnapshot("clone-chat").content),
+        readComposerDraftSnapshot({
+          epicId: "epic-test",
+          chatId: "source-chat",
+        }).content,
+      ).toEqual(REFUSED);
+      expect(
+        contentIsSubmittable(
+          readComposerDraftSnapshot({
+            epicId: "epic-test",
+            chatId: "clone-chat",
+          }).content,
+        ),
       ).toBe(false);
       expect(dialogMocks.createVariables).toMatchObject({
         hostId: OTHER_HOST_ID,
