@@ -112,7 +112,6 @@ function groupRendererEdits(
   sources: readonly OwedSource[],
   edits: readonly OwedRendererEdit[],
 ) {
-  const cuts = new Set(sources.map((source) => source.cutId));
   const cutByAttachment = new Map(
     sources.flatMap((source) =>
       source.sourceAttachment === undefined
@@ -136,11 +135,6 @@ function groupRendererEdits(
       cutByAttachment.get(edit.source.attachment) ??
       legacyCuts.get(edit.source.docGuid);
     if (cut === undefined) {
-      // The worker can admit the cut before the renderer gets its receipt.
-      // A current grant lists every cut still owed to this target. Do not
-      // replay a known submitted tail if its source was omitted, but keep
-      // holding its bytes and dirty guard until the exact receipt arrives.
-      if (edit.priorCut !== null && !cuts.has(edit.priorCut)) continue;
       throw new Error(
         "The worker did not retain the body basis for a local edit",
       );

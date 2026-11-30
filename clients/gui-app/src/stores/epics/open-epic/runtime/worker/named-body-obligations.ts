@@ -5,7 +5,7 @@ import type {
 import type {
   Admission,
   BodyTarget,
-  CutId,
+  CompletionId,
   HoldId,
   ReplayCompletion,
   RuntimeWorkerCallResponse,
@@ -25,7 +25,6 @@ export interface OwedRendererEdit {
   readonly source: BodyProof;
   readonly sequence: number;
   readonly update: Uint8Array;
-  readonly priorCut: CutId | null;
 }
 
 export interface StagedBodySettlement {
@@ -33,7 +32,13 @@ export interface StagedBodySettlement {
   readonly completion: ReplayCompletion;
 }
 
-type Materialize = RuntimeWorkerCallResponse<"body/materialize">;
+type AcceptedAdmission = Exclude<Admission, { kind: "refused" }>;
+type Materialize = RuntimeWorkerCallResponse<"body/materialize"> & {
+  readonly settledCompletions?: readonly Readonly<{
+    id: CompletionId;
+    admission: AcceptedAdmission;
+  }>[];
+};
 
 type Frame = {
   readonly source: BodyProof;
@@ -46,6 +51,7 @@ interface Attempt {
   readonly proof: BodyProof | null;
   readonly cursor: number;
   readonly frames: Frame[];
+  completionIds: readonly CompletionId[];
 }
 
 interface PendingSettlement {
@@ -57,7 +63,6 @@ interface PendingSettlement {
 }
 
 interface RendererEdit extends OwedRendererEdit {
-  priorCut: CutId | null;
   dirtyRevision: number | null;
 }
 
@@ -67,6 +72,7 @@ interface Room {
   readonly key: string;
   readonly holders: Set<symbol>;
   readonly edits: Map<number, RendererEdit>;
+  readonly submissions: Map<CompletionId, readonly number[]>;
   readonly acquires: Set<
     (grant: "granted" | "awaiting-seed" | "unavailable") => void
   >;
@@ -94,12 +100,13 @@ interface Options {
   readonly maxHotDocs: number;
   readonly beforeMaterialize: () => Promise<void> | null;
   readonly readProof: (key: string) => BodyProof | null;
-  readonly materialize: (
-    key: string,
-    binding: WriteBinding,
-    previousHold: HoldId | null,
-    sourceGuid: string | null,
-  ) => Promise<Materialize>;
+  readonly materialize: (input: {
+    readonly key: string;
+    readonly binding: WriteBinding;
+    readonly previousHold: HoldId | null;
+    readonly sourceGuid: string | null;
+    readonly completionIds: readonly CompletionId[];
+  }) => Promise<Materialize>;
   readonly endGrant: (
     key: string,
     binding: WriteBinding,
@@ -319,12 +326,7 @@ export function createNamedBodyObligations(options: Options) {
     const expected = binding;
     pending.sending = true;
     pending.cursor = room.cursor;
-    for (const tail of completion.rendererUpdates ?? []) {
-      for (const sequence of tail.sequences) {
-        const edit = room.edits.get(sequence);
-        if (edit !== undefined) edit.priorCut = tail.cutId;
-      }
-    }
+    room.submissions.set(completion.id, completion.rendererSequences);
     void options
       .send({
         key: room.key,
@@ -338,7 +340,7 @@ export function createNamedBodyObligations(options: Options) {
         (error: unknown) => {
           if (roomIsCurrent(room, expected))
             options.reportFailure(room.key, error);
-          finishSettlement(room, pending, expected, { kind: "refused" });
+          finishSettlement(room, pending, expected, null);
         },
       );
   }
@@ -347,26 +349,60 @@ export function createNamedBodyObligations(options: Options) {
     room: Room,
     pending: PendingSettlement,
     expected: WriteBinding,
-    receipt: Admission,
+    receipt: Admission | null,
   ): void {
     if (!roomIsCurrent(room, expected)) return;
-    confirmEdits(room, pending.staged.completion.rendererSequences, receipt);
-    if (room.pending === pending) {
+    const current = room.pending === pending;
+    if (receipt !== null)
+      observeSettlement(room, pending.staged.completion.id, receipt);
+    if (current) {
       pending.sending = false;
-      if (
-        receipt.kind === "worker-owned" &&
-        receipt.dirtyRevision > appliedDirtyRevision
-      ) {
-        pending.dirtyRevision = receipt.dirtyRevision;
-      } else if (receipt.kind !== "refused") {
-        room.pending = null;
-        drive(room);
-      } else if (room.cursor > pending.cursor) {
+      if (receipt === null || receipt.kind === "refused") {
+        if (room.cursor > pending.cursor) drive(room);
+      } else if (room.pending === null) {
         drive(room);
       }
     }
     options.onDirtyChange();
     if (room.holders.size === 0) afterLastHolder(room, "linger");
+  }
+
+  function observeSettlement(
+    room: Room,
+    id: CompletionId,
+    receipt: Admission,
+  ): void {
+    const sequences = room.submissions.get(id);
+    if (sequences === undefined) return;
+    room.submissions.delete(id);
+    confirmEdits(room, sequences, receipt);
+    const pending = room.pending;
+    if (pending?.staged.completion.id !== id || receipt.kind === "refused")
+      return;
+    if (
+      receipt.kind === "worker-owned" &&
+      receipt.dirtyRevision > appliedDirtyRevision
+    ) {
+      pending.dirtyRevision = receipt.dirtyRevision;
+    } else {
+      room.pending = null;
+    }
+  }
+
+  function observeMaterializedReceipts(
+    room: Room,
+    attempt: Attempt,
+    seed: Materialize,
+  ): void {
+    if (seed.settledCompletions === undefined || seed.hold === undefined)
+      return;
+    const requested = new Set(attempt.completionIds);
+    for (const { id, admission } of seed.settledCompletions) {
+      if (requested.has(id)) observeSettlement(room, id, admission);
+    }
+    // A fresh exact grant has now superseded these attempts. A requested ID
+    // with no admission cannot be accepted under the old hold afterwards.
+    for (const id of requested) room.submissions.delete(id);
   }
 
   function settleAcquires(
@@ -496,6 +532,7 @@ export function createNamedBodyObligations(options: Options) {
     if (seed?.hold !== undefined) {
       room.hold = seed.hold;
       room.ending = null;
+      observeMaterializedReceipts(room, attempt, seed);
     }
     const target =
       seed === null ? null : installableTarget(room, attempt, seed);
@@ -537,18 +574,21 @@ export function createNamedBodyObligations(options: Options) {
       proof: room.desired,
       cursor: room.cursor,
       frames: [],
+      completionIds: [],
     };
     room.attempt = attempt;
     room.attempted = attempt.cursor;
     const request = () => {
       if (!roomIsCurrent(room, attempt.binding) || room.attempt !== attempt)
         return null;
-      return options.materialize(
-        room.key,
-        attempt.binding,
-        room.hold,
-        installed?.docGuid ?? null,
-      );
+      attempt.completionIds = [...room.submissions.keys()];
+      return options.materialize({
+        key: room.key,
+        binding: attempt.binding,
+        previousHold: room.hold,
+        sourceGuid: installed?.docGuid ?? null,
+        completionIds: attempt.completionIds,
+      });
     };
     const barrier = options.beforeMaterialize();
     void (
@@ -588,6 +628,7 @@ export function createNamedBodyObligations(options: Options) {
         key,
         holders: new Set(),
         edits: new Map(),
+        submissions: new Map(),
         acquires: new Set(),
         desired: options.readProof(key),
         displayed: null,
@@ -639,10 +680,7 @@ export function createNamedBodyObligations(options: Options) {
     return { kind: "unavailable", reason: "body unavailable" };
   }
 
-  function sendEdit(
-    key: string,
-    edit: Omit<OwedRendererEdit, "priorCut">,
-  ): boolean {
+  function sendEdit(key: string, edit: OwedRendererEdit): boolean {
     const room = rooms.get(key);
     if (
       room === undefined ||
@@ -656,7 +694,6 @@ export function createNamedBodyObligations(options: Options) {
     room.edits.set(edit.sequence, {
       ...edit,
       dirtyRevision: null,
-      priorCut: null,
     });
     options.onDirtyChange();
     if (!workerAlive || !roomIsCurrent(room, expected)) return true;
@@ -807,6 +844,7 @@ export function createNamedBodyObligations(options: Options) {
       for (const room of rooms.values()) {
         cancelLinger(room);
         room.edits.clear();
+        room.submissions.clear();
         room.pending = null;
         room.transferRevision = null;
         room.hold = null;
