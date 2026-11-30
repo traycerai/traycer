@@ -2262,12 +2262,7 @@ function hasValidReplayCompletion(
     }
     seen.add(use.cutId);
   }
-  if (
-    !rendererSequences.every(isBodySequence) ||
-    new Set(rendererSequences).size !== rendererSequences.length
-  ) {
-    return false;
-  }
+  if (!hasExactBodySequences(rendererSequences)) return false;
   if (!hasValidRendererUpdates(value.rendererUpdates, seen, rendererSequences))
     return false;
   if (placement.kind === "write") {
@@ -2284,6 +2279,17 @@ function hasValidReplayCompletion(
     updateLength === 0 &&
     isUint8Array(placement.comparedViewSnapshot)
   );
+}
+
+function hasExactBodySequences(
+  sequences: readonly unknown[],
+): sequences is readonly number[] {
+  const seen = new Set<number>();
+  for (const sequence of sequences) {
+    if (!isBodySequence(sequence) || seen.has(sequence)) return false;
+    seen.add(sequence);
+  }
+  return true;
 }
 
 function hasValidRendererUpdates(

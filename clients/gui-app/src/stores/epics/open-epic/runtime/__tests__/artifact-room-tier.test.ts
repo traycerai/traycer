@@ -1569,6 +1569,102 @@ describe("outbound body updates — the transport's ANSWER decides whether bytes
   });
 });
 
+describe("atomic named body admission", () => {
+  it.each(["ordinary", "replay"])(
+    "refuses a mixed %s update without integrating or queuing any part",
+    (kind) => {
+      const harness = createHarness();
+      const { tier } = harness;
+      trackTierDisposal(tier);
+      const room = "mixed-update";
+      const docGuid = "named-cut";
+      const seed = makeSnapshotBytes("base");
+      tier.acquireSync(room);
+      tier.applySnapshot({
+        artifactRoomId: room,
+        snapshotBytes: seed.bytes,
+        hostStateVectorBase64: seed.hostStateVectorBase64,
+        seed: "full",
+        docGuid,
+      });
+      const attachment = tier.statedAttachment(room);
+      if (attachment === null) throw new Error("expected a named attachment");
+
+      const donor = new Y.Doc();
+      const independent = new Y.Doc();
+      const control = new Y.Doc();
+      try {
+        const text = donor.getText("body");
+        text.insert(0, "missing predecessor");
+        const predecessor = Y.encodeStateAsUpdate(donor);
+        const predecessorClock = Y.encodeStateVector(donor);
+        text.insert(text.length, " withheld tail");
+        const unresolved = Y.encodeStateAsUpdate(donor, predecessorClock);
+        independent.getText("body").insert(0, "independent part");
+        const mixed = Y.mergeUpdates([
+          unresolved,
+          Y.encodeStateAsUpdate(independent),
+        ]);
+
+        // Applying this input directly demonstrates Yjs's partial integration.
+        Y.applyUpdate(control, seed.bytes);
+        Y.applyUpdate(control, mixed);
+        expect(control.getText("body").toJSON()).toContain("independent part");
+        expect(control.store.pendingStructs).not.toBeNull();
+
+        const entry = requireHotEntry(tier, room);
+        const before = Y.encodeStateAsUpdate(entry.doc);
+        const admit = () =>
+          kind === "ordinary"
+            ? tier.admitLocalEdit(room, {
+                docGuid,
+                attachment,
+                update: mixed,
+                localSequence: 1,
+              })
+            : tier.admitReplay(
+                room,
+                {
+                  id: "mixed-replay",
+                  target: { docGuid, attachment, hold: "hold" },
+                  placement: { kind: "write" },
+                  sources: [],
+                  rendererSequences: [1],
+                },
+                mixed,
+              );
+        expect(admit()).toBe("refused");
+        expect(Y.encodeStateAsUpdate(entry.doc)).toEqual(before);
+        expect(entry.doc.store.pendingStructs).toBeNull();
+        expect(entry.doc.store.pendingDs).toBeNull();
+        expect(harness.sent).toHaveLength(0);
+        expect(tier.hasDivergence()).toBe(false);
+
+        // Later authority input must not integrate anything the worker refused.
+        tier.applyUpdate(room, predecessor, null, docGuid);
+        expect(entry.doc.getText("body").toJSON()).not.toContain(
+          "withheld tail",
+        );
+        expect(entry.doc.getText("body").toJSON()).not.toContain(
+          "independent part",
+        );
+        expect(harness.sent).toHaveLength(0);
+
+        expect(admit()).toBe("worker-owned");
+        expect(entry.doc.getText("body").toJSON()).toContain("withheld tail");
+        expect(entry.doc.getText("body").toJSON()).toContain(
+          "independent part",
+        );
+        expect(harness.sent).toHaveLength(1);
+      } finally {
+        donor.destroy();
+        independent.destroy();
+        control.destroy();
+      }
+    },
+  );
+});
+
 describe("settleColdState's no-op shadow stays stable", () => {
   const GUID = "guid-no-op-settle";
   const ROOM = "room-no-op-settle";
