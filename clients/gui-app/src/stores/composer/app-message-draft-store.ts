@@ -3,6 +3,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import {
   chatDraftKey,
+  writableChatDraftKey,
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
 import {
@@ -60,7 +61,8 @@ function setRecord(
   address: ChatDraftAddress,
   record: AppMessageDraft | null,
 ): void {
-  const key = chatDraftKey(address);
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
   useAppMessageDraftStore.setState((state) => {
     const byDraft = { ...state.byDraft };
     if (record === null) delete byDraft[key];

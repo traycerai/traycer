@@ -78,6 +78,21 @@ describe("an interview draft saved by today's build, keyed by chat and block", (
     expect(window.localStorage.length).toBe(0);
   });
 
+  it("is deleted when it does not parse, and nothing is written for the task it names", () => {
+    window.localStorage.setItem(
+      RETIRED_KEY,
+      row({ targetEpicId: TASK_A }).slice(0, -1),
+    );
+
+    rehydrateInterviewDraftsFromStorage();
+
+    expect(
+      window.localStorage.getItem(interviewDraftKey(TASK_A, CHAT, BLOCK)),
+    ).toBeNull();
+    expect(useInterviewDraftStore.getState().draftsByAddress).toEqual({});
+    expect(window.localStorage.length).toBe(0);
+  });
+
   it("is dropped when its task already holds a row for the chat and block, which stays as it was", () => {
     const saved = row({ draftId: "draft-saved", pageIndex: 3 });
     window.localStorage.setItem(interviewDraftKey(TASK_A, CHAT, BLOCK), saved);

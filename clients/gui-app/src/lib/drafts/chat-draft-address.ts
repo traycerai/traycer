@@ -17,6 +17,18 @@ export function chatDraftKey(address: ChatDraftAddress): string {
   return `${encodeURIComponent(address.epicId)}:${encodeURIComponent(address.chatId)}`;
 }
 
+/**
+ * The key a draft at `address` is written under, or `null` when the address
+ * names no task or no chat. `chatDraftAddressFromKey` reads such a key as
+ * nothing, so a row saved under it would vanish on the next load: every draft
+ * store refuses the write instead.
+ */
+export function writableChatDraftKey(address: ChatDraftAddress): string | null {
+  return address.epicId.length > 0 && address.chatId.length > 0
+    ? chatDraftKey(address)
+    : null;
+}
+
 /** The address `chatDraftKey` encoded, or `null` for a key it did not make. */
 export function chatDraftAddressFromKey(key: string): ChatDraftAddress | null {
   const separator = key.indexOf(":");

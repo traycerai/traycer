@@ -14,6 +14,7 @@ import { interviewDraftBindingKey, mintDraftId } from "@/lib/drafts/draft-ids";
 import {
   chatDraftAddressFromKey,
   chatDraftKey,
+  writableChatDraftKey,
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
@@ -401,7 +402,8 @@ function removeStoredDraft(address: ChatDraftAddress, blockId: string): void {
 export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
   draftsByAddress: readAllStoredDrafts(),
   saveDraft: (address, blockId, draft) => {
-    const addressKey = chatDraftKey(address);
+    const addressKey = writableChatDraftKey(address);
+    if (addressKey === null) return;
     let draftId = "";
     set((state) => {
       const existingChat = ownValue(state.draftsByAddress, addressKey);

@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { ComposerDraftEditorHarness } from "@/components/chat/composer/__tests__/composer-draft-test-support";
@@ -26,12 +26,11 @@ function doc(text: string): JsonContent {
   };
 }
 
-interface Mounted {
-  readonly editorRef: { current: ComposerPromptEditorHandle | null };
-}
-
 /** The real composer editor, hydrated by the real draft hook, for one task's chat. */
-async function mountComposer(taskId: string, chatId: string): Promise<Mounted> {
+async function mountComposer(
+  taskId: string,
+  chatId: string,
+): Promise<ComposerPromptEditorHandle> {
   const editorRef: { current: ComposerPromptEditorHandle | null } = {
     current: null,
   };
@@ -44,10 +43,12 @@ async function mountComposer(taskId: string, chatId: string): Promise<Mounted> {
       selectionRef={{ current: null }}
     />,
   );
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
+  await waitFor(() => {
+    expect(editorRef.current?.isReady()).toBe(true);
   });
-  return { editorRef };
+  const editor = editorRef.current;
+  if (editor === null) throw new Error("expected the composer editor");
+  return editor;
 }
 
 interface MirroredDraft {
@@ -80,12 +81,10 @@ function mirroredDrafts(): ReadonlyArray<MirroredDraft> {
     );
 }
 
-/** Types `text` into the composer of `taskId`'s chat, through the editor's own document-change path. */
-function type(taskId: string, text: string): void {
+/** Puts `text` into a composer through the editor's own document-change path. */
+function type(editor: ComposerPromptEditorHandle, text: string): void {
   act(() => {
-    useComposerDraftStore
-      .getState()
-      .setSnapshot({ epicId: taskId, chatId: CHAT_X }, doc(text), null);
+    editor.setContent(doc(text), null);
   });
 }
 
@@ -108,24 +107,22 @@ afterEach(() => {
 
 describe("a draft saved for chat X in task A, and the composer of chat X in task B", () => {
   it("does not show task A's text in task B's composer", async () => {
-    await mountComposer(TASK_A, CHAT_X);
-    type(TASK_A, TEXT_IN_A);
+    type(await mountComposer(TASK_A, CHAT_X), TEXT_IN_A);
     cleanup();
 
     const b = await mountComposer(TASK_B, CHAT_X);
 
-    expect(b.editorRef.current?.getJSON()).not.toEqual(doc(TEXT_IN_A));
+    expect(b.getJSON()).not.toEqual(doc(TEXT_IN_A));
     expect(screen.getByRole("textbox", { name: "test" }).textContent).toBe("");
   });
 
   it("mirrors task B's edit under task B only, and leaves task A's draft under task A with its own draft id", async () => {
-    await mountComposer(TASK_A, CHAT_X);
-    type(TASK_A, TEXT_IN_A);
+    type(await mountComposer(TASK_A, CHAT_X), TEXT_IN_A);
     const [inA] = mirroredDrafts();
     cleanup();
-    await mountComposer(TASK_B, CHAT_X);
+    const b = await mountComposer(TASK_B, CHAT_X);
 
-    type(TASK_B, TEXT_IN_B);
+    type(b, TEXT_IN_B);
 
     const [inB, ...rest] = mirroredDrafts();
     expect(rest).toEqual([]);
@@ -146,15 +143,13 @@ describe("a draft saved for chat X in task A, and the composer of chat X in task
   });
 
   it("shows each task its own text when each is opened again", async () => {
-    await mountComposer(TASK_A, CHAT_X);
-    type(TASK_A, TEXT_IN_A);
+    type(await mountComposer(TASK_A, CHAT_X), TEXT_IN_A);
     cleanup();
-    await mountComposer(TASK_B, CHAT_X);
-    type(TASK_B, TEXT_IN_B);
+    type(await mountComposer(TASK_B, CHAT_X), TEXT_IN_B);
     cleanup();
 
     const a = await mountComposer(TASK_A, CHAT_X);
 
-    expect(a.editorRef.current?.getJSON()).toEqual(doc(TEXT_IN_A));
+    expect(a.getJSON()).toEqual(doc(TEXT_IN_A));
   });
 });

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderHook } from "@testing-library/react";
 import type {
   NavigateOptions,
   UseNavigateResult,
@@ -16,6 +17,7 @@ import {
   installTabSyncCoordinator,
 } from "@/lib/tab-sync/tab-sync-coordinator";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { useOpenChatDraftKeys } from "@/stores/epics/canvas/canvas-selectors";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 
@@ -47,16 +49,16 @@ function savedRow(text: string, draftId: string): Record<string, unknown> {
   };
 }
 
-function chatRows(): ReadonlyArray<
-  Extract<DraftInventoryRow, { kind: "chat" }>
-> {
+function chatRows(
+  openChatDraftKeys: ReadonlySet<string>,
+): ReadonlyArray<Extract<DraftInventoryRow, { kind: "chat" }>> {
   return listDraftInventory({
     scope: { surface: "landing", activeDraftId: null },
     filter: "all",
     landing: [],
     composer: useComposerDraftStore.getState().drafts,
     newChat: {},
-    openChatDraftKeys: new Set(),
+    openChatDraftKeys,
     liveSessionHostIds: new Set([HOST_ID]),
   })
     .flatMap((row) => (row.kind === "chat" ? [row] : []))
@@ -142,11 +144,31 @@ describe("the start page's drafts list after chat drafts are keyed by task", () 
     await loadSavedAndRetired();
 
     expect(
-      chatRows().map((row) => [row.epicId, row.chatId, row.preview, row.id]),
+      chatRows(new Set()).map((row) => [
+        row.epicId,
+        row.chatId,
+        row.preview,
+        row.id,
+      ]),
     ).toEqual([
       [TASK_A, SHARED_CHAT, "in task A", "draft-a"],
       [TASK_B, SHARED_CHAT, "in task B", "draft-b"],
       [TASK_C, "chat-retired", "from today's build", "draft-c"],
+    ]);
+  });
+
+  it('badges "Open" only on the row of the task whose tab has the chat open', async () => {
+    await loadSavedAndRetired();
+    const inTaskA = chatRows(new Set()).find((row) => row.epicId === TASK_A);
+    if (inTaskA === undefined) throw new Error("no row in task A");
+    openChatDraftRow(makeNavigate().navigate, inTaskA);
+
+    const { result } = renderHook(() => useOpenChatDraftKeys());
+
+    expect(chatRows(result.current).map((row) => [row.id, row.open])).toEqual([
+      ["draft-a", true],
+      ["draft-b", false],
+      ["draft-c", false],
     ]);
   });
 
@@ -157,7 +179,9 @@ describe("the start page's drafts list after chat drafts are keyed by task", () 
     "opens the chat of the row in %s inside that task",
     async (taskId, draftId) => {
       await loadSavedAndRetired();
-      const row = chatRows().find((candidate) => candidate.id === draftId);
+      const row = chatRows(new Set()).find(
+        (candidate) => candidate.id === draftId,
+      );
       if (row === undefined) throw new Error(`no row ${draftId}`);
       const nav = makeNavigate();
 

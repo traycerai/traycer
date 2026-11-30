@@ -14,6 +14,7 @@ import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
 import {
   chatDraftAddressFromKey,
   chatDraftKey,
+  writableChatDraftKey,
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
 import {
@@ -325,7 +326,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       drafts: {},
       pendingSubmittedDraftDeletes: {},
       setSnapshot: (address, content, selection) => {
-        const key = chatDraftKey(address);
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
         const draftId = touchLocalComposerDraft(key, {
           content,
           selection,
@@ -335,7 +337,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         notifyDraftLocalEdit(draftId);
       },
       setSelection: (address, selection, tabHostId) => {
-        const key = chatDraftKey(address);
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
         const current = ensureDraft(get().drafts, key);
         if (
           current.selection?.from === selection?.from &&
@@ -363,7 +366,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         notifyDraftLocalEdit(draftId);
       },
       replaceDraft: (address, content, selection) => {
-        const key = chatDraftKey(address);
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
         const draftId = touchLocalComposerDraft(key, {
           content,
           selection,
@@ -373,7 +377,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         notifyDraftLocalEdit(draftId);
       },
       addBrowserAnnotation: (address, record) => {
-        const key = chatDraftKey(address);
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
         set((state) => {
           const current = ensureDraft(state.drafts, key);
           const next = mergeBrowserAnnotationRecords(
@@ -394,7 +399,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         });
       },
       removeBrowserAnnotation: (address, annotationId) => {
-        const key = chatDraftKey(address);
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
         set((state) => {
           const current = ensureDraft(state.drafts, key);
           const next = current.browserAnnotations.filter(
@@ -414,7 +420,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         });
       },
       restoreBrowserAnnotations: (address, records) => {
-        const key = chatDraftKey(address);
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
         set((state) => {
           const current = ensureDraft(state.drafts, key);
           const next = mergeBrowserAnnotationRecords(
@@ -435,7 +442,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         });
       },
       clearDraft: (address) => {
-        const key = chatDraftKey(address);
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
         // Sidecar first, document second: `replaceDraft` is the broadcast
         // (resetEpoch bump + host notify), and the sidecar wipe must already
         // be in the state that broadcast is observed against.
@@ -457,7 +465,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         scheduleLandingImageReconcile();
       },
       detachDraftIdentity: (address) => {
-        const key = chatDraftKey(address);
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
         // The replacement id is minted here, not on the next edit: the dirty
         // sweep skips a row with no id and the edit listener routes by id, so
         // a detach that left `draftId` null would keep the content local
@@ -486,7 +495,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         notifyDraftLocalEdit(draftId);
       },
       fenceAndDetachSubmittedDraft: (address, draftId, hostId) => {
-        const key = chatDraftKey(address);
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
         set((state) => {
           const current = ensureDraft(state.drafts, key);
           if (current.draftId !== draftId) return state;
@@ -541,7 +551,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         set({ pendingSubmittedDraftDeletes });
       },
       setComposerDraftTitles: (address, chatTitle, epicTitle) => {
-        const key = chatDraftKey(address);
+        const key = writableChatDraftKey(address);
+        if (key === null) return;
         set((state) => {
           const current = state.drafts[key];
           if (current === undefined) return state;
