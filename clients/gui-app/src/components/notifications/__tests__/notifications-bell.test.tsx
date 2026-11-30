@@ -30,6 +30,8 @@ import {
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
+import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import {
   __resetNotificationsStoreForTests,
@@ -332,6 +334,9 @@ describe("NotificationsBell", () => {
     window.localStorage.clear();
     useNotificationsPopoverStore.getState().setOpen(false);
     useTitleBarDragStore.setState({ suppressors: new Set() });
+    useSettingsStore.setState({
+      notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+    });
     activeHostIdRef.value = mockLocalHostEntry.hostId;
     directoryRef.value = {
       findById: (hostId) =>
@@ -508,6 +513,19 @@ describe("NotificationsBell", () => {
     expect(
       screen.getByTestId("notifications-bell").getAttribute("aria-label"),
     ).toBe("Notifications, 2 need you");
+  });
+
+  it("hides the amber Needs you mark when Needs action is switched off", () => {
+    useSettingsStore.setState({
+      notificationNotify: {
+        ...DEFAULT_NOTIFICATION_NOTIFY,
+        needs_action: false,
+      },
+    });
+    useNeedsYouTaskCountStore.setState({ count: 4 });
+    mountBell(createRunnerHost(), undefined);
+    expect(screen.queryByTestId("notifications-needs-you-badge")).toBeNull();
+    expect(screen.queryByTestId("notifications-attention-badge")).toBeNull();
   });
 
   it("rolls the badge count through the shared primitive, ungrouped, and lets the badge leave", () => {

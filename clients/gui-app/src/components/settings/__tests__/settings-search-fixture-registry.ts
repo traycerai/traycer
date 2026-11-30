@@ -65,8 +65,8 @@ const PUSH_PERMISSION: IPushPermissionHost = {
   retryRegistration: () => Promise.resolve(),
   request: () => Promise.resolve("granted"),
   openSettings: () => Promise.resolve(),
-  getMutedSeverities: () => Promise.resolve([]),
-  setMutedSeverities: () => Promise.resolve(),
+  getMutedSeverities: (_userId) => Promise.resolve([]),
+  setMutedSeverities: (_userId, _set) => Promise.resolve(),
   onChange: () => ({ dispose: () => undefined }),
 };
 

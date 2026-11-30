@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { HostNotificationsCloudFeedRowV18 } from "@traycer/protocol/host/notifications/contracts";
 import type { HostNotificationFeedEntry } from "@/stores/notifications/host-notifications-store";
 import {
+  EVERY_SEVERITY_COUNTED,
+  type CountedNotificationSeverities,
+} from "@/lib/notifications/notification-count-gate";
+import {
   copyRowUnderDelta,
   copyRowsUnderDelta,
   entriesContribution,
@@ -49,6 +53,40 @@ function copyRow(entryId: string): HostNotificationsCloudFeedRowV18 {
 }
 
 const keepAll = (_entry: HostNotificationFeedEntry): boolean => true;
+const FAILURE_OFF: CountedNotificationSeverities = {
+  ...EVERY_SEVERITY_COUNTED,
+  failure: false,
+};
+
+function failure(id: string, readAt: number | null): HostNotificationFeedEntry {
+  return {
+    id,
+    updatedAt: 10,
+    readAt,
+    kind: "agent.stopped",
+    sourceRef: id,
+    severity: "failure",
+    outcome: "errored",
+    epicId: "epic-1",
+    chatId: "chat-1",
+    payload: {
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      agentName: "Agent",
+      taskTitle: "Task",
+      outcome: "errored",
+    },
+  };
+}
+
+function failureCopyRow(entryId: string): HostNotificationsCloudFeedRowV18 {
+  return {
+    ...copyRow(entryId),
+    coalesceKey: `agent.stopped:${entryId}`,
+    entry: failure(entryId, null),
+  };
+}
 
 describe("host copy delta", () => {
   it("MIN-joins read and resolved markers and preserves identity when markers do not move", () => {
@@ -103,6 +141,7 @@ describe("host copy delta", () => {
       delta,
       deltaEntries: [added],
       keep: keepAll,
+      counted: EVERY_SEVERITY_COUNTED,
     });
     expect(result).toEqual({ unread: 1, attention: 1 });
     const basedOnSummary = mergedCopyDeltaContribution({
@@ -111,6 +150,7 @@ describe("host copy delta", () => {
       delta,
       deltaEntries: [added],
       keep: keepAll,
+      counted: EVERY_SEVERITY_COUNTED,
     });
     expect(basedOnSummary).toEqual({ unread: 1, attention: 1 });
   });
@@ -122,7 +162,9 @@ describe("host copy delta", () => {
     ];
     const keepPrompt = (entry: HostNotificationFeedEntry) =>
       entry.severity === "needs_action";
-    expect(entriesContribution(entries, keepPrompt)).toEqual({
+    expect(
+      entriesContribution(entries, keepPrompt, EVERY_SEVERITY_COUNTED),
+    ).toEqual({
       unread: 1,
       attention: 1,
     });
@@ -133,6 +175,7 @@ describe("host copy delta", () => {
         delta: null,
         deltaEntries: entries,
         keep: keepPrompt,
+        counted: EVERY_SEVERITY_COUNTED,
       }),
     ).toEqual({ unread: 1, attention: 1 });
     const matchingDelta = {
@@ -196,5 +239,28 @@ describe("host copy delta", () => {
         hostRowsEmpty: true,
       }),
     ).toBe("released");
+  });
+
+  it("subtracts switched-off copy rows hidden or patched by the delta and still held in the copy", () => {
+    const result = mergedCopyDeltaContribution({
+      copyRows: {
+        "cloud:hidden-failure": failureCopyRow("hidden-failure"),
+        "cloud:patched-failure": failureCopyRow("patched-failure"),
+        "cloud:untouched-failure": failureCopyRow("untouched-failure"),
+        "cloud:enabled-prompt": copyRow("enabled-prompt"),
+      },
+      copyBase: { unread: 4, attention: 4 },
+      delta: {
+        hiddenIds: new Set(["hidden-failure"]),
+        patches: new Map([
+          ["patched-failure", { readAt: 11, resolvedAt: null }],
+        ]),
+      },
+      deltaEntries: [],
+      keep: keepAll,
+      counted: FAILURE_OFF,
+    });
+
+    expect(result).toEqual({ unread: 1, attention: 1 });
   });
 });

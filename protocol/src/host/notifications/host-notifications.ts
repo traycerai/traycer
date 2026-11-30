@@ -1011,6 +1011,41 @@ export type HostNotificationsSummary = z.infer<
   typeof hostNotificationsSummarySchema
 >;
 
+/** One severity's share of a feed summary's two totals. */
+const hostNotificationSeverityCountsSchema = lazySchema(() =>
+  z.object({
+    unread: z.number().int().nonnegative(),
+    attention: z.number().int().nonnegative(),
+  }),
+);
+
+/**
+ * Feed `@1.10` summary: the totals plus `bySeverity`, the same two counts
+ * per row severity under the same exclusions. Each row counts under its own
+ * severity, so a bot's answer (minted `done`, counted in attention by what it
+ * is) is in `done.attention`. Each total is the sum of its four buckets.
+ *
+ * A host serving `@1.10` always sends `bySeverity`. It is optional so a
+ * client that parses every minor through the newest union (`@1.10`'s, which
+ * is a superset of every older one) still accepts an older host's summary,
+ * which has no breakdown; such a client falls back to the totals.
+ */
+export const hostNotificationsSummarySchemaV110 = lazySchema(() =>
+  hostNotificationsSummarySchema.extend({
+    bySeverity: z
+      .object({
+        info: hostNotificationSeverityCountsSchema,
+        needs_action: hostNotificationSeverityCountsSchema,
+        failure: hostNotificationSeverityCountsSchema,
+        done: hostNotificationSeverityCountsSchema,
+      })
+      .optional(),
+  }),
+);
+export type HostNotificationsSummaryV110 = z.infer<
+  typeof hostNotificationsSummarySchemaV110
+>;
+
 /**
  * Durable-home projection lanes for the notification feed. A row with an epic
  * belongs to that epic's current durable home. Entity-less rows are the one
@@ -2242,6 +2277,94 @@ export const hostNotificationsSubscribeServerFrameSchemaV19 = lazySchema(() =>
 );
 export type HostNotificationsSubscribeServerFrameV19 = z.infer<
   typeof hostNotificationsSubscribeServerFrameSchemaV19
+>;
+
+/**
+ * The first `host.notifications.feed.subscribe` minor whose summaries carry
+ * `bySeverity`, and therefore the floor the host must clear before sending
+ * one. A literal: it names the minor the breakdown arrived on, and must not
+ * slide up with the registry's latest.
+ */
+export const HOST_NOTIFICATIONS_FEED_SEVERITY_SUMMARY_MINOR = 10;
+
+/**
+ * Feed `@1.10` server frames: `@1.9`'s frame kinds and entry union, every
+ * summary slot widened to `hostNotificationsSummarySchemaV110`. Written out
+ * in full for the reason `@1.4` is.
+ */
+const hostNotificationsSnapshotSchemaV110 = lazySchema(() =>
+  z.object({
+    kind: z.literal("snapshot"),
+    ...textFrameFields,
+    attention: z.object({
+      entries: z.array(hostNotificationEntrySchemaV27),
+      nextCursor: hostNotificationsAttentionCursorSchema.nullable(),
+    }),
+    recent: z.object({
+      entries: z.array(hostNotificationEntrySchemaV27),
+      nextCursor: hostNotificationsChronologicalCursorSchema.nullable(),
+    }),
+    summary: hostNotificationsSummarySchemaV110,
+  }),
+);
+const hostNotificationsLocalPartitionSnapshotSchemaV110 = lazySchema(() =>
+  hostNotificationsSnapshotSchemaV110.extend({
+    kind: z.literal("partitionSnapshot"),
+    partition: hostNotificationsLocalPartitionSchema,
+  }),
+);
+export const hostNotificationsSubscribeServerFrameSchemaV110 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    hostNotificationsLocalPartitionSnapshotSchemaV110,
+    hostNotificationsSnapshotSchemaV110,
+    z.object({
+      kind: z.literal("upserted"),
+      ...textFrameFields,
+      entry: hostNotificationEntrySchemaV27,
+      removedIds: nonDuplicateIdArraySchema(0),
+      summary: hostNotificationsSummarySchemaV110,
+    }),
+    z.object({
+      kind: z.literal("readStateChanged"),
+      ...textFrameFields,
+      ids: z.array(z.string()).min(1),
+      entityRefs: z.array(hostNotificationsEntityRefSchema),
+      readAt: z.number().int().nonnegative().nullable(),
+      resolvedAt: z.number().int().nonnegative().nullable(),
+      removedIds: nonDuplicateIdArraySchema(0),
+      summary: hostNotificationsSummarySchemaV110,
+    }),
+    z.object({
+      kind: z.literal("removed"),
+      ...textFrameFields,
+      removedIds: nonDuplicateIdArraySchema(1),
+      summary: hostNotificationsSummarySchemaV110,
+    }),
+    z.object({
+      kind: z.literal("cleared"),
+      ...textFrameFields,
+      beforeUpdatedAt: z.number().int().nonnegative(),
+      removedIds: nonDuplicateIdArraySchema(0),
+      summary: hostNotificationsSummarySchemaV110,
+    }),
+    z.object({
+      kind: z.literal("channelEmission"),
+      ...textFrameFields,
+      emissionId: z.string(),
+      channelId: hostNotificationChannelIdSchema,
+      severity: hostNotificationSeveritySchema,
+      rows: z.array(hostNotificationEntrySchemaV27).min(1),
+      reason: hostNotificationsChannelEmissionReasonSchema,
+    }),
+    z.object({
+      kind: z.literal("pong"),
+      ...textFrameFields,
+    }),
+    hostNotificationsCopyDeltaFrameSchemaV19,
+  ]),
+);
+export type HostNotificationsSubscribeServerFrameV110 = z.infer<
+  typeof hostNotificationsSubscribeServerFrameSchemaV110
 >;
 
 /** Released `indicatorState@1.0` entity flags. FROZEN. */
@@ -3655,6 +3778,16 @@ export const hostNotificationsFeedSubscribeV19 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 9 } as const,
   openRequestSchema: hostNotificationsSubscribeOpenRequestSchemaV19,
   serverFrameSchema: hostNotificationsSubscribeServerFrameSchemaV19,
+  clientFrameSchema: hostNotificationsSubscribeClientFrameSchemaV19,
+});
+
+/** Additive minor: `@1.9`'s open request, client frames and frame kinds;
+ * every summary carries `bySeverity`. */
+export const hostNotificationsFeedSubscribeV110 = defineStreamRpcContract({
+  method: "host.notifications.feed.subscribe",
+  schemaVersion: { major: 1, minor: 10 } as const,
+  openRequestSchema: hostNotificationsSubscribeOpenRequestSchemaV19,
+  serverFrameSchema: hostNotificationsSubscribeServerFrameSchemaV110,
   clientFrameSchema: hostNotificationsSubscribeClientFrameSchemaV19,
 });
 
