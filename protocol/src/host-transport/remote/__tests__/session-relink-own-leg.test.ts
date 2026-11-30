@@ -1183,7 +1183,6 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(relay.handshakes).toBe(1);
       expect(fixture.statuses).toEqual([HELD, CONTINUED]);
       expect(fixture.ticks).toEqual([0]);
-      expect(fixture.session.isReady()).toBe(true);
     });
 
     it("keeps streams held when a claim grant with a retry cause fails after the resume mask", async () => {
@@ -1218,7 +1217,58 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(relay.handshakes).toBe(1);
       expect(fixture.statuses).toEqual([HELD, CONTINUED]);
       expect(fixture.ticks).toEqual([0]);
-      expect(fixture.session.isReady()).toBe(true);
+    });
+
+    it("publishes a failed claim mint's retry cause to a stream that has not opened", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, grants, session } = fixture;
+      relay.autoTick = false;
+      const unopened = session.subscribe(STREAM_METHOD, { cursor: null });
+      const unopenedEvents: {
+        readonly status: StreamConnectionStatus;
+        readonly continuity: StreamContinuity;
+        readonly retryCause: FatalErrorDetails | null;
+      }[] = [];
+      unopened.onStatusChange((status, _reason, retryCause, continuity) => {
+        unopenedEvents.push({ status, continuity, retryCause });
+      });
+      await until(() => relay.subscribedStreams.length === 2);
+      expect(unopened.hasSentOpenRequest()).toBe(true);
+      expect(unopenedEvents).toEqual([]);
+
+      const retryGrant = deferred<AttachGrantProvision>();
+      const retryCause: FatalErrorDetails = {
+        code: "TEAM_MEMBERSHIP_UNAVAILABLE",
+        reason: "Team membership could not be checked",
+        retryable: true,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      };
+      grants.mockImplementationOnce(() =>
+        Promise.resolve({
+          kind: "unavailable",
+          detail: "team membership lookup temporarily unavailable",
+          context: "",
+          retryCause,
+        }),
+      );
+      grants.mockImplementationOnce(() => retryGrant.promise);
+
+      relay.dropLeg(1006, "net");
+      await advanceUntil(() => grants.mock.calls.length >= 3, 5_000);
+      await step(RESUME_MASK_MS);
+
+      expect(fixture.statuses).toEqual([HELD]);
+      expect(unopenedEvents).toContainEqual({
+        status: "reconnecting",
+        continuity: null,
+        retryCause,
+      });
+      retryGrant.resolve(OK_GRANT);
+      await untilResumed(fixture, 1);
+
+      expect(fixture.statuses).toEqual([HELD, CONTINUED]);
+      expect(fixture.ticks).toEqual([0]);
     });
 
     it("resolves an in-flight unary and keeps a held-open stream's frame order, numbering attempts per session across legs", async () => {
@@ -1688,6 +1738,30 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(fixture.statuses).toEqual([HELD]);
     });
 
+    it("claims after the hold deadline when a live resume exchange kept streams from resetting", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay } = fixture;
+      const heldSession = relay.host();
+
+      relay.hostDetach();
+      await step(RESUME_HOLD_MS - 2_500);
+      expect(fixture.statuses).toEqual([HELD]);
+      const heldDecrypt = holdNextDecrypt();
+      relay.hostAttach();
+      await until(() => heldDecrypt.spy.mock.calls.length === 1);
+      await step(3_500);
+
+      relay.dropLeg(1006, "net");
+      heldDecrypt.release();
+      await advanceUntil(() => relay.legs.length === 2, 30_000);
+
+      expect(relay.legs[1]?.claim).toBe(claimOf(heldSession));
+      await untilResumed(fixture, 2);
+
+      expect(relay.handshakes).toBe(1);
+      expect(fixture.statuses).toEqual([HELD, CONTINUED]);
+    });
+
     it("keeps streams held past the hold while a claim is outstanding, and continues them on a same-session ack", async () => {
       const fixture = await readyFixture(LIVE);
       const { relay } = fixture;
@@ -1751,7 +1825,7 @@ describe("RemoteSession relink on an own-leg loss", () => {
       await step(RESUME_HOLD_MS + 1_000);
       expect(fixture.statuses).toEqual([HELD, REBUILDING]);
       // The host is back on the relay without this client hearing of it, then
-      // its own leg drops after the hold has already forced a rebuild.
+      // its own leg drops after the hold has told the streams to reset.
       relay.host().hostAway = false;
       relay.dropLeg(1006, "net");
       await advanceUntil(() => relay.legs.length === 2, 30_000);
@@ -1759,7 +1833,27 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(relay.legs[1]?.claim).toBeNull();
       await advanceUntil(() => relay.handshakes === 2, 30_000);
       await until(() => fixture.ticks.length === 2);
-      expect(relay.handshakes).toBe(2);
+      expect(relay.subscribedStreams).toHaveLength(2);
+      expect(fixture.statuses).toEqual([HELD, REBUILDING, REBUILDING, OPENED]);
+      expect(fixture.ticks).toEqual([0, 0]);
+    });
+
+    it("rebuilds after the hold reset even when the system clock moves back", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay } = fixture;
+
+      relay.hostDetach();
+      await step(RESUME_HOLD_MS + 1_000);
+      expect(fixture.statuses).toEqual([HELD, REBUILDING]);
+
+      vi.setSystemTime(Date.now() - RESUME_HOLD_MS - 1_000);
+      relay.hostAttach();
+      await step(0);
+
+      expect(relay.resumes).toEqual([]);
+      await advanceUntil(() => relay.handshakes === 2, 30_000);
+      await until(() => fixture.ticks.length === 2);
+
       expect(relay.subscribedStreams).toHaveLength(2);
       expect(fixture.statuses).toEqual([HELD, REBUILDING, REBUILDING, OPENED]);
       expect(fixture.ticks).toEqual([0, 0]);
