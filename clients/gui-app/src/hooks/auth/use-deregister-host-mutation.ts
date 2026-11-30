@@ -21,12 +21,15 @@ interface DeregisterHostMutationContext {
 /**
  * Turns the discriminated result into "done" or a user-facing `Error`.
  *
- * `not-found` resolves rather than throwing, and that is deliberate: the route
- * is idempotent, and the only ways to reach a 404 from this button are that the
- * host was already removed or was removed from another window. Both mean the
- * user's intent — "this host should not be on my account" — already holds, so
- * reporting a failure would be false. `revoked` is the one refusal that must be
- * said out loud: a revoked row is a dead tombstone, not a benign removal.
+ * `not-found` resolves rather than throwing, and that is deliberate. The route
+ * answers 404 only when the host has no row or another account owns it; a host
+ * this account already removed, from this window or another, answers 200. The
+ * button is offered only for a host in this account's own list, so a 404 means
+ * another account now holds the computer, as when a different person signed in
+ * on it after the list was read. The user's intent — "this host should not be
+ * on my account" — already holds, so reporting a failure would be false.
+ * `revoked` is the one refusal that must be said out loud: a revoked row is a
+ * dead tombstone, not a benign removal.
  */
 function unwrapDeregisterHostResult(result: DeregisterHostFetchResult): void {
   if (result.kind === "ok" || result.kind === "not-found") {
