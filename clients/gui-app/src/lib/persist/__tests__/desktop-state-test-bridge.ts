@@ -110,6 +110,7 @@ type PreferenceAccountLoad =
       readonly revision: number;
       readonly records: Readonly<Record<string, PreferenceRecord>>;
       readonly retiredKeys: readonly string[];
+      readonly retiredEmailKeys: readonly string[];
     }
   | {
       readonly kind: "stale";
@@ -482,6 +483,10 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
     readonly admissionId: number;
     readonly accountId: string;
     readonly importReport: PreferenceImportReport;
+    readonly emailImport: {
+      readonly email: string;
+      readonly values: Readonly<Record<string, string>>;
+    } | null;
   }): Promise<PreferenceAccountLoad> {
     const result = await this.service.loadAccount({
       ...request,
@@ -517,6 +522,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
               ]),
             ),
             retiredKeys: result.retiredKeys,
+            retiredEmailKeys: result.retiredEmailKeys,
           };
     let pending = Promise.resolve(answer);
     if (this.holdNextLoad) {
@@ -768,6 +774,7 @@ export async function freshAccountRecords(
     requestId: "fresh-service-account-load",
     accountId,
     importReport: { kind: "complete", values: {} },
+    emailImport: null,
     admit: () => true,
     stillAdmitted: () => true,
   });

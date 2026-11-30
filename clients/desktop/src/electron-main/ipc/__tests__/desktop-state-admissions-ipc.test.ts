@@ -361,6 +361,7 @@ async function bindWindow(
         admissionId: harness.accounts.current().admissionId,
         accountId,
         importReport: EMPTY_SCAN,
+        emailImport: null,
       },
     ),
   );
@@ -412,6 +413,7 @@ async function reopenedLabel(
     requestId: "reopen",
     accountId,
     importReport: EMPTY_SCAN,
+    emailImport: null,
     admit: () => true,
     stillAdmitted: () => true,
   });
@@ -549,6 +551,7 @@ describe("desktop state account ipc", () => {
               admissionId: 1,
               accountId: ACCOUNT_A,
               importReport: importing("stale-at-arrival"),
+              emailImport: null,
             },
           ),
         );
@@ -574,6 +577,7 @@ describe("desktop state account ipc", () => {
             admissionId: accounts.current().admissionId,
             accountId: ACCOUNT_A,
             importReport: importing("unknown-window"),
+            emailImport: null,
           }),
         );
 
@@ -600,6 +604,7 @@ describe("desktop state account ipc", () => {
             admissionId,
             accountId: ACCOUNT_A,
             importReport: importing("during-import"),
+            emailImport: null,
           },
         );
         held = await hold.wait();
@@ -838,6 +843,7 @@ describe("desktop state account ipc", () => {
           requestId: "reopen-retired-b",
           accountId: ACCOUNT_B,
           importReport: EMPTY_SCAN,
+          emailImport: null,
           admit: () => true,
           stillAdmitted: () => true,
         });
@@ -944,6 +950,7 @@ describe("desktop state account ipc", () => {
             admissionId,
             accountId: ACCOUNT_A,
             importReport: importing("imported-while-held"),
+            emailImport: null,
           },
         );
         held = await hold.wait();
@@ -1123,6 +1130,7 @@ describe("desktop state account ipc", () => {
           admissionId: harness.accounts.current().admissionId,
           accountId: ACCOUNT_A,
           importReport: EMPTY_SCAN,
+          emailImport: null,
         },
       );
       await Promise.allSettled([writing, loading]);
@@ -1163,6 +1171,7 @@ describe("desktop state account ipc", () => {
             admissionId: currentAdmission,
             accountId: ACCOUNT_A,
             importReport: { kind: "failed" },
+            emailImport: null,
           },
         ),
       );
@@ -1210,6 +1219,7 @@ describe("desktop state account ipc", () => {
               admissionId,
               accountId: ACCOUNT_A,
               importReport: { kind: "failed" },
+              emailImport: null,
             },
           ),
         );
@@ -1223,6 +1233,7 @@ describe("desktop state account ipc", () => {
             admissionId,
             accountId: ACCOUNT_A,
             importReport: importing("held-import"),
+            emailImport: null,
           },
         );
         held = await hold.wait();
@@ -1235,6 +1246,7 @@ describe("desktop state account ipc", () => {
             admissionId,
             accountId: ACCOUNT_A,
             importReport: EMPTY_SCAN,
+            emailImport: null,
           },
         );
         await arrived();

@@ -7,7 +7,6 @@ import {
   DEVICE_PREFERENCE_KEYS,
   EMAIL_BUCKETED_ACCOUNT_KEYS,
 } from "@/lib/persist/routed-preference-keys";
-import { adoptLegacyPersistedKey } from "@/lib/persist/zustand-persist-lifecycle";
 
 export type PreferenceJson =
   | string
@@ -38,6 +37,12 @@ export type PreferenceImportReport =
       readonly values: Readonly<Record<string, string>>;
     }
   | { readonly kind: "failed" };
+
+/** An account's old email-named buckets, read beside its own and left in place. */
+interface PreferenceEmailImport {
+  readonly email: string;
+  readonly values: Readonly<Record<string, string>>;
+}
 
 export interface PreferenceSnapshot {
   readonly requestId: string;
@@ -88,6 +93,7 @@ type PreferenceAccountLoadResult =
       readonly revision: number;
       readonly records: Readonly<Record<string, PreferenceRecord>>;
       readonly retiredKeys: readonly string[];
+      readonly retiredEmailKeys: readonly string[];
     }
   | {
       readonly kind: "stale";
@@ -161,6 +167,7 @@ export interface DesktopPreferenceBridge {
     readonly admissionId: number;
     readonly accountId: string;
     readonly importReport: PreferenceImportReport;
+    readonly emailImport: PreferenceEmailImport | null;
   }): Promise<PreferenceAccountLoadResult>;
   clear(request: { readonly requestId: string }): Promise<{
     readonly requestId: string;
@@ -668,6 +675,8 @@ interface AccountCopiesOwner {
 interface AccountLoad {
   readonly admissionId: number;
   readonly accountId: string;
+  /** What the load reported: only a bucket still holding it is removed once decided. */
+  readonly scan: AccountScan;
   /** Changes to the account heard before its records arrived, replayed into them. */
   readonly early: PreferenceChange[];
 }
@@ -1010,19 +1019,19 @@ class DesktopPreferences implements PreferenceBackend {
     const { accountId, admissionId } = this.owner;
     if (target === null || accountId === null || admissionId === null) return;
     if (this.installed !== null || this.loading !== null) return;
-    const load: AccountLoad = { admissionId, accountId, early: [] };
+    // The old email-named buckets are reported as themselves and stay where
+    // they are until the main process's decision is on disk, so a window that
+    // stops first leaves a later one the same report.
+    const scan = scanAccount(accountId, target.legacyEmail);
+    const load: AccountLoad = { admissionId, accountId, scan, early: [] };
     this.loading = load;
-    // The old email-named buckets move to the account's own before the scan
-    // reads them, so the main process imports them like any other bucket.
-    for (const key of EMAIL_BUCKETED_ACCOUNT_KEYS) {
-      adoptEmailBucket(key, accountId, target.legacyEmail);
-    }
     this.bridge
       .loadAccount({
         requestId: newRequestId(),
         admissionId,
         accountId,
-        importReport: scanAccount(accountId),
+        importReport: scan.importReport,
+        emailImport: scan.emailImport,
       })
       .then(
         (result) => {
@@ -1068,9 +1077,27 @@ class DesktopPreferences implements PreferenceBackend {
       accountId: load.accountId,
       revision: result.revision,
     };
-    for (const key of result.retiredKeys) {
-      if (ACCOUNT_KEYS.has(key)) {
-        removeFromLocalStorage(accountNameOf(key, load.accountId).name);
+    const { importReport, emailImport } = load.scan;
+    if (importReport.kind === "complete") {
+      for (const key of result.retiredKeys) {
+        if (ACCOUNT_KEYS.has(key)) {
+          removeIfUnchanged(
+            accountNameOf(key, load.accountId).name,
+            importReport.values,
+            key,
+          );
+        }
+      }
+    }
+    if (emailImport !== null) {
+      for (const key of result.retiredEmailKeys) {
+        if (EMAIL_BUCKETED_KEYS.has(key)) {
+          removeIfUnchanged(
+            accountNameOf(key, emailImport.email).name,
+            emailImport.values,
+            key,
+          );
+        }
       }
     }
     for (const change of load.early) this.receive(change);
@@ -1305,6 +1332,25 @@ function readAnonymousBucket(name: AccountName): string | null {
   }
 }
 
+/**
+ * Remove `name` only while it holds the value scanned for `key`: a bucket
+ * written since was never decided.
+ */
+function removeIfUnchanged(
+  name: string,
+  scanned: Readonly<Record<string, string>>,
+  key: string,
+): void {
+  if (!Object.hasOwn(scanned, key)) return;
+  try {
+    if (window.localStorage.getItem(name) === scanned[key]) {
+      window.localStorage.removeItem(name);
+    }
+  } catch {
+    // Unreachable storage: a later load reports the bucket again.
+  }
+}
+
 function removeFromLocalStorage(key: string): void {
   try {
     window.localStorage.removeItem(key);
@@ -1515,19 +1561,6 @@ function memoryAccountPreferences(
 }
 
 /** Move an account's old email-named bucket to its own in Local Storage, as before the move. */
-function adoptEmailBucket(
-  key: string,
-  accountId: string,
-  legacyEmail: string | null,
-): void {
-  const legacy = legacyBucketOf(key, accountId, legacyEmail);
-  if (legacy === null) return;
-  try {
-    adoptLegacyPersistedKey(accountNameOf(key, accountId).name, legacy.name);
-  } catch {
-    // Unreachable storage: the store starts from its defaults, as before.
-  }
-}
 
 /** A record's name as logs may carry it: a per-account name without its account. */
 function storeLabel(name: string): string {
@@ -1553,19 +1586,41 @@ function legacyBucketOf(
   return accountNameOf(key, legacyEmail);
 }
 
-/** The account's own buckets, as `scanLocalStorage` reads the device keys. */
-function scanAccount(accountId: string): PreferenceImportReport {
+interface AccountScan {
+  readonly importReport: PreferenceImportReport;
+  readonly emailImport: PreferenceEmailImport | null;
+}
+
+/**
+ * The account's own buckets, as `scanLocalStorage` reads the device keys,
+ * and its old email-named ones beside them.
+ */
+function scanAccount(
+  accountId: string,
+  legacyEmail: string | null,
+): AccountScan {
   try {
     const values: Record<string, string> = {};
+    const emailValues: Record<string, string> = {};
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
       const raw = window.localStorage.getItem(
         accountNameOf(key, accountId).name,
       );
       if (raw !== null) values[key] = raw;
+      const legacy = legacyBucketOf(key, accountId, legacyEmail);
+      const legacyRaw =
+        legacy === null ? null : window.localStorage.getItem(legacy.name);
+      if (legacyRaw !== null) emailValues[key] = legacyRaw;
     }
-    return { kind: "complete", values };
+    return {
+      importReport: { kind: "complete", values },
+      emailImport:
+        legacyEmail === null || Object.keys(emailValues).length === 0
+          ? null
+          : { email: legacyEmail, values: emailValues },
+    };
   } catch {
-    return { kind: "failed" };
+    return { importReport: { kind: "failed" }, emailImport: null };
   }
 }
 

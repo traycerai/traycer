@@ -10,9 +10,9 @@ import {
 
 /**
  * `retargetPersistedStore` for a per-account store, which reads through
- * `accountPreferenceStorage`. On the desktop the account's load moves the
- * old email-named bucket before it reads, and the store reads nothing until
- * the account's records install; the edge rehydrates it then.
+ * `accountPreferenceStorage`. On the desktop the account's load reports the
+ * old email-named bucket beside the account's own, and the store reads
+ * nothing until the account's records install; the edge rehydrates it then.
  */
 export function retargetAccountPreferenceStore<State>(input: {
   readonly store: PersistLifecycleStore<State>;

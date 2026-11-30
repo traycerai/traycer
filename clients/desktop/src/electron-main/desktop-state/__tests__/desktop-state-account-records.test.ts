@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type {
+  DesktopStateEmailImport,
   DesktopStateImportReport,
   DesktopStateRecordValue,
   DesktopStateRoute,
@@ -33,6 +34,7 @@ const RUN_FILE = "composer-run-settings";
 const PINS_FILE = "surface-host-selection";
 const ACCOUNT_A = "account-a";
 const ACCOUNT_B = "account-b";
+const EMAIL_E = "legacy@example.com";
 
 const routes: readonly DesktopStateRoute[] = [
   {
@@ -96,6 +98,14 @@ function accountHash(accountId: string): string {
     .slice(0, 16);
 }
 
+function emailRetireKey(key: string, email: string): string {
+  const hash = createHash("sha256")
+    .update(email, "utf8")
+    .digest("hex")
+    .slice(0, 16);
+  return `${key}@email.${hash}`;
+}
+
 function accountPath(
   directory: string,
   file: string,
@@ -125,10 +135,30 @@ async function load(
     requestId,
     accountId,
     importReport,
+    emailImport: null,
     admit: () => true,
     stillAdmitted: () => true,
   };
   const loaded = await service.loadAccount(request);
+  if (loaded === null) throw new Error("loadAccount refused an admitted load");
+  return loaded;
+}
+
+async function loadWithEmail(
+  service: DesktopStateService,
+  requestId: string,
+  accountId: string,
+  importReport: DesktopStateImportReport,
+  emailImport: DesktopStateEmailImport,
+): Promise<DesktopStateAccountRecords> {
+  const loaded = await service.loadAccount({
+    requestId,
+    accountId,
+    importReport,
+    emailImport,
+    admit: () => true,
+    stillAdmitted: () => true,
+  });
   if (loaded === null) throw new Error("loadAccount refused an admitted load");
   return loaded;
 }
@@ -235,6 +265,26 @@ async function seedAccountPicks(directory: string): Promise<void> {
       value: record(`on-disk-${route.key}`),
     });
   }
+  await seed.service.flush();
+}
+
+async function seedAccountRecord(
+  directory: string,
+  accountId: string,
+  key: string,
+  value: DesktopStateRecordValue,
+): Promise<void> {
+  const seed = startWithRoutes(
+    directory,
+    new FsControl(),
+    DESKTOP_STATE_ROUTES,
+  );
+  await seed.service.load();
+  await seed.service.setItem({
+    requestId: "seed-account-record",
+    id: { key, accountId },
+    value,
+  });
   await seed.service.flush();
 }
 
@@ -536,6 +586,7 @@ describe("account records", () => {
       requestId: "launch-two-import",
       accountId: ACCOUNT_A,
       importReport: scan({ [RUN_KEY]: JSON.stringify(legacy) }),
+      emailImport: null,
       admit: () => {
         admissionReached.resolve();
         return true;
@@ -567,6 +618,415 @@ describe("account records", () => {
     const thirdEnvelope = await readFile(path, "utf8");
     expect(thirdEnvelope).toContain('"imported": true');
     expect(await readBody(path)).toEqual(legacy);
+  });
+
+  it("keeps an unmarked account file ahead of an email bucket across three launches", async () => {
+    const dir = requireDirectory();
+    const edit = record("account-file-edit");
+    const emailValue = record("email-bucket");
+    const first = start(dir, new FsControl());
+    await first.service.load();
+    await load(first.service, "inverse-launch-one", ACCOUNT_A, scan({}));
+    await first.service.setItem({
+      requestId: "inverse-launch-one-edit",
+      id: { key: RUN_KEY, accountId: ACCOUNT_A },
+      value: edit,
+    });
+    await first.service.flush();
+
+    const second = start(dir, new FsControl());
+    await second.service.load();
+    const emailImport = {
+      email: EMAIL_E,
+      values: { [RUN_KEY]: JSON.stringify(emailValue) },
+    };
+    const secondLoad = await loadWithEmail(
+      second.service,
+      "inverse-launch-two",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+    const path = accountPath(dir, RUN_FILE, ACCOUNT_A);
+    expect(valueOf(secondLoad, RUN_KEY)).toEqual(edit);
+    expect(await readBody(path)).toEqual(edit);
+    await second.service.flush();
+    expect(await retiredList(dir)).toEqual(
+      expect.arrayContaining([
+        `${RUN_KEY}@${accountHash(ACCOUNT_A)}`,
+        emailRetireKey(RUN_KEY, EMAIL_E),
+      ]),
+    );
+    const decided = await loadWithEmail(
+      second.service,
+      "inverse-email-decision",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+    expect(valueOf(decided, RUN_KEY)).toEqual(edit);
+    expect(decided.retiredEmailKeys).toContain(RUN_KEY);
+
+    const third = start(dir, new FsControl());
+    await third.service.load();
+    const reopened = await loadWithEmail(
+      third.service,
+      "inverse-launch-three",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+    expect(valueOf(reopened, RUN_KEY)).toEqual(edit);
+    expect(await readBody(path)).toEqual(edit);
+    expect(reopened.retiredEmailKeys).toContain(RUN_KEY);
+  });
+
+  it("imports an email-named bucket into a missing account file and retires both keys", async () => {
+    const dir = requireDirectory();
+    const { service } = start(dir, new FsControl());
+    await service.load();
+    const emailValue = record("email-only");
+    const emailImport = {
+      email: EMAIL_E,
+      values: { [RUN_KEY]: JSON.stringify(emailValue) },
+    };
+
+    const loaded = await loadWithEmail(
+      service,
+      "email-only-import",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+
+    const path = accountPath(dir, RUN_FILE, ACCOUNT_A);
+    expect(valueOf(loaded, RUN_KEY)).toEqual(emailValue);
+    expect((await readFile(path, "utf8")).includes('"imported": true')).toBe(
+      true,
+    );
+    expect(await readBody(path)).toEqual(emailValue);
+    expect(await retiredList(dir)).toEqual(
+      expect.arrayContaining([
+        `${RUN_KEY}@${accountHash(ACCOUNT_A)}`,
+        emailRetireKey(RUN_KEY, EMAIL_E),
+      ]),
+    );
+    expect(loaded.retiredEmailKeys).toContain(RUN_KEY);
+  });
+
+  it("uses the account bucket ahead of its email bucket without deciding the email source", async () => {
+    const dir = requireDirectory();
+    const { service } = start(dir, new FsControl());
+    await service.load();
+    const own = record("canonical-wins");
+    const emailValue = record("email-loses");
+    const loaded = await loadWithEmail(
+      service,
+      "canonical-email-precedence",
+      ACCOUNT_A,
+      scan({ [RUN_KEY]: JSON.stringify(own) }),
+      {
+        email: EMAIL_E,
+        values: { [RUN_KEY]: JSON.stringify(emailValue) },
+      },
+    );
+
+    expect(valueOf(loaded, RUN_KEY)).toEqual(own);
+    expect(loaded.retiredEmailKeys).not.toContain(RUN_KEY);
+    expect(await retiredList(dir)).toContain(
+      `${RUN_KEY}@${accountHash(ACCOUNT_A)}`,
+    );
+    expect(await retiredList(dir)).not.toContain(
+      emailRetireKey(RUN_KEY, EMAIL_E),
+    );
+  });
+
+  it("reports an email decline only after its ledger write commits", async () => {
+    const dir = requireDirectory();
+    const edit = record("existing-file");
+    await seedAccountRecord(dir, ACCOUNT_A, RUN_KEY, edit);
+    const control = new FsControl();
+    const hold = holdFirstWrite(control, (path) => isStoreTemp(path, "import"));
+    const first = start(dir, control);
+    await first.service.load();
+    const emailImport = {
+      email: EMAIL_E,
+      values: { [RUN_KEY]: JSON.stringify(record("email-value")) },
+    };
+    const pending = loadWithEmail(
+      first.service,
+      "held-email-decline",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+    const held = await hold.wait();
+    first.clock.advance(OPEN_IMPORT_WAIT_MS);
+    const beforeDurable = await pending;
+    expect(valueOf(beforeDurable, RUN_KEY)).toEqual(edit);
+    expect(beforeDurable.retiredEmailKeys).not.toContain(RUN_KEY);
+
+    const second = start(dir, new FsControl());
+    await second.service.load();
+    const afterFreshDecline = await loadWithEmail(
+      second.service,
+      "fresh-email-decline",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+    expect(valueOf(afterFreshDecline, RUN_KEY)).toEqual(edit);
+    expect(afterFreshDecline.retiredEmailKeys).toContain(RUN_KEY);
+
+    held.finish(transientIoError());
+    await first.fs.settled();
+  });
+
+  it("lets an email report find an existing file after the renderer stopped before deciding it", async () => {
+    const dir = requireDirectory();
+    const existing = record("renderer-stopped");
+    await seedAccountRecord(dir, ACCOUNT_A, RUN_KEY, existing);
+    const interrupted = start(dir, new FsControl());
+    await interrupted.service.load();
+
+    const later = start(dir, new FsControl());
+    await later.service.load();
+    const loaded = await loadWithEmail(
+      later.service,
+      "email-after-stopped-renderer",
+      ACCOUNT_A,
+      scan({}),
+      {
+        email: EMAIL_E,
+        values: { [RUN_KEY]: JSON.stringify(record("too-late-email")) },
+      },
+    );
+
+    expect(valueOf(loaded, RUN_KEY)).toEqual(existing);
+    expect(await readBody(accountPath(dir, RUN_FILE, ACCOUNT_A))).toEqual(
+      existing,
+    );
+    expect(loaded.retiredEmailKeys).toContain(RUN_KEY);
+  });
+
+  it("holds an email import against a sibling until its account file commits", async () => {
+    const dir = requireDirectory();
+    const control = new FsControl();
+    const hold = holdFirstWrite(control, (path) => isStoreTemp(path, RUN_FILE));
+    const { clock, fs, service } = start(dir, control);
+    await service.load();
+    const emailImport = {
+      email: EMAIL_E,
+      values: { [RUN_KEY]: JSON.stringify(record("shared-email")) },
+    };
+    const firstLoad = loadWithEmail(
+      service,
+      "email-import-account-a",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+    const held = await hold.wait();
+    let failWrites = true;
+    const writeFile = fs.writeFile;
+    fs.writeFile = async (path, data) => {
+      if (
+        failWrites &&
+        path.includes(accountHash(ACCOUNT_A)) &&
+        isStoreTemp(path, RUN_FILE)
+      ) {
+        throw transientIoError();
+      }
+      return writeFile(path, data);
+    };
+    held.finish(transientIoError());
+    await fs.settled();
+    clock.advance(OPEN_IMPORT_WAIT_MS);
+    const first = await firstLoad;
+    expect(valueOf(first, RUN_KEY)).toEqual(record("shared-email"));
+
+    const sibling = await loadWithEmail(
+      service,
+      "email-import-account-b-before-commit",
+      ACCOUNT_B,
+      scan({}),
+      emailImport,
+    );
+    expect(valueOf(sibling, RUN_KEY)).toBeNull();
+    expect(sibling.retiredEmailKeys).not.toContain(RUN_KEY);
+
+    failWrites = false;
+    await service.flush();
+    const fresh = start(dir, new FsControl());
+    await fresh.service.load();
+    const siblingAfterCommit = await loadWithEmail(
+      fresh.service,
+      "email-import-account-b-after-commit",
+      ACCOUNT_B,
+      scan({}),
+      emailImport,
+    );
+    const ownerAfterCommit = await loadWithEmail(
+      fresh.service,
+      "email-import-account-a-after-commit",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+    expect(valueOf(siblingAfterCommit, RUN_KEY)).toBeNull();
+    expect(valueOf(ownerAfterCommit, RUN_KEY)).toEqual(record("shared-email"));
+    expect(ownerAfterCommit.retiredEmailKeys).toContain(RUN_KEY);
+  });
+
+  it("declines only known-file email buckets while a ledger read is blocked", async () => {
+    const dir = requireDirectory();
+    const edit = record("known-file");
+    await seedAccountRecord(dir, ACCOUNT_A, RUN_KEY, edit);
+    const fs = createTrackedFs(new FsControl());
+    const readFile = fs.readFile;
+    let ledgerUnavailable = true;
+    fs.readFile = async (path) => {
+      if (ledgerUnavailable && basename(path) === "import.json") {
+        throw transientIoError();
+      }
+      return readFile(path);
+    };
+    const { clock, service } = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
+    await service.load();
+    const emailImport = {
+      email: EMAIL_E,
+      values: {
+        [RUN_KEY]: JSON.stringify(record("email-for-file")),
+        [PINS_KEY]: JSON.stringify(record("email-for-missing-file")),
+      },
+    };
+    const blocked = await loadWithEmail(
+      service,
+      "blocked-email-decision",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+    expect(valueOf(blocked, RUN_KEY)).toEqual(edit);
+    expect(valueOf(blocked, PINS_KEY)).toBeNull();
+    expect(blocked.retiredEmailKeys).toEqual([]);
+    expect(await fileExists(join(dir, "import.json"))).toBe(false);
+
+    ledgerUnavailable = false;
+    clock.advance(OPEN_IMPORT_WAIT_MS);
+    await fs.settled();
+    const retired = await retiredList(dir);
+    expect(retired).toContain(`${RUN_KEY}@${accountHash(ACCOUNT_A)}`);
+    expect(retired).toContain(emailRetireKey(RUN_KEY, EMAIL_E));
+    expect(retired).not.toContain(emailRetireKey(PINS_KEY, EMAIL_E));
+
+    const fresh = start(dir, new FsControl());
+    await fresh.service.load();
+    const reopened = await loadWithEmail(
+      fresh.service,
+      "blocked-email-reopen",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+    expect(valueOf(reopened, RUN_KEY)).toEqual(edit);
+    expect(valueOf(reopened, PINS_KEY)).toEqual(
+      record("email-for-missing-file"),
+    );
+    expect(reopened.retiredEmailKeys).toEqual([RUN_KEY, PINS_KEY]);
+  });
+
+  it("reports email declines only after a failed ledger write retries", async () => {
+    const dir = requireDirectory();
+    const edit = record("ledger-write-file");
+    await seedAccountRecord(dir, ACCOUNT_A, RUN_KEY, edit);
+    const fs = createTrackedFs(new FsControl());
+    let ledgerWriteFailed = true;
+    const writeFile = fs.writeFile;
+    fs.writeFile = async (path, data) => {
+      if (ledgerWriteFailed && isStoreTemp(path, "import")) {
+        throw transientIoError();
+      }
+      return writeFile(path, data);
+    };
+    const first = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
+    await first.service.load();
+    const emailImport = {
+      email: EMAIL_E,
+      values: { [RUN_KEY]: JSON.stringify(record("email-decline")) },
+    };
+    const beforeRetry = await loadWithEmail(
+      first.service,
+      "email-decline-write-fails",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+    expect(valueOf(beforeRetry, RUN_KEY)).toEqual(edit);
+    expect(beforeRetry.retiredEmailKeys).toEqual([]);
+
+    const second = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
+    await second.service.load();
+    const freshBeforeRetry = await loadWithEmail(
+      second.service,
+      "email-decline-fresh-before-retry",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+    expect(valueOf(freshBeforeRetry, RUN_KEY)).toEqual(edit);
+    expect(freshBeforeRetry.retiredEmailKeys).toEqual([]);
+
+    ledgerWriteFailed = false;
+    second.clock.advance(OPEN_IMPORT_WAIT_MS);
+    await fs.settled();
+    const third = start(dir, new FsControl());
+    await third.service.load();
+    const afterRetry = await loadWithEmail(
+      third.service,
+      "email-decline-after-retry",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+    expect(valueOf(afterRetry, RUN_KEY)).toEqual(edit);
+    expect(afterRetry.retiredEmailKeys).toContain(RUN_KEY);
+  });
+
+  it("leaves email buckets undecided when account files were undiscovered", async () => {
+    const dir = requireDirectory();
+    const fs = createTrackedFs(new FsControl());
+    fs.readdir = async () => {
+      throw transientIoError();
+    };
+    const { service } = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
+    await service.load();
+    const emailImport = {
+      email: EMAIL_E,
+      values: { [RUN_KEY]: JSON.stringify(record("undiscovered-email")) },
+    };
+    const undiscovered = await loadWithEmail(
+      service,
+      "email-with-undiscovered-folder",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+    expect(valueOf(undiscovered, RUN_KEY)).toBeNull();
+    expect(undiscovered.retiredEmailKeys).toEqual([]);
+    expect(await fileExists(join(dir, "import.json"))).toBe(false);
+
+    const healthy = start(dir, new FsControl());
+    await healthy.service.load();
+    const imported = await loadWithEmail(
+      healthy.service,
+      "email-after-folder-recovers",
+      ACCOUNT_A,
+      scan({}),
+      emailImport,
+    );
+    expect(valueOf(imported, RUN_KEY)).toEqual(record("undiscovered-email"));
+    expect(imported.retiredEmailKeys).toContain(RUN_KEY);
   });
 
   it("a failed account scan imports nothing and answers every key unset", async () => {
@@ -705,6 +1165,7 @@ describe("account records", () => {
       requestId: "load-refused",
       accountId: ACCOUNT_A,
       importReport: scan({ [RUN_KEY]: JSON.stringify(own) }),
+      emailImport: null,
       admit: () => false,
       stillAdmitted: () => true,
     });
@@ -732,6 +1193,7 @@ describe("account records", () => {
       requestId: "load-ended",
       accountId: ACCOUNT_A,
       importReport: scan({ [RUN_KEY]: JSON.stringify(own) }),
+      emailImport: null,
       admit: () => true,
       stillAdmitted: () => false,
     });

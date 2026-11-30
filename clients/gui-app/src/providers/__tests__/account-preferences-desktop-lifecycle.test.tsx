@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { useLayoutEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
@@ -88,6 +89,7 @@ type LoadResult =
       readonly revision: number;
       readonly records: Readonly<Record<string, PreferenceRecord>>;
       readonly retiredKeys: readonly string[];
+      readonly retiredEmailKeys: readonly string[];
     }
   | {
       readonly kind: "stale";
@@ -98,6 +100,7 @@ type LoadResult =
 interface HeldLoad {
   readonly accountId: string;
   readonly ownByKey: Readonly<Record<string, string | null>>;
+  readonly emailByKey: Readonly<Record<string, string | null>>;
   readonly result: LoadResult;
   released: boolean;
   readonly deferred: Deferred<LoadResult>;
@@ -217,6 +220,8 @@ class FakeMain implements DesktopPreferenceBridge {
   private binding: { admissionId: number; accountId: string } | null = null;
   private readonly records = new Map<string, StoredRecord>();
   private readonly retired = new Set<string>();
+  private readonly retiredEmail = new Set<string>();
+  private readonly pendingEmailRetired = new Set<string>();
   private readonly changeHandlers: Array<(change: PreferenceChange) => void> =
     [];
   private readonly admissionHandlers: Array<
@@ -237,6 +242,7 @@ class FakeMain implements DesktopPreferenceBridge {
   failNextSetItem = false;
   delayClearBroadcast = false;
   omitLoadKey: string | null = null;
+  holdEmailDurability = false;
   private pendingClear: PreferenceChange | null = null;
   /** The device `open` rejects, so the window never reaches the desktop backend. */
   rejectOpen = false;
@@ -405,13 +411,19 @@ class FakeMain implements DesktopPreferenceBridge {
     readonly admissionId: number;
     readonly accountId: string;
     readonly importReport: PreferenceImportReport;
+    readonly emailImport: {
+      readonly email: string;
+      readonly values: Readonly<Record<string, string>>;
+    } | null;
   }): Promise<LoadResult> {
     const deferred = defer<LoadResult>();
     const ownByKey = ownValues(request.importReport);
-    const result = this.answerLoad(request, ownByKey);
+    const emailByKey = emailValues(request.emailImport);
+    const result = this.answerLoad(request, ownByKey, emailByKey);
     this.loads.push({
       accountId: request.accountId,
       ownByKey,
+      emailByKey,
       result,
       released: false,
       deferred,
@@ -643,9 +655,14 @@ class FakeMain implements DesktopPreferenceBridge {
       readonly requestId: string;
       readonly admissionId: number;
       readonly accountId: string;
-      readonly importReport: { readonly kind: "complete" | "failed" };
+      readonly importReport: PreferenceImportReport;
+      readonly emailImport: {
+        readonly email: string;
+        readonly values: Readonly<Record<string, string>>;
+      } | null;
     },
     ownByKey: Readonly<Record<string, string | null>>,
+    emailByKey: Readonly<Record<string, string | null>>,
   ): LoadResult {
     const refused = this.takeRefusal(request.requestId);
     if (refused !== null) return refused;
@@ -667,13 +684,25 @@ class FakeMain implements DesktopPreferenceBridge {
     const retiredKeys: string[] = [];
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
       if (key === this.omitLoadKey) continue;
-      const record = this.recordFor(
-        request.accountId,
+      const own =
+        request.importReport.kind === "failed" ? null : (ownByKey[key] ?? null);
+      const email = emailByKey[key] ?? null;
+      const record = this.recordFor({
+        accountId: request.accountId,
         key,
-        request.importReport.kind === "failed" ? null : (ownByKey[key] ?? null),
-      );
+        own,
+        emailValue: email,
+        email: request.emailImport?.email ?? null,
+      });
       records[key] = record;
       if (this.isRetired(request.accountId, key)) retiredKeys.push(key);
+    }
+    const retiredEmailKeys: string[] = [];
+    const email = request.emailImport?.email;
+    if (email !== undefined) {
+      for (const key of EMAIL_BUCKETED_ACCOUNT_KEYS) {
+        if (this.isEmailDecided(key, email)) retiredEmailKeys.push(key);
+      }
     }
     return {
       kind: "loaded",
@@ -683,25 +712,83 @@ class FakeMain implements DesktopPreferenceBridge {
       revision: this.revision,
       records,
       retiredKeys,
+      retiredEmailKeys,
     };
   }
 
-  private recordFor(
-    accountId: string,
-    key: string,
-    own: string | null,
-  ): PreferenceRecord {
+  private recordFor(input: {
+    readonly accountId: string;
+    readonly key: string;
+    readonly own: string | null;
+    readonly emailValue: string | null;
+    readonly email: string | null;
+  }): PreferenceRecord {
+    const { accountId, key, own, emailValue, email } = input;
     const existing = this.records.get(slot(accountId, key));
-    if (existing !== undefined) return existing;
+    if (own !== null) {
+      if (existing !== undefined) {
+        this.retired.add(`${key}@${accountId}`);
+        return existing;
+      }
+      const parsed = parseRecord(own);
+      if (parsed !== null) {
+        this.revision += 1;
+        const stored: StoredRecord = { value: parsed, revision: this.revision };
+        this.records.set(slot(accountId, key), stored);
+        this.retired.add(`${key}@${accountId}`);
+        return stored;
+      }
+      return { value: null, revision: this.revision };
+    }
+    if (
+      email !== null &&
+      emailValue !== null &&
+      !this.emailDecisionKnown(key, email)
+    ) {
+      if (existing !== undefined) {
+        this.retired.add(`${key}@${accountId}`);
+        this.markEmailDecided(emailRetireKey(key, email));
+        return existing;
+      }
+      const parsed = parseRecord(emailValue);
+      if (parsed !== null) {
+        this.revision += 1;
+        const stored: StoredRecord = { value: parsed, revision: this.revision };
+        this.records.set(slot(accountId, key), stored);
+        this.retired.add(`${key}@${accountId}`);
+        this.markEmailDecided(emailRetireKey(key, email));
+        return stored;
+      }
+    }
+    if (existing !== undefined) {
+      if (email !== null && emailValue !== null) {
+        this.retired.add(`${key}@${accountId}`);
+        this.markEmailDecided(emailRetireKey(key, email));
+      }
+      return existing;
+    }
     if (this.isRetired(accountId, key)) {
       return { value: null, revision: this.revision };
     }
-    const parsed = own === null ? null : parseRecord(own);
-    if (parsed === null) return { value: null, revision: this.revision };
-    this.revision += 1;
-    const stored: StoredRecord = { value: parsed, revision: this.revision };
-    this.records.set(slot(accountId, key), stored);
-    return stored;
+    return { value: null, revision: this.revision };
+  }
+
+  private markEmailDecided(retirementKey: string): void {
+    if (this.holdEmailDurability) this.pendingEmailRetired.add(retirementKey);
+    else this.retiredEmail.add(retirementKey);
+  }
+
+  private isEmailDecided(key: string, email: string): boolean {
+    const retirementKey = emailRetireKey(key, email);
+    return this.retiredEmail.has(retirementKey) || this.retired.has(`${key}@*`);
+  }
+
+  private emailDecisionKnown(key: string, email: string): boolean {
+    const retirementKey = emailRetireKey(key, email);
+    return (
+      this.isEmailDecided(key, email) ||
+      this.pendingEmailRetired.has(retirementKey)
+    );
   }
 
   private isRetired(accountId: string, key: string): boolean {
@@ -734,6 +821,27 @@ function ownValues(
     own[key] = Object.hasOwn(report.values, key) ? report.values[key] : null;
   }
   return own;
+}
+
+function emailValues(
+  emailImport: {
+    readonly email: string;
+    readonly values: Readonly<Record<string, string>>;
+  } | null,
+): Readonly<Record<string, string | null>> {
+  const values: Record<string, string | null> = {};
+  for (const key of EMAIL_BUCKETED_ACCOUNT_KEYS) {
+    values[key] = emailImport?.values[key] ?? null;
+  }
+  return values;
+}
+
+function emailRetireKey(key: string, email: string): string {
+  const hash = createHash("sha256")
+    .update(email, "utf8")
+    .digest("hex")
+    .slice(0, 16);
+  return `${key}@email.${hash}`;
 }
 
 function runRecord(model: string): PreferenceRecordValue {
@@ -1049,6 +1157,7 @@ async function reopenedAccount(main: DesktopStateTestMain, accountId: string) {
     requestId: "fresh-service-account-load",
     accountId,
     importReport: { kind: "complete", values: {} },
+    emailImport: null,
     admit: () => true,
     stillAdmitted: () => true,
   });
@@ -1330,7 +1439,7 @@ function expectFallbackRead(session: Session): void {
   });
   for (const key of EMAIL_BUCKETED_ACCOUNT_KEYS) {
     expect(window.localStorage.getItem(`${key}:${ALICE_EMAIL}`)).toBeNull();
-    expect(window.localStorage.getItem(`${key}:${ALICE_ID}`)).not.toBeNull();
+    expect(window.localStorage.getItem(`${key}:${ALICE_ID}`)).toBeNull();
   }
 }
 
@@ -1358,7 +1467,7 @@ describe("account preferences on the desktop", () => {
     for (const main of durableMains.splice(0)) await main.close();
   });
 
-  it("the first account with an email takes its copy through the scan, and the second gets defaults", async () => {
+  it("the first account imports its email source, and the second gets defaults", async () => {
     seedEmailCopy(SHARED_EMAIL);
     const session = await start();
     await admit(session, FIRST_SAME_EMAIL_ID, SHARED_EMAIL);
@@ -1366,11 +1475,14 @@ describe("account preferences on the desktop", () => {
     const first = session.main.loads.at(0);
     if (first === undefined) throw new Error("the first load was not issued");
     for (const key of EMAIL_BUCKETED_ACCOUNT_KEYS) {
-      expect(first.ownByKey[key] ?? null).not.toBeNull();
-      expect(window.localStorage.getItem(`${key}:${SHARED_EMAIL}`)).toBeNull();
+      expect(first.ownByKey[key] ?? null).toBeNull();
+      expect(first.emailByKey[key] ?? null).not.toBeNull();
+      expect(
+        window.localStorage.getItem(`${key}:${SHARED_EMAIL}`),
+      ).not.toBeNull();
       expect(
         window.localStorage.getItem(`${key}:${FIRST_SAME_EMAIL_ID}`),
-      ).not.toBeNull();
+      ).toBeNull();
     }
 
     await act(async () => {
@@ -1382,6 +1494,9 @@ describe("account preferences on the desktop", () => {
       session.harness.useComposerHarnessMemoryStore.getState().byHost[HOST_ID]
         ?.lastModelByHarness.codex,
     ).toBe("model-shared-harness");
+    for (const key of EMAIL_BUCKETED_ACCOUNT_KEYS) {
+      expect(window.localStorage.getItem(`${key}:${SHARED_EMAIL}`)).toBeNull();
+    }
 
     await admit(session, SECOND_SAME_EMAIL_ID, SHARED_EMAIL);
     const second = session.main.loads.at(1);
@@ -1399,6 +1514,67 @@ describe("account preferences on the desktop", () => {
     expect(callsFor(session.main.setItemCalls, SECOND_SAME_EMAIL_ID)).toEqual(
       [],
     );
+  });
+
+  it("a stopped renderer leaves email buckets for the next account scan", async () => {
+    seedEmailCopy(ALICE_EMAIL);
+    const session = await start();
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+
+    const held = session.main.loads.at(0);
+    if (held === undefined) throw new Error("the email load was not issued");
+    for (const key of EMAIL_BUCKETED_ACCOUNT_KEYS) {
+      expect(held.ownByKey[key] ?? null).toBeNull();
+      expect(held.emailByKey[key] ?? null).not.toBeNull();
+      expect(
+        window.localStorage.getItem(`${key}:${ALICE_EMAIL}`),
+      ).not.toBeNull();
+      expect(window.localStorage.getItem(`${key}:${ALICE_ID}`)).toBeNull();
+    }
+  });
+
+  it("removes only unchanged canonical and email buckets after a decided load", async () => {
+    const unchangedEmailKey = githubMentionFiltersKey(ALICE_EMAIL);
+    const changedEmailKey = composerHarnessMemoryKey(ALICE_EMAIL);
+    seedLocal(composerRunSettingsKey(ALICE_ID), runRecord("canonical-before"));
+    seedLocal(unchangedEmailKey, githubRecord());
+    seedLocal(changedEmailKey, harnessRecord("email-before-scan"));
+    const session = await start();
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+
+    const held = session.main.loads.at(0);
+    if (held === undefined) throw new Error("the cleanup load was not issued");
+    seedLocal(
+      composerRunSettingsKey(ALICE_ID),
+      runRecord("canonical-after-scan"),
+    );
+    seedLocal(changedEmailKey, harnessRecord("email-after-scan"));
+
+    await act(async () => {
+      session.main.releaseLoad(0);
+      await microtasks();
+    });
+
+    expect(window.localStorage.getItem(unchangedEmailKey)).toBeNull();
+    expect(window.localStorage.getItem(changedEmailKey)).not.toBeNull();
+    expect(window.localStorage.getItem(composerRunSettingsKey(ALICE_ID))).toBe(
+      JSON.stringify(runRecord("canonical-after-scan")),
+    );
+  });
+
+  it("keeps an email bucket when its decision is not durable", async () => {
+    seedEmailCopy(ALICE_EMAIL);
+    const session = await start();
+    session.main.holdEmailDurability = true;
+    await admit(session, ALICE_ID, ALICE_EMAIL);
+    await releaseInstalledLoad(session);
+
+    expect(modelOf(session)).toBe("model-shared");
+    for (const key of EMAIL_BUCKETED_ACCOUNT_KEYS) {
+      expect(
+        window.localStorage.getItem(`${key}:${ALICE_EMAIL}`),
+      ).not.toBeNull();
+    }
   });
 
   it("imports canonical and email legacy buckets on the first agreed load", async () => {
@@ -1953,7 +2129,7 @@ describe("account preferences on the desktop", () => {
     ]);
     expect(
       window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
-    ).not.toContain("model-to-main");
+    ).toBeNull();
   });
 
   it("a stale load leaves the edits in memory and does not open the gate early", async () => {
@@ -1978,7 +2154,7 @@ describe("account preferences on the desktop", () => {
     expect(modelOf(session)).toBeNull();
     expect(
       window.localStorage.getItem(composerRunSettingsKey(ALICE_EMAIL)),
-    ).toBeNull();
+    ).not.toBeNull();
 
     await advance(FALLBACK_WAIT_MS);
     expect(markerShown()).toBe(true);
@@ -1992,7 +2168,7 @@ describe("account preferences on the desktop", () => {
     expect(callsFor(session.main.setPinsCalls, ALICE_ID)).toEqual([]);
     expect(
       window.localStorage.getItem(composerRunSettingsKey(ALICE_ID)),
-    ).not.toContain("model-local");
+    ).toBeNull();
   });
 
   it("a slow install replaces an edit with main's value, and a reopen shows that value", async () => {
@@ -2395,8 +2571,11 @@ describe("account preferences on the desktop", () => {
       window.localStorage.getItem(composerRunSettingsKey(BOB_ID)),
     ).toContain("model-bob");
     expect(
-      window.localStorage.getItem(composerHarnessMemoryKey(ALICE_ID)),
+      window.localStorage.getItem(composerHarnessMemoryKey(ALICE_EMAIL)),
     ).toContain("model-harness");
+    expect(
+      window.localStorage.getItem(composerHarnessMemoryKey(ALICE_ID)),
+    ).toBeNull();
     expect(window.localStorage.getItem(composerRunSettingsKey(null))).toContain(
       "model-anon",
     );

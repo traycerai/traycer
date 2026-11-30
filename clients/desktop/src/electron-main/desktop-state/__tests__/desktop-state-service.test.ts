@@ -421,6 +421,7 @@ async function shownPins(
     requestId,
     accountId,
     importReport: { kind: "complete", values: {} },
+    emailImport: null,
     admit: () => true,
     stillAdmitted: () => true,
   });

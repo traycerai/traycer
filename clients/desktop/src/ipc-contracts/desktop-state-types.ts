@@ -124,6 +124,22 @@ export interface DesktopStateLoadAccountRequest {
   readonly accountId: string;
   /** The account's own buckets, keyed by routed key, as `open()`'s report. */
   readonly importReport: DesktopStateImportReport;
+  /**
+   * The account's old email-named buckets, read in the same scan and left in
+   * place; `null` when the account has no email to look under.
+   */
+  readonly emailImport: DesktopStateEmailImport | null;
+}
+
+/**
+ * An account's old email-named buckets, keyed by routed key. Each is
+ * decided once per email, for the first account with that email to load: it
+ * fills a key the account has neither a bucket of its own nor a file for,
+ * and is otherwise declined. A bucket of the account's own takes precedence.
+ */
+export interface DesktopStateEmailImport {
+  readonly email: string;
+  readonly values: Readonly<Record<string, string>>;
 }
 
 /**
@@ -146,6 +162,8 @@ export type DesktopStateLoadAccountResult =
       readonly revision: number;
       readonly records: Readonly<Record<string, DesktopStateRecord>>;
       readonly retiredKeys: readonly string[];
+      /** The keys whose email-named bucket, under the request's email, is decided on disk. */
+      readonly retiredEmailKeys: readonly string[];
     }
   | {
       readonly kind: "stale";

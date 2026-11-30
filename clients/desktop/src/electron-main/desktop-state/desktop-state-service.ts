@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type {
   DesktopStateChange,
   DesktopStateClearRequest,
+  DesktopStateEmailImport,
   DesktopStateImportReport,
   DesktopStateMarkSeenRequest,
   DesktopStateOpenRequest,
@@ -79,6 +80,8 @@ export interface DesktopStateAccountLoad {
   readonly requestId: string;
   readonly accountId: string;
   readonly importReport: DesktopStateImportReport;
+  /** As the request's: the old email-named buckets, left in place. */
+  readonly emailImport: DesktopStateEmailImport | null;
   /** Run in the load's turn: binds the window to the account, or answers `false` to refuse. */
   readonly admit: () => boolean;
   /** Asked as the answer is built: whether the binding still holds. */
@@ -104,6 +107,7 @@ export interface DesktopStateAccountRecords {
   readonly revision: number;
   readonly records: Readonly<Record<string, DesktopStateRecord>>;
   readonly retiredKeys: readonly string[];
+  readonly retiredEmailKeys: readonly string[];
 }
 
 /** The file operations the service performs; tests wrap it to fail one. */
@@ -243,6 +247,12 @@ interface RecordUnit extends WriteStreak {
   servedLocally: boolean;
   /** The import of a scanned value, until its key is retired on disk. */
   importPending: PendingImport | null;
+  /**
+   * The ledger key of the email-named bucket this record imported, owed
+   * with the record's own key once the import commits. Until then it holds
+   * the bucket against another account with the same email.
+   */
+  emailSourceOwed: string | null;
 }
 
 interface ImportLedger extends WriteStreak {
@@ -444,9 +454,8 @@ export class DesktopStateService {
   /**
    * One account's records, or `null` when the load is refused. The window is
    * admitted and the report applied in one turn, which imports each key's
-   * Local Storage value once, as `open()` does for device keys: a key with no
-   * value in the account's own bucket adopts the old email-named bucket's,
-   * unless that bucket is already retired, and retires it with the key. The
+   * Local Storage value once, as `open()` does for device keys, with the old
+   * email-named bucket decided as `DesktopStateEmailImport` says. The
    * answer waits for the imports to land until `OPEN_IMPORT_WAIT_MS` after
    * arrival, but never answers before the admission is decided.
    */
@@ -478,7 +487,7 @@ export class DesktopStateService {
     }
     // The session may have left the account while the imports were written.
     if (!request.stillAdmitted()) return null;
-    return this.accountSnapshot(request.accountId);
+    return this.accountSnapshot(request.accountId, request.emailImport);
   }
 
   /**
@@ -1087,35 +1096,77 @@ export class DesktopStateService {
   ): Promise<void> {
     const report = request.importReport;
     const units = this.accountRecords(request.accountId);
-    if (report.kind !== "complete" || this.ledger.blocked) return;
+    if (report.kind !== "complete") return;
     const imported: RecordUnit[] = [];
+    const declined: string[] = [];
     for (const unit of units) {
-      // As for a device key, a file written without an import is replaced
-      // by the bucket, so a launch whose scan failed loses nothing; a value
-      // this launch already decided is kept.
-      if (
+      // A folder that could not be listed may hold this bucket's file, or
+      // may not: nothing is imported over it, and nothing is declined for it.
+      if (unit.undiscovered) continue;
+      const own = Object.hasOwn(report.values, unit.route.key)
+        ? report.values[unit.route.key]
+        : undefined;
+      const email =
+        own === undefined
+          ? this.emailCandidate(unit, request.emailImport)
+          : null;
+      const decided =
         unit.scanned ||
         unit.blocked ||
         unit.marked ||
         this.isRetired(unit) ||
-        unit.current.revision > 0
-      ) {
+        unit.current.revision > 0;
+      // An email-named bucket only ever filled a key that had nothing of the
+      // account's own, and a file is the account's own: the file wins, and
+      // the bucket is decided so no later scan, nor another account with the
+      // email, imports it. A file is known even while the ledger is blocked.
+      if (email !== null && (hasFile(unit) || decided)) {
+        if (this.ledger.blocked && !hasFile(unit)) continue;
+        unit.scanned = true;
+        declined.push(unit.retireKey, email.retireKey);
         continue;
       }
+      // As for a device key, a file written without an import is replaced
+      // by the bucket, so a launch whose scan failed loses nothing; a value
+      // this launch already decided is kept. Nothing is imported while the
+      // ledger is blocked: it may hold this key's retirement.
+      if (decided || this.ledger.blocked) continue;
       unit.scanned = true;
-      const raw = Object.hasOwn(report.values, unit.route.key)
-        ? report.values[unit.route.key]
-        : undefined;
+      const raw = own ?? email?.raw;
       const value = raw === undefined ? null : parseRecordText(unit.route, raw);
       if (value === null) continue;
       unit.marked = true;
+      unit.emailSourceOwed =
+        own === undefined && email !== null ? email.retireKey : null;
       unit.importPending = { waiters: new Set() };
       unit.current = { value, revision: this.nextRevision() };
       unit.dirty = true;
       this.emitRecord(request.requestId, unit);
       imported.push(unit);
     }
+    if (declined.length > 0) {
+      this.retireInMemory(declined);
+      await this.flushLedger();
+    }
     for (const unit of imported) await this.writeRecord(unit);
+  }
+
+  /**
+   * The email-named bucket of `unit`'s key, or `null` when there is none or
+   * it is already decided: retired, or held by another account's import.
+   */
+  private emailCandidate(
+    unit: RecordUnit,
+    emailImport: DesktopStateEmailImport | null,
+  ): { readonly retireKey: string; readonly raw: string } | null {
+    if (emailImport === null) return null;
+    if (!Object.hasOwn(emailImport.values, unit.route.key)) return null;
+    const retireKey = emailRetireKey(unit.route, emailImport.email);
+    if (this.isKeyRetired(unit.route, retireKey)) return null;
+    for (const other of this.records.values()) {
+      if (other.emailSourceOwed === retireKey) return null;
+    }
+    return { retireKey, raw: emailImport.values[unit.route.key] };
   }
 
   /**
@@ -1337,8 +1388,14 @@ export class DesktopStateService {
     marked: boolean,
   ): Promise<void> {
     if (marked && !this.ledger.blocked) {
-      if (!this.ledger.retiredOnDisk.has(unit.retireKey)) {
-        this.retireInMemory([unit.retireKey]);
+      const owed = [unit.retireKey];
+      if (unit.emailSourceOwed !== null) owed.push(unit.emailSourceOwed);
+      const unwritten = owed.filter(
+        (key) => !this.ledger.retiredOnDisk.has(key),
+      );
+      if (unwritten.length > 0) {
+        this.retireInMemory(unwritten);
+        unit.emailSourceOwed = null;
         await this.flushLedger();
       }
     }
@@ -1544,16 +1601,34 @@ export class DesktopStateService {
     };
   }
 
-  private accountSnapshot(accountId: string): DesktopStateAccountRecords {
+  private accountSnapshot(
+    accountId: string,
+    emailImport: DesktopStateEmailImport | null,
+  ): DesktopStateAccountRecords {
     const records: Record<string, DesktopStateRecord> = {};
     const retiredKeys: string[] = [];
+    const retiredEmailKeys: string[] = [];
     for (const unit of this.accountRecords(accountId)) {
       records[unit.route.key] = unit.current;
       if (this.isRetiredOnDisk(unit.route, unit.retireKey)) {
         retiredKeys.push(unit.route.key);
       }
+      if (
+        emailImport !== null &&
+        this.isRetiredOnDisk(
+          unit.route,
+          emailRetireKey(unit.route, emailImport.email),
+        )
+      ) {
+        retiredEmailKeys.push(unit.route.key);
+      }
     }
-    return { revision: this.revisionCounter, records, retiredKeys };
+    return {
+      revision: this.revisionCounter,
+      records,
+      retiredKeys,
+      retiredEmailKeys,
+    };
   }
 
   /**
@@ -1781,8 +1856,14 @@ function newRecordUnit(
     marked: false,
     servedLocally: false,
     importPending: null,
+    emailSourceOwed: null,
     undiscovered: false,
   };
+}
+
+/** The retired-list entry of an account key's old bucket named by `email`. */
+function emailRetireKey(route: DesktopStateRoute, email: string): string {
+  return `${route.key}@email.${accountHash(email)}`;
 }
 
 /** The retired-list entry a clear writes for every account's bucket of `route`. */

@@ -54,6 +54,12 @@ const loadAccountSchema = z.strictObject({
   admissionId: z.number().int().positive(),
   accountId: z.string().min(1).max(MAX_ID_LENGTH),
   importReport: importReportSchema,
+  emailImport: z
+    .strictObject({
+      email: z.string().min(1).max(MAX_ID_LENGTH),
+      values: z.record(z.string(), z.string()),
+    })
+    .nullable(),
 });
 
 const openSchema = z.strictObject({
@@ -162,6 +168,7 @@ export function registerDesktopStateIpc(
               requestId: request.requestId,
               accountId: request.accountId,
               importReport,
+              emailImport: request.emailImport,
               // A window that closed while the load was queued is not bound again.
               admit: () =>
                 bridge.windowRegistry.getRecordById(windowId) !== null &&
