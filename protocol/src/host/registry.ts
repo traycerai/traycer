@@ -33,6 +33,7 @@ import {
   chatSubscribeV145,
   chatSubscribeV146,
   chatSubscribeV147,
+  chatSubscribeV148,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -1428,6 +1429,10 @@ import {
   chatAutoArchiveGetV10,
   chatAutoArchiveSetV10,
 } from "@traycer/protocol/host/chat-auto-archive/contracts";
+import {
+  sandboxSetupRecordTaskStartedV10,
+  sandboxSetupSubscribeV10,
+} from "@traycer/protocol/host/sandbox-setup";
 import {
   environmentBindingReadV10,
   environmentHostBindV10,
@@ -7035,6 +7040,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: chatAutoArchiveSetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "sandboxSetup.recordTaskStarted": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: sandboxSetupRecordTaskStartedV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -16233,6 +16251,14 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
 // of `chat.subscribe` means `typeof HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION`
 // never has to expand it (see `HostStreamRpcMethodMap` below).
 const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
+  "sandboxSetup.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: sandboxSetupSubscribeV10 },
+      },
+    },
+  },
   "chat.serving.subscribe": {
     1: {
       latestMinor: 0,
@@ -17220,7 +17246,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 47,
+      latestMinor: 48,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17448,6 +17474,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.47: a queued prompt's own `worktreeIntent`, on its row and on
         // `queueEdit` (stripped below; an older `queueEdit` upgrades to null).
         47: { contract: chatSubscribeV147 },
+        48: { contract: chatSubscribeV148 },
       },
     },
   },

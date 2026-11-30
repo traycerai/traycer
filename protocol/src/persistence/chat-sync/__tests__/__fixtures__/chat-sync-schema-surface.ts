@@ -15,7 +15,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 15
+              "const": 16
             }
           },
           "required": [
@@ -540,7 +540,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 15
+              "const": 16
             }
           },
           "required": [
@@ -1425,7 +1425,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 15
+              "const": 16
             }
           },
           "required": [
@@ -1500,7 +1500,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 15
+              "const": 16
             }
           },
           "required": [
@@ -4293,6 +4293,48 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                   "additionalProperties": false
                                                 }
                                               ]
+                                            },
+                                            "sandboxSetupProposal": {
+                                              "type": "object",
+                                              "properties": {
+                                                "versionId": {
+                                                  "type": "string",
+                                                  "format": "uuid",
+                                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                                },
+                                                "environmentId": {
+                                                  "type": "string",
+                                                  "minLength": 1
+                                                },
+                                                "repositories": {
+                                                  "minItems": 1,
+                                                  "type": "array",
+                                                  "items": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                      "owner": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      },
+                                                      "repo": {
+                                                        "type": "string",
+                                                        "minLength": 1
+                                                      }
+                                                    },
+                                                    "required": [
+                                                      "owner",
+                                                      "repo"
+                                                    ],
+                                                    "additionalProperties": false
+                                                  }
+                                                }
+                                              },
+                                              "required": [
+                                                "versionId",
+                                                "environmentId",
+                                                "repositories"
+                                              ],
+                                              "additionalProperties": false
                                             }
                                           },
                                           "required": [

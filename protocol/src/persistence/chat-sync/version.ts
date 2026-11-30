@@ -212,7 +212,9 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // the key, so a re-publication through it keeps the images.
 // The same unreleased line carries optional profileBinding in core.settings;
 // older readers retain the unmodeled key in the core settings residual bag.
-export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 15 } as const;
+// 1.16 carries the optional sandbox setup proposal stamp in a tool block.
+// Older readers preserve it in the message's raw envelope; no reader floor changes.
+export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 16 } as const;
 
 export type ChatSyncSchemaVersion = typeof CHAT_SYNC_SCHEMA_VERSION;
 
