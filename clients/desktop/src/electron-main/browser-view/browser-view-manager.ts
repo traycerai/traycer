@@ -119,11 +119,15 @@ interface BrowserViewManagerOptions {
   /** Fires on every edge `isWindowShown` can change on. */
   readonly onWindowShownChange: (listener: () => void) => () => void;
   /**
-   * Whether the screen is locked. A locked screen draws no frames, so a guest
-   * cannot lay out a new viewport until it is unlocked. Unlike a hidden or
-   * minimized window (which this app keeps drawing), this is a reading.
+   * Whether the screen is locked. A locked screen stops a window drawing, so
+   * its guests cannot lay out a new viewport until it is unlocked, unless the
+   * window is held drawing ({@link isWindowHeldDrawing}).
    */
   readonly isScreenLocked: () => boolean;
+  /** Whether something keeps the window drawing while unseen or locked. */
+  readonly isWindowHeldDrawing: (windowId: string) => boolean;
+  /** Keeps the window drawing while unseen or locked, until released. */
+  readonly holdWindowDrawing: (windowId: string) => { release(): void };
   /** Whether the machine can draw a captured guest at all right now. */
   readonly nativeCaptureDrawSignal: NativeCaptureDrawSignal;
   /** The desktop's own box for a relayed dialog, over the guest's window. */
@@ -134,8 +138,6 @@ interface BrowserViewManagerOptions {
   ) => Promise<boolean>;
   /** Device pixels per CSS pixel of the display the window is on. */
   readonly displayScaleFactor: (windowId: string) => number;
-  /** Asks Chromium to draw a host window, and the guests in it, afresh. */
-  readonly repaintWindow: (windowId: string) => void;
   readonly createPopupWindowOptions: () => BrowserWindowConstructorOptions;
   readonly createPopupWindow: (input: {
     readonly windowOptions: BrowserWindowConstructorOptions;
@@ -290,8 +292,8 @@ export class BrowserViewManager {
         options.displayScaleFactor(
           entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
         ) * entry.webContents.getZoomFactor(),
-      repaintWindow: (entry) =>
-        options.repaintWindow(
+      holdWindowDrawing: (entry) =>
+        options.holdWindowDrawing(
           entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
         ),
       now: Date.now,
@@ -313,6 +315,7 @@ export class BrowserViewManager {
       this.annotations,
       options.send,
       options.isScreenLocked,
+      options.isWindowHeldDrawing,
     );
     this.find = new BrowserViewFind({
       entries: this.entries,

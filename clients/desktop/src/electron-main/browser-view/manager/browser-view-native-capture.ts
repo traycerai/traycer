@@ -67,8 +67,13 @@ export interface BrowserViewNativeCaptureOptions {
     signal: AbortSignal,
   ) => Promise<boolean>;
   readonly devicePixelRatio: (entry: BrowserViewEntry) => number;
-  /** Asks Chromium to draw the guest's window afresh. */
-  readonly repaintWindow: (entry: BrowserViewEntry) => void;
+  /**
+   * Keeps the guest's window drawing while unseen, locked or on another
+   * Space, until released.
+   */
+  readonly holdWindowDrawing: (entry: BrowserViewEntry) => {
+    release(): void;
+  };
   readonly now: () => number;
 }
 
@@ -142,15 +147,15 @@ export class BrowserViewNativeCapture {
       holdDrawn: () => {
         const drawn = this.options.drawHolds.hold(entry);
         const unthrottled = this.options.throttling.hold(entry);
+        const window = this.options.holdWindowDrawing(entry);
         return {
-          ready: drawn.ready,
           release: () => {
             drawn.release();
             unthrottled.release();
+            window.release();
           },
         };
       },
-      repaintWindow: () => this.options.repaintWindow(entry),
       drawSignal: this.options.drawSignal,
       devicePixelRatio: () => this.options.devicePixelRatio(entry),
       pageZoom: () =>

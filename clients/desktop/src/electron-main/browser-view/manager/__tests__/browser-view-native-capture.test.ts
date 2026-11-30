@@ -7,9 +7,23 @@ import { BrowserViewNativeCapture } from "../browser-view-native-capture";
 import { BrowserViewDebugSessions } from "../debug-session-for";
 import { createNativeCaptureEntry } from "./native-capture-test-fixtures";
 
+const CAPTURE_PARAMS = {
+  quality: 80,
+  maxFramesPerSecond: 30,
+  maxWidth: 800,
+  maxHeight: 600,
+};
+const SILENT_SINK = {
+  frame: () => undefined,
+  drawState: () => undefined,
+  failed: () => undefined,
+};
+
 function setup() {
   const contents = new FakeWebContents();
   const entry = createNativeCaptureEntry(contents);
+  /** Window-drawing holds, as main's background-rendering demand counts them. */
+  const windowHolds: BrowserViewEntry[] = [];
   const capture = new BrowserViewNativeCapture({
     debugSessions: new BrowserViewDebugSessions({
       onDetached: () => undefined,
@@ -20,14 +34,24 @@ function setup() {
     drawSignal: { current: () => "drawing", subscribe: () => () => undefined },
     presentDialog: async () => false,
     devicePixelRatio: () => 1,
-    repaintWindow: () => undefined,
+    holdWindowDrawing: (held) => {
+      windowHolds.push(held);
+      let released = false;
+      return {
+        release: () => {
+          if (released) return;
+          released = true;
+          windowHolds.splice(windowHolds.indexOf(held), 1);
+        },
+      };
+    },
     now: () => Date.now(),
   });
   const takeovers: string[] = [];
   const interactions: BrowserViewEntry[] = [];
   capture.onTakeover(({ trigger }) => takeovers.push(trigger));
   capture.onInteraction((interacted) => interactions.push(interacted));
-  return { contents, entry, capture, takeovers, interactions };
+  return { contents, entry, capture, takeovers, interactions, windowHolds };
 }
 
 afterEach(() => {
@@ -152,6 +176,34 @@ describe("BrowserViewNativeCapture input reporting", () => {
     expect(h.interactions).toEqual([h.entry]);
     expect(h.takeovers).toEqual(["keyboard"]);
     source.stop();
+  });
+});
+
+describe("BrowserViewNativeCapture window drawing", () => {
+  it("holds the guest's window drawing for as long as any capture of it runs", () => {
+    const h = setup();
+    const first = h.capture.createSource(h.entry);
+    const second = h.capture.createSource(h.entry);
+
+    first.start(CAPTURE_PARAMS, SILENT_SINK);
+    second.start(CAPTURE_PARAMS, SILENT_SINK);
+    expect(h.windowHolds).toEqual([h.entry, h.entry]);
+
+    first.stop();
+    expect(h.windowHolds).toEqual([h.entry]);
+
+    second.stop();
+    expect(h.windowHolds).toEqual([]);
+  });
+
+  it("takes no hold for a capture stopped before it started", () => {
+    const h = setup();
+    const source = h.capture.createSource(h.entry);
+
+    source.stop();
+    source.start(CAPTURE_PARAMS, SILENT_SINK);
+
+    expect(h.windowHolds).toEqual([]);
   });
 });
 

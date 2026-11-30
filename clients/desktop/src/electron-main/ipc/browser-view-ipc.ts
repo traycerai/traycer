@@ -1,5 +1,9 @@
 import { BrowserDesktopControl } from "../browser-sessions/browser-desktop-control";
 import { createNativeCaptureDrawSignal } from "../browser-view/capture/native-capture-draw-signal";
+import {
+  holdBackgroundRendering,
+  isBackgroundRenderingRequired,
+} from "../windows/background-rendering";
 import { localStreamOwnerIdentity } from "@traycer-clients/shared/host-transport/local-stream-owner-identity";
 import type { BrowserSessionsRegistryDeps } from "../browser-sessions/browser-sessions-owner";
 import {
@@ -394,6 +398,27 @@ export function registerBrowserViewIpc(
     },
     // The lock wins over the idle threshold, which is only a required argument.
     isScreenLocked: () => powerMonitor.getSystemIdleState(60) === "locked",
+    isWindowHeldDrawing: (windowId) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      return (
+        isElectronBrowserWindow(window) &&
+        !window.isDestroyed() &&
+        isBackgroundRenderingRequired(window.webContents)
+      );
+    },
+    holdWindowDrawing: (windowId) => {
+      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+      if (!isElectronBrowserWindow(window) || window.isDestroyed()) {
+        return { release: () => undefined };
+      }
+      const held = holdBackgroundRendering(window.webContents);
+      return {
+        // A closed window's WebContents throws on any call.
+        release: () => {
+          if (!window.isDestroyed()) held.release();
+        },
+      };
+    },
     nativeCaptureDrawSignal,
     // Electron's own box for a page dialog, with its buttons, so a relayed
     // dialog the desktop answers looks the same as one it never relayed.
@@ -415,12 +440,6 @@ export function registerBrowserViewIpc(
       const window = bridge.windowRegistry.getRecordById(windowId)?.window;
       if (!isElectronBrowserWindow(window) || window.isDestroyed()) return 1;
       return screen.getDisplayMatching(window.getBounds()).scaleFactor;
-    },
-    repaintWindow: (windowId) => {
-      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
-      if (isElectronBrowserWindow(window) && !window.isDestroyed()) {
-        window.webContents.invalidate();
-      }
     },
     notifyHostWindowRendererReset: (windowId) => {
       bridge.markRendererUnavailable(windowId);

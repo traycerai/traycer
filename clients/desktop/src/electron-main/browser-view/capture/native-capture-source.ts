@@ -13,7 +13,8 @@ export interface NativeCaptureSourceFrame {
 
 /**
  * `drawing`: the guest can paint, so silence means an idle page. `blocked`:
- * it cannot (a locked screen, a suspended machine), so silence means a stall
+ * it cannot (a suspended machine, an open dialog only the desktop can
+ * answer), so silence means a stall
  * and the host refuses input until a fresh frame arrives.
  */
 export type NativeCaptureDrawState = "drawing" | "blocked";

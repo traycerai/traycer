@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { log } from "../../../app/logger";
 import type { BrowserViewDebugger } from "../../browser-view-port";
 import type { BrowserDebugLease } from "../../debug/browser-debug-session";
 import {
@@ -63,19 +62,7 @@ class FakeDebugger implements BrowserViewDebugger {
         return deferred.promise;
       }
     }
-    if (method === "Page.stopScreencast" && this.deferredStop !== null) {
-      const deferred = this.deferredStop;
-      this.deferredStop = null;
-      return deferred;
-    }
     return {};
-  }
-  private deferredStop: Promise<unknown> | null = null;
-  /** The next stop answers only when the returned function is called. */
-  deferNextStop(): () => void {
-    const { promise, resolve } = Promise.withResolvers<unknown>();
-    this.deferredStop = promise;
-    return () => resolve({});
   }
   deferNextStart(): {
     readonly promise: Promise<unknown>;
@@ -155,8 +142,6 @@ function setup(options: {
   pageZoom?: number | (() => number);
   deviceWidth?: number;
   deviceHeight?: number;
-  deferHoldReady?: boolean;
-  monotonicMs?: () => number;
 }) {
   const debuggerPort = new FakeDebugger();
   debuggerPort.attach();
@@ -179,9 +164,6 @@ function setup(options: {
   const failures: string[] = [];
   let released = 0;
   let drawReleased = 0;
-  let drawHeld = 0;
-  const kicks: string[] = [];
-  const holdReadyResolvers: Array<() => void> = [];
   const source = new CdpScreencastSource({
     debugger: () => (options.guestGone?.() ? null : debuggerPort),
     acquireDebugger: () =>
@@ -191,21 +173,11 @@ function setup(options: {
           released += 1;
         },
       }) satisfies BrowserDebugLease,
-    holdDrawn: () => {
-      drawHeld += 1;
-      kicks.push("hold");
-      const { promise, resolve } = Promise.withResolvers<void>();
-      if (options.deferHoldReady === true) holdReadyResolvers.push(resolve);
-      else resolve();
-      return {
-        ready: promise,
-        release: () => {
-          drawReleased += 1;
-          kicks.push("release");
-        },
-      };
-    },
-    repaintWindow: () => kicks.push("window"),
+    holdDrawn: () => ({
+      release: () => {
+        drawReleased += 1;
+      },
+    }),
     drawSignal: signal,
     devicePixelRatio: () => 2,
     pageZoom: () =>
@@ -213,7 +185,7 @@ function setup(options: {
         ? options.pageZoom()
         : (options.pageZoom ?? 1),
     dialogsUnrelayed: options.dialogsUnrelayed ?? (() => false),
-    monotonicMs: options.monotonicMs ?? (() => performance.now()),
+    monotonicMs: () => performance.now(),
     renewals: {
       isRenewing: () => renewing,
       onRenewed: (listener) => {
@@ -274,15 +246,6 @@ function setup(options: {
     frameWithData: emitFrame,
     drawListener: () => drawListener,
     counts: () => ({ released, drawReleased }),
-    held: () => drawHeld,
-    kicks,
-    drawHeldReady: () => {
-      for (const resolve of holdReadyResolvers.splice(0)) resolve();
-    },
-    /** Settles the oldest holds still waiting, in the order they were taken. */
-    drawOldestHeldReady: (count: number) => {
-      for (const resolve of holdReadyResolvers.splice(0, count)) resolve();
-    },
     renew: () => {
       renewing = true;
       debuggerPort.attached = false;
@@ -957,254 +920,6 @@ describe("CdpScreencastSource", () => {
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(h.debuggerPort.commands).toHaveLength(commandCountAfterStop);
-  });
-
-  it("kicks a silent return to drawing once its own restart has had the fence, until a frame goes out", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(10_000));
-    const h = setup({});
-    await h.debuggerPort.waitForStarts(1);
-    h.frame(10);
-    h.draw("blocked");
-    h.draw("drawing");
-    await h.debuggerPort.waitForStarts(2);
-    const kicksBefore = h.kicks.length;
-    const kicks = () => h.kicks.slice(kicksBefore);
-
-    // The return's own restart at the fence comes first, with no kick.
-    await vi.advanceTimersByTimeAsync(1_999);
-    expect(kicks()).toEqual([]);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(kicks()).toEqual(["window"]);
-    await vi.advanceTimersByTimeAsync(3_999);
-    expect(kicks()).toEqual(["window"]);
-    const commandsBeforeHold = h.debuggerPort.commands.length;
-    await vi.advanceTimersByTimeAsync(1);
-    expect(kicks()).toEqual(["window", "release", "hold"]);
-    expect(
-      h.debuggerPort.commands
-        .slice(commandsBeforeHold)
-        .map((command) => command.method),
-    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
-    await vi.advanceTimersByTimeAsync(8_000);
-    expect(kicks()).toEqual(["window", "release", "hold", "window"]);
-
-    h.frame(Date.now() / 1_000);
-    expect(h.frames).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(kicks()).toEqual(["window", "release", "hold", "window"]);
-    h.source.stop();
-  });
-
-  it("kicks a capture that starts while Chromium sends nothing, until a frame goes out", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(10_000));
-    const h = setup({});
-    await h.debuggerPort.waitForStarts(1);
-
-    await vi.advanceTimersByTimeAsync(1_999);
-    expect(h.kicks).toEqual(["hold"]);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(h.kicks).toEqual(["hold", "window"]);
-    await vi.advanceTimersByTimeAsync(4_000);
-    expect(h.kicks).toEqual(["hold", "window", "release", "hold"]);
-
-    h.frame(Date.now() / 1_000);
-    expect(h.frames).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(h.kicks).toEqual(["hold", "window", "release", "hold"]);
-    h.source.stop();
-  });
-
-  it("times the last screencast start against the last kick when frames come back", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(10_000));
-    const info = vi.spyOn(log, "info").mockImplementation(() => undefined);
-    const h = setup({ monotonicMs: () => Date.now() });
-    await h.debuggerPort.waitForStarts(1);
-    h.frame(10);
-    h.draw("blocked");
-    h.draw("drawing");
-    await h.debuggerPort.waitForStarts(2);
-    // The return's restart at the fence waits on a stop Chromium answers only
-    // after the first kick, so its start follows that kick.
-    const answerFenceStop = h.debuggerPort.deferNextStop();
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(h.kicks.at(-1)).toBe("window");
-    expect(
-      h.debuggerPort.commands.filter(
-        (command) => command.method === "Page.startScreencast",
-      ),
-    ).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(100);
-    answerFenceStop();
-    await h.debuggerPort.waitForStarts(3);
-    await vi.advanceTimersByTimeAsync(100);
-    h.frame(Date.now() / 1_000);
-
-    expect(info).toHaveBeenCalledWith(
-      "[native-capture] frames back after kicking",
-      {
-        lastKick: "window-repaint",
-        kicks: 1,
-        afterMs: 2_200,
-        lastKickAgoMs: 200,
-        lastStartAgoMs: 100,
-      },
-    );
-    h.source.stop();
-    info.mockRestore();
-  });
-
-  it("starts no screencast until a retaken draw hold is drawn", async () => {
-    vi.useFakeTimers();
-    const h = setup({ deferHoldReady: true });
-    await h.debuggerPort.waitForStarts(1);
-    await vi.advanceTimersByTimeAsync(6_000);
-    expect(h.kicks).toEqual(["hold", "window", "release", "hold"]);
-    const starts = () =>
-      h.debuggerPort.commands.filter(
-        (command) => command.method === "Page.startScreencast",
-      ).length;
-    expect(starts()).toBe(1);
-    expect(h.debuggerPort.commands.at(-1)?.method).toBe("Page.stopScreencast");
-
-    // Neither a configure nor a block and return starts it on the parked guest.
-    h.source.configure({ ...params, maxFramesPerSecond: 20 });
-    h.draw("blocked");
-    h.draw("drawing");
-    await vi.advanceTimersByTimeAsync(10);
-    expect(starts()).toBe(1);
-
-    h.drawHeldReady();
-    await h.debuggerPort.waitForStarts(2);
-    await vi.advanceTimersByTimeAsync(10);
-    expect(starts()).toBe(2);
-    h.source.stop();
-  });
-
-  it("waits for the newest retaken hold when an older one is drawn first", async () => {
-    vi.useFakeTimers();
-    const h = setup({ deferHoldReady: true });
-    await h.debuggerPort.waitForStarts(1);
-    // Retakes at 6 and 30 s; the start's hold and both retakes wait.
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(h.kicks).toEqual([
-      "hold",
-      "window",
-      "release",
-      "hold",
-      "window",
-      "release",
-      "hold",
-    ]);
-    const starts = () =>
-      h.debuggerPort.commands.filter(
-        (command) => command.method === "Page.startScreencast",
-      ).length;
-
-    h.drawOldestHeldReady(2);
-    await vi.advanceTimersByTimeAsync(10);
-    expect(starts()).toBe(1);
-    h.drawOldestHeldReady(1);
-    await h.debuggerPort.waitForStarts(2);
-    expect(starts()).toBe(2);
-    h.source.stop();
-  });
-
-  it("starts nothing when a retaken hold is drawn after the capture stopped", async () => {
-    vi.useFakeTimers();
-    const h = setup({ deferHoldReady: true });
-    await h.debuggerPort.waitForStarts(1);
-    await vi.advanceTimersByTimeAsync(6_000);
-    h.source.stop();
-    const commandsAfterStop = h.debuggerPort.commands.length;
-
-    h.drawHeldReady();
-    await vi.advanceTimersByTimeAsync(10);
-    expect(h.debuggerPort.commands).toHaveLength(commandsAfterStop);
-  });
-
-  it("does not kick a capture that starts blocked until drawing returns", async () => {
-    vi.useFakeTimers();
-    const h = setup({ drawState: "blocked" });
-    await waitForMessageListener(h.debuggerPort);
-    expect(vi.getTimerCount()).toBe(0);
-
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(h.kicks).toEqual(["hold"]);
-    h.draw("drawing");
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(h.kicks).toEqual(["hold", "window"]);
-    h.source.stop();
-  });
-
-  it("caps the wait between kicks at thirty seconds", async () => {
-    vi.useFakeTimers();
-    const h = setup({});
-    await h.debuggerPort.waitForStarts(1);
-    h.draw("blocked");
-    h.draw("drawing");
-    await h.debuggerPort.waitForStarts(2);
-    const kicksBefore = h.kicks.length;
-    const kicked = () =>
-      h.kicks.slice(kicksBefore).filter((kick) => kick !== "release").length;
-
-    // Kicks at 2, 6, 14 and 30 s, then every 30 s.
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(kicked()).toBe(4);
-    await vi.advanceTimersByTimeAsync(29_999);
-    expect(kicked()).toBe(4);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(kicked()).toBe(5);
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(kicked()).toBe(6);
-    h.source.stop();
-  });
-
-  it("sends no kick when the return's first frame comes inside the wait", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(10_000));
-    const h = setup({});
-    await h.debuggerPort.waitForStarts(1);
-    h.frame(10);
-    h.draw("blocked");
-    h.draw("drawing");
-    await h.debuggerPort.waitForStarts(2);
-    const kicksBefore = h.kicks.length;
-    await vi.advanceTimersByTimeAsync(1_500);
-    h.frame(Date.now() / 1_000);
-
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(h.frames).toHaveLength(2);
-    expect(h.kicks.slice(kicksBefore)).toEqual([]);
-    h.source.stop();
-  });
-
-  it("stops kicking when the block returns or the capture stops", async () => {
-    vi.useFakeTimers();
-    const h = setup({});
-    await h.debuggerPort.waitForStarts(1);
-    h.draw("blocked");
-    h.draw("drawing");
-    await h.debuggerPort.waitForStarts(2);
-    const kicksBefore = h.kicks.length;
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(h.kicks.slice(kicksBefore)).toEqual(["window"]);
-
-    h.draw("blocked");
-    expect(vi.getTimerCount()).toBe(0);
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(h.kicks.slice(kicksBefore)).toEqual(["window"]);
-
-    h.draw("drawing");
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(h.kicks.slice(kicksBefore)).toEqual(["window", "window"]);
-    h.source.stop();
-    expect(vi.getTimerCount()).toBe(0);
-    await vi.advanceTimersByTimeAsync(120_000);
-    // The stop's own release of the draw hold, and nothing after it.
-    expect(h.kicks.slice(kicksBefore)).toEqual(["window", "window", "release"]);
   });
 
   it("drops and restarts on a page zoom change before sending the new viewport", async () => {

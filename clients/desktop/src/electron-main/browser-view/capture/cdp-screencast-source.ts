@@ -12,7 +12,7 @@ import type {
   NativeCaptureSourceSink,
 } from "./native-capture-source";
 
-/** Whether the machine can draw at all right now (screen lock, suspend). */
+/** Whether the machine can draw at all right now (not while suspended). */
 export interface NativeCaptureDrawSignal {
   readonly current: () => NativeCaptureDrawState;
   readonly subscribe: (listener: () => void) => () => void;
@@ -47,43 +47,6 @@ export const STAMP_PRECISION_SECONDS = 0.01;
  */
 export const PRE_STEP_WAIT_MAX_MS = 60_000;
 
-/**
- * What a capture start or a return to drawing tries, in order, while no
- * frame comes: an unlock with the window off-screen leaves macOS Chromium
- * sending no screencast frames, to any debugger client, until the window is
- * shown once.
- */
-const WAKE_KICKS = ["window-repaint", "redraw-hold"] as const;
-type WakeKick = (typeof WAKE_KICKS)[number];
-
-/**
- * The first kick waits a fence longer than the return's own screencast
- * restart at {@link RECOVERY_FENCE_MS}. That gives the restart a head start;
- * it does not rule the restart out as what brought frames back.
- */
-export const WAKE_FIRST_KICK_MS = 2 * RECOVERY_FENCE_MS;
-
-/** The longest wait between two kicks; each wait doubles until then. */
-export const WAKE_KICK_MAX_WAIT_MS = 30_000;
-
-/** A claim that keeps the guest drawn while the capture runs. */
-export interface NativeCaptureDrawHold {
-  /** Settles once the guest is drawn, or a deadline passed. Never rejects. */
-  readonly ready: Promise<void>;
-  release(): void;
-}
-
-interface WakeRecovery {
-  readonly sinceMs: number;
-  kicks: number;
-  waitMs: number;
-  lastKick: WakeKick | null;
-  lastKickAtMs: number | null;
-  /** The last `Page.startScreencast` sent since, from any path. */
-  lastStartAtMs: number | null;
-  timer: NodeJS.Timeout;
-}
-
 export interface CdpScreencastSourceDeps {
   readonly debugger: () => BrowserViewDebugger | null;
   /**
@@ -93,15 +56,13 @@ export interface CdpScreencastSourceDeps {
    */
   readonly acquireDebugger: () => BrowserDebugLease;
   /**
-   * Holds the guest drawn and its background throttling off: a parked guest
-   * draws nothing, and a throttled one stops when its window is minimized.
+   * Holds the guest drawn, its background throttling off and its window
+   * drawing: a parked guest draws nothing, a throttled one stops when its
+   * window is minimized, and Chromium sends no frame from a window whose
+   * compositor stopped (off-screen, on another Space, or behind a locked
+   * screen).
    */
-  readonly holdDrawn: () => NativeCaptureDrawHold;
-  /**
-   * Asks Chromium to draw the guest's window afresh. A windowed guest draws
-   * through that window, so this is its repaint too.
-   */
-  readonly repaintWindow: () => void;
+  readonly holdDrawn: () => { release(): void };
   readonly drawSignal: NativeCaptureDrawSignal;
   /** Device pixels per CSS pixel the guest renders at. */
   readonly devicePixelRatio: () => number;
@@ -167,21 +128,13 @@ export interface CdpScreencastSourceDeps {
  *   makes that restart unnecessary. A frame under a floor less than the
  *   precision ahead of the clock is not a step, but may be the page's last
  *   paint, so it waits for the same restart.
- * - A start or a return to drawing that sends no frame within
- *   {@link WAKE_FIRST_KICK_MS} is kicked: the window repainted, then the
- *   draw hold taken afresh and the screencast restarted once it is drawn,
- *   again and again with a doubling wait (at most
- *   {@link WAKE_KICK_MAX_WAIT_MS}), until a frame goes out or the block
- *   returns. No screencast starts while a fresh hold is not yet drawn.
  */
 export class CdpScreencastSource implements NativeCaptureSource {
   private readonly deps: CdpScreencastSourceDeps;
   private params: NativeCaptureParams | null = null;
   private sink: NativeCaptureSourceSink | null = null;
   private lease: BrowserDebugLease | null = null;
-  private drawn: NativeCaptureDrawHold | null = null;
-  /** A hold taken afresh by a kick, until the renderer has drawn it. */
-  private drawPending: NativeCaptureDrawHold | null = null;
+  private drawn: { release(): void } | null = null;
   private attached: BrowserViewDebugger | null = null;
   private unsubscribeDraw: (() => void) | null = null;
   private drawState: NativeCaptureDrawState = "drawing";
@@ -203,8 +156,6 @@ export class CdpScreencastSource implements NativeCaptureSource {
   /** The restart for when the clock passes {@link preStepSeconds}. */
   private preStepRestart: NodeJS.Timeout | null = null;
   private lastZoom: number | null = null;
-  /** From a start or a return to drawing until a frame goes out or a block. */
-  private wake: WakeRecovery | null = null;
   private stopped = false;
   private readonly onMessage = (...args: unknown[]): void => {
     this.handleMessage(args);
@@ -257,9 +208,6 @@ export class CdpScreencastSource implements NativeCaptureSource {
           this.handleRenewed(attached);
         });
         this.enableDialogEvents();
-        // A capture that starts in a stuck window is kicked like a return:
-        // nothing else would, since it never sees a block end.
-        if (this.drawState === "drawing") this.beginWake();
         this.startScreencast();
       })
       .catch((error: unknown) => {
@@ -281,7 +229,6 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (this.stopped) return;
     this.stopped = true;
     this.endRecovery();
-    this.endWake();
     this.endPreStep();
     this.unsubscribeDraw?.();
     this.unsubscribeDraw = null;
@@ -347,95 +294,13 @@ export class CdpScreencastSource implements NativeCaptureSource {
       // A pre-step restart stays: the start on return sends a picture newer
       // than the block, not necessarily newer than the step.
       this.endRecovery();
-      this.endWake();
       this.stopScreencast();
       return;
     }
     // Drawing again: the picture may have changed while nothing could be
     // read, and starting sends it even for an idle page.
     this.beginRecovery();
-    this.beginWake();
     this.startScreencast();
-  }
-
-  private beginWake(): void {
-    this.endWake();
-    const wake: WakeRecovery = {
-      sinceMs: this.deps.monotonicMs(),
-      kicks: 0,
-      waitMs: WAKE_FIRST_KICK_MS,
-      lastKick: null,
-      lastKickAtMs: null,
-      lastStartAtMs: null,
-      timer: setTimeout(() => this.kick(wake), WAKE_FIRST_KICK_MS),
-    };
-    this.wake = wake;
-  }
-
-  private kick(wake: WakeRecovery): void {
-    if (this.wake !== wake || this.stopped || this.drawState === "blocked") {
-      return;
-    }
-    const kick = WAKE_KICKS[wake.kicks % WAKE_KICKS.length];
-    wake.kicks += 1;
-    wake.lastKick = kick;
-    wake.lastKickAtMs = this.deps.monotonicMs();
-    log.info("[native-capture] no frame while drawing; kicking", {
-      kick,
-      kicks: wake.kicks,
-      waitedMs: Math.round(this.deps.monotonicMs() - wake.sinceMs),
-    });
-    if (kick === "window-repaint") this.deps.repaintWindow();
-    else this.retakeDrawHold();
-    wake.waitMs = Math.min(wake.waitMs * 2, WAKE_KICK_MAX_WAIT_MS);
-    wake.timer = setTimeout(() => this.kick(wake), wake.waitMs);
-  }
-
-  /**
-   * Released first, so a sole hold reaches the renderer as a park and a
-   * fresh draw request rather than a count that never moved. The screencast
-   * stays stopped until the renderer has drawn the fresh hold, so no start
-   * lands on a parked guest.
-   */
-  private retakeDrawHold(): void {
-    this.drawn?.release();
-    const held = this.deps.holdDrawn();
-    this.drawn = held;
-    this.drawPending = held;
-    void this.stopScreencast();
-    void held.ready.then(() => {
-      if (this.drawPending !== held) return;
-      this.drawPending = null;
-      this.startScreencast();
-    });
-  }
-
-  /**
-   * A frame went out. The log is a chronology, not a cause: a screencast
-   * start sent before or after the last kick may have brought it, so both
-   * are timed.
-   */
-  private wakeAnswered(): void {
-    const wake = this.wake;
-    if (wake === null) return;
-    if (wake.lastKick !== null) {
-      const now = this.deps.monotonicMs();
-      const ago = (at: number | null): number | null =>
-        at === null ? null : Math.round(now - at);
-      log.info("[native-capture] frames back after kicking", {
-        lastKick: wake.lastKick,
-        kicks: wake.kicks,
-        afterMs: Math.round(now - wake.sinceMs),
-        lastKickAgoMs: ago(wake.lastKickAtMs),
-        lastStartAgoMs: ago(wake.lastStartAtMs),
-      });
-    }
-    this.endWake();
-  }
-
-  private endWake(): void {
-    if (this.wake !== null) clearTimeout(this.wake.timer);
-    this.wake = null;
   }
 
   private currentZoom(): number {
@@ -556,13 +421,11 @@ export class CdpScreencastSource implements NativeCaptureSource {
       params === null ||
       this.stopped ||
       this.drawState === "blocked" ||
-      this.drawPending !== null ||
       this.screencasting
     ) {
       return;
     }
     this.screencasting = true;
-    if (this.wake !== null) this.wake.lastStartAtMs = this.deps.monotonicMs();
     // The zoom the first frame is checked against: one that changes before
     // that frame arrives is a layout change like any other.
     this.lastZoom ??= this.currentZoom();
@@ -661,7 +524,6 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const width = Math.round(metadata.deviceWidth / scale);
     const height = Math.round(metadata.deviceHeight / scale);
     if (width < 1 || height < 1) return;
-    this.wakeAnswered();
     this.sink?.frame({
       jpeg: Buffer.from(data, "base64"),
       metadata,
