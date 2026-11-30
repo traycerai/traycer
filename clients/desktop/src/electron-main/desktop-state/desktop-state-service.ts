@@ -155,6 +155,13 @@ interface RecordUnit extends WriteStreak {
   blocked: boolean;
   /** Owned by the files: a scan, a delete or a clear decided it, so Local Storage no longer serves it. */
   scanned: boolean;
+  /**
+   * Its file holds an import, or a later write of one: the key is retired
+   * by the file itself, whatever the ledger says. A file the app wrote
+   * without an import is unmarked, and the first complete scan of a launch
+   * replaces it with any value Local Storage still holds for its key.
+   */
+  marked: boolean;
   /** The import of a scanned value, until its key is retired on disk. */
   importPending: PendingImport | null;
 }
@@ -181,7 +188,12 @@ type LedgerRead =
 
 type ReadResult =
   | { readonly kind: "missing" }
-  | { readonly kind: "ok"; readonly body: JsonValue }
+  | {
+      readonly kind: "ok";
+      readonly body: JsonValue;
+      /** The envelope carries the import mark. */
+      readonly imported: boolean;
+    }
   | { readonly kind: "unreadable"; readonly reason: string }
   | { readonly kind: "newer"; readonly formatVersion: number }
   | { readonly kind: "error"; readonly error: unknown };
@@ -428,9 +440,10 @@ export class DesktopStateService {
           record: unit.current,
         };
       }
+      const marked = this.marks(unit);
       const outcome = await this.writeStemFile(
         unit.stem,
-        envelopeText(request.value),
+        envelopeText(request.value, marked),
       );
       this.noteOutcome(unit, unit.route.key, outcome, "nothing");
       if (outcome.kind !== "committed") {
@@ -447,7 +460,7 @@ export class DesktopStateService {
       unit.current = { value: request.value, revision: this.nextRevision() };
       unit.durable = unit.current;
       unit.dirty = false;
-      await this.retireAfterCommit(unit);
+      await this.retireAfterCommit(unit, marked);
       this.emitRecord(request.requestId, unit);
       return {
         requestId: request.requestId,
@@ -643,11 +656,11 @@ export class DesktopStateService {
     for (const unit of this.records.values()) {
       await this.loadRecord(unit);
     }
-    // A key with a file is retired, including one whose import was cut off
+    // A marked file's key is retired, including one whose import was cut off
     // before its retirement reached disk.
     this.retireInMemory(
       this.deviceRecords()
-        .filter((unit) => unit.durable.value !== null)
+        .filter((unit) => unit.marked)
         .map((unit) => unit.retireKey),
     );
     await this.flushLedger();
@@ -703,6 +716,7 @@ export class DesktopStateService {
         if (body !== null) {
           unit.current = { value: body, revision: 0 };
           unit.durable = unit.current;
+          unit.marked = result.imported;
           return;
         }
         await this.setAsideRecord(unit, `not a ${unit.route.record} record`);
@@ -739,10 +753,9 @@ export class DesktopStateService {
     unit: RecordUnit,
     reason: string,
   ): Promise<void> {
-    if (await this.setAside(unit.stem, unit.route.key, reason)) {
-      // A key whose file was set aside never reads Local Storage again.
-      this.retireInMemory([unit.retireKey]);
-    } else {
+    // A set-aside file retires nothing: its mark cannot be read, so only the
+    // ledger can say the key was imported.
+    if (!(await this.setAside(unit.stem, unit.route.key, reason))) {
       unit.blocked = true;
     }
   }
@@ -785,9 +798,12 @@ export class DesktopStateService {
   }
 
   /**
-   * Import the scanned values of keys nothing has decided yet: no file, no
-   * retirement, no earlier scan, delete or clear. Each is served at once and
-   * written in this turn. Nothing once a failed scan froze the import.
+   * Import the scanned values of keys nothing has decided yet: no
+   * retirement, no marked or blocked file, no earlier scan, delete or clear.
+   * A value replaces a file the app wrote without an import. Each is served
+   * at once and written in this turn, marked. Nothing once a failed scan
+   * froze the import, or while the ledger is unreadable, since a key it
+   * retired cannot be told apart from one never imported.
    */
   private async applyScan(
     values: Readonly<Record<string, string>>,
@@ -796,18 +812,14 @@ export class DesktopStateService {
     if (this.ledger.blocked || this.importFrozen) return;
     const imported: RecordUnit[] = [];
     for (const unit of this.deviceRecords()) {
-      if (
-        unit.scanned ||
-        unit.current.value !== null ||
-        this.isRetired(unit) ||
-        hasFile(unit)
-      ) {
+      if (unit.scanned || unit.blocked || unit.marked || this.isRetired(unit)) {
         continue;
       }
       unit.scanned = true;
       const raw = values[unit.route.key];
       const value = raw === undefined ? null : parseRecordText(unit.route, raw);
       if (value === null) continue;
+      unit.marked = true;
       unit.importPending = { waiters: new Set() };
       unit.current = { value, revision: this.nextRevision() };
       unit.dirty = true;
@@ -869,6 +881,7 @@ export class DesktopStateService {
   private async writeRecord(unit: RecordUnit): Promise<void> {
     if (!unit.dirty || unit.blocked) return;
     const write = unit.current;
+    const marked = this.marks(unit);
     let outcome: WriteOutcome;
     if (write.value === null) {
       await this.flushLedger();
@@ -882,7 +895,10 @@ export class DesktopStateService {
       }
       outcome = await this.unlinkStemFile(this.pathOf(unit.stem));
     } else {
-      outcome = await this.writeStemFile(unit.stem, envelopeText(write.value));
+      outcome = await this.writeStemFile(
+        unit.stem,
+        envelopeText(write.value, marked),
+      );
     }
     this.noteOutcome(unit, unit.route.key, outcome, "retry");
     if (outcome.kind !== "committed") {
@@ -892,7 +908,7 @@ export class DesktopStateService {
     cancelRetry(unit);
     unit.durable = write;
     unit.dirty = false;
-    if (write.value !== null) await this.retireAfterCommit(unit);
+    if (write.value !== null) await this.retireAfterCommit(unit, marked);
   }
 
   /**
@@ -996,9 +1012,12 @@ export class DesktopStateService {
     );
   }
 
-  /** The first certain commit of a device key not yet retired retires it. */
-  private async retireAfterCommit(unit: RecordUnit): Promise<void> {
-    if (unit.route.scope === "device" && !this.ledger.blocked) {
+  /** The first certain commit of a marked record retires its key in the ledger. */
+  private async retireAfterCommit(
+    unit: RecordUnit,
+    marked: boolean,
+  ): Promise<void> {
+    if (marked && !this.ledger.blocked) {
       if (!this.ledger.retiredOnDisk.has(unit.retireKey)) {
         this.retireInMemory([unit.retireKey]);
         await this.flushLedger();
@@ -1180,14 +1199,28 @@ export class DesktopStateService {
     };
   }
 
-  /** Nothing has decided this key yet: the window keeps it in Local Storage. */
+  /**
+   * Nothing has decided this key yet: the window keeps it in Local Storage.
+   * A file the app wrote without an import decides nothing, since a value
+   * Local Storage still holds replaces it at the next complete scan.
+   */
   private servedFromLocalStorage(unit: RecordUnit): boolean {
     return (
       unit.route.scope === "device" &&
-      unit.current.value === null &&
       !unit.scanned &&
-      !hasFile(unit) &&
+      !unit.blocked &&
+      !unit.marked &&
       (this.ledger.blocked || !this.isRetired(unit))
+    );
+  }
+
+  /**
+   * Whether a write of this record carries the import mark: a device record
+   * that holds an import, or whose key is retired.
+   */
+  private marks(unit: RecordUnit): boolean {
+    return (
+      unit.route.scope === "device" && (unit.marked || this.isRetired(unit))
     );
   }
 
@@ -1359,6 +1392,7 @@ function newRecordUnit(
     retryAttempt: 0,
     failing: false,
     scanned: false,
+    marked: false,
     importPending: null,
   };
 }
@@ -1367,10 +1401,6 @@ function settlePending(pending: PendingImport): void {
   const waiters = [...pending.waiters];
   pending.waiters.clear();
   for (const waiter of waiters) waiter();
-}
-
-function hasFile(unit: RecordUnit): boolean {
-  return unit.blocked || unit.durable.value !== null;
 }
 
 function requireMembers(
@@ -1408,11 +1438,18 @@ function parseEnvelope(raw: string): ReadResult {
   if (formatVersion !== FORMAT_VERSION || body === undefined) {
     return { kind: "unreadable", reason: "bad envelope" };
   }
-  return { kind: "ok", body };
+  return { kind: "ok", body, imported: envelope.imported === true };
 }
 
-function envelopeText(value: DesktopStateRecordValue): string {
-  return `${JSON.stringify({ formatVersion: FORMAT_VERSION, body: value }, null, 2)}\n`;
+/** A record's file text; `imported` writes the import mark beside the value. */
+function envelopeText(
+  value: DesktopStateRecordValue,
+  imported: boolean,
+): string {
+  const envelope = imported
+    ? { formatVersion: FORMAT_VERSION, imported: true, body: value }
+    : { formatVersion: FORMAT_VERSION, body: value };
+  return `${JSON.stringify(envelope, null, 2)}\n`;
 }
 
 function parseJsonText(raw: string): JsonValue | null {

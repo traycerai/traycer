@@ -490,6 +490,22 @@ async function writeStore(
   return text;
 }
 
+/** An imported record: the envelope carries the mark beside the value. */
+async function writeMarkedStore(
+  directory: string,
+  stem: string,
+  formatVersion: number,
+  body: JsonValue,
+): Promise<string> {
+  const text = `${JSON.stringify(
+    { formatVersion, imported: true, body },
+    null,
+    2,
+  )}\n`;
+  await writeFile(join(directory, `${stem}.json`), text);
+  return text;
+}
+
 interface Envelope {
   readonly formatVersion: number;
   readonly body: JsonValue;
@@ -515,6 +531,15 @@ async function readEnvelope(path: string): Promise<Envelope> {
     throw new Error(`store file is not an envelope: ${path}`);
   }
   return { formatVersion, body };
+}
+
+async function fileImported(path: string): Promise<boolean> {
+  const raw = await readFile(path, "utf8");
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return false;
+  }
+  return "imported" in parsed && parsed.imported === true;
 }
 
 async function fileExists(path: string): Promise<boolean> {
@@ -659,7 +684,7 @@ describe("DesktopStateService", () => {
     );
   });
 
-  it("sets an unreadable store aside and retires its key", async () => {
+  it("sets an unreadable store aside and leaves its key open", async () => {
     const dir = requireDirectory();
     const original = "<<not json>>";
     await writeFile(join(dir, "layout.json"), original);
@@ -670,17 +695,15 @@ describe("DesktopStateService", () => {
     expect(await readFile(aside, "utf8")).toBe(original);
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
     expect(warningsFor(logger, LAYOUT_KEY)).toHaveLength(1);
-    expect(await retiredKeys(dir)).toEqual([LAYOUT_KEY]);
+    expect(await fileExists(join(dir, "import.json"))).toBe(false);
 
     const snapshot = await service.open({
       requestId: "open-unreadable",
       importReport: { kind: "failed" },
     });
-    expect(snapshot.records[LAYOUT_KEY]).toEqual({
-      value: null,
-      revision: 0,
-    });
-    expect(snapshot.retiredKeys).toEqual([LAYOUT_KEY]);
+    expect(snapshot.records[LAYOUT_KEY]).toBeUndefined();
+    expect(snapshot.localStorageKeys).toContain(LAYOUT_KEY);
+    expect(snapshot.retiredKeys).not.toContain(LAYOUT_KEY);
   });
 
   it("leaves a newer build's file untouched and serves defaults", async () => {
@@ -746,7 +769,7 @@ describe("DesktopStateService", () => {
     const previous = themeRecord("previous");
     const next = themeRecord("next");
     const later = themeRecord("later");
-    await writeStore(dir, "layout", 1, previous);
+    await writeMarkedStore(dir, "layout", 1, previous);
     const control = new FsControl();
     let failuresLeft = 3;
     control.writeFileError = (path) => {
@@ -1288,7 +1311,7 @@ describe("DesktopStateService", () => {
     failSync = false;
     await advanceSettled(clock, fs, 1_000);
     expect(fs.layoutWrites).toBe(uncertainWrites + 1);
-    expect(await retiredKeys(dir)).toEqual([LAYOUT_KEY]);
+    expect(await fileExists(join(dir, "import.json"))).toBe(false);
     expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(first);
 
     failSync = true;
@@ -1443,21 +1466,30 @@ describe("DesktopStateService", () => {
     expect(await retiredKeys(dir)).toContain(`${PINS_KEY}@*`);
   });
 
-  it("retires a loaded file that is missing from the ledger", async () => {
+  it("retires a marked file missing from the ledger and leaves an unmarked file", async () => {
     const dir = requireDirectory();
-    const stored = themeRecord("backfill");
-    await writeStore(dir, "layout", 1, stored);
+    const marked = themeRecord("backfill");
+    const unmarked = themeRecord("app-written");
+    await writeMarkedStore(dir, "layout", 1, marked);
+    await writeStore(dir, SEEN_KEY, 1, unmarked);
     const { service } = start(dir, new FsControl());
     await service.load();
 
     expect(await retiredKeys(dir)).toEqual([LAYOUT_KEY]);
-    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(stored);
+    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(marked);
+    expect(await fileImported(join(dir, "layout.json"))).toBe(true);
+    const seen = await readEnvelope(join(dir, `${SEEN_KEY}.json`));
+    expect(seen.body).toEqual(unmarked);
+    expect(await fileImported(join(dir, `${SEEN_KEY}.json`))).toBe(false);
     const snapshot = await service.open({
       requestId: "open-backfill",
       importReport: { kind: "failed" },
     });
     expect(snapshot.retiredKeys).toEqual([LAYOUT_KEY]);
-    expect(snapshot.records[LAYOUT_KEY].value).toEqual(stored);
+    expect(snapshot.records[LAYOUT_KEY].value).toEqual(marked);
+    expect(snapshot.localStorageKeys).not.toContain(LAYOUT_KEY);
+    expect(snapshot.records[SEEN_KEY]).toBeUndefined();
+    expect(snapshot.localStorageKeys).toContain(SEEN_KEY);
   });
 
   it("broadcasts retired when an import lands after open stops waiting", async () => {
@@ -1519,11 +1551,13 @@ describe("DesktopStateService", () => {
       requestId: "open-non-records",
       importReport: { kind: "failed" },
     });
-    expect(snapshot.records[LAYOUT_KEY]).toEqual({
-      value: null,
-      revision: 0,
-    });
-    expect(snapshot.records[SEEN_KEY]).toEqual({ value: null, revision: 0 });
+    expect(snapshot.records[LAYOUT_KEY]).toBeUndefined();
+    expect(snapshot.records[SEEN_KEY]).toBeUndefined();
+    expect(snapshot.localStorageKeys).toContain(LAYOUT_KEY);
+    expect(snapshot.localStorageKeys).toContain(SEEN_KEY);
+    expect(snapshot.retiredKeys).not.toContain(LAYOUT_KEY);
+    expect(snapshot.retiredKeys).not.toContain(SEEN_KEY);
+    expect(await fileExists(join(dir, "import.json"))).toBe(false);
   });
 
   it("rejects setItem for a key still served from Local Storage", async () => {
@@ -1697,7 +1731,7 @@ describe("DesktopStateService", () => {
   it("removeItem and clear reject when the import ledger is blocked, and removeItem rejects when the folder sync fails after unlink", async () => {
     const dir = requireDirectory();
     const stored = themeRecord("kept-blocked");
-    const layoutBytes = await writeStore(dir, "layout", 1, stored);
+    const layoutBytes = await writeMarkedStore(dir, "layout", 1, stored);
     const newerLedger = await writeStore(dir, "import", 2, []);
     const newer = start(dir, new FsControl());
     await newer.service.load();
@@ -1749,7 +1783,7 @@ describe("DesktopStateService", () => {
       2,
     );
 
-    const blockedLayout = await writeStore(dir, "layout", 1, stored);
+    const blockedLayout = await writeMarkedStore(dir, "layout", 1, stored);
     const blockedLedger = await readFile(join(dir, "import.json"), "utf8");
     const unreadableLedger = new FsControl();
     unreadableLedger.readFileError = (path) =>
@@ -2017,10 +2051,13 @@ describe("DesktopStateService", () => {
       requestId: "open-bad-records",
       importReport: { kind: "failed" },
     });
-    expect(snapshot.records[LAYOUT_KEY]).toEqual({ value: null, revision: 0 });
-    expect(snapshot.records[SEEN_KEY]).toEqual({ value: null, revision: 0 });
-    expect(snapshot.retiredKeys).toEqual([LAYOUT_KEY, SEEN_KEY]);
-    expect(await retiredKeys(dir)).toEqual([LAYOUT_KEY, SEEN_KEY]);
+    expect(snapshot.records[LAYOUT_KEY]).toBeUndefined();
+    expect(snapshot.records[SEEN_KEY]).toBeUndefined();
+    expect(snapshot.localStorageKeys).toContain(LAYOUT_KEY);
+    expect(snapshot.localStorageKeys).toContain(SEEN_KEY);
+    expect(snapshot.retiredKeys).not.toContain(LAYOUT_KEY);
+    expect(snapshot.retiredKeys).not.toContain(SEEN_KEY);
+    expect(await fileExists(join(dir, "import.json"))).toBe(false);
   });
 
   it("imports, saves and loads an object route's record that has no persist state", async () => {
@@ -2740,15 +2777,16 @@ describe("DesktopStateService", () => {
   it("a confirmed save that writes the ledger leaves the removed file until that record's own retry", async () => {
     const dir = requireDirectory();
     const removed = themeRecord("removed-on-retry");
+    const seeded = themeRecord("seeded-marked");
     const confirmed = themeRecord("confirmed-other-route");
     await writeStore(dir, "layout", 1, removed);
+    await writeMarkedStore(dir, SEEN_KEY, 1, seeded);
     const control = new FsControl();
     let failLedger = true;
     control.writeFileError = (path) =>
       failLedger && isStoreTemp(path, "import") ? errno("ENOSPC") : null;
     const { clock, fs, service } = start(dir, control);
     await service.load();
-    await scanEmpty(service);
 
     await expect(
       service.removeItem({
@@ -2797,7 +2835,7 @@ describe("DesktopStateService", () => {
   it("refuses a clear when the folder cannot be listed, and a later clear deletes the set-aside copy", async () => {
     const dir = requireDirectory();
     const stored = themeRecord("kept-until-listed");
-    await writeStore(dir, "layout", 1, stored);
+    await writeMarkedStore(dir, "layout", 1, stored);
     const asideName = `layout.unreadable-${START_MS}.json`;
     const asideBody = "set-aside-layout";
     await writeFile(join(dir, asideName), asideBody);
@@ -2882,9 +2920,13 @@ describe("DesktopStateService", () => {
     expect(restarted.service.isDrained()).toBe(true);
     const snapshot = await restarted.service.open({
       requestId: "reopen-drained",
-      importReport: { kind: "failed" },
+      importReport: { kind: "complete", values: {} },
     });
     expect(snapshot.records[LAYOUT_KEY].value).toEqual(stored);
-    expect(snapshot.retiredKeys).toContain(LAYOUT_KEY);
+    expect(snapshot.localStorageKeys).not.toContain(LAYOUT_KEY);
+    expect(snapshot.retiredKeys).not.toContain(LAYOUT_KEY);
+    const landed = await readEnvelope(join(dir, "layout.json"));
+    expect(landed.body).toEqual(stored);
+    expect(await fileImported(join(dir, "layout.json"))).toBe(false);
   });
 });
