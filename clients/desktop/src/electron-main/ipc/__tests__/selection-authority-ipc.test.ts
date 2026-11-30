@@ -562,6 +562,7 @@ function signedInSnapshot(userId: string, token: string) {
     status: "signed-in" as const,
     token,
     profile: { userId, userName: userId, email: `${userId}@example.com` },
+    signedOutCause: null,
   };
 }
 
@@ -885,6 +886,7 @@ describe("local auth-session restore", () => {
       expect(authSession.get()).toEqual({
         status: "unverified",
         token: "stored-token",
+        signedOutCause: null,
         profile: {
           userId: "user-a",
           userName: "Local User",
@@ -1087,6 +1089,7 @@ describe("local auth-session restore", () => {
         status: "signed-out",
         token: null,
         profile: null,
+        signedOutCause: null,
         verified: false,
       });
     } finally {
@@ -1251,7 +1254,12 @@ describe("an offline start", () => {
   const COOLDOWN_MS = 61_000;
 
   function handOver(token: string): DesktopAuthSessionSnapshot {
-    return { status: "signed-in", token, profile: PROFILE };
+    return {
+      status: "signed-in",
+      token,
+      profile: PROFILE,
+      signedOutCause: null,
+    };
   }
 
   function invokeHandler(channel: string): InvokeHandler {
@@ -1345,6 +1353,7 @@ describe("an offline start", () => {
           userName: stored.user.name,
           email: stored.user.email,
         },
+        signedOutCause: null,
         verified: false,
       });
       await awaitSelectionTarget(windowA, "local-host");
@@ -1456,6 +1465,7 @@ describe("an offline start", () => {
           status: "signed-out",
           token: null,
           profile: null,
+          signedOutCause: null,
           verified: false,
         });
         expect(await listedHostIds(101)).toEqual([]);
@@ -2470,7 +2480,12 @@ describe("selection authority IPC binding", () => {
           readStarted + 1,
         );
       });
-      authSession.set({ status: "signed-out", token: null, profile: null });
+      authSession.set({
+        status: "signed-out",
+        token: null,
+        profile: null,
+        signedOutCause: null,
+      });
       releaseRead({ kind: "ok", response: { hosts: [] } });
 
       await expect(refreshing).resolves.toEqual({ kind: "superseded" });

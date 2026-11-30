@@ -359,6 +359,7 @@ function createTestDesktopBridge(
           status: "signed-out" as const,
           token: null,
           profile: null,
+          signedOutCause: null,
         }),
       set: () => Promise.resolve({ outcome: "accepted" as const }),
       onChange: () => ({ dispose: () => undefined }),

@@ -59,6 +59,7 @@ export function registerLocalAuthSessionRestore(bridge: RunnerIpcBridge): void {
               userName: stored.user.name,
               email: stored.user.email,
             },
+            signedOutCause: null,
           },
           generation,
         );

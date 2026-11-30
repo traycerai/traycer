@@ -161,6 +161,7 @@ function createDesktopWindowsBridge(): FakeWindowsBridgeHandle {
             status: "signed-out" as const,
             token: null,
             profile: null,
+            signedOutCause: null,
           }),
         set: (snapshot) => {
           authSessionSets.push(snapshot);

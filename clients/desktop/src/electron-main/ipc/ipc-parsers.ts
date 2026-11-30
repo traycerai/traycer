@@ -462,6 +462,7 @@ export function parseDesktopAuthSession(
       status: "signed-out",
       token: null,
       profile: null,
+      signedOutCause: null,
     });
   }
   const obj = value as Record<string, unknown>;
@@ -487,6 +488,11 @@ export function parseDesktopAuthSession(
             userName: profile.userName,
             email: profile.email,
           }
+        : null,
+    signedOutCause:
+      obj.signedOutCause === "retired" ||
+      obj.signedOutCause === "attempt-failed"
+        ? obj.signedOutCause
         : null,
   });
 }

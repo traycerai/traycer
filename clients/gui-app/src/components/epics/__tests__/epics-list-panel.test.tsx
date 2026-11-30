@@ -205,6 +205,7 @@ function stubWindowsBridge(): DesktopWindowsBridge {
           status: "signed-out",
           token: null,
           profile: null,
+          signedOutCause: null,
         } as const),
       ),
       set: vi.fn(() => Promise.resolve({ outcome: "accepted" as const })),

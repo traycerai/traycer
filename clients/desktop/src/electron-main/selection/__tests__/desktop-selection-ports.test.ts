@@ -113,6 +113,7 @@ function signedInSnapshot(
     status: "signed-in" as const,
     token,
     profile: { userId, userName: userId, email: `${userId}@example.com` },
+    signedOutCause: null,
   };
 }
 
@@ -267,7 +268,12 @@ describe("DesktopAuthorityIdentitySource", () => {
     const seen: Array<{ identityKey: string | null; generation: number }> = [];
     identity.onChanged((next) => seen.push(next));
 
-    authSession.set({ status: "signed-out", token: null, profile: null });
+    authSession.set({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      signedOutCause: null,
+    });
     expect(identity.current()).toEqual({ identityKey: null, generation: 1 });
 
     setVerifiedSession(authSession, signedInSnapshot("user-a", "token-3"));
@@ -1247,7 +1253,12 @@ describe("DesktopHostFleetSource", () => {
     // Sign out BEFORE bumping the generation so `identity.set`'s `refresh()`
     // takes the signed-out branch (empty fleet) rather than re-adopting
     // `local-a` under gen 1.
-    authSession.set({ status: "signed-out", token: null, profile: null });
+    authSession.set({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      signedOutCause: null,
+    });
     identity.set("user-b", 1);
 
     // The identity switch publishes the generation-1 shape synchronously
@@ -1297,7 +1308,12 @@ describe("DesktopHostFleetSource", () => {
 
     // Half 2: SIGN OUT again and drive another change. The id is RETRACTED,
     // not retained - the same rule `refresh`'s signed-out branch applies.
-    authSession.set({ status: "signed-out", token: null, profile: null });
+    authSession.set({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      signedOutCause: null,
+    });
     host.emitChange();
     await vi.waitFor(() => {
       expect(fleet.snapshot()).toMatchObject({

@@ -1278,6 +1278,7 @@ describe("RunnerIpcBridge", () => {
           userName: "test",
           email: "test@example.invalid",
         },
+        signedOutCause: null,
       },
       bridge.authSession.beginSet(),
     );
@@ -1489,6 +1490,7 @@ describe("RunnerIpcBridge", () => {
         userName: "User A",
         email: "a@example.invalid",
       },
+      signedOutCause: null,
     });
 
     await expect(pending).resolves.toEqual({
@@ -1695,6 +1697,7 @@ describe("RunnerIpcBridge", () => {
           userName: "test",
           email: "test@example.invalid",
         },
+        signedOutCause: null,
       },
       bridge.authSession.beginSet(),
     );
@@ -4756,6 +4759,7 @@ describe("RunnerIpcBridge", () => {
         userName: "Test User",
         email: "test@example.com",
       },
+      signedOutCause: null,
     };
     await expect(setHandler(sender(101), signedIn)).resolves.toEqual({
       outcome: "accepted",
@@ -4828,6 +4832,7 @@ describe("RunnerIpcBridge", () => {
         userName: "Owner",
         email: "owner@example.com",
       },
+      signedOutCause: null,
     };
     await setHandler(sender(101), owner);
     window.sentMessages.length = 0;
@@ -4842,6 +4847,7 @@ describe("RunnerIpcBridge", () => {
         userName: "Attacker",
         email: "attacker@example.com",
       },
+      signedOutCause: null,
     };
     await expect(setHandler(sender(101), forged)).resolves.toEqual({
       outcome: "refused",
@@ -4857,6 +4863,7 @@ describe("RunnerIpcBridge", () => {
         userName: "Attacker",
         email: "attacker@example.com",
       },
+      signedOutCause: null,
     };
     await expect(setHandler(sender(101), otherAccount)).resolves.toEqual({
       outcome: "refused",
@@ -6267,6 +6274,7 @@ describe("RunnerIpcBridge", () => {
         userName: "Test User",
         email: "test@example.com",
       },
+      signedOutCause: null,
     });
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
@@ -6335,6 +6343,7 @@ describe("RunnerIpcBridge", () => {
             userName: "Test User",
             email: "test@example.com",
           },
+          signedOutCause: null,
           // Seeded directly onto the store, not through the verifying IPC.
           verified: false,
         },

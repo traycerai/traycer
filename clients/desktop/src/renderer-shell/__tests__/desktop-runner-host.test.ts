@@ -667,6 +667,7 @@ function buildFakeBridge(
           status: "signed-out",
           token: null,
           profile: null,
+          signedOutCause: null,
         }),
         set: async () => ({ outcome: "accepted" as const }),
         revoke: async () => undefined,

@@ -112,7 +112,12 @@ function baseBridgeFields(): Omit<
     },
     authSession: {
       get: () =>
-        Promise.resolve({ status: "signed-out", token: null, profile: null }),
+        Promise.resolve({
+          status: "signed-out",
+          token: null,
+          profile: null,
+          signedOutCause: null,
+        }),
       set: () => Promise.resolve({ outcome: "accepted" as const }),
       onChange: () => ({ dispose: () => undefined }),
     },

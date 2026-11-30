@@ -137,10 +137,19 @@ export interface DesktopAuthSessionProfile {
   readonly email: string;
 }
 
+/**
+ * Why a window signed out: `attempt-failed` ends an interactive sign-in that
+ * failed and leaves the stored identity where it was, so every window holds
+ * the account; `retired` means the identity is gone.
+ */
+export type DesktopSignedOutCause = "retired" | "attempt-failed";
+
 export interface DesktopAuthSessionSnapshot {
   readonly status: DesktopAuthSessionStatus;
   readonly token: string | null;
   readonly profile: DesktopAuthSessionProfile | null;
+  /** For `signed-out`, why, when a window said so; `null` for every other status. */
+  readonly signedOutCause: DesktopSignedOutCause | null;
 }
 
 /**

@@ -370,6 +370,12 @@ export interface AuthSessionSnapshot {
   readonly token: string | null;
   readonly profile: AuthProfile | null;
   readonly contextMetadata: AuthContextMetadata | null;
+  /**
+   * For `signed-out`, why (see {@link SignedOutCause}), so a sibling window
+   * ends the same way the projecting one did; `null` for every other status,
+   * and for a signed-out no window has caused.
+   */
+  readonly signedOutCause: SignedOutCause | null;
 }
 
 /**
@@ -1174,13 +1180,21 @@ export class AuthService
         );
         return;
       }
-      if (
+      const live =
         this.contextProvider.current() !== null ||
         this.currentBearer !== null ||
-        useAuthStore.getState().status !== "signed-out"
-      ) {
-        this.applySignedOut("retired");
+        useAuthStore.getState().status !== "signed-out";
+      // A sign-in that failed in another window touched no stored identity:
+      // this window ends it as that window did, holding the account and
+      // looking for the stored session again, never retiring it.
+      if (snapshot.signedOutCause === "attempt-failed") {
+        if (live) {
+          this.applySignedOut("attempt-failed");
+          this.scheduleSessionRecovery("interactive-failure");
+        }
+        return;
       }
+      if (live) this.applySignedOut("retired");
       return;
     }
     if (snapshot.token === null || snapshot.profile === null) {
@@ -2520,6 +2534,8 @@ export class AuthService
       token: this.currentBearer,
       profile: this.currentProfile,
       contextMetadata: state.contextMetadata,
+      signedOutCause:
+        state.status === "signed-out" ? state.signedOutCause : null,
     };
   }
 

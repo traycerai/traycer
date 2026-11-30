@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { DesktopAuthSession } from "../desktop-auth-session";
+import {
+  DesktopAuthSession,
+  normalizeDesktopAuthSession,
+} from "../desktop-auth-session";
+import { parseDesktopAuthSession } from "../../ipc/ipc-parsers";
 
 /**
  * A bearer-SHAPED token: three base64url segments with a numeric `exp`. Not
@@ -26,6 +30,7 @@ const SIGNED_IN = {
   status: "signed-in" as const,
   token: BEARER_1,
   profile: { userId: "u1", userName: "Ada", email: "ada@example.com" },
+  signedOutCause: null,
 };
 
 describe("DesktopAuthSession.revokeVerification", () => {
@@ -156,7 +161,12 @@ describe("DesktopAuthSession.revokeVerification", () => {
     // landing during A's verification must not be undone when A completes.
     const session = new DesktopAuthSession();
     const generationA = session.beginSet();
-    session.set({ status: "signed-out", token: null, profile: null });
+    session.set({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      signedOutCause: null,
+    });
 
     session.setVerified(SIGNED_IN, generationA);
 
@@ -244,6 +254,7 @@ describe("DesktopAuthSession.revokeVerification", () => {
       status: "unverified" as const,
       token: BEARER_2,
       profile: SIGNED_IN.profile,
+      signedOutCause: null,
     };
 
     expect(session.setLocal(localSnapshot, session.beginSet())).toBe(true);
@@ -257,6 +268,7 @@ describe("DesktopAuthSession.revokeVerification", () => {
       status: "unverified" as const,
       token: BEARER_2,
       profile: SIGNED_IN.profile,
+      signedOutCause: null,
     };
 
     expect(session.setLocal(localSnapshot, session.beginSet())).toBe(false);
@@ -266,7 +278,12 @@ describe("DesktopAuthSession.revokeVerification", () => {
   it("drops a local restore overtaken by a sign-out", () => {
     const session = new DesktopAuthSession();
     const restoreGeneration = session.beginSet();
-    session.set({ status: "signed-out", token: null, profile: null });
+    session.set({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      signedOutCause: null,
+    });
 
     expect(
       session.setLocal(
@@ -274,6 +291,7 @@ describe("DesktopAuthSession.revokeVerification", () => {
           status: "unverified",
           token: BEARER_2,
           profile: SIGNED_IN.profile,
+          signedOutCause: null,
         },
         restoreGeneration,
       ),
@@ -282,6 +300,7 @@ describe("DesktopAuthSession.revokeVerification", () => {
       status: "signed-out",
       token: null,
       profile: null,
+      signedOutCause: null,
       verified: false,
     });
   });
@@ -293,6 +312,7 @@ describe("DesktopAuthSession.revokeVerification", () => {
       status: "unverified" as const,
       token: BEARER_2,
       profile: SIGNED_IN.profile,
+      signedOutCause: null,
     };
 
     expect(session.setLocal(localSnapshot, session.beginSet())).toBe(true);
@@ -312,11 +332,17 @@ describe("DesktopAuthSession.revokeVerification", () => {
   it("does not let verification undo a sign-out even after a local restore", () => {
     const session = new DesktopAuthSession();
     const verificationGeneration = session.beginSet();
-    session.set({ status: "signed-out", token: null, profile: null });
+    session.set({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      signedOutCause: null,
+    });
     const localSnapshot = {
       status: "unverified" as const,
       token: BEARER_2,
       profile: SIGNED_IN.profile,
+      signedOutCause: null,
     };
     expect(session.setLocal(localSnapshot, session.beginSet())).toBe(true);
 
@@ -336,10 +362,73 @@ describe("DesktopAuthSession.revokeVerification", () => {
       status: "unverified" as const,
       token: BEARER_2,
       profile: SIGNED_IN.profile,
+      signedOutCause: null,
     };
     expect(session.setLocal(localSnapshot, session.beginSet())).toBe(true);
 
     expect(session.setVerified(SIGNED_IN, verificationGeneration)).toBe(false);
     expect(session.get()).toEqual({ ...localSnapshot, verified: false });
+  });
+});
+
+describe("DesktopAuthSession signed-out causes", () => {
+  it("fans out distinct causes and parses only valid signed-out causes", () => {
+    const session = new DesktopAuthSession();
+    const causes: Array<string | null> = [];
+    session.on("change", (snapshot) => causes.push(snapshot.signedOutCause));
+
+    session.set({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      signedOutCause: "attempt-failed",
+    });
+    session.set({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      signedOutCause: "retired",
+    });
+
+    expect(causes).toEqual(["attempt-failed", "retired"]);
+    expect(
+      parseDesktopAuthSession({
+        status: "signed-out",
+        token: null,
+        profile: null,
+        signedOutCause: "attempt-failed",
+      }),
+    ).toEqual({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      signedOutCause: "attempt-failed",
+    });
+    expect(
+      parseDesktopAuthSession({
+        status: "signed-out",
+        token: null,
+        profile: null,
+        signedOutCause: "unexpected",
+      }),
+    ).toEqual({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      signedOutCause: null,
+    });
+    expect(
+      normalizeDesktopAuthSession({
+        status: "signing-in",
+        token: null,
+        profile: null,
+        signedOutCause: "retired",
+      }),
+    ).toEqual({
+      status: "signing-in",
+      token: null,
+      profile: null,
+      signedOutCause: null,
+    });
   });
 });

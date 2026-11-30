@@ -340,6 +340,7 @@ function toDesktopSnapshot(
       status: "signed-in",
       token: snapshot.token,
       profile: snapshot.profile,
+      signedOutCause: null,
     };
   }
   if (snapshot.status === "signing-in") {
@@ -347,12 +348,14 @@ function toDesktopSnapshot(
       status: "signing-in",
       token: null,
       profile: null,
+      signedOutCause: null,
     };
   }
   return {
     status: "signed-out",
     token: null,
     profile: null,
+    signedOutCause: snapshot.signedOutCause,
   };
 }
 
@@ -365,6 +368,7 @@ function fromDesktopSnapshot(
       token: snapshot.token,
       profile: snapshot.profile,
       contextMetadata: null,
+      signedOutCause: null,
     };
   }
   if (snapshot.status === "signing-in") {
@@ -373,6 +377,7 @@ function fromDesktopSnapshot(
       token: null,
       profile: null,
       contextMetadata: null,
+      signedOutCause: null,
     };
   }
   return {
@@ -380,6 +385,7 @@ function fromDesktopSnapshot(
     token: null,
     profile: null,
     contextMetadata: null,
+    signedOutCause: snapshot.signedOutCause,
   };
 }
 
@@ -412,5 +418,6 @@ function serializeDesktopSnapshot(
     status: snapshot.status,
     token: snapshot.token,
     profileUserId: snapshot.profile?.userId ?? null,
+    signedOutCause: snapshot.signedOutCause,
   });
 }

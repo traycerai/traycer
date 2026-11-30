@@ -427,7 +427,12 @@ function buildService(
         const email =
           typeof signedInEmail === "function" ? signedInEmail() : signedInEmail;
         return email === null
-          ? { status: "signed-out", token: null, profile: null }
+          ? {
+              status: "signed-out",
+              token: null,
+              profile: null,
+              signedOutCause: null,
+            }
           : {
               status: "signed-in",
               token: "token",
@@ -436,6 +441,7 @@ function buildService(
                 userName: "Test User",
                 email,
               },
+              signedOutCause: null,
             };
       },
     },

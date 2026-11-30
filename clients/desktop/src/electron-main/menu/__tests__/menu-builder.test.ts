@@ -41,6 +41,7 @@ function buildState(platform: NodeJS.Platform): MenuState {
         userName: "Test User",
         email: "test@example.com",
       },
+      signedOutCause: null,
     },
     host: { status: "ready", version: "0.1.0" },
     windows: [

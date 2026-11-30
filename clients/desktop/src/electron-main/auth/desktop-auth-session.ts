@@ -43,6 +43,7 @@ export class DesktopAuthSession {
     status: "signed-out",
     token: null,
     profile: null,
+    signedOutCause: null,
     verified: false,
   };
   /**
@@ -271,12 +272,23 @@ export function normalizeDesktopAuthSession(
     snapshot.token !== null &&
     snapshot.profile !== null
   ) {
-    return snapshot;
+    return { ...snapshot, signedOutCause: null };
   }
   if (snapshot.status === "signing-in") {
-    return { status: "signing-in", token: null, profile: null };
+    return {
+      status: "signing-in",
+      token: null,
+      profile: null,
+      signedOutCause: null,
+    };
   }
-  return { status: "signed-out", token: null, profile: null };
+  return {
+    status: "signed-out",
+    token: null,
+    profile: null,
+    signedOutCause:
+      snapshot.status === "signed-out" ? snapshot.signedOutCause : null,
+  };
 }
 
 function authSessionsEqual(
@@ -286,6 +298,7 @@ function authSessionsEqual(
   return (
     a.status === b.status &&
     a.token === b.token &&
+    a.signedOutCause === b.signedOutCause &&
     a.verified === b.verified &&
     // The canonical id, not just the display fields: two accounts can share
     // an email and a userName, and a switch between them is a change.

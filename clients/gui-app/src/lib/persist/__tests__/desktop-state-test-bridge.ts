@@ -58,6 +58,7 @@ export class DesktopStateTestAuthSession implements DesktopStateAdmissionSession
     status: "signed-out",
     token: null,
     profile: null,
+    signedOutCause: null,
   };
   private readonly listeners = new Set<
     (snapshot: DesktopAuthSessionSnapshot) => void
@@ -187,6 +188,7 @@ export class DesktopStateTestMain {
       status: "signed-in",
       token: "test-token",
       profile: { userId: accountId, userName: email, email },
+      signedOutCause: null,
     });
   }
 
@@ -195,15 +197,35 @@ export class DesktopStateTestMain {
       status: "unverified",
       token: null,
       profile: { userId: accountId, userName: email, email },
+      signedOutCause: null,
     });
   }
 
   setSigningIn(): void {
-    this.session.set({ status: "signing-in", token: null, profile: null });
+    this.session.set({
+      status: "signing-in",
+      token: null,
+      profile: null,
+      signedOutCause: null,
+    });
   }
 
   setSignedOut(): void {
-    this.session.set({ status: "signed-out", token: null, profile: null });
+    this.session.set({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      signedOutCause: null,
+    });
+  }
+
+  setSignedOutCause(cause: "retired" | "attempt-failed"): void {
+    this.session.set({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      signedOutCause: cause,
+    });
   }
 
   async writeRecord(

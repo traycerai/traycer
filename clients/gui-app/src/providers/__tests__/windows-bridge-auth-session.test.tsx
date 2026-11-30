@@ -47,6 +47,7 @@ const SIGNED_IN_SNAPSHOT: AuthSessionSnapshot = {
   token: SIGNED_IN_TOKEN,
   profile: { userId: "u1", userName: "Ada", email: "ada@example.com" },
   contextMetadata: null,
+  signedOutCause: null,
 };
 
 const UNVERIFIED_SNAPSHOT: AuthSessionSnapshot = {
@@ -58,12 +59,14 @@ const SIGNED_OUT_DESKTOP_SNAPSHOT: DesktopAuthSessionSnapshot = {
   status: "signed-out",
   token: null,
   profile: null,
+  signedOutCause: null,
 };
 
 const UNVERIFIED_DESKTOP_SNAPSHOT: DesktopAuthSessionSnapshot = {
   status: "unverified",
   token: SIGNED_IN_TOKEN,
   profile: SIGNED_IN_SNAPSHOT.profile,
+  signedOutCause: null,
 };
 
 /** What the cross-window revoke channel says about a refusal. */
@@ -498,6 +501,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
         status: "signed-in",
         token: SIGNED_IN_SNAPSHOT.token,
         profile: SIGNED_IN_SNAPSHOT.profile,
+        signedOutCause: null,
       });
 
       await act(async () => {
@@ -575,6 +579,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
       status: "signed-in",
       token: SIGNED_IN_TOKEN,
       profile: SIGNED_IN_SNAPSHOT.profile,
+      signedOutCause: null,
     });
   });
 
@@ -626,11 +631,34 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
       token: null,
       profile: null,
       contextMetadata: null,
+      signedOutCause: null,
     });
 
     harness.resolveSet({
       kind: "resolve",
       result: { outcome: "accepted" },
+    });
+  });
+
+  it("preserves an attempt-failed cause from main when projecting a sibling sign-out", async () => {
+    const harness = renderWithFakes({ outcome: "accepted" }, {});
+
+    await act(async () => {
+      harness.emitInbound({
+        status: "signed-out",
+        token: null,
+        profile: null,
+        signedOutCause: "attempt-failed",
+      });
+      await Promise.resolve();
+    });
+
+    expect(harness.ingest).toHaveBeenCalledWith({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      contextMetadata: null,
+      signedOutCause: "attempt-failed",
     });
   });
 
@@ -655,6 +683,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
       status: "signed-in",
       token: SIGNED_IN_SNAPSHOT.token,
       profile: SIGNED_IN_SNAPSHOT.profile,
+      signedOutCause: null,
     });
     expect(harness.ingest).not.toHaveBeenCalled();
 
@@ -668,6 +697,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
       token: null,
       profile: null,
       contextMetadata: null,
+      signedOutCause: null,
     });
     expect(harness.ingest).not.toHaveBeenCalled();
     expect(harness.set).toHaveBeenCalledTimes(1);
@@ -721,6 +751,7 @@ const SIGNED_OUT_SNAPSHOT: AuthSessionSnapshot = {
   token: null,
   profile: null,
   contextMetadata: null,
+  signedOutCause: null,
 };
 
 const READ_FAILED_TOAST =
@@ -854,6 +885,7 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
       status: "signed-in",
       token: SIGNED_IN_TOKEN,
       profile: SIGNED_IN_SNAPSHOT.profile,
+      signedOutCause: null,
     });
     expect(toast.warning).not.toHaveBeenCalled();
     await tick(RESEND_MS * 5);
@@ -978,6 +1010,7 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
         status: "signed-in",
         token: FRESH_SNAPSHOT.token,
         profile: FRESH_SNAPSHOT.profile,
+        signedOutCause: null,
       });
       const handedOver = harness.set.mock.calls.length;
       await tick(RESEND_MS * 5);
@@ -1001,6 +1034,7 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
         status: "signed-out",
         token: null,
         profile: null,
+        signedOutCause: null,
       });
       const handedOver = harness.set.mock.calls.length;
       await tick(RESEND_MS * 5);
@@ -1034,6 +1068,7 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
         status: "signed-out",
         token: null,
         profile: null,
+        signedOutCause: null,
       });
     });
 
@@ -1081,6 +1116,7 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
         status: "signed-in",
         token: SIGNED_IN_TOKEN,
         profile: SIGNED_IN_SNAPSHOT.profile,
+        signedOutCause: null,
       });
       const handedOver = harness.set.mock.calls.length;
       await tick(RESEND_MS * 5);
@@ -1194,6 +1230,7 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
       status: "signed-in",
       token: FRESH_SNAPSHOT.token,
       profile: FRESH_SNAPSHOT.profile,
+      signedOutCause: null,
     });
     expect(harness.restoreLocal).toHaveBeenCalledTimes(2);
   });

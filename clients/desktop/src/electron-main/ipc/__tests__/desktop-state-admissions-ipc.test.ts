@@ -218,15 +218,26 @@ function signedIn(userId: string, email: string): DesktopAuthSessionSnapshot {
     status: "signed-in",
     token: `token-${userId}`,
     profile: { userId, userName: userId, email },
+    signedOutCause: null,
   };
 }
 
 function signingIn(): DesktopAuthSessionSnapshot {
-  return { status: "signing-in", token: null, profile: null };
+  return {
+    status: "signing-in",
+    token: null,
+    profile: null,
+    signedOutCause: null,
+  };
 }
 
 function signedOut(): DesktopAuthSessionSnapshot {
-  return { status: "signed-out", token: null, profile: null };
+  return {
+    status: "signed-out",
+    token: null,
+    profile: null,
+    signedOutCause: null,
+  };
 }
 
 function record(label: string): DesktopStateRecordValue {
@@ -468,6 +479,7 @@ describe("desktop state admissions", () => {
           status: "signed-in",
           token: `token-${ACCOUNT_B}`,
           profile: { userId: ACCOUNT_B, userName: "renamed", email: EMAIL_B },
+          signedOutCause: null,
         });
         expect(accounts.current()).toEqual({
           admissionId: admitted,
@@ -509,6 +521,7 @@ describe("desktop state admissions", () => {
                 userName: ACCOUNT_A,
                 email: EMAIL_A,
               },
+              signedOutCause: null,
             },
             generation,
           );

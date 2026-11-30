@@ -110,6 +110,7 @@ function buildService(hostLayout: HostFsLayout): DesktopSupportService {
     status: "signed-out",
     token: null,
     profile: null,
+    signedOutCause: null,
   };
   return new DesktopSupportService({
     appName: "Traycer",

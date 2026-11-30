@@ -987,7 +987,12 @@ describe("preload new-capability wiring", () => {
         };
       }
       if (channel === RunnerHostInvoke.authSessionGet) {
-        return { status: "signed-out", token: null, profile: null };
+        return {
+          status: "signed-out",
+          token: null,
+          profile: null,
+          signedOutCause: null,
+        };
       }
       if (channel === RunnerHostInvoke.authSessionRestoreLocal) {
         return "restored";
@@ -1034,6 +1039,7 @@ describe("preload new-capability wiring", () => {
       status: "signed-out",
       token: null,
       profile: null,
+      signedOutCause: null,
     });
     await expect(
       bridge.windows.authSession.restoreLocal({
@@ -1049,6 +1055,7 @@ describe("preload new-capability wiring", () => {
         userName: "User",
         email: "user@example.com",
       },
+      signedOutCause: null,
     });
 
     const observed: unknown[] = [];
@@ -1070,6 +1077,7 @@ describe("preload new-capability wiring", () => {
         userName: "User",
         email: "user@example.com",
       },
+      signedOutCause: null,
     });
 
     expect(observed).toEqual([
@@ -1081,6 +1089,7 @@ describe("preload new-capability wiring", () => {
           userName: "User",
           email: "user@example.com",
         },
+        signedOutCause: null,
       },
     ]);
     expect(ownershipObserved).toEqual([
@@ -1118,6 +1127,7 @@ describe("preload new-capability wiring", () => {
         userName: "User",
         email: "user@example.com",
       },
+      signedOutCause: null,
     });
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.authSessionRestoreLocal,
