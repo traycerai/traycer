@@ -916,7 +916,7 @@ function hostEntityReplaceKey(
     case "chat":
       return chatOrEpicReplaceKey(payload.chatId, payload.epicId);
     case "interview":
-      return `host:chat:${payload.chatId}`;
+      return chatReplaceKey(payload.epicId, payload.chatId);
     // Per-draft: two drafts in one chat are two separate decisions.
     case "feedbackDraft":
       return `host:feedback-draft:${payload.blockId}`;
@@ -942,8 +942,15 @@ function chatOrEpicReplaceKey(
   chatId: string | undefined,
   epicId: string | undefined,
 ): string | null {
-  if (chatId !== undefined) return `host:chat:${chatId}`;
+  if (chatId !== undefined) return chatReplaceKey(epicId, chatId);
   return epicReplaceKey(epicId);
+}
+
+// The task is part of a chat's key: two tasks can each hold a chat with the
+// same id, and one's notice must not replace the other's. A JSON pair, so no
+// character in either id can make two pairs collide.
+function chatReplaceKey(epicId: string | undefined, chatId: string): string {
+  return `host:chat:${JSON.stringify([epicId ?? null, chatId])}`;
 }
 
 function epicReplaceKey(epicId: string | undefined): string | null {

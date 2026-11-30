@@ -93,7 +93,11 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
         await newChat.send({ ...capture, record });
         return null;
       }
-      await captureAndAttachCanvasAnnotation({ ...capture, chatId, record });
+      await captureAndAttachCanvasAnnotation({
+        ...capture,
+        address: { epicId: scope.epicId, chatId },
+        record,
+      });
       return chatId;
     },
     onSuccess: (chatId) => {

@@ -24,6 +24,7 @@ import {
 } from "./chat-tile-evicted-send-mock-state";
 import {
   ADMITTED_SAVED_CREATOR_ACCESS,
+  CHAT_ADDRESS,
   CHAT_ARTIFACT,
   EPIC_ID,
   FIRST_TEXT,
@@ -47,6 +48,7 @@ import {
   type ChatSourceFixture,
   type Mounted,
 } from "./chat-tile-evicted-send-support";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
@@ -234,7 +236,8 @@ function expectReadOnlyWithoutParking(): void {
   putInComposer(FIRST_TEXT);
   expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
   expect(
-    useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+    useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+      ?.content,
   ).toEqual(draftOf(FIRST_TEXT));
   expect(pendingRows()).toEqual([]);
   expect(streams.flatMap(sendFramesOf)).toEqual([]);

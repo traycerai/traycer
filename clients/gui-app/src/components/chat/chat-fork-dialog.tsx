@@ -1113,7 +1113,12 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
               include_history: true,
             });
             if (target.carriesComposerDraft)
-              carryComposerDraft(target.sourceChatId, result.chatId);
+              // The dialog belongs to the source chat's tile, so the fork is
+              // made in the source chat's task.
+              carryComposerDraft(
+                { epicId, chatId: target.sourceChatId },
+                { epicId, chatId: result.chatId },
+              );
             clearForkWorkspaces();
             const cancel = openCreatedChatWhenProjectedWithNavigation({
               intent: {

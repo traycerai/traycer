@@ -1,4 +1,5 @@
 import { v4 as uuidv4, v5 as uuidv5 } from "uuid";
+import { chatDraftKey, type ChatDraftAddress } from "./chat-draft-address";
 
 export function mintDraftId(): string {
   return uuidv4();
@@ -57,12 +58,12 @@ export function migratedLegacyComposerDraftId(draftId: string): string {
 }
 
 export function interviewDraftBindingKey(
-  chatId: string,
+  address: ChatDraftAddress,
   blockId: string,
 ): string {
-  // The separator is U+0000, WRITTEN AS AN ESCAPE. It was a literal NUL byte,
-  // which makes grep and ripgrep treat this whole file as binary and skip it
-  // in a directory walk, so every search of the codebase silently missed this
-  // module. The runtime string is unchanged, so persisted keys still match.
-  return `${chatId}\u0000${blockId}`;
+  // The separator is U+0000, WRITTEN AS AN ESCAPE. A literal NUL byte makes
+  // grep and ripgrep treat this whole file as binary and skip it in a
+  // directory walk, so every search of the codebase silently missed this
+  // module.
+  return `${chatDraftKey(address)}\u0000${blockId}`;
 }

@@ -492,7 +492,8 @@ describe("cross-plane duplicate notification dedup (host emission + cloud relay)
           outcome: "undeliverable",
           display: projectNotificationFeedDisplay(
             (input.feedOccurrences ?? []).filter(
-              (occurrence) => occurrence.replaceKey === "host:chat:chat-B",
+              (occurrence) =>
+                occurrence.replaceKey === 'host:chat:["epic-1","chat-B"]',
             ),
           ),
         }),
@@ -505,7 +506,7 @@ describe("cross-plane duplicate notification dedup (host emission + cloud relay)
     await displayHostChannelEmission([a, b], target, originHostId);
 
     expect(toastCalls).toHaveLength(1);
-    expect(toastCalls[0]?.options.id).toBe("host:chat:chat-B");
+    expect(toastCalls[0]?.options.id).toBe('host:chat:["epic-1","chat-B"]');
   });
 
   it("still displays two entries sharing a timestamp but distinct sourceRefs (same-millisecond supersede)", async () => {

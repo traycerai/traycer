@@ -661,7 +661,7 @@ export function BotMessageComposer(props: {
               data-testid={`${testId}-images`}
             >
               <ChatComposerAttachmentsStrip
-                taskId={null}
+                draftAddress={null}
                 content={content}
                 editingQueueItemId={null}
                 onCancelQueueEdit={null}

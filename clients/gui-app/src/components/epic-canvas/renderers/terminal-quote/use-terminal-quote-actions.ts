@@ -47,13 +47,16 @@ export function useTerminalQuoteActions(
       // Draft first: a composer that is not mounted yet reads this as its
       // initial content, and one that is already mounted syncs and focuses on
       // the store bump. Either way the quote is there before the tile lands.
-      appendTerminalQuoteToDraft(chatId, {
-        epicId,
-        terminalId,
-        terminalTitle,
-        terminalCwd,
-        text,
-      });
+      appendTerminalQuoteToDraft(
+        { epicId, chatId },
+        {
+          epicId,
+          terminalId,
+          terminalTitle,
+          terminalCwd,
+          text,
+        },
+      );
       revealChat(chatId);
     },
     [epicId, revealChat, terminalId, terminalTitle, terminalCwd],

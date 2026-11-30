@@ -17,6 +17,8 @@ import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-h
 import { attachBrowserAnnotation } from "@/lib/browser-view/annotation/browser-annotation-attach";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { createStubBrowserAnnotationPayloadFor } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 vi.mock("@/lib/browser-view/annotation/browser-annotation-attach", () => ({
   attachBrowserAnnotation: vi.fn(),
@@ -142,7 +144,7 @@ it("sends the active semantic theme when annotation starts", async () => {
 describe("useBrowserAnnotationSession attach ack", () => {
   it("attaches to the event targetChatId even when the route has no default", async () => {
     vi.mocked(attachBrowserAnnotation).mockImplementation((input) => {
-      useComposerDraftStore.getState().addBrowserAnnotation(input.chatId, {
+      useComposerDraftStore.getState().addBrowserAnnotation(input.address, {
         kind: "browser-annotation",
         annotationId: input.payload.annotationId,
         tabId: input.payload.tabId,
@@ -184,13 +186,14 @@ describe("useBrowserAnnotationSession attach ack", () => {
       });
     });
     expect(attachBrowserAnnotation).toHaveBeenCalledWith({
-      chatId: TARGET_CHAT_ID,
+      address: epic1Chat(TARGET_CHAT_ID),
       payload: stub.payload,
       png: stub.png,
     });
     expect(
-      useComposerDraftStore.getState().drafts[TARGET_CHAT_ID]
-        ?.browserAnnotations,
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat(TARGET_CHAT_ID))
+      ]?.browserAnnotations,
     ).toHaveLength(1);
   });
 
@@ -200,7 +203,7 @@ describe("useBrowserAnnotationSession attach ack", () => {
       defaultChatId: "chat-ok",
     };
     vi.mocked(attachBrowserAnnotation).mockImplementation((input) => {
-      useComposerDraftStore.getState().addBrowserAnnotation(input.chatId, {
+      useComposerDraftStore.getState().addBrowserAnnotation(input.address, {
         kind: "browser-annotation",
         annotationId: input.payload.annotationId,
         tabId: input.payload.tabId,
@@ -242,11 +245,14 @@ describe("useBrowserAnnotationSession attach ack", () => {
       });
     });
     expect(
-      useComposerDraftStore.getState().drafts["chat-ok"]?.browserAnnotations,
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat("chat-ok"))
+      ]?.browserAnnotations,
     ).toHaveLength(1);
     expect(
-      useComposerDraftStore.getState().drafts["chat-ok"]?.browserAnnotations[0]
-        ?.annotationId,
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat("chat-ok"))
+      ]?.browserAnnotations[0]?.annotationId,
     ).toBe("ann-ok");
   });
 
@@ -274,7 +280,9 @@ describe("useBrowserAnnotationSession attach ack", () => {
       });
     });
     expect(
-      useComposerDraftStore.getState().drafts["chat-fail"]?.browserAnnotations,
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat("chat-fail"))
+      ]?.browserAnnotations,
     ).toBeUndefined();
     expect(report).toHaveBeenCalledTimes(1);
   });

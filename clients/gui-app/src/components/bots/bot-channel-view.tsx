@@ -1850,11 +1850,11 @@ function useBoxQuotes(openPostId: string | null): {
     [],
   );
   const quoteIntoChannelBox = useCallback<QuoteSink>(
-    (_chatId, snapshot) => quoteInto(null, snapshot),
+    (_chat, snapshot) => quoteInto(null, snapshot),
     [quoteInto],
   );
   const quoteIntoThreadBox = useCallback<QuoteSink>(
-    (_chatId, snapshot) => quoteInto(openPostId, snapshot),
+    (_chat, snapshot) => quoteInto(openPostId, snapshot),
     [quoteInto, openPostId],
   );
   return {
