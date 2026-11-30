@@ -517,6 +517,12 @@ export async function runHostUpdate(
     args.intent === null && trigger !== "manual" && !requestsOriginBinding;
   const preservesUnclaimedDiagnostic =
     requestsOriginBinding || capturesReleasedChannelOrigin;
+  const isVersionPick =
+    args.intent === null &&
+    trigger === "manual" &&
+    args.versionRequest !== null &&
+    args.desktopActivation === undefined;
+  let contendedVersionPick = false;
   const attempt: RunAttemptFacts = {
     home,
     initiator: trigger,
@@ -621,7 +627,7 @@ export async function runHostUpdate(
 
     // Ahead of the service read and the plan, which can take a slow machine
     // minutes: a person whose update cannot start hears why before any of it.
-    await waitOutUpdateLock(args);
+    contendedVersionPick = (await waitOutUpdateLock(args)) && isVersionPick;
     // The legacy service check updates deferred markers. An origin-guarded
     // child proves eligibility in its first selector with a read-only check.
     const preSwapWarning =
@@ -632,20 +638,25 @@ export async function runHostUpdate(
             "host update",
           )
         : null;
-    const plan = await resolvePlan(args, intent, selection).then(
+    const pickBasis = isVersionPick
+      ? await readVersionPickBasis(home, environment)
+      : null;
+    let rebuiltVersionPick = false;
+    let plan = await resolvePlan(args, intent, selection).then(
       (value): AdvisoryPlan => ({ kind: "resolved", value }),
       (error: unknown): AdvisoryPlan => ({ kind: "failed", error }),
     );
     if (plan.kind === "resolved") {
       attempt.targetVersion =
         planTargetVersion(plan.value) ?? attempt.targetVersion;
-    } else if (origin === null) {
+    } else if (origin === null && pickBasis === null) {
       throw plan.error;
     }
     // A continuation that needs a transfer can wait on the registry. Check
     // its origin after that wait, and let ineligibility take priority over
     // advisory plan failures caused by a moved or discarded park.
-    await waitOutUpdateLock(args);
+    const waitedAfterPlan = await waitOutUpdateLock(args);
+    contendedVersionPick ||= isVersionPick && waitedAfterPlan;
     const segment = await runLocalAttemptExecutorSegment(
       {
         platform: currentInstallPlatform(),
@@ -664,6 +675,27 @@ export async function runHostUpdate(
             if (eligibility !== "eligible") {
               await refuseUpdateOrigin(args, eligibility, settlement);
             }
+          }
+          if (
+            pickBasis !== null &&
+            !rebuiltVersionPick &&
+            (await versionPickPlanIsStale(
+              environment,
+              pickBasis,
+              plan,
+              current,
+            ))
+          ) {
+            // The old plan may describe bytes from before the lock winner's
+            // swap. Rebuild once while no other executor can change them.
+            rebuiltVersionPick = true;
+            contendedVersionPick = true;
+            selection.planActivationReading = null;
+            selection.lastSeenRunningVersion = null;
+            plan = {
+              kind: "resolved",
+              value: await resolvePlan(args, intent, selection),
+            };
           }
           if (plan.kind === "failed") throw plan.error;
           return selectClaim({
@@ -725,14 +757,22 @@ export async function runHostUpdate(
       selection,
       segment,
     });
-    if (!preservesUnclaimedDiagnostic || attempt.claimedAttemptId !== null) {
+    if (
+      (!preservesUnclaimedDiagnostic && !contendedVersionPick) ||
+      attempt.claimedAttemptId !== null
+    ) {
       await recordReturnedAttempt(args, attempt, outcome);
     }
     return outcome;
   } catch (err) {
     await settlement.refused(refusedAckReason(err));
     if (
-      (preservesUnclaimedDiagnostic || args.requireCooperativeStop === true) &&
+      (preservesUnclaimedDiagnostic ||
+        contendedVersionPick ||
+        (isVersionPick &&
+          err instanceof CliError &&
+          err.code === CLI_ERROR_CODES.CLI_LOCK_BUSY) ||
+        args.requireCooperativeStop === true) &&
       attempt.claimedAttemptId === null
     ) {
       throw err;
@@ -781,12 +821,12 @@ export async function runHostUpdate(
  * its lock stays the acquisition's job. `indeterminate` is left to the
  * acquisition too, which has the arbitration to judge it.
  */
-async function waitOutUpdateLock(args: HostUpdateRunArgs): Promise<void> {
+async function waitOutUpdateLock(args: HostUpdateRunArgs): Promise<boolean> {
   const home = hostHomeDir(args.environment);
   const probe = (): Promise<AttemptHolderEvidence> =>
     probeAttemptHolder({ hostHomeDir: home, nowMs: Date.now(), cacheTtlMs: 0 });
   const first = await probe();
-  if (first.kind !== "holder-live") return;
+  if (first.kind !== "holder-live") return false;
   const budgetMs = args.lockWaitMs ?? CONTENDER_WAIT_MS;
   const notice = `${describeUpdateLockHolder(first.holder)}. Waiting up to ${String(Math.ceil(budgetMs / 1_000))} seconds for it to finish; you can also watch 'traycer host status'.`;
   args.logger.info("Host update found the update lock held", {
@@ -799,7 +839,7 @@ async function waitOutUpdateLock(args: HostUpdateRunArgs): Promise<void> {
   while (Date.now() < deadline) {
     await delay(Math.min(LOCK_WAIT_POLL_INTERVAL_MS, deadline - Date.now()));
     const current = await probe();
-    if (current.kind !== "holder-live") return;
+    if (current.kind !== "holder-live") return true;
     holder = current.holder;
   }
   throw cliError({
@@ -1173,6 +1213,66 @@ type RunPlan =
 type AdvisoryPlan =
   | { readonly kind: "resolved"; readonly value: RunPlan }
   | { readonly kind: "failed"; readonly error: unknown };
+
+interface VersionPickBasis {
+  readonly park: HostUpdateAttemptIdentity | null;
+  readonly installGeneration: string | null;
+}
+
+async function readVersionPickBasis(
+  home: string,
+  environment: Environment,
+): Promise<VersionPickBasis> {
+  const [attempt, installed] = await Promise.all([
+    readUpdateAttemptRecord(home),
+    readHostInstallRecord(environment),
+  ]);
+  return {
+    park: parkContinuationIdentity(attempt),
+    installGeneration:
+      installed === null ? null : installGenerationOf(installed),
+  };
+}
+
+function parkContinuationIdentity(
+  attempt: HostUpdateAttemptRead,
+): HostUpdateAttemptIdentity | null {
+  return attempt.kind === "valid" &&
+    attempt.value.execution !== "terminal" &&
+    (attempt.value.execution === "parked" ||
+      attempt.value.continuation !== null)
+    ? attemptIdentityOf(attempt.value)
+    : null;
+}
+
+async function versionPickPlanIsStale(
+  environment: Environment,
+  basis: VersionPickBasis,
+  advisory: AdvisoryPlan,
+  current: HostUpdateAttemptRead,
+): Promise<boolean> {
+  const park = parkContinuationIdentity(current);
+  if (
+    park?.attemptId !== basis.park?.attemptId ||
+    park?.generation !== basis.park?.generation
+  ) {
+    return true;
+  }
+  const installed = await readHostInstallRecord(environment);
+  const liveGeneration =
+    installed === null ? null : installGenerationOf(installed);
+  if (advisory.kind === "failed") {
+    return liveGeneration !== basis.installGeneration;
+  }
+  const plan = advisory.value;
+  const generation =
+    plan.kind === "activation-debt"
+      ? plan.identity.installGeneration
+      : plan.plan.kind === "not-installed"
+        ? null
+        : plan.plan.identity.installGeneration;
+  return liveGeneration !== generation;
+}
 
 async function resolvePlan(
   args: HostUpdateRunArgs,

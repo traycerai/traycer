@@ -916,6 +916,7 @@ interface RunOverrides {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly onProgress?: (info: ProgressInfo) => void;
   readonly onUpdateLockWait?: (notice: string) => void;
+  readonly lockWaitMs?: number;
 }
 
 let logger: ILogger;
@@ -926,7 +927,7 @@ function runArgs(overrides: RunOverrides): HostUpdateRunArgs {
     logger,
     onProgress: overrides.onProgress ?? ((): void => {}),
     onUpdateLockWait: overrides.onUpdateLockWait ?? ((): void => {}),
-    lockWaitMs: 40,
+    lockWaitMs: overrides.lockWaitMs ?? 40,
     versionRequest: overrides.versionRequest ?? null,
     allowDowngrade: overrides.allowDowngrade ?? false,
     force: overrides.force ?? false,
@@ -1597,6 +1598,231 @@ describe("runHostUpdate - bound intents", () => {
     mocks.transferStageIds.length = 0;
     return record.attemptId;
   }
+
+  async function parkActivation(target: string): Promise<string> {
+    await seedInstalled(target);
+    world.latest = target;
+    world.runningVersion = "1.0.0";
+    mocks.assertHostNotBusy.mockRejectedValueOnce(busyError());
+    await expect(runUpdate({})).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+    const record = await requireRecord();
+    expect(record.phase).toBe("waiting-to-activate");
+    expect(record.continuation).toBe("activate");
+    return record.attemptId;
+  }
+
+  async function seedInstalledWorkPark(): Promise<void> {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+  }
+
+  async function parkThenCompleteWinner(parkKind: "work" | "activation") {
+    if (parkKind === "work") await seedInstalledWorkPark();
+    const parkAttemptId =
+      parkKind === "work"
+        ? await parkUpgrade("2.0.0")
+        : await parkActivation("2.0.0");
+    const attemptPath = updateAttemptRecordPath(currentHome.value);
+    const parkedBytes = await readFile(attemptPath, "utf8");
+    await rm(attemptPath, { force: true });
+
+    const priorInstalled = parkKind === "work" ? "1.0.0" : "2.0.0";
+    await seedInstalled(priorInstalled);
+    world.runningVersion = "1.0.0";
+    world.latest = "2.0.0";
+    await seedStaged(null);
+    await runUpdate({ versionRequest: "2.0.0" });
+
+    const winner = await requireRecord();
+    expect(winner.phase).toBe("complete");
+    const winnerBytes = await readFile(attemptPath, "utf8");
+    const winnerLastAttempt = await readHostUpdateLastAttempt(
+      currentHome.value,
+    );
+    expect(winner.attemptId).not.toBe(parkAttemptId);
+    expect(winnerLastAttempt).toMatchObject({
+      outcome: "complete",
+      attemptId: winner.attemptId,
+      targetVersion: "2.0.0",
+    });
+
+    await writeFile(attemptPath, parkedBytes);
+    await seedInstalled(priorInstalled);
+    world.runningVersion = "1.0.0";
+    await seedStaged(null);
+    mocks.downloadAndStageHostInSegment.mockClear();
+    mocks.applyHostWithAttempt.mockClear();
+    mocks.stopHostForRestartWithAttempt.mockClear();
+    mocks.relaunchHostAfterRestartWithAttempt.mockClear();
+    mocks.writes.length = 0;
+
+    return { winner, winnerBytes, winnerLastAttempt };
+  }
+
+  async function pickAfterParkWinnerChanges(input: {
+    readonly parkKind: "work" | "activation";
+    readonly versionRequest: string;
+  }) {
+    const winner = await parkThenCompleteWinner(input.parkKind);
+    const registry = fakeRegistry();
+    const planStarted = Promise.withResolvers<void>();
+    const releasePlan = Promise.withResolvers<void>();
+    const lockWaitStarted = Promise.withResolvers<void>();
+    const planLockObservations: boolean[] = [];
+    let assetResolutions = 0;
+    const registryClient: RegistryClient = {
+      ...registry,
+      resolveAsset: async (versionRequest, platformKey) => {
+        assetResolutions += 1;
+        planLockObservations.push(
+          isUpdateAttemptLockHeldInProcess(currentHome.value),
+        );
+        if (assetResolutions === 1) {
+          planStarted.resolve();
+          await releasePlan.promise;
+        }
+        return registry.resolveAsset(versionRequest, platformKey);
+      },
+    };
+    const run = runUpdate({
+      versionRequest: input.versionRequest,
+      registryClient,
+      lockWaitMs: 5_000,
+      onUpdateLockWait: () => lockWaitStarted.resolve(),
+    });
+
+    await planStarted.promise;
+    const acquired = await acquireUpdateAttemptLock({
+      hostHomeDir: currentHome.value,
+      reason: "host-update",
+      waitMs: 0,
+      pollIntervalMs: 25,
+    });
+    if (acquired.kind !== "acquired") {
+      releasePlan.resolve();
+      throw new Error("the winner lock was not free");
+    }
+    try {
+      releasePlan.resolve();
+      await lockWaitStarted.promise;
+      await seedInstalled("2.0.0");
+      world.runningVersion = "2.0.0";
+      await writeFile(
+        updateAttemptRecordPath(currentHome.value),
+        winner.winnerBytes,
+      );
+    } finally {
+      releasePlan.resolve();
+      await acquired.handle.release();
+    }
+
+    const outcome = await run;
+    return { outcome, winner, assetResolutions, planLockObservations };
+  }
+
+  it.each([
+    { parkKind: "work", phase: "waiting-for-work" },
+    { parkKind: "activation", phase: "waiting-to-activate" },
+  ] as const)(
+    "a manual version pick replaces an existing $phase park",
+    async ({ parkKind }) => {
+      if (parkKind === "work") await seedInstalledWorkPark();
+      const oldAttemptId =
+        parkKind === "work"
+          ? await parkUpgrade("2.0.0")
+          : await parkActivation("2.0.0");
+      world.latest = "3.0.0";
+
+      await runUpdate({ versionRequest: "3.0.0" });
+
+      const record = await requireRecord();
+      expect(record.phase).toBe("complete");
+      expect(record.targetVersion).toBe("3.0.0");
+      expect(record.attemptId).not.toBe(oldAttemptId);
+    },
+  );
+
+  it.each([
+    { parkKind: "work", versionRequest: "3.0.0" },
+    { parkKind: "activation", versionRequest: "3.0.0" },
+  ] as const)(
+    "rebuilds a manual pick under the lock when its $parkKind park and install move",
+    async ({ parkKind, versionRequest }) => {
+      const result = await pickAfterParkWinnerChanges({
+        parkKind,
+        versionRequest,
+      });
+
+      expect(result.assetResolutions).toBe(2);
+      expect(result.planLockObservations).toEqual([false, true]);
+      expect(result.outcome.releasedReason).toBeNull();
+      expect(result.outcome.legacy.version).toBe(versionRequest);
+      const record = await requireRecord();
+      expect(record.phase).toBe("complete");
+      expect(record.targetVersion).toBe(versionRequest);
+      expect(record.attemptId).not.toBe(result.winner.winner.attemptId);
+    },
+  );
+
+  it("rebuilds to no-op for the winner's running target without replacing its attempt or last-attempt receipt", async () => {
+    const result = await pickAfterParkWinnerChanges({
+      parkKind: "work",
+      versionRequest: "2.0.0",
+    });
+
+    expect(result.assetResolutions).toBe(1);
+    expect(result.planLockObservations).toEqual([false]);
+    expect(result.outcome.releasedReason).toBe("nothing-to-do");
+    expect(
+      await readFile(updateAttemptRecordPath(currentHome.value), "utf8"),
+    ).toBe(result.winner.winnerBytes);
+    expect(await readHostUpdateLastAttempt(currentHome.value)).toEqual(
+      result.winner.winnerLastAttempt,
+    );
+    expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    expect(mocks.writes).toEqual([]);
+    expect(mocks.disk.current).toBeNull();
+  });
+
+  it("keeps the existing update-lock timeout and text for a version pick", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const held = await acquireUpdateAttemptLock({
+      hostHomeDir: currentHome.value,
+      reason: "desktop:host-apply",
+      waitMs: 0,
+      pollIntervalMs: 25,
+    });
+    if (held.kind !== "acquired") throw new Error("the lock was not free");
+    const notices: string[] = [];
+    try {
+      await expect(
+        runUpdate({
+          versionRequest: "2.0.0",
+          onUpdateLockWait: (notice) => notices.push(notice),
+        }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
+        exitCode: 75,
+        message: expect.stringContaining(
+          "The Traycer app is installing a host update",
+        ),
+      });
+    } finally {
+      await held.handle.release();
+    }
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain("traycer host status");
+    expect(await readUpdateAttemptRecord(currentHome.value)).toMatchObject({
+      kind: "absent",
+    });
+    expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+  });
 
   // ---- P1 window B: the dispatcher's observed position ---------------------
   //
