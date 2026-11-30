@@ -67,7 +67,9 @@ import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
   CourierBubbleActions,
   CourierBubbleLine,
+  CourierBubbleMore,
 } from "@/components/courier/courier-bubble-actions";
+import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
 import {
   useCourierChatScope,
   type CourierChatScope,
@@ -514,6 +516,9 @@ function UserMessageDisplayView({
   const resolveImageBytes = useSentImageBytesResolver();
   const [imageBytes] = useState(createSentImageBytes);
   useSentMessageSelection(contentRef, resolveImageBytes, imageBytes);
+  // The host has not accepted the message yet: what the transcript's sender
+  // line reads as "Pending".
+  const sending = message.statusLabel === "Pending";
 
   return (
     <div
@@ -535,12 +540,7 @@ function UserMessageDisplayView({
         // author, then one line of the message it answers.
         tabIndex={courierSkin ? -1 : undefined}
         style={{ "--qc": quoteColor } as CSSProperties}
-        className={cn(
-          "relative min-w-0",
-          courierSkin
-            ? "max-w-[86%] outline-none [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-3 [&_blockquote]:border-(--qc) [&_blockquote]:bg-foreground/6 [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote_strong]:text-(--qc) [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden"
-            : "max-w-full",
-        )}
+        className={userBubbleFrameClass(courierSkin, sending)}
       >
         <UserMessageBubble>
           <UserMessageAttachmentGallery
@@ -588,6 +588,7 @@ function UserMessageDisplayView({
       <UserMessageCourierLine
         messageId={message.id}
         at={message.sentAt ?? message.createdAt}
+        sending={sending}
         confirmingDelete={confirmingDelete}
         actions={actions}
         copyText={copyText}
@@ -604,6 +605,19 @@ function UserMessageDisplayView({
         />
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The frame around the person's bubble. In a bot's conversation it narrows the
+ * bubble and draws a reply's quote; a message the host has not accepted yet is
+ * drawn fainter there until it is.
+ */
+function userBubbleFrameClass(courierSkin: boolean, sending: boolean): string {
+  if (!courierSkin) return "relative min-w-0 max-w-full";
+  return cn(
+    "relative min-w-0 max-w-[86%] outline-none [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-3 [&_blockquote]:border-(--qc) [&_blockquote]:bg-foreground/6 [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote_strong]:text-(--qc) [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden",
+    sending && "opacity-55",
   );
 }
 
@@ -636,16 +650,22 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
   );
 }
 
+/** Where a time would sit, under a message the host has not accepted yet. */
+const SENDING_MARK: CourierBubbleTime = { label: "Sending…", shown: true };
+
 /**
  * In a bot's conversation, what follows the person's bubble: the thread opened
  * from it, then the line with the same actions a bot's bubble has, whose More
  * also edits and deletes the message. A delete waiting for its confirm holds
- * the line instead. The person's own messages show no time.
+ * the line instead. The person's own messages show no time; one the host has
+ * not accepted yet says "Sending…" there instead, and offers only to copy its
+ * text, as the transcript does for a pending row.
  */
 function UserMessageCourierLine(
   props: UserMessageActionsInput & {
     readonly messageId: string;
     readonly at: number;
+    readonly sending: boolean;
   },
 ): ReactNode {
   const courierSkin = useCourierSkin();
@@ -665,23 +685,38 @@ function UserMessageCourierLine(
       )}
       <CourierBubbleLine
         side="person"
-        time={null}
-        actions={
-          scope === null ? null : (
-            <UserMessageCourierActions
-              scope={scope}
-              anchor={{
-                messageId: props.messageId,
-                at: props.at,
-                text: props.copyText,
-              }}
-              input={props}
-            />
-          )
-        }
+        time={props.sending ? SENDING_MARK : null}
+        actions={userMessageCourierLineActions(scope, props)}
         actionsShown={props.confirmingDelete}
       />
     </>
+  );
+}
+
+function userMessageCourierLineActions(
+  scope: CourierChatScope | null,
+  props: UserMessageActionsInput & {
+    readonly messageId: string;
+    readonly at: number;
+    readonly sending: boolean;
+  },
+): ReactNode {
+  if (scope === null) return null;
+  if (props.sending) {
+    return props.copyText.trim().length > 0 ? (
+      <CourierBubbleMore items={<UserMessageMoreItems input={props} />} />
+    ) : null;
+  }
+  return (
+    <UserMessageCourierActions
+      scope={scope}
+      anchor={{
+        messageId: props.messageId,
+        at: props.at,
+        text: props.copyText,
+      }}
+      input={props}
+    />
   );
 }
 

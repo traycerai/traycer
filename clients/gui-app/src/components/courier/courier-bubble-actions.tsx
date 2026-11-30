@@ -134,21 +134,9 @@ export function CourierBubbleActions(props: {
           <MessagesSquare className="size-3.5" aria-hidden />
         </BubbleActionButton>
       ) : null}
-      <DropdownMenu>
-        <TooltipWrapper
-          label="More"
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <DropdownMenuTrigger asChild>
-            <Button type="button" variant="ghost" size={size} aria-label="More">
-              <MoreHorizontal className="size-3.5" aria-hidden />
-            </Button>
-          </DropdownMenuTrigger>
-        </TooltipWrapper>
-        <DropdownMenuContent align="start">
-          {props.moreItems ?? (
+      <CourierBubbleMore
+        items={
+          props.moreItems ?? (
             <DropdownMenuItem
               onSelect={() => {
                 copy(anchor.text);
@@ -156,10 +144,39 @@ export function CourierBubbleActions(props: {
             >
               Copy text
             </DropdownMenuItem>
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
+          )
+        }
+      />
     </>
+  );
+}
+
+/**
+ * A bubble's More menu on its own. It is all a person's bubble offers while
+ * the host has not accepted it: a reply's quote and a thread both point at a
+ * message in the conversation, and until it is accepted the message may never
+ * be there.
+ */
+export function CourierBubbleMore(props: {
+  readonly items: ReactNode;
+}): ReactNode {
+  const size = useIsMobileViewport() ? "icon" : "icon-xs";
+  return (
+    <DropdownMenu>
+      <TooltipWrapper
+        label="More"
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <DropdownMenuTrigger asChild>
+          <Button type="button" variant="ghost" size={size} aria-label="More">
+            <MoreHorizontal className="size-3.5" aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+      </TooltipWrapper>
+      <DropdownMenuContent align="start">{props.items}</DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

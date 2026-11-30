@@ -629,8 +629,12 @@ export async function answerHydrate(index: number): Promise<void> {
   });
 }
 
+/**
+ * The marks of messages the host has not accepted yet: "Pending" on the
+ * transcript's sender line, "Sending…" under a bubble in a bot's conversation.
+ */
 export function pendingRows(): HTMLElement[] {
-  return screen.queryAllByText(/\bPending\b/);
+  return screen.queryAllByText(/\bPending\b|^Sending…$/);
 }
 
 export function rowsWithText(text: string): HTMLElement[] {
