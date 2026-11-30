@@ -681,57 +681,190 @@ interface AdoptionPrepareReplyGate {
 }
 
 interface BodyCarryAdmissionGateEvidence {
-  readonly admission: "prepare" | "commit" | undefined;
+  readonly admission: "prepare" | "commit" | "cancel" | undefined;
   readonly docGuid: string;
   readonly generation: number;
   readonly update: Uint8Array | null;
+  readonly binding?: string;
+  readonly target?: unknown;
+  readonly attemptId?: string;
 }
 
 interface BodyCarryAdmissionGate {
-  readonly waitUntilHeld: () => Promise<BodyCarryAdmissionGateEvidence>;
-  readonly release: () => void;
+  readonly waitUntilHeld: (
+    index: number,
+  ) => Promise<BodyCarryAdmissionGateEvidence>;
+  readonly release: (index: number) => void;
+  readonly observedRequests: () => readonly BodyCarryAdmissionGateEvidence[];
+}
+
+interface BodyCarryAdmissionRequest {
+  readonly admission: "prepare" | "commit" | "cancel" | undefined;
+  readonly docGuid: string;
+  readonly generation: number;
+  readonly update: Uint8Array | null;
+  readonly binding?: string;
+  readonly target?: unknown;
+  readonly attemptId?: string;
+}
+
+interface BodyCarryAdmissionGateRule {
+  readonly point: "request" | "reply";
+  readonly admission: "prepare" | "commit" | "cancel" | undefined;
+  readonly docGuidFilter: string | undefined;
+}
+
+function isBodyCarryAdmissionRecord(
+  value: unknown,
+): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isBodyCarryAdmission(
+  value: unknown,
+): value is "prepare" | "commit" | "cancel" | undefined {
+  return (
+    value === undefined ||
+    value === "prepare" ||
+    value === "commit" ||
+    value === "cancel"
+  );
+}
+
+function isOptionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === "string";
+}
+
+function isBodyCarryAdmissionRequest(
+  value: unknown,
+): value is BodyCarryAdmissionRequest {
+  if (!isBodyCarryAdmissionRecord(value)) return false;
+  return (
+    isBodyCarryAdmission(value.admission) &&
+    typeof value.docGuid === "string" &&
+    typeof value.generation === "number" &&
+    (value.update === null || value.update instanceof Uint8Array) &&
+    isOptionalString(value.binding) &&
+    isOptionalString(value.attemptId)
+  );
+}
+
+function parseBodyCarryAdmissionRequest(
+  value: unknown,
+): BodyCarryAdmissionRequest | null {
+  return isBodyCarryAdmissionRequest(value) ? value : null;
 }
 
 function createBodyCarryAdmissionGate(
   worker: RuntimeWorkerLike,
   point: "request" | "reply",
-  admission: "prepare" | "commit" | undefined,
+  admission: "prepare" | "commit" | "cancel" | undefined,
   docGuidFilter: string | undefined,
 ): BodyCarryAdmissionGate & { readonly worker: RuntimeWorkerLike } {
-  const callById = new Map<number, BodyCarryAdmissionGateEvidence>();
-  const deferredHeld = Promise.withResolvers<BodyCarryAdmissionGateEvidence>();
+  return createBodyCarryAdmissionGateSequence(worker, [
+    { point, admission, docGuidFilter },
+  ]);
+}
+
+function createBodyCarryAdmissionGateSequence(
+  worker: RuntimeWorkerLike,
+  rules: readonly BodyCarryAdmissionGateRule[],
+): BodyCarryAdmissionGate & { readonly worker: RuntimeWorkerLike } {
+  const observedRequests: BodyCarryAdmissionGateEvidence[] = [];
+  const slots = rules.map(() => {
+    let resolvePromise!: (evidence: BodyCarryAdmissionGateEvidence) => void;
+    const promise = new Promise<BodyCarryAdmissionGateEvidence>((resolve) => {
+      resolvePromise = resolve;
+    });
+    return {
+      promise,
+      resolve: resolvePromise,
+      matched: false,
+      evidence: null as BodyCarryAdmissionGateEvidence | null,
+      deliver: null as (() => void) | null,
+    };
+  });
+  const callById = new Map<
+    number,
+    {
+      readonly index: number;
+      readonly evidence: BodyCarryAdmissionGateEvidence;
+    }
+  >();
   const listenerWrappers = new Map<
     (event: BridgeMessageEventLike) => void,
     (event: BridgeMessageEventLike) => void
   >();
-  let heldEvidence: BodyCarryAdmissionGateEvidence | null = null;
-  let deliverHeldReply: (() => void) | null = null;
-  let deliverHeldRequest: (() => void) | null = null;
-  let held = false;
+
+  function findNextSlot(request: {
+    readonly admission: "prepare" | "commit" | "cancel" | undefined;
+    readonly docGuid: string;
+  }): number | null {
+    for (let index = 0; index < rules.length; index += 1) {
+      const rule = rules.at(index);
+      const slot = slots.at(index);
+      assertTestFixture(rule, "expected the body carry gate rule");
+      assertTestFixture(slot, "expected the body carry gate slot");
+      if (
+        !slot.matched &&
+        rule.admission === request.admission &&
+        (rule.docGuidFilter === undefined ||
+          rule.docGuidFilter === request.docGuid)
+      ) {
+        slot.matched = true;
+        return index;
+      }
+    }
+    return null;
+  }
+
+  function hold(
+    index: number,
+    evidence: BodyCarryAdmissionGateEvidence,
+    deliver: () => void,
+  ): void {
+    const slot = slots.at(index);
+    assertTestFixture(slot, "unknown body carry gate slot");
+    slot.evidence = evidence;
+    slot.deliver = deliver;
+    slot.resolve(evidence);
+  }
+
   const gatedWorker: RuntimeWorkerLike = {
     postMessage(message, transfer) {
       if (isMainToWorkerFrame(message) && message.frame === "call") {
         const { call } = message;
-        if (
-          call.kind === "body/accept-carry" &&
-          call.request.admission === admission &&
-          (docGuidFilter === undefined ||
-            call.request.docGuid === docGuidFilter)
-        ) {
-          const evidence = {
-            admission: call.request.admission,
-            docGuid: call.request.docGuid,
-            generation: call.request.generation,
-            update: call.request.update,
+        if (call.kind === "body/accept-carry") {
+          const request = parseBodyCarryAdmissionRequest(call.request);
+          assertTestFixture(
+            request,
+            "expected a typed body carry admission request",
+          );
+          const evidence: BodyCarryAdmissionGateEvidence = {
+            admission: request.admission,
+            docGuid: request.docGuid,
+            generation: request.generation,
+            update: request.update,
+            ...(request.binding === undefined
+              ? {}
+              : { binding: request.binding }),
+            ...(request.target === undefined ? {} : { target: request.target }),
+            ...(request.attemptId === undefined
+              ? {}
+              : { attemptId: request.attemptId }),
           };
-          if (point === "request" && !held) {
-            held = true;
-            heldEvidence = evidence;
-            deliverHeldRequest = () => worker.postMessage(message, transfer);
-            deferredHeld.resolve(evidence);
-            return;
+          observedRequests.push(evidence);
+          const index = findNextSlot(request);
+          const rule = index === null ? undefined : rules.at(index);
+          if (index !== null && rule !== undefined) {
+            if (rule.point === "request") {
+              hold(index, evidence, () =>
+                worker.postMessage(message, transfer),
+              );
+              return;
+            }
+            callById.set(message.callId, { index, evidence });
           }
-          if (point === "reply") callById.set(message.callId, evidence);
         }
       }
       worker.postMessage(message, transfer);
@@ -739,18 +872,13 @@ function createBodyCarryAdmissionGate(
     addEventListener(_type, listener) {
       const wrapped = (event: BridgeMessageEventLike): void => {
         const frame = event.data;
-        if (
-          point === "reply" &&
-          isWorkerToMainFrame(frame) &&
-          frame.frame === "result"
-        ) {
-          const evidence = callById.get(frame.callId);
+        if (isWorkerToMainFrame(frame) && frame.frame === "result") {
+          const pending = callById.get(frame.callId);
           callById.delete(frame.callId);
-          if (evidence !== undefined && !held) {
-            held = true;
-            heldEvidence = evidence;
-            deliverHeldReply = () => listener(event);
-            deferredHeld.resolve(evidence);
+          const rule =
+            pending === undefined ? undefined : rules.at(pending.index);
+          if (pending !== undefined && rule?.point === "reply") {
+            hold(pending.index, pending.evidence, () => listener(event));
             return;
           }
         }
@@ -770,28 +898,32 @@ function createBodyCarryAdmissionGate(
   };
   return {
     worker: gatedWorker,
-    waitUntilHeld: () => deferredHeld.promise,
-    release: () => {
-      if (heldEvidence === null) {
+    waitUntilHeld: (index) => {
+      const slot = slots.at(index);
+      assertTestFixture(slot, "unknown body carry gate slot");
+      return slot.promise;
+    },
+    release: (index) => {
+      const slot = slots.at(index);
+      if (slot === undefined || slot.evidence === null) {
         throw new Error("body carry admission is not held");
       }
-      const deliver =
-        point === "request" ? deliverHeldRequest : deliverHeldReply;
+      const deliver = slot.deliver;
       if (deliver === null) {
         throw new Error("body carry admission release is unavailable");
       }
-      heldEvidence = null;
-      deliverHeldRequest = null;
-      deliverHeldReply = null;
+      slot.evidence = null;
+      slot.deliver = null;
       deliver();
     },
+    observedRequests: () => [...observedRequests],
   };
 }
 
 function gateNextRuntimeWorkerBodyCarryAdmission(
   spy: PoolTaskTransportSpy,
   point: "request" | "reply",
-  admission: "prepare" | "commit" | undefined,
+  admission: "prepare" | "commit" | "cancel" | undefined,
   docGuidFilter: string | undefined,
 ): Promise<BodyCarryAdmissionGate> {
   const constructWorker = getEpicRuntimeWorkerFactoryOverride();
@@ -810,6 +942,29 @@ function gateNextRuntimeWorkerBodyCarryAdmission(
         admission,
         docGuidFilter,
       );
+      gated.resolve(gate);
+      return gate.worker;
+    }
+    return worker;
+  });
+  return gated.promise;
+}
+
+function gateNextRuntimeWorkerBodyCarryAdmissionSequence(
+  spy: PoolTaskTransportSpy,
+  rules: readonly BodyCarryAdmissionGateRule[],
+): Promise<BodyCarryAdmissionGate> {
+  const constructWorker = getEpicRuntimeWorkerFactoryOverride();
+  assertTestFixture(
+    constructWorker,
+    "expected the current runtime worker factory",
+  );
+  const priorWorkerCount = spy.workers.length;
+  const gated = Promise.withResolvers<BodyCarryAdmissionGate>();
+  __setEpicRuntimeWorkerFactoryForTests(() => {
+    const worker = constructWorker();
+    if (spy.workers.length === priorWorkerCount + 1) {
+      const gate = createBodyCarryAdmissionGateSequence(worker, rules);
       gated.resolve(gate);
       return gate.worker;
     }
@@ -914,6 +1069,7 @@ interface DirtyComputerBodyRigOptions {
   readonly sourceEpoch: string;
   readonly sourceGuid: string;
   readonly sourceClientId: number;
+  readonly sourceEdit?: string | null;
 }
 
 interface DirtyComputerBodyRig {
@@ -930,6 +1086,8 @@ async function openDirtyComputerBodyRig(
 ): Promise<DirtyComputerBodyRig> {
   const { epicId, tabId, artifactId, sourceEpoch, sourceGuid, sourceClientId } =
     options;
+  const sourceEdit =
+    options.sourceEdit === undefined ? "outage word" : options.sourceEdit;
   resetAuth("signed-in", "synthetic-user");
   const controller = getEpicSessionController();
   const registry = __getOpenEpicRegistryForTests();
@@ -990,15 +1148,23 @@ async function openDirtyComputerBodyRig(
     .getState()
     .getArtifactFragment(artifactId);
   assertTestFixture(sourceFragment, "expected the outgoing computer body");
-  appendArtifactParagraph(sourceFragment, "outage word");
-  await act(async () => {
-    await sourceWorker.flush();
-  });
-  await waitFor(() => expect(sourceLane.updates).toHaveLength(1));
-  expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
-  expect(
-    registry.getUnsyncedEdits().filter((row) => row.epicId === epicId),
-  ).toHaveLength(1);
+  if (sourceEdit !== null) {
+    appendArtifactParagraph(sourceFragment, sourceEdit);
+    await act(async () => {
+      await sourceWorker.flush();
+    });
+    await waitFor(() => expect(sourceLane.updates).toHaveLength(1));
+    expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
+    expect(
+      registry.getUnsyncedEdits().filter((row) => row.epicId === epicId),
+    ).toHaveLength(1);
+  } else {
+    expect(sourceLane.updates).toHaveLength(0);
+    expect(registry.hasUnsyncedEdits(epicId)).toBe(false);
+    expect(
+      registry.getUnsyncedEdits().filter((row) => row.epicId === epicId),
+    ).toHaveLength(0);
+  }
   return {
     epicId,
     artifactId,
@@ -1347,6 +1513,27 @@ function deliverArtifactDoc(
     stateVectorBase64: encodeDocStateVectorBase64(doc),
   });
   if (frame.kind !== "doc") throw new Error("expected artifact doc frame");
+  lane.callbacks.onDoc(frame, Y.encodeStateAsUpdate(doc));
+}
+
+function deliverReadOnlyArtifactDoc(
+  lane: CapturedPoolBodyLane,
+  authorityEpoch: string,
+  docGuid: string,
+  doc: Y.Doc,
+): void {
+  const frame = artifactSubscribeServerFrameSchemaV13.parse({
+    kind: "doc",
+    hasBinaryPayload: true,
+    authorityEpoch,
+    artifactId: lane.artifactId,
+    docGuid,
+    stateVectorBase64: encodeDocStateVectorBase64(doc),
+    readOnly: true,
+  });
+  if (frame.kind !== "doc") {
+    throw new Error("expected read-only artifact doc frame");
+  }
   lane.callbacks.onDoc(frame, Y.encodeStateAsUpdate(doc));
 }
 
@@ -7476,7 +7663,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     );
     await successor.worker.flush();
     const prepareReplyGate = await prepareReplyGatePromise;
-    const stalePrepare = await prepareReplyGate.waitUntilHeld();
+    const stalePrepare = await prepareReplyGate.waitUntilHeld(0);
     expect(stalePrepare.docGuid).toBe(staleGuid);
     expect(stalePrepare.update).not.toBeNull();
     expect(successor.firstLane.updates).toHaveLength(0);
@@ -7519,7 +7706,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     ).toBe(currentGuid);
     expect(successor.firstLane.updates).toHaveLength(0);
 
-    prepareReplyGate.release();
+    prepareReplyGate.release(0);
     await waitFor(() => expect(currentLane.updates).toHaveLength(1));
     const currentUpdate = currentLane.updates.at(0);
     assertTestFixture(currentUpdate, "expected the current attachment carry");
@@ -7607,7 +7794,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     );
     await successor.worker.flush();
     const commitRequestGate = await commitRequestGatePromise;
-    const heldCommit = await commitRequestGate.waitUntilHeld();
+    const heldCommit = await commitRequestGate.waitUntilHeld(0);
     expect(heldCommit.docGuid).toBe(currentGuid);
     assertTestFixture(heldCommit.update, "expected the staged carry update");
     await waitFor(() => {
@@ -7695,7 +7882,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
     expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
 
-    commitRequestGate.release();
+    commitRequestGate.release(0);
     await successor.worker.flush();
     expect(resetLane.updates).toHaveLength(1);
     expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
@@ -7718,6 +7905,517 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect
       .soft(Array.from(currentUpdate.update))
       .toEqual(Array.from(heldCommit.update));
+  });
+
+  it("discard before replay admission fences the prepared attempt across late replies and same-GUID reseed", async () => {
+    const rig = await openDirtyComputerBodyRig({
+      epicId: "epic-carry-discard-before-commit",
+      tabId: "tab-carry-discard-before-commit",
+      artifactId: "spec-carry-discard-before-commit",
+      sourceEpoch: "carry-discard-source-epoch",
+      sourceGuid: "carry-discard-source-guid",
+      sourceClientId: 861,
+    });
+    const targetEpoch = "carry-discard-target-epoch";
+    const targetGuid = "carry-discard-same-guid";
+    const admissionGatePromise =
+      gateNextRuntimeWorkerBodyCarryAdmissionSequence(rig.spy, [
+        { point: "reply", admission: "prepare", docGuidFilter: targetGuid },
+        { point: "request", admission: "cancel", docGuidFilter: targetGuid },
+      ]);
+    const successor = await openPoolCarrySuccessor(rig, targetEpoch);
+    const releaseSuccessorBody = successor.handle.store
+      .getState()
+      .acquireArtifactBodyLease(rig.artifactId);
+    onTestFinished(releaseSuccessorBody);
+    const firstSeed = paragraphBodyDoc(rig.artifactId, "published words", 862);
+    onTestFinished(() => firstSeed.destroy());
+    deliverArtifactDoc(successor.firstLane, targetEpoch, targetGuid, firstSeed);
+    await successor.worker.flush();
+    const admissionGate = await admissionGatePromise;
+    const prepared = await admissionGate.waitUntilHeld(0);
+    expect(prepared.admission).toBe("prepare");
+    expect(prepared.docGuid).toBe(targetGuid);
+    expect(prepared.binding).toEqual(expect.any(String));
+    expect(prepared.attemptId).toEqual(expect.any(String));
+    expect(prepared.target).toMatchObject({ docGuid: targetGuid });
+    expect(prepared.update).not.toBeNull();
+    expect(successor.firstLane.updates).toHaveLength(0);
+
+    rig.registry.drainUnsyncedEdits(rig.epicId);
+    await successor.worker.flush();
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+    admissionGate.release(0);
+    const staleCancel = await admissionGate.waitUntilHeld(1);
+    expect(staleCancel.admission).toBe("cancel");
+    expect(staleCancel.attemptId).toBe(prepared.attemptId);
+    expect(staleCancel.binding).toBe(prepared.binding);
+    expect(staleCancel.target).toEqual(prepared.target);
+    admissionGate.release(1);
+    await successor.worker.flush();
+
+    // Discard rotates the write binding while the existing demand keeps its lane.
+    expect(successor.session.bodyLanes).toEqual([successor.firstLane]);
+    const resetLane = successor.firstLane;
+    const resetSeed = new Y.Doc();
+    Y.applyUpdate(resetSeed, Y.encodeStateAsUpdate(firstSeed));
+    onTestFinished(() => resetSeed.destroy());
+    deliverArtifactDoc(resetLane, targetEpoch, targetGuid, resetSeed);
+    await successor.worker.flush();
+    await waitFor(() => {
+      const reseededTarget = successor.handle.getBodyTarget?.(rig.artifactId);
+      expect(reseededTarget).toMatchObject({ docGuid: targetGuid });
+      expect(reseededTarget).not.toEqual(prepared.target);
+    });
+    expect(successor.handle.getBodyWriteBinding?.()).not.toBe(prepared.binding);
+    expect(successor.session.bodyLanes).toEqual([resetLane]);
+    const resetFragment = successor.handle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(resetFragment, "expected the reseeded body");
+    appendArtifactParagraph(resetFragment, "fresh after discard");
+    await successor.worker.flush();
+    await waitFor(() => expect(resetLane.updates).toHaveLength(1));
+    const freshUpdate = resetLane.updates.at(0);
+    assertTestFixture(freshUpdate, "expected the post-discard body write");
+    expect(freshUpdate.docGuid).toBe(targetGuid);
+    expect(resetLane.updates).toHaveLength(1);
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+    Y.applyUpdate(resetSeed, freshUpdate.update);
+    const resetBody = resetSeed.getXmlFragment(
+      artifactBodyFragmentName(rig.artifactId),
+    );
+    expect(artifactParagraphTexts(resetBody)).toEqual([
+      "published words",
+      "fresh after discard",
+    ]);
+    expect(resetBody.toJSON().match(/fresh after discard/g)).toHaveLength(1);
+
+    await act(async () => {
+      deliverArtifactDocAck(
+        resetLane,
+        targetEpoch,
+        targetGuid,
+        encodeDocStateVectorBase64(resetSeed),
+      );
+      await successor.worker.flush();
+    });
+    await waitFor(() =>
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false),
+    );
+  });
+
+  it("discard after replay admission leaves the authorized host write intact", async () => {
+    const rig = await openDirtyComputerBodyRig({
+      epicId: "epic-carry-discard-after-commit",
+      tabId: "tab-carry-discard-after-commit",
+      artifactId: "spec-carry-discard-after-commit",
+      sourceEpoch: "carry-discard-after-source-epoch",
+      sourceGuid: "carry-discard-after-source-guid",
+      sourceClientId: 871,
+    });
+    const targetEpoch = "carry-discard-after-target-epoch";
+    const targetGuid = "carry-discard-after-guid";
+    const commitRequestGatePromise = gateNextRuntimeWorkerBodyCarryAdmission(
+      rig.spy,
+      "request",
+      "commit",
+      targetGuid,
+    );
+    const successor = await openPoolCarrySuccessor(rig, targetEpoch);
+    const seed = paragraphBodyDoc(rig.artifactId, "published words", 872);
+    onTestFinished(() => seed.destroy());
+    deliverArtifactDoc(successor.firstLane, targetEpoch, targetGuid, seed);
+    await successor.worker.flush();
+    const commitRequestGate = await commitRequestGatePromise;
+    const admitted = await commitRequestGate.waitUntilHeld(0);
+    expect(admitted.admission).toBe("commit");
+    expect(admitted.docGuid).toBe(targetGuid);
+    expect(admitted.binding).toEqual(expect.any(String));
+    expect(admitted.attemptId).toEqual(expect.any(String));
+    commitRequestGate.release(0);
+    await successor.worker.flush();
+    await waitFor(() => expect(successor.firstLane.updates).toHaveLength(1));
+    const authorizedWrite = successor.firstLane.updates.at(0);
+    assertTestFixture(authorizedWrite, "expected the admitted host write");
+    expect(authorizedWrite.docGuid).toBe(targetGuid);
+
+    rig.registry.drainUnsyncedEdits(rig.epicId);
+    await successor.worker.flush();
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+    expect(successor.firstLane.updates).toEqual([authorizedWrite]);
+
+    Y.applyUpdate(seed, authorizedWrite.update);
+    const authorizedBody = seed.getXmlFragment(
+      artifactBodyFragmentName(rig.artifactId),
+    );
+    expect(artifactParagraphTexts(authorizedBody)).toEqual([
+      "published words",
+      "outage word",
+    ]);
+    expect(authorizedBody.toJSON().match(/outage word/g)).toHaveLength(1);
+    await act(async () => {
+      deliverArtifactDocAck(
+        successor.firstLane,
+        targetEpoch,
+        targetGuid,
+        encodeDocStateVectorBase64(seed),
+      );
+      await successor.worker.flush();
+    });
+    expect(successor.firstLane.updates).toEqual([authorizedWrite]);
+  });
+
+  it("a late cancel for an earlier reservation cannot revoke a later attempt on the same attachment", async () => {
+    const rig = await openDirtyComputerBodyRig({
+      epicId: "epic-carry-stale-cancel-same-attachment",
+      tabId: "tab-carry-stale-cancel-same-attachment",
+      artifactId: "spec-carry-stale-cancel-same-attachment",
+      sourceEpoch: "carry-stale-cancel-source-epoch",
+      sourceGuid: "carry-stale-cancel-source-guid",
+      sourceClientId: 881,
+    });
+    const targetEpoch = "carry-stale-cancel-target-epoch";
+    const targetGuid = "carry-stale-cancel-target-guid";
+    const admissionGatePromise =
+      gateNextRuntimeWorkerBodyCarryAdmissionSequence(rig.spy, [
+        { point: "reply", admission: "prepare", docGuidFilter: targetGuid },
+        { point: "reply", admission: "prepare", docGuidFilter: targetGuid },
+        { point: "request", admission: "cancel", docGuidFilter: targetGuid },
+        { point: "request", admission: "commit", docGuidFilter: targetGuid },
+      ]);
+    const successor = await openPoolCarrySuccessor(rig, targetEpoch);
+    const seedDoc = paragraphBodyDoc(rig.artifactId, "published words", 882);
+    onTestFinished(() => seedDoc.destroy());
+    deliverArtifactDoc(successor.firstLane, targetEpoch, targetGuid, seedDoc);
+    await successor.worker.flush();
+    await waitFor(() =>
+      expect(
+        successor.handle.store
+          .getState()
+          .getArtifactBodyAvailability(rig.artifactId),
+      ).toBe("ready"),
+    );
+    const admissionGate = await admissionGatePromise;
+    const attemptN = await admissionGate.waitUntilHeld(0);
+    expect(attemptN.admission).toBe("prepare");
+    expect(attemptN.attemptId).toEqual(expect.any(String));
+
+    const pinController = new AbortController();
+    onTestFinished(() => pinController.abort());
+    const sourcePin = rig.sourceHandle.pinBodyCarry?.(pinController.signal, {
+      artifactId: rig.artifactId,
+    });
+    assertTestFixture(sourcePin, "expected a pin for the held carry source");
+    const manifest = await sourcePin.manifest;
+    const sourceBody = manifest.bodies.find(
+      (body) => body.artifactId === rig.artifactId,
+    );
+    assertTestFixture(sourceBody, "expected the pinned source body");
+    let coveredCount = 0;
+    const captures = [
+      {
+        artifactId: rig.artifactId,
+        source: sourceBody.source,
+        covered: () => {
+          coveredCount += 1;
+        },
+      },
+    ];
+    const generation =
+      successor.handle.store.getState().artifactRooms
+        .bodyGenerationByArtifactId?.[rig.artifactId];
+    assertTestFixture(generation, "expected the current body generation");
+    const secondSeed = {
+      generation,
+      docGuid: targetGuid,
+      update: Y.encodeStateAsUpdate(seedDoc),
+      receipt: undefined,
+    };
+    const attemptNPlusOnePromise = successor.handle.placeHeldBodyCarry?.(
+      rig.artifactId,
+      secondSeed,
+      captures,
+      {
+        ownsCut: () => true,
+        adopt: (publish) => {
+          publish();
+          return true;
+        },
+      },
+    );
+    assertTestFixture(
+      attemptNPlusOnePromise,
+      "expected the direct later carry attempt",
+    );
+    const attemptNPlusOne = await admissionGate.waitUntilHeld(1);
+    expect(attemptNPlusOne.admission).toBe("prepare");
+    expect(attemptNPlusOne.attemptId).toEqual(expect.any(String));
+    expect(attemptNPlusOne.attemptId).not.toBe(attemptN.attemptId);
+    expect(attemptNPlusOne.binding).toBe(attemptN.binding);
+    expect(attemptNPlusOne.target).toEqual(attemptN.target);
+
+    admissionGate.release(0);
+    const staleCancel = await admissionGate.waitUntilHeld(2);
+    expect(staleCancel.admission).toBe("cancel");
+    expect(staleCancel.attemptId).toBe(attemptN.attemptId);
+    expect(staleCancel.binding).toBe(attemptN.binding);
+    expect(staleCancel.target).toEqual(attemptN.target);
+
+    admissionGate.release(2);
+    await successor.worker.flush();
+    admissionGate.release(1);
+    const currentCommit = await admissionGate.waitUntilHeld(3);
+    expect(currentCommit.admission).toBe("commit");
+    expect(currentCommit.attemptId).toBe(attemptNPlusOne.attemptId);
+    expect(currentCommit.binding).toBe(attemptNPlusOne.binding);
+    expect(currentCommit.target).toEqual(attemptNPlusOne.target);
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+      rig.sourceHandle,
+    );
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
+
+    admissionGate.release(3);
+    await attemptNPlusOnePromise;
+    await successor.worker.flush();
+    await waitFor(() => expect(successor.firstLane.updates).toHaveLength(1));
+    const currentUpdate = successor.firstLane.updates.at(0);
+    assertTestFixture(currentUpdate, "expected the current attempt's write");
+    expect(currentUpdate.docGuid).toBe(targetGuid);
+    expect(coveredCount).toBe(0);
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+      rig.sourceHandle,
+    );
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
+
+    Y.applyUpdate(seedDoc, currentUpdate.update);
+    const hostBody = seedDoc.getXmlFragment(
+      artifactBodyFragmentName(rig.artifactId),
+    );
+    expect(artifactParagraphTexts(hostBody)).toEqual([
+      "published words",
+      "outage word",
+    ]);
+    expect(hostBody.toJSON().match(/outage word/g)).toHaveLength(1);
+    await act(async () => {
+      deliverArtifactDocAck(
+        successor.firstLane,
+        targetEpoch,
+        targetGuid,
+        encodeDocStateVectorBase64(seedDoc),
+      );
+      await successor.worker.flush();
+    });
+    await waitFor(() => {
+      expect(coveredCount).toBe(1);
+    });
+  });
+
+  it("releases the held source before synchronous carry reentry fences the old commit", async () => {
+    const rig = await openDirtyComputerBodyRig({
+      epicId: "epic-carry-synchronous-adoption-reentry",
+      tabId: "tab-carry-synchronous-adoption-reentry",
+      artifactId: "spec-carry-synchronous-adoption-reentry",
+      sourceEpoch: "carry-reentry-source-epoch",
+      sourceGuid: "carry-reentry-source-guid",
+      sourceClientId: 891,
+    });
+    const targetEpoch = "carry-reentry-target-epoch";
+    const targetGuid = "carry-reentry-target-guid";
+    const admissionGatePromise =
+      gateNextRuntimeWorkerBodyCarryAdmissionSequence(rig.spy, [
+        { point: "reply", admission: "prepare", docGuidFilter: targetGuid },
+        { point: "request", admission: "commit", docGuidFilter: targetGuid },
+      ]);
+    const successor = await openPoolCarrySuccessor(rig, targetEpoch);
+    const seed = paragraphBodyDoc(rig.artifactId, "published words", 892);
+    onTestFinished(() => seed.destroy());
+    deliverArtifactDoc(successor.firstLane, targetEpoch, targetGuid, seed);
+    await successor.worker.flush();
+    await waitFor(() =>
+      expect(
+        successor.handle.store
+          .getState()
+          .getArtifactBodyAvailability(rig.artifactId),
+      ).toBe("ready"),
+    );
+    const admissionGate = await admissionGatePromise;
+    const prepared = await admissionGate.waitUntilHeld(0);
+    expect(prepared.admission).toBe("prepare");
+    expect(prepared.docGuid).toBe(targetGuid);
+
+    const destinationFragment = successor.handle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(destinationFragment, "expected the destination body");
+    const destinationDoc = destinationFragment.doc;
+    assertTestFixture(destinationDoc, "expected the destination Y.Doc");
+    let reentered = false;
+    let heldAtReentry: unknown = "observer did not run";
+    const onDestinationUpdate = (): void => {
+      if (reentered) return;
+      reentered = true;
+      heldAtReentry = rig.registry.heldArtifactBody(rig.epicId, rig.artifactId);
+      rig.registry.drainUnsyncedEdits(rig.epicId);
+    };
+    destinationDoc.on("update", onDestinationUpdate);
+    onTestFinished(() => destinationDoc.off("update", onDestinationUpdate));
+
+    admissionGate.release(0);
+    const oldCommit = await admissionGate.waitUntilHeld(1);
+    expect(oldCommit.admission).toBe("commit");
+    expect(oldCommit.docGuid).toBe(targetGuid);
+    expect(reentered).toBe(true);
+    expect(heldAtReentry).toBeNull();
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+
+    admissionGate.release(1);
+    await successor.worker.flush();
+    expect(successor.firstLane.updates).toHaveLength(0);
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+  });
+
+  it("adopts a matching clean held body from a read-only successor without carry admission", async () => {
+    const rig = await openDirtyComputerBodyRig({
+      epicId: "epic-carry-clean-read-only-successor",
+      tabId: "tab-carry-clean-read-only-successor",
+      artifactId: "spec-carry-clean-read-only-successor",
+      sourceEpoch: "carry-clean-read-only-source-epoch",
+      sourceGuid: "carry-clean-read-only-source-guid",
+      sourceClientId: 901,
+      sourceEdit: null,
+    });
+    const targetEpoch = "carry-clean-read-only-target-epoch";
+    const targetGuid = "carry-clean-read-only-same-guid";
+    const admissionGatePromise =
+      gateNextRuntimeWorkerBodyCarryAdmissionSequence(rig.spy, []);
+    const successor = await openPoolCarrySuccessor(rig, targetEpoch);
+    const admissionGate = await admissionGatePromise;
+    expect(rig.sourceLane.updates).toHaveLength(0);
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+    ).toMatchObject({ source: rig.sourceHandle, artifactId: rig.artifactId });
+
+    const seed = paragraphBodyDoc(rig.artifactId, "published words", 902);
+    onTestFinished(() => seed.destroy());
+    deliverReadOnlyArtifactDoc(
+      successor.firstLane,
+      targetEpoch,
+      targetGuid,
+      seed,
+    );
+    await successor.worker.flush();
+    await waitFor(() =>
+      expect(
+        successor.handle.store
+          .getState()
+          .getArtifactBodyAvailability(rig.artifactId),
+      ).toBe("ready"),
+    );
+
+    const body = successor.handle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(body, "expected the read-only successor body");
+    expect(artifactParagraphTexts(body)).toEqual(["published words"]);
+    expect(
+      successor.handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+        rig.artifactId
+      ],
+    ).toBe(true);
+    expect(admissionGate.observedRequests()).toEqual([]);
+    expect(successor.firstLane.updates).toHaveLength(0);
+    expect(rig.sourceLane.updates).toHaveLength(0);
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+    ).toBeNull();
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+  });
+
+  it("revokes a parked carry commit on a same-GUID read-only seed", async () => {
+    const rig = await openDirtyComputerBodyRig({
+      epicId: "epic-carry-read-only-revokes-commit",
+      tabId: "tab-carry-read-only-revokes-commit",
+      artifactId: "spec-carry-read-only-revokes-commit",
+      sourceEpoch: "carry-read-only-revoke-source-epoch",
+      sourceGuid: "carry-read-only-revoke-source-guid",
+      sourceClientId: 911,
+    });
+    const targetEpoch = "carry-read-only-revoke-target-epoch";
+    const targetGuid = "carry-read-only-revoke-same-guid";
+    const commitRequestGatePromise = gateNextRuntimeWorkerBodyCarryAdmission(
+      rig.spy,
+      "request",
+      "commit",
+      targetGuid,
+    );
+    const successor = await openPoolCarrySuccessor(rig, targetEpoch);
+    const firstSeed = paragraphBodyDoc(rig.artifactId, "published words", 912);
+    onTestFinished(() => firstSeed.destroy());
+    deliverArtifactDoc(successor.firstLane, targetEpoch, targetGuid, firstSeed);
+    await successor.worker.flush();
+
+    const commitRequestGate = await commitRequestGatePromise;
+    const parkedCommit = await commitRequestGate.waitUntilHeld(0);
+    expect(parkedCommit.admission).toBe("commit");
+    expect(parkedCommit.docGuid).toBe(targetGuid);
+    expect(parkedCommit.update).not.toBeNull();
+    expect(successor.firstLane.updates).toHaveLength(0);
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
+      rig.sourceHandle,
+    );
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
+
+    const currentLane = successor.firstLane;
+    const readOnlySeed = new Y.Doc();
+    Y.applyUpdate(readOnlySeed, Y.encodeStateAsUpdate(firstSeed));
+    onTestFinished(() => readOnlySeed.destroy());
+    deliverReadOnlyArtifactDoc(
+      currentLane,
+      targetEpoch,
+      targetGuid,
+      readOnlySeed,
+    );
+    await successor.worker.flush();
+    await waitFor(() =>
+      expect(
+        successor.handle.store
+          .getState()
+          .getArtifactBodyAvailability(rig.artifactId),
+      ).toBe("ready"),
+    );
+
+    const readOnlyBody = successor.handle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(readOnlyBody, "expected the read-only seeded body");
+    expect(
+      successor.handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+        rig.artifactId
+      ],
+    ).toBe(true);
+    const retainedSources = rig.registry.bodyCarrySources(rig.epicId);
+    const retainedCount = rig.registry.retainedCountForTests(rig.epicId);
+    const heldBody = rig.registry.heldArtifactBody(rig.epicId, rig.artifactId);
+    const dirtyBeforeStaleCommit = successor.handle.store.getState().isDirty;
+
+    commitRequestGate.release(0);
+    await successor.worker.flush();
+    expect(
+      successor.session.bodyLanes.flatMap((lane) => lane.updates),
+    ).toHaveLength(0);
+    expect(successor.handle.store.getState().isDirty).toBe(
+      dirtyBeforeStaleCommit,
+    );
+    expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual(retainedSources);
+    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(retainedCount);
+    expect(rig.registry.heldArtifactBody(rig.epicId, rig.artifactId)).toBe(
+      heldBody,
+    );
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
   });
 
   async function verifyPoolCarryTargetGuidReset(
@@ -7879,7 +8577,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const g2RequestGate =
       g2RequestGatePromise === null ? null : await g2RequestGatePromise;
     const heldG2Request =
-      g2RequestGate === null ? null : await g2RequestGate.waitUntilHeld();
+      g2RequestGate === null ? null : await g2RequestGate.waitUntilHeld(0);
     if (heldG2Request === null) {
       await waitFor(() => expect(g2Lane.updates).toHaveLength(1));
     } else {
@@ -7969,7 +8667,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
     const resetStateVector = encodeDocStateVectorBase64(resetSeed);
     if (g2RequestGate !== null) {
-      g2RequestGate.release();
+      g2RequestGate.release(0);
       await targetWorker.flush();
       expect(g2Lane.updates).toHaveLength(0);
       expect(resetLane.updates).toHaveLength(1);
