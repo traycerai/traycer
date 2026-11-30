@@ -2595,7 +2595,7 @@ export function createOpenEpicStore(
           staged,
           request: { ...request, admission: "commit" },
         });
-        start?.();
+        start?.(resident);
         publication.started = true;
         if (staged.update !== null)
           bodyDocs.applyRemote(artifactId, staged.update);
@@ -2669,7 +2669,7 @@ export function createOpenEpicStore(
     prepared:
       | { staged: StagedBodyCarries; request: HeldBodyCarryCommit }
       | undefined,
-  ): (() => void) | undefined {
+  ): ((installedDoc: Y.Doc) => void) | undefined {
     const reserved = incomingBodyCarries.get(artifactId);
     if (reserved === undefined) return undefined;
     const binding = getBodyWriteBinding();
@@ -2686,6 +2686,7 @@ export function createOpenEpicStore(
       prepared?.staged ??
       resumed ??
       stageBodyCarries(artifactId, freshDoc, pending.placements);
+    let liveDoc: Y.Doc;
     let placement: StagedBodyCarries | null = firstPlacement;
     let attemptedGeneration: number | null = null;
     let attemptedTarget: BodyTarget | null = null;
@@ -2698,7 +2699,7 @@ export function createOpenEpicStore(
       return (
         sessionEndedReason === null &&
         getBodyWriteBinding() === binding &&
-        bodyDocs.isResidentDoc(artifactId, freshDoc) &&
+        bodyDocs.isResidentDoc(artifactId, liveDoc) &&
         incomingBodyCarries.get(artifactId) === pending
       );
     }
@@ -2710,7 +2711,7 @@ export function createOpenEpicStore(
     function restage(): StagedBodyCarries {
       const seed = new Y.Doc();
       try {
-        Y.applyUpdate(seed, Y.encodeStateAsUpdate(freshDoc));
+        Y.applyUpdate(seed, Y.encodeStateAsUpdate(liveDoc));
         const retryPlacement = stageBodyCarries(
           artifactId,
           seed,
@@ -2836,7 +2837,9 @@ export function createOpenEpicStore(
         });
     }
 
-    return () => {
+    return (installedDoc) => {
+      liveDoc = installedDoc;
+      if (!isCurrent()) return;
       rememberPlacement(firstPlacement);
       retryBodyCarryByArtifact.set(artifactId, retry);
       retry(false);

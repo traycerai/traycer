@@ -61,12 +61,12 @@ const MAIN_BODY_REMOTE_ORIGIN = Symbol("open-epic/main-body-remote");
  * routes document updates into the presence channel.
  */
 export interface MainThreadBodyDocSinks {
-  /** Stage the replay against the fresh seed, then dispatch it after the swap. */
+  /** Stage against the candidate and dispatch with the installed document. */
   readonly prepareCarry?: (
     docKey: string,
     docGuid: string,
     doc: Y.Doc,
-  ) => (() => void) | undefined;
+  ) => ((installedDoc: Y.Doc) => void) | undefined;
   readonly onResidencyChange: (docKey: string | null) => void;
   /**
    * A resident doc was retired or replaced.
@@ -247,7 +247,7 @@ export function createMainThreadBodyDocStore(
     // Prepare against a detached seed so a decode or replay failure leaves
     // the old editor and its local document intact.
     const doc = new Y.Doc();
-    let commitCarry: (() => void) | undefined;
+    let commitCarry: ((installedDoc: Y.Doc) => void) | undefined;
     try {
       if (
         held !== undefined &&
@@ -301,6 +301,28 @@ export function createMainThreadBodyDocStore(
       }
 
       const { doc, commitCarry } = prepareInstall(input, held);
+      // A guarded seed can still continue the mounted document. For a named
+      // lineage, the validated candidate must contain every resident struct
+      // and deletion because an in-place Yjs merge cannot remove either.
+      if (
+        held !== undefined &&
+        input.docGuid !== null &&
+        held.docGuid === input.docGuid &&
+        Y.snapshotContainsUpdate(
+          Y.snapshot(doc),
+          Y.encodeStateAsUpdate(held.doc),
+        )
+      ) {
+        const update = Y.encodeStateAsUpdate(
+          doc,
+          Y.encodeStateVector(held.doc),
+        );
+        doc.destroy();
+        held.hostStateVector = input.hostStateVector;
+        Y.applyUpdate(held.doc, update, MAIN_BODY_REMOTE_ORIGIN);
+        if (bodies.get(input.docKey) === held) commitCarry?.(held.doc);
+        return;
+      }
 
       if (held !== undefined) {
         bodies.delete(input.docKey);
@@ -311,7 +333,7 @@ export function createMainThreadBodyDocStore(
       tracked.docGuid = input.docGuid;
       tracked.hostStateVector = input.hostStateVector;
       bodies.set(input.docKey, tracked);
-      commitCarry?.();
+      commitCarry?.(doc);
       sinks.onResidencyChange(input.docKey);
     },
 
