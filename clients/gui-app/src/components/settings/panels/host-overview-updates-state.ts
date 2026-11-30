@@ -895,6 +895,7 @@ function describeInstallRefusal(
   if (reason === "cli-too-old") {
     return "This device's Traycer CLI is too old to start the update. Update the CLI, then try again.";
   }
+  if (reason === "cli-refreshing") return CLI_REFRESHING_MESSAGE;
   if (reason === null) return null;
   return `${describeCliShellFailure("cli-failed", hostName)} (${reason})`;
 }
@@ -1971,6 +1972,14 @@ const CLI_TOO_OLD_MESSAGE =
   "This computer's Traycer CLI is too old to resume the update. Update the CLI, then try again.";
 
 /**
+ * `cli-failed {reason: "cli-refreshing"}`, from the install and the bound
+ * dispatches alike: the host was replacing its CLI, so nothing was started,
+ * and the same button works again once that lands.
+ */
+const CLI_REFRESHING_MESSAGE =
+  "This computer is updating its Traycer CLI. Try again in a minute.";
+
+/**
  * What a `dispatch-indeterminate` reason means to a person (D18).
  *
  * The host names a reason from a closed grammar, and three of those reasons are
@@ -2157,6 +2166,10 @@ function handleBoundDispatchOutcome(input: {
   const reason = input.response.reason;
   if (reason === "cli-too-old") {
     toast.error(CLI_TOO_OLD_MESSAGE);
+    return;
+  }
+  if (reason === "cli-refreshing") {
+    toast.info(CLI_REFRESHING_MESSAGE);
     return;
   }
   toast.error(`${describeCliShellFailure("cli-failed", hostName)} (${reason})`);

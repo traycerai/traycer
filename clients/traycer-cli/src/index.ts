@@ -35,6 +35,7 @@ import {
   selectsDataControlCommand,
 } from "./data-migration/commands/data-control-entry";
 import { cliFinalizeUpgradeCommand } from "./commands/cli-finalize-upgrade";
+import { cliIdentityCommand } from "./commands/cli-identity";
 import { buildCliMarkSourceCommand } from "./commands/cli-mark-source";
 import { buildCliReAnchorCommand } from "./commands/cli-re-anchor";
 import { buildCliUpgradeCommand } from "./commands/cli-upgrade";
@@ -2625,6 +2626,15 @@ function registerCliCommands(program: Command): void {
         "Internal: complete a pending self-upgrade (binary swap + service start) under cli-lock. Invoked by the detached Windows/POSIX finalize-helper script via the staged CLI binary, never by a human.",
       ),
     () => cliFinalizeUpgradeCommand,
+  );
+
+  withRunner(
+    cli
+      .command("identity", { hidden: true })
+      .description(
+        "Internal: print the client identity this CLI declares to a host (kind, compatibility epoch, version). Read by the host to decide whether to refresh the CLI.",
+      ),
+    () => cliIdentityCommand,
   );
 
   withRunner(

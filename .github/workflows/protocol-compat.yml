@@ -182,6 +182,8 @@ jobs:
           set -e
           mkdir -p /tmp/surfaces
           : > /tmp/baseline-args.txt
+          : > /tmp/baseline-epoch-args.txt
+          echo '{}' > /tmp/baseline-epochs.json
           release_repo_url="${BASE_REPO_URL%.git}"
           while IFS=$'\t' read -r sha tags; do
             label="${tags%% *}"
@@ -229,6 +231,25 @@ jobs:
                 > "$out"
             fi
             echo "${label}=${out}" >> /tmp/baseline-args.txt
+            # The epoch this baseline's clients declare: below this tree's
+            # RELEASED_FLOOR_MINIMUM_EPOCH a host built from here serves it
+            # host.status only, and the checks below hold it to exactly that
+            # surface. Taken from the surface itself, which records the epoch
+            # of the tree it was dumped from, so it describes the same build.
+            # A surface dumped before surfaces carried it comes from a tree
+            # below epoch 4, and the tag commit's own declaration names it.
+            epoch="$(jq -r '.clientCompatibilityEpoch // empty' "$out")"
+            if [ -n "$epoch" ]; then
+              echo "client epoch ${epoch} (recorded in the surface)"
+            else
+              git fetch --no-tags --depth=1 origin "$sha"
+              epoch="$(bun run protocol/scripts/compat/baseline-client-epoch.ts "$sha")"
+              echo "client epoch ${epoch} (read at the tag commit)"
+            fi
+            echo "${label}=${epoch}" >> /tmp/baseline-epoch-args.txt
+            jq --arg label "$label" --argjson epoch "$epoch" '. + {($label): $epoch}' \
+              /tmp/baseline-epochs.json > /tmp/baseline-epochs.next.json
+            mv /tmp/baseline-epochs.next.json /tmp/baseline-epochs.json
             echo "::endgroup::"
           done < <(jq -r '.[] | [.sha, (.tags | join(" "))] | @tsv' /tmp/baselines.json)
       - name: Check surface compatibility against every released baseline (two-sided handshake + wire schemas)
@@ -237,6 +258,9 @@ jobs:
           while IFS= read -r pair; do
             args+=(--baseline "$pair")
           done < /tmp/baseline-args.txt
+          while IFS= read -r pair; do
+            args+=(--baseline-epoch "$pair")
+          done < /tmp/baseline-epoch-args.txt
           bun run protocol/scripts/compat/check-protocol-compat.ts --mine /tmp/working-tree.json "${args[@]}"
       - name: Add this tree's own surface as the working-tree baseline for the transport smoke
         # The released set only ever asks the transports for what a RELEASED
@@ -248,10 +272,16 @@ jobs:
         # baseline makes every PR negotiate the latest minor here. It is added
         # AFTER the surface-compat check above, which takes its baselines from
         # the explicit argument list, not from this directory.
-        run: cp /tmp/working-tree.json /tmp/surfaces/working-tree.json
+        run: |
+          cp /tmp/working-tree.json /tmp/surfaces/working-tree.json
+          epoch="$(jq -r '.clientCompatibilityEpoch' /tmp/working-tree.json)"
+          jq --argjson epoch "$epoch" '. + {"working-tree": $epoch}' \
+            /tmp/baseline-epochs.json > /tmp/baseline-epochs.next.json
+          mv /tmp/baseline-epochs.next.json /tmp/baseline-epochs.json
       - name: Drive the real client transports against the released manifests and the working tree
         env:
           PROTOCOL_BASELINE_SURFACES_DIR: /tmp/surfaces
+          PROTOCOL_BASELINE_EPOCHS_PATH: /tmp/baseline-epochs.json
         run: |
           cd clients/shared
           bunx vitest run host-transport/__tests__/released-baseline-handshake.test.ts \

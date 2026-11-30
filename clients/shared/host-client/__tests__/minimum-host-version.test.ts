@@ -35,6 +35,21 @@ describe("hostVersionNeedsUpdate", () => {
   it("admits a host equal to or newer than the caller's floor", () => {
     expect(hostVersionNeedsUpdate("2.0.0", FLOOR)).toBe(false);
     expect(hostVersionNeedsUpdate("2.1.0", FLOOR)).toBe(false);
+    expect(hostVersionNeedsUpdate("2.0.0-rc.1", FLOOR)).toBe(false);
+  });
+
+  it("compares release lines and ignores local or non-release stamps", () => {
+    expect(hostVersionNeedsUpdate("1.5.5-staging.355.g1b9637f", FLOOR)).toBe(
+      true,
+    );
+    for (const version of [
+      "0.0.0-local",
+      "0.0.0-dev",
+      "0.0.0",
+      "staging.1700000000000.abcdef0",
+    ]) {
+      expect(hostVersionNeedsUpdate(version, FLOOR)).toBe(false);
+    }
   });
 
   it("admits an unknown host version", () => {
