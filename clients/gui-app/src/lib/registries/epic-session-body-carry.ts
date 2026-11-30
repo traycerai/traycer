@@ -14,6 +14,10 @@ import {
   markBodyCarryCovered as markCovered,
 } from "@/stores/epics/open-epic/runtime/worker/body-carry-coverage";
 import {
+  authoredBodyCarry,
+  type CapturedBodyCarryManifest,
+} from "@/stores/epics/open-epic/runtime/worker/renderer-body-cut";
+import {
   liveHandleHasUnsyncedEdits,
   type HeldArtifactBody,
   type OpenEpicSessionRegistry,
@@ -282,7 +286,7 @@ export function reserveEpicSessionBodyCarry(
     scope: OpenEpicBodyCarryScope | undefined,
     signal: AbortSignal,
   ): Promise<{
-    readonly manifest: ArtifactBodyCarryManifest;
+    readonly manifest: CapturedBodyCarryManifest;
     readonly cut: OpenEpicBodyCarryPin;
   } | null> {
     let binding: WriteBinding | undefined;
@@ -310,11 +314,11 @@ export function reserveEpicSessionBodyCarry(
       const captured = await captureSource(source, scope, abort.signal);
       if (captured === null) return [];
       const { manifest, cut } = captured;
-      const outstanding = manifest.bodies.filter((body) =>
-        isUncovered(source, cut.binding, body),
-      );
+      const outstanding = manifest.bodies
+        .map((capture, position) => ({ capture, position }))
+        .filter(({ capture }) => isUncovered(source, cut.binding, capture));
       const pending = outstanding.filter(
-        ({ artifactId }) =>
+        ({ capture: { artifactId } }) =>
           scope?.exclude?.has(artifactId) !== true &&
           !registryDrives(artifactId),
       );
@@ -328,7 +332,7 @@ export function reserveEpicSessionBodyCarry(
         }
       };
       retireWhenCovered();
-      return pending.map((capture) => {
+      return pending.map(({ capture, position }) => {
         const { artifactId } = capture;
         const epoch = exactEpoch ?? legacyEpoch(artifactId);
         const isCurrent = () =>
@@ -338,6 +342,7 @@ export function reserveEpicSessionBodyCarry(
         return {
           artifactId,
           source: capture.source,
+          authored: authoredBodyCarry(capture, source, cut, position),
           isCurrent,
           covered: () => {
             if (!isCurrent()) return;
@@ -443,10 +448,12 @@ export function reserveEpicSessionBodyCarry(
         if (captured === null) return [];
         const { cut, manifest } = captured;
         return manifest.bodies
-          .filter((capture) => isUncovered(source, cut.binding, capture))
-          .map((capture) => ({
+          .map((capture, position) => ({ capture, position }))
+          .filter(({ capture }) => isUncovered(source, cut.binding, capture))
+          .map(({ capture, position }) => ({
             artifactId,
             source: capture.source,
+            authored: authoredBodyCarry(capture, source, cut, position),
             covered: () => {
               // The seed probe ends at adoption. Coverage still belongs to
               // this reservation and the exact captured source binding.

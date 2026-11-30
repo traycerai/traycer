@@ -129,9 +129,12 @@ import { createHotBodyBudgetAdapter } from "./runtime/worker/hot-body-budget-ada
 import { createMainThreadBodyDocStore } from "./runtime/worker/main-thread-body-docs";
 import {
   assertOwedBodyCandidateCanInstall,
-  stageArtifactBodyReplay,
   stageBodyObligation,
 } from "./runtime/worker/stage-artifact-body-replay";
+import {
+  stageBodyCarries,
+  type StagedBodyCarryBatch,
+} from "./runtime/worker/stage-body-carries";
 import {
   createNamedBodyObligations,
   type StagedBodySettlement,
@@ -151,6 +154,7 @@ import {
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   combineBodyCutCaptures,
+  type AuthoredBodyCarry,
   type CapturedBodyCarryManifest,
   type RendererBodyBasis,
   type RendererBodyCutEvent,
@@ -1290,12 +1294,7 @@ interface HeldBodyCarryAdoption {
 type HeldBodyCarryCommit = RuntimeWorkerCallRequest<"body/accept-carry"> &
   Readonly<{ admission: "commit" }>;
 
-interface StagedBodyCarries {
-  readonly seedSnapshot: Uint8Array;
-  readonly update: Uint8Array | null;
-  readonly placedCarries: readonly OpenEpicBodyCarryPlacement[];
-  readonly unplacedCarries: OpenEpicBodyCarryPlacement[];
-}
+type StagedBodyCarries = StagedBodyCarryBatch<OpenEpicBodyCarryPlacement>;
 
 interface PlacementSettlement {
   readonly settlement: BodyProgressResult | Promise<BodyProgressResult>;
@@ -1318,6 +1317,7 @@ interface PendingBodyCarries {
 export interface OpenEpicBodyCarryPlacement {
   readonly artifactId: string;
   readonly source: ArtifactBodyReplaySource;
+  readonly authored?: AuthoredBodyCarry | undefined;
   readonly isCurrent?: () => boolean;
   readonly covered: () => void;
 }
@@ -2596,33 +2596,6 @@ export function createOpenEpicStore(
       install(placements);
     });
     bodyCarryBarrier = barrier;
-  }
-
-  function stageBodyCarries(
-    artifactId: string,
-    doc: Y.Doc,
-    carries: readonly OpenEpicBodyCarryPlacement[],
-  ): StagedBodyCarries {
-    const seedSnapshot = Y.encodeSnapshot(Y.snapshot(doc));
-    const updates: Uint8Array[] = [];
-    const placedCarries: OpenEpicBodyCarryPlacement[] = [];
-    const unplacedCarries: OpenEpicBodyCarryPlacement[] = [];
-    for (const carry of carries) {
-      if (carry.isCurrent?.() === false) continue;
-      const placed = stageArtifactBodyReplay(artifactId, doc, carry.source, []);
-      if (placed.kind === "unplaced") {
-        unplacedCarries.push(carry);
-        continue;
-      }
-      placedCarries.push(carry);
-      if (placed.update !== null) updates.push(placed.update);
-    }
-    return {
-      seedSnapshot,
-      update: updates.length === 0 ? null : Y.mergeUpdates(updates),
-      placedCarries,
-      unplacedCarries,
-    };
   }
 
   function stageHeldCarryCandidate(

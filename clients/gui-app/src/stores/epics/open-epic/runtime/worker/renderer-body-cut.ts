@@ -97,7 +97,36 @@ export function captureRendererBodyCut(
 type WorkerCarryBody = ArtifactBodyCarryManifest["bodies"][number];
 type CapturedCarryBody = WorkerCarryBody & {
   readonly rendererCuts?: readonly RendererBodyCutRef[];
+  readonly equivalentRendererCut?: RendererBodyCutRef;
 };
+
+export interface AuthoredBodyCarry {
+  readonly origin: object;
+  readonly pin: object;
+  readonly position: number;
+  readonly cut: RendererBodyCutRef;
+}
+
+/** Identify an original renderer cut rather than an aggregate worker capture. */
+export function authoredBodyCarry(
+  capture: CapturedCarryBody,
+  origin: object,
+  pin: { readonly binding: WriteBinding },
+  position: number,
+): AuthoredBodyCarry | undefined {
+  const cut = capture.rendererCuts?.[0];
+  if (
+    capture.rendererCuts?.length !== 1 ||
+    capture.cutId === undefined ||
+    cut === undefined ||
+    cut.binding !== pin.binding ||
+    cut.artifactId !== capture.artifactId ||
+    cut.sequence !== capture.source.includedLocalSequence ||
+    (cut.cutId !== capture.cutId && capture.equivalentRendererCut !== cut)
+  )
+    return undefined;
+  return { origin, pin, position, cut };
+}
 
 export interface CapturedBodyCarryManifest extends ArtifactBodyCarryManifest {
   readonly bodies: readonly CapturedCarryBody[];
@@ -107,6 +136,7 @@ export interface CapturedBodyCarryManifest extends ArtifactBodyCarryManifest {
 interface SourceSnapshots {
   readonly base: Y.Snapshot;
   readonly local: Y.Snapshot;
+  readonly complete: boolean;
 }
 
 function sourceSnapshots(source: ArtifactBodyReplaySource): SourceSnapshots {
@@ -115,7 +145,14 @@ function sourceSnapshots(source: ArtifactBodyReplaySource): SourceSnapshots {
   try {
     Y.applyUpdate(base, source.baseUpdate);
     Y.applyUpdate(local, source.localUpdate);
-    return { base: Y.snapshot(base), local: Y.snapshot(local) };
+    return {
+      base: Y.snapshot(base),
+      local: Y.snapshot(local),
+      complete: [base, local].every(
+        (doc) =>
+          doc.store.pendingStructs === null && doc.store.pendingDs === null,
+      ),
+    };
   } finally {
     base.destroy();
     local.destroy();
@@ -182,6 +219,53 @@ function findWorkerCapture(
       !snapshotContainsBodyUpdate(proof.base, rawUpdate)
     );
   });
+}
+
+function equalRendererRepresentation(
+  worker: WorkerCarryBody,
+  snapshots: SourceSnapshots | undefined,
+  { cut, source }: RendererCapture,
+): boolean {
+  if (
+    worker.cutId === undefined ||
+    snapshots?.complete !== true ||
+    worker.artifactId !== cut.artifactId ||
+    worker.source.sourceDocGuid !== source.sourceDocGuid ||
+    worker.source.includedLocalSequence !== cut.sequence ||
+    source.includedLocalSequence !== cut.sequence
+  ) {
+    return false;
+  }
+
+  try {
+    const original = sourceSnapshots(source);
+    return (
+      original.complete &&
+      Y.equalSnapshots(snapshots.base, original.base) &&
+      Y.equalSnapshots(snapshots.local, original.local)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function attributeWorkerCapture(
+  body: WorkerCarryBody,
+  contributors: readonly RendererCapture[],
+  snapshots: SourceSnapshots | undefined,
+): CapturedCarryBody {
+  const item = { ...body, rendererCuts: contributors.map(({ cut }) => cut) };
+  const original = contributors[0];
+  if (
+    contributors.length !== 1 ||
+    !equalRendererRepresentation(body, snapshots, original)
+  ) {
+    return item;
+  }
+
+  // This records which exact renderer edit the worker item represents. The
+  // worker's own cut identity and coverage still travel on the original item.
+  return { ...item, equivalentRendererCut: original.cut };
 }
 
 function allWorkerEditsAreRepresented(
@@ -269,10 +353,9 @@ export function combineBodyCutCaptures(
         cut.sequence < lastSequence,
     );
     if (!interleaved) {
-      bodies.push({
-        ...body,
-        rendererCuts: contributors.map(({ cut }) => cut),
-      });
+      bodies.push(
+        attributeWorkerCapture(body, contributors, snapshots.get(body)),
+      );
       continue;
     }
 

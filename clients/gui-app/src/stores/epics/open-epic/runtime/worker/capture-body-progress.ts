@@ -12,7 +12,10 @@ import {
   isUncoveredBodyCarry,
   markBodyCarryCovered,
 } from "./body-carry-coverage";
-import type { RendererBodyCutRef } from "./renderer-body-cut";
+import {
+  authoredBodyCarry,
+  type RendererBodyCutRef,
+} from "./renderer-body-cut";
 
 type CaptureSource = Pick<OpenEpicStoreHandle, "pinBodyCarry">;
 type SourceBindings = Map<WriteBinding, RendererBodyCutRef[]>;
@@ -110,7 +113,7 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
       return { kind: "wait", for: "capture" };
     }
     pins.push(pin.isCurrent);
-    for (const capture of manifest.bodies) {
+    for (const [position, capture] of manifest.bodies.entries()) {
       const attributed = capture.rendererCuts?.filter((cut) =>
         selected?.includes(cut),
       );
@@ -121,6 +124,7 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
       placements.push({
         artifactId,
         source: capture.source,
+        authored: authoredBodyCarry(capture, origin, pin, position),
         covered: () => {
           if (!pin.isBindingCurrent()) return;
           markBodyCarryCovered(origin, pin.binding, capture);

@@ -491,6 +491,19 @@ function readReplayBody(doc: Y.Doc, bodyName: string) {
   }
 }
 
+// This proof is deliberately limited to pure Markdown. Any canvas or other
+// root may carry work outside the body fragment and uses ordinary staging.
+export function readMarkdownBodyProof(doc: Y.Doc, bodyName: string) {
+  if (
+    !hasCompleteHistory(doc) ||
+    doc.share.size !== 1 ||
+    !doc.share.has(bodyName)
+  )
+    return null;
+  const body = readReplayBody(doc, bodyName);
+  return body === null ? null : { body: body.doc, snapshot: Y.snapshot(doc) };
+}
+
 function prepareMarkdownPlacement(
   base: Y.Doc,
   local: Y.Doc,

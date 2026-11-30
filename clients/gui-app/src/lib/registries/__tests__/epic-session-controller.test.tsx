@@ -137,6 +137,7 @@ import {
   resetFakeDurableStreamTransports,
 } from "@/lib/host/test-support/fake-durable-stream-transport";
 import type { InProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import { captureBodyProgress } from "@/stores/epics/open-epic/runtime/worker/capture-body-progress";
 
 import {
   defaultTestEpicSessionEnvironment,
@@ -1047,6 +1048,7 @@ interface BodyCarryAdmissionGateRule {
   readonly point: "request" | "reply";
   readonly admission: "prepare" | "commit" | "cancel" | undefined;
   readonly docGuidFilter: string | undefined;
+  readonly matches?: (request: BodyCarryAdmissionRequest) => boolean;
 }
 
 function isBodyCarryAdmissionRecord(
@@ -1132,10 +1134,7 @@ function createBodyCarryAdmissionGateSequence(
     (event: BridgeMessageEventLike) => void,
     (event: BridgeMessageEventLike) => void
   >();
-  function findNextSlot(request: {
-    readonly admission: "prepare" | "commit" | "cancel" | undefined;
-    readonly docGuid: string;
-  }): number | null {
+  function findNextSlot(request: BodyCarryAdmissionRequest): number | null {
     for (let index = 0; index < rules.length; index += 1) {
       const rule = rules.at(index);
       const slot = slots.at(index);
@@ -1145,7 +1144,8 @@ function createBodyCarryAdmissionGateSequence(
         !slot.matched &&
         rule.admission === request.admission &&
         (rule.docGuidFilter === undefined ||
-          rule.docGuidFilter === request.docGuid)
+          rule.docGuidFilter === request.docGuid) &&
+        (rule.matches === undefined || rule.matches(request))
       ) {
         slot.matched = true;
         return index;
@@ -1487,6 +1487,108 @@ function gateNextOrdinaryBodyUpdateCall(
     response: response.promise,
     hasHeldRequest: () => requestHeld,
     hasObservedResponse: () => responseObserved,
+  };
+}
+
+interface OrdinaryBodyUpdateCallGateSequence {
+  held(index: number): Promise<HeldOrdinaryBodyUpdateCall>;
+  response(
+    index: number,
+  ): Promise<Awaited<OrdinaryBodyUpdateCallGate["response"]>>;
+}
+
+function gateNextOrdinaryBodyUpdateCalls(
+  worker: RuntimeWorkerLike,
+  count: number,
+): OrdinaryBodyUpdateCallGateSequence {
+  const heldSlots = Array.from({ length: count }, () =>
+    Promise.withResolvers<HeldOrdinaryBodyUpdateCall>(),
+  );
+  const responseSlots = Array.from({ length: count }, () =>
+    Promise.withResolvers<Awaited<OrdinaryBodyUpdateCallGate["response"]>>(),
+  );
+  const callsById = new Map<number, number>();
+  const listenerWrappers = new Map<
+    (event: BridgeMessageEventLike) => void,
+    (event: BridgeMessageEventLike) => void
+  >();
+  const originalPostMessage = worker.postMessage.bind(worker);
+  const originalAddEventListener = worker.addEventListener.bind(worker);
+  const originalRemoveEventListener = worker.removeEventListener.bind(worker);
+  let nextSlot = 0;
+
+  worker.postMessage = (message, transfer) => {
+    if (
+      nextSlot < count &&
+      isMainToWorkerFrame(message) &&
+      message.frame === "call" &&
+      message.call.kind === "body/update" &&
+      message.call.request.completion === undefined
+    ) {
+      const index = nextSlot;
+      nextSlot += 1;
+      callsById.set(message.callId, index);
+      heldSlots[index]?.resolve({
+        request: message.call.request,
+        release: () => originalPostMessage(message, transfer),
+      });
+      return;
+    }
+    originalPostMessage(message, transfer);
+  };
+  worker.addEventListener = (type, listener) => {
+    const wrapped = (event: BridgeMessageEventLike): void => {
+      const frame = event.data;
+      if (isWorkerToMainFrame(frame) && frame.frame === "result") {
+        const index = callsById.get(frame.callId);
+        if (index !== undefined) {
+          callsById.delete(frame.callId);
+          const response = responseSlots[index];
+          assertTestFixture(response, "expected a body update response slot");
+          if (frame.result.outcome !== "ok") {
+            response.reject(
+              new Error("ordinary body/update failed: " + frame.result.outcome),
+            );
+            return;
+          }
+          const value = CALL_RESPONSE_PARSERS["body/update"](
+            frame.result.value,
+          );
+          assertTestFixture(value, "expected an ordinary body/update result");
+          let delivered = false;
+          response.resolve({
+            value,
+            deliver: () => {
+              if (delivered) return;
+              delivered = true;
+              listener(event);
+            },
+          });
+          return;
+        }
+      }
+      listener(event);
+    };
+    listenerWrappers.set(listener, wrapped);
+    originalAddEventListener(type, wrapped);
+  };
+  worker.removeEventListener = (type, listener) => {
+    const wrapped = listenerWrappers.get(listener);
+    if (wrapped === undefined) return;
+    listenerWrappers.delete(listener);
+    originalRemoveEventListener(type, wrapped);
+  };
+  return {
+    held: (index) => {
+      const slot = heldSlots.at(index);
+      assertTestFixture(slot, "unknown body update gate slot");
+      return slot.promise;
+    },
+    response: (index) => {
+      const slot = responseSlots.at(index);
+      assertTestFixture(slot, "unknown body update response slot");
+      return slot.promise;
+    },
   };
 }
 
@@ -13537,6 +13639,640 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       "Detached Hold Title",
     );
   });
+  it("retires two exact authored cuts from a same-GUID pool return seed", async () => {
+    const EPIC_ID = "epic-two-cut-same-guid-return-receipt";
+    const TAB_ID = "tab-two-cut-same-guid-return-receipt";
+    const ARTIFACT_ID = "spec-two-cut-same-guid-return-receipt";
+    const SOURCE_EPOCH = "two-cut-source-epoch";
+    const SOURCE_GUID = "two-cut-source-guid";
+    const POOL_EPOCH = "two-cut-pool-epoch";
+    const POOL_GUID = "two-cut-pool-guid";
+    const P1 = "first authored word";
+    const P2 = "second authored word";
+    const returnMatcher: {
+      docGuid: string | null;
+      priorAttachment: string | null;
+      binding: string | null;
+      generation: number | null;
+    } = {
+      docGuid: null,
+      priorAttachment: null,
+      binding: null,
+      generation: null,
+    };
+
+    async function createSource() {
+      const updateGateRef: {
+        current: OrdinaryBodyUpdateCallGateSequence | null;
+      } = { current: null };
+      const sourceCutsCoveredGateRef: {
+        current: BodyCutsCoveredGate | null;
+      } = { current: null };
+      const rig = await openDirtyComputerBodyRig({
+        epicId: EPIC_ID,
+        tabId: TAB_ID,
+        artifactId: ARTIFACT_ID,
+        sourceEpoch: SOURCE_EPOCH,
+        sourceGuid: SOURCE_GUID,
+        sourceClientId: 961,
+        sourceEdit: null,
+        wrapSourceWorker: (worker) => {
+          const cutsCoveredGate = createBodyCutsCoveredGate(
+            worker,
+            ARTIFACT_ID,
+          );
+          sourceCutsCoveredGateRef.current = cutsCoveredGate;
+          updateGateRef.current = gateNextOrdinaryBodyUpdateCalls(
+            cutsCoveredGate.worker,
+            2,
+          );
+          return cutsCoveredGate.worker;
+        },
+      });
+      const sourceWorker = rig.spy.workers.at(0);
+      assertTestFixture(sourceWorker, "expected the source runtime worker");
+      const updateGate = updateGateRef.current;
+      assertTestFixture(updateGate, "expected the source update gates");
+      const sourceCutsCoveredGate = sourceCutsCoveredGateRef.current;
+      assertTestFixture(
+        sourceCutsCoveredGate,
+        "expected the parked source cut-retirement gate",
+      );
+      const readOwedCuts = (artifactId: string) => {
+        const read = rig.sourceHandle.readOwedBodyCuts;
+        assertTestFixture(read, "expected owed body cut reader");
+        return read.call(rig.sourceHandle, artifactId);
+      };
+      const initialSourceFragment = rig.sourceHandle.store
+        .getState()
+        .getArtifactFragment(ARTIFACT_ID);
+      assertTestFixture(
+        initialSourceFragment,
+        "expected the initial source body",
+      );
+      const initialSourceDoc = initialSourceFragment.doc;
+      assertTestFixture(initialSourceDoc, "expected the initial source Y.Doc");
+      deliverArtifactDocWithCoverage(rig.sourceLane, SOURCE_EPOCH, {
+        docGuid: SOURCE_GUID,
+        doc: initialSourceDoc,
+        seedCoverage: snapshotCoverage(SOURCE_GUID, initialSourceDoc),
+      });
+      await act(async () => {
+        await sourceWorker.flush();
+      });
+      await waitFor(() =>
+        expect(
+          rig.sourceHandle.store
+            .getState()
+            .getArtifactBodyAvailability(ARTIFACT_ID),
+        ).toBe("ready"),
+      );
+      const sourceFragment = rig.sourceHandle.store
+        .getState()
+        .getArtifactFragment(ARTIFACT_ID);
+      assertTestFixture(sourceFragment, "expected the source editor body");
+      const sourceDoc = sourceFragment.doc;
+      assertTestFixture(sourceDoc, "expected the source editor Y.Doc");
+      const sourceBase = Y.encodeStateAsUpdate(sourceDoc);
+      const authorityPeer = new Y.Doc();
+      Y.applyUpdate(authorityPeer, sourceBase);
+      onTestFinished(() => authorityPeer.destroy());
+
+      const owedEvents = new Set<string>();
+      const coveredEvents = new Map<string, number>();
+      const unobserve = rig.sourceHandle.observeBodyCuts?.((event) => {
+        if (event.kind === "owed") owedEvents.add(event.cut.cutId);
+        if (event.kind === "covered") {
+          coveredEvents.set(
+            event.cut.cutId,
+            (coveredEvents.get(event.cut.cutId) ?? 0) + 1,
+          );
+        }
+      });
+      assertTestFixture(unobserve, "expected the source cut observer");
+      onTestFinished(unobserve);
+
+      async function recordEdit(
+        index: number,
+        text: string,
+        expectedTexts: readonly string[],
+      ) {
+        const editFragment = rig.sourceHandle.store
+          .getState()
+          .getArtifactFragment(ARTIFACT_ID);
+        assertTestFixture(editFragment, "expected source editor body for edit");
+        const editWorker = rig.spy.workers.at(0);
+        assertTestFixture(editWorker, "expected source worker for edit");
+        const editGate = updateGateRef.current;
+        assertTestFixture(editGate, "expected source update gate for edit");
+        appendArtifactParagraph(editFragment, text);
+        const held = await editGate.held(index);
+        expect(held.request.docKey).toBe(ARTIFACT_ID);
+        expect(held.request.docGuid).toBe(SOURCE_GUID);
+        held.release();
+        await editWorker.flush();
+        const response = await editGate.response(index);
+        expect(response.value.admission).toMatchObject({
+          kind: "worker-owned",
+        });
+        await act(async () => {
+          response.deliver();
+          await editWorker.flush();
+        });
+
+        const cuts = readOwedCuts(ARTIFACT_ID);
+        expect(cuts).toHaveLength(expectedTexts.length - 1);
+        const cut = cuts.at(-1);
+        assertTestFixture(cut, "expected the newest exact authored cut");
+        expect(cut.sequence).toBe(held.request.localSequence);
+        expect(cut.state()).toBe("worker-owned");
+        expect(owedEvents.has(cut.cutId)).toBe(true);
+
+        const capture = cut.capture();
+        assertTestFixture(capture, "expected captured authored cut bytes");
+        expect(capture.sourceDocGuid).toBe(SOURCE_GUID);
+        expect(capture.includedLocalSequence).toBe(cut.sequence);
+        const reconstructed = new Y.Doc();
+        Y.applyUpdate(reconstructed, capture.baseUpdate);
+        Y.applyUpdate(reconstructed, capture.localUpdate);
+        expect(
+          artifactParagraphTexts(
+            reconstructed.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
+          ),
+        ).toEqual(expectedTexts);
+        reconstructed.destroy();
+        return cut;
+      }
+
+      const firstCut = await recordEdit(0, P1, ["published words", P1]);
+      await waitFor(() => expect(rig.sourceLane.updates).toHaveLength(1));
+      const firstSourceWrite = rig.sourceLane.updates.at(0);
+      assertTestFixture(
+        firstSourceWrite,
+        "expected the first source host write",
+      );
+      Y.applyUpdate(authorityPeer, firstSourceWrite.update);
+      expect(
+        artifactParagraphTexts(
+          authorityPeer.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
+        ),
+      ).toEqual(["published words", P1]);
+      await act(async () => {
+        deliverArtifactDocAck(
+          rig.sourceLane,
+          SOURCE_EPOCH,
+          SOURCE_GUID,
+          encodeDocStateVectorBase64(authorityPeer),
+        );
+        await sourceWorker.flush();
+      });
+      const firstSourceCoverage = await sourceCutsCoveredGate.waitUntilHeld();
+      expect(firstSourceCoverage.event.docKey).toBe(ARTIFACT_ID);
+      expect(firstSourceCoverage.event.sequences).toContain(firstCut.sequence);
+      expect(firstCut.state()).toBe("worker-owned");
+      expect(coveredEvents.has(firstCut.cutId)).toBe(false);
+      expect(readOwedCuts(ARTIFACT_ID).map((cut) => cut.cutId)).toEqual([
+        firstCut.cutId,
+      ]);
+
+      const secondCut = await recordEdit(1, P2, ["published words", P1, P2]);
+      await waitFor(() => expect(rig.sourceLane.updates).toHaveLength(2));
+      expect(firstCut).not.toBe(secondCut);
+      expect(firstCut.cutId).not.toBe(secondCut.cutId);
+      expect(secondCut.sequence).toBeGreaterThan(firstCut.sequence);
+      expect(secondCut.binding).toBe(firstCut.binding);
+      expect(secondCut.attachment).toBe(firstCut.attachment);
+      expect(rig.sourceLane.updates.length).toBeGreaterThan(0);
+      onTestFinished(async () => {
+        sourceCutsCoveredGate.release();
+        await sourceWorker.flush();
+      });
+      return {
+        rig,
+        sourceWorker,
+        sourceCutsCoveredGate,
+        readOwedCuts,
+        authorityPeer,
+        coveredEvents,
+        firstCut,
+        secondCut,
+      };
+    }
+
+    const source = await createSource();
+
+    async function placeFirstPoolCarry() {
+      const { rig, sourceWorker, readOwedCuts, authorityPeer, coveredEvents } =
+        source;
+      const carryGatePromise = gateNextRuntimeWorkerBodyCarryAdmissionSequence(
+        rig.spy,
+        [
+          {
+            point: "reply",
+            admission: "commit",
+            docGuidFilter: POOL_GUID,
+          },
+          {
+            point: "reply",
+            admission: undefined,
+            docGuidFilter: POOL_GUID,
+            matches: (request) => {
+              const actualTarget = request.target;
+              return (
+                returnMatcher.docGuid !== null &&
+                returnMatcher.priorAttachment !== null &&
+                returnMatcher.binding !== null &&
+                returnMatcher.generation !== null &&
+                request.admission === undefined &&
+                request.attemptId === undefined &&
+                request.binding === returnMatcher.binding &&
+                request.update === null &&
+                request.generation > returnMatcher.generation &&
+                request.docGuid === returnMatcher.docGuid &&
+                isBodyCarryAdmissionRecord(actualTarget) &&
+                actualTarget.docGuid === returnMatcher.docGuid &&
+                actualTarget.attachment !== returnMatcher.priorAttachment
+              );
+            },
+          },
+        ],
+      );
+      const pool = await openPoolCarrySuccessor(rig, POOL_EPOCH);
+      const carryGate = await carryGatePromise;
+      const firstLane = pool.firstLane;
+      assertHeldBodyAtTakeover(rig);
+      deliverArtifactDocWithCoverage(firstLane, POOL_EPOCH, {
+        docGuid: POOL_GUID,
+        doc: authorityPeer,
+        seedCoverage: snapshotCoverage(SOURCE_GUID, authorityPeer),
+      });
+      await pool.worker.flush();
+      await waitFor(() =>
+        expect(
+          pool.handle.store.getState().getArtifactBodyAvailability(ARTIFACT_ID),
+        ).toBe("ready"),
+      );
+      const readPoolTarget = pool.handle.getBodyTarget;
+      assertTestFixture(readPoolTarget, "expected pool target reader");
+      const getPoolTarget = () => readPoolTarget.call(pool.handle, ARTIFACT_ID);
+      const readPoolBinding = pool.handle.getBodyWriteBinding;
+      assertTestFixture(readPoolBinding, "expected pool binding reader");
+      const getPoolBinding = () => readPoolBinding.call(pool.handle);
+      const firstTarget = getPoolTarget();
+      assertTestFixture(firstTarget, "expected the first exact pool target");
+      const firstAttempt = new AbortController();
+      const secondAttempt = new AbortController();
+      onTestFinished(() => {
+        firstAttempt.abort();
+        secondAttempt.abort();
+      });
+      const authoredCuts = [source.firstCut, source.secondCut] as const;
+      const retireCoveredCuts = (
+        cuts: readonly (typeof authoredCuts)[number][],
+      ) => {
+        for (const cut of cuts) cut.retire();
+      };
+      const getOrigin = (cut: (typeof authoredCuts)[number]) =>
+        authoredCuts.includes(cut) ? rig.sourceHandle : undefined;
+      const firstBinding = getPoolBinding();
+      const firstCapture = await captureBodyProgress({
+        artifactId: ARTIFACT_ID,
+        binding: firstBinding,
+        target: firstTarget,
+        cuts: authoredCuts,
+        signal: firstAttempt.signal,
+        onCovered: retireCoveredCuts,
+        getOrigin,
+        retainedSources: rig.registry.bodyCarrySources(EPIC_ID),
+        retireCoveredSource: (origin) => {
+          rig.registry.retireCoveredBodyCarrySource(origin, pool.handle);
+        },
+      });
+      if (firstCapture.kind !== "captured") {
+        throw new Error("expected exact first-target source captures");
+      }
+      expect(firstCapture.placements).toHaveLength(2);
+      expect(
+        firstCapture.placements.map(
+          (placement) => placement.source.includedLocalSequence,
+        ),
+      ).toEqual([source.firstCut.sequence, source.secondCut.sequence]);
+      expect(
+        firstCapture.placements.map((placement) => {
+          const captured = new Y.Doc();
+          Y.applyUpdate(captured, placement.source.baseUpdate);
+          Y.applyUpdate(captured, placement.source.localUpdate);
+          const texts = artifactParagraphTexts(
+            captured.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
+          );
+          captured.destroy();
+          return texts;
+        }),
+      ).toEqual([
+        ["published words", P1],
+        ["published words", P1, P2],
+      ]);
+      const firstGeneration =
+        pool.handle.store.getState().artifactRooms.bodyGenerationByArtifactId?.[
+          ARTIFACT_ID
+        ];
+      assertTestFixture(
+        firstGeneration,
+        "expected the first pool body generation",
+      );
+      returnMatcher.docGuid = firstTarget.docGuid;
+      returnMatcher.priorAttachment = firstTarget.attachment;
+      returnMatcher.binding = firstBinding;
+      returnMatcher.generation = firstGeneration;
+      const heldContext = {
+        getHeldBody: () => rig.registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID),
+        adoptHeldBody: (
+          held: Parameters<typeof rig.registry.releaseHeldArtifactBody>[0],
+          publish: () => void,
+        ) => rig.registry.releaseHeldArtifactBody(held, pool.handle, publish),
+        readCarrySources: () =>
+          rig.registry
+            .bodyCarrySources(EPIC_ID)
+            .filter(
+              (origin) =>
+                origin.epicId === EPIC_ID &&
+                origin.userId === pool.handle.userId,
+            ),
+        retireCoveredSource: (origin: OpenEpicStoreHandle) => {
+          rig.registry.retireCoveredBodyCarrySource(origin, pool.handle);
+        },
+      };
+      const firstDestination = pool.handle.bodyProgressDestination?.(
+        ARTIFACT_ID,
+        heldContext,
+      );
+      assertTestFixture(
+        firstDestination,
+        "expected the first real pool progress destination",
+      );
+      const releaseFirstDemand = firstDestination.acquire();
+      onTestFinished(releaseFirstDemand);
+      const firstFacts = firstDestination.read();
+      assertTestFixture(firstFacts.demand, "expected the first pool demand");
+      expect(firstFacts.proof).toEqual(firstTarget);
+      const heldBody = rig.registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID);
+      assertTestFixture(heldBody, "expected the exact source hold");
+      const firstAdoption = {
+        signal: firstAttempt.signal,
+        ownsCut: () => {
+          const currentTarget = getPoolTarget();
+          return (
+            !firstAttempt.signal.aborted &&
+            heldBody.ownsBinding() &&
+            rig.registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID) === heldBody &&
+            getPoolBinding() === firstBinding &&
+            currentTarget?.attachment === firstTarget.attachment &&
+            currentTarget.docGuid === firstTarget.docGuid
+          );
+        },
+        adopt: (publish: () => void) =>
+          rig.registry.releaseHeldArtifactBody(heldBody, pool.handle, publish),
+      };
+      const firstPlacements = firstCapture.placements.map((placement) => ({
+        ...placement,
+        isCurrent: () => {
+          const currentTarget = getPoolTarget();
+          return (
+            !firstAttempt.signal.aborted &&
+            getPoolBinding() === firstBinding &&
+            currentTarget?.attachment === firstTarget.attachment &&
+            currentTarget.docGuid === firstTarget.docGuid
+          );
+        },
+      }));
+      onTestFinished(async () => {
+        if (carryGate.heldEvidence(1) !== null) carryGate.release(1);
+        if (carryGate.heldEvidence(0) !== null) carryGate.release(0);
+        await Promise.all([pool.worker.flush(), sourceWorker.flush()]);
+      });
+      const adoptedFirst = await pool.handle.placeHeldBodyCarry?.(
+        ARTIFACT_ID,
+        {
+          generation: firstGeneration,
+          docGuid: POOL_GUID,
+          update: Y.encodeStateAsUpdate(authorityPeer),
+          receipt: undefined,
+        },
+        firstPlacements,
+        firstAdoption,
+      );
+      expect(adoptedFirst).toBe(true);
+      await pool.worker.flush();
+      await waitFor(() => expect(firstLane.updates).toHaveLength(1));
+
+      const firstWrite = firstLane.updates.at(0);
+      assertTestFixture(firstWrite, "expected the first target's P2 write");
+      expect(firstWrite.docGuid).toBe(POOL_GUID);
+      Y.applyUpdate(authorityPeer, firstWrite.update);
+      const authorityTexts = () =>
+        artifactParagraphTexts(
+          authorityPeer.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
+        );
+      expect(authorityTexts()).toEqual(["published words", P1, P2]);
+      expect(authorityTexts().filter((text) => text === P1)).toHaveLength(1);
+      expect(authorityTexts().filter((text) => text === P2)).toHaveLength(1);
+
+      await act(async () => {
+        deliverArtifactDocAck(
+          firstLane,
+          POOL_EPOCH,
+          POOL_GUID,
+          encodeDocStateVectorBase64(authorityPeer),
+        );
+        await pool.worker.flush();
+      });
+      const firstReceipt = await carryGate.waitUntilHeld(0);
+      expect(firstReceipt.admission).toBe("commit");
+      expect(firstReceipt.target).toEqual(firstTarget);
+      expect(firstReceipt.binding).toBe(getPoolBinding());
+      expect(firstReceipt.attemptId).toEqual(expect.any(String));
+      expect(firstReceipt.reply?.covered).toBe(true);
+      expect(coveredEvents.has(source.firstCut.cutId)).toBe(false);
+      expect(coveredEvents.has(source.secondCut.cutId)).toBe(false);
+      expect(readOwedCuts(ARTIFACT_ID).map((cut) => cut.cutId)).toEqual([
+        source.firstCut.cutId,
+        source.secondCut.cutId,
+      ]);
+      expect(rig.registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).toBeNull();
+      return {
+        ...source,
+        pool,
+        carryGate,
+        firstLane,
+        firstTarget,
+        firstGeneration,
+        firstAttempt,
+        secondAttempt,
+        authoredCuts,
+        retireCoveredCuts,
+        getOrigin,
+        heldContext,
+        releaseFirstDemand,
+        authorityTexts,
+      };
+    }
+
+    const first = await placeFirstPoolCarry();
+
+    async function receiveReturnSeed() {
+      const { pool, firstLane, firstTarget } = first;
+      const authorityReturnBytes = Y.encodeStateAsUpdate(first.authorityPeer);
+      reportBodyMoved(firstLane, POOL_EPOCH);
+      await waitFor(() => expect(pool.session.bodyLanes).toHaveLength(2));
+      const secondLane = pool.session.bodyLanes.at(1);
+      assertTestFixture(secondLane, "expected the second pool attachment");
+      deliverArtifactDoc(
+        secondLane,
+        POOL_EPOCH,
+        POOL_GUID,
+        first.authorityPeer,
+      );
+      await pool.worker.flush();
+      await waitFor(() => {
+        const state = pool.handle.store.getState();
+        expect(
+          state.artifactRooms.bodyGenerationByArtifactId?.[ARTIFACT_ID],
+        ).toBeGreaterThan(first.firstGeneration);
+        expect(state.getArtifactBodyAvailability(ARTIFACT_ID)).toBe("ready");
+      });
+      expect(Array.from(Y.encodeStateAsUpdate(first.authorityPeer))).toEqual(
+        Array.from(authorityReturnBytes),
+      );
+      const readPoolTarget = pool.handle.getBodyTarget;
+      assertTestFixture(readPoolTarget, "expected return target reader");
+      const secondTarget = readPoolTarget.call(pool.handle, ARTIFACT_ID);
+      assertTestFixture(secondTarget, "expected the second exact pool target");
+      expect(secondTarget.docGuid).toBe(firstTarget.docGuid);
+      expect(secondTarget.attachment).not.toBe(firstTarget.attachment);
+      expect(
+        first.rig.registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID),
+      ).toBeNull();
+      const secondGeneration =
+        pool.handle.store.getState().artifactRooms.bodyGenerationByArtifactId?.[
+          ARTIFACT_ID
+        ];
+      assertTestFixture(
+        secondGeneration,
+        "expected the return body generation",
+      );
+      const secondBinding = pool.handle.getBodyWriteBinding?.();
+      assertTestFixture(secondBinding, "expected the second pool binding");
+      const secondDestination = pool.handle.bodyProgressDestination?.(
+        ARTIFACT_ID,
+        first.heldContext,
+      );
+      assertTestFixture(
+        secondDestination,
+        "expected a fresh same-handle body progress destination",
+      );
+      const releaseSecondDemand = secondDestination.acquire();
+      onTestFinished(releaseSecondDemand);
+      const secondFacts = secondDestination.read();
+      assertTestFixture(secondFacts.demand, "expected the second pool demand");
+      expect(secondFacts.proof).toEqual(secondTarget);
+      first.releaseFirstDemand();
+      return {
+        ...first,
+        secondLane,
+        secondTarget,
+        secondGeneration,
+        secondBinding,
+      };
+    }
+
+    const second = await receiveReturnSeed();
+
+    async function awaitSecondPoolCarryReceipt() {
+      const { pool, carryGate, secondLane, secondTarget, secondBinding } =
+        second;
+      await pool.worker.flush();
+
+      await waitFor(() => {
+        if (secondLane.updates.length > 0 || carryGate.heldEvidence(1) !== null)
+          return;
+        throw new Error("waiting for second-target placement or receipt");
+      });
+      if (secondLane.updates.length > 0) {
+        expect(secondLane.updates).toHaveLength(1);
+        const secondWrite = secondLane.updates.at(0);
+        assertTestFixture(
+          secondWrite,
+          "expected a baseline duplicate placement",
+        );
+        expect(secondWrite.docGuid).toBe(POOL_GUID);
+        Y.applyUpdate(second.authorityPeer, secondWrite.update);
+        expect(second.authorityTexts()).toEqual(["published words", P1, P2]);
+        expect(
+          second.authorityTexts().filter((text) => text === P1),
+        ).toHaveLength(1);
+        expect(
+          second.authorityTexts().filter((text) => text === P2),
+        ).toHaveLength(1);
+        await act(async () => {
+          deliverArtifactDocAck(
+            secondLane,
+            POOL_EPOCH,
+            POOL_GUID,
+            encodeDocStateVectorBase64(second.authorityPeer),
+          );
+          await pool.worker.flush();
+        });
+      }
+      expect(secondLane.updates).toHaveLength(0);
+      const secondReceipt = await carryGate.waitUntilHeld(1);
+      expect(secondReceipt.admission).toBeUndefined();
+      expect(secondReceipt.docGuid).toBe(POOL_GUID);
+      expect(secondReceipt.generation).toBe(second.secondGeneration);
+      expect(secondReceipt.update).toBeNull();
+      expect(secondReceipt.target).toEqual(secondTarget);
+      expect(secondReceipt.binding).toBe(secondBinding);
+      expect(secondReceipt.attemptId).toBeUndefined();
+      expect(secondReceipt.reply?.covered).toBe(true);
+      expect(second.readOwedCuts(ARTIFACT_ID).map((cut) => cut.cutId)).toEqual([
+        second.firstCut.cutId,
+        second.secondCut.cutId,
+      ]);
+      expect(second.coveredEvents.has(second.firstCut.cutId)).toBe(false);
+      expect(second.coveredEvents.has(second.secondCut.cutId)).toBe(false);
+
+      try {
+        carryGate.release(1);
+        await pool.worker.flush();
+        await pool.worker.flush();
+        await waitFor(() => {
+          expect(second.readOwedCuts(ARTIFACT_ID)).toEqual([]);
+          expect(second.coveredEvents.get(second.firstCut.cutId)).toBe(1);
+          expect(second.coveredEvents.get(second.secondCut.cutId)).toBe(1);
+        });
+        expect(
+          second.rig.registry
+            .bodyCarrySources(EPIC_ID)
+            .includes(second.rig.sourceHandle),
+        ).toBe(false);
+        expect(second.rig.registry.retainedCountForTests(EPIC_ID)).toBe(0);
+        expect(secondLane.updates).toHaveLength(0);
+
+        carryGate.release(0);
+        await pool.worker.flush();
+        expect(second.coveredEvents.get(second.firstCut.cutId)).toBe(1);
+        expect(second.coveredEvents.get(second.secondCut.cutId)).toBe(1);
+        expect(secondLane.updates).toHaveLength(0);
+      } finally {
+        if (carryGate.heldEvidence(1) !== null) carryGate.release(1);
+        if (carryGate.heldEvidence(0) !== null) carryGate.release(0);
+        second.sourceCutsCoveredGate.release();
+        await Promise.all([pool.worker.flush(), second.sourceWorker.flush()]);
+      }
+    }
+
+    await awaitSecondPoolCarryReceipt();
+  });
+
   it("keeps a worker-only origin through the managed-to-legacy hand-back", async () => {
     const EPIC_ID = "epic-mixed-origin-managed-legacy-handback";
     const TAB_ID = "tab-mixed-origin-managed-legacy-handback";
