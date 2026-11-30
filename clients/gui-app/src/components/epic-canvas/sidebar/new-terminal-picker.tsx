@@ -34,7 +34,7 @@ import {
   usePanelHeaderMenuStore,
 } from "@/stores/epics/panel-header-menu-store";
 import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/host-switcher-portal";
-import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { dismissNewTerminalSandboxStage } from "@/lib/sandboxes/staged-sandbox-close";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 
 interface NewTerminalPickerProps {
@@ -76,7 +76,7 @@ export function NewTerminalPicker(props: NewTerminalPickerProps) {
       // `PopoverContent` mounts `NewTerminalPickerBody` only while open, so
       // the explicit-row reset and double-launch latch that used to be reset
       // here now start fresh with the body itself.
-      if (!open) useStagedSandboxStore.getState().close(surfaceKey, null);
+      if (!open) dismissNewTerminalSandboxStage(surfaceKey);
       setIsOpen(open);
     },
     [setIsOpen, surfaceKey],

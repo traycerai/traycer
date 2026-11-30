@@ -32,6 +32,16 @@ export function closeNewConversationSandboxStage(
   }
 }
 
+/** A dismissed terminal picker withdraws its launch request, even after pinning. */
+export function dismissNewTerminalSandboxStage(surfaceKey: string): void {
+  const store = useStagedSandboxStore.getState();
+  if (readStagedSandbox(surfaceKey)?.phase === "handoff") {
+    store.clear(surfaceKey);
+    return;
+  }
+  store.close(surfaceKey, null);
+}
+
 export interface LandingDraftSandboxMove {
   readonly current: () => boolean;
   readonly finish: (moved: boolean) => void;

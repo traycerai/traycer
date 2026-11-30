@@ -15,7 +15,7 @@ import {
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTabSurfaceKey } from "@/hooks/host/use-surface-host-pin";
-import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { dismissNewTerminalSandboxStage } from "@/lib/sandboxes/staged-sandbox-close";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 
 interface MobileNewTerminalDialogProps {
@@ -81,7 +81,7 @@ export function MobileNewTerminalDialog(props: MobileNewTerminalDialogProps) {
   const coarsePointer = useCoarsePointer();
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
-      if (!nextOpen) useStagedSandboxStore.getState().close(surfaceKey, null);
+      if (!nextOpen) dismissNewTerminalSandboxStage(surfaceKey);
       onOpenChange(nextOpen);
     },
     [onOpenChange, surfaceKey],

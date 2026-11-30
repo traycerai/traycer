@@ -123,6 +123,7 @@ const SANDBOX_BINDINGS = {
   isError: false,
   isFetching: false,
 };
+let sandboxDirectoryReady = true;
 vi.mock("@/hooks/worktree/use-worktree-list-bindings-for-epic-query", () => ({
   useWorktreeListBindingsForEpic: () => bindingsQuery.current,
   useWorktreeListBindingsForEpicForClient: () => bindingsQuery.current,
@@ -132,7 +133,12 @@ vi.mock("@/hooks/worktree/use-worktree-list-bindings-for-epic-query", () => ({
   useTerminalWorkspaceBindingsForClient: (input: {
     readonly client: unknown;
   }) =>
-    input.client === SANDBOX_HOST ? SANDBOX_BINDINGS : bindingsQuery.current,
+    input.client !== SANDBOX_HOST
+      ? bindingsQuery.current
+      : {
+          ...SANDBOX_BINDINGS,
+          data: sandboxDirectoryReady ? SANDBOX_BINDINGS.data : undefined,
+        },
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -312,6 +318,7 @@ describe("<NewTerminalPicker />", () => {
     useSurfaceHostSelectionStore.getState().resetForTests();
     stubLoadedBindings();
     staged.staging = null;
+    sandboxDirectoryReady = true;
     useStagedSandboxStore.setState({ bySurface: {} });
   });
 
@@ -389,6 +396,45 @@ describe("<NewTerminalPicker />", () => {
 
     expect(screen.queryByTestId("new-terminal-picker-popover")).toBeNull();
     expect(dialogClosed).toHaveBeenCalledTimes(1);
+  });
+
+  it("withdraws the terminal handoff on Escape while its directory is still loading", async () => {
+    const tabId = openPicker();
+    const surfaceKey = tabSurfaceKey("new-terminal", tabId);
+    sandboxDirectoryReady = false;
+    const { auth, deps } = stagedSandboxHarness({}, true, Date.now());
+    const stop = vi.spyOn(auth, "runSandboxVerb");
+    const handoff = <NewTerminalStagedHandoff epicId="epic-1" tabId={tabId} />;
+    const { rerender } = renderWithClient(handoff);
+    await act(async () => {
+      const store = useStagedSandboxStore.getState();
+      store.stage(surfaceKey, PERSONAL_NEW);
+      store.report(surfaceKey, { sendTaken: true });
+      await runStagedSandbox(
+        surfaceKey,
+        false,
+        { taskId: null, resume: false },
+        deps,
+      );
+    });
+    expect(readStagedSandbox(surfaceKey)?.phase).toBe("handoff");
+    expect(tabTiles(tabId).filter((tile) => tile.type === "terminal")).toEqual(
+      [],
+    );
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    expect(screen.queryByTestId("new-terminal-picker-popover")).toBeNull();
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    sandboxDirectoryReady = true;
+    rerender(<NewTerminalStagedHandoff epicId="epic-1" tabId={tabId} />);
+    expect(tabTiles(tabId).filter((tile) => tile.type === "terminal")).toEqual(
+      [],
+    );
+    expect(stop).not.toHaveBeenCalled();
+    expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
+      SANDBOX_HOST,
+    );
   });
 
   it("stops a known create on explicit Escape and does not launch it after settings resolve", async () => {
