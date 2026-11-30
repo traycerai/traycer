@@ -940,4 +940,79 @@ describe("a retired draft with no draft id", () => {
       window.localStorage.getItem(retiredComposerCanvasAnnotationsKey(WINDOW)),
     ).toBeNull();
   });
+
+  describe("between a refused annotation write and the retry", () => {
+    const OTHER = { epicId: TASK_A, chatId: "chat-2" };
+
+    function savedRow(address: {
+      epicId: string;
+      chatId: string;
+    }): Record<string, unknown> | undefined {
+      const row = savedRecord().drafts[chatDraftKey(address)];
+      return z.record(z.string(), z.unknown()).optional().parse(row);
+    }
+
+    async function loadWithRefusedAnnotationWrite(): Promise<{
+      mockRestore(): void;
+    }> {
+      asWindow(WINDOW);
+      seedRetired({
+        [CHAT]: { ...rowWithDraftId("sent", null), targetEpicId: TASK_A },
+      });
+      seedRetiredSidecarFor(WINDOW, { [CHAT]: [CANVAS] });
+      const refusal = refuseWrites(
+        (key) => key === composerCanvasAnnotationsKey(WINDOW),
+      );
+      await rehydrate();
+      return refusal;
+    }
+
+    it("keeps its annotation when another chat's edit rewrites the saved drafts between the refused write and the retry", async () => {
+      const refusal = await loadWithRefusedAnnotationWrite();
+      const before = savedRow(ADDRESS_X);
+
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(OTHER, doc("elsewhere"), null);
+
+      expect(savedRow(OTHER)).toBeDefined();
+      const after = savedRow(ADDRESS_X);
+      expect(after?.draftId ?? null).toBeNull();
+      expect(after?.content).toEqual(before?.content);
+      refusal.mockRestore();
+
+      await rehydrate();
+
+      expect(annotationIds(ADDRESS_X)).toEqual(["canvas-ann"]);
+      expect(window.localStorage.getItem(RETIRED_KEY)).toBeNull();
+      expect(
+        window.localStorage.getItem(
+          retiredComposerCanvasAnnotationsKey(WINDOW),
+        ),
+      ).toBeNull();
+    });
+
+    // The cost Main accepted for this PR, pinned so a change to it is a
+    // decision: it is not intended behaviour.
+    it("known cost: loses its annotation when the caret is placed in the draft between a refused annotation write and the retry", async () => {
+      const refusal = await loadWithRefusedAnnotationWrite();
+      expect(savedRow(ADDRESS_X)?.draftId ?? null).toBeNull();
+
+      useComposerDraftStore
+        .getState()
+        .setSelection(ADDRESS_X, { from: 1, to: 1 }, "host-a");
+
+      expect(savedRow(ADDRESS_X)?.draftId).toEqual(expect.any(String));
+      refusal.mockRestore();
+
+      await rehydrate();
+
+      expect(annotationIds(ADDRESS_X)).toEqual([]);
+      expect(
+        window.localStorage.getItem(
+          retiredComposerCanvasAnnotationsKey(WINDOW),
+        ),
+      ).toBeNull();
+    });
+  });
 });

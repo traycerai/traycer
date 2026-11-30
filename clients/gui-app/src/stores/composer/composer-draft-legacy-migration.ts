@@ -153,10 +153,17 @@ function withRetiredComposerDrafts(
  * The same draft: the same non-empty draft id. A row with no id (an older
  * build leaves a sent draft without one until the next edit) is the same
  * draft when the saved row has no id either and holds the same document,
- * which is what the earlier read wrote. Any write of that draft in between
- * makes it a different one, and the retired row and its annotations are
- * dropped: an edit, or, for a row whose id field is absent or in the retired
- * prefixed form, any composer write, which stores the id hydration reads.
+ * which is what the earlier read wrote.
+ *
+ * The cost: during the one-time move, the annotation write is refused right
+ * after the drafts write succeeded; the user then edits that draft, or
+ * places the caret in it while its stored selection is empty, before the
+ * drafts load again (the next launch, or another window opening); on that
+ * retry, that draft's unsent canvas annotations are lost. Either step gives
+ * the saved row another document or an id. Never draft text, never across
+ * tasks. For a row whose id field is absent or in the retired prefixed form,
+ * any composer write in that gap does the same, since it stores the id
+ * hydration reads.
  */
 function placeRetiredRow(
   drafts: Record<string, unknown>,

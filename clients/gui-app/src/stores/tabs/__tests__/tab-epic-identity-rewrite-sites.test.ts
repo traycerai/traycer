@@ -15,8 +15,11 @@ import { describe, expect, it } from "vitest";
  * `resolveTabEpicIdentity`, and the epic-migration intent that would carry a
  * rewrite to a tab already open has no caller. And the guard itself: every
  * other write goes through `guardCanvasMutation`, which refuses a change of a
- * tab's task under a tile `instanceId` the store already holds
- * (`stores/epics/canvas/tile-identity-invariant.ts`, pinned by
+ * tab's task while that tab holds a tile whose `instanceId` the store already
+ * holds: it throws in dev and test, and in production logs an error and drops
+ * the write. A tab with no tiles, or a write that also replaces the tile's
+ * `instanceId`, passes; neither leaves a mounted composer, since tiles mount
+ * by `instanceId` (`stores/epics/canvas/tile-identity-invariant.ts`, pinned by
  * `stores/epics/canvas/__tests__/store-tile-identity-invariant.test.ts`). So
  * these scans together with that invariant cover a direct write that skips
  * `resolveTabEpicIdentity`; neither alone does. A new path is the moment to
