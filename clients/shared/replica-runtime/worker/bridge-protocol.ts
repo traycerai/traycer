@@ -1260,6 +1260,41 @@ export interface ArtifactBodyTakeoverSeed {
   readonly receipt: ArtifactSeedCoverage | undefined;
 }
 
+/** Private renderer/worker evidence. These identities never cross the host wire. */
+export type WriteBinding = string;
+export type AttachmentId = string;
+export type HoldId = string;
+export type CutId = string;
+export type CompletionId = string;
+
+export type BodyTarget = Readonly<{
+  attachment: AttachmentId;
+  docGuid: string;
+  hold: HoldId;
+}>;
+
+export type OwedSource = ArtifactBodyReplaySource & Readonly<{ cutId: CutId }>;
+
+export type CutUse = Readonly<{
+  cutId: CutId;
+  throughLocalSequence: number;
+}>;
+
+export type ReplayCompletion = Readonly<{
+  id: CompletionId;
+  target: BodyTarget;
+  sources: readonly CutUse[];
+  rendererSequences: readonly number[];
+  placement:
+    | Readonly<{ kind: "write" }>
+    | Readonly<{ kind: "equal"; comparedViewSnapshot: Uint8Array }>;
+}>;
+
+export type Admission =
+  | Readonly<{ kind: "refused" }>
+  | Readonly<{ kind: "worker-owned"; dirtyRevision: number }>
+  | Readonly<{ kind: "authority-covered" }>;
+
 export interface ArtifactBodyCarryManifest {
   readonly bodies: readonly {
     readonly artifactId: string;
