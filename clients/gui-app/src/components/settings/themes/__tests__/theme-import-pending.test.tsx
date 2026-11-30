@@ -120,6 +120,12 @@ class HeldBridge implements DesktopPreferenceBridge {
   retireAccount: DesktopPreferenceBridge["retireAccount"] = () =>
     Promise.resolve();
 
+  retireRemovedCredential: DesktopPreferenceBridge["retireRemovedCredential"] =
+    () => Promise.resolve();
+
+  fenceCredentialToken: DesktopPreferenceBridge["fenceCredentialToken"] = () =>
+    Promise.resolve();
+
   onAdmission: DesktopPreferenceBridge["onAdmission"] = () => ({
     dispose: () => undefined,
   });

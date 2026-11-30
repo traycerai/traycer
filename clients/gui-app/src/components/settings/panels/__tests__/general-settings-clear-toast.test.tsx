@@ -62,6 +62,8 @@ function preferenceBridge(
     admission: () => Promise.resolve({ admissionId: 1, accountId: null }),
     loadAccount: () => unusedBridgeCall("loadAccount"),
     retireAccount: () => unusedBridgeCall("retireAccount"),
+    retireRemovedCredential: () => unusedBridgeCall("retireRemovedCredential"),
+    fenceCredentialToken: () => unusedBridgeCall("fenceCredentialToken"),
     onChange: () => ({ dispose: () => undefined }),
     onAdmission: () => ({ dispose: () => undefined }),
   };

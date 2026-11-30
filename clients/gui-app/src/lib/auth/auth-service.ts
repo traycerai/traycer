@@ -58,8 +58,9 @@ import type {
   StoredAuthTokens,
   StoredCredentials,
   StoredCredentialsIdentity,
+  AccountCredentialDeletion,
   AuthRefreshRejection,
-  TokenRotateOutcome,
+  CredentialRemovalNotice,
   TokenRotateResult,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
@@ -196,12 +197,18 @@ import {
   type AuthContextMetadata,
   type AuthProfile,
   type AuthStatus,
+  type EpicShareableTeam,
   type CloudVerdictLoss,
   type TerminalCloudVerdictLoss,
   type SignedOutCause,
 } from "@/stores/auth/auth-store";
 import type { DesktopAuthPresentation } from "@/lib/windows/types";
-import { retireAccountPreferences } from "@/lib/persist/preference-storage";
+import {
+  desktopPreferencesBridged,
+  fenceCredentialToken,
+  retireAccountPreferences,
+  retireRemovedCredentialPreferences,
+} from "@/lib/persist/preference-storage";
 import {
   accountWasNamedRetired,
   releaseRetiredAccountLocally,
@@ -802,6 +809,29 @@ export class AuthService
   private lastRaisedRetirementKey: string | null = null;
   /** Status to restore when a relayed attempt fails over a live session. */
   private presentationReturn: AuthStatus | null = null;
+  /** True once an attempt-failed already restored this window's committed session. */
+  private presentationRestored = false;
+  /**
+   * The sign-in save still in flight, plus the pair it displaced. Sign-out
+   * of that save must not delete a different account the file moved to.
+   */
+  private pendingSignIn: {
+    readonly token: string;
+    readonly accountId: string;
+    readonly displaced: StoredCredentials | null;
+  } | null = null;
+  /**
+   * Last credentials this window read or wrote. A sign-in save displaces
+   * this pair without another `get()`, so a reconcile already waiting on a
+   * read cannot stall the save.
+   */
+  private knownFileCredentials: StoredCredentials | null = null;
+  /** Last committed signed-in projection, for a joiner whose store was cleared. */
+  private committedPresentation: {
+    readonly profile: AuthProfile;
+    readonly contextMetadata: AuthContextMetadata;
+    readonly shareableTeams: ReadonlyArray<EpicShareableTeam>;
+  } | null = null;
   private readonly authStoreUnsubscribe: () => void;
   private lastEmittedStatus: AuthStatus;
   /**
@@ -1348,6 +1378,7 @@ export class AuthService
         this.markStoreUnavailable("start.get", error);
         return;
       }
+      this.noteKnownFile(stored);
       if (this.shouldStopStartFlow(startGeneration)) {
         return;
       }
@@ -1701,9 +1732,11 @@ export class AuthService
       return;
     }
     if (!stillWanted() || this.hasVerifiedSession()) {
-      if (this.isDefinitiveFileOutcome(rotated.outcome)) {
-        this.retireNamed(retiringAccountId, retiringCredentialVersion);
-      }
+      await this.retireStoodDownStoredFile(
+        rotated,
+        retiringAccountId,
+        stored.token,
+      );
       return;
     }
     appLogger.info("[auth] stored-session rotate outcome", {
@@ -1779,7 +1812,6 @@ export class AuthService
     const outcome = rotated.outcome;
     const rejection = rotated.rejection;
     const retiringAccountId = credential.accountId;
-    const retiringCredentialVersion = credential.credentialVersion;
     // This switch is where the CREDENTIAL-scoped / ACCOUNT-scoped line is
     // actually enforced; the line itself is stated at the `AuthStatus`
     // definition in `stores/auth/auth-store.ts`. Read it before moving a case
@@ -1844,39 +1876,16 @@ export class AuthService
         this.setSessionRecoveryTerminallyRejected("account-unavailable");
         this.settleSessionRecovery(outcome);
         return;
+      case "user-mismatch":
+        // The file holds another account. That is a switch: keep A's records.
+        void this.adoptSwitchedAccount(rotated.pair);
+        this.scheduleSessionRecovery(`${trigger}:user-mismatch`);
+        return;
       case "deleted":
       case "tombstoned":
-      case "user-mismatch":
-        // LOCAL-FILE outcomes: a sign-out stands, the file was tombstoned, or
-        // it changed accounts. In each there is no longer an identity ON DISK
-        // to hold a local plane FOR, so the session clears outright.
-        //
-        // Note what is NOT here: `refresh-rejected-account`. A server 403/404
-        // is a verdict about the account, not about the file, and the identity
-        // block is still on disk - so it holds, in the arm above. These three
-        // are the cases where the thing being held for is genuinely absent.
-        //
-        // THE FILE IS DELIBERATELY KEPT on every one of these, and that is not
-        // an unfinished thought.
-        // Clearing the UI session is not the same act as destroying the shared
-        // credentials file, and the next reader will be tempted to "finish" this
-        // arm with a `tokenStore.delete()`. Do not:
-        //
-        //  - The verdict rests on a STATUS CODE ALONE. `fetchUserResponseOnce`
-        //    parses no error body, so a 404 is not a trustworthy "the account
-        //    was deleted" signal - a proxy, a misconfigured base URL, or an
-        //    authn deploy momentarily dropping the route all mint one.
-        //  - The file is MACHINE-SHARED (every window, and the CLI) and its
-        //    destruction is irreversible. A false positive during a deploy blip
-        //    is a mass sign-out across the machine.
-        //  - The asymmetry decides it: holding on a wrong verdict costs noise,
-        //    clearing on a wrong verdict costs the session permanently.
-        //
-        // If clearing is ever wanted, it belongs behind the file lock in the
-        // main-process mutation store and on corroborating evidence - a parsed
-        // `UserNotFoundError` from the refresh spend - not on a status code from
-        // the validate.
-        this.retireNamed(retiringAccountId, retiringCredentialVersion);
+        // Retire only when the file is actually gone. A mocked deleted while
+        // the file still holds the account retires nothing.
+        void this.retireIfCredentialFileGone(retiringAccountId, stored.token);
         this.settleSessionRecovery(outcome);
         return;
       case "lock-busy":
@@ -2148,8 +2157,6 @@ export class AuthService
     if (await this.pendingUndoBlocksAdoption("recovery")) {
       return;
     }
-    const predecessorAccountId = this.knownCredentialAccountId;
-    const predecessorVersion = this.desktopCredentialVersion;
     let stored: StoredCredentials | null;
     try {
       stored = await this.tokenStore.get();
@@ -2164,9 +2171,7 @@ export class AuthService
       return;
     }
     if (stored === null || stored.token.length === 0) {
-      this.adoptMissingCredentialFile(
-        predecessorAccountId,
-        predecessorVersion,
+      await this.acknowledgeMissingCredential(
         this.clearUnclassifiedOnEmptyRecovery(generation),
       );
       this.settleSessionRecovery("no-stored-session");
@@ -2481,9 +2486,6 @@ export class AuthService
     // Invalidate any sign-in finalization that already passed its epoch fence
     // and is now awaiting its token save - the sign-out wins.
     const priorStatus = useAuthStore.getState().status;
-    const retiringAccountId =
-      this.currentProfile?.userId ?? this.knownCredentialAccountId;
-    const retiringCredentialVersion = this.desktopCredentialVersion;
     this.identityGeneration += 1;
     // Stop the proactive refresh timer up front so a timer firing during the
     // delete can't race a `rotate` against the credential removal; the
@@ -2495,45 +2497,14 @@ export class AuthService
     // Tear down any in-flight attempt: abort it and cancel its main-process
     // device poll so no ~10-minute poll leaks.
     this.discardActiveAttempt();
-    // The single file-destroying path in the app (the other is `traycer logout`).
-    // `delete()` rejects if the delete cannot land; a failed sign-out must stay
-    // signed in and surface, never falsely report signed-out.
-    const deleteError = await this.tokenStore.delete().then(
-      () => null,
-      (error: unknown) => error ?? new Error("sign-out delete rejected"),
-    );
-    // dispose() may have landed during the delete await — re-read fresh.
+    const outcome = await this.commitExplicitSignOut(priorStatus);
     if (this.isDisposed()) {
       return false;
     }
-    if (deleteError !== null) {
-      appLogger.warn(
-        "[auth] sign-out could not delete the credentials file; staying signed in",
-        { error: describeLogError(deleteError) },
-      );
-      // Restore what the sign-out stood down, BY THE STATE IT STOOD DOWN
-      // FROM. A verified session had the proactive scheduler; an unverified
-      // one had the stored-session recovery loop (re-armed from the floor -
-      // the settle above reset it) unless authn's verdict was terminal, in
-      // which case nothing was running and nothing may start: starting the
-      // scheduler there would spend the refused refresh credential again at
-      // expiry or on wake, the exact spend `unverified` exists to prevent.
-      if (priorStatus === "unverified") {
-        if (!this.sessionRecoveryTerminallyRejected) {
-          this.scheduleSessionRecovery("sign-out-delete-failed");
-        }
-        return false;
-      }
-      // The session is still live - re-arm the proactive refresh we paused.
-      this.refreshScheduler.start();
+    if (outcome !== "signed-out") {
       return false;
     }
     this.setLastError(null);
-    if (retiringAccountId !== null) {
-      this.retireNamed(retiringAccountId, retiringCredentialVersion);
-    } else {
-      this.applySignedOut("retired", true);
-    }
     // Published chat bytes do not survive leaving the account.
     //
     // The part store is shared across every viewer on the installation, which
@@ -2557,6 +2528,292 @@ export class AuthService
     // finalization's signIn may have re-written the file and notified before
     // delete landed; its adopt must not resurrect signed-in after we cleared).
     this.reconcileGeneration += 1;
+    return true;
+  }
+
+  /**
+   * Explicit sign-out. A pending save of a different account is undone onto
+   * the pair it displaced. Otherwise the file is removed only when it holds
+   * the account being signed out, whatever bearer that file has.
+   */
+  private async commitExplicitSignOut(
+    priorStatus: AuthStatus,
+  ): Promise<"signed-out" | "stayed" | "failed"> {
+    const pending = this.pendingSignIn;
+    if (pending !== null && pending.token === this.currentBearer) {
+      return this.finishPendingSignOut(pending);
+    }
+    return this.deleteSignedOutAccount(priorStatus);
+  }
+
+  private async finishPendingSignOut(pending: {
+    readonly token: string;
+    readonly accountId: string;
+    readonly displaced: StoredCredentials | null;
+  }): Promise<"stayed" | "failed"> {
+    this.pendingSignIn = null;
+    const displaced = pending.displaced;
+    // Same account: the pending bearer is a newer A, and removing A1 must
+    // not delete or fence it. A different account is restored instead.
+    if (displaced === null || displaced.user.id === pending.accountId) {
+      return "stayed";
+    }
+    return this.restoreDisplacedAccount(displaced, pending.token);
+  }
+
+  private async restoreDisplacedAccount(
+    displaced: StoredCredentials,
+    pendingToken: string,
+  ): Promise<"stayed" | "failed"> {
+    try {
+      await this.tokenStore.signIn(
+        { token: displaced.token, refreshToken: displaced.refreshToken },
+        displaced.user,
+      );
+    } catch (error) {
+      appLogger.warn("[auth] could not restore the displaced account", {
+        error: describeLogError(error),
+      });
+      return "failed";
+    }
+    this.noteKnownFile(displaced);
+    fenceCredentialToken(pendingToken);
+    const outcome = await this.validateToken(displaced.token);
+    if (outcome.kind === "valid") {
+      this.applySignedIn(displaced.token, outcome.user, undefined);
+    }
+    return "stayed";
+  }
+
+  private async deleteSignedOutAccount(
+    priorStatus: AuthStatus,
+  ): Promise<"signed-out" | "stayed" | "failed"> {
+    const accountId = this.currentProfile?.userId ?? null;
+    if (accountId === null) return this.deleteUnscopedSignOut(priorStatus);
+    let removed: AccountCredentialDeletion;
+    try {
+      removed = await this.tokenStore.deleteIfAccount(accountId);
+    } catch (error) {
+      this.restoreAfterFailedSignOut(priorStatus, error);
+      return "failed";
+    }
+    if (this.isDisposed()) return "failed";
+    if (removed.kind === "kept") {
+      this.noteKnownFile(removed.credentials);
+      return this.adoptKeptCredentials(removed.credentials);
+    }
+    this.noteKnownFile(null);
+    if (removed.kind === "absent") {
+      this.applySignedOut("unclassified", false);
+      return "signed-out";
+    }
+    await this.completeRemovedCredential(
+      removed.accountId,
+      removed.token,
+      "sign-out",
+    );
+    return "signed-out";
+  }
+
+  private async deleteUnscopedSignOut(
+    priorStatus: AuthStatus,
+  ): Promise<"signed-out" | "failed"> {
+    try {
+      await this.tokenStore.delete();
+    } catch (error) {
+      this.restoreAfterFailedSignOut(priorStatus, error);
+      return "failed";
+    }
+    if (this.isDisposed()) return "failed";
+    this.noteKnownFile(null);
+    this.applySignedOut("retired", true);
+    return "signed-out";
+  }
+
+  private restoreAfterFailedSignOut(
+    priorStatus: AuthStatus,
+    error: unknown,
+  ): void {
+    appLogger.warn(
+      "[auth] sign-out could not delete the credentials file; staying signed in",
+      { error: describeLogError(error) },
+    );
+    if (priorStatus === "unverified") {
+      if (!this.sessionRecoveryTerminallyRejected) {
+        this.scheduleSessionRecovery("sign-out-delete-failed");
+      }
+      return;
+    }
+    this.refreshScheduler.start();
+  }
+
+  private async adoptKeptCredentials(
+    credentials: StoredCredentials,
+  ): Promise<"stayed" | "failed"> {
+    const outcome = await this.validateToken(credentials.token);
+    if (outcome.kind !== "valid") return "failed";
+    this.applySignedIn(credentials.token, outcome.user, undefined);
+    return "stayed";
+  }
+
+  /**
+   * Retire the account a locked removal named. An explicit sign-out always
+   * ends this window. A reconcile ends it only when it still holds the
+   * removed bearer, so a newer sign-in of the same account stays.
+   */
+  private async completeRemovedCredential(
+    accountId: string,
+    token: string,
+    mode: "sign-out" | "reconcile",
+  ): Promise<void> {
+    const state = useAuthStore.getState();
+    const legacyEmail =
+      state.profile?.userId === accountId ? state.profile.email : null;
+    await retireRemovedCredentialPreferences({ accountId, legacyEmail }, token);
+    const bearer = this.currentBearer;
+    const endsHere = mode === "sign-out" || bearer === token || bearer === null;
+    if (!endsHere) return;
+    releaseRetiredAccountLocally(accountId);
+    this.applySignedOut("retired", true);
+  }
+
+  private async acknowledgeMissingCredential(
+    clearUnclassified: boolean,
+  ): Promise<void> {
+    let notice: CredentialRemovalNotice;
+    try {
+      notice = await this.tokenStore.consumeCredentialRemoval();
+    } catch (error) {
+      appLogger.warn("[auth] could not read the credential removal", {
+        error: describeLogError(error),
+      });
+      return;
+    }
+    if (notice.kind === "none") {
+      this.acknowledgeAbsentWithoutNotice(clearUnclassified);
+      return;
+    }
+    if (notice.kind === "undo") {
+      this.applySignedOut("unclassified", false);
+      return;
+    }
+    await this.completeRemovedCredential(
+      notice.accountId,
+      notice.token,
+      "reconcile",
+    );
+  }
+
+  private acknowledgeAbsentWithoutNotice(clearUnclassified: boolean): void {
+    if (desktopPreferencesBridged()) {
+      if (this.currentProfile !== null) return;
+      if (clearUnclassified) this.applySignedOut("unclassified", false);
+      return;
+    }
+    this.adoptMissingCredentialFile(
+      this.knownCredentialAccountId,
+      this.desktopCredentialVersion,
+      clearUnclassified,
+    );
+  }
+
+  private async adoptSwitchedAccount(
+    pair: StoredCredentials | null,
+  ): Promise<void> {
+    if (pair === null || this.isDisposed()) return;
+    const outcome = await this.validateToken(pair.token);
+    if (outcome.kind !== "valid" || this.isDisposed()) return;
+    this.applySignedIn(pair.token, outcome.user, undefined);
+  }
+
+  /**
+   * The rotate already stood down. Retire only a file that is actually gone.
+   * A session established while the rotate was in flight stays.
+   */
+  private async retireStoodDownStoredFile(
+    rotated: TokenRotateResult,
+    accountId: string,
+    token: string,
+  ): Promise<void> {
+    if (rotated.outcome !== "deleted" && rotated.outcome !== "tombstoned") {
+      return;
+    }
+    await this.retireIfCredentialFileGone(accountId, token);
+  }
+
+  /** Retire only when the file is actually gone. A different account is a switch. */
+  private async retireIfCredentialFileGone(
+    accountId: string,
+    token: string,
+  ): Promise<void> {
+    let stored: StoredCredentials | null;
+    try {
+      stored = await this.tokenStore.get();
+    } catch {
+      return;
+    }
+    if (stored === null) {
+      await this.completeRemovedCredential(accountId, token, "sign-out");
+      return;
+    }
+    if (stored.user.id !== accountId) {
+      await this.adoptSwitchedAccount(stored);
+    }
+  }
+
+  private async settleDefinitiveRotate(
+    rotated: TokenRotateResult,
+    accountId: string,
+    token: string,
+  ): Promise<boolean> {
+    if (rotated.outcome === "user-mismatch") {
+      await this.adoptSwitchedAccount(rotated.pair);
+      return true;
+    }
+    if (rotated.outcome === "deleted" || rotated.outcome === "tombstoned") {
+      await this.retireIfCredentialFileGone(accountId, token);
+      return true;
+    }
+    return false;
+  }
+
+  private clearPendingSignIn(token: string): void {
+    if (this.pendingSignIn?.token === token) this.pendingSignIn = null;
+  }
+
+  private rememberPendingSignIn(token: string, accountId: string): void {
+    // The pair already read or written. A fresh get() would join a reconcile
+    // that is still waiting on its own read, and the save would never finish.
+    this.pendingSignIn = {
+      token,
+      accountId,
+      displaced: this.knownFileCredentials,
+    };
+  }
+
+  private noteKnownFile(stored: StoredCredentials | null): void {
+    this.knownFileCredentials =
+      stored === null || stored.token.length === 0 ? null : stored;
+  }
+
+  private restoreCommittedPresentation(): boolean {
+    const committed = this.committedPresentation;
+    if (
+      committed === null ||
+      this.currentBearer === null ||
+      this.currentProfile === null
+    ) {
+      return false;
+    }
+    this.presentationReturn = null;
+    this.presentationRestored = true;
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        committed.profile,
+        committed.contextMetadata,
+        committed.shareableTeams,
+      );
     return true;
   }
 
@@ -2660,6 +2917,10 @@ export class AuthService
   noteDesktopCredentialVersion(version: number): void {
     if (!Number.isInteger(version) || version <= 0) return;
     this.desktopCredentialVersion = version;
+    const pending = this.pendingSignIn;
+    if (pending !== null && pending.token === this.currentBearer) {
+      this.pendingSignIn = null;
+    }
   }
 
   /**
@@ -2685,41 +2946,41 @@ export class AuthService
     }
     if (presentation.kind === "signing-in") {
       const status = useAuthStore.getState().status;
+      this.presentationRestored = false;
       if (status === "signing-in") return;
       this.presentationReturn = status;
       useAuthStore.getState().setSigningIn("device");
       return;
     }
+    this.endRelayedAttempt();
+  }
+
+  private endRelayedAttempt(): void {
     const state = useAuthStore.getState();
     const live =
       state.profile !== null &&
       state.contextMetadata !== null &&
       this.currentBearer !== null;
     if (live && state.status === "signing-in") {
-      const back = this.presentationReturn;
-      this.presentationReturn = null;
-      if (back === "unverified") {
-        useAuthStore
-          .getState()
-          .setUnverifiedSession(state.profile, state.contextMetadata);
-        return;
-      }
-      useAuthStore
-        .getState()
-        .setSignedIn(
-          state.profile,
-          state.contextMetadata,
-          state.shareableTeams,
-        );
+      this.restoreLiveAttempt(
+        state.profile,
+        state.contextMetadata,
+        state.shareableTeams,
+      );
+      return;
+    }
+    if (!live && this.restoreCommittedPresentation()) return;
+    if (live && this.presentationRestored) {
+      // A repeated end already restored the committed session. It must not
+      // settle that session; the display returns to the attempt.
+      this.presentationRestored = false;
+      useAuthStore.getState().setSigningIn("device");
       return;
     }
     if (live) {
       this.presentationReturn = null;
       return;
     }
-    // This window already shows the failed attempt. The snapshot that
-    // projection emits is relayed back here, and applying it again never
-    // settles.
     if (
       state.status === "signed-out" &&
       state.signedOutCause === "attempt-failed"
@@ -2729,6 +2990,23 @@ export class AuthService
     this.presentationReturn = null;
     this.applySignedOut("attempt-failed", false);
     this.scheduleSessionRecovery("interactive-failure");
+  }
+
+  private restoreLiveAttempt(
+    profile: AuthProfile,
+    contextMetadata: AuthContextMetadata,
+    shareableTeams: ReadonlyArray<EpicShareableTeam>,
+  ): void {
+    const back = this.presentationReturn;
+    this.presentationReturn = null;
+    this.presentationRestored = true;
+    if (back === "unverified") {
+      useAuthStore.getState().setUnverifiedSession(profile, contextMetadata);
+      return;
+    }
+    useAuthStore
+      .getState()
+      .setSignedIn(profile, contextMetadata, shareableTeams);
   }
 
   /**
@@ -4440,8 +4718,7 @@ export class AuthService
       this.markStoreUnavailable("reactive.rotate", error);
       return { kind: "rejected" };
     }
-    if (this.isDefinitiveFileOutcome(rotated.outcome)) {
-      this.retireNamed(userId, retiringCredentialVersion);
+    if (await this.settleDefinitiveRotate(rotated, userId, currentToken)) {
       return this.isIdentityCurrent(generation) ? { kind: "rejected" } : null;
     }
     if (!this.isIdentityCurrent(generation)) {
@@ -4564,7 +4841,6 @@ export class AuthService
     },
   ): SameUserRotateResult {
     const userId = credential.accountId;
-    const retiringCredentialVersion = credential.credentialVersion;
     appLogger.info("[auth] live rotate outcome", {
       trigger,
       outcome: rotated.outcome,
@@ -4602,12 +4878,9 @@ export class AuthService
       case "user-mismatch":
       case "deleted":
       case "tombstoned":
-        // The shared file moved to another account or was signed out.
-        // Callers raise the named retirement before this, with the version
-        // captured before the rotate. This arm remains for a caller that
-        // did not, and names the account the rotate was for.
-        this.retireNamed(userId, retiringCredentialVersion);
-        return { status: "signed-out" };
+        // Callers adopt a switch or retire a file that is actually gone
+        // before reaching here. A late call must not retire on its own.
+        return { status: "transient" };
       case "refresh-rejected-account":
       case "refresh-rejected-credential":
         return this.applyLiveRefreshRejection(
@@ -4778,14 +5051,6 @@ export class AuthService
     }
   }
 
-  private isDefinitiveFileOutcome(outcome: TokenRotateOutcome): boolean {
-    return (
-      outcome === "deleted" ||
-      outcome === "tombstoned" ||
-      outcome === "user-mismatch"
-    );
-  }
-
   private hasProjectedSession(): boolean {
     return (
       this.currentBearer !== null ||
@@ -4877,8 +5142,6 @@ export class AuthService
     this.reconcileGeneration += 1;
     const reconcileGen = this.reconcileGeneration;
 
-    const predecessorAccountId = this.knownCredentialAccountId;
-    const predecessorVersion = this.desktopCredentialVersion;
     let stored: StoredCredentials | null;
     try {
       stored = await this.tokenStore.get();
@@ -4890,9 +5153,7 @@ export class AuthService
       return;
     }
     if (stored === null || stored.token.length === 0) {
-      this.adoptMissingCredentialFile(
-        predecessorAccountId,
-        predecessorVersion,
+      await this.acknowledgeMissingCredential(
         this.clearUnclassifiedOnEmptyReconcile(identityGen, reconcileGen),
       );
       return;
@@ -5141,8 +5402,13 @@ export class AuthService
       this.markStoreUnavailable("proactive.rotate", error);
       return;
     }
-    if (this.isDefinitiveFileOutcome(rotated.outcome)) {
-      this.retireNamed(expected.userId, retiringCredentialVersion);
+    if (
+      await this.settleDefinitiveRotate(
+        rotated,
+        expected.userId,
+        expected.bearer,
+      )
+    ) {
       return;
     }
     if (!this.isLiveSessionAuthority(expected)) {
@@ -5237,6 +5503,7 @@ export class AuthService
       // write itself, not just the projection: a supersession landing mid-save
       // otherwise leaves this attempt's credentials on disk where a failed
       // successor's next launch would rehydrate them.
+      this.rememberPendingSignIn(token, outcome.user.user.id);
       const signInError: unknown = await this.tokenStore
         .signIn({ token, refreshToken }, identityFromUser(outcome.user))
         .then(
@@ -5256,6 +5523,7 @@ export class AuthService
           "[auth] dropped sign-in finalization superseded during token save",
           {},
         );
+        this.clearPendingSignIn(token);
         await this.undoSupersededCredentialSave(token);
         return "superseded";
       }
@@ -5270,6 +5538,7 @@ export class AuthService
           "[auth] failed to persist accepted sign-in credentials",
           { error: describeLogError(signInError) },
         );
+        this.clearPendingSignIn(token);
         this.applyFailure(
           isDiskFullSignInError(signInError)
             ? AUTH_ERROR_DISK_FULL
@@ -5279,6 +5548,12 @@ export class AuthService
       }
 
       this.setLastError(null);
+      this.noteKnownFile({
+        token,
+        refreshToken,
+        savedAt: new Date().toISOString(),
+        user: identityFromUser(outcome.user),
+      });
       this.applySignedIn(token, outcome.user, undefined);
       // Terminal success of an interactive device-flow attempt (this method's
       // only caller is `finalizeDeviceResult`). Passive token restores use a
@@ -6080,9 +6355,11 @@ export class AuthService
         externalAbortSignal: undefined,
       });
     }
+    const shareableTeams = projectShareableTeams(user);
+    this.committedPresentation = { profile, contextMetadata, shareableTeams };
     useAuthStore
       .getState()
-      .setSignedIn(profile, contextMetadata, projectShareableTeams(user));
+      .setSignedIn(profile, contextMetadata, shareableTeams);
     // A server-confirmed session clears the terminal-rejection latch: whatever
     // authn refused before, it has just accepted something now, so wake
     // recovery is meaningful again.
@@ -6143,6 +6420,7 @@ export class AuthService
     if (this.disposed) {
       return;
     }
+    this.committedPresentation = null;
     this.setDeviceProgress(null);
     this.setLinkLoginProgress(null);
     this.refreshScheduler.stop();

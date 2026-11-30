@@ -1,7 +1,9 @@
 import { mkdirSync, watch, type FSWatcher } from "node:fs";
 import { basename, dirname } from "node:path";
 import type {
+  AccountCredentialDeletion,
   CredentialsMigrationOutcome,
+  CredentialRemovalNotice,
   StoredAuthTokens,
   StoredCredentials,
   StoredCredentialsIdentity,
@@ -129,6 +131,12 @@ export class FileTokenStore {
   private readonly recoveryGate: Promise<void>;
   // Monotonic emit counter for TokenStoreChange (dedup / WindowsBridge fence).
   private revision = 0;
+  /** Last pair a locked read or write actually served. Not `read()`'s overlay. */
+  private servedIdentity: {
+    readonly accountId: string;
+    readonly token: string;
+  } | null = null;
+  private removalNotice: CredentialRemovalNotice = { kind: "none" };
   private signInStorageLow = false;
   private diskPressureRevision = 0;
   private readonly storagePressureListeners = new Set<(low: boolean) => void>();
@@ -419,6 +427,16 @@ export class FileTokenStore {
       clearTimeout(this.catchUpRetryTimer);
       this.catchUpRetryTimer = null;
     }
+    if (file === null) {
+      this.noteExternalAbsence();
+    } else {
+      this.rememberServed(file);
+      // A file that is present again is not the undo's absence. An explicit
+      // or external removal stays, so a later null read is the same outcome.
+      if (this.removalNotice.kind === "undo") {
+        this.removalNotice = { kind: "none" };
+      }
+    }
     this.revision += 1;
     const change: TokenStoreChange = {
       present: file !== null,
@@ -447,7 +465,11 @@ export class FileTokenStore {
    * the renderer maps that to a UI-only signed-out state and never a write.
    */
   get(): Promise<StoredCredentials | null> {
-    return this.recoveryGate.then(() => this.store.read());
+    return this.recoveryGate.then(async () => {
+      const file = await this.store.read();
+      if (file !== null) this.rememberServed(file);
+      return file;
+    });
   }
 
   getSignInStorageLow(): boolean {
@@ -499,6 +521,7 @@ export class FileTokenStore {
             `credentials sign-in did not apply: ${result.outcome}`,
           );
         }
+        this.rememberServed(credentials);
         return "saved";
       } catch (error) {
         if (!isDiskFullSignInError(error)) throw error;
@@ -544,11 +567,16 @@ export class FileTokenStore {
    */
   delete(): Promise<void> {
     return this.enqueue(async () => {
+      const served = this.servedIdentity;
       const result = await this.store.signOut(null);
       this.applyDiskPressure(result.diskPressure);
       if (result.outcome !== "deleted") {
         throw new Error(`credentials sign-out did not land: ${result.outcome}`);
       }
+      if (served !== null) {
+        this.noteRemoval("explicit", served.accountId, served.token);
+      }
+      this.servedIdentity = null;
     });
   }
 
@@ -567,6 +595,15 @@ export class FileTokenStore {
       const result = await this.store.signOutIfToken(expectedToken, null);
       this.applyDiskPressure(result.diskPressure);
       if (result.outcome === "deleted") {
+        const served = this.servedIdentity;
+        const accountId =
+          served !== null && served.token === expectedToken
+            ? served.accountId
+            : "";
+        if (accountId.length > 0) {
+          this.noteRemoval("undo", accountId, expectedToken);
+        }
+        this.servedIdentity = null;
         return "deleted";
       }
       if (result.outcome === "superseded") {
@@ -576,6 +613,56 @@ export class FileTokenStore {
         `conditional credentials delete did not land: ${result.outcome}`,
       );
     });
+  }
+
+  /**
+   * Explicit sign-out of one account. The removed identity is the pair the
+   * lock deleted, not the watcher's counter and not `read()`.
+   */
+  deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion> {
+    return this.enqueue(async () => {
+      const result = await this.store.signOutIfAccount(accountId, null);
+      if (result.kind === "failed") {
+        throw new Error("credentials sign-out did not land: failed");
+      }
+      if (result.kind === "deleted") {
+        this.noteRemoval("explicit", result.accountId, result.token);
+        this.servedIdentity = null;
+        return result;
+      }
+      if (result.kind === "kept") {
+        this.rememberServed(result.credentials);
+      }
+      return result;
+    });
+  }
+
+  consumeCredentialRemoval(): Promise<CredentialRemovalNotice> {
+    return Promise.resolve(this.removalNotice);
+  }
+
+  private rememberServed(credentials: StoredCredentials): void {
+    this.servedIdentity = {
+      accountId: credentials.user.id,
+      token: credentials.token,
+    };
+  }
+
+  private noteRemoval(
+    kind: "undo" | "external" | "explicit",
+    accountId: string,
+    token: string,
+  ): void {
+    if (accountId.length === 0 || token.length === 0) return;
+    this.removalNotice = { kind, accountId, token };
+  }
+
+  /** An outside absence retires the preceding file-backed pair, once. */
+  private noteExternalAbsence(): void {
+    if (this.removalNotice.kind !== "none") return;
+    const served = this.servedIdentity;
+    if (served === null) return;
+    this.noteRemoval("external", served.accountId, served.token);
   }
 
   /**

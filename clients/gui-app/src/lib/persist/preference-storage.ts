@@ -180,6 +180,17 @@ export interface DesktopPreferenceBridge {
     readonly accountId: string;
     readonly credentialVersion: number;
   }): Promise<void>;
+  /**
+   * Retire the account a locked removal named. The token is the bearer the
+   * removal took, so a newer credential of the same account is not ended.
+   */
+  retireRemovedCredential(request: {
+    readonly requestId: string;
+    readonly accountId: string;
+    readonly token: string;
+  }): Promise<void>;
+  /** Fence one pending bearer. Does not end a committed session. */
+  fenceCredentialToken(request: { readonly token: string }): Promise<void>;
   onChange(handler: (change: PreferenceChange) => void): {
     dispose(): void;
   };
@@ -672,6 +683,112 @@ async function flushPendingAccountRetirements(): Promise<void> {
       retirement.credentialVersion,
     );
   }
+}
+
+/**
+ * A removed credential raised during `auth.start()`, before this window has
+ * handed its bridge over. Same delivery point as `pendingAccountRetirements`.
+ */
+const pendingRemovedCredentials: Array<{
+  readonly target: AccountPreferenceTarget;
+  readonly token: string;
+}> = [];
+
+function rememberRemovedCredential(
+  target: AccountPreferenceTarget,
+  token: string,
+): void {
+  const next = { target, token };
+  const index = pendingRemovedCredentials.findIndex(
+    (pending) =>
+      pending.target.accountId === target.accountId && pending.token === token,
+  );
+  if (index < 0) {
+    pendingRemovedCredentials.push(next);
+    return;
+  }
+  pendingRemovedCredentials[index] = next;
+}
+
+async function flushPendingRemovedCredentials(): Promise<void> {
+  const bridge = desktopBridge;
+  if (bridge === null) return;
+  const pending = pendingRemovedCredentials.splice(0);
+  for (const retirement of pending) {
+    await deliverRemovedCredential(bridge, retirement.target, retirement.token);
+  }
+}
+
+function deliverRemovedCredential(
+  bridge: DesktopPreferenceBridge,
+  target: AccountPreferenceTarget,
+  token: string,
+): Promise<void> {
+  let accountId: string;
+  try {
+    accountId = target.accountId;
+  } catch (error) {
+    console.error("[preferences] could not retire the removed credential", {
+      error,
+    });
+    return Promise.resolve();
+  }
+  try {
+    forgetAccountPreferenceBuckets(target);
+  } catch (error) {
+    console.error("[preferences] could not remove the account's buckets", {
+      error,
+    });
+  }
+  try {
+    return bridge
+      .retireRemovedCredential({
+        requestId: newRequestId(),
+        accountId,
+        token,
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          console.error(
+            "[preferences] could not retire the removed credential",
+            { error },
+          );
+        },
+      );
+  } catch (error) {
+    console.error("[preferences] could not retire the removed credential", {
+      error,
+    });
+    return Promise.resolve();
+  }
+}
+
+/** Retire the account a locked removal named. No version travels with it. */
+export function retireRemovedCredentialPreferences(
+  target: AccountPreferenceTarget,
+  token: string,
+): Promise<void> {
+  const bridge = desktopBridge;
+  if (bridge === null) {
+    rememberRemovedCredential(target, token);
+    return Promise.resolve();
+  }
+  return deliverRemovedCredential(bridge, target, token);
+}
+
+/** Fence one pending bearer at main. A missing bridge has no session to fence. */
+export function fenceCredentialToken(token: string): void {
+  const bridge = desktopBridge;
+  if (bridge === null) return;
+  void bridge.fenceCredentialToken({ token }).then(
+    () => undefined,
+    (error: unknown) => {
+      console.error("[preferences] could not fence the pending credential", {
+        error,
+      });
+    },
+  );
 }
 
 export function retireAccountPreferences(
@@ -1452,6 +1569,9 @@ export async function openDesktopPreferences(
   // same turn they start this function, and that reply is queued by open.
   if (pendingAccountRetirements.length > 0) {
     await flushPendingAccountRetirements();
+  }
+  if (pendingRemovedCredentials.length > 0) {
+    await flushPendingRemovedCredentials();
   }
   const importReport = scanLocalStorage();
   // Changes heard before the snapshot is installed are replayed into it; the

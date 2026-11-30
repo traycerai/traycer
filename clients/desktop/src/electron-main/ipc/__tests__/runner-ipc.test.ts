@@ -945,6 +945,8 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.authTokenStoreRotate,
           RunnerHostInvoke.authTokenStoreDelete,
           RunnerHostInvoke.authTokenStoreDeleteIfToken,
+          RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+          RunnerHostInvoke.authTokenStoreConsumeCredentialRemoval,
           RunnerHostInvoke.authTokenStoreMigrateLegacy,
           // Remote Host Support: host-registry read (§7) and version-policy
           // write (§13, T16) run in main for the renderer-origin CORS reason.

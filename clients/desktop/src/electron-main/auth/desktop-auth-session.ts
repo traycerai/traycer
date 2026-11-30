@@ -94,7 +94,11 @@ export class DesktopAuthSession {
   private committedCredentialVersion = 0;
   private readonly pendingCredentials = new Map<
     number,
-    { readonly accountId: string; readonly credentialVersion: number }
+    {
+      readonly accountId: string;
+      readonly credentialVersion: number;
+      readonly token: string;
+    }
   >();
   /** Credential versions whose set must not commit, including one still at JWKS. */
   private readonly endedCredentialVersions = new Set<number>();
@@ -138,7 +142,11 @@ export class DesktopAuthSession {
     const credentialVersion = sameCommitted
       ? this.committedCredentialVersion
       : (this.nextCredentialVersion += 1);
-    this.pendingCredentials.set(generation, { accountId, credentialVersion });
+    this.pendingCredentials.set(generation, {
+      accountId,
+      credentialVersion,
+      token: snapshot.token ?? "",
+    });
     return generation;
   }
 
@@ -168,9 +176,11 @@ export class DesktopAuthSession {
       // A set that begins afterwards is not pending yet, so a later sign-in
       // of the same account still commits. Another account's pending set is
       // not in this loop.
+      // Ending this version does not fence a different pending version of
+      // the same account. A1's removal must leave a fresh A2, committed or
+      // still at JWKS, able to commit.
       const fencesPending =
         (credentialVersion === 0 && this.committedCredentialVersion === 0) ||
-        ends ||
         (credentialVersion > 0 &&
           pending.credentialVersion === credentialVersion);
       if (fencesPending) {
@@ -189,6 +199,41 @@ export class DesktopAuthSession {
       this.localRestoreFloor.set(accountId, this.nextGeneration);
     }
     if (!ends) return false;
+    this.committedAccountId = null;
+    this.committedCredentialVersion = 0;
+    this.commit(
+      {
+        status: "signed-out",
+        token: null,
+        profile: null,
+        credentialVersion: 0,
+      },
+      false,
+      this.latestCommittedGeneration,
+    );
+    return true;
+  }
+
+  /**
+   * Drops one pending set, the one whose bearer is `token`. Does not end the
+   * committed session and does not fence any other pending version.
+   */
+  fencePendingToken(token: string): void {
+    for (const pending of this.pendingCredentials.values()) {
+      if (pending.token !== token) continue;
+      this.endedCredentialVersions.add(pending.credentialVersion);
+    }
+  }
+
+  /**
+   * Ends the committed session when it is `accountId`, whatever bearer it
+   * holds, and fences only a pending set of the removed token. A newer
+   * committed bearer is the caller's to skip; this method is the removal
+   * itself. Does not move `latestTransitionGeneration`.
+   */
+  endRemovedToken(accountId: string, token: string): boolean {
+    this.fencePendingToken(token);
+    if (this.snapshotValue.profile?.userId !== accountId) return false;
     this.committedAccountId = null;
     this.committedCredentialVersion = 0;
     this.commit(

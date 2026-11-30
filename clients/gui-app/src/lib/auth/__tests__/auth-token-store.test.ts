@@ -101,6 +101,24 @@ function makeBackingStore(initial: StoredCredentials | null): BackingStore {
       state.current = null;
       return Promise.resolve("deleted" as const);
     },
+    deleteIfAccount: (accountId: string) => {
+      if (state.current === null)
+        return Promise.resolve({ kind: "absent" as const });
+      if (state.current.user.id !== accountId) {
+        return Promise.resolve({
+          kind: "kept" as const,
+          credentials: state.current,
+        });
+      }
+      const removed = state.current;
+      state.current = null;
+      return Promise.resolve({
+        kind: "deleted" as const,
+        accountId: removed.user.id,
+        token: removed.token,
+      });
+    },
+    consumeCredentialRemoval: () => Promise.resolve({ kind: "none" as const }),
     subscribe: () => ({ dispose: () => undefined }),
     migrateLegacyCredentials: () =>
       Promise.reject(new Error("migration is not under test")),

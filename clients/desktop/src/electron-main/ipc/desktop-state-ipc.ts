@@ -117,6 +117,15 @@ const retireAccountSchema = z.strictObject({
   accountId: z.string().min(1).max(MAX_ID_LENGTH),
   credentialVersion: z.number().int().nonnegative(),
 });
+const credentialTokenSchema = z.string().min(1).max(16_384);
+const retireRemovedCredentialSchema = z.strictObject({
+  requestId: requestIdSchema,
+  accountId: z.string().min(1).max(MAX_ID_LENGTH),
+  token: credentialTokenSchema,
+});
+const fenceCredentialSchema = z.strictObject({
+  token: credentialTokenSchema,
+});
 
 export function registerDesktopStateIpc(
   bridge: DesktopStateIpcBridge,
@@ -257,29 +266,69 @@ export function registerDesktopStateIpc(
     },
   );
 
+  // One set for every window. A second observation of a token already
+  // removed does not delete the account's newer records.
+  const removedTokens = new Set<string>();
+  const duplicateRemoval = (accountId: string, token: string): boolean => {
+    if (removedTokens.size === 0) return false;
+    if (token.length > 0 && !removedTokens.has(token)) return false;
+    const live = bridge.authSession.get();
+    if (live.token === null) return false;
+    if (token.length > 0 && live.token === token) return false;
+    const liveAccount = live.profile?.userId ?? null;
+    return liveAccount === accountId || token.length === 0;
+  };
+
   // A window leaving an account retires it, as each window deletes the
   // account it leaves. Only the named account's records are deleted: a late
   // retirement from a window that lagged behind a switch leaves the account
-  // now admitted alone.
+  // now admitted alone. The session end waits until the lane accepts the
+  // delete, so a fresher session committed while this one was queued stays.
   bridge.handleInvoke(
     RunnerHostInvoke.desktopStateRetireAccount,
     async (_event, raw): Promise<void> => {
       const request = retireAccountSchema.parse(raw);
-      // Session end is separate from deleting the records. A late retirement
-      // of an older credential keeps a fresher session of the same account
-      // and renews its admission; any other account is left untouched.
-      const ended = bridge.authSession.retireCredential(
-        request.accountId,
-        request.credentialVersion,
-      );
       await service.retireAccount({
         requestId: request.requestId,
         accountId: request.accountId,
         accepted: () => {
+          const ended = bridge.authSession.retireCredential(
+            request.accountId,
+            request.credentialVersion,
+          );
           if (!ended) accounts.retire(request.accountId);
         },
       });
       bridge.fanOut(RunnerHostEvent.authAccountRetired, request.accountId);
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.desktopStateRetireRemovedCredential,
+    async (_event, raw): Promise<void> => {
+      const request = retireRemovedCredentialSchema.parse(raw);
+      if (duplicateRemoval(request.accountId, request.token)) return;
+      removedTokens.add(request.token);
+      await service.retireAccount({
+        requestId: request.requestId,
+        accountId: request.accountId,
+        accepted: () => {
+          const ended = bridge.authSession.endRemovedToken(
+            request.accountId,
+            request.token,
+          );
+          if (!ended) accounts.retire(request.accountId);
+        },
+      });
+      bridge.fanOut(RunnerHostEvent.authAccountRetired, request.accountId);
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.desktopStateFenceCredential,
+    (_event, raw): void => {
+      const request = fenceCredentialSchema.parse(raw);
+      bridge.authSession.fencePendingToken(request.token);
     },
   );
 

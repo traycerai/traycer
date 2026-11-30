@@ -181,6 +181,24 @@ function userIdForAuthorization(authorization: string | null): string {
   return "user-1";
 }
 
+async function applyRotateToStore(
+  host: MockRunnerHost,
+  result: TokenRotateResult,
+): Promise<void> {
+  // A deleted or tombstoned answer has removed the file. A mismatch answer
+  // has replaced it with the other account. The store the test reads is the
+  // same one the rotate just changed.
+  if (result.outcome === "deleted" || result.outcome === "tombstoned") {
+    await host.tokenStore.delete();
+    return;
+  }
+  if (result.outcome !== "user-mismatch" || result.pair === null) return;
+  await host.tokenStore.signIn(
+    { token: result.pair.token, refreshToken: result.pair.refreshToken },
+    result.pair.user,
+  );
+}
+
 function rotateResult(outcome: RotateOutcome): TokenRotateResult {
   if (outcome === "user-mismatch") {
     return {
@@ -584,12 +602,20 @@ describe("named account retirement", () => {
       live.host.tokenStore.rotate = () => {
         rotateStarted = true;
         return new Promise((resolve) => {
-          releaseRotate = resolve;
+          releaseRotate = (result) => {
+            void applyRotateToStore(live.host, result).then(() => {
+              resolve(result);
+            });
+          };
         });
       };
       restoreFetch();
-      restoreFetch = installFetch(() =>
-        Promise.resolve(new Response("{}", { status: 401 })),
+      restoreFetch = installFetch((_input, init) =>
+        authorizationOf(init) === "Bearer account-a-token"
+          ? Promise.resolve(new Response("{}", { status: 401 }))
+          : Promise.resolve(
+              profileResponse(userIdForAuthorization(authorizationOf(init))),
+            ),
       );
       const pending = live.first.service.revalidateCurrentContext();
       await vi.waitFor(() => {
@@ -599,30 +625,52 @@ describe("named account retirement", () => {
       live.first.auth.useAuthStore.getState().setSignedOut();
       releaseRotate(rotateResult(outcome));
       await pending;
-      await vi.waitFor(async () => {
+      if (outcome === "user-mismatch") {
+        // The file now holds B. That is a switch, so A's records stay.
+        await vi.waitFor(() => {
+          expect(principal(live.session)).toBe("user-2");
+          expectWindows(live, "signed-in", "user-2");
+        });
+        expect(live.session.get().token).toBe("account-b-token");
+        expect(live.main.admissions.current().accountId).toBe("user-2");
+        await expectAccount(live.main, "user-1", true);
+        await expectAccount(live.main, "user-2", true);
+        expect(heard).not.toContain("user-1");
+        expect(live.main.bridge.retireCalls).not.toContain("user-1");
+      } else {
+        await vi.waitFor(async () => {
+          await expectAccount(live.main, "user-1", false);
+        });
+        expect(principal(live.session)).toBeNull();
+        expect(live.session.get().status).toBe("signed-out");
+        expect(live.main.admissions.current().accountId).toBeNull();
         await expectAccount(live.main, "user-1", false);
-      });
-      expect(principal(live.session)).toBeNull();
-      expect(live.session.get().status).toBe("signed-out");
-      expect(live.main.admissions.current().accountId).toBeNull();
-      await expectAccount(live.main, "user-1", false);
-      await expectAccount(live.main, "user-2", true);
-      expectWindows(live, "signed-out", null);
-      expect(localStorage.getItem(stagingKey)).toBeNull();
-      expect(heard).toContain("user-1");
-      expect(live.main.bridge.retireCalls).toContain("user-1");
+        await expectAccount(live.main, "user-2", true);
+        expectWindows(live, "signed-out", null);
+        expect(localStorage.getItem(stagingKey)).toBeNull();
+        expect(heard).toContain("user-1");
+        expect(live.main.bridge.retireCalls).toContain("user-1");
+      }
       stopHear();
 
       restoreFetch();
-      restoreFetch = installFetch(() =>
-        Promise.resolve(new Response("{}", { status: 401 })),
+      restoreFetch = installFetch((_input, init) =>
+        authorizationOf(init) === "Bearer account-a-token"
+          ? Promise.resolve(new Response("{}", { status: 401 }))
+          : Promise.resolve(
+              profileResponse(userIdForAuthorization(authorizationOf(init))),
+            ),
       );
       const host = makeHost();
       await host.tokenStore.signIn(
         { token: "account-a-token", refreshToken: "account-a-refresh" },
         ACCOUNT_A,
       );
-      host.tokenStore.rotate = () => Promise.resolve(rotateResult(outcome));
+      host.tokenStore.rotate = async () => {
+        const result = rotateResult(outcome);
+        await applyRotateToStore(host, result);
+        return result;
+      };
       const session = new DesktopAuthSession();
       const main = await DesktopStateTestMain.createWithSession(session);
       await seedBoth(main);
@@ -639,11 +687,20 @@ describe("named account retirement", () => {
       const recovery: Pair = { host, main, session, bus, first, second };
       pairs.push(recovery);
       await main.flush();
-      expect(principal(session)).toBeNull();
-      expect(session.get().status).toBe("signed-out");
-      await expectAccount(main, "user-1", false);
-      await expectAccount(main, "user-2", true);
-      expectWindows(recovery, "signed-out", null);
+      if (outcome === "user-mismatch") {
+        await vi.waitFor(() => {
+          expect(principal(session)).toBe("user-2");
+          expectWindows(recovery, "signed-in", "user-2");
+        });
+        await expectAccount(main, "user-1", true);
+        await expectAccount(main, "user-2", true);
+      } else {
+        expect(principal(session)).toBeNull();
+        expect(session.get().status).toBe("signed-out");
+        await expectAccount(main, "user-1", false);
+        await expectAccount(main, "user-2", true);
+        expectWindows(recovery, "signed-out", null);
+      }
       restoreFetch();
       restoreFetch = installFetch((_input, init) =>
         Promise.resolve(
@@ -908,10 +965,15 @@ describe("named account retirement", () => {
     await waitUntilHeld(ended.bus, ended.first, "fresh-a-token");
     await ended.first.service.signOut();
     ended.bus.releaseHolds();
-    expect(ended.session.get().status).toBe("signed-out");
-    expect(principal(ended.session)).toBeNull();
-    expectWindows(ended, "signed-out", null);
-    await expectAccount(ended.main, "user-1", false);
+    await vi.waitFor(() => {
+      expect(ended.session.get().token).toBe("fresh-a-token");
+    });
+    // The sign-out raced a pending set of the same account. Removing A1 does
+    // not end that set, so it commits and A's records stay.
+    expect(ended.session.get().status).toBe("signed-in");
+    expect(principal(ended.session)).toBe("user-1");
+    expectWindows(ended, "signed-in", "user-1");
+    await expectAccount(ended.main, "user-1", true);
     await expectAccount(ended.main, "user-2", true);
 
     const local = await bootPair(true);

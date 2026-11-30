@@ -1478,6 +1478,21 @@ export class MockRunnerHost implements IRunnerHost {
       this.notifyTokenStoreChangedAfterMutation();
       return "deleted";
     },
+    deleteIfAccount: async (accountId: string) => {
+      const stored = this.tokenStoreEntries.get(MOCK_TOKEN_STORE_KEY) ?? null;
+      if (stored === null) return { kind: "absent" as const };
+      if (stored.user.id !== accountId) {
+        return { kind: "kept" as const, credentials: stored };
+      }
+      this.tokenStoreEntries.delete(MOCK_TOKEN_STORE_KEY);
+      this.notifyTokenStoreChangedAfterMutation();
+      return {
+        kind: "deleted" as const,
+        accountId: stored.user.id,
+        token: stored.token,
+      };
+    },
+    consumeCredentialRemoval: async () => ({ kind: "none" as const }),
     subscribe: (listener: (change: TokenStoreChange) => void): Disposable => {
       this.tokenStoreChangeListeners.add(listener);
       return {

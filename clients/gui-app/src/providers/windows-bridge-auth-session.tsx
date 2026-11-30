@@ -353,6 +353,11 @@ export function WindowsBridgeAuthSessionBridge(
     const disposeWake = onWakeReconnect(resendWhileHeldLocally);
 
     return () => {
+      // The attempt belonged to this window. End it before the sibling
+      // unsubscribes, so the sibling can restore what it had committed.
+      if (auth.getCurrentSessionSnapshot().status === "signing-in") {
+        void bridge.authSession.setPresentation?.({ kind: "attempt-failed" });
+      }
       disposeWake();
       releaseLocalHold();
       sessionSubscription.dispose();

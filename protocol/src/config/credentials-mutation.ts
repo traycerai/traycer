@@ -216,6 +216,15 @@ export interface CredentialsMutationStore {
     signal: AbortSignal | null,
   ): Promise<MutationResult>;
   /**
+   * Explicit sign-out of one account. Inside the lock: deletes when the file
+   * holds `accountId`, whatever the bearer; keeps another account's pair;
+   * reports an empty file. The deleted branch names the pair the lock removed.
+   */
+  signOutIfAccount(
+    accountId: string,
+    signal: AbortSignal | null,
+  ): Promise<AccountSignOutResult>;
+  /**
    * Completes any pending quarantined conditional deletes (see
    * {@link quarantinePath}): if the durable pair is quarantined, delete it;
    * residue digests whose pair is no longer durable are dropped. `true`
@@ -263,6 +272,20 @@ export interface CredentialsMutationStore {
   /** Stop the background continuation retry timer. */
   dispose(): void;
 }
+
+/**
+ * Explicit sign-out of one account, decided inside the file lock.
+ * `failed` is a commit that did not land; the file is unchanged.
+ */
+export type AccountSignOutResult =
+  | {
+      readonly kind: "deleted";
+      readonly accountId: string;
+      readonly token: string;
+    }
+  | { readonly kind: "kept"; readonly credentials: StoredCredentials }
+  | { readonly kind: "absent" }
+  | { readonly kind: "failed" };
 
 /** Thrown when the store cannot be trusted (malformed sidecar on an automatic mutation, or an I/O fault). Callers map it to store-unavailable. */
 export class CredentialsStoreUnavailableError extends Error {
@@ -1234,6 +1257,59 @@ export function createCredentialsMutationStore(
     );
   }
 
+  async function signOutIfAccount(
+    accountId: string,
+    signal: AbortSignal | null,
+  ): Promise<AccountSignOutResult> {
+    // Written only inside the lock. An outer `let` assigned from that callback
+    // stays at its initializer for control-flow narrowing, so the decision the
+    // lock captured is a property read, not a narrowed binding.
+    const captured: { decision: AccountSignOutResult | null } = {
+      decision: null,
+    };
+    const result = await runMutation(
+      signal,
+      true,
+      // See the durable pair even when a conditional delete has quarantined
+      // it: an explicit sign-out of that account has to remove it.
+      true,
+      false,
+      async ({ state, file }): Promise<MutationBodyResult> => {
+        if (file === null) {
+          captured.decision = { kind: "absent" };
+          return { outcome: "deleted", credentials: null, rejection: null };
+        }
+        if (file.user.id !== accountId) {
+          captured.decision = { kind: "kept", credentials: file };
+          return { outcome: "superseded", credentials: file, rejection: null };
+        }
+        const removed = { accountId: file.user.id, token: file.token };
+        const commit = await commitMutation({
+          paths: commitPaths,
+          op: "signOut",
+          target: { kind: "delete" },
+          currentState: state,
+        });
+        if (commit.kind === "committed") {
+          await clearSpentBaseMarker(paths.credentialsPath);
+          captured.decision = {
+            kind: "deleted",
+            accountId: removed.accountId,
+            token: removed.token,
+          };
+          return { outcome: "deleted", credentials: null, rejection: null };
+        }
+        captured.decision = { kind: "failed" };
+        return { outcome: "commit-failed", credentials: null, rejection: null };
+      },
+    );
+    if (captured.decision !== null) return captured.decision;
+    // The body never ran (lock busy, or a pending continuation). A deleted
+    // outcome with no captured pair is an empty file.
+    if (result.outcome === "deleted") return { kind: "absent" };
+    return { kind: "failed" };
+  }
+
   async function drainQuarantine(signal: AbortSignal | null): Promise<boolean> {
     // Lock-free pre-check: the common case (nothing quarantined) must stay
     // free for the startup path that runs this before every first read.
@@ -1520,6 +1596,7 @@ export function createCredentialsMutationStore(
     signIn,
     signOut,
     signOutIfToken,
+    signOutIfAccount,
     drainQuarantine,
     updateProfile,
     guardedSignIn,

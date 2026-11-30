@@ -289,6 +289,21 @@ export interface DesktopStateRetireAccountRequest {
 }
 
 /**
+ * Retire the account a locked removal named. The token is the bearer the
+ * removal took, so a newer credential of the same account is not ended.
+ */
+export interface DesktopStateRetireRemovedCredentialRequest {
+  readonly requestId: string;
+  readonly accountId: string;
+  readonly token: string;
+}
+
+/** Fence one pending bearer. Does not end a committed session. */
+export interface DesktopStateFenceCredentialRequest {
+  readonly token: string;
+}
+
+/**
  * Pushed to windows after every applied change. `requestId` is the request
  * that caused it, or `null` for a change the main process made itself.
  * `record` and `cleared` for a delete or a clear are sent when it is

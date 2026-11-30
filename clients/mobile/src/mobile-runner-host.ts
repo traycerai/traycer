@@ -129,6 +129,8 @@ import type {
   ISecureStorage,
   IStatusBarTapHost,
   ISystemBackHost,
+  AccountCredentialDeletion,
+  CredentialRemovalNotice,
   ITokenStore,
   ITrayState,
   IWorkspaceFoldersHost,
@@ -1944,6 +1946,21 @@ class MobileTokenStore implements ITokenStore {
     await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
     this.notifyAfterMutation();
     return "deleted";
+  }
+
+  async deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion> {
+    const stored = await this.get();
+    if (stored === null) return { kind: "absent" };
+    if (stored.user.id !== accountId) {
+      return { kind: "kept", credentials: stored };
+    }
+    await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
+    this.notifyAfterMutation();
+    return { kind: "deleted", accountId: stored.user.id, token: stored.token };
+  }
+
+  consumeCredentialRemoval(): Promise<CredentialRemovalNotice> {
+    return Promise.resolve({ kind: "none" });
   }
 
   subscribe(listener: (change: TokenStoreChange) => void): Disposable {

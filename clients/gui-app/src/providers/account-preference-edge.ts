@@ -288,7 +288,12 @@ export function startAccountPreferenceEdge(input: {
 export function releaseRetiredAccountLocally(accountId: string): void {
   locallyRetiredAccounts.add(accountId);
   emitNamedAccountRetirement(accountId);
-  deleteNamedPersistedBucket(worktreeIntentStagingKey(accountId));
+  try {
+    deleteNamedPersistedBucket(worktreeIntentStagingKey(accountId));
+  } catch (error) {
+    // A storage fault here must not skip the sign-out publication.
+    console.error("could not delete the retired staging bucket", error);
+  }
   const bound = boundAccountPreferences();
   if (bound?.accountId !== accountId) return;
   const state = useAuthStore.getState();
@@ -299,9 +304,14 @@ export function releaseRetiredAccountLocally(accountId: string): void {
     resetAccountPreferenceStores(() => {
       for (const store of ACCOUNT_STORES) store.reset();
     });
-    useWorktreeIntentStagingStore.setState(
-      useWorktreeIntentStagingStore.getInitialState(),
-    );
+    const stagingKey = worktreeIntentStagingKey(accountId);
+    if (
+      useWorktreeIntentStagingStore.persist.getOptions().name === stagingKey
+    ) {
+      useWorktreeIntentStagingStore.setState(
+        useWorktreeIntentStagingStore.getInitialState(),
+      );
+    }
     return;
   }
   if (accountPreferencesServedByMainProcess()) {

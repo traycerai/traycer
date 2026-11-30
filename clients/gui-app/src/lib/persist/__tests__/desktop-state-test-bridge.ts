@@ -123,15 +123,84 @@ type PreferenceAccountLoad =
       readonly admission: PreferenceAdmission;
     };
 
-function credentialSessionOf(session: object): {
+interface TestCredentialSession {
   retireCredential(accountId: string, credentialVersion: number): boolean;
-} | null {
+  endRemovedToken(accountId: string, token: string): boolean;
+  fencePendingToken(token: string): void;
+  liveToken(): string | null;
+  liveAccount(): string | null;
+}
+
+function namedSessionMember(
+  session: object,
+  name: "retireCredential" | "endRemovedToken",
+): unknown {
+  if (name === "retireCredential") {
+    if (!("retireCredential" in session)) return undefined;
+    return session.retireCredential;
+  }
+  if (!("endRemovedToken" in session)) return undefined;
+  return session.endRemovedToken;
+}
+
+function callBoolean(
+  session: object,
+  name: "retireCredential" | "endRemovedToken",
+  accountId: string,
+  second: number | string,
+): boolean {
+  const value = namedSessionMember(session, name);
+  if (typeof value !== "function") return false;
+  return value.call(session, accountId, second) === true;
+}
+
+function liveSnapshot(session: object): {
+  readonly token: string | null;
+  readonly account: string | null;
+} {
+  if (!("get" in session)) return { token: null, account: null };
+  const get: unknown = session.get;
+  if (typeof get !== "function") return { token: null, account: null };
+  const snapshot: unknown = get.call(session);
+  if (typeof snapshot !== "object" || snapshot === null) {
+    return { token: null, account: null };
+  }
+  const token =
+    "token" in snapshot && typeof snapshot.token === "string"
+      ? snapshot.token
+      : null;
+  const profile =
+    "profile" in snapshot &&
+    typeof snapshot.profile === "object" &&
+    snapshot.profile !== null
+      ? snapshot.profile
+      : null;
+  const account =
+    profile !== null &&
+    "userId" in profile &&
+    typeof profile.userId === "string"
+      ? profile.userId
+      : null;
+  return { token, account };
+}
+
+function credentialSessionOf(session: object): TestCredentialSession | null {
   if (!("retireCredential" in session)) return null;
   const value: unknown = session.retireCredential;
   if (typeof value !== "function") return null;
   return {
     retireCredential: (accountId: string, credentialVersion: number): boolean =>
-      value.call(session, accountId, credentialVersion) === true,
+      callBoolean(session, "retireCredential", accountId, credentialVersion),
+    endRemovedToken: (accountId: string, token: string): boolean =>
+      callBoolean(session, "endRemovedToken", accountId, token),
+    fencePendingToken: (token: string): void => {
+      if (!("fencePendingToken" in session)) return;
+      const fence: unknown = session.fencePendingToken;
+      if (typeof fence !== "function") return;
+      fence.call(session, token);
+    },
+    liveToken: (): string | null => liveSnapshot(session).token,
+    liveAccount: (): string | null => liveSnapshot(session).account,
   };
 }
 
@@ -145,6 +214,8 @@ export class DesktopStateTestMain {
   private readonly stopChanges: () => void;
   private readonly windows = new Set<DesktopStateTestBridge>();
   private readonly retirementFanOut = new Set<(accountId: string) => void>();
+  /** One set for every window. A second observation of a removed token deletes nothing. */
+  readonly removedTokens = new Set<string>();
 
   private constructor(args: {
     readonly directory: string;
@@ -211,6 +282,7 @@ export class DesktopStateTestMain {
       true,
     );
     bridge.retirementFanOut = this.retirementFanOut;
+    bridge.removedTokens = this.removedTokens;
     bridge.credentialSession = credentialSessionOf(this.session);
     this.windows.add(bridge);
     return bridge;
@@ -299,8 +371,13 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   readonly confirmedSaves: ConfirmedSaveAnswer[] = [];
   readonly heldLoads: DeferredLoad[] = [];
   readonly retireCalls: string[] = [];
+  removedTokens: Set<string> = new Set();
   credentialSession: {
     retireCredential(accountId: string, credentialVersion: number): boolean;
+    endRemovedToken(accountId: string, token: string): boolean;
+    fencePendingToken(token: string): void;
+    liveToken(): string | null;
+    liveAccount(): string | null;
   } | null = null;
   retirementFanOut: Set<(accountId: string) => void> = new Set();
   private readonly parkedReplies: Array<() => void> = [];
@@ -639,21 +716,63 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
     readonly credentialVersion: number;
   }): Promise<void> {
     this.retireCalls.push(request.accountId);
-    const ended =
-      this.credentialSession?.retireCredential(
-        request.accountId,
-        request.credentialVersion,
-      ) ?? false;
     await this.service.retireAccount({
       requestId: request.requestId,
       accountId: request.accountId,
       accepted: () => {
+        // The session end waits until the lane accepts the delete, so a
+        // fresher session committed while this one was queued stays.
+        const ended =
+          this.credentialSession?.retireCredential(
+            request.accountId,
+            request.credentialVersion,
+          ) ?? false;
         if (this.enforceAdmissions && !ended) {
           this.admissions.retire(request.accountId);
         }
       },
     });
     for (const handler of this.retirementFanOut) handler(request.accountId);
+  }
+
+  async retireRemovedCredential(request: {
+    readonly requestId: string;
+    readonly accountId: string;
+    readonly token: string;
+  }): Promise<void> {
+    this.retireCalls.push(request.accountId);
+    if (this.duplicateRemoval(request.accountId, request.token)) return;
+    if (request.token.length > 0) this.removedTokens.add(request.token);
+    await this.service.retireAccount({
+      requestId: request.requestId,
+      accountId: request.accountId,
+      accepted: () => {
+        const ended =
+          this.credentialSession?.endRemovedToken(
+            request.accountId,
+            request.token,
+          ) ?? false;
+        if (this.enforceAdmissions && !ended) {
+          this.admissions.retire(request.accountId);
+        }
+      },
+    });
+    for (const handler of this.retirementFanOut) handler(request.accountId);
+  }
+
+  fenceCredentialToken(request: { readonly token: string }): Promise<void> {
+    this.credentialSession?.fencePendingToken(request.token);
+    return Promise.resolve();
+  }
+
+  private duplicateRemoval(accountId: string, token: string): boolean {
+    if (this.removedTokens.size === 0) return false;
+    if (token.length > 0 && !this.removedTokens.has(token)) return false;
+    const liveToken = this.credentialSession?.liveToken() ?? null;
+    if (liveToken === null) return false;
+    if (token.length > 0 && liveToken === token) return false;
+    const liveAccount = this.credentialSession?.liveAccount() ?? null;
+    return liveAccount === accountId || token.length === 0;
   }
 
   onChange(handler: (change: PreferenceChange) => void): { dispose(): void } {

@@ -42,6 +42,9 @@ export const RunnerHostInvoke = {
   authTokenStoreRotate: "runnerHost:auth:tokenStore:rotate",
   authTokenStoreDelete: "runnerHost:auth:tokenStore:delete",
   authTokenStoreDeleteIfToken: "runnerHost:auth:tokenStore:deleteIfToken",
+  authTokenStoreDeleteIfAccount: "runnerHost:auth:tokenStore:deleteIfAccount",
+  authTokenStoreConsumeCredentialRemoval:
+    "runnerHost:auth:tokenStore:consumeCredentialRemoval",
   authTokenStoreMigrateLegacy: "runnerHost:auth:tokenStore:migrateLegacy",
   // The person's host-only tokens, owned by main beside the credentials file.
   // No channel carries the sign-in token: main mints with its own copy.
@@ -321,6 +324,9 @@ export const RunnerHostInvoke = {
   desktopStateAdmission: "runnerHost:desktopState:admission",
   desktopStateLoadAccount: "runnerHost:desktopState:loadAccount",
   desktopStateRetireAccount: "runnerHost:desktopState:retireAccount",
+  desktopStateRetireRemovedCredential:
+    "runnerHost:desktopState:retireRemovedCredential",
+  desktopStateFenceCredential: "runnerHost:desktopState:fenceCredential",
   systemPreferencesAccentColor: "runnerHost:systemPreferences:accentColor",
   systemPreferencesAppearance: "runnerHost:systemPreferences:appearance",
   systemPreferencesAccessibilityTheme:

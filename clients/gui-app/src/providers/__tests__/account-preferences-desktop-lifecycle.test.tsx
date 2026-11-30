@@ -372,15 +372,28 @@ class FakeMain implements DesktopPreferenceBridge {
     });
   }
 
-  retireAccount: DesktopPreferenceBridge["retireAccount"] = ({ accountId }) => {
+  retireStoredAccount(accountId: string): void {
     this.retiredAccounts.push(accountId);
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
       this.retired.add(`${key}@${accountId}`);
       this.records.delete(slot(accountId, key));
     }
     if (this.accountId === accountId) this.renewAdmission(accountId);
+  }
+
+  retireAccount: DesktopPreferenceBridge["retireAccount"] = ({ accountId }) => {
+    this.retireStoredAccount(accountId);
     return Promise.resolve();
   };
+
+  retireRemovedCredential: DesktopPreferenceBridge["retireRemovedCredential"] =
+    ({ accountId }) => {
+      this.retireStoredAccount(accountId);
+      return Promise.resolve();
+    };
+
+  fenceCredentialToken: DesktopPreferenceBridge["fenceCredentialToken"] = () =>
+    Promise.resolve();
 
   releaseOpen(): void {
     const deferred = this.opens.shift();

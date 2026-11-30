@@ -81,7 +81,9 @@ import type {
   VoiceSessionMintRequest,
 } from "../ipc-contracts/host-types";
 import type {
+  AccountCredentialDeletion,
   CredentialsMigrationOutcome,
+  CredentialRemovalNotice,
   StoredAuthTokens,
   StoredCredentials,
   StoredCredentialsIdentity,
@@ -762,6 +764,8 @@ export interface AuthTokenStoreBridgeSurface {
   }): Promise<TokenRotateResult>;
   delete(): Promise<void>;
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
+  deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion>;
+  consumeCredentialRemoval(): Promise<CredentialRemovalNotice>;
   subscribe(handler: Listener<TokenStoreChange>): Disposable;
   migrateLegacyCredentials(
     legacy: StoredAuthTokens,
@@ -803,6 +807,15 @@ export function buildAuthTokenStoreBridge(): AuthTokenStoreBridgeSurface {
         RunnerHostInvoke.authTokenStoreDeleteIfToken,
         expectedToken,
       ) as Promise<"deleted" | "kept">,
+    deleteIfAccount: (accountId) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+        accountId,
+      ) as Promise<AccountCredentialDeletion>,
+    consumeCredentialRemoval: () =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.authTokenStoreConsumeCredentialRemoval,
+      ) as Promise<CredentialRemovalNotice>,
     subscribe: (handler) =>
       subscribe<TokenStoreChange>(
         RunnerHostEvent.authTokenStoreChange,

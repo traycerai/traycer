@@ -12,5 +12,12 @@ export function subscribeNamedAccountRetirement(
 
 /** Tell every subscriber that `accountId`'s records are being retired. */
 export function emitNamedAccountRetirement(accountId: string): void {
-  for (const listener of [...listeners]) listener(accountId);
+  for (const listener of [...listeners]) {
+    try {
+      listener(accountId);
+    } catch (error) {
+      // One subscriber's storage fault must not skip the others or reject the sign-out.
+      console.error("named account retirement subscriber failed", error);
+    }
+  }
 }

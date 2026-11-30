@@ -69,7 +69,9 @@ import type {
 } from "../../ipc-contracts/window-types";
 import type { DesktopNotificationForegroundDisplay } from "../../ipc-contracts/notification-types";
 import type {
+  AccountCredentialDeletion,
   CredentialsMigrationOutcome,
+  CredentialRemovalNotice,
   StoredAuthTokens,
   StoredCredentials,
   StoredCredentialsIdentity,
@@ -297,6 +299,10 @@ export interface IpcDesktopAuthSession {
    * `DesktopAuthSession.retireCredential`.
    */
   retireCredential(accountId: string, credentialVersion: number): boolean;
+  /** Fences one pending bearer. See `DesktopAuthSession.fencePendingToken`. */
+  fencePendingToken(token: string): void;
+  /** Ends the session of an account the lock removed. See `DesktopAuthSession.endRemovedToken`. */
+  endRemovedToken(accountId: string, token: string): boolean;
   /** Drops a set verification refused. See `DesktopAuthSession.discardCredentialSet`. */
   discardCredentialSet(generation: number): void;
   /**
@@ -338,6 +344,8 @@ export interface IpcAuthTokenStore {
   }): Promise<TokenRotateResult>;
   delete(): Promise<void>;
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
+  deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion>;
+  consumeCredentialRemoval(): Promise<CredentialRemovalNotice>;
   subscribe(listener: (change: TokenStoreChange) => void): () => void;
   migrateLegacyCredentials(
     legacy: StoredAuthTokens,
@@ -1796,6 +1804,14 @@ class NullAuthTokenStore implements IpcAuthTokenStore {
 
   deleteIfToken(): Promise<"deleted" | "kept"> {
     return Promise.resolve("kept");
+  }
+
+  deleteIfAccount(): Promise<AccountCredentialDeletion> {
+    return Promise.resolve({ kind: "absent" });
+  }
+
+  consumeCredentialRemoval(): Promise<CredentialRemovalNotice> {
+    return Promise.resolve({ kind: "none" });
   }
 
   subscribe(): () => void {

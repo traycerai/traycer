@@ -297,6 +297,20 @@ function buildFakeBridge(
           stored = null;
           return "deleted" as const;
         },
+        deleteIfAccount: async (accountId: string) => {
+          if (stored === null) return { kind: "absent" as const };
+          if (stored.user.id !== accountId) {
+            return { kind: "kept" as const, credentials: stored };
+          }
+          const removed = stored;
+          stored = null;
+          return {
+            kind: "deleted" as const,
+            accountId: removed.user.id,
+            token: removed.token,
+          };
+        },
+        consumeCredentialRemoval: async () => ({ kind: "none" as const }),
         subscribe: () => ({ dispose: () => undefined }),
         migrateLegacyCredentials: async () => "identity-unknown" as const,
       };
@@ -586,6 +600,12 @@ function buildFakeBridge(
         throw new Error("not used by the runner host");
       },
       retireAccount: async () => {
+        throw new Error("not used by the runner host");
+      },
+      retireRemovedCredential: async () => {
+        throw new Error("not used by the runner host");
+      },
+      fenceCredentialToken: async () => {
         throw new Error("not used by the runner host");
       },
       onChange: (_handler) => ({ dispose: () => undefined }),

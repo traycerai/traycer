@@ -1232,6 +1232,17 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
       return bridge.authTokenStore.deleteIfToken(expectedToken);
     },
   );
+  bridge.handleInvoke(
+    RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+    (_event, accountId: unknown) => {
+      assertString(accountId, "authTokenStoreDeleteIfAccount");
+      return bridge.authTokenStore.deleteIfAccount(accountId);
+    },
+  );
+  bridge.handleInvoke(
+    RunnerHostInvoke.authTokenStoreConsumeCredentialRemoval,
+    () => bridge.authTokenStore.consumeCredentialRemoval(),
+  );
   // §6 one-time legacy→file migration. The renderer decrypts its legacy
   // localStorage token pair and hands it over; main single-flights the reconcile
   // across windows. Same fail-closed `{ token, refreshToken }` parse as signIn.

@@ -429,6 +429,9 @@ export function createFakeRunnerHost(
         }),
       delete: () => Promise.resolve(),
       deleteIfToken: () => Promise.resolve("kept" as const),
+      deleteIfAccount: () => Promise.resolve({ kind: "absent" as const }),
+      consumeCredentialRemoval: () =>
+        Promise.resolve({ kind: "none" as const }),
       subscribe: () => ({ dispose: () => undefined }),
       migrateLegacyCredentials: () =>
         Promise.resolve("identity-unknown" as const),
