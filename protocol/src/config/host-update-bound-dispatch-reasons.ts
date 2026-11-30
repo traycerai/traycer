@@ -120,23 +120,20 @@ export type HostUpdateKnownIndeterminateDispatchReason =
   (typeof HOST_UPDATE_KNOWN_INDETERMINATE_DISPATCH_REASONS)[number];
 
 /**
- * Every literal a producer puts on `cli-failed.reason`. **Closed**: all four
+ * Every literal a producer puts on `cli-failed.reason`. **Closed**: all three
  * are host-minted, none is generated, and no ACK reason reaches this arm — so
  * an exhaustive switch over this one IS honest, and no suffix strip applies.
  *
- * The first three sites are in the host's bound dispatch resolver:
- * `cli-unavailable` when no CLI invocation resolves and when the spawn fails
- * with a missing executable, `cli-too-old` from both the preflight and the
- * authoritative parser-rejection check after the wait, `spawn-failed` for any
- * other spawn failure. `cli-refreshing` is answered by the bound dispatches
- * and by `host.update.install` alike, before anything is dispatched, while
- * the host is replacing its CLI: asking again once that lands succeeds.
+ * All three sites are in the host's bound dispatch resolver: `cli-unavailable`
+ * when no CLI invocation resolves and when the spawn fails with a missing
+ * executable, `cli-too-old` from both the preflight and the authoritative
+ * parser-rejection check after the wait, `spawn-failed` for any other spawn
+ * failure.
  */
 export const HOST_UPDATE_CLI_FAILED_REASONS = [
   "cli-unavailable",
   "cli-too-old",
   "spawn-failed",
-  "cli-refreshing",
 ] as const;
 
 export type HostUpdateCliFailedReason =
