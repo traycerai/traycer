@@ -448,6 +448,8 @@ export function createEpicSessionHandle(
       projection: projection.handlers,
       body: {
         onWorkerLost: () => bodyTarget?.onWorkerLost?.(),
+        onBodyCutCoverage: (coverage) =>
+          bodyTarget?.onBodyCutCoverage?.(coverage),
         applyDocUpdate: (docKey, update, docGuid, attachment) => {
           bodyTarget?.applyDocUpdate(docKey, update, docGuid, attachment);
         },

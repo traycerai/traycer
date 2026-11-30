@@ -1,5 +1,6 @@
 import type {
   ArtifactBodyCarryManifest,
+  BodyCutCoverage,
   ArtifactBodyTakeoverSeed,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { RuntimeWorkerCallRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -164,6 +165,7 @@ export interface EpicReplicaRuntimeOptions {
    * runtime is in a worker.
    */
   readonly delivery: EpicRuntimeDelivery;
+  readonly onBodyCutCoverage?: (coverage: BodyCutCoverage) => void;
   /**
    * Where this runtime's bytes are reported.
    *
@@ -773,6 +775,7 @@ export function createEpicReplicaRuntime(
     // The GATED form: these fire on every keystroke-level room edit and every
     // inbound room frame, and the closure gated them for that reason.
     onDivergenceChanged: () => records.refreshDivergence(),
+    onBodyCutCoverage: (coverage) => options.onBodyCutCoverage?.(coverage),
     onSentBatchRevoked: (artifactId) => {
       if (installedArm === "lanes")
         laneArm?.bodies.retireAfterPermissionLoss(artifactId);
@@ -2334,6 +2337,7 @@ export function createEpicReplicaRuntime(
     getArtifactBodyWriteEpoch: () => tier.writeEpoch(),
     readArtifactBodyOwedSources: (docKey) => tier.readOwedSources(docKey),
     admitArtifactBodyUpdate: ({
+      binding,
       docKey,
       docGuid,
       attachment,
@@ -2357,7 +2361,7 @@ export function createEpicReplicaRuntime(
       if (completion !== undefined)
         return transportDetached
           ? "refused"
-          : tier.admitReplay(docKey, completion, update);
+          : tier.admitReplay(docKey, completion, update, binding);
       return attachment === undefined
         ? "refused"
         : tier.admitLocalEdit(docKey, {
@@ -2365,6 +2369,7 @@ export function createEpicReplicaRuntime(
             attachment,
             update,
             localSequence,
+            binding,
           });
     },
 

@@ -39,6 +39,7 @@ import {
   type EpicLaneSelectionSources,
   type EpicLaneUnaries,
   type EpicReplicaRuntime,
+  type EpicReplicaRuntimeOptions,
 } from "../epic-replica-runtime";
 import type { EpicStreamClientFactory } from "../legacy-epic-stream-adapter";
 import type { EpicRuntimeDelivery } from "../projection-delivery";
@@ -169,6 +170,7 @@ export interface EpicRuntimeCompositionOptions {
   /** EXPLICIT, never derived here - see this module's header. */
   readonly factories: EpicRuntimeStreamFactories;
   readonly delivery: EpicRuntimeDelivery;
+  readonly onBodyCutCoverage?: EpicReplicaRuntimeOptions["onBodyCutCoverage"];
   /**
    * The signed-in user, read live from the pushed replica.
    *
@@ -210,6 +212,9 @@ export function createEpicRuntimeComposition(
     environment: options.environment,
     streamClientFactory: options.factories.streamClientFactory,
     delivery: options.delivery,
+    ...(options.onBodyCutCoverage === undefined
+      ? {}
+      : { onBodyCutCoverage: options.onBodyCutCoverage }),
     accounting: options.accounting,
     getCurrentUserId: options.getCurrentUserId,
     getDocArm: options.getDocArm,
