@@ -248,11 +248,13 @@ interface RecordUnit extends WriteStreak {
   /** The import of a scanned value, until its key is retired on disk. */
   importPending: PendingImport | null;
   /**
-   * The ledger key of the email-named bucket this record imported, owed
-   * with the record's own key once the import commits. Until then it holds
-   * the bucket against another account with the same email.
+   * The hash of the email whose named bucket this record imported, or
+   * `null`. Written in the record's envelope with the import mark, so a load
+   * retires that bucket from the file whatever the ledger kept; retired with
+   * the record's own key, and held against another account with the email
+   * until it is.
    */
-  emailSourceOwed: string | null;
+  emailSource: string | null;
 }
 
 interface ImportLedger extends WriteStreak {
@@ -296,6 +298,8 @@ type ReadResult =
       readonly body: JsonValue;
       /** The envelope carries the import mark. */
       readonly imported: boolean;
+      /** The email hash the envelope says the import came from. */
+      readonly importedFrom: string | null;
     }
   | { readonly kind: "unreadable"; readonly reason: string }
   | { readonly kind: "newer"; readonly formatVersion: number }
@@ -657,7 +661,7 @@ export class DesktopStateService {
       const marked = this.marks(unit);
       const outcome = await this.writeStemFile(
         unit.stem,
-        envelopeText(request.value, marked),
+        envelopeText(request.value, marked, unit.emailSource),
       );
       this.noteOutcome(unit, unit.route.key, outcome, "nothing");
       if (outcome.kind !== "committed") {
@@ -910,11 +914,12 @@ export class DesktopStateService {
       await this.loadRecord(unit);
     }
     // A marked file's key is retired, including one whose import was cut off
-    // before its retirement reached disk.
+    // before its retirement reached disk, and so is the email-named bucket
+    // it was imported from.
     this.retireInMemory(
       [...this.records.values()]
         .filter((unit) => unit.marked)
-        .map((unit) => unit.retireKey),
+        .flatMap((unit) => [unit.retireKey, ...emailSourceKeys(unit)]),
     );
     await this.flushLedger();
   }
@@ -976,6 +981,7 @@ export class DesktopStateService {
           unit.current = { value: body, revision: 0 };
           unit.durable = unit.current;
           unit.marked = result.imported;
+          unit.emailSource = result.imported ? result.importedFrom : null;
           return;
         }
         await this.setAsideRecord(unit, `not a ${unit.route.record} record`);
@@ -1110,34 +1116,48 @@ export class DesktopStateService {
         own === undefined
           ? this.emailCandidate(unit, request.emailImport)
           : null;
-      const decided =
+      if (email !== null) {
+        // An email-named bucket only ever filled a key that had nothing of
+        // the account's own. A file, or a record written this launch, is the
+        // account's own: it wins, and the bucket is decided so no later scan,
+        // nor another account with the email, imports it. A file is known
+        // even while the ledger is blocked.
+        if (hasFile(unit) || unit.current.revision > 0) {
+          if (this.ledger.blocked && !hasFile(unit)) continue;
+          unit.scanned = true;
+          declined.push(unit.retireKey, email.retireKey);
+          continue;
+        }
+        // An earlier scan that found nothing decided nothing. A key this
+        // load cannot import into leaves the bucket for a later load.
+        if (
+          this.ledger.blocked ||
+          unit.blocked ||
+          unit.marked ||
+          this.isRetired(unit)
+        ) {
+          continue;
+        }
+      } else if (
+        // As for a device key, a file written without an import is replaced
+        // by the bucket, so a launch whose scan failed loses nothing; a value
+        // this launch already decided is kept. Nothing is imported while the
+        // ledger is blocked: it may hold this key's retirement.
         unit.scanned ||
         unit.blocked ||
         unit.marked ||
         this.isRetired(unit) ||
-        unit.current.revision > 0;
-      // An email-named bucket only ever filled a key that had nothing of the
-      // account's own, and a file is the account's own: the file wins, and
-      // the bucket is decided so no later scan, nor another account with the
-      // email, imports it. A file is known even while the ledger is blocked.
-      if (email !== null && (hasFile(unit) || decided)) {
-        if (this.ledger.blocked && !hasFile(unit)) continue;
-        unit.scanned = true;
-        declined.push(unit.retireKey, email.retireKey);
+        unit.current.revision > 0 ||
+        this.ledger.blocked
+      ) {
         continue;
       }
-      // As for a device key, a file written without an import is replaced
-      // by the bucket, so a launch whose scan failed loses nothing; a value
-      // this launch already decided is kept. Nothing is imported while the
-      // ledger is blocked: it may hold this key's retirement.
-      if (decided || this.ledger.blocked) continue;
       unit.scanned = true;
       const raw = own ?? email?.raw;
       const value = raw === undefined ? null : parseRecordText(unit.route, raw);
       if (value === null) continue;
       unit.marked = true;
-      unit.emailSourceOwed =
-        own === undefined && email !== null ? email.retireKey : null;
+      unit.emailSource = email === null ? null : email.hash;
       unit.importPending = { waiters: new Set() };
       unit.current = { value, revision: this.nextRevision() };
       unit.dirty = true;
@@ -1158,15 +1178,22 @@ export class DesktopStateService {
   private emailCandidate(
     unit: RecordUnit,
     emailImport: DesktopStateEmailImport | null,
-  ): { readonly retireKey: string; readonly raw: string } | null {
+  ): {
+    readonly hash: string;
+    readonly retireKey: string;
+    readonly raw: string;
+  } | null {
     if (emailImport === null) return null;
     if (!Object.hasOwn(emailImport.values, unit.route.key)) return null;
-    const retireKey = emailRetireKey(unit.route, emailImport.email);
+    const hash = accountHash(emailImport.email);
+    const retireKey = emailRetireKey(unit.route, hash);
     if (this.isKeyRetired(unit.route, retireKey)) return null;
     for (const other of this.records.values()) {
-      if (other.emailSourceOwed === retireKey) return null;
+      if (other.route.key === unit.route.key && other.emailSource === hash) {
+        return null;
+      }
     }
-    return { retireKey, raw: emailImport.values[unit.route.key] };
+    return { hash, retireKey, raw: emailImport.values[unit.route.key] };
   }
 
   /**
@@ -1242,7 +1269,7 @@ export class DesktopStateService {
     } else {
       outcome = await this.writeStemFile(
         unit.stem,
-        envelopeText(write.value, marked),
+        envelopeText(write.value, marked, unit.emailSource),
       );
     }
     this.noteOutcome(unit, unit.route.key, outcome, "retry");
@@ -1388,14 +1415,11 @@ export class DesktopStateService {
     marked: boolean,
   ): Promise<void> {
     if (marked && !this.ledger.blocked) {
-      const owed = [unit.retireKey];
-      if (unit.emailSourceOwed !== null) owed.push(unit.emailSourceOwed);
-      const unwritten = owed.filter(
+      const unwritten = [unit.retireKey, ...emailSourceKeys(unit)].filter(
         (key) => !this.ledger.retiredOnDisk.has(key),
       );
       if (unwritten.length > 0) {
         this.retireInMemory(unwritten);
-        unit.emailSourceOwed = null;
         await this.flushLedger();
       }
     }
@@ -1515,7 +1539,10 @@ export class DesktopStateService {
       settlePending(unit.importPending);
       unit.importPending = null;
     }
-    this.retireInMemory([unit.retireKey]);
+    // The email-named bucket the record took goes with it, in the same
+    // ledger write its unlink waits for: the file was its only other record.
+    this.retireInMemory([unit.retireKey, ...emailSourceKeys(unit)]);
+    unit.emailSource = null;
   }
 
   /** While the ledger is blocked by a fault, a key's retirement is owed in `pending`. */
@@ -1617,7 +1644,7 @@ export class DesktopStateService {
         emailImport !== null &&
         this.isRetiredOnDisk(
           unit.route,
-          emailRetireKey(unit.route, emailImport.email),
+          emailRetireKey(unit.route, accountHash(emailImport.email)),
         )
       ) {
         retiredEmailKeys.push(unit.route.key);
@@ -1856,14 +1883,21 @@ function newRecordUnit(
     marked: false,
     servedLocally: false,
     importPending: null,
-    emailSourceOwed: null,
+    emailSource: null,
     undiscovered: false,
   };
 }
 
-/** The retired-list entry of an account key's old bucket named by `email`. */
-function emailRetireKey(route: DesktopStateRoute, email: string): string {
-  return `${route.key}@email.${accountHash(email)}`;
+/** The retired-list entry of an account key's old bucket named by the email with `hash`. */
+function emailRetireKey(route: DesktopStateRoute, hash: string): string {
+  return `${route.key}@email.${hash}`;
+}
+
+/** The retired-list entry of the email-named bucket `unit` imported, if any. */
+function emailSourceKeys(unit: RecordUnit): readonly string[] {
+  return unit.emailSource === null
+    ? []
+    : [emailRetireKey(unit.route, unit.emailSource)];
 }
 
 /** The retired-list entry a clear writes for every account's bucket of `route`. */
@@ -1916,17 +1950,40 @@ function parseEnvelope(raw: string): ReadResult {
   if (formatVersion !== FORMAT_VERSION || body === undefined) {
     return { kind: "unreadable", reason: "bad envelope" };
   }
-  return { kind: "ok", body, imported: envelope.imported === true };
+  const importedFrom = envelope.importedFrom;
+  return {
+    kind: "ok",
+    body,
+    imported: envelope.imported === true,
+    importedFrom:
+      typeof importedFrom === "string" &&
+      ACCOUNT_HASH_PATTERN.test(importedFrom)
+        ? importedFrom
+        : null,
+  };
 }
 
-/** A record's file text; `imported` writes the import mark beside the value. */
+/**
+ * A record's file text; `imported` writes the import mark beside the value,
+ * with the email hash of the bucket it came from when there is one.
+ */
 function envelopeText(
   value: DesktopStateRecordValue,
   imported: boolean,
+  importedFrom: string | null,
 ): string {
-  const envelope = imported
-    ? { formatVersion: FORMAT_VERSION, imported: true, body: value }
-    : { formatVersion: FORMAT_VERSION, body: value };
+  if (!imported) {
+    return `${JSON.stringify({ formatVersion: FORMAT_VERSION, body: value }, null, 2)}\n`;
+  }
+  const envelope =
+    importedFrom === null
+      ? { formatVersion: FORMAT_VERSION, imported: true, body: value }
+      : {
+          formatVersion: FORMAT_VERSION,
+          imported: true,
+          importedFrom,
+          body: value,
+        };
   return `${JSON.stringify(envelope, null, 2)}\n`;
 }
 
