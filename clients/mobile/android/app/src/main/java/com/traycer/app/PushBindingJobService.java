@@ -28,16 +28,17 @@ public class PushBindingJobService extends JobService {
         int jobId = params.getJobId();
         PersistableBundle extras = params.getExtras();
         long generation = extras.getLong(GENERATION, -1);
+        PushBindingStore.Snapshot snapshot = PushBindingAndroid.snapshotOf(extras);
         PushBindingStore store = PushBindingStore.get(getApplicationContext());
         AtomicBoolean stop = new AtomicBoolean(false);
         stopped.put(jobId, stop);
         new Thread(
             () -> {
-                boolean retry = store.runJob(jobId, generation, extras, stop);
+                boolean retry = store.runJob(jobId, generation, snapshot, stop);
                 stopped.remove(jobId, stop);
                 if (stop.get()) return;
                 jobFinished(params, false);
-                if (retry) store.scheduleRetry(jobId, generation, extras);
+                if (retry) store.scheduleRetry(jobId, generation, snapshot);
             },
             "push-binding-job"
         ).start();

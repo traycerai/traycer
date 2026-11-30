@@ -89,11 +89,24 @@ class FakeNotifications implements PushNotificationsPluginSlice {
   registerCalls = 0;
   permission: CapacitorPushPermissionState = "granted";
   permissionChecks = 0;
+  permissionGate: Promise<void> | null = null;
+  permissionStarted: () => void = () => undefined;
+
+  holdNextPermissionCheck(gate: Promise<void>, started: () => void): void {
+    this.permissionGate = gate;
+    this.permissionStarted = started;
+  }
 
   async checkPermissions(): Promise<{
     readonly receive: CapacitorPushPermissionState;
   }> {
     this.permissionChecks += 1;
+    const gate = this.permissionGate;
+    if (gate !== null) {
+      this.permissionGate = null;
+      this.permissionStarted();
+      await gate;
+    }
     return { receive: this.permission };
   }
 
@@ -169,6 +182,12 @@ class FakeBinding implements PushBindingPluginSlice {
     readonly userId: string;
     readonly set: readonly string[];
   }> = [];
+  readonly editAttempts: Array<{
+    readonly incarnation: number;
+    readonly userId: string;
+    readonly set: readonly string[];
+  }> = [];
+  readonly mutedSetCalls: string[] = [];
   readonly stampCalls: Array<{
     readonly incarnation: number;
     readonly generation: number;
@@ -189,11 +208,21 @@ class FakeBinding implements PushBindingPluginSlice {
     readonly incarnation: number | null;
   }> = [];
   readonly muted: { set: readonly string[] | null } = { set: null };
+  readonly rejectedProviderTokens = new Set<string>();
+  readonly unappliedCommitSeqs = new Set<number>();
+  readonly providerTokenGates = new Map<
+    string,
+    Promise<{ readonly generation: number }>
+  >();
   rejectBoot = false;
+  rejectNextEdit = false;
   transitionFailuresRemaining = 0;
   nextIncarnation = 7;
+  activeIncarnation: number | null = null;
   transitionGate: Promise<void> | null = null;
   transitionStarted: () => void = () => undefined;
+  ackGate: Promise<void> | null = null;
+  ackStarted: () => void = () => undefined;
   cacheValueWhenEdited: string | null = null;
 
   constructor(events: string[]) {
@@ -231,6 +260,9 @@ class FakeBinding implements PushBindingPluginSlice {
   }> {
     this.events.push("transition");
     this.transitions.push(options);
+    // Native's serial fence stops accepting edits for the old login as soon
+    // as a transition starts, even while its durable write is still pending.
+    this.activeIncarnation = null;
     if (this.transitionGate !== null) {
       this.transitionStarted();
       await this.transitionGate;
@@ -239,23 +271,30 @@ class FakeBinding implements PushBindingPluginSlice {
       this.transitionFailuresRemaining -= 1;
       throw new Error("transition failed");
     }
-    return {
-      applied: true,
-      incarnation: options.present ? this.nextIncarnation++ : null,
-    };
+    if (this.unappliedCommitSeqs.has(options.commitSeq)) {
+      return { applied: false, incarnation: null };
+    }
+    const incarnation = options.present ? this.nextIncarnation++ : null;
+    this.activeIncarnation = incarnation;
+    return { applied: true, incarnation };
   }
 
   async providerToken(options: {
     readonly token: string;
   }): Promise<{ readonly generation: number }> {
     this.providerTokens.push(options.token);
+    const gate = this.providerTokenGates.get(options.token);
+    if (gate !== undefined) return gate;
+    if (this.rejectedProviderTokens.has(options.token)) {
+      throw new Error("provider handoff failed");
+    }
     return { generation: this.providerTokens.length };
   }
 
   async mutedSet(options: {
     readonly userId: string;
   }): Promise<{ readonly set: readonly string[] | null }> {
-    void options;
+    this.mutedSetCalls.push(options.userId);
     return this.muted;
   }
 
@@ -275,7 +314,16 @@ class FakeBinding implements PushBindingPluginSlice {
       "traycer.push.mutedSeverities:user-a",
     );
     this.events.push("edit");
+    this.editAttempts.push(options);
+    if (this.activeIncarnation !== options.incarnation) {
+      throw new Error("incarnation is no longer active");
+    }
+    if (this.rejectNextEdit) {
+      this.rejectNextEdit = false;
+      throw new Error("native edit failed");
+    }
     this.edits.push(options);
+    this.muted.set = options.set;
   }
 
   async stampRegister(options: {
@@ -295,7 +343,16 @@ class FakeBinding implements PushBindingPluginSlice {
     readonly incarnation: number | null;
   }> {
     this.acknowledgements.push(options);
-    return this.ackQueue.shift() ?? { reopen: false, incarnation: null };
+    const result = this.ackQueue.shift() ?? {
+      reopen: false,
+      incarnation: null,
+    };
+    const gate = this.ackGate;
+    if (gate !== null) {
+      this.ackStarted();
+      await gate;
+    }
+    return result;
   }
 }
 
@@ -363,6 +420,18 @@ class FakeTokenSource implements PushTokenSource {
     const change: TokenStoreChange = {
       present: true,
       userId: value.user.id,
+      revision: this.revision,
+    };
+    for (const listener of this.changeListeners) listener(change);
+  }
+
+  notifyCurrent(): void {
+    const current = this.current;
+    if (current === null) return;
+    this.revision += 1;
+    const change: TokenStoreChange = {
+      present: true,
+      userId: current.user.id,
       revision: this.revision,
     };
     for (const listener of this.changeListeners) listener(change);
@@ -512,13 +581,13 @@ describe("MobilePushRegistration native binding", () => {
     binding.stampQueue.push(
       stampedRegister({
         requestId: "login-a-request",
-        token: "native-token-a",
+        token: "provider-token",
         set: [],
         binding: ENVELOPE,
       }),
       stampedRegister({
         requestId: "login-b-request",
-        token: "native-token-b",
+        token: "provider-token",
         set: [],
         binding: ENVELOPE,
       }),
@@ -571,6 +640,31 @@ describe("MobilePushRegistration native binding", () => {
     );
   });
 
+  it("does not fall back to an unstamped register before the startup login commits", async () => {
+    const binding = new FakeBinding([]);
+    binding.unappliedCommitSeqs.add(1);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toContain("provider-token"),
+    );
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+
+    expect(binding.transitions[0]).toMatchObject({
+      present: true,
+      userId: "user-a",
+      familyId: "family-a",
+    });
+    expect(input.registers).toEqual([]);
+    expect(binding.stampCalls).toEqual([]);
+  });
+
   it("uses the released register body when a bearer has no family id", async () => {
     const binding = new FakeBinding([]);
     const input = setup({
@@ -608,7 +702,7 @@ describe("MobilePushRegistration native binding", () => {
     binding.stampQueue.push(
       stampedRegister({
         requestId: "request-1",
-        token: "native-provider-token",
+        token: "webview-provider-token",
         set: ["done"],
         binding: ENVELOPE,
       }),
@@ -626,7 +720,7 @@ describe("MobilePushRegistration native binding", () => {
     expect(input.registers[0]).toEqual({
       bearer: bearer("family-a"),
       body: {
-        token: "native-provider-token",
+        token: "webview-provider-token",
         platform: "ios",
         environment: "sandbox",
         mutedSeverities: ["done"],
@@ -646,13 +740,13 @@ describe("MobilePushRegistration native binding", () => {
     binding.stampQueue.push(
       stampedRegister({
         requestId: "first",
-        token: "native-token",
+        token: "provider-token",
         set: [],
         binding: ENVELOPE,
       }),
       stampedRegister({
         requestId: "second",
-        token: "native-token",
+        token: "provider-token",
         set: [],
         binding: ENVELOPE,
       }),
@@ -688,13 +782,13 @@ describe("MobilePushRegistration native binding", () => {
     binding.stampQueue.push(
       stampedRegister({
         requestId: "closed-request",
-        token: "native-token",
+        token: "provider-token",
         set: [],
         binding: ENVELOPE,
       }),
       stampedRegister({
         requestId: "reopened-request",
-        token: "native-token",
+        token: "provider-token",
         set: [],
         binding: ENVELOPE,
       }),
@@ -737,6 +831,31 @@ describe("MobilePushRegistration native binding", () => {
     expect(captureFailure).not.toHaveBeenCalled();
   });
 
+  it("does not send or acknowledge a stamp for a different provider token", async () => {
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "wrong-address",
+        token: "another-provider-token",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(binding.stampCalls).toHaveLength(1));
+
+    expect(input.registers).toEqual([]);
+    expect(binding.acknowledgements).toEqual([]);
+    expect(input.push.registrationState()).toBe("pending");
+  });
+
   it("records an edit with the current incarnation natively before updating the cache", async () => {
     vi.useFakeTimers();
     window.localStorage.setItem(
@@ -761,6 +880,176 @@ describe("MobilePushRegistration native binding", () => {
       window.localStorage.getItem("traycer.push.mutedSeverities:user-a"),
     ).toBe(JSON.stringify(["done"]));
     await vi.advanceTimersByTimeAsync(1_000);
+  });
+
+  it("posts a native edit synchronously in the tap task", async () => {
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+
+    const edit = input.push.setMutedSeverities("user-a", ["done"]);
+    expect(binding.edits).toEqual([
+      { incarnation: 7, userId: "user-a", set: ["done"] },
+    ]);
+    await edit;
+  });
+
+  it("rejects a fallback edit when sign-out lands before the gated startup commit", async () => {
+    const cacheKey = "traycer.push.mutedSeverities:user-a";
+    window.localStorage.setItem(cacheKey, JSON.stringify(["info"]));
+    const binding = new FakeBinding([]);
+    const transitionControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("transition gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const transitionGate = new Promise<void>((resolve) => {
+      transitionControl.release = resolve;
+    });
+    const transitionStarted = new Promise<void>((resolve) => {
+      transitionControl.started = resolve;
+    });
+    binding.transitionGate = transitionGate;
+    binding.transitionStarted = () => transitionControl.started();
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    input.push.start(input.source, NO_RESUME);
+    await transitionStarted;
+
+    const edit = input.push.setMutedSeverities("user-a", ["done"]);
+    await input.source.signOut();
+    binding.transitionGate = null;
+    transitionControl.release();
+
+    await expect(edit).rejects.toThrow(
+      "Sign in to choose what reaches this phone.",
+    );
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    expect(window.localStorage.getItem(cacheKey)).toBe(
+      JSON.stringify(["info"]),
+    );
+    expect(binding.edits).toEqual([]);
+  });
+
+  it("waits for the startup login commit before editing its new incarnation", async () => {
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    const announceControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("announcement gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const announceGate = new Promise<void>((resolve) => {
+      announceControl.release = resolve;
+    });
+    const announcementStarted = new Promise<void>((resolve) => {
+      announceControl.started = resolve;
+    });
+    input.source.holdAnnouncement(announceGate, () =>
+      announceControl.started(),
+    );
+    input.push.start(input.source, NO_RESUME);
+    await announcementStarted;
+
+    const edit = input.push.setMutedSeverities("user-a", ["done"]);
+    expect(binding.editAttempts).toEqual([]);
+    announceControl.release();
+    await edit;
+
+    expect(binding.transitions).toMatchObject([
+      { present: true, userId: "user-a", familyId: "family-a" },
+    ]);
+    expect(binding.editAttempts).toEqual([
+      { incarnation: 7, userId: "user-a", set: ["done"] },
+    ]);
+    expect(binding.edits).toEqual(binding.editAttempts);
+  });
+
+  it("keeps a native accepted edit when writing its cache fails and registers the native set", async () => {
+    vi.useFakeTimers();
+    const cacheKey = "traycer.push.mutedSeverities:user-a";
+    window.localStorage.setItem(cacheKey, JSON.stringify([]));
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "before-edit",
+        token: "provider-token",
+        set: [],
+        binding: ENVELOPE,
+      }),
+      stampedRegister({
+        requestId: "after-edit",
+        token: "provider-token",
+        set: ["done"],
+        binding: ENVELOPE,
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+
+    const originalSetItem = Storage.prototype.setItem.bind(window.localStorage);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation((key, value) => {
+      if (key === cacheKey) throw new Error("storage unavailable");
+      originalSetItem(key, value);
+    });
+    await expect(
+      input.push.setMutedSeverities("user-a", ["done"]),
+    ).resolves.toBeUndefined();
+    expect(window.localStorage.getItem(cacheKey)).toBe(JSON.stringify([]));
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(input.registers[1].body.mutedSeverities).toEqual(["done"]);
+    expect(binding.stampCalls).toHaveLength(2);
+  });
+
+  it("maps a native edit refusal for the current user to a retryable error", async () => {
+    const cacheKey = "traycer.push.mutedSeverities:user-a";
+    window.localStorage.setItem(cacheKey, JSON.stringify(["info"]));
+    const binding = new FakeBinding([]);
+    binding.rejectNextEdit = true;
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+
+    await expect(
+      input.push.setMutedSeverities("user-a", ["done"]),
+    ).rejects.toThrow("This phone couldn't save the setting. Try again.");
+
+    expect(binding.editAttempts).toEqual([
+      { incarnation: 7, userId: "user-a", set: ["done"] },
+    ]);
+    expect(binding.edits).toEqual([]);
+    expect(window.localStorage.getItem(cacheKey)).toBe(
+      JSON.stringify(["info"]),
+    );
   });
 
   it("does not cache an edit while the native credential commit is still failing", async () => {
@@ -828,6 +1117,9 @@ describe("MobilePushRegistration native binding", () => {
     await expect(edit).rejects.toThrow(
       "Sign in to choose what reaches this phone.",
     );
+    expect(binding.editAttempts).toEqual([
+      { incarnation: 7, userId: "user-a", set: ["done"] },
+    ]);
     expect(binding.edits).toEqual([]);
     expect(
       window.localStorage.getItem("traycer.push.mutedSeverities:user-a"),
@@ -839,7 +1131,7 @@ describe("MobilePushRegistration native binding", () => {
     binding.stampQueue.push(
       stampedRegister({
         requestId: "startup-request",
-        token: "native-token",
+        token: "provider-token",
         set: [],
         binding: ENVELOPE,
       }),
@@ -896,7 +1188,7 @@ describe("MobilePushRegistration native binding", () => {
     binding.stampQueue.push(
       stampedRegister({
         requestId: "retried-register",
-        token: "native-token",
+        token: "provider-token",
         set: [],
         binding: ENVELOPE,
       }),
@@ -928,13 +1220,13 @@ describe("MobilePushRegistration native binding", () => {
     binding.stampQueue.push(
       stampedRegister({
         requestId: "family-a-register",
-        token: "native-token",
+        token: "provider-token",
         set: [],
         binding: ENVELOPE,
       }),
       stampedRegister({
         requestId: "family-b-register",
-        token: "native-token",
+        token: "provider-token",
         set: [],
         binding: ENVELOPE,
       }),
@@ -957,8 +1249,8 @@ describe("MobilePushRegistration native binding", () => {
         set: body.mutedSeverities,
       })),
     ).toEqual([
-      { token: "native-token", set: [] },
-      { token: "native-token", set: [] },
+      { token: "provider-token", set: [] },
+      { token: "provider-token", set: [] },
     ]);
     expect(binding.transitions.map(({ familyId }) => familyId)).toEqual([
       "family-a",
@@ -968,6 +1260,453 @@ describe("MobilePushRegistration native binding", () => {
       7, 8,
     ]);
     expect(input.registers[1].body.binding).toEqual(ENVELOPE);
+  });
+
+  it("does not fetch after a rotated provider handoff fails and sign-out overtakes its retry", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "initial-provider",
+        token: "provider-token-a",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token-a");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    const sentBeforeRotation = input.registers.length;
+
+    binding.rejectedProviderTokens.add("provider-token-b");
+    input.plugin.emitRegistration("provider-token-b");
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(binding.providerTokens).toHaveLength(3);
+    expect(input.registers).toHaveLength(sentBeforeRotation);
+
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(binding.providerTokens).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(binding.providerTokens).toHaveLength(4);
+    expect(input.registers).toHaveLength(sentBeforeRotation);
+
+    await input.source.signOut();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(input.registers).toHaveLength(sentBeforeRotation);
+    expect(input.registers.every(({ body }) => "binding" in body)).toBe(true);
+    expect(input.removes).toEqual([]);
+  });
+
+  it("drops T1 after its delayed handoff fails and stamps the following register with T2", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "token-two",
+        token: "provider-token-two",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    const firstHandoff: { reject: (reason: Error) => void } = {
+      reject: () => {
+        throw new Error("T1 handoff was not pending");
+      },
+    };
+    const firstHandoffGate = new Promise<{ readonly generation: number }>(
+      (_resolve, reject) => {
+        firstHandoff.reject = reject;
+      },
+    );
+    binding.providerTokenGates.set("provider-token-one", firstHandoffGate);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+
+    input.plugin.emitRegistration("provider-token-one");
+    await vi.waitFor(() => expect(binding.providerTokens).toHaveLength(1));
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+    expect(input.push.registrationState()).toBe("pending");
+    input.plugin.emitRegistration("provider-token-two");
+    await vi.waitFor(() => expect(binding.providerTokens).toHaveLength(2));
+    firstHandoff.reject(new Error("delayed T1 handoff failed"));
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+
+    expect(binding.providerTokens).toEqual([
+      "provider-token-one",
+      "provider-token-two",
+    ]);
+    expect(input.registers).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    expect(binding.stampCalls).toEqual([{ incarnation: 7, generation: 2 }]);
+    expect(input.registers[0].body.token).toBe("provider-token-two");
+    expect(input.registers[0].bearer).toBe(bearer("family-a"));
+  });
+
+  it("does not stamp generation 1 when T1 handoff resolves after T2 replaces it", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "token-two-resolved",
+        token: "provider-token-two",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    const firstHandoff: {
+      resolve: (value: { readonly generation: number }) => void;
+    } = {
+      resolve: () => {
+        throw new Error("T1 handoff was not pending");
+      },
+    };
+    const firstHandoffGate = new Promise<{ readonly generation: number }>(
+      (resolve) => {
+        firstHandoff.resolve = resolve;
+      },
+    );
+    binding.providerTokenGates.set("provider-token-one", firstHandoffGate);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+
+    input.plugin.emitRegistration("provider-token-one");
+    await vi.waitFor(() => expect(binding.providerTokens).toHaveLength(1));
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+    expect(input.push.registrationState()).toBe("pending");
+    input.plugin.emitRegistration("provider-token-two");
+    await vi.waitFor(() => expect(binding.providerTokens).toHaveLength(2));
+    firstHandoff.resolve({ generation: 1 });
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+
+    expect(binding.providerTokens).toEqual([
+      "provider-token-one",
+      "provider-token-two",
+    ]);
+    expect(
+      binding.stampCalls.map(({ generation }) => generation),
+    ).not.toContain(1);
+    expect(input.registers).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    expect(binding.stampCalls).toEqual([{ incarnation: 7, generation: 2 }]);
+    expect(input.registers[0].body.token).toBe("provider-token-two");
+  });
+
+  it("keeps a parked T1 register from replacing T2 after T2 handoff fails", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.rejectedProviderTokens.add("provider-token-two");
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    const announceControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("announcement gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const announceGate = new Promise<void>((resolve) => {
+      announceControl.release = resolve;
+    });
+    const announcementStarted = new Promise<void>((resolve) => {
+      announceControl.started = resolve;
+    });
+    input.source.holdAnnouncement(announceGate, () =>
+      announceControl.started(),
+    );
+    input.push.start(input.source, NO_RESUME);
+    await announcementStarted;
+    await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
+
+    input.plugin.emitRegistration("provider-token-one");
+    await vi.waitFor(() => expect(binding.providerTokens).toHaveLength(1));
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+    expect(input.push.registrationState()).toBe("pending");
+    expect(input.registers).toEqual([]);
+
+    input.plugin.emitRegistration("provider-token-two");
+    await vi.waitFor(() => expect(binding.providerTokens).toHaveLength(2));
+    announceControl.release();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(1));
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+
+    expect(input.registers).toEqual([]);
+    expect(binding.providerTokens).toEqual([
+      "provider-token-one",
+      "provider-token-two",
+    ]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+    expect(binding.providerTokens).toEqual([
+      "provider-token-one",
+      "provider-token-two",
+      "provider-token-two",
+    ]);
+    expect(input.registers).toEqual([]);
+    expect(binding.stampCalls).toEqual([]);
+  });
+
+  it("does not send login A after its permission check resumes beyond B's commit", async () => {
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "login-a",
+        token: "provider-token",
+        set: [],
+        binding: ENVELOPE,
+      }),
+      stampedRegister({
+        requestId: "login-b",
+        token: "provider-token",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+
+    const permissionControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("permission gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const permissionGate = new Promise<void>((resolve) => {
+      permissionControl.release = resolve;
+    });
+    const permissionStarted = new Promise<void>((resolve) => {
+      permissionControl.started = resolve;
+    });
+    input.plugin.holdNextPermissionCheck(permissionGate, () =>
+      permissionControl.started(),
+    );
+    input.source.notifyCurrent();
+    await permissionStarted;
+
+    await input.source.signIn(credentials(bearer("family-b"), "user-b"));
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    const sentBeforeStaleContinuation = input.registers.slice();
+
+    permissionControl.release();
+    for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+
+    expect(input.registers).toEqual(sentBeforeStaleContinuation);
+    expect(input.registers[1].bearer).toBe(bearer("family-b"));
+    expect(input.registers[1].body.binding).toEqual(ENVELOPE);
+  });
+
+  it("does not send a bearer whose family differs from the committed native login", async () => {
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "family-a-request",
+        token: "provider-token-a",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    input.plugin.emitRegistration("provider-token-a");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    const sentBeforeRefresh = input.registers.slice();
+
+    input.source.current = credentials(bearer("family-b"), "user-a");
+    input.source.notifyCurrent();
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+
+    expect(input.registers).toEqual(sentBeforeRefresh);
+    expect(input.registers[0].bearer).toBe(bearer("family-a"));
+    expect(input.registers[0].body.binding).toEqual(ENVELOPE);
+    expect(binding.stampCalls).toHaveLength(1);
+  });
+
+  it("does not stamp a same-user bearer until its family is committed natively", async () => {
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "family-a-committed",
+        token: "provider-token",
+        set: [],
+        binding: ENVELOPE,
+      }),
+      stampedRegister({
+        requestId: "family-b-uncommitted",
+        token: "provider-token-b",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+
+    binding.unappliedCommitSeqs.add(2);
+    await input.source.signIn(credentials(bearer("family-b"), "user-a"));
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    input.plugin.emitRegistration("provider-token-b");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toContain("provider-token-b"),
+    );
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+
+    expect(input.registers).toHaveLength(1);
+    expect(input.registers[0].bearer).toBe(bearer("family-a"));
+    expect(input.registers[0].body.binding).toEqual(ENVELOPE);
+    expect(binding.stampCalls).toHaveLength(1);
+  });
+
+  it("ignores an ack reopen after another login advances the incarnation", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "before-switch",
+        token: "provider-token",
+        set: [],
+        binding: ENVELOPE,
+      }),
+      stampedRegister({
+        requestId: "after-switch",
+        token: "provider-token",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    binding.ackQueue.push({ reopen: true, incarnation: 99 });
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    const ackControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("ack gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const ackGate = new Promise<void>((resolve) => {
+      ackControl.release = resolve;
+    });
+    const ackStarted = new Promise<void>((resolve) => {
+      ackControl.started = resolve;
+    });
+    binding.ackGate = ackGate;
+    binding.ackStarted = () => ackControl.started();
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    await ackStarted;
+
+    await input.source.signIn(credentials(bearer("family-b"), "user-b"));
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    const stampsBeforeStaleAck = binding.stampCalls.length;
+    binding.ackGate = null;
+    ackControl.release();
+    await vi.waitFor(() => expect(binding.acknowledgements).toHaveLength(2));
+
+    expect(binding.stampCalls).toHaveLength(stampsBeforeStaleAck);
+    await vi.advanceTimersByTimeAsync(0);
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(
+      binding.stampCalls.map(({ incarnation }) => incarnation),
+    ).not.toContain(99);
+
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "after-stale-ack",
+        token: "provider-token-after-ack",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    const registersBeforeNextProvider = input.registers.length;
+    input.plugin.emitRegistration("provider-token-after-ack");
+    await vi.waitFor(() =>
+      expect(input.registers).toHaveLength(registersBeforeNextProvider + 1),
+    );
+    expect(binding.stampCalls[0].incarnation).toBe(7);
+    expect(binding.stampCalls.at(-1)?.incarnation).toBe(8);
+    expect(
+      binding.stampCalls.map(({ incarnation }) => incarnation),
+    ).not.toContain(99);
+    expect(input.registers[0].bearer).toBe(bearer("family-a"));
+    expect(
+      input.registers
+        .slice(1)
+        .every(({ bearer: sentBearer }) => sentBearer === bearer("family-b")),
+    ).toBe(true);
+  });
+
+  it("reads a released-path user's muted set from localStorage while native holds another account's set", async () => {
+    window.localStorage.setItem(
+      "traycer.push.mutedSeverities:user-b",
+      JSON.stringify(["info"]),
+    );
+    const binding = new FakeBinding([]);
+    binding.muted.set = ["done"];
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+
+    await expect(input.push.getMutedSeverities("user-b")).resolves.toEqual([
+      "info",
+    ]);
+    expect(binding.mutedSetCalls).not.toContain("user-b");
   });
 
   it("does not register after a credential commit when permission is denied", async () => {

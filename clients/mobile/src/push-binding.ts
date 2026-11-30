@@ -18,8 +18,9 @@
  * still cancel a handed-off send, owner ruling D1). The sign-out remove of a
  * login native bound is native's alone: the web layer sends no copy of it.
  *
- * Nothing reusable crosses this bridge: a stamp is signed bytes that can only
- * be replayed as themselves.
+ * A stamp is signed bytes that can only be replayed as themselves. The one
+ * secret that crosses this bridge is the outgoing login's bearer, handed to
+ * `stageCleanup` for that login's sign-out cleanup; neither side logs it.
  */
 import { registerPlugin } from "@capacitor/core";
 import type {

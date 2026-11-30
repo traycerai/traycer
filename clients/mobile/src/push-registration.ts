@@ -278,6 +278,20 @@ export class MobilePushRegistration {
   private commitsApplied: Promise<void> = Promise.resolve();
   /** The active incarnation native reported for the latest applied commit. */
   private incarnation: number | null = null;
+  /**
+   * Native's muted set per account, as last read or written: what a stamped
+   * register carries. The localStorage cache follows it on a best-effort
+   * basis, so registration keys are taken from here first.
+   */
+  private readonly nativeMuted = new Map<string, readonly PushSeverity[]>();
+  /**
+   * The login (account and session family) native holds `incarnation` for,
+   * or `null` when no login is bound: every stamp and edit is fenced to it.
+   */
+  private bindingLogin: {
+    readonly userId: string;
+    readonly familyId: string;
+  } | null = null;
   /** Startup reconciliation: the stored state announced as the first commit. */
   private bindingReady: Promise<void> = Promise.resolve();
   /**
@@ -293,8 +307,15 @@ export class MobilePushRegistration {
   private failedCommit: CredentialCommit | null = null;
   private commitRetryTimer: number | null = null;
   private commitRetryAttempt = 0;
-  /** The provider address generation native gave the latest `registration` event. */
-  private tokenGeneration: Promise<number | null> | null = null;
+  /**
+   * The provider address last handed to native, with the generation native
+   * gave it (`null` when the handoff failed). One record, so a generation is
+   * never read for another address.
+   */
+  private providerHandoff: {
+    readonly token: string;
+    readonly generation: Promise<number | null>;
+  } | null = null;
 
   constructor(private readonly options: MobilePushRegistrationOptions) {}
 
@@ -318,12 +339,13 @@ export class MobilePushRegistration {
         // First: the platform's callback is the authority on the provider
         // address, and its generation fences any stamp built from an older one.
         if (binding !== null) {
-          this.tokenGeneration = binding
-            .providerToken({ token: token.value })
-            .then(
+          this.providerHandoff = {
+            token: token.value,
+            generation: binding.providerToken({ token: token.value }).then(
               (result) => result.generation,
               () => null,
-            );
+            ),
+          };
         }
         this.clearProviderRegistrationTimer();
         this.deviceToken = token.value;
@@ -437,6 +459,7 @@ export class MobilePushRegistration {
     } catch (error) {
       logPushFailure("record the credential change")(error);
       this.incarnation = null;
+      this.bindingLogin = null;
       if (this.failedCommit === null || this.failedCommit.seq <= commit.seq) {
         this.failedCommit = commit;
       }
@@ -451,6 +474,10 @@ export class MobilePushRegistration {
     if (!result.applied) return;
     const previous = this.incarnation;
     this.incarnation = result.incarnation;
+    this.bindingLogin =
+      bound !== null && familyId !== null && result.incarnation !== null
+        ? { userId: bound.user.id, familyId }
+        : null;
     if (bound !== null && familyId !== null) {
       this.boundFamilies.add(familyId);
       // Before the change feed's registration, which awaits this commit.
@@ -462,6 +489,35 @@ export class MobilePushRegistration {
       this.lastRegisteredKey = null;
       if (bound !== null) this.scheduleRegistration(0);
     }
+  }
+
+  /**
+   * The generation native gave provider address `token`. A handoff that
+   * failed (or never ran) is made again now. `null` while native cannot take
+   * it, or once another address is current (its own callback registers it):
+   * a newer address is never handed back an older one.
+   */
+  private async providerGeneration(
+    binding: PushBindingPluginSlice,
+    token: string,
+  ): Promise<number | null> {
+    const current = this.providerHandoff;
+    if (current !== null) {
+      if (current.token !== token) return null;
+      const generation = await current.generation;
+      if (this.providerHandoff !== current) return null;
+      if (generation !== null) return generation;
+    }
+    const retried = {
+      token,
+      generation: binding.providerToken({ token }).then(
+        (result) => result.generation,
+        () => null,
+      ),
+    };
+    this.providerHandoff = retried;
+    const generation = await retried.generation;
+    return this.providerHandoff === retried ? generation : null;
   }
 
   /**
@@ -514,11 +570,12 @@ export class MobilePushRegistration {
       const held = await binding.mutedSet({ userId });
       if (held.set !== null) {
         const set = normalizeMutedSeverities(held.set);
-        writeMutedSeveritiesCache(userId, set);
+        this.rememberMuted(userId, set);
         return set;
       }
       const cached = readMutedSeverities(userId);
       await binding.importMutedSet({ userId, set: cached });
+      this.nativeMuted.set(userId, cached);
       return cached;
     } catch (error) {
       logPushFailure("read the muted set")(error);
@@ -641,7 +698,9 @@ export class MobilePushRegistration {
    */
   getMutedSeverities(userId: string): Promise<readonly PushSeverity[]> {
     const binding = this.options.binding ?? null;
-    if (binding === null) {
+    // Native's set is this account's only while native holds its login; a
+    // login on the released path keeps its own local set.
+    if (binding === null || this.bindingLogin?.userId !== userId) {
       return Promise.resolve(readMutedSeverities(userId));
     }
     return this.adoptMutedSet(binding, userId);
@@ -661,17 +720,32 @@ export class MobilePushRegistration {
     userId: string,
     set: readonly PushSeverity[],
   ): Promise<void> {
-    if ((await this.signedInUserId()) === null) {
-      throw new Error("Sign in to choose what reaches this phone.");
-    }
     const normalized = normalizeMutedSeverities(set);
     const binding = this.options.binding ?? null;
-    if (binding !== null && this.bindingBoot !== null) {
-      // Native first: the edit is the phone's record, and native delivers it
-      // at the background edge if the app leaves before the send below.
+    // Native first, before this task awaits anything: the edit is the phone's
+    // record, and native delivers it from the background edge, so it must be
+    // there if the app leaves right after the tap. It is fenced to the login
+    // committed now: native refuses it unless that login still holds the
+    // incarnation.
+    let edited: Promise<void> | null = null;
+    const login = this.bindingLogin;
+    const incarnation = this.incarnation;
+    if (
+      binding !== null &&
+      this.failedCommit === null &&
+      login !== null &&
+      incarnation !== null &&
+      login.userId === userId
+    ) {
+      edited = binding.edit({ incarnation, userId, set: normalized });
+    }
+    if (edited === null && (await this.signedInUserId()) === null) {
+      throw new Error("Sign in to choose what reaches this phone.");
+    }
+    if (edited === null && binding !== null && this.bindingBoot !== null) {
+      // No login was bound at the tap (startup, or a change in flight):
+      // native is asked once every commit so far is applied.
       await this.bindingSettled();
-      // The edit is this account's: if another login committed while it
-      // waited, it is refused rather than applied to that login.
       if ((await this.signedInUserId()) !== userId) {
         throw new Error("Sign in to choose what reaches this phone.");
       }
@@ -679,15 +753,40 @@ export class MobilePushRegistration {
         this.retryFailedCommit(binding, true);
         throw new Error("This phone couldn't save the setting. Try again.");
       }
-      const incarnation = this.incarnation;
-      if (incarnation !== null) {
-        await binding.edit({ incarnation, userId, set: normalized });
+      const settled = this.bindingLogin;
+      const settledIncarnation = this.incarnation;
+      if (settled !== null && settledIncarnation !== null) {
+        if (settled.userId !== userId) {
+          throw new Error("Sign in to choose what reaches this phone.");
+        }
+        edited = binding.edit({
+          incarnation: settledIncarnation,
+          userId,
+          set: normalized,
+        });
       }
     }
-    window.localStorage.setItem(
-      mutedSeveritiesStorageKey(userId),
-      JSON.stringify(normalized),
-    );
+    if (edited === null) {
+      // Released path: the cache is the record, and a storage failure rejects.
+      window.localStorage.setItem(
+        mutedSeveritiesStorageKey(userId),
+        JSON.stringify(normalized),
+      );
+      this.nativeMuted.delete(userId);
+    } else {
+      try {
+        await edited;
+      } catch {
+        // Native refused it: the login it was fenced to no longer holds the
+        // incarnation, or the store could not save it.
+        if ((await this.signedInUserId()) !== userId) {
+          throw new Error("Sign in to choose what reaches this phone.");
+        }
+        throw new Error("This phone couldn't save the setting. Try again.");
+      }
+      // Native holds the edit durably; the cache only feeds sync reads.
+      this.rememberMuted(userId, normalized);
+    }
     this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS);
   }
 
@@ -842,7 +941,7 @@ export class MobilePushRegistration {
         return;
       }
     }
-    let mutedSeverities = readMutedSeverities(userId);
+    let mutedSeverities = this.mutedFor(userId);
     let key = registrationKey(userId, token, mutedSeverities);
     if (this.lastRegisteredKey === key) return;
     const revision = this.registrationRevision;
@@ -851,6 +950,7 @@ export class MobilePushRegistration {
     this.registrationInFlight = true;
     const binding = this.options.binding ?? null;
     let stamped: StampedRegister | null = null;
+    let stampedIncarnation: number | null = null;
     let result: PushTokenFetchResult;
     try {
       if (binding !== null && this.bindingBoot !== null) {
@@ -864,19 +964,40 @@ export class MobilePushRegistration {
           this.retryFailedCommit(binding, true);
           return;
         }
-        const incarnation = this.incarnation;
-        const generation =
-          this.tokenGeneration === null ? null : await this.tokenGeneration;
-        if (incarnation !== null && generation !== null) {
+        const familyId = readAccessTokenFamilyId(bearer);
+        // Only a login that cannot be bound (native unavailable at boot, or a
+        // bearer without a family claim) takes the released, unstamped path.
+        // A bindable one is stamped or sends nothing.
+        if ((await this.bindingBoot) !== null && familyId !== null) {
+          const login = this.bindingLogin;
+          const incarnation = this.incarnation;
+          // The committed login must be this request's own; another login's
+          // commit registers itself.
+          if (
+            login === null ||
+            incarnation === null ||
+            login.userId !== userId ||
+            login.familyId !== familyId
+          ) {
+            return;
+          }
+          const generation = await this.providerGeneration(binding, token);
+          if (generation === null) {
+            // Native does not hold this address yet: no stamp can carry it.
+            this.scheduleRegistration(PROVIDER_HANDOFF_RETRY_MS);
+            return;
+          }
           stamped = (await binding.stampRegister({ incarnation, generation }))
             .request;
-          // Refused: the login or the provider address moved since this
-          // request began; the change that moved it registers again.
-          if (stamped === null) return;
+          stampedIncarnation = incarnation;
+          // Refused, or for another address: the login or the provider
+          // address moved since this request began; the change that moved it
+          // registers again.
+          if (stamped === null || stamped.token !== token) return;
           // The native record is what authn is told; the cache follows it,
           // so the key a later edge compares against is the one sent.
           mutedSeverities = normalizeMutedSeverities(stamped.mutedSeverities);
-          writeMutedSeveritiesCache(userId, mutedSeverities);
+          this.rememberMuted(userId, mutedSeverities);
           key = registrationKey(userId, stamped.token, mutedSeverities);
         }
       }
@@ -912,8 +1033,13 @@ export class MobilePushRegistration {
         this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS);
       }
     }
-    if (binding !== null && stamped !== null) {
-      await this.acknowledge(binding, stamped.requestId, result);
+    if (binding !== null && stamped !== null && stampedIncarnation !== null) {
+      await this.acknowledge(
+        binding,
+        stamped.requestId,
+        stampedIncarnation,
+        result,
+      );
     }
     if (result.kind !== "ok") {
       if (
@@ -964,6 +1090,7 @@ export class MobilePushRegistration {
   private async acknowledge(
     binding: PushBindingPluginSlice,
     requestId: string,
+    stampedIncarnation: number,
     result: PushTokenFetchResult,
   ): Promise<void> {
     try {
@@ -972,7 +1099,8 @@ export class MobilePushRegistration {
         status: fetchResultStatus(result),
         answer: result.kind === "ok" ? (result.answer ?? null) : null,
       });
-      if (acked.reopen) {
+      // A commit applied meanwhile owns the incarnation (and registers it).
+      if (acked.reopen && this.incarnation === stampedIncarnation) {
         this.incarnation = acked.incarnation;
         this.lastRegisteredKey = null;
         this.scheduleRegistration(0);
@@ -988,8 +1116,19 @@ export class MobilePushRegistration {
     return registrationKey(
       this.userId,
       this.deviceToken,
-      readMutedSeverities(this.userId),
+      this.mutedFor(this.userId),
     );
+  }
+
+  /** The muted set a register for `userId` carries: native's, else the local one. */
+  private mutedFor(userId: string): readonly PushSeverity[] {
+    return this.nativeMuted.get(userId) ?? readMutedSeverities(userId);
+  }
+
+  /** Records native's set for `userId`, and rewrites the cache from it. */
+  private rememberMuted(userId: string, set: readonly PushSeverity[]): void {
+    this.nativeMuted.set(userId, set);
+    writeMutedSeveritiesCache(userId, set);
   }
 
   /** The signed-in account's user id, read from the login session itself. */
@@ -1066,6 +1205,9 @@ export class MobilePushRegistration {
     }
   }
 }
+
+/** How long a register waits before handing the provider address to native again. */
+const PROVIDER_HANDOFF_RETRY_MS = 30_000;
 
 /** Retries of a credential commit native could not record. */
 const COMMIT_RETRY_ATTEMPTS = 8;
