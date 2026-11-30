@@ -629,7 +629,7 @@ describe("ElectronTabSurface", () => {
     );
   });
 
-  it("ignores window focus restoration but claims an ordinary focus inside the tile", () => {
+  it("ignores focus while the window is back with nobody pressing, then claims an ordinary focus", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
     renderTile(createRecordingBinding());
@@ -653,9 +653,17 @@ describe("ElectronTabSurface", () => {
     button.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
     expect(state.viewportReports.filter((input) => input.claim)).toEqual([]);
 
+    // The renderer moving focus to another element on the way back is not a
+    // person either.
     const field = document.createElement("input");
     tile.append(field);
     field.focus();
+    expect(state.viewportReports.filter((input) => input.claim)).toEqual([]);
+
+    window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    const next = document.createElement("input");
+    tile.append(next);
+    next.focus();
     expect(state.viewportReports.filter((input) => input.claim)).toHaveLength(
       1,
     );

@@ -292,10 +292,10 @@ export class BrowserViewManager {
         options.displayScaleFactor(
           entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
         ) * entry.webContents.getZoomFactor(),
+      // The window the <webview> is mounted in, which a surface move leaves
+      // in place; its compositor is the one that has to keep drawing.
       holdWindowDrawing: (entry) =>
-        options.holdWindowDrawing(
-          entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
-        ),
+        options.holdWindowDrawing(entry.identity.lifecycleWindowId),
       now: Date.now,
     });
     this.agentFocus = new BrowserViewAgentFocus({

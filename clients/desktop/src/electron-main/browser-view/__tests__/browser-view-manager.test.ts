@@ -759,6 +759,8 @@ interface Harness {
   readonly focusedTiles: BrowserViewTileKey[];
   readonly interactedTiles: BrowserViewTileKey[];
   readonly interactionWindowIds: string[];
+  /** The window each native capture asked to keep drawing, in order. */
+  readonly heldDrawingWindowIds: string[];
   readonly finds: BrowserViewFindChange[];
   readonly downloads: BrowserViewDownloadChange[];
   /** The window each entry of `downloads` was sent to, in order. */
@@ -851,6 +853,7 @@ function createHarnessWithOptions(
   const focusedTiles: BrowserViewTileKey[] = [];
   const interactedTiles: BrowserViewTileKey[] = [];
   const interactionWindowIds: string[] = [];
+  const heldDrawingWindowIds: string[] = [];
   const finds: BrowserViewFindChange[] = [];
   const downloads: BrowserViewDownloadChange[] = [];
   const downloadWindowIds: string[] = [];
@@ -953,7 +956,10 @@ function createHarnessWithOptions(
     isWindowShown: (windowId) => !hiddenWindowIds.has(windowId),
     isScreenLocked: () => false,
     isWindowHeldDrawing: () => false,
-    holdWindowDrawing: () => ({ release: () => undefined }),
+    holdWindowDrawing: (windowId) => {
+      heldDrawingWindowIds.push(windowId);
+      return { release: () => undefined };
+    },
     nativeCaptureDrawSignal: {
       current: () => "drawing",
       subscribe: () => () => undefined,
@@ -1098,6 +1104,7 @@ function createHarnessWithOptions(
     focusedTiles,
     interactedTiles,
     interactionWindowIds,
+    heldDrawingWindowIds,
     finds,
     downloads,
     downloadWindowIds,
@@ -3027,6 +3034,62 @@ describe("BrowserViewManager native tab lifecycle", () => {
         status: "ready",
       }),
     ]);
+  });
+
+  it("holds the window the guest is embedded in drawing, even after its surface moves", async () => {
+    const harness = createHarness();
+    const nativeKey = {
+      hostId: "host-1",
+      sessionId: "session-1",
+      tabId: "tab-1",
+    } as const;
+    const ready = await harness.manager.ensureTab("window-1", {
+      ...nativeKey,
+      requestedUrl: "https://example.com/",
+      profile: "primary",
+      seedStorageState: null,
+      connectionId: null,
+    });
+    await harness.manager.acceptTab(ready);
+    expect(
+      harness.manager.attachSurface("window-1", {
+        ...nativeKey,
+        registrationId: ready.registrationId,
+        bindingId: "binding-1",
+        surface: BASE_KEY,
+      }),
+    ).toBe(true);
+    expect(
+      harness.manager.detachSurface("window-1", {
+        ...nativeKey,
+        registrationId: ready.registrationId,
+        bindingId: "binding-1",
+      }),
+    ).toBe(true);
+    // The tile moves to another window; the <webview> stays mounted, and
+    // drawn, in the window it was created in.
+    expect(
+      harness.manager.attachSurface("window-2", {
+        ...nativeKey,
+        registrationId: ready.registrationId,
+        bindingId: "binding-2",
+        surface: { ...BASE_KEY, tileInstanceId: "tile-2" },
+      }),
+    ).toBe(true);
+
+    const source = harness.manager.createNativeCaptureSource(ready);
+    if (source === null) throw new Error("expected native capture source");
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      {
+        frame: () => undefined,
+        drawState: () => undefined,
+        failed: () => undefined,
+      },
+    );
+
+    expect(harness.heldDrawingWindowIds).toEqual(["window-1"]);
+    source.stop();
   });
 
   it("transfers one native guest only after its exact surface binding detaches", async () => {

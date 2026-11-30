@@ -1406,8 +1406,9 @@ const browserDialogTypeSchema = lazySchema(() =>
 
 /**
  * Why a producer stopped without being asked to. A closed enum on purpose: the
- * host counts these as bounded outcome codes. Lock and sleep are not a stop;
- * they are `drawState: "blocked"` on the capture stream.
+ * host counts these as bounded outcome codes. A suspend, or a dialog only the
+ * desktop can answer, is not a stop; it is `drawState: "blocked"` on the
+ * capture stream.
  */
 export const nativeCaptureStoppedReasonSchema = lazySchema(() =>
   z.enum(["stopped", "guest_gone", "source_unavailable", "capture_failed"]),

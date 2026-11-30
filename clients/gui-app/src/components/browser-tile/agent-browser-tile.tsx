@@ -16,7 +16,10 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { usePublishBrowserGuestTile } from "@/components/epic-canvas/browser-guest/use-publish-browser-guest-tile";
 import { useRegisterVisibleBrowserTile } from "@/lib/browser-view/tiles/visible-tile-registry";
-import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-restore";
+import {
+  isWindowBackWithoutInput,
+  isWindowFocusRestore,
+} from "@/lib/browser-view/tiles/window-focus-restore";
 import { BrowserTileFindAdapterBridge } from "@/components/epic-canvas/renderers/browser-tile-find-adapter";
 import { BrowserTileCertificateInterstitial } from "@/components/epic-canvas/renderers/browser-tile-status-panels";
 import { BrowserTileToolbar } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
@@ -630,7 +633,10 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
       className="flex h-full w-full flex-col bg-canvas text-foreground"
       onPointerDownCapture={viewport.onInteraction}
       onFocusCapture={(event) => {
-        if (isWindowFocusRestore(event.target)) return;
+        // Focus the window hands around on its way back is nobody using the
+        // tile; only a press or a key is.
+        if (isWindowFocusRestore(event.target) || isWindowBackWithoutInput())
+          return;
         viewport.onInteraction(event);
       }}
       data-testid={`agent-browser-tile-${props.node.instanceId}`}
