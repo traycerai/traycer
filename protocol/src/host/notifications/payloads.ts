@@ -106,7 +106,6 @@ export function deriveHostNotificationStoppedReason(
       return "model_unavailable";
     case "overloaded":
     case "server_error":
-      return "provider_unavailable";
     // The host's code for a Codex turn that ended because the CLI, after its
     // own retries, could not look up which backend serves the signed-in
     // ChatGPT account. Not `auth`: the account may be fine. Not
