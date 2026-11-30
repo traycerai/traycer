@@ -2764,7 +2764,9 @@ export function createOpenEpicStore(
         seedMode: seed.seedMode,
         hostStateVector: seed.hostStateVector,
         remoteUpdates,
-        ...(sources.length === 0 && !owesRendererWork
+        ...(sources.length === 0 &&
+        !owesRendererWork &&
+        seed.workerOwesBodyWork !== true
           ? {}
           : {
               stage: (fresh: Y.Doc) => {
