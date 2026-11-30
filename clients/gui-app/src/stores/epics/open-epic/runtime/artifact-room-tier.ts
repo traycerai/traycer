@@ -4,6 +4,7 @@ import {
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
   ArtifactBodyCarryManifest,
+  CompletionId,
   RuntimeWorkerCallRequest,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
@@ -79,6 +80,11 @@ import {
   latestHostCoversDirtyWatermark,
 } from "./dirty-watermark";
 import type { HotDocEvictionOutcome } from "./epic-runtime-accounting-port";
+
+interface BodyCarryAdmission {
+  readonly attemptId: CompletionId;
+  readonly generation: number;
+}
 
 /**
  * Per-artifact-room Y.Doc replicas mirroring the host-side artifact-rooms. The
@@ -165,7 +171,7 @@ export interface ArtifactRoomReplicaEntry {
   lastLocalSequence: number;
   readonly replayedSources: Map<string, number>;
   readonly carryWaiters: Map<(covered: boolean) => void, Uint8Array>;
-  carryAdmission: number | null;
+  carryAdmission: BodyCarryAdmission | null;
   /** Covered authority content plus replays whose original source still owns them. */
   carryBaseline: Y.Doc | null;
   /**
@@ -930,16 +936,28 @@ export function createArtifactRoomTier(
     artifactId: string,
     docGuid: string,
     generation: number,
+    attemptId: CompletionId,
   ): ArtifactRoomReplicaEntry | undefined {
     const live = replicas.get(artifactId);
-    const entry =
-      docGuidByRoom.get(artifactId) === docGuid &&
-      live?.carryAdmission === generation
-        ? live
-        : replacedBodies.get(artifactId)?.get(docGuid);
-    if (entry?.carryAdmission !== generation) return undefined;
-    entry.carryAdmission = null;
-    return entry;
+    const archived = replacedBodies.get(artifactId)?.get(docGuid);
+    function take(
+      entry: ArtifactRoomReplicaEntry | undefined,
+    ): ArtifactRoomReplicaEntry | undefined {
+      const admission = entry?.carryAdmission;
+      if (
+        entry === undefined ||
+        admission?.attemptId !== attemptId ||
+        admission.generation !== generation
+      ) {
+        return undefined;
+      }
+      entry.carryAdmission = null;
+      return entry;
+    }
+    return (
+      (docGuidByRoom.get(artifactId) === docGuid ? take(live) : undefined) ??
+      take(archived)
+    );
   }
 
   function coveredSeedMatches(
@@ -955,26 +973,34 @@ export function createArtifactRoomTier(
 
   function reserveCarryAdmission(
     target: ArtifactRoomReplicaEntry,
-    input: RuntimeWorkerCallRequest<"body/accept-carry">,
+    input: RuntimeWorkerCallRequest<"body/accept-carry"> & BodyCarryAdmission,
   ): boolean {
     if (
-      target.carryAdmission !== null ||
-      (input.update === null && !coveredSeedMatches(target, input.seedSnapshot))
+      input.update === null &&
+      !coveredSeedMatches(target, input.seedSnapshot)
     ) {
       return false;
     }
-    // No changes are applied until the renderer commits this incarnation.
-    target.carryAdmission = input.generation;
+    // Hold custody for the staged operation until its commit. A later prepare on this
+    // replica can supersede the reservation, but only its own token can end it.
+    target.carryAdmission = {
+      attemptId: input.attemptId,
+      generation: input.generation,
+    };
     return true;
   }
 
-  function cancelCarryAdmission(
+  function releaseEmptyCarryTarget(
     artifactId: string,
     docGuid: string,
     entry: ArtifactRoomReplicaEntry,
   ): void {
     const archived = replacedBodies.get(artifactId);
-    if (archived?.get(docGuid) === entry && !hasLocalWork(entry)) {
+    if (
+      archived?.get(docGuid) === entry &&
+      leaseCountOf(artifactId) === 0 &&
+      !hasLocalWork(entry)
+    ) {
       removeReplaySource(artifactId, archived, docGuid, entry);
     }
     scheduleCooldown(artifactId);
@@ -1863,7 +1889,7 @@ export function createArtifactRoomTier(
         const archives = replacedBodies.get(artifactRoomId);
         if (archives !== undefined) {
           for (const [docGuid, source] of archives) {
-            if (!hasLocalWork(source)) {
+            if (!hasLocalWork(source) && source.carryAdmission === null) {
               removeReplaySource(artifactRoomId, archives, docGuid, source);
             }
           }
@@ -2163,34 +2189,38 @@ export function createArtifactRoomTier(
     },
 
     acceptExternalCarry(input, currentAttachment) {
-      const {
-        artifactId,
-        docGuid,
-        generation,
-        update,
-        seedSnapshot,
-        admission,
-      } = input;
+      const { artifactId, docGuid, generation, admission, attemptId } = input;
       const target = currentAttachment
         ? writableReplayTarget(artifactId, docGuid)
         : undefined;
+      if (admission === "prepare") {
+        return Promise.resolve(
+          target !== undefined && reserveCarryAdmission(target, input),
+        );
+      }
+      const { update, seedSnapshot } = input;
       if (admission === "commit" || admission === "cancel") {
-        const prepared = consumeCarryAdmission(artifactId, docGuid, generation);
+        const prepared = consumeCarryAdmission(
+          artifactId,
+          docGuid,
+          generation,
+          attemptId,
+        );
         if (prepared === undefined) return Promise.resolve(false);
         if (admission === "cancel") {
-          cancelCarryAdmission(artifactId, docGuid, prepared);
+          releaseEmptyCarryTarget(artifactId, docGuid, prepared);
           return Promise.resolve(false);
         }
         if (prepared !== target) {
-          if (update !== null)
+          if (update === null) {
+            releaseEmptyCarryTarget(artifactId, docGuid, prepared);
+          } else {
             retainAdmittedCarry(artifactId, docGuid, prepared, update);
+          }
           return Promise.resolve(false);
         }
       }
       if (target === undefined) return Promise.resolve(false);
-      if (admission === "prepare") {
-        return Promise.resolve(reserveCarryAdmission(target, input));
-      }
       if (update === null) {
         return Promise.resolve(coveredSeedMatches(target, seedSnapshot));
       }

@@ -282,7 +282,7 @@ export function reserveEpicSessionBodyCarry(
   ): Promise<"joined" | "retry" | "stop"> {
     const { artifactId } = body;
     const unseal = seal(artifactId);
-    let installed = false;
+    const installation = { done: false };
     try {
       const relevant = registry
         .bodyCarrySources(epicId)
@@ -325,7 +325,7 @@ export function reserveEpicSessionBodyCarry(
               if (!ownsSource(source)) return;
               markCovered(source, capture);
               remaining -= 1;
-              if (installed) {
+              if (installation.done) {
                 markArtifactPlacementCovered(artifactId);
                 if (remaining === 0) retireSources();
               }
@@ -333,22 +333,27 @@ export function reserveEpicSessionBodyCarry(
           })),
       );
       remaining = captures.length;
-      if (!(await place(artifactId, seed, captures, ownsCut)) || !ownsCut()) {
-        return "retry";
-      }
-      if (remaining > 0) {
-        const pending = pendingByArtifact.get(artifactId) ?? 0;
-        pendingByArtifact.set(artifactId, pending + remaining);
-        // This body was showing the outgoing copy. Keep the ordinary
-        // editor handoff lifetime if coverage arrives before it rebinds.
-        leasePendingPlacement(artifactId, "linger");
-      }
-      installed = registry.releaseHeldArtifactBody(body, successor);
-      if (!installed) return "retry";
-      if (remaining === 0) retireSources();
-      return "joined";
+      const adopted = await place(artifactId, seed, captures, {
+        ownsCut,
+        adopt() {
+          if (!ownsCut()) return false;
+          installation.done = registry.releaseHeldArtifactBody(body, successor);
+          if (!installation.done) return false;
+          if (remaining === 0) {
+            retireSources();
+          } else {
+            const pending = pendingByArtifact.get(artifactId) ?? 0;
+            pendingByArtifact.set(artifactId, pending + remaining);
+            // Keep the successor resident between releasing the held source and
+            // rebinding its editor, even if coverage arrives in that interval.
+            leasePendingPlacement(artifactId, "linger");
+          }
+          return true;
+        },
+      });
+      return adopted ? "joined" : "retry";
     } finally {
-      if (!installed) unseal();
+      if (!installation.done) unseal();
     }
   }
 

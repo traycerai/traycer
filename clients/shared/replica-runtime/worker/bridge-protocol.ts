@@ -1183,8 +1183,13 @@ export interface RuntimeWorkerCallMap {
       readonly generation: number;
       readonly update: Uint8Array | null;
       readonly seedSnapshot: Uint8Array;
-      readonly admission?: "prepare" | "commit" | "cancel";
-    };
+    } & (
+      | { readonly admission?: undefined; readonly attemptId?: undefined }
+      | {
+          readonly admission: "prepare" | "commit" | "cancel";
+          readonly attemptId: CompletionId;
+        }
+    );
     readonly response: {
       readonly covered: boolean;
       /** The worker reserved the named replica for the renderer's handoff. */

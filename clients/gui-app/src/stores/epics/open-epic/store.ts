@@ -125,6 +125,7 @@ import {
   type ArtifactBodyTakeoverSeed,
   type ArtifactBodyReplayCompletion,
   type ArtifactBodyReplaySource,
+  type CompletionId,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { EpicRuntimeBodyReturnTarget } from "./runtime/worker/spawn-epic-runtime-worker";
 import {
@@ -1248,6 +1249,11 @@ export interface OpenEpicBodyCarryPin {
   readonly isCurrent: () => boolean;
 }
 
+interface HeldBodyCarryAdoption {
+  readonly ownsCut: () => boolean;
+  readonly adopt: () => boolean;
+}
+
 interface StagedBodyCarries {
   readonly seedSnapshot: Uint8Array;
   readonly update: Uint8Array | null;
@@ -1335,7 +1341,7 @@ export interface OpenEpicStoreHandle {
     artifactId: string,
     at: ArtifactBodyTakeoverSeed,
     captures: readonly OpenEpicBodyCarryPlacement[],
-    ownsCut: () => boolean,
+    adoption: HeldBodyCarryAdoption,
   ) => Promise<boolean>;
   readonly reserveBodyCarry?: (
     incoming: Promise<readonly OpenEpicBodyCarryPlacement[]>,
@@ -1707,6 +1713,7 @@ export function createOpenEpicStore(
     sessionEndedReason = reason;
     bodyCarryBarrier = null;
     incomingBodyCarries.clear();
+    heldBodyCarryAttempts.clear();
     writeReservations.clear();
     pendingReplacementAdoptions.clear();
     if (disposed) projectedWriteFields = EMPTY_OCCUPIED_WRITE_FIELDS;
@@ -2261,6 +2268,7 @@ export function createOpenEpicStore(
   let nextBodyLocalSequence = 1;
   let bodyCarryBarrier: Promise<void> | null = null;
   const incomingBodyCarries = new Map<string, PendingBodyCarries>();
+  const heldBodyCarryAttempts = new Map<string, CompletionId>();
 
   const viewedBodies = new Map<string, number>();
   const bodyWriters = new Map<string, Set<(suspended: boolean) => void>>();
@@ -2428,54 +2436,89 @@ export function createOpenEpicStore(
     artifactId: string,
     at: ArtifactBodyTakeoverSeed,
     captures: readonly OpenEpicBodyCarryPlacement[],
-    ownsCut: () => boolean,
+    { ownsCut, adopt }: HeldBodyCarryAdoption,
   ): Promise<boolean> {
     const resident =
       storeApi?.getState().getArtifactFragment(artifactId)?.doc ?? null;
     function canAdopt(): boolean {
-      const rooms = storeApi?.getState().artifactRooms;
       return (
         sessionEndedReason === null &&
         resident !== null &&
         bodyDocs.isResidentDoc(artifactId, resident) &&
         bodyDocs.docGuid(artifactId) === at.docGuid &&
-        rooms?.bodyGenerationByArtifactId?.[artifactId] === at.generation &&
-        rooms.reconnectingByArtifactId?.[artifactId] !== true &&
+        writableCarryGeneration(artifactId, at.docGuid) === at.generation &&
         !incomingBodyCarries.has(artifactId) &&
         ownsCut()
       );
     }
     if (resident === null || !canAdopt()) return false;
-    if (captures.length === 0) return true;
-    if (writableCarryGeneration(artifactId, at.docGuid) !== at.generation) {
-      return false;
-    }
+    if (captures.length === 0) return adopt();
+
     const candidate = new Y.Doc();
+    let staged: StagedBodyCarries;
     try {
       Y.applyUpdate(candidate, Y.encodeStateAsUpdate(resident));
-      const staged = stageBodyCarries(artifactId, candidate, captures);
-      if (staged.unplacedCarries.length > 0) return false;
-      // Reserve the worker replica without publishing any bytes. Only the
-      // renderer's committed handoff authorizes the ordinary carry send.
-      const admission = {
-        artifactId,
-        docGuid: at.docGuid,
-        generation: at.generation,
-        update: staged.update,
-        seedSnapshot: staged.seedSnapshot,
-      };
+      staged = stageBodyCarries(artifactId, candidate, captures);
+    } finally {
+      candidate.destroy();
+    }
+    if (staged.unplacedCarries.length > 0) return false;
+
+    const attemptId = crypto.randomUUID();
+    const request = {
+      artifactId,
+      docGuid: at.docGuid,
+      generation: at.generation,
+      update: staged.update,
+      seedSnapshot: staged.seedSnapshot,
+      attemptId,
+    };
+    heldBodyCarryAttempts.set(artifactId, attemptId);
+    let committing = false;
+    try {
       const answer = await callOrNullOnTeardown(() =>
         runtime.port.call(
           "body/accept-carry",
-          { ...admission, admission: "prepare" },
+          { ...request, admission: "prepare" },
           NO_TRANSFER,
         ),
-      );
-      if (answer?.admitted !== true || !canAdopt()) {
+      ).catch((cause: unknown) => {
+        appLogger.error(
+          "[open-epic] could not prepare a held body carry",
+          { artifactId },
+          cause,
+        );
+        return null;
+      });
+      if (
+        answer?.admitted !== true ||
+        heldBodyCarryAttempts.get(artifactId) !== attemptId ||
+        !canAdopt()
+      ) {
+        return false;
+      }
+      incomingBodyCarries.set(artifactId, {
+        placements: [...captures],
+        byDocGuid: new Map(),
+      });
+      const start = prepareBodyCarry(artifactId, at.docGuid, resident, {
+        staged,
+        attemptId,
+      });
+      start?.();
+      committing = true;
+      if (staged.update !== null)
+        bodyDocs.applyRemote(artifactId, staged.update);
+      return adopt();
+    } finally {
+      if (heldBodyCarryAttempts.get(artifactId) === attemptId)
+        heldBodyCarryAttempts.delete(artifactId);
+      if (!committing) {
+        // The worker may have reserved this exact attempt before its reply failed.
         void callOrNullOnTeardown(() =>
           runtime.port.call(
             "body/accept-carry",
-            { ...admission, admission: "cancel" },
+            { ...request, admission: "cancel" },
             NO_TRANSFER,
           ),
         ).catch((cause: unknown) => {
@@ -2485,19 +2528,7 @@ export function createOpenEpicStore(
             cause,
           );
         });
-        return false;
       }
-      incomingBodyCarries.set(artifactId, {
-        placements: [...captures],
-        byDocGuid: new Map(),
-      });
-      const start = prepareBodyCarry(artifactId, at.docGuid, resident, staged);
-      start?.();
-      if (staged.update !== null)
-        bodyDocs.applyRemote(artifactId, staged.update);
-      return true;
-    } finally {
-      candidate.destroy();
     }
   }
 
@@ -2532,13 +2563,15 @@ export function createOpenEpicStore(
     artifactId: string,
     docGuid: string,
     freshDoc: Y.Doc,
-    staged: StagedBodyCarries | undefined,
+    prepared:
+      | { staged: StagedBodyCarries; attemptId: CompletionId }
+      | undefined,
   ): (() => void) | undefined {
     const reserved = incomingBodyCarries.get(artifactId);
     if (reserved === undefined) return undefined;
     let pending = reserved;
     const resumed =
-      staged === undefined ? reserved.byDocGuid.get(docGuid) : undefined;
+      prepared === undefined ? reserved.byDocGuid.get(docGuid) : undefined;
     // The worker can restore pending bytes on a same-GUID reset. Bind to
     // the same operations on every target GUID so its ACK settles the carry
     // even if an earlier renderer or worker call is still in flight.
@@ -2546,12 +2579,12 @@ export function createOpenEpicStore(
       Y.applyUpdate(freshDoc, resumed.update);
     }
     const firstPlacement =
-      staged ??
+      prepared?.staged ??
       resumed ??
       stageBodyCarries(artifactId, freshDoc, pending.placements);
     let placement: StagedBodyCarries | null = firstPlacement;
     let attemptedGeneration: number | null = null;
-    let commitAdmission = staged !== undefined;
+    let commitAttemptId = prepared?.attemptId;
     let waitingForWritable = false;
     let sending = false;
     let authorityAdvancedWhileSending = false;
@@ -2620,8 +2653,11 @@ export function createOpenEpicStore(
       const submitted = placement;
       if (submitted.placedCarries.length === 0) return;
       sending = true;
-      const admission = commitAdmission ? "commit" : undefined;
-      commitAdmission = false;
+      const phase =
+        commitAttemptId === undefined
+          ? {}
+          : { admission: "commit" as const, attemptId: commitAttemptId };
+      commitAttemptId = undefined;
       void callOrNullOnTeardown(() =>
         runtime.port.call(
           "body/accept-carry",
@@ -2631,7 +2667,7 @@ export function createOpenEpicStore(
             generation,
             update: submitted.update,
             seedSnapshot: submitted.seedSnapshot,
-            ...(admission === undefined ? {} : { admission }),
+            ...phase,
           },
           NO_TRANSFER,
         ),
@@ -2967,6 +3003,7 @@ export function createOpenEpicStore(
           discardUnsyncedEdits: () => {
             bodyCarryBarrier = null;
             incomingBodyCarries.clear();
+            heldBodyCarryAttempts.clear();
             runtime.command({ kind: "discard-unsynced-edits", payload: {} });
           },
           requestFreshSnapshot: () => {
