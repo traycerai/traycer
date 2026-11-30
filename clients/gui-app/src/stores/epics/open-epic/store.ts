@@ -2004,19 +2004,22 @@ export function createOpenEpicStore(
    * coalesced slice per commit. Re-batching here would be a second window over
    * an already-windowed stream.
    */
-  function applyBodyAuthorityLoss(
+  function reconcileBodyAuthority(
     patch: Partial<EpicRuntimeProjection>,
     current: OpenEpicState,
   ): void {
     if (patch.accessLost !== true || current.accessLost) return;
     bodyCarryBarrier = null;
     incomingBodyCarries.clear();
-    namedBodies.discard(true, undefined);
+    namedBodies.discard("revoke", sendBodyBindingFence);
   }
 
   function reconcileProjectedBodyRooms(
     projected: Partial<EpicRuntimeProjection>,
+    previousAccessLost: boolean,
   ): void {
+    if (previousAccessLost && projected.accessLost === false)
+      namedBodies.regrant();
     if (storeApi?.getState().installedArm === "lanes") {
       if (
         projected.artifactRooms !== undefined ||
@@ -2060,7 +2063,7 @@ export function createOpenEpicStore(
     }
     const { bindingEpoch, ...workerProjected } = patch;
     const current = api.getState();
-    applyBodyAuthorityLoss(patch, current);
+    reconcileBodyAuthority(patch, current);
     const acknowledged = applyAcknowledgedCommentDeletions(
       workerProjected,
       bindingEpoch !== undefined && bindingEpoch !== current.bindingVersion,
@@ -2135,7 +2138,7 @@ export function createOpenEpicStore(
         projectionSize.estimatedHeapBytes,
       );
     }
-    reconcileProjectedBodyRooms(projected);
+    reconcileProjectedBodyRooms(projected, current.accessLost);
   }
 
   /**
@@ -2771,10 +2774,15 @@ export function createOpenEpicStore(
     return namedBodies.target(docKey);
   }
 
+  function sendBodyBindingFence(payload: {
+    previousBinding: WriteBinding;
+    nextBinding: WriteBinding;
+  }): void {
+    runtime.command({ kind: "discard-unsynced-edits", payload });
+  }
+
   function discardNamedBodyBinding(): void {
-    namedBodies.discard(false, (payload) => {
-      runtime.command({ kind: "discard-unsynced-edits", payload });
-    });
+    namedBodies.discard("replace", sendBodyBindingFence);
   }
 
   const bodyLeases = createArtifactBodyLeaseBridge({
@@ -3380,7 +3388,7 @@ export function createOpenEpicStore(
             // clothes. Ordering matters: `flushLingering` reads the docs it is
             // settling, so it cannot run after `dropAll`.
             bodyLeases.flushLingering();
-            namedBodies.discard(true, undefined);
+            namedBodies.discard("dispose", undefined);
             bodyDocs.dropAll();
             runtime.dispose();
           },
@@ -3815,7 +3823,10 @@ export function createOpenEpicStore(
     pinBodyCarry,
     reserveBodyCarry,
     body: {
-      onWorkerLost: () => namedBodies.workerLost(),
+      onWorkerLost: () => {
+        if (namedBodies.workerLost()) workerReplicaIsDirty = true;
+        publishDirtyState();
+      },
       applyDocUpdate: (
         docKey,
         update,

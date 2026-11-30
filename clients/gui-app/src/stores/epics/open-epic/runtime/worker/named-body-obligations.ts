@@ -5,6 +5,7 @@ import type {
 import type {
   Admission,
   BodyTarget,
+  CutId,
   HoldId,
   ReplayCompletion,
   RuntimeWorkerCallResponse,
@@ -24,6 +25,7 @@ export interface OwedRendererEdit {
   readonly source: BodyProof;
   readonly sequence: number;
   readonly update: Uint8Array;
+  readonly priorCut: CutId | null;
 }
 
 export interface StagedBodySettlement {
@@ -48,14 +50,23 @@ interface Attempt {
 
 interface PendingSettlement {
   readonly staged: StagedBodySettlement;
+  readonly sequence: number;
+  dirtyRevision: number | null;
   cursor: number;
   sending: boolean;
 }
 
+interface RendererEdit extends OwedRendererEdit {
+  priorCut: CutId | null;
+  dirtyRevision: number | null;
+}
+
+type BindingEnd = "replace" | "revoke" | "dispose";
+
 interface Room {
   readonly key: string;
   readonly holders: Set<symbol>;
-  readonly edits: Map<number, OwedRendererEdit>;
+  readonly edits: Map<number, RendererEdit>;
   readonly acquires: Set<
     (grant: "granted" | "awaiting-seed" | "unavailable") => void
   >;
@@ -123,6 +134,23 @@ function sameProof(left: BodyProof | null, right: BodyProof | null): boolean {
       left.attachment === right.attachment &&
       left.docGuid === right.docGuid)
   );
+}
+
+function usableDisplay(room: Room): BodyTarget | null {
+  const display = room.displayed;
+  return display !== null &&
+    display.hold === room.hold &&
+    room.ending === null &&
+    sameProof(display, room.desired)
+    ? display
+    : null;
+}
+
+function hasUnadmittedEdits(room: Room): boolean {
+  for (const edit of room.edits.values()) {
+    if (edit.dirtyRevision === null) return true;
+  }
+  return false;
 }
 
 function hasOwedWork(room: Room): boolean {
@@ -207,7 +235,12 @@ export function createNamedBodyObligations(options: Options) {
         room.hold = null;
         // A newer acquire may still be installing. Keep its old display
         // available until that exact acquire decides what to install.
-        if (room.holders.size === 0 && room.attempt === null) dropDisplay(room);
+        if (hasOwedWork(room)) {
+          room.cursor += 1;
+          drive(room);
+        } else if (room.holders.size === 0 && room.attempt === null) {
+          dropDisplay(room);
+        }
         removeEmpty(room);
       })
       .catch((error: unknown) => {
@@ -242,7 +275,7 @@ export function createNamedBodyObligations(options: Options) {
     if (room.linger !== null) return;
     room.linger = options.scheduler.schedule(options.lingerMs, () => {
       room.linger = null;
-      if (canEvict(room)) endGrant(room);
+      endGrant(room);
     });
   }
 
@@ -260,13 +293,25 @@ export function createNamedBodyObligations(options: Options) {
     return true;
   }
 
-  function subtractEdits(
+  function confirmEdits(
     room: Room,
     sequences: readonly number[],
     receipt: Admission,
   ): void {
     if (!proveTransfer(room, receipt)) return;
-    for (const sequence of sequences) room.edits.delete(sequence);
+    for (const sequence of sequences) {
+      const edit = room.edits.get(sequence);
+      if (edit === undefined) continue;
+      if (
+        receipt.kind === "worker-owned" &&
+        receipt.dirtyRevision > appliedDirtyRevision
+      ) {
+        edit.dirtyRevision = receipt.dirtyRevision;
+      } else {
+        room.edits.delete(sequence);
+      }
+    }
+    if (room.holders.size === 0) afterLastHolder(room, "linger");
   }
 
   function submitSettlement(room: Room, pending: PendingSettlement): void {
@@ -274,12 +319,18 @@ export function createNamedBodyObligations(options: Options) {
     const expected = binding;
     pending.sending = true;
     pending.cursor = room.cursor;
+    for (const tail of completion.rendererUpdates ?? []) {
+      for (const sequence of tail.sequences) {
+        const edit = room.edits.get(sequence);
+        if (edit !== undefined) edit.priorCut = tail.cutId;
+      }
+    }
     void options
       .send({
         key: room.key,
         binding: expected,
         target: completion.target,
-        edit: { sequence: options.nextSequence(), update },
+        edit: { sequence: pending.sequence, update },
         completion,
       })
       .then(
@@ -299,11 +350,20 @@ export function createNamedBodyObligations(options: Options) {
     receipt: Admission,
   ): void {
     if (!roomIsCurrent(room, expected)) return;
-    subtractEdits(room, pending.staged.completion.rendererSequences, receipt);
+    confirmEdits(room, pending.staged.completion.rendererSequences, receipt);
     if (room.pending === pending) {
       pending.sending = false;
-      if (receipt.kind !== "refused") room.pending = null;
-      else if (room.cursor > pending.cursor) drive(room);
+      if (
+        receipt.kind === "worker-owned" &&
+        receipt.dirtyRevision > appliedDirtyRevision
+      ) {
+        pending.dirtyRevision = receipt.dirtyRevision;
+      } else if (receipt.kind !== "refused") {
+        room.pending = null;
+        drive(room);
+      } else if (room.cursor > pending.cursor) {
+        drive(room);
+      }
     }
     options.onDirtyChange();
     if (room.holders.size === 0) afterLastHolder(room, "linger");
@@ -363,13 +423,21 @@ export function createNamedBodyObligations(options: Options) {
         remoteUpdates: frames
           .filter((frame) => frame.kind === "update")
           .map((frame) => frame.bytes),
-        edits: [...room.edits.values()],
+        edits: [...room.edits.values()].filter(
+          (edit) => edit.dirtyRevision === null,
+        ),
         previous: room.pending?.staged ?? null,
       });
       room.pending =
         staged === null
           ? null
-          : { staged, cursor: room.cursor, sending: false };
+          : {
+              staged,
+              sequence: options.nextSequence(),
+              dirtyRevision: null,
+              cursor: room.cursor,
+              sending: false,
+            };
     } catch (error: unknown) {
       room.displayed = previous;
       options.reportFailure(room.key, error);
@@ -444,6 +512,7 @@ export function createNamedBodyObligations(options: Options) {
 
   function drive(room: Room): void {
     if (
+      !active ||
       !attached ||
       room.attempt !== null ||
       room.cursor === room.attempted ||
@@ -452,20 +521,16 @@ export function createNamedBodyObligations(options: Options) {
       return;
     const installed = room.displayed;
     const pending = room.pending;
-    if (
-      installed !== null &&
-      sameProof(installed, room.desired) &&
-      installed.hold === room.hold &&
-      room.ending === null
-    ) {
+    if (usableDisplay(room) !== null) {
       if (
         pending !== null &&
-        pending.staged.completion.target.hold === installed.hold
+        pending.staged.completion.target.hold === room.hold
       ) {
-        if (!pending.sending) submitSettlement(room, pending);
+        if (!pending.sending && pending.dirtyRevision === null)
+          submitSettlement(room, pending);
         return;
       }
-      if (room.edits.size === 0) return;
+      if (!hasUnadmittedEdits(room)) return;
     }
     const attempt: Attempt = {
       binding,
@@ -507,6 +572,7 @@ export function createNamedBodyObligations(options: Options) {
     if (pendingProof !== null && !sameProof(pendingProof, proof))
       room.attempt = null;
     if (proof !== null) drive(room);
+    else if (room.holders.size === 0) afterLastHolder(room, "immediate");
   }
 
   async function acquire(
@@ -553,14 +619,8 @@ export function createNamedBodyObligations(options: Options) {
         afterLastHolder(held, retention);
     };
     onRelease(release);
-    if (
-      held.displayed !== null &&
-      held.displayed.hold === held.hold &&
-      held.ending === null &&
-      sameProof(held.displayed, held.desired)
-    ) {
+    if (usableDisplay(held) !== null)
       return { kind: "granted", docKey: key, release };
-    }
     if (held.attempt === null && (held.hold === null || held.ending !== null))
       held.cursor += 1;
     if (held.cursor === held.attempted && held.attempt === null) {
@@ -579,7 +639,10 @@ export function createNamedBodyObligations(options: Options) {
     return { kind: "unavailable", reason: "body unavailable" };
   }
 
-  function sendEdit(key: string, edit: OwedRendererEdit): boolean {
+  function sendEdit(
+    key: string,
+    edit: Omit<OwedRendererEdit, "priorCut">,
+  ): boolean {
     const room = rooms.get(key);
     if (
       room === undefined ||
@@ -590,7 +653,11 @@ export function createNamedBodyObligations(options: Options) {
       return false;
     const target = room.displayed;
     const expected = binding;
-    room.edits.set(edit.sequence, edit);
+    room.edits.set(edit.sequence, {
+      ...edit,
+      dirtyRevision: null,
+      priorCut: null,
+    });
     options.onDirtyChange();
     if (!workerAlive || !roomIsCurrent(room, expected)) return true;
     void options
@@ -599,7 +666,7 @@ export function createNamedBodyObligations(options: Options) {
         (receipt) => {
           if (!roomIsCurrent(room, expected) || !room.edits.has(edit.sequence))
             return;
-          subtractEdits(room, [edit.sequence], receipt);
+          confirmEdits(room, [edit.sequence], receipt);
           options.onDirtyChange();
         },
         (error: unknown) => {
@@ -617,30 +684,18 @@ export function createNamedBodyObligations(options: Options) {
     displayed: (key: string) => rooms.get(key)?.displayed ?? null,
     target(key: string): BodyTarget | null {
       const room = rooms.get(key);
-      if (
-        room === undefined ||
-        room.displayed === null ||
-        room.displayed.hold !== room.hold
-      )
-        return null;
-      return sameProof(room.displayed, room.desired) ? room.displayed : null;
+      return room === undefined ? null : usableDisplay(room);
     },
     hasUsableDisplay(key: string): boolean {
       const room = rooms.get(key);
-      return (
-        room?.displayed !== null &&
-        room?.displayed !== undefined &&
-        room.displayed.hold === room.hold &&
-        sameProof(room.displayed, room.desired)
-      );
+      return room !== undefined && usableDisplay(room) !== null;
     },
     isReconnecting(key: string): boolean {
       const room = rooms.get(key);
       return (
         room !== undefined &&
         room.displayed !== null &&
-        (!sameProof(room.displayed, room.desired) ||
-          room.hold !== room.displayed.hold)
+        usableDisplay(room) === null
       );
     },
     hasOwedWork(): boolean {
@@ -655,7 +710,7 @@ export function createNamedBodyObligations(options: Options) {
       for (const room of rooms.values()) {
         if (
           (inScope === undefined || inScope(room.key)) &&
-          (room.edits.size > 0 || room.pending !== null)
+          (hasUnadmittedEdits(room) || room.pending?.dirtyRevision === null)
         )
           return true;
       }
@@ -692,30 +747,51 @@ export function createNamedBodyObligations(options: Options) {
     noteDirtyRevision(revision: number, dirty: boolean): void {
       appliedDirtyRevision = revision;
       for (const room of rooms.values()) {
-        if (
-          room.transferRevision !== null &&
-          room.transferRevision <= revision
-        ) {
-          room.transferRevision = null;
+        const transferObserved =
+          room.transferRevision !== null && room.transferRevision <= revision;
+        if (transferObserved) room.transferRevision = null;
+        const owned = room.pending?.dirtyRevision;
+        const settlementObserved =
+          owned !== null && owned !== undefined && owned <= revision;
+        if (settlementObserved) room.pending = null;
+        for (const edit of room.edits.values()) {
+          if (edit.dirtyRevision !== null && edit.dirtyRevision <= revision)
+            room.edits.delete(edit.sequence);
         }
-        if (!dirty && room.holders.size === 0 && canEnd(room)) endGrant(room);
+        if (settlementObserved) drive(room);
+        if (room.holders.size > 0) continue;
+        if (transferObserved) afterLastHolder(room, "linger");
+        else if (!dirty && room.linger === null) endGrant(room);
       }
     },
-    workerLost(): void {
+    workerLost(): boolean {
       attached = false;
       workerAlive = false;
+      let unreflectedOwnership = false;
       for (const room of rooms.values()) {
         cancelLinger(room);
         room.attempt = null;
         room.hold = null;
         room.ending = null;
         room.desired = null;
+        unreflectedOwnership ||= room.transferRevision !== null;
+        room.transferRevision = null;
+        if (room.pending !== null) room.pending.dirtyRevision = null;
+        for (const edit of room.edits.values()) edit.dirtyRevision = null;
         settleAcquires(room, "unavailable");
       }
-      options.onDirtyChange();
+      return unreflectedOwnership;
+    },
+    regrant(): void {
+      if (!workerAlive || !attached) return;
+      active = true;
+      for (const room of rooms.values()) {
+        advance(room, options.readProof(room.key));
+        drive(room);
+      }
     },
     discard(
-      terminal: boolean,
+      reason: BindingEnd,
       fence:
         | ((scope: {
             previousBinding: WriteBinding;
@@ -725,7 +801,8 @@ export function createNamedBodyObligations(options: Options) {
     ): void {
       const previousBinding = binding;
       binding = crypto.randomUUID();
-      active = !terminal;
+      active = reason === "replace";
+      const terminal = reason === "dispose";
       fence?.({ previousBinding, nextBinding: binding });
       for (const room of rooms.values()) {
         cancelLinger(room);
