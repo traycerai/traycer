@@ -12,6 +12,10 @@ import {
 } from "@/lib/canvas/tile-open/open-tile";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 
 const testState = vi.hoisted(() => ({
   testRef: {
@@ -84,7 +88,17 @@ describe("useTraycerReferenceOpenHandler", () => {
     testState.navigateToTabIntent.mockClear();
   });
 
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    __getOpenEpicRegistryForTests().disposeAll();
+    testState.testRef = {
+      id: "spec-1",
+      instanceId: "spec-instance-1",
+      type: "spec",
+      name: "Spec One",
+      hostId: "host-1",
+    };
+  });
 
   it("routes same-epic reference preview opens through the tile navigation boundary", () => {
     const viewTabId = useEpicCanvasStore
@@ -134,6 +148,47 @@ describe("useTraycerReferenceOpenHandler", () => {
       epicId: "epic-2",
       tracyOrigin: null,
     });
+  });
+
+  it("refuses a same-epic chat reference while its record is pending", () => {
+    const chatId = "chat-pending-reference";
+    testState.testRef = makeOpenableNodeRef({
+      id: chatId,
+      instanceId: "pending-reference-instance",
+      type: "chat",
+      name: "Moving chat",
+      hostId: "host-1",
+    });
+    const pendingRow: ChatRecordSummaryV17 = {
+      chatId,
+      ownerUserId: "user-1",
+      originHostId: "host-1",
+      title: "Moving chat",
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      createdAt: 1,
+      updatedAt: 2,
+      archived: false,
+      archivedAt: null,
+      runSettingsSummary: null,
+      revision: 1,
+      visibility: "private",
+      origin: "own",
+      docResident: false,
+      evicted: false,
+      pendingMove: true,
+    };
+    const session = newEmptyEpicSessionForUser("epic-1", "host-1", "user-1");
+    session.store.getState().applyChatRecords([pendingRow], null);
+    const openTabsBefore = useEpicCanvasStore.getState().openTabOrder;
+
+    render(<ReferenceButton epicId="epic-1" />);
+    fireEvent.click(screen.getByRole("button", { name: "Open reference" }));
+
+    expect(testState.openTile).toHaveBeenCalledTimes(1);
+    expect(testState.openTile.mock.results[0]?.value).toBeNull();
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual(openTabsBefore);
+    expect(testState.navigateToTabIntent).not.toHaveBeenCalled();
   });
 
   it("hands the controller the transcript's bot for a cross-task reference drawn in a Tracy transcript", () => {

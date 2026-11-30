@@ -600,7 +600,7 @@ describe("spawnEpicRuntimeWorker — the projection path", () => {
  * this names a version rather than just a method.
  */
 const RECORD_SERVING_MANIFEST: ConnectionManifest = {
-  "epic.listChatRecords": { major: 1, minor: 1 },
+  "epic.listChatRecords": { major: 1, minor: 7 },
   "epic.listTuiAgents": { major: 1, minor: 1 },
 };
 

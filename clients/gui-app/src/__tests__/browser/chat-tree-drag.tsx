@@ -107,6 +107,7 @@ function seed(): Seed {
       hostId: HOST_ID,
       isTitleEditedByUser: false,
       docResident: false,
+      pendingMove: false,
       archivedAt: null,
       settings: null,
     };

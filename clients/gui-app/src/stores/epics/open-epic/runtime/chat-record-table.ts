@@ -14,7 +14,7 @@ import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runt
  */
 import type {
   ChatRecordRemovalReason,
-  ChatRecordSummaryV11,
+  ChatRecordSummaryV17,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
@@ -90,7 +90,7 @@ export interface ChatRecordTable {
   /** The delta twin - see {@link RecordTable.deltaIncompleteSeq}. */
   deltaIncompleteSeq(): number;
   applyRecords(
-    records: readonly ChatRecordSummaryV11[],
+    records: readonly ChatRecordSummaryV17[],
     issuedAtSeq: number | null,
   ): ChatRecordPublication | null;
   /**
@@ -453,7 +453,7 @@ export function createChatRecordTable(
     snapshotIncompleteSeq: () => table.snapshotIncompleteSeq(),
     deltaIncompleteSeq: () => table.deltaIncompleteSeq(),
 
-    // `@1.1` states the home for every row it carries, so the answer is
+    // The list states the home for every row it carries, so the answer is
     // authoritative and the held row takes it verbatim.
     applyRecords: (records, issuedAtSeq) => {
       answeredForViewer = getCurrentUserId();

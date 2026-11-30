@@ -16,7 +16,9 @@ import {
 } from "@/components/epic-tabs/pane-visibility-context";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import { useOpenEpicId } from "@/lib/epic-selectors";
+import { ChatTilePendingMove } from "./chat-tile-runtime-gate";
 import {
+  useEpicChatPendingMove,
   useEpicTerminalAgent,
   useEpicTuiAgentRecordListAuthoritative,
   useEpicTuiAgentRecordListFailed,
@@ -161,7 +163,26 @@ export interface TuiAgentTileProps {
   readonly isActive: boolean;
 }
 
+/**
+ * A terminal agent the host is moving into chats is a pending chat row with
+ * the same id. A tile left on the canvas for it (a restored layout) launches
+ * nothing; it shows the pending body until the chat replaces it.
+ */
 export function TuiAgentTile(props: TuiAgentTileProps) {
+  const pendingMove = useEpicChatPendingMove(props.node.id);
+  if (pendingMove) {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <ChatTilePendingMove
+          testId={`tui-agent-tile-pending-move-${props.node.id}`}
+        />
+      </div>
+    );
+  }
+  return <TuiAgentTileForAgent {...props} />;
+}
+
+function TuiAgentTileForAgent(props: TuiAgentTileProps) {
   const hostId = useTabHostId();
   const epicId = useOpenEpicId();
   const reachability = useHostReachability(hostId);

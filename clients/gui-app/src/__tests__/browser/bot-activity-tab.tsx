@@ -471,6 +471,7 @@ function openSession(
       hostId: HOST_ID,
       isTitleEditedByUser: false,
       docResident: false,
+      pendingMove: false,
       settings: null,
       archivedAt: agent.archivedAt,
     };

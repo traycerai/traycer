@@ -1,5 +1,5 @@
 /**
- * `host.chatRecords.subscribe@1.0`'s typed client.
+ * `host.chatRecords.subscribe`'s typed client.
  *
  * The class owns exactly one thing - turning wire envelopes into typed deltas -
  * so that is what these pin: the two ops arrive intact and in order, control
@@ -15,13 +15,8 @@ import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixt
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
   ChatRecordHeadStamp,
-  ChatRecordSummary,
-  ChatRecordSummaryStreamV13,
+  ChatRecordSummaryStreamV16,
 } from "@traycer/protocol/host/epic/chat-records";
-import type {
-  TuiAgentRecordSummary,
-  TuiAgentRecordSummaryV13Registry,
-} from "@traycer/protocol/host/epic/tui-agent-records";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type {
@@ -34,7 +29,7 @@ import type {
 import {
   CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING,
   ChatRecordsStreamClient,
-  type ChatRecordsStreamDelta,
+  type ChatRecordDelta,
 } from "../chat-records-stream-client";
 import { WsStreamClient } from "../ws-stream-client";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
@@ -109,7 +104,9 @@ function makeWsStreamClient(
   return client;
 }
 
-function row(overrides: Partial<ChatRecordSummary>): ChatRecordSummary {
+function row(
+  overrides: Partial<ChatRecordSummaryStreamV16>,
+): ChatRecordSummaryStreamV16 {
   return {
     chatId: "chat-1",
     ownerUserId: "user-a",
@@ -125,20 +122,9 @@ function row(overrides: Partial<ChatRecordSummary>): ChatRecordSummary {
     revision: 3,
     visibility: "private",
     origin: "own",
+    pendingMove: false,
     ...overrides,
   };
-}
-
-/**
- * The `@1.3` STREAM row - `row()` above plus the optional/nullable `head`.
- *
- * Deliberately not the list's `@1.2` row: the stream never carries
- * `docResident`, because a delta cannot state a chat's home.
- */
-function rowStreamV13(
-  overrides: Partial<ChatRecordSummaryStreamV13>,
-): ChatRecordSummaryStreamV13 {
-  return { ...row(overrides), ...overrides };
 }
 
 function headStamp(
@@ -152,36 +138,6 @@ function headStamp(
   };
 }
 
-function tuiRow(
-  overrides: Partial<TuiAgentRecordSummary>,
-): TuiAgentRecordSummary {
-  return {
-    tuiAgentId: "tui-1",
-    ownerUserId: "user-a",
-    hostId: "host-1",
-    harnessId: "claude",
-    harnessSessionId: "sess-1",
-    parentId: null,
-    title: "A terminal agent",
-    isTitleEditedByUser: false,
-    createdAt: 1,
-    updatedAt: 2,
-    archived: false,
-    archivedAt: null,
-    workspaceFolders: ["/repo"],
-    workspaceMode: null,
-    model: "opus",
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    revision: 3,
-    ...overrides,
-  };
-}
-
 interface StatusCall {
   readonly status: StreamConnectionStatus;
   readonly reason: StreamCloseReason | null;
@@ -189,14 +145,14 @@ interface StatusCall {
 
 interface Harness {
   readonly session: StubSession;
-  readonly deltas: ChatRecordsStreamDelta[];
+  readonly deltas: ChatRecordDelta[];
   /**
    * The second `onDelta` argument, one entry per delivered delta - kept
    * alongside `deltas` (not merged into it) because `listRevision` is a fact
    * about the ENVELOPE, not the delta, exactly as the production callback
    * type keeps them apart.
    */
-  readonly listRevisions: (RecordListRevision | null)[];
+  readonly listRevisions: RecordListRevision[];
   readonly client: ChatRecordsStreamClient;
   readonly statuses: StatusCall[];
   readonly wsStreamClient: WsStreamClient<typeof hostStreamRpcRegistry>;
@@ -205,8 +161,8 @@ interface Harness {
 function harness(): Harness {
   const session = new StubSession();
   const wsStreamClient = makeWsStreamClient(session);
-  const deltas: ChatRecordsStreamDelta[] = [];
-  const listRevisions: (RecordListRevision | null)[] = [];
+  const deltas: ChatRecordDelta[] = [];
+  const listRevisions: RecordListRevision[] = [];
   const statuses: StatusCall[] = [];
   const client = new ChatRecordsStreamClient({
     wsStreamClient,
@@ -227,20 +183,6 @@ function listRevision(
   return { epoch: "epoch-1", revision: 1, ...overrides };
 }
 
-/** The `@1.3` registry row plus the session facet - the `@1.4` `tuiUpsert` row. */
-function tuiRowV13(
-  overrides: Partial<TuiAgentRecordSummaryV13Registry>,
-): TuiAgentRecordSummaryV13Registry {
-  return {
-    ...tuiRow(overrides),
-    origin: "registry",
-    docResident: false,
-    sessionState: null,
-    lastExit: null,
-    ...overrides,
-  };
-}
-
 describe("ChatRecordsStreamClient", () => {
   it("subscribes to the host-scoped method with an empty open request", () => {
     const h = harness();
@@ -251,15 +193,18 @@ describe("ChatRecordsStreamClient", () => {
     h.client.close();
   });
 
-  it("delivers upsert and remove as typed deltas, each naming its epic", () => {
+  it("delivers upsert and remove as typed deltas, each naming its epic and carrying its list stamp", () => {
     const h = harness();
     const record = row({ chatId: "chat-a", revision: 7 });
+    const upsertStamp = listRevision({ revision: 5 });
+    const removeStamp = listRevision({ revision: 6 });
     h.session.emitFrame({
       kind: "upsert",
       hasBinaryPayload: false,
       epicId: "epic-1",
       chatId: "chat-a",
       revision: 7,
+      listRevision: upsertStamp,
       record,
     });
     h.session.emitFrame({
@@ -267,6 +212,7 @@ describe("ChatRecordsStreamClient", () => {
       hasBinaryPayload: false,
       epicId: "epic-2",
       chatId: "chat-b",
+      listRevision: removeStamp,
       reason: "revoked",
     });
 
@@ -279,158 +225,32 @@ describe("ChatRecordsStreamClient", () => {
         reason: "revoked",
       },
     ]);
+    expect(h.listRevisions).toEqual([upsertStamp, removeStamp]);
     h.client.close();
   });
 
-  it("delivers the @1.1 terminal-agent kinds as typed deltas, each naming its epic", () => {
-    const h = harness();
-    const record = tuiRow({ tuiAgentId: "tui-a", revision: 9 });
-    h.session.emitFrame({
-      kind: "tuiUpsert",
-      hasBinaryPayload: false,
-      epicId: "epic-1",
-      tuiAgentId: "tui-a",
-      revision: 9,
-      record,
-    });
-    h.session.emitFrame({
-      kind: "tuiRemove",
-      hasBinaryPayload: false,
-      epicId: "epic-2",
-      tuiAgentId: "tui-b",
-      reason: "deleted",
-    });
-
-    // The `@1.1` row is PROMOTED to the current union on the way through, and
-    // both fills are exact rather than defaults: a `@1.1` host is never sent
-    // the `@1.2` cloud arm (the host gates its emission on the negotiated
-    // version), and the delta plane has no doc-resident producer at all - such
-    // a row reaches a client through `epic.listTuiAgents` alone.
-    expect(h.deltas).toEqual([
-      {
-        kind: "tuiUpsert",
-        epicId: "epic-1",
-        record: { ...record, docResident: false, origin: "registry" },
-        // No `sessionState` key on an `@1.1` row - "not stated", not "unknown".
-        sessionFacet: null,
-      },
-      {
-        kind: "tuiRemove",
-        epicId: "epic-2",
-        tuiAgentId: "tui-b",
-        reason: "deleted",
-      },
-    ]);
-    h.client.close();
-  });
-
-  it("TRIPWIRE: still delivers a tuiUpsert when the session negotiated @1.1", () => {
-    // THE REGRESSION THIS PINS. A newer app talking to a host that only
-    // negotiates `@1.1` parsed every frame with the `@1.2` schema - whose
-    // `tuiUpsert` row is a union DISCRIMINATED on `origin`, a key the frozen
-    // `@1.1` row does not have. So the upsert failed to parse and was dropped
-    // while `tuiRemove`, unchanged between the minors, kept arriving: rows
-    // vanished on removal and never came back on creation.
-    const h = harness();
-    h.session.negotiatedSchemaVersion = { major: 1, minor: 1 };
-    const record = tuiRow({ tuiAgentId: "tui-legacy", revision: 4 });
-    h.session.emitFrame({
-      kind: "tuiUpsert",
-      hasBinaryPayload: false,
-      epicId: "epic-1",
-      tuiAgentId: "tui-legacy",
-      revision: 4,
-      record,
-    });
-
-    expect(h.deltas).toEqual([
-      {
-        kind: "tuiUpsert",
-        epicId: "epic-1",
-        record: { ...record, docResident: false, origin: "registry" },
-        sessionFacet: null,
-      },
-    ]);
-    h.client.close();
-  });
-
-  it("delivers the @1.2 cloud arm verbatim when the session negotiated @1.2", () => {
-    // The other side of the branch: at `@1.2` the row is already the union, so
-    // it passes through untouched - including the narrow cloud arm, which the
-    // `@1.1` schema would reject.
-    const h = harness();
-    h.session.negotiatedSchemaVersion = { major: 1, minor: 2 };
-    const record = {
-      origin: "cloud" as const,
-      tuiAgentId: "tui-remote",
-      ownerUserId: "user-a",
-      hostId: "host-elsewhere",
-      harnessId: "claude",
-      parentId: null,
-      title: "An agent on my other machine",
-      isTitleEditedByUser: false,
-      createdAt: 1,
-      updatedAt: 2,
-      archived: false,
-      revision: 7,
-    };
-    h.session.emitFrame({
-      kind: "tuiUpsert",
-      hasBinaryPayload: false,
-      epicId: "epic-1",
-      tuiAgentId: "tui-remote",
-      revision: 7,
-      record,
-    });
-
-    expect(h.deltas).toEqual([
-      { kind: "tuiUpsert", epicId: "epic-1", record, sessionFacet: null },
-    ]);
-    h.client.close();
-  });
-
-  it("drops a tuiUpsert whose envelope disagrees with the row it carries", () => {
+  it("drops an upsert whose envelope disagrees with the row it carries", () => {
     // The contract's envelope invariant, exercised through this client: a
-    // frame addressing one agent while carrying another's row (or ordering by
-    // a revision the row does not hold) is refused outright, not guessed at.
+    // frame addressing one chat while carrying another's row (or ordering by a
+    // revision the row does not hold) is refused outright, not guessed at.
     const h = harness();
     h.session.emitFrame({
-      kind: "tuiUpsert",
+      kind: "upsert",
       hasBinaryPayload: false,
       epicId: "epic-1",
-      tuiAgentId: "tui-OTHER",
+      chatId: "chat-OTHER",
       revision: 9,
-      record: tuiRow({ tuiAgentId: "tui-a", revision: 9 }),
+      listRevision: listRevision({ revision: 5 }),
+      record: row({ chatId: "chat-a", revision: 9 }),
     });
     h.session.emitFrame({
-      kind: "tuiUpsert",
+      kind: "upsert",
       hasBinaryPayload: false,
       epicId: "epic-1",
-      tuiAgentId: "tui-a",
+      chatId: "chat-a",
       revision: 1,
-      record: tuiRow({ tuiAgentId: "tui-a", revision: 9 }),
-    });
-    expect(h.deltas).toEqual([]);
-    h.client.close();
-  });
-
-  it("drops a malformed terminal-agent frame instead of guessing at it", () => {
-    const h = harness();
-    // A removal reason from a later, widened minor.
-    h.session.emitFrame({
-      kind: "tuiRemove",
-      hasBinaryPayload: false,
-      epicId: "epic-1",
-      tuiAgentId: "tui-a",
-      reason: "quarantined",
-    });
-    // An upsert with no row.
-    h.session.emitFrame({
-      kind: "tuiUpsert",
-      hasBinaryPayload: false,
-      epicId: "epic-1",
-      tuiAgentId: "tui-a",
-      revision: 1,
+      listRevision: listRevision({ revision: 6 }),
+      record: row({ chatId: "chat-a", revision: 9 }),
     });
     expect(h.deltas).toEqual([]);
     h.client.close();
@@ -455,6 +275,7 @@ describe("ChatRecordsStreamClient", () => {
       epicId: "epic-1",
       chatId: "chat-foreign",
       revision: foreign.revision,
+      listRevision: listRevision({ revision: 5 }),
       record: foreign,
     });
 
@@ -474,6 +295,7 @@ describe("ChatRecordsStreamClient", () => {
       hasBinaryPayload: false,
       epicId: "epic-1",
       chatId: "chat-a",
+      listRevision: listRevision({ revision: 5 }),
       reason: "quarantined",
     });
     // A malformed upsert (no row) is the same class of answer.
@@ -483,6 +305,7 @@ describe("ChatRecordsStreamClient", () => {
       epicId: "epic-1",
       chatId: "chat-a",
       revision: 1,
+      listRevision: listRevision({ revision: 6 }),
     });
     expect(h.deltas).toEqual([]);
     h.client.close();
@@ -492,21 +315,67 @@ describe("ChatRecordsStreamClient", () => {
     const h = harness();
     h.session.emitFrame({ kind: "pong", hasBinaryPayload: false });
     expect(h.deltas).toEqual([]);
+    expect(h.listRevisions).toEqual([]);
     h.client.close();
   });
 
-  describe("the @1.3 chat `head` - parsed by the NEGOTIATED minor, not the newest schema", () => {
-    it("delivers the row's `head` verbatim when the session negotiated @1.3", () => {
+  describe("the row's `pendingMove` - a terminal agent the host is still converting", () => {
+    function upsertWith(
+      record: Partial<ChatRecordSummaryStreamV16>,
+    ): Parameters<ServerFrameHandler>[0] {
+      const row16 = row({ chatId: "chat-a", revision: 7, ...record });
+      return {
+        kind: "upsert",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: "chat-a",
+        revision: 7,
+        listRevision: listRevision({ revision: 5 }),
+        record: row16,
+      };
+    }
+
+    it("delivers `pendingMove: true` on an upsert", () => {
       const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 3 };
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
+      h.session.emitFrame(upsertWith({ pendingMove: true }));
+
+      expect(h.deltas).toHaveLength(1);
+      const delta = h.deltas[0];
+      if (delta.kind !== "upsert") throw new Error("expected upsert");
+      expect(delta.record.pendingMove).toBe(true);
+      h.client.close();
+    });
+
+    it("drops an upsert whose row omits `pendingMove`, instead of reading it as settled", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
+      const frame = upsertWith({});
+      if (frame.kind !== "upsert") throw new Error("expected upsert");
+      const { pendingMove: _omitted, ...withoutPendingMove } = row({
+        chatId: "chat-a",
+        revision: 7,
+      });
+      h.session.emitFrame({ ...frame, record: withoutPendingMove });
+
+      expect(h.deltas).toEqual([]);
+      h.client.close();
+    });
+  });
+
+  describe("the chat `head`", () => {
+    it("delivers the row's `head` verbatim", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
       const head = headStamp({ publishedAt: 42 });
-      const record = rowStreamV13({ chatId: "chat-a", revision: 7, head });
+      const record = row({ chatId: "chat-a", revision: 7, head });
       h.session.emitFrame({
         kind: "upsert",
         hasBinaryPayload: false,
         epicId: "epic-1",
         chatId: "chat-a",
         revision: 7,
+        listRevision: listRevision({ revision: 5 }),
         record,
       });
 
@@ -517,70 +386,17 @@ describe("ChatRecordsStreamClient", () => {
       h.client.close();
     });
 
-    it("STRIPS `head` at @1.2 - the older schema is a plain object that discards the added key", () => {
+    it("passes `head: null` through - the host's positive 'no publication' statement", () => {
       const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 2 };
-      const record = rowStreamV13({
-        chatId: "chat-a",
-        revision: 7,
-        head: headStamp({}),
-      });
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
+      const record = row({ chatId: "chat-a", revision: 7, head: null });
       h.session.emitFrame({
         kind: "upsert",
         hasBinaryPayload: false,
         epicId: "epic-1",
         chatId: "chat-a",
         revision: 7,
-        record,
-      });
-
-      expect(h.deltas).toHaveLength(1);
-      const delta = h.deltas[0];
-      if (delta.kind !== "upsert") throw new Error("expected upsert");
-      expect(delta.record).not.toHaveProperty("head");
-      h.client.close();
-    });
-
-    it("STRIPS `head` when the handshake has not settled (negotiated === null) - the conservative @1.1 parse", () => {
-      const h = harness();
-      // `negotiatedSchemaVersion` starts `null` in the harness; asserted here
-      // rather than relied upon, since the whole point is this path.
-      expect(h.session.negotiatedSchemaVersion).toBeNull();
-      const record = rowStreamV13({
-        chatId: "chat-a",
-        revision: 7,
-        head: headStamp({}),
-      });
-      h.session.emitFrame({
-        kind: "upsert",
-        hasBinaryPayload: false,
-        epicId: "epic-1",
-        chatId: "chat-a",
-        revision: 7,
-        record,
-      });
-
-      expect(h.deltas).toHaveLength(1);
-      const delta = h.deltas[0];
-      if (delta.kind !== "upsert") throw new Error("expected upsert");
-      expect(delta.record).not.toHaveProperty("head");
-      h.client.close();
-    });
-
-    it("passes `head: null` through at @1.3 - the host's positive 'no publication' statement", () => {
-      const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 3 };
-      const record = rowStreamV13({
-        chatId: "chat-a",
-        revision: 7,
-        head: null,
-      });
-      h.session.emitFrame({
-        kind: "upsert",
-        hasBinaryPayload: false,
-        epicId: "epic-1",
-        chatId: "chat-a",
-        revision: 7,
+        listRevision: listRevision({ revision: 5 }),
         record,
       });
 
@@ -591,10 +407,10 @@ describe("ChatRecordsStreamClient", () => {
       h.client.close();
     });
 
-    it("drops a frame at @1.3 whose `head` is malformed, instead of guessing at it", () => {
+    it("drops a frame whose `head` is malformed, instead of guessing at it", () => {
       const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 3 };
-      const record = rowStreamV13({
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
+      const record = row({
         chatId: "chat-a",
         revision: 7,
         // Uppercase digest - the sha256 hex schema is `[0-9a-f]{64}`, closed.
@@ -606,6 +422,7 @@ describe("ChatRecordsStreamClient", () => {
         epicId: "epic-1",
         chatId: "chat-a",
         revision: 7,
+        listRevision: listRevision({ revision: 5 }),
         record,
       });
 
@@ -614,133 +431,19 @@ describe("ChatRecordsStreamClient", () => {
     });
   });
 
-  /**
-   * `@1.4` is registered in the protocol, so this client ADVERTISES it and a
-   * `@1.4` host negotiates it. The ladder used to read `minor >= 3`, which
-   * parsed those frames with the `@1.3` schema - a plain object that silently
-   * dropped both of the things the minor exists to carry. These pin both
-   * halves of the fix: one arm per minor (a drop for a minor with no arm, and
-   * the ceiling pinned to the registry so the NEXT minor cannot repeat it),
-   * and the two facts reaching their consumers under their own names.
-   */
-  describe("the @1.4 stamped frames - one arm per minor, nothing absorbed", () => {
-    it("delivers `listRevision` and a stated session facet on a tuiUpsert at @1.4", () => {
+  describe("the stamped frames - one arm for the installed minor, nothing absorbed", () => {
+    it("delivers no delta at all for a `pong` - a liveness frame, not a record change", () => {
       const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 4 };
-      const record = tuiRowV13({
-        tuiAgentId: "tui-a",
-        revision: 9,
-        sessionState: "sleeping",
-        lastExit: "process-exit",
-      });
-      const stamp = listRevision({ revision: 5 });
-      h.session.emitFrame({
-        kind: "tuiUpsert",
-        hasBinaryPayload: false,
-        epicId: "epic-1",
-        tuiAgentId: "tui-a",
-        revision: 9,
-        listRevision: stamp,
-        record,
-      });
-
-      expect(h.deltas).toEqual([
-        {
-          kind: "tuiUpsert",
-          epicId: "epic-1",
-          record,
-          sessionFacet: { sessionState: "sleeping", lastExit: "process-exit" },
-        },
-      ]);
-      expect(h.listRevisions).toEqual([stamp]);
-      h.client.close();
-    });
-
-    it("STRIPS `listRevision` and the session facet at @1.3 - the older schema has no field for either", () => {
-      // THE REGRESSION THE @1.4 ARM EXISTS TO PREVENT. A GUI negotiating @1.4
-      // but a host that only stamped @1.3-shaped frames (or a client parsing
-      // with the wrong arm) would silently lose both facts while the delta
-      // still arrived, leaving stage 2 inert but looking healthy.
-      const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 3 };
-      const record = tuiRowV13({
-        tuiAgentId: "tui-a",
-        revision: 9,
-        sessionState: "sleeping",
-        lastExit: "process-exit",
-      });
-      h.session.emitFrame({
-        kind: "tuiUpsert",
-        hasBinaryPayload: false,
-        epicId: "epic-1",
-        tuiAgentId: "tui-a",
-        revision: 9,
-        listRevision: listRevision({ revision: 5 }),
-        record,
-      });
-
-      expect(h.deltas).toHaveLength(1);
-      const delta = h.deltas[0];
-      if (delta.kind !== "tuiUpsert") throw new Error("expected tuiUpsert");
-      expect(delta.sessionFacet).toBeNull();
-      expect(delta.record).not.toHaveProperty("sessionState");
-      expect(delta.record).not.toHaveProperty("lastExit");
-      expect(h.listRevisions).toEqual([null]);
-      h.client.close();
-    });
-
-    it("delivers no delta at all for a `pong` at @1.4 - a liveness frame, not a record change", () => {
-      const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 4 };
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
       h.session.emitFrame({ kind: "pong", hasBinaryPayload: false });
       expect(h.deltas).toEqual([]);
       expect(h.listRevisions).toEqual([]);
       h.client.close();
     });
 
-    it("carries `listRevision` on a @1.4 `remove` and `tuiRemove`", () => {
-      const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 4 };
-      const removeStamp = listRevision({ revision: 6 });
-      const tuiRemoveStamp = listRevision({ revision: 7 });
-      h.session.emitFrame({
-        kind: "remove",
-        hasBinaryPayload: false,
-        epicId: "epic-1",
-        chatId: "chat-a",
-        listRevision: removeStamp,
-        reason: "revoked",
-      });
-      h.session.emitFrame({
-        kind: "tuiRemove",
-        hasBinaryPayload: false,
-        epicId: "epic-2",
-        tuiAgentId: "tui-b",
-        listRevision: tuiRemoveStamp,
-        reason: "deleted",
-      });
-
-      expect(h.deltas).toEqual([
-        {
-          kind: "remove",
-          epicId: "epic-1",
-          chatId: "chat-a",
-          reason: "revoked",
-        },
-        {
-          kind: "tuiRemove",
-          epicId: "epic-2",
-          tuiAgentId: "tui-b",
-          reason: "deleted",
-        },
-      ]);
-      expect(h.listRevisions).toEqual([removeStamp, tuiRemoveStamp]);
-      h.client.close();
-    });
-
     it("validates listRevision rather than discarding it - a malformed one drops the frame", () => {
       const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 4 };
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
       h.session.emitFrame({
         kind: "upsert",
         hasBinaryPayload: false,
@@ -749,11 +452,9 @@ describe("ChatRecordsStreamClient", () => {
         revision: 7,
         // `recordListEpochSchema` is `min(1)`: an empty epoch is
         // unrepresentable, because two of them would compare equal and license
-        // the stale `unchanged` the field exists to prevent. Parsed with the
-        // `@1.3` schema this key is not merely accepted - it is STRIPPED, and
-        // the frame is delivered as though the host had never stamped it.
+        // the stale `unchanged` the field exists to prevent.
         listRevision: { epoch: "", revision: 7 },
-        record: rowStreamV13({ chatId: "chat-a", revision: 7 }),
+        record: row({ chatId: "chat-a", revision: 7 }),
       });
 
       expect(h.deltas).toEqual([]);
@@ -773,12 +474,12 @@ describe("ChatRecordsStreamClient", () => {
         chatId: "chat-a",
         revision: 7,
         listRevision: listRevision({ revision: 12 }),
-        record: rowStreamV13({ chatId: "chat-a", revision: 7 }),
+        record: row({ chatId: "chat-a", revision: 7 }),
       });
 
       // Dropped, and the poll carries the table meanwhile - this class's
-      // declared degrade. The alternative is what `minor >= 3` did: succeed
-      // with the unknown minor's fields stripped, which has no symptom at all.
+      // declared degrade. The alternative is to succeed with the unknown
+      // minor's fields stripped, which has no symptom at all.
       expect(h.deltas).toEqual([]);
       h.client.close();
     });
@@ -787,17 +488,18 @@ describe("ChatRecordsStreamClient", () => {
       // THE LOUD ARM. Registering a minor is an edit in the protocol package;
       // negotiation derives `min(mine, theirs)` from the registry and never
       // consults this client. Without this assertion a new minor is negotiated,
-      // parsed by the arm below it, and silently stripped - which is exactly
-      // how `@1.4` shipped ahead of its arm.
+      // parsed by the arm below it, and silently stripped.
       expect(CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING).toBe(
         hostStreamRpcRegistry["host.chatRecords.subscribe"][1].latestMinor,
       );
     });
   });
 
-  describe("the @1.5 chat row - who started the chat", () => {
-    function upsertWithStarter(): Parameters<ServerFrameHandler>[0] {
-      return {
+  describe("the chat row - who started the chat", () => {
+    it("delivers `starterUserId` on a chat upsert", () => {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor: 6 };
+      h.session.emitFrame({
         kind: "upsert",
         hasBinaryPayload: false,
         epicId: "epic-1",
@@ -805,33 +507,15 @@ describe("ChatRecordsStreamClient", () => {
         revision: 7,
         listRevision: listRevision({ revision: 12 }),
         record: {
-          ...rowStreamV13({ chatId: "chat-a", revision: 7 }),
+          ...row({ chatId: "chat-a", revision: 7 }),
           starterUserId: "starter-1",
         },
-      };
-    }
-
-    it("delivers `starterUserId` on a chat upsert at @1.5", () => {
-      const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 5 };
-      h.session.emitFrame(upsertWithStarter());
+      });
 
       expect(h.deltas).toHaveLength(1);
       const delta = h.deltas[0];
       if (delta.kind !== "upsert") throw new Error("expected upsert");
       expect(delta.record.starterUserId).toBe("starter-1");
-      h.client.close();
-    });
-
-    it("strips `starterUserId` at @1.4 - the older schema has no field for it", () => {
-      const h = harness();
-      h.session.negotiatedSchemaVersion = { major: 1, minor: 4 };
-      h.session.emitFrame(upsertWithStarter());
-
-      expect(h.deltas).toHaveLength(1);
-      const delta = h.deltas[0];
-      if (delta.kind !== "upsert") throw new Error("expected upsert");
-      expect(delta.record).not.toHaveProperty("starterUserId");
       h.client.close();
     });
   });

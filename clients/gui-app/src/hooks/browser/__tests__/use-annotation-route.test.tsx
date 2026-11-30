@@ -63,6 +63,7 @@ function chatProjection(
     // Neutral scaffolding: this suite exercises annotation-route resolution,
     // not doc residency.
     docResident: false,
+    pendingMove: false,
     settings: null,
     archivedAt,
   };

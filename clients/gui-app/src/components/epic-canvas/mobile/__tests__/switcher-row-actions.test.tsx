@@ -589,6 +589,7 @@ describe("delete disclosure", () => {
       hostId: HOST_B,
       isTitleEditedByUser: false,
       docResident: false,
+      pendingMove: false,
       settings: null,
       archivedAt: null,
     };

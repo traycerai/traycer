@@ -10,7 +10,7 @@
  * broken guard to pass for the wrong reason.
  */
 import { describe, expect, expectTypeOf, it } from "vitest";
-import type { ChatRecordSummaryV11 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type {
   AgentSessionLastExit,
@@ -30,8 +30,8 @@ const OWNER_B = "user-b";
 
 /** Mirrors `chat-record-key-collision.test.ts`'s `record()` fixture. */
 function chatRow(
-  overrides: Partial<ChatRecordSummaryV11>,
-): ChatRecordSummaryV11 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
     chatId: "chat-1",
     ownerUserId: OWNER_A,
@@ -48,6 +48,8 @@ function chatRow(
     visibility: "private",
     origin: "own",
     docResident: false,
+    evicted: false,
+    pendingMove: false,
     ...overrides,
   };
 }
@@ -308,7 +310,7 @@ describe("applyTouches does not advance the snapshot fence (T6)", () => {
 });
 
 describe("applyTouches - the session facet survives a recency patch (T7)", () => {
-  it("keeps sessionState through a patch, and a tuiUpsert with no facet carries it forward", () => {
+  it("keeps sessionState through a patch", () => {
     const table = freshTuiTable(() => null);
     table.applyRecords(
       [
@@ -324,56 +326,12 @@ describe("applyTouches - the session facet survives a recency patch (T7)", () =>
 
     // A recency patch is a registry quiet write and states nothing about the
     // facet - `withPatch` on the tui plane deliberately leaves it untouched.
-    // `TerminalAgentsSlice` does not carry the facet yet,
-    // so the only thing observable here is that the patch is accepted and
-    // the row's ordinary fields move; the facet's survival THROUGH the patch
-    // has no seam this table exposes to a caller outside the plane.
     const afterPatch = table.applyTouches([
       { id: "tui-1", ownerUserId: OWNER_A, updatedAt: 99, revision: 2 },
     ]);
     expect(afterPatch).not.toBeNull();
     expect(table.current().byId["tui-1"]?.updatedAt).toBe(99);
-
-    // The stream row (`@1.2`, no facet) landing as a `tuiUpsert` must not
-    // reset the facet to `null` - the plane carries forward what the last
-    // ANSWER stated, exactly as it does for `docResident` on the chat twin.
-    // Only `origin`/`title` are observable through the published slice; the
-    // facet itself is not, for the same reason noted above.
-    const streamRow: TuiAgentRecordSummaryV12 = {
-      origin: "registry",
-      tuiAgentId: "tui-1",
-      ownerUserId: OWNER_A,
-      hostId: "host-A",
-      harnessId: "claude",
-      harnessSessionId: null,
-      parentId: null,
-      title: "Renamed via stream",
-      isTitleEditedByUser: false,
-      createdAt: 1,
-      updatedAt: 100,
-      archived: false,
-      archivedAt: null,
-      workspaceFolders: [],
-      workspaceMode: null,
-      model: null,
-      reasoningEffort: null,
-      agentMode: "regular",
-      profileId: null,
-      terminalAgentArgs: null,
-      terminalShellCommand: null,
-      terminalShellArgs: null,
-      revision: 3,
-      docResident: false,
-    };
-    const afterUpsert = table.applyDelta({
-      kind: "tuiUpsert",
-      sessionFacet: null,
-      epicId: EPIC_ID,
-      record: streamRow,
-    });
-
-    expect(afterUpsert).not.toBeNull();
-    expect(table.current().byId["tui-1"]?.title).toBe("Renamed via stream");
+    expect(table.current().byId["tui-1"]?.sessionState).toBe("sleeping");
   });
 
   it("types applyRecords' rows as the @1.3 shape, refusing a @1.2-shaped (facet-less) row", () => {

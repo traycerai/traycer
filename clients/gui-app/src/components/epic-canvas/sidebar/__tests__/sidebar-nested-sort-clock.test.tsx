@@ -6,7 +6,7 @@ import * as Y from "yjs";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type {
   ChatRecordHeadStamp,
-  ChatRecordSummaryV12,
+  ChatRecordSummaryV17,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import {
@@ -192,8 +192,8 @@ function createSession(): OpenEpicStoreHandle {
 
 /** Mirrors the `record()` fixture helper in chat-records-union.test.ts. */
 function record(
-  overrides: Partial<ChatRecordSummaryV12>,
-): ChatRecordSummaryV12 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
     chatId: OLD_ID,
     ownerUserId: OWNER_USER_ID,
@@ -212,6 +212,8 @@ function record(
     // A registry-homed replica: this suite is about ordering, and the home
     // has no part in it.
     docResident: false,
+    evicted: false,
+    pendingMove: false,
     ...overrides,
   };
 }

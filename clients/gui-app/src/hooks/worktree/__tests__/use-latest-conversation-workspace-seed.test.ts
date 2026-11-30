@@ -23,6 +23,7 @@ function chat(
     // Ordinary registry-backed chat - this suite exercises workspace-seed
     // ordering, not doc residency.
     docResident: false,
+    pendingMove: false,
     archivedAt: null,
     settings: null,
   };

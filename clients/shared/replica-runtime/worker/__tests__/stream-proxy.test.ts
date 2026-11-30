@@ -186,7 +186,10 @@ describe("the bridge vocabulary and its version", () => {
     // 15 since the worker dispatches `expire-pending-chat-creation-for-cloud-row`.
     // A v14 worker would drop that command, leaving a team host's stand-in in
     // place after the environment arm serves the chat.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(15);
+    // 16 since every chat record row carries `pendingMove` and the worker no
+    // longer takes `apply-tui-agent-record-delta`. A v15 worker would project
+    // a row the host is still converting as an openable chat.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(16);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",

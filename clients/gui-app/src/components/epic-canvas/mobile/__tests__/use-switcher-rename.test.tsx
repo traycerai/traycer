@@ -608,6 +608,8 @@ describe("useSwitcherRename", () => {
           visibility: "private",
           origin: "own",
           docResident: false,
+          evicted: false,
+          pendingMove: false,
         },
       ],
       null,

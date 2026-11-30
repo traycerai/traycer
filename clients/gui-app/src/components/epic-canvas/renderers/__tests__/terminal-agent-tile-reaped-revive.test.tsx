@@ -120,6 +120,7 @@ vi.mock("@/hooks/agent/use-agent-stop-controls", () => ({
 
 vi.mock("@/lib/epic-selectors", () => ({
   useOpenEpicId: () => "epic-test",
+  useEpicChatPendingMove: () => false,
   useEpicTerminalAgent: () => ({
     id: "agent-1",
     harnessId: "claude" as const,

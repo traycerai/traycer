@@ -66,7 +66,7 @@ import {
   useEpicDeleteChat,
   type DeleteChatMutationOptions,
 } from "@/hooks/epic/use-epic-chat-mutations";
-import type { ChatRecordSummaryV11 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -117,8 +117,8 @@ function makeMeta(): SnapshotMetaEpic {
 }
 
 function record(
-  overrides: Partial<ChatRecordSummaryV11>,
-): ChatRecordSummaryV11 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
     chatId: "env-chat",
     ownerUserId: ENV,
@@ -135,12 +135,14 @@ function record(
     visibility: "private",
     origin: "own",
     docResident: false,
+    evicted: false,
+    pendingMove: false,
     ...overrides,
   };
 }
 
 function openEpicWith(
-  rows: readonly ChatRecordSummaryV11[],
+  rows: readonly ChatRecordSummaryV17[],
 ): OpenEpicStoreHandle {
   const captured: { value: EpicStreamCallbacks | null } = { value: null };
   const factory: EpicStreamClientFactory = (_id, callbacks) => {

@@ -680,7 +680,6 @@ function createDirtyEpicHandle(
     applyTuiAgentRecords: () => undefined,
     applyTuiAgentRecordTouches: () => undefined,
     peekTuiAgentIngestSeq: () => 0,
-    applyTuiAgentRecordDelta: () => undefined,
     republishChatRecordsForCurrentUser: () => undefined,
     beginPendingChatCreation: () => undefined,
     clearPendingChatCreation: () => undefined,

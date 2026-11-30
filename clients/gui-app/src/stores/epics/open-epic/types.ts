@@ -158,6 +158,16 @@ export interface ChatProjection {
    * read as active.
    */
   readonly archivedAt: number | null;
+  /**
+   * Whether the host serving this row is still converting it from a terminal
+   * agent into a chat. A pending chat renders under its title and cannot be
+   * opened, and nothing starts a session on it; the host's next row for the
+   * same id says `false`, and the chat becomes openable in place.
+   *
+   * Only the host record plane can say `true`. A doc entry, a cloud row and a
+   * pending creation stand-in are never pending.
+   */
+  readonly pendingMove: boolean;
 }
 
 export interface ChatsSlice {
@@ -170,8 +180,8 @@ export interface ChatsSlice {
  * that delivered it stated.
  *
  * A client type rather than a wire one, because the two delivery planes state
- * different amounts. `epic.listChatRecords@1.1` answers with
- * `ChatRecordSummaryV11`, whose `docResident` is authoritative for every row it
+ * different amounts. `epic.listChatRecords` answers with
+ * `ChatRecordSummaryV17`, whose `docResident` is authoritative for every row it
  * carries. `host.chatRecords.subscribe` answers with the BASE row and says
  * nothing about the home. Widening the field here is what lets one held row
  * type serve both without either plane having to fabricate the other's fact -
@@ -179,6 +189,8 @@ export interface ChatsSlice {
  */
 export interface HeldChatRecordRow extends ChatRecordSummary {
   readonly docResident: boolean | null;
+  /** See {@link ChatProjection.pendingMove}. */
+  readonly pendingMove: boolean;
 }
 
 /**

@@ -490,6 +490,7 @@ function publishHead(
       revision: 1,
       visibility: "task",
       origin: "foreign",
+      pendingMove: false,
       head: {
         headSha256: "a".repeat(64),
         throughRecordSeq: 1,

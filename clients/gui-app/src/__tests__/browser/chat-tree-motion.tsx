@@ -118,6 +118,7 @@ function chat(id: string, parentId: string | null, at: number): ChatProjection {
     hostId: mockLocalHostEntry.hostId,
     isTitleEditedByUser: false,
     docResident: false,
+    pendingMove: false,
     archivedAt: null,
     settings: null,
   };

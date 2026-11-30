@@ -124,6 +124,7 @@ import type {
   TreeSlice,
 } from "@/stores/epics/open-epic/types";
 import { EMPTY_ARRAY, EMPTY_TREE_SLICE } from "@/stores/epics/open-epic/types";
+import { isChatPendingMove } from "@/stores/epics/open-epic/projection-helpers";
 
 // ─── Type re-exports ──────────────────────────────────────────────────────
 
@@ -2997,6 +2998,11 @@ export function useEpicNodeArchived(nodeId: string): boolean {
     }
     return false;
   });
+}
+
+/** See {@link isChatPendingMove}. */
+export function useEpicChatPendingMove(chatId: string): boolean {
+  return useEpicStore((s) => isChatPendingMove(s.chats, chatId));
 }
 
 /**

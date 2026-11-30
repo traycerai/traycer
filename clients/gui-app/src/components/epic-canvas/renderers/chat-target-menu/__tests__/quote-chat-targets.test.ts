@@ -26,6 +26,7 @@ function chat(fields: {
     ownedByViewer: true,
     hostId: fields.hostId ?? SOURCE_HOST,
     docResident: false,
+    pendingMove: false,
     isTitleEditedByUser: false,
     archivedAt: fields.archivedAt,
     settings: null,

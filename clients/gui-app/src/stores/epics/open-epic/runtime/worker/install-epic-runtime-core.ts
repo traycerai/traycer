@@ -168,8 +168,6 @@ export function epicRuntimeCorePortSourceOf(
       runtime.applyTuiAgentRecords(records, issuedAtSeq),
     applyTuiAgentRecordTouches: (patches) =>
       runtime.applyTuiAgentRecordTouches(patches),
-    applyTuiAgentRecordDelta: (delta) =>
-      runtime.applyTuiAgentRecordDelta(delta),
     markChatRecordListAuthoritative: () =>
       runtime.markChatRecordListAuthoritative(),
     markChatRecordListNotAuthoritative: () =>

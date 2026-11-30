@@ -380,6 +380,7 @@ describe("TabStrip title", () => {
       hostId: TAB.hostId,
       isTitleEditedByUser: false,
       docResident: false,
+      pendingMove: false,
       settings: null,
       archivedAt: null,
     };

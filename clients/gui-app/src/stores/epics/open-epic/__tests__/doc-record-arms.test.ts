@@ -88,18 +88,7 @@ describe("class 2: listChatRecords present, listTuiAgents only at @1.0", () => {
     // the registry's unconditional hydration shim at any minor; terminal agents
     // are not covered at all until `@1.1` serves the remainder.
     negotiate({
-      "epic.listChatRecords": [1, 0],
-      "epic.listTuiAgents": [1, 0],
-    });
-    expect(readEpicDocRecordArms(HOST)).toEqual({
-      chats: false,
-      tuiAgents: true,
-    });
-  });
-
-  it("covers chats at @1.1 on that plane too - presence is the condition", () => {
-    negotiate({
-      "epic.listChatRecords": [1, 1],
+      "epic.listChatRecords": [1, 7],
       "epic.listTuiAgents": [1, 0],
     });
     expect(readEpicDocRecordArms(HOST)).toEqual({
@@ -112,7 +101,7 @@ describe("class 2: listChatRecords present, listTuiAgents only at @1.0", () => {
 describe("class 3: both planes at @1.1", () => {
   it("switches BOTH arms off - the post-cutover normal", () => {
     negotiate({
-      "epic.listChatRecords": [1, 1],
+      "epic.listChatRecords": [1, 7],
       "epic.listTuiAgents": [1, 1],
     });
     expect(readEpicDocRecordArms(HOST)).toEqual({
@@ -126,7 +115,7 @@ describe("class 3: both planes at @1.1", () => {
     // too, and a version-equality check would silently restore the doc arm on
     // every host that moves past this minor.
     negotiate({
-      "epic.listChatRecords": [1, 4],
+      "epic.listChatRecords": [1, 7],
       "epic.listTuiAgents": [1, 2],
     });
     expect(readEpicDocRecordArms(HOST)).toEqual({
@@ -145,7 +134,7 @@ describe("fail-closed means the DOC stays on", () => {
   });
 
   it("answers doc-for-both for a host whose handshake has not completed", () => {
-    negotiate({ "epic.listChatRecords": [1, 1] });
+    negotiate({ "epic.listChatRecords": [1, 7] });
     // A DIFFERENT host, with nothing recorded.
     expect(readEpicDocRecordArms("some-other-host")).toEqual({
       chats: true,
@@ -176,7 +165,7 @@ describe("fail-closed means the DOC stays on", () => {
     negotiate({ "epic.listTuiAgents": [1, 0] });
     expect(readEpicDocRecordArms(HOST).tuiAgents).toBe(true);
     negotiate({
-      "epic.listChatRecords": [1, 1],
+      "epic.listChatRecords": [1, 7],
       "epic.listTuiAgents": [1, 1],
     });
     expect(readEpicDocRecordArms(HOST)).toEqual({

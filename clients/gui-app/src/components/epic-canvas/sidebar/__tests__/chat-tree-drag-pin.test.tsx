@@ -25,6 +25,7 @@ import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/ep
 import {
   EPIC_ID,
   TAB_ID,
+  applyPendingChatRecord,
   openChatSession,
   rootChats,
 } from "./chat-tree-test-support";
@@ -147,5 +148,41 @@ describe("the chat tree while a drag scrolls it", () => {
       rowElement("c5"),
       "once the drag ended the row is out of range and unmounts",
     ).toBeNull();
+  });
+
+  it("does not register a pending chat row as a drag source", () => {
+    const session = openChatSession(rootChats(ROW_COUNT));
+    opened.push(session);
+    applyPendingChatRecord(session, "c5");
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EpicSessionContext.Provider value={session}>
+          <RootDndProvider>
+            <ChatTreePanelBody
+              epicId={EPIC_ID}
+              tabId={TAB_ID}
+              messageHits={CHAT_TREE_MESSAGE_HITS_NONE}
+            />
+          </RootDndProvider>
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+    const row = screen.getByTestId("epic-sidebar-pending-move-c5");
+
+    act(() => {
+      fireEvent.pointerDown(row, {
+        pointerId: 1,
+        isPrimary: true,
+        button: 0,
+        clientX: 10,
+        clientY: 10,
+      });
+      fireEvent.pointerMove(row, { pointerId: 1, clientX: 30, clientY: 10 });
+      fireEvent.pointerMove(row, { pointerId: 1, clientX: 60, clientY: 20 });
+    });
+
+    expect(useEpicDndStore.getState().activeSource).toBeNull();
+    expect(screen.queryByTestId("epic-sidebar-item-c5")).toBeNull();
+    expect(screen.getByTestId("epic-sidebar-pending-move-c5")).toBe(row);
   });
 });

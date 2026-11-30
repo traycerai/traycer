@@ -55,6 +55,7 @@ function chatProjection(overrides: Partial<ChatProjection>): ChatProjection {
     // Neutral scaffolding for the "already served" side of the union - no
     // specific plane in mind, so the registry/neutral default applies.
     docResident: false,
+    pendingMove: false,
     settings: null,
     archivedAt: null,
     ...overrides,
@@ -100,6 +101,7 @@ describe("chatProjectionFromPendingCreation", () => {
       // registry - so the stand-in is store-homed by construction and keeps its
       // rename affordance in exactly the create-then-rename window.
       docResident: false,
+      pendingMove: false,
       settings: null,
       archivedAt: null,
     });

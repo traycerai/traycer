@@ -33,13 +33,10 @@ import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runt
  */
 import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
-import type { ChatRecordSummaryV11 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
-import type {
-  ChatRecordDelta,
-  TuiAgentRecordDelta,
-} from "@traycer-clients/shared/host-transport/chat-records-stream-client";
+import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type {
   AdapterDetachReason,
   CommandIdFactory,
@@ -313,7 +310,7 @@ export interface EpicReplicaRuntime {
 
   // ── Record channels ─────────────────────────────────────────────────────
   applyChatRecords(
-    records: readonly ChatRecordSummaryV11[],
+    records: readonly ChatRecordSummaryV17[],
     issuedAtSeq: number | null,
   ): void;
   /**
@@ -337,7 +334,6 @@ export interface EpicReplicaRuntime {
   /** The terminal twin of {@link EpicReplicaRuntime.applyChatRecordTouches}. */
   applyTuiAgentRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
   peekTuiAgentIngestSeq(): number;
-  applyTuiAgentRecordDelta(delta: TuiAgentRecordDelta): void;
   republishRecordsForCurrentUser(): void;
   /**
    * Re-run the projection because the VIEWER changed, not because the doc did.
@@ -1660,9 +1656,6 @@ export function createEpicReplicaRuntime(
       records.applyTuiAgentRecordTouches(patches);
     },
     peekTuiAgentIngestSeq: () => records.peekTuiAgentIngestSeq(),
-    applyTuiAgentRecordDelta: (delta) => {
-      records.applyTuiAgentRecordDelta(delta);
-    },
     reprojectForViewerChange: () => {
       records.project();
     },

@@ -29,7 +29,6 @@ import type {
 } from "@traycer/protocol/host/epic/tui-agent-records";
 import { createTuiAgentRecordTable } from "../runtime/tui-agent-record-table";
 
-const EPIC_ID = "epic-collision";
 const SHARED_ID = "tui-shared";
 const FIRST_OWNER = "user-first";
 const SECOND_OWNER = "user-second";
@@ -140,39 +139,5 @@ describe("terminal-agent rows are keyed by owner, not by id alone", () => {
     );
 
     expect(table.current().byId[SHARED_ID]?.title).toBe("Current");
-  });
-
-  it("removes both owners' rows for one bare id, which is all a tuiRemove carries", () => {
-    // The other half of the keying change: rows are owner-scoped, removals are
-    // NOT, because a `tuiRemove` frame carries `(epicId, tuiAgentId)` and no
-    // owner at all. `retractionIdOf` therefore stays the bare id, and this pins
-    // that the composite `rowKey` did not quietly narrow removal with it.
-    let viewer: string | null = null;
-    const table = createTuiAgentRecordTable({
-      getCurrentUserId: () => viewer,
-      onBeforePublish: () => undefined,
-    });
-
-    table.applyRecords(
-      [
-        row({ ownerUserId: FIRST_OWNER, revision: 9 }),
-        row({ ownerUserId: SECOND_OWNER, revision: 2 }),
-      ],
-      null,
-    );
-
-    viewer = SECOND_OWNER;
-    table.applyDelta({
-      kind: "tuiRemove",
-      epicId: EPIC_ID,
-      tuiAgentId: SHARED_ID,
-      reason: "deleted",
-    });
-    expect(table.current().allIds).toEqual([]);
-
-    viewer = FIRST_OWNER;
-    expect(
-      table.republishForCurrentUser()?.tuiAgentRecords.allIds ?? [],
-    ).toEqual([]);
   });
 });

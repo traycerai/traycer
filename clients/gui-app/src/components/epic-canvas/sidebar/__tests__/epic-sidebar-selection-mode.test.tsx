@@ -1212,6 +1212,7 @@ vi.mock("@/lib/epic-selectors", async () => {
   };
   return {
     useAncestorIds: () => new Set<string>(),
+    useEpicChatPendingMove: () => false,
     useChildIds: (parentId: string) =>
       testState.tree.childrenByParent[parentId] ?? [],
     useEpicActiveAgentIds: () => testState.activeAgentIds,

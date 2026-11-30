@@ -162,6 +162,7 @@ describe("projectedSlicesView", () => {
       isTitleEditedByUser: false,
       // Neutral scaffolding: nothing in these tests reads this field.
       docResident: false,
+      pendingMove: false,
       settings: null,
       archivedAt: null,
     };

@@ -416,6 +416,7 @@ export function openEpicSession(): OpenedStoreForTest {
       hostId: HARNESS_LOCAL_HOST.hostId,
       isTitleEditedByUser: false,
       docResident: false,
+      pendingMove: false,
       archivedAt: null,
       settings: null,
     };
