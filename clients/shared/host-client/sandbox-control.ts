@@ -2,6 +2,8 @@ import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
   SANDBOX_REFUSAL_CODE_FROZEN,
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
+  SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
+  SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   SANDBOX_REFUSAL_CODE_VERB_NOT_AVAILABLE,
   sandboxAutomationOpenResponseSchema,
   sandboxAutomationResponseSchema,
@@ -136,7 +138,13 @@ export type SandboxCostFetchResult =
 
 export type SandboxCreateFetchResult =
   | { readonly kind: "ok"; readonly accepted: SandboxCreateAccepted }
-  | SandboxControlFailure;
+  | (SandboxControlFailure & {
+      /** A failed or interrupted create can still name the row it made. */
+      readonly createdSandbox?: {
+        readonly sandboxId: string;
+        readonly hostId: string;
+      };
+    });
 
 export type SandboxAutomationFetchResult =
   | { readonly kind: "ok"; readonly automation: SandboxAutomationResponse }
@@ -676,6 +684,11 @@ export async function openSandboxAutomationViaHttp(
   };
 }
 
+const createRefusalRowSchema = z.object({
+  sandboxId: z.string().regex(SANDBOX_ID_PATTERN),
+  hostId: z.string().min(1),
+});
+
 /** `POST /api/sandboxes`: `202` with the sandbox and host ids. */
 export async function createSandboxViaHttp(
   serverBaseUrl: string,
@@ -694,7 +707,26 @@ export async function createSandboxViaHttp(
     proxyToken,
   );
   if (raw.kind === "network-error") return raw;
-  if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
+  if (!isSuccess(raw.status)) {
+    const failure = failureOf(raw.status, raw.body);
+    if (
+      failure.kind === "refused" &&
+      (failure.code === SANDBOX_REFUSAL_CODE_PROVIDER_FAILED ||
+        failure.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT)
+    ) {
+      const row = createRefusalRowSchema.safeParse(raw.body);
+      if (row.success) {
+        return {
+          ...failure,
+          createdSandbox: {
+            sandboxId: row.data.sandboxId,
+            hostId: row.data.hostId,
+          },
+        };
+      }
+    }
+    return failure;
+  }
   const parsed = sandboxCreateAcceptedSchema.safeParse(raw.body);
   if (!parsed.success) {
     return {

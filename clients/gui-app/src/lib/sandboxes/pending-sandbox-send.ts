@@ -40,6 +40,7 @@ import {
 import {
   readStagedSandbox,
   stagedCreateNeedsFreshKey,
+  stagedSandboxMoveInFlight,
   useStagedSandboxStore,
   type StagedSandbox,
   type StagedSandboxTarget,
@@ -217,7 +218,12 @@ export function handPendingSandboxSend(
   input: PendingSandboxSendInput,
 ): string | null {
   const stage = readStagedSandbox(input.fromSurfaceKey);
-  if (stage === null || stage.phase === "handoff") return null;
+  if (
+    stage === null ||
+    stage.phase === "handoff" ||
+    stagedSandboxMoveInFlight(input.fromSurfaceKey)
+  )
+    return null;
   const id = uuidv4();
   const surfaceKey = pendingSendSurfaceKey(id);
   reservePendingSandboxSendOwnership(id);
