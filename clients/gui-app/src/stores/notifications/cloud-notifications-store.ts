@@ -16,6 +16,7 @@ import {
   isDroppedNotification,
   notificationSummaryContribution,
 } from "@/lib/notifications/dropped-notification-kinds";
+import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-gate";
 import { countsTowardEntityUnread } from "@/lib/notifications/unread-count";
 import {
   isReopenableHostStreamClose,
@@ -46,6 +47,16 @@ export interface CloudNotificationsState {
   /** The cloud's per-user change sequence, as of the last snapshot. This is
    * what a bulk mutation names as the feed the user was looking at. */
   readonly version: number | null;
+  /**
+   * The feed version of the copy these rows are, whatever painted them: a
+   * live snapshot's `version`, or the `sourceGeneration` a replica seed was
+   * stored with. `null` while no copy is shown or its version is unknown.
+   * Rows kept for a new relay session keep it: they are still that copy.
+   * The host's local feed hears it (`cloudLanePresence.copyVersion`) so that,
+   * while this lane does not serve, it sends only what may differ from this
+   * copy (`copyDelta`). Unlike `version` it is never what a bulk mutation names.
+   */
+  readonly copyVersion: number | null;
   /** A cloud feed is authoritative only after this session has received a
    * complete snapshot. Until then an in-progress retry must not masquerade as
    * a usable feed. */
@@ -95,15 +106,18 @@ export interface CloudNotificationsState {
    * snapshot. A no-op once a snapshot landed. It leaves `hasSnapshot` false
    * and `version` null, so the seeded rows are never authoritative: no bulk
    * mutation names them, they raise no arrival, and the first snapshot
-   * replaces them wholesale.
+   * replaces them wholesale. `sourceGeneration` is the feed version the page
+   * was stored with, and becomes `copyVersion`.
    */
   seedFromReplica(input: {
     readonly accountId: string;
     readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV18>;
     readonly summary: HostNotificationsCloudFeedSummary;
+    readonly sourceGeneration: number | null;
   }): void;
-  /** The replica no longer admits its page: drop the rows it seeded. A live
-   * snapshot, once held, is the feed's own and stays. */
+  /** The replica no longer admits its page: drop the rows it seeded, and the
+   * copy version with them. A live snapshot, once held, is the feed's own
+   * and stays. */
   revokeReplicaSeed(): void;
   /** Optimistic set-once marker application. A later authoritative snapshot
    * reconciles the row, but the common successful mutation never waits on a
@@ -246,7 +260,7 @@ function countedOnRead(row: HostNotificationsCloudFeedRowV18): {
   readonly attention: number;
 } {
   if (isBotNotification(row.entry)) return { unread: 0, attention: 0 };
-  return notificationSummaryContribution(row.entry);
+  return notificationSummaryContribution(row.entry, EVERY_SEVERITY_COUNTED);
 }
 
 function isDroppedCloudRow(row: HostNotificationsCloudFeedRowV18): boolean {
@@ -269,7 +283,10 @@ function keptCloudFeed(input: {
     const dropped = isDroppedCloudRow(row);
     if (!dropped) rows.push(row);
     if (!dropped && !isBotNotification(row.entry)) continue;
-    const counted = notificationSummaryContribution(row.entry);
+    const counted = notificationSummaryContribution(
+      row.entry,
+      EVERY_SEVERITY_COUNTED,
+    );
     if (dropped) totalCount -= 1;
     unreadCount -= counted.unread;
     attentionCount -= counted.attention;
@@ -297,6 +314,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     rows: {},
     summary: null,
     version: null,
+    copyVersion: null,
     connectionState: "unavailable",
     hasSnapshot: false,
     paintedFrom: "none",
@@ -326,6 +344,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           rows,
           summary: kept.summary,
           version: input.version,
+          copyVersion: input.version,
           connectionState: "connected",
           hasSnapshot: true,
           paintedFrom: "live",
@@ -348,6 +367,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           accountId: input.accountId,
           rows,
           summary: kept.summary,
+          copyVersion: input.sourceGeneration,
           paintedFrom: "replica",
         };
       });
@@ -355,7 +375,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     revokeReplicaSeed: () => {
       set((state) =>
         state.paintedFrom === "replica"
-          ? { rows: {}, summary: null, paintedFrom: "none" }
+          ? { rows: {}, summary: null, copyVersion: null, paintedFrom: "none" }
           : state,
       );
     },
@@ -484,6 +504,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         rows: {},
         summary: null,
         version: null,
+        copyVersion: null,
         connectionState: "unavailable",
         hasSnapshot: false,
         paintedFrom: "none",

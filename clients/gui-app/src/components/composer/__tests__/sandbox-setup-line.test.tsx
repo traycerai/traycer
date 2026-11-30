@@ -115,6 +115,7 @@ function refused(
     terminalLaunch: null,
     openTerminal: false,
     sendTaken: true,
+    handedOffSandboxId: null,
   };
 }
 

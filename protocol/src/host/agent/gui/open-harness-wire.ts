@@ -95,11 +95,12 @@ import {
   textDeltaEventSchema,
   todoUpdatedEventSchema,
   toolCallCompletedEventSchema,
+  toolCallCompletedEventSchemaPreSandboxSetupProposal,
+  toolCallCompletedEventSchemaPreQuotedPerson,
   toolCallCompletedEventSchemaPreArtifact,
   toolCallCompletedEventSchemaPreMcpApp,
   toolCallCompletedEventSchemaPreDelivery,
   toolCallCompletedEventSchemaPreBotSendReceipt,
-  toolCallCompletedEventSchemaPreQuotedPerson,
   toolCallErroredEventSchema,
   toolCallErroredEventSchemaPreBotSendReceipt,
   toolCallProgressEventSchema,
@@ -138,8 +139,9 @@ export {
   openContentBlockSchema,
   openHarnessIdSchema,
   openMessageSchema,
-  openMessageSchemaPreFeedbackOrigin,
+  openMessageSchemaPreSandboxSetupProposal,
   openMessageSchemaPreQuotedPerson,
+  openMessageSchemaPreFeedbackOrigin,
   openMessageSchemaPreConversationImages,
   openMessageSchemaPreFeedbackDraft,
   openMessageSchemaPreNotApplied,
@@ -382,23 +384,21 @@ export const openRuntimeEventSchemaPreNotApplied = lazySchema(() =>
   ]),
 );
 
-/**
- * The runtime-event union with its seven harness-bearing members reopened.
- * `user_message.anchor_resolved` is NOT among them: its `anchor` is the same
- * per-harness union a row's `sessionAnchor` is, so it stays closed and the host
- * keeps dropping it for a peer that cannot decode the arm. Listed explicitly
- * rather than mapped over the live union, as every frozen copy is, so a member
- * joins this line by a visible edit; the member-set test says when one is
- * missing.
- */
-export const openRuntimeEventSchema = lazySchema(() =>
-  z.discriminatedUnion("type", [
+// The harness-bearing members use open harness ids. The user-message anchor
+// keeps the same closed per-harness union as the stored session anchor.
+function openRuntimeEvents<
+  T extends
+    | typeof toolCallCompletedEventSchema
+    | typeof toolCallCompletedEventSchemaPreQuotedPerson
+    | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal,
+>(toolCallCompleted: T) {
+  return z.discriminatedUnion("type", [
     textDeltaEventSchema,
     textCompletedEventSchema,
     reasoningDeltaEventSchema,
     reasoningCompletedEventSchema,
     toolCallStartedEventSchema,
-    toolCallCompletedEventSchema,
+    toolCallCompleted,
     toolCallErroredEventSchema,
     toolCallProgressEventSchema,
     approvalRequestedEventSchema,
@@ -437,63 +437,20 @@ export const openRuntimeEventSchema = lazySchema(() =>
     openProviderNoticeUpsertEventSchema,
     imageResolutionUpdatedEventSchema,
     userMessageAnchorTailUpdatedEventSchema,
-  ]),
+  ]);
+}
+
+export const openRuntimeEventSchemaPreSandboxSetupProposal = lazySchema(() =>
+  openRuntimeEvents(toolCallCompletedEventSchemaPreSandboxSetupProposal),
+);
+/** The open runtime events `chat.subscribe@1.48` ships: no quoted person message. */
+export const openRuntimeEventSchemaPreQuotedPerson = lazySchema(() =>
+  openRuntimeEvents(toolCallCompletedEventSchemaPreQuotedPerson),
+);
+export const openRuntimeEventSchema = lazySchema(() =>
+  openRuntimeEvents(toolCallCompletedEventSchema),
 );
 export type OpenRuntimeEvent = z.infer<typeof openRuntimeEventSchema>;
-
-/**
- * The open runtime-event union as `chat.subscribe@1.37` through `@1.47` ship
- * it: `tool_call.completed` without `1.48`'s `quotedPersonMessage` stamp.
- * Listed explicitly, like every frozen copy.
- */
-export const openRuntimeEventSchemaPreQuotedPerson = lazySchema(() =>
-  z.discriminatedUnion("type", [
-    textDeltaEventSchema,
-    textCompletedEventSchema,
-    reasoningDeltaEventSchema,
-    reasoningCompletedEventSchema,
-    toolCallStartedEventSchema,
-    toolCallCompletedEventSchemaPreQuotedPerson,
-    toolCallErroredEventSchema,
-    toolCallProgressEventSchema,
-    approvalRequestedEventSchema,
-    approvalResolvedEventSchema,
-    todoUpdatedEventSchema,
-    openPlanDeltaEventSchema,
-    openPlanUpdatedEventSchema,
-    openPlanCompletedEventSchema,
-    compactionStartedEventSchema,
-    compactionCompletedEventSchema,
-    compactionErroredEventSchema,
-    interviewRequestedEventSchema,
-    interviewResolvedEventSchema,
-    interviewErroredEventSchema,
-    subAgentStartedEventSchema,
-    subAgentProgressEventSchema,
-    subAgentCompletedEventSchema,
-    fileChangeStartedEventSchema,
-    fileChangeCompletedEventSchema,
-    artifactOperationEventSchema,
-    commandStartedEventSchema,
-    commandCompletedEventSchema,
-    openSessionCreatedEventSchema,
-    openSessionResumedEventSchema,
-    turnStartedEventSchema,
-    userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
-    turnStoppedEventSchema,
-    turnInterruptedEventSchema,
-    openSteerSubmittedEventSchema,
-    usageUpdatedEventSchema,
-    errorEventSchema,
-    workflowStartedEventSchema,
-    workflowProgressEventSchema,
-    workflowCompletedEventSchema,
-    openProviderNoticeUpsertEventSchema,
-    imageResolutionUpdatedEventSchema,
-    userMessageAnchorTailUpdatedEventSchema,
-  ]),
-);
 
 /**
  * The open runtime-event union as `chat.subscribe@1.23` through `@1.28` ship

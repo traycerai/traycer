@@ -215,11 +215,6 @@ function resolveParentBlockId(
 // are always finalized as "completed".
 export type FinalizedActionStatus = "completed" | "interrupted" | "superseded";
 
-// THE single rule for how a turn's terminal outcome maps to the status its
-// still-open action blocks adopt. Every layer that has to finalize in-flight
-// blocks (this accumulator, the host's `finishActiveTurn` belt, the GUI
-// materialization net) routes through here so they can never diverge: a clean
-// finish completes, a steer-restart supersedes, anything else interrupts.
 /** The block's `quotedPersonMessage` key: present only when there is one. */
 function withQuotedPersonMessage(
   quote: ToolCallQuotedPersonMessage | undefined,
@@ -227,6 +222,11 @@ function withQuotedPersonMessage(
   return quote === undefined ? {} : { quotedPersonMessage: quote };
 }
 
+// THE single rule for how a turn's terminal outcome maps to the status its
+// still-open action blocks adopt. Every layer that has to finalize in-flight
+// blocks (this accumulator, the host's `finishActiveTurn` belt, the GUI
+// materialization net) routes through here so they can never diverge: a clean
+// finish completes, a steer-restart supersedes, anything else interrupts.
 export function resolveFinalizedActionStatus(
   terminalKind: "completed" | "stopped" | "interrupted",
   isSteerRestart: boolean,
@@ -1047,6 +1047,9 @@ export function accumulateEvent(
           // the completion established, kept by a re-completion without them.
           artifact: event.artifact ?? existing.artifact,
           mcpApp: event.mcpApp ?? existing.mcpApp,
+          ...(event.sandboxSetupProposal === undefined
+            ? {}
+            : { sandboxSetupProposal: event.sandboxSetupProposal }),
           backgroundOutput: event.backgroundOutput ?? existing.backgroundOutput,
           startedAt: event.backgroundStartedAt ?? existing.startedAt,
           endedAt: event.timestamp,
@@ -1090,6 +1093,9 @@ export function accumulateEvent(
           agentMessageDelivery: event.agentMessageDelivery ?? null,
           botSendReceipt: event.botSendReceipt ?? null,
           mcpApp: event.mcpApp ?? null,
+          ...(event.sandboxSetupProposal === undefined
+            ? {}
+            : { sandboxSetupProposal: event.sandboxSetupProposal }),
           feedbackDraft: null,
           progress: null,
           backgroundOutput: event.backgroundOutput ?? null,

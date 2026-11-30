@@ -37,6 +37,7 @@ import {
   chatSubscribeV146,
   chatSubscribeV147,
   chatSubscribeV148,
+  chatSubscribeV149,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -1296,6 +1297,8 @@ import {
   hostNotificationsFeedSubscribeV16,
   hostNotificationsFeedSubscribeV17,
   hostNotificationsFeedSubscribeV18,
+  hostNotificationsFeedSubscribeV19,
+  hostNotificationsFeedSubscribeV110,
   hostNotificationsCloudFeedSubscribeV10,
   hostNotificationsCloudFeedSubscribeV11,
   hostNotificationsCloudFeedSubscribeV12,
@@ -1377,6 +1380,10 @@ import {
   chatAutoArchiveGetV10,
   chatAutoArchiveSetV10,
 } from "@traycer/protocol/host/chat-auto-archive/contracts";
+import {
+  sandboxSetupRecordTaskStartedV10,
+  sandboxSetupSubscribeV10,
+} from "@traycer/protocol/host/sandbox-setup";
 import {
   environmentBindingReadV10,
   environmentHostBindV10,
@@ -6984,6 +6991,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: chatAutoArchiveSetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "sandboxSetup.recordTaskStarted": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: sandboxSetupRecordTaskStartedV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -15629,35 +15649,13 @@ const HOST_STREAM_RPC_REGISTRY_ENVIRONMENT_ARM_DEFINITION = {
   },
 } as const;
 
-const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
-  "notifications.subscribe": {
-    1: {
-      // @1.1 adds the additive, server-only `awareness` frame (agent-activity
-      // presence on the per-user notification room). @1.0 stays installed and
-      // FROZEN: a client that negotiated it must never receive the new kind -
-      // the emitting resolver MUST gate on the negotiated version rather than
-      // assuming the peer will tolerate an unknown frame.
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: notificationsSubscribeV10,
-        },
-        1: {
-          contract: notificationsSubscribeV11,
-        },
-      },
-    },
-  },
-  "host.notifications.subscribe": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: hostNotificationsSubscribeV10,
-        },
-      },
-    },
-  },
+/**
+ * `host.notifications.feed.subscribe` on its own, for the TS7056
+ * declaration-emit reason given on `HOST_RPC_PROVIDERS_REGISTRY_DEFINITION`:
+ * eleven minors of full frame unions are more than the notifications literal
+ * can hold under the ceiling beside its neighbours.
+ */
+const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION = {
   // `@1.2` shipped in cli-v1.3.0 and is frozen there. The `partitionSnapshot`
   // frame this branch adds therefore lives at `@1.3`: a frame KIND is the one
   // growth a released peer cannot absorb, since it strict-decodes the server
@@ -15665,7 +15663,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   // on the negotiated minor rather than assuming tolerance.
   "host.notifications.feed.subscribe": {
     1: {
-      latestMinor: 8,
+      latestMinor: 10,
       versions: {
         0: {
           contract: hostNotificationsFeedSubscribeV10,
@@ -15697,6 +15695,44 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         },
         7: { contract: hostNotificationsFeedSubscribeV17 },
         8: { contract: hostNotificationsFeedSubscribeV18 },
+        // `@1.8` is on staging hosts, so the `copyDelta` frame kind and
+        // `cloudLanePresence.copyVersion` ride `@1.9`. The host emits
+        // `copyDelta` only at or above `HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR`.
+        9: { contract: hostNotificationsFeedSubscribeV19 },
+        // `bySeverity` on every summary rides `@1.10`, gated on
+        // `HOST_NOTIFICATIONS_FEED_SEVERITY_SUMMARY_MINOR`.
+        10: { contract: hostNotificationsFeedSubscribeV110 },
+      },
+    },
+  },
+} as const;
+
+const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
+  "notifications.subscribe": {
+    1: {
+      // @1.1 adds the additive, server-only `awareness` frame (agent-activity
+      // presence on the per-user notification room). @1.0 stays installed and
+      // FROZEN: a client that negotiated it must never receive the new kind -
+      // the emitting resolver MUST gate on the negotiated version rather than
+      // assuming the peer will tolerate an unknown frame.
+      latestMinor: 1,
+      versions: {
+        0: {
+          contract: notificationsSubscribeV10,
+        },
+        1: {
+          contract: notificationsSubscribeV11,
+        },
+      },
+    },
+  },
+  "host.notifications.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostNotificationsSubscribeV10,
+        },
       },
     },
   },
@@ -15783,6 +15819,14 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
 // of `chat.subscribe` means `typeof HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION`
 // never has to expand it (see `HostStreamRpcMethodMap` below).
 const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
+  "sandboxSetup.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: sandboxSetupSubscribeV10 },
+      },
+    },
+  },
   "chat.serving.subscribe": {
     1: {
       latestMinor: 0,
@@ -16763,10 +16807,11 @@ const HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION: typeof HOST_STREAM_RPC_REGISTRY
 const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_ENVIRONMENT_ARM_DEFINITION,
   ...HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION,
+  ...HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION,
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 48,
+      latestMinor: 49,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -16994,8 +17039,9 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.47: a queued prompt's own `worktreeIntent`, on its row and on
         // `queueEdit` (stripped below; an older `queueEdit` upgrades to null).
         47: { contract: chatSubscribeV147 },
-        // @1.48: a tool call's `quotedPersonMessage` (stripped below).
         48: { contract: chatSubscribeV148 },
+        // @1.49: a tool call's `quotedPersonMessage` (stripped below).
+        49: { contract: chatSubscribeV149 },
       },
     },
   },
@@ -17016,18 +17062,25 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
 // compile+build with this annotation in place.
 type HostStreamRpcMethodMap = typeof HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION &
   typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION &
+  typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION &
   typeof HOST_STREAM_RPC_REGISTRY_ENVIRONMENT_ARM_DEFINITION & {
     readonly "chat.subscribe": UncheckedStreamMethodVersionRegistry;
   } & Record<
     AssertNever<
       | Extract<
           keyof typeof HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
-          keyof typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION
+        >
+      | Extract<
+          keyof typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION,
+          keyof typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION
         >
       | Extract<
           keyof typeof HOST_STREAM_RPC_REGISTRY_ENVIRONMENT_ARM_DEFINITION,
           | keyof typeof HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION
           | keyof typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION
         >
     >,
     never

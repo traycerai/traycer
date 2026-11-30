@@ -56,6 +56,7 @@ import {
   todoBlockSchema,
   toolCallBlockSchema,
   toolCallBlockSchemaPreFeedbackOrigin,
+  toolCallBlockSchemaPreSandboxSetupProposal,
   toolCallBlockSchemaPreQuotedPerson,
   toolCallBlockSchemaPreArtifact,
   toolCallBlockSchemaPreBotSendReceipt,
@@ -65,7 +66,6 @@ import {
 import {
   assistantMessageSchema,
   assistantMessageSchemaPreFeedbackOrigin,
-  assistantMessageSchemaPreQuotedPerson,
   assistantMessageSchemaPreMultiSelect,
   userMessageSchema,
   userMessageSchemaPreCanvas,
@@ -239,48 +239,48 @@ export const openContentBlockSchemaPreFeedbackOrigin = lazySchema(() =>
     artifactOperationBlockSchema,
   ]),
 );
-/** Open blocks `chat.subscribe@1.45` through `@1.47` ship: a tool call without 1.48's quoted person message. */
-export const openContentBlockSchemaPreQuotedPerson = lazySchema(() =>
-  z.discriminatedUnion("type", [
-    openTextBlockSchema,
-    reasoningBlockSchema,
-    toolCallBlockSchemaPreQuotedPerson,
-    fileChangeBlockSchema,
-    commandBlockSchema,
-    subAgentBlockSchema,
-    approvalBlockSchema,
-    todoBlockSchema,
-    openPlanBlockSchema,
-    errorBlockSchema,
-    compactionBlockSchema,
-    autonomousResumeBlockSchema,
-    openSteerBlockSchema,
-    interviewBlockSchema,
-    artifactOperationBlockSchema,
-  ]),
-);
 /**
  * The content-block union with its three harness-bearing members reopened.
  * Every other member is the live schema; a NEW member has to be added here,
  * which `open-harness-wire.test.ts` enforces by comparing member sets.
  */
+const openBlockOptionsBeforeToolCall = [
+  openTextBlockSchema,
+  reasoningBlockSchema,
+] as const;
+const openBlockOptionsAfterToolCall = [
+  fileChangeBlockSchema,
+  commandBlockSchema,
+  subAgentBlockSchema,
+  approvalBlockSchema,
+  todoBlockSchema,
+  openPlanBlockSchema,
+  errorBlockSchema,
+  compactionBlockSchema,
+  autonomousResumeBlockSchema,
+  openSteerBlockSchema,
+  interviewBlockSchema,
+  artifactOperationBlockSchema,
+] as const;
+const openContentBlockSchemaPreSandboxSetupProposal = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openBlockOptionsBeforeToolCall,
+    toolCallBlockSchemaPreSandboxSetupProposal,
+    ...openBlockOptionsAfterToolCall,
+  ]),
+);
+const openContentBlockSchemaPreQuotedPerson = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openBlockOptionsBeforeToolCall,
+    toolCallBlockSchemaPreQuotedPerson,
+    ...openBlockOptionsAfterToolCall,
+  ]),
+);
 export const openContentBlockSchema = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
-    reasoningBlockSchema,
+    ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchema,
-    fileChangeBlockSchema,
-    commandBlockSchema,
-    subAgentBlockSchema,
-    approvalBlockSchema,
-    todoBlockSchema,
-    openPlanBlockSchema,
-    errorBlockSchema,
-    compactionBlockSchema,
-    autonomousResumeBlockSchema,
-    openSteerBlockSchema,
-    interviewBlockSchema,
-    artifactOperationBlockSchema,
+    ...openBlockOptionsAfterToolCall,
   ]),
 );
 export type OpenContentBlock = z.infer<typeof openContentBlockSchema>;
@@ -472,13 +472,6 @@ export const openAssistantMessageSchemaPreFeedbackOrigin = lazySchema(() =>
     blocks: z.array(openContentBlockSchemaPreFeedbackOrigin),
   }),
 );
-/** The open assistant row `chat.subscribe@1.45` through `@1.47` ship: no 1.48 quoted person message. */
-export const openAssistantMessageSchemaPreQuotedPerson = lazySchema(() =>
-  assistantMessageSchemaPreQuotedPerson.extend({
-    sender: openAgentSenderSchema,
-    blocks: z.array(openContentBlockSchemaPreQuotedPerson),
-  }),
-);
 export const openAssistantMessageSchema = lazySchema(() =>
   assistantMessageSchema.extend({
     sender: openAgentSenderSchema,
@@ -540,11 +533,22 @@ export const openMessageSchemaPreFeedbackOrigin = lazySchema(() =>
     openAssistantMessageSchemaPreFeedbackOrigin,
   ]),
 );
-/** The open row `chat.subscribe@1.45` through `@1.47` ship: the feedback draft leaves, no quoted person message. */
+/** The open rows through chat.subscribe@1.47. */
+export const openMessageSchemaPreSandboxSetupProposal = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreSandboxSetupProposal),
+    }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.48` ships: no quoted person message. */
 export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchema,
-    openAssistantMessageSchemaPreQuotedPerson,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreQuotedPerson),
+    }),
   ]),
 );
 export const openMessageSchema = lazySchema(() =>

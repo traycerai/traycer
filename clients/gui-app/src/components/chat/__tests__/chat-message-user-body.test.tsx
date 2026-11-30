@@ -450,6 +450,11 @@ const STRUCTURED_SKILL_TRIGGER_USER_CONTENT: JsonContent = {
   ],
 };
 
+/** Visible chip text. The aria-hidden clipboard twin repeats it for copy. */
+const VISIBLE_CHIP_TEXT = {
+  ignore: "script, style, title, [data-composer-chip-twin]",
+} as const;
+
 describe("<UserMessageBody /> agent messages", () => {
   afterEach(() => {
     cleanup();
@@ -754,9 +759,10 @@ describe("<UserMessageBody /> agent messages", () => {
     );
 
     // No `trigger` on the node, so the chip falls back to the canonical `/`.
-    expect(screen.getByText("/plan")).not.toBeNull();
-    expect(screen.getByText("Image#1")).not.toBeNull();
-    expect(screen.getByText("Image#2")).not.toBeNull();
+    // The clipboard twin repeats that text for copy and is skipped here.
+    expect(screen.getByText("/plan", VISIBLE_CHIP_TEXT)).not.toBeNull();
+    expect(screen.getByText("Image#1", VISIBLE_CHIP_TEXT)).not.toBeNull();
+    expect(screen.getByText("Image#2", VISIBLE_CHIP_TEXT)).not.toBeNull();
     expect(screen.getByLabelText("Attached Image#1: first.png")).not.toBeNull();
     expect(
       screen.getByLabelText("Attached Image#2: second.png"),
@@ -789,8 +795,17 @@ describe("<UserMessageBody /> agent messages", () => {
       />,
     );
 
-    expect(screen.getByText("$traycer-implement")).not.toBeNull();
-    expect(screen.queryByText("/traycer-implement")).toBeNull();
+    expect(
+      screen.getByText("$traycer-implement", VISIBLE_CHIP_TEXT),
+    ).not.toBeNull();
+    // The chip reads `$name`. Its clipboard twin, hidden from find and from
+    // this query, carries the canonical `/name` a paste parses back.
+    expect(
+      screen.queryByText("/traycer-implement", VISIBLE_CHIP_TEXT),
+    ).toBeNull();
+    expect(
+      document.querySelector("[data-composer-chip-twin]")?.textContent,
+    ).toBe("/traycer-implement");
   });
 
   it("keeps image reference labels coherent when a user message enters edit mode", async () => {
@@ -1711,6 +1726,36 @@ describe("<UserMessageBody /> agent messages", () => {
     }
   });
 
+  it("copies a message's chips as their labels, a file as its name without the size", async () => {
+    const clipboard = installRichClipboardMock();
+    try {
+      render(
+        <TooltipProvider>
+          <UserMessageBody
+            actions={null}
+            message={{
+              ...plainUserMessage("merged fallback"),
+              structuredContent: CHIP_COPY_EXAMPLE,
+            }}
+          />
+        </TooltipProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+
+      await waitFor(() => {
+        expect(clipboard.write).toHaveBeenCalledTimes(1);
+      });
+      const payload = clipboard.payloads[0];
+      expect(payload).toBeDefined();
+      expect(await payload["text/plain"].text()).toBe(
+        "/review Compare Image#1 with @src/app.tsx and attach notes.pdf for the reviewer.",
+      );
+    } finally {
+      clipboard.restore();
+    }
+  });
+
   // The copy path resolves bytes through the CHAT attachment reader
   // (`useChatAttachmentByteReader`), not through a synchronous doc-map presence
   // pre-check: chat image bytes live on the chat plane now, so presence is not
@@ -1929,6 +1974,43 @@ function agentMessage(content: string): ChatMessageModel {
     steerBadge: null,
   };
 }
+
+const CHIP_COPY_EXAMPLE: JsonContent = {
+  type: "doc",
+  content: [
+    {
+      type: "paragraph",
+      content: [
+        { type: "slashCommand", attrs: { commandName: "review" } },
+        { type: "text", text: " Compare " },
+        imageNode("img-1", "shot.png"),
+        { type: "text", text: " with " },
+        {
+          type: "mention",
+          attrs: {
+            contextType: "file",
+            id: "src/app.tsx",
+            path: "src/app.tsx",
+            relPath: "src/app.tsx",
+            pathKind: "file",
+          },
+        },
+        { type: "text", text: " and attach " },
+        {
+          type: "fileAttachment",
+          attrs: {
+            id: "file-1",
+            hash: "ab".repeat(32),
+            fileName: "notes.pdf",
+            mediaType: "application/pdf",
+            size: 48213,
+          },
+        },
+        { type: "text", text: " for the reviewer." },
+      ],
+    },
+  ],
+};
 
 function plainUserMessage(content: string): ChatMessageModel {
   return {

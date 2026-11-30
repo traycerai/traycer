@@ -18,6 +18,7 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
+import type { SandboxSetupFixFile } from "@/lib/sandboxes/sandbox-setup-fix-file";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import {
@@ -128,6 +129,7 @@ export interface PendingSandboxSend {
   readonly epicId: string;
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
+  readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   /** The message as plain text, for the pending bubble and the fallback name. */
   readonly text: string;
   readonly settings: ChatRunSettings;

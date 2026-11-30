@@ -4,7 +4,6 @@ import {
   toolCallFeedbackDraftStampSchema,
   contentBlockSchema,
   contentBlockSchemaPreFeedbackOrigin,
-  contentBlockSchemaPreQuotedPerson,
   contentBlockSchemaPreHtml,
   contentBlockSchemaPreFallback,
   contentBlockSchemaPreBrowser,
@@ -1117,30 +1116,16 @@ export type BotFeedbackDraftProjection = z.infer<
   typeof botFeedbackDraftProjectionSchema
 >;
 
-/** The assistant row `chat.subscribe@1.45` through `@1.47` ship: no quoted person message on a tool call. */
-export const assistantMessageSchemaPreQuotedPerson = lazySchema(() =>
-  assistantMessageSchemaPreFeedbackOrigin.extend({
-    blocks: z.array(contentBlockSchemaPreQuotedPerson),
-    feedbackDraft: botFeedbackDraftProjectionSchema.optional(),
-  }),
-);
 export const assistantMessageSchema = lazySchema(() =>
-  assistantMessageSchemaPreQuotedPerson.extend({
+  assistantMessageSchemaPreFeedbackOrigin.extend({
     blocks: z.array(contentBlockSchema),
+    feedbackDraft: botFeedbackDraftProjectionSchema.optional(),
   }),
 );
 export const messageSchemaPreFeedbackOrigin = lazySchema(() =>
   z.discriminatedUnion("role", [
     userMessageSchema,
     assistantMessageSchemaPreFeedbackOrigin,
-  ]),
-);
-
-/** The message union `chat.subscribe@1.45` through `@1.47` ship. */
-export const messageSchemaPreQuotedPerson = lazySchema(() =>
-  z.discriminatedUnion("role", [
-    userMessageSchema,
-    assistantMessageSchemaPreQuotedPerson,
   ]),
 );
 

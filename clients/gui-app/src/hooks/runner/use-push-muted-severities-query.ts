@@ -47,10 +47,13 @@ export function usePushMutedSeveritiesQuery(): PushMutedSeveritiesQuery {
     queryOptions<readonly PushSeverity[]>({
       queryKey: runnerQueryKeys.pushMutedSeverities(userId),
       queryFn: () => {
-        if (pushPermission === null) {
+        if (pushPermission === null || userId === null) {
           throw new Error("This phone has no push notifications to read.");
         }
-        return pushPermission.getMutedSeverities();
+        // The key's account, by name: the phone's own session can move to
+        // another account before this app's does, and an unscoped read would
+        // cache that account's set under this key.
+        return pushPermission.getMutedSeverities(userId);
       },
       enabled: pushPermission !== null && userId !== null,
       // Re-read on every mount: the read is local and cheap, and a cached

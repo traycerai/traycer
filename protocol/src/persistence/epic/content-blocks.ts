@@ -4,6 +4,7 @@ import {
 } from "@traycer/protocol/common/registry";
 import { getRecordSchema } from "@traycer/protocol/framework/index";
 import { managedCommandStatusSchema } from "@traycer/protocol/host/managed-command/unary-schemas";
+import { sandboxSetupRepositorySchema } from "@traycer/protocol/host/sandbox-setup";
 import {
   userMessageSenderSchema,
   userMessageSenderSchemaPreReasonix,
@@ -1116,10 +1117,39 @@ export type ToolCallFeedbackDraftOrigin = z.infer<
   typeof toolCallFeedbackDraftOriginSchema
 >;
 
-/** The tool block `chat.subscribe@1.45` through `@1.47` ship: no quoted person message. */
-export const toolCallBlockSchemaPreQuotedPerson = lazySchema(() =>
+/** Tool calls before the sandbox setup proposal stamp. */
+export const toolCallBlockSchemaPreSandboxSetupProposal = lazySchema(() =>
   toolCallBlockSchemaPreFeedbackOrigin.extend({
     feedbackDraftOrigin: toolCallFeedbackDraftOriginSchema.optional(),
+  }),
+);
+
+export const toolCallSandboxSetupProposalStampSchema = lazySchema(() =>
+  z.strictObject({
+    versionId: z.uuid(),
+    environmentId: z.string().min(1),
+    repositories: z
+      .array(sandboxSetupRepositorySchema)
+      .min(1)
+      .refine(
+        (repositories) =>
+          new Set(
+            repositories.map(({ owner, repo }) =>
+              JSON.stringify([owner.toLowerCase(), repo.toLowerCase()]),
+            ),
+          ).size === repositories.length,
+        "Setup proposal repositories must be unique",
+      ),
+  }),
+);
+export type ToolCallSandboxSetupProposalStamp = z.infer<
+  typeof toolCallSandboxSetupProposalStampSchema
+>;
+
+/** The tool block `chat.subscribe@1.48` ships: no quoted person message. */
+export const toolCallBlockSchemaPreQuotedPerson = lazySchema(() =>
+  toolCallBlockSchemaPreSandboxSetupProposal.extend({
+    sandboxSetupProposal: toolCallSandboxSetupProposalStampSchema.optional(),
   }),
 );
 
@@ -1145,7 +1175,7 @@ export const toolCallBlockSchema = lazySchema(() =>
   toolCallBlockSchemaPreQuotedPerson.extend({
     /**
      * The person's message this send to them answers
-     * (`chat.subscribe@1.48`). Absent for every other call.
+     * (`chat.subscribe@1.49`). Absent for every other call.
      */
     quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
   }),
@@ -3005,26 +3035,6 @@ export const contentBlockSchemaPreFeedbackOrigin = lazySchema(() =>
     textBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreFeedbackOrigin,
-    fileChangeBlockSchema,
-    commandBlockSchema,
-    subAgentBlockSchema,
-    approvalBlockSchema,
-    todoBlockSchema,
-    planBlockSchema,
-    errorBlockSchema,
-    compactionBlockSchema,
-    autonomousResumeBlockSchema,
-    steerBlockSchema,
-    interviewBlockSchema,
-    artifactOperationBlockSchema,
-  ]),
-);
-/** The blocks `chat.subscribe@1.45` through `@1.47` ship: a tool call without its quoted person message. */
-export const contentBlockSchemaPreQuotedPerson = lazySchema(() =>
-  z.discriminatedUnion("type", [
-    textBlockSchema,
-    reasoningBlockSchema,
-    toolCallBlockSchemaPreQuotedPerson,
     fileChangeBlockSchema,
     commandBlockSchema,
     subAgentBlockSchema,

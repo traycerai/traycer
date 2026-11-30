@@ -27,6 +27,15 @@ import type { LandingStagedSandboxTaskArgs } from "@/components/home/hooks/use-l
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
+/** The record hook's binding, plus what the composer reads beside it. */
+interface RecordBinding extends SetupOriginBinding {
+  readonly directory: SetupOriginBinding["directory"] & {
+    getLocalHostId(): string | null;
+    onChange(listener: () => void): { readonly dispose: () => void };
+  };
+  readonly hostClient: { createRequesterForHostId(hostId: string): null };
+}
+
 // What the host can run: the person's Codex pick is not among it, so Claude
 // is shown.
 const host = vi.hoisted(() => ({
@@ -52,13 +61,17 @@ const host = vi.hoisted(() => ({
   directoryNamesHost: true,
   /** The host's Traycer list, by slug and chip label. */
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
-  startTask: vi.fn(),
+  startTask: vi.fn<(args: LandingStagedSandboxTaskArgs) => null>(),
   submit: vi.fn(),
   clearEditor: vi.fn(),
   providers: undefined as ReadonlyArray<ProviderCliState> | undefined,
   providersStatus: "success" as "pending" | "error" | "success",
   providersStale: false,
   providersFetchStatus: "idle" as "idle" | "fetching",
+  /** Set only where a setup draft's Send records its task on the origin host. */
+  binding: null as RecordBinding | null,
+  recordClient: null as SetupOriginClient | null,
+  environments: null as ReadonlyArray<SetupOriginEnvironment> | null,
 }));
 
 const PLACEMENT_CLIENT = vi.hoisted(() => ({ hostId: "host-test" }));
@@ -381,7 +394,10 @@ vi.mock(
     }),
   }),
 );
-vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-defaults", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-defaults")
+  >()),
   useSandboxDefaultsLookup: () => () => null,
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
@@ -391,13 +407,25 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({ data: undefined }),
 }));
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () => null,
+  useHostBinding: () => host.binding,
   useHostClient: () => null,
   useHostDirectory: () => ({
     findById: () => null,
     onChange: () => ({ dispose: () => undefined }),
   }),
   useHostRuntimeClient: () => null,
+}));
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useOptionalHostClient: () => host.recordClient,
+}));
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
+  useEnvironmentListQuery: () => ({
+    data:
+      host.environments === null
+        ? undefined
+        : { environments: host.environments },
+  }),
 }));
 vi.mock(
   "@/components/chat/composer/use-profile-rate-limit-switch-prompt",
@@ -456,15 +484,51 @@ import {
 } from "@/stores/composer/commit-selection";
 import { CHECKING_SANDBOX_AGENTS } from "@/lib/sandboxes/sandbox-strings";
 import { chipModelName } from "@/stores/composer/composer-toolbar-store";
-import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import {
+  pendingSendSurfaceKey,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
+  landingRowIsForeign,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import {
+  readStagedSandbox,
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
+import type { DraftWrite } from "@traycer/protocol/host";
+import { sandboxSetupSetupEpicId } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
+import {
+  installSetupOriginDraft,
+  SETUP_ORIGIN as ORIGIN,
+  setupOriginBinding,
+  setupOriginClient,
+  type SetupOriginBinding,
+  type SetupOriginClient,
+  type SetupOriginEnvironment,
+} from "@/hooks/sandbox-setup/__tests__/sandbox-setup-origin-fixture";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
+import { setLandingPlacementHostReader } from "@/lib/drafts/draft-local-edits";
+import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
+import {
+  acquireDraftMirrorSession,
+  adoptUnadoptedLandingDraftsForHost,
+  bindLandingAdoptionHost,
+  resetDraftMirrorCoordinatorForTests,
+} from "@/lib/drafts/draft-mirror-coordinator";
+import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
+import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
+import { flattenLayoutRefs, tabRefKey } from "@/stores/tabs/layout";
+import { useTabsStore } from "@/stores/tabs/store";
 
 // The person's own pick, as their last run left it.
 const PICK: ChatRunSettings = {
@@ -1399,4 +1463,221 @@ describe("a signed-out Terminal login on the landing composer", () => {
     expect(draft.accountFollowsDefault).toBe(true);
     expect(toolbar().getState().selection.profileId).toBe(WORK_PROFILE);
   });
+});
+
+describe("a setup draft holding its own sandbox stays on this device", () => {
+  const OTHER_HOST_ID = "host-other";
+  const upserts: string[] = [];
+  const requestedHostIds: string[] = [];
+  const recordRequest =
+    vi.fn<(method: string, params: unknown) => Promise<unknown>>();
+
+  function clearTabStrip(): void {
+    useTabsStore.setState({
+      version: 2,
+      items: [],
+      activeItemId: null,
+      systemTabs: { history: null, settings: null },
+      activationHistory: [],
+      stripOrder: [],
+    });
+  }
+
+  beforeEach(() => {
+    clearTabStrip();
+    upserts.length = 0;
+    requestedHostIds.length = 0;
+    recordRequest.mockReset();
+    recordRequest.mockResolvedValue({ recorded: true });
+    resetDraftMirrorCoordinatorForTests();
+    resetLandingDraftRetirementsForTests();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "user-a" },
+    });
+    recordNegotiatedHostManifest(ORIGIN.hostId, {
+      "sandboxSetup.recordTaskStarted": { major: 1, minor: 0 },
+    });
+    host.environments = [
+      {
+        environmentId: ORIGIN.environmentId,
+        ownerKind: "user",
+        ownerId: "user-a",
+      },
+    ];
+    const binding = setupOriginBinding(() => true);
+    host.binding = {
+      ...binding,
+      directory: {
+        ...binding.directory,
+        getLocalHostId: () => null,
+        onChange: () => ({ dispose: () => undefined }),
+      },
+      hostClient: { createRequesterForHostId: () => null },
+    };
+    host.recordClient = setupOriginClient(
+      "user-a",
+      recordRequest,
+      requestedHostIds,
+    );
+    host.startTask.mockImplementation(
+      (args: LandingStagedSandboxTaskArgs): null => {
+        args.hand("epic-new");
+        args.onCreated?.(sandboxSetupSetupEpicId);
+        return null;
+      },
+    );
+  });
+
+  afterEach(() => {
+    clearTabStrip();
+    host.binding = null;
+    host.recordClient = null;
+    host.environments = null;
+    setLandingPlacementHostReader(null);
+    resetDraftMirrorCoordinatorForTests();
+    resetLandingDraftRetirementsForTests();
+    resetNegotiatedManifests();
+  });
+
+  function openTabKeys(): ReadonlyArray<string> {
+    const tabs = useTabsStore.getState();
+    return flattenLayoutRefs({
+      version: 2,
+      items: tabs.items,
+      activeItemId: tabs.activeItemId,
+      systemTabs: tabs.systemTabs,
+    }).map(tabRefKey);
+  }
+
+  /**
+   * A setup draft as its opener writes it: a sandbox staged under its own
+   * key, and, from the offer, the task that offered setup.
+   */
+  function installSetupDraft(
+    draftId: string,
+    origin: typeof ORIGIN | null,
+  ): void {
+    installSetupOriginDraft(draftId, origin);
+    useStagedSandboxStore
+      .getState()
+      .stage(landingDraftOwnSurfaceKey(draftId), NEW_STAGE);
+  }
+
+  /** The landing placement's host, with its draft mirror session bound. */
+  function bindPlacementHost(hostId: string) {
+    setLandingPlacementHostReader(() => hostId);
+    bindLandingAdoptionHost(hostId);
+    return acquireDraftMirrorSession({
+      hostId,
+      client: withDraftTestRequestMethods({
+        request: (method: string, params: unknown) => {
+          if (method === "drafts.list") {
+            return Promise.resolve({
+              drafts: [],
+              tombstones: [],
+              snapshotSeq: 0,
+              scopeId: null,
+            });
+          }
+          if (method === "drafts.upsert") {
+            const write = (params as { readonly draft: DraftWrite }).draft;
+            upserts.push(write.draftId);
+            return Promise.reject(new Error("a setup draft was published"));
+          }
+          return Promise.reject(new Error(`unexpected ${method}`));
+        },
+      }) as never,
+      streamClient: fakeDraftStreamClient(),
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+    });
+  }
+
+  it.each([
+    { opener: "the offer's Set up", draftId: "offer-draft", origin: ORIGIN },
+    {
+      opener: "Settings' Set up with an agent",
+      draftId: "settings-draft",
+      origin: null,
+    },
+  ])(
+    "keeps a draft from $opener unadopted through a placement move and an edit, and sends it on its own sandbox",
+    async ({ draftId, origin }) => {
+      installSetupDraft(draftId, origin);
+      tabCommandCoordinator.activateTab({
+        kind: "draft",
+        draftId,
+        settings: null,
+        create: false,
+      });
+      const session = bindPlacementHost(HOST_ID);
+      await adoptUnadoptedLandingDraftsForHost(HOST_ID, null);
+      await session.flush([draftId]);
+      expect(draftById(draftId)?.adoption).toEqual({ state: "unadopted" });
+      expect(upserts).toEqual([]);
+
+      // The placement moves off the first host and the person types.
+      const movedSession = bindPlacementHost(OTHER_HOST_ID);
+      mount(draftId, null);
+      await waitFor(() => expect(host.editContent).not.toBeNull());
+      act(() => {
+        host.editContent?.(TYPED, { from: 1, to: 1 });
+      });
+      await movedSession.flush([draftId]);
+      expect(upserts).toEqual([]);
+      const row = draftById(draftId);
+      if (row === undefined) throw new Error("expected the setup draft");
+      expect(landingRowIsForeign(row)).toBe(false);
+      expect(
+        useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+      ).toEqual([draftId]);
+      expect(openTabKeys()).toEqual([
+        tabRefKey({ kind: "draft", id: draftId }),
+      ]);
+
+      await waitFor(() => expect(host.toolbar).not.toBeNull());
+      act(() => {
+        host.installEditor?.();
+        host.snapshot?.();
+      });
+      const recorded = new Promise<void>((resolve) => {
+        recordRequest.mockImplementation(() => {
+          resolve();
+          return Promise.resolve({ recorded: true });
+        });
+      });
+      await userEvent.click(
+        screen.getByRole("button", { name: "Submit landing" }),
+      );
+
+      await waitFor(() => expect(host.startTask).toHaveBeenCalledTimes(1));
+      expect(host.submit).not.toHaveBeenCalled();
+      expect(host.startTask.mock.calls[0]?.[0]).toMatchObject({ draftId });
+      const sends = Object.values(usePendingSandboxSendStore.getState().sends);
+      expect(sends).toHaveLength(1);
+      expect(
+        readStagedSandbox(pendingSendSurfaceKey(sends[0]?.id ?? "")),
+      ).toMatchObject({ target: NEW_STAGE });
+      if (origin === null) {
+        // Without an origin the record hook hands Send no callback.
+        expect(host.startTask.mock.calls[0]?.[0].onCreated).toBeUndefined();
+      } else {
+        await recorded;
+        expect(recordRequest).toHaveBeenCalledExactlyOnceWith(
+          "sandboxSetup.recordTaskStarted",
+          {
+            epicId: origin.epicId,
+            repository: origin.repository,
+            setupEpicId: sandboxSetupSetupEpicId,
+          },
+          undefined,
+          {
+            method: "sandboxSetup.recordTaskStarted",
+            version: { major: 1, minor: 0 },
+          },
+        );
+        expect(requestedHostIds).toEqual([origin.hostId]);
+      }
+    },
+  );
 });

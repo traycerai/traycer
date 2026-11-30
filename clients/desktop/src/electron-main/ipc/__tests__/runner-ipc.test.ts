@@ -843,6 +843,10 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.appendSoundtrackRecording,
           RunnerHostInvoke.closeSoundtrackRecording,
           RunnerHostInvoke.revealSoundtrackRecording,
+          RunnerHostInvoke.listSandboxSetupBuilds,
+          RunnerHostInvoke.readSandboxSetupBuildLog,
+          RunnerHostInvoke.rebuildSandboxSetup,
+          RunnerHostInvoke.useSandboxSetupBuild,
           RunnerHostInvoke.sandboxArtifactRegister,
           RunnerHostInvoke.sandboxArtifactUnregister,
           RunnerHostInvoke.sandboxArtifactRespond,
@@ -1160,6 +1164,151 @@ describe("RunnerIpcBridge", () => {
       bridge.dispose();
     },
   );
+
+  it("runs sandbox setup build calls through the registered IPC handlers", async () => {
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    bridge.authSession.setVerified(
+      {
+        status: "signed-in",
+        token: "bearer-1",
+        profile: {
+          userId: "account-a",
+          userName: "test",
+          email: "test@example.invalid",
+        },
+      },
+      bridge.authSession.beginSet(),
+    );
+    const answers = [
+      { status: 200, body: { builds: [] } },
+      { status: 200, body: { text: "log text", before: null, detail: null } },
+      { status: 200, body: { buildId: "build-new" } },
+      {
+        status: 200,
+        body: {
+          os: "linux",
+          turnOnCount: 7,
+          approvalNumber: 3,
+          versionId: "version-4",
+        },
+      },
+      { status: 404, body: { code: "ROUTE_NOT_FOUND" } },
+    ];
+    const requests: Array<{
+      url: string;
+      method: string;
+      body: string | null;
+    }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+        const answer = answers.shift();
+        if (answer === undefined) throw new Error("unexpected request");
+        requests.push({
+          url: String(input),
+          method: init?.method ?? "GET",
+          body: typeof init?.body === "string" ? init.body : null,
+        });
+        return new Response(JSON.stringify(answer.body), {
+          status: answer.status,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+
+    const invoke = async (
+      channel: string,
+      ...args: unknown[]
+    ): Promise<unknown> => {
+      const handler = ipcMainState.handlers.get(channel);
+      if (handler === undefined) throw new Error(`Missing handler ${channel}`);
+      return handler(bareEvent(), ...args);
+    };
+    const approval = { os: "linux", turnOnCount: 7, approvalNumber: 3 };
+    await expect(
+      invoke(RunnerHostInvoke.listSandboxSetupBuilds, "bearer-1", "env-1"),
+    ).resolves.toEqual({ kind: "ok", value: { builds: [] } });
+    await expect(
+      invoke(
+        RunnerHostInvoke.readSandboxSetupBuildLog,
+        "bearer-1",
+        "env-1",
+        "build-1",
+        "page/older",
+      ),
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { text: "log text", before: null, detail: null },
+    });
+    await expect(
+      invoke(
+        RunnerHostInvoke.rebuildSandboxSetup,
+        "bearer-1",
+        "env-1",
+        approval,
+      ),
+    ).resolves.toEqual({ kind: "ok", value: { buildId: "build-new" } });
+    await expect(
+      invoke(
+        RunnerHostInvoke.useSandboxSetupBuild,
+        "bearer-1",
+        "env-1",
+        "build-1",
+        7,
+      ),
+    ).resolves.toEqual({
+      kind: "ok",
+      value: { ...approval, versionId: "version-4" },
+    });
+    await expect(
+      invoke(RunnerHostInvoke.listSandboxSetupBuilds, "bearer-1", "env-old"),
+    ).resolves.toEqual({ kind: "route-missing" });
+    expect(
+      requests.map(({ url, method, body }) => ({
+        path: new URL(url).pathname + new URL(url).search,
+        method,
+        body,
+      })),
+    ).toEqual([
+      {
+        path: "/api/sandboxes/setup/environments/env-1/builds",
+        method: "GET",
+        body: null,
+      },
+      {
+        path: "/api/sandboxes/setup/environments/env-1/builds/build-1/log?before=page%2Folder",
+        method: "GET",
+        body: null,
+      },
+      {
+        path: "/api/sandboxes/setup/environments/env-1/rebuild",
+        method: "POST",
+        body: JSON.stringify(approval),
+      },
+      {
+        path: "/api/sandboxes/setup/environments/env-1/builds/build-1/use",
+        method: "POST",
+        body: JSON.stringify({ turnOnCount: 7 }),
+      },
+      {
+        path: "/api/sandboxes/setup/environments/env-old/builds",
+        method: "GET",
+        body: null,
+      },
+    ]);
+    bridge.dispose();
+  });
 
   it("drops an adopt request from a window's prior era", async () => {
     const mod = await import("../register-runner-ipc");

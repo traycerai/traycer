@@ -21,6 +21,7 @@ import {
   derivePromotedSubagentRenderId,
   deriveSubagentCollapsibleKey,
 } from "@/components/chat/chat-collapsible-key";
+import { sandboxSetupProposalStamp } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 import { formatAbsoluteDateTime } from "@/lib/relative-time";
 import { deriveInterviewReviewModel } from "@/components/chat/segments/interview-review-model";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
@@ -565,6 +566,61 @@ describe("chat find projection", () => {
     expect(joined).not.toContain("some_other_artifact_tool");
     expect(joined).not.toContain("quarterly-report");
     expect(joined).not.toContain("Quarterly Report");
+  });
+
+  it("indexes nothing for a stamped sandbox setup proposal, which draws as a tool row or a card by live setup state", () => {
+    const propose: ToolSegment = {
+      id: "propose-1",
+      kind: "tool",
+      toolName: "sandbox_setup_propose",
+      inputSummary: "Propose the setup script",
+      inputDetail: null,
+      taskTodoItems: null,
+      error: null,
+      agentMessageSend: null,
+      managedCommand: null,
+      agentMessageReceipt: null,
+      agentMessageDelivery: null,
+      botSendReceipt: null,
+      status: "completed",
+      isStreaming: false,
+      endState: null,
+      stopped: false,
+      progress: null,
+      backgroundOutput: null,
+      backgroundTask: null,
+      imageResults: [],
+      artifact: null,
+      mcpApp: null,
+      feedbackDraft: null,
+      durationMs: null,
+      startedAt: 0,
+      parentId: null,
+    };
+    const indexedText = (segment: ToolSegment): string =>
+      buildChatFindRows(
+        [{ ...makeMessage(3, "assistant"), segments: [segment] }],
+        TILE_INSTANCE_ID,
+        new Set(),
+        {
+          hideReasoning: false,
+          queuePauseReasonProtocolSupported: null,
+          splitLongTurns: true,
+        },
+      )
+        .map((row) => rowSearchText(row))
+        .join("\n");
+
+    // The projection cannot know which drawing the call has: the tool row
+    // (setup off, or no answer yet) would show these words, the card would
+    // not. Indexing them would count a hit on whichever drawing is absent.
+    expect(indexedText(propose)).toContain("Propose the setup script");
+    const stamped = {
+      ...propose,
+      sandboxSetupProposal: sandboxSetupProposalStamp,
+    };
+    expect(indexedText(stamped)).not.toContain("sandbox_setup_propose");
+    expect(indexedText(stamped)).not.toContain("Propose the setup script");
   });
 
   it("does not index completed reasoning body text hidden behind the collapsed summary", () => {

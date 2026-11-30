@@ -3,6 +3,10 @@ import { ImageIcon } from "lucide-react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { SlashCommandChip } from "@/components/chat/composer/nodes/slash-command-chip";
+import {
+  ComposerChipClipboardTwin,
+  SentImageClipboardTwin,
+} from "@/components/chat/composer/nodes/composer-chip-clipboard-twin";
 import { ComposerMentionDecorator } from "@/components/chat/composer/nodes/composer-mention-decorator";
 import {
   stringValue,
@@ -10,6 +14,7 @@ import {
   mentionPlainTextFromAttrs,
   numberValue,
   slashCommandLabelFromAttrs,
+  slashCommandPlainTextFromAttrs,
 } from "@/lib/composer/tiptap-json-content";
 import { fallbackImageAttachmentDisplayLabel } from "@/lib/composer/image-attachment-labels";
 import { fileAttachmentAttrsOf } from "@/lib/composer/file-attachments";
@@ -70,6 +75,12 @@ function renderMention(
       key={key}
       mention={mention}
       density={context.profile.inlineChipDensity}
+      clipboardTwin={
+        <ComposerChipClipboardTwin
+          node={node}
+          text={mentionPlainTextFromAttrs(node.attrs)}
+        />
+      }
     />
   );
 }
@@ -87,6 +98,12 @@ function renderSlashCommand(
       // while the node it came from still serializes to the canonical `/name`.
       name={slashCommandLabelFromAttrs(node.attrs)}
       density={context.profile.inlineChipDensity}
+      clipboardTwin={
+        <ComposerChipClipboardTwin
+          node={node}
+          text={slashCommandPlainTextFromAttrs(node.attrs)}
+        />
+      }
     />
   );
 }
@@ -121,6 +138,7 @@ function renderImageAttachment(
       >
         <ImageIcon className={classNames.mutedIcon} aria-hidden />
         <span className={classNames.text}>{label.inlineLabel}</span>
+        <SentImageClipboardTwin node={node} text={label.inlineLabel} />
       </span>
     </TooltipWrapper>
   );
@@ -131,12 +149,20 @@ function renderFileAttachment(
   key: string,
   context: ComposerContentRenderContext,
 ): ReactNode {
+  const attrs = fileAttachmentAttrsOf(node.attrs);
+  const fallbackName = stringValue(node.attrs?.fileName) ?? "File";
   return (
     <FileAttachmentTranscriptChip
       key={key}
-      attrs={fileAttachmentAttrsOf(node.attrs)}
-      fallbackName={stringValue(node.attrs?.fileName) ?? "File"}
+      attrs={attrs}
+      fallbackName={fallbackName}
       classNames={context.profile.inlineChipClassNames}
+      clipboardTwin={
+        <ComposerChipClipboardTwin
+          node={node}
+          text={attrs?.fileName ?? fallbackName}
+        />
+      }
     />
   );
 }

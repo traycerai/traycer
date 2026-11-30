@@ -1,5 +1,4 @@
 import type {
-  ChatAccountWait,
   PendingFallback,
   PendingReturn,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -28,13 +27,11 @@ export interface LegacyChatSessionHarness {
 export interface ChatSessionTestState {
   readonly pendingFallback: PendingFallback | undefined;
   readonly pendingReturn: PendingReturn | undefined;
-  readonly accountWait: ChatAccountWait | null | undefined;
 }
 
 export interface ChatSessionTestTurnState {
   readonly pendingFallback: PendingFallback | undefined;
   readonly pendingReturn: PendingReturn | undefined;
-  readonly accountWait: ChatAccountWait | null;
 }
 
 export function createLegacyChatSessionHarness(
@@ -125,9 +122,6 @@ export function emitLegacySnapshot(
       portForwards: [],
       pendingFallback: state.pendingFallback,
       pendingReturn: state.pendingReturn,
-      ...(state.accountWait === undefined
-        ? {}
-        : { accountWait: state.accountWait }),
     },
   });
 }
@@ -146,6 +140,5 @@ export function emitTurnState(
     activeTurn: null,
     pendingFallback: state.pendingFallback,
     pendingReturn: state.pendingReturn,
-    accountWait: state.accountWait,
   });
 }

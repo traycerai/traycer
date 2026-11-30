@@ -25,6 +25,8 @@ import {
   useNotificationBellState,
 } from "@/stores/notifications/merged-notifications";
 import { __resetNotificationsStoreForTests } from "@/stores/notifications/notifications-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
 
 vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
   const actual =
@@ -538,6 +540,9 @@ function readCenter() {
 }
 
 function resetStores(): void {
+  useSettingsStore.setState({
+    notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+  });
   __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
   __resetNotificationsStoreForTests();
@@ -586,6 +591,7 @@ describe("the notification center carries agent states only", () => {
   it("drops every non-agent kind and operation from a cloud replica seed", () => {
     const rows = [agentFailureEntry(AGENT_ID), ...droppedEntries()];
     useCloudNotificationsStore.getState().seedFromReplica({
+      sourceGeneration: null,
       accountId: "user-a",
       rows: rows.map(cloudRow),
       summary: {
@@ -661,6 +667,11 @@ describe("the notification center carries agent states only", () => {
   });
 
   it("keeps a role change a host still holds", () => {
+    // The fixture's original intent is that a still-held info row lights the
+    // quiet dot; explicitly enable Info on this computer.
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
+    });
     useCloudNotificationsStore.getState().applySnapshot({
       rows: [],
       summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },

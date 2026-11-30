@@ -1,3 +1,7 @@
+import type {
+  SandboxSetupApproval,
+  SandboxSetupServerResult,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import {
   recordSignInRequestViaHttp,
   type SignInRequestRecordAnswer,
@@ -3351,6 +3355,72 @@ export class AuthService
   private sandboxControlRefusal(): SandboxControlFailure | null {
     const reason = this.sandboxControlUnavailableReason();
     return reason === null ? null : { kind: "unavailable", reason };
+  }
+
+  /**
+   * A read answered across a credential change is dropped, for the new era's
+   * own read to replace. A write the server accepted has happened, so only a
+   * different account since it was sent discards its answer: a same-account
+   * refresh must not report an accepted rebuild as failed and invite a
+   * duplicate.
+   */
+  private async withSandboxSetupBuildBearer<T>(
+    operation: "read" | "write",
+    run: (bearer: string) => Promise<SandboxSetupServerResult<T>>,
+  ): Promise<SandboxSetupServerResult<T>> {
+    if (this.sandboxControlUnavailableReason() !== null) {
+      return { kind: "unavailable" };
+    }
+    const bearer = this.cloudBearer();
+    if (bearer === null) return { kind: "unauthorized" };
+    const era = this.currentAuthEra();
+    const result = await run(bearer);
+    if (operation === "read") this.assertLiveAuthEra(era);
+    else if (this.currentAuthEra().identity !== era.identity)
+      throw new SupersededAuthEraError();
+    return result;
+  }
+
+  listSandboxSetupBuilds(environmentId: string) {
+    return this.withSandboxSetupBuildBearer("read", (bearer) =>
+      this.runnerHost.listSandboxSetupBuilds(bearer, environmentId),
+    );
+  }
+
+  readSandboxSetupBuildLog(
+    environmentId: string,
+    buildId: string,
+    before: string | null,
+  ) {
+    return this.withSandboxSetupBuildBearer("read", (bearer) =>
+      this.runnerHost.readSandboxSetupBuildLog(
+        bearer,
+        environmentId,
+        buildId,
+        before,
+      ),
+    );
+  }
+
+  rebuildSandboxSetup(environmentId: string, approval: SandboxSetupApproval) {
+    return this.withSandboxSetupBuildBearer("write", (bearer) =>
+      this.runnerHost.rebuildSandboxSetup(bearer, environmentId, approval),
+    );
+  }
+
+  selectSandboxSetupBuild(
+    environmentId: string,
+    buildId: string,
+    turnOnCount: number,
+  ) {
+    return this.withSandboxSetupBuildBearer("write", (bearer) =>
+      this.runnerHost.useSandboxSetupBuild(
+        bearer,
+        environmentId,
+        buildId,
+        turnOnCount,
+      ),
+    );
   }
 
   async listSandboxes(): Promise<SandboxListFetchResult> {

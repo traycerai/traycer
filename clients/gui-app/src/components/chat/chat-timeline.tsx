@@ -1,3 +1,11 @@
+import { SandboxSetupTranscriptContext } from "@/components/sandbox-setup/sandbox-setup-transcript-context";
+import { SandboxSetupSwitchRows } from "@/components/sandbox-setup/sandbox-setup-transcript";
+import {
+  sameSetupTranscriptLayout,
+  setupTranscriptLayout,
+  setupTranscriptRows,
+} from "@/components/sandbox-setup/sandbox-setup-transcript-model";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
   createContext,
@@ -367,17 +375,49 @@ export const ChatTimeline = memo(function ChatTimeline({
   );
 
   const header = use(ChatTimelineHeaderContext);
+  const setupTranscript = use(SandboxSetupTranscriptContext);
+  const [lastSetupWorktreeKey, setLastSetupWorktreeKey] = useState<
+    string | null
+  >(null);
+  // `rows` is rebuilt on every streamed delta. The layout keeps its identity
+  // until what the setup rows draw moves, so neither `extraData` nor the list
+  // header and footer change on a delta that leaves the setup rows alone.
+  const setupLayout = useStableValue(
+    setupTranscript === null
+      ? null
+      : setupTranscriptLayout(rows, setupTranscript, lastSetupWorktreeKey),
+    sameSetupTranscriptLayout,
+  );
+  const setupRows = useMemo(
+    () => (setupLayout === null ? null : setupTranscriptRows(setupLayout)),
+    [setupLayout],
+  );
+  // With no setup rows at all, the row the cards last followed is kept, so
+  // cards that return while it is a placeholder stay with it.
+  if (setupRows !== null && setupRows.worktreeKey !== lastSetupWorktreeKey) {
+    setLastSetupWorktreeKey(setupRows.worktreeKey);
+  }
+  const setupHeader = setupRows?.header;
   const listHeader = useMemo(
-    () =>
-      header === null ? (
-        CHAT_TIMELINE_LIST_HEADER
-      ) : (
-        <>
-          {CHAT_TIMELINE_LIST_HEADER}
-          {header}
-        </>
-      ),
-    [header],
+    () => (
+      <>
+        {CHAT_TIMELINE_LIST_HEADER}
+        {header}
+        {setupHeader}
+      </>
+    ),
+    [header, setupHeader],
+  );
+  const listFooter = useMemo(
+    () => (
+      <>
+        {setupRows === null ? null : (
+          <SandboxSetupSwitchRows switches={setupRows.footer} />
+        )}
+        {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+      </>
+    ),
+    [courierSkin, setupRows],
   );
 
   // Whether the list anchors a bot's conversation to the bottom; the effect
@@ -390,7 +430,12 @@ export const ChatTimeline = memo(function ChatTimeline({
       getMessageActions,
       nextStepActions,
       onRowMount,
-      leadingHeader: alignAtEnd ? header : null,
+      leadingHeader: alignAtEnd ? (
+        <>
+          {header}
+          {setupHeader}
+        </>
+      ) : null,
     }),
     [
       taskTitle,
@@ -400,6 +445,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       onRowMount,
       alignAtEnd,
       header,
+      setupHeader,
     ],
   );
 
@@ -414,31 +460,54 @@ export const ChatTimeline = memo(function ChatTimeline({
     [onVisibleRowRangeChange],
   );
 
-  // Stable renderItem: `rowHeightMemory` is a mount-lifetime object, not a
-  // value that changes as rows are measured, so naming it as a dep does not
-  // cost the identity this callback is kept stable for. ChatTimelineRow reads
-  // shared state from ChatTimelineRowCtx, which propagates through
-  // LegendList's memo.
+  // A mounted row re-runs `renderItem` only when its item or `extraData`
+  // changes, so everything it closes over besides the item is `extraData`:
+  // `setupRows` is passed as it. `rowHeightMemory` is a mount-lifetime
+  // object. ChatTimelineRow reads shared state from ChatTimelineRowCtx,
+  // which propagates through LegendList's memo.
   const renderItem = useCallback(
-    ({ item, index }: { item: TranscriptListRow; index: number }) => (
-      <>
-        {index === 0 ? <ChatTimelineLeadingHeader /> : null}
-        {item.kind === "placeholder" ? (
-          <ChatTranscriptPlaceholderRow
-            entry={item.entry}
-            ordinal={item.ordinal}
-            heightMemory={rowHeightMemory}
-          />
-        ) : (
-          <ChatTimelineRow
-            rowKey={item.key}
-            message={item.model}
-            part={item.part}
-          />
-        )}
-      </>
-    ),
-    [rowHeightMemory],
+    ({ item, index }: { item: TranscriptListRow; index: number }) => {
+      const leading = index === 0 ? <ChatTimelineLeadingHeader /> : null;
+      // A placeholder reserves its row's last measured height and paints none
+      // of the setup rows. That height holds them only if they were drawn at
+      // that measure; otherwise the row grows by their height once when it
+      // hydrates, and the list holds the reader's position.
+      if (item.kind === "placeholder") {
+        return (
+          <>
+            {leading}
+            <ChatTranscriptPlaceholderRow
+              entry={item.entry}
+              ordinal={item.ordinal}
+              heightMemory={rowHeightMemory}
+            />
+          </>
+        );
+      }
+      const row = (
+        <ChatTimelineRow
+          rowKey={item.key}
+          message={item.model}
+          part={item.part}
+        />
+      );
+      // One shape with or without setup rows: the row keeps its slot, so setup
+      // rows appearing or going never remount it and lose its local state.
+      const updates = setupRows?.beforeRows.get(item.key);
+      return (
+        <>
+          {leading}
+          {updates === undefined ? null : (
+            <SandboxSetupSwitchRows switches={updates} />
+          )}
+          {row}
+          {setupRows?.afterWorktree?.rowKey === item.key
+            ? setupRows.afterWorktree.content
+            : null}
+        </>
+      );
+    },
+    [rowHeightMemory, setupRows],
   );
 
   const handleScroll = useCallback(() => {
@@ -689,6 +758,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           keyExtractor={chatTimelineKeyExtractor}
           getItemType={chatTimelineGetItemType}
           renderItem={renderItem}
+          extraData={setupRows}
           estimatedItemSize={90}
           alwaysRender={alwaysRender}
           // Keep LegendList's proximity threshold explicit for onEndReached and
@@ -763,7 +833,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           ListHeaderComponent={
             alignAtEnd ? CHAT_TIMELINE_LIST_HEADER : listHeader
           }
-          ListFooterComponent={courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+          ListFooterComponent={listFooter}
           alignItemsAtEnd={alignAtEnd}
           {...rest}
         />

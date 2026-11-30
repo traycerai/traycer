@@ -53,6 +53,7 @@ import type {
   ToolCallManagedCommand,
   ToolCallMcpAppStamp,
   ToolCallFeedbackDraftStamp,
+  ToolCallSandboxSetupProposalStamp,
   ToolCallArtifactStamp,
   ToolCallQuotedPersonMessage,
   ToolInputDetail,
@@ -218,8 +219,9 @@ export interface ToolSegment {
   // Feedback the call drafted for the reader to send or skip (null for every
   // other call). Routes the call to the draft's card.
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
+  readonly sandboxSetupProposal?: ToolCallSandboxSetupProposalStamp;
   // The person's message a send to them answers, as the host read it from the
-  // conversation when it accepted the send (`chat.subscribe@1.48`). Absent for
+  // conversation when it accepted the send (`chat.subscribe@1.49`). Absent for
   // every other call and from an older host.
   quotedPersonMessage?: ToolCallQuotedPersonMessage;
 }

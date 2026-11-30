@@ -44,6 +44,7 @@ import {
   providerNoticeNormalizedMetadataSchema,
   providerNoticeToneSchema,
   toolCallManagedCommandSchema,
+  toolCallSandboxSetupProposalStampSchema,
   toolCallMcpAppStampSchema,
   toolCallArtifactStampSchema,
   toolCallQuotedPersonMessageSchema,
@@ -543,81 +544,70 @@ export const toolCallStartedEventSchema = lazySchema(() =>
 );
 export type ToolCallStartedEvent = z.infer<typeof toolCallStartedEventSchema>;
 
-export const toolCallCompletedEventSchema = lazySchema(() =>
-  z.object({
-    ...baseRuntimeEventFields,
-    type: z.literal("tool_call.completed"),
-    toolName: z.string(),
-    agentMessageSend: agentMessageSendSchema.nullable().default(null),
-    // The shell a `traycer_run_shell` call created. Carried on COMPLETION rather
-    // than on `started` because the id does not exist until the host has minted
-    // it - the call's input names a command to run, not a shell that already is.
-    // Optional rather than defaulted, like `backgroundOutput` beside it: most
-    // adapters have no opinion about shells and omit it, and an omission must
-    // read as "nothing to say" rather than as "definitely not a shell", so a
-    // re-completion cannot erase what a first one established. See
-    // `toolCallManagedCommandSchema`.
-    managedCommand: toolCallManagedCommandSchema.nullable().optional(),
-    // Where a `traycer_send_message` call landed in the receiver's transcript.
-    // Carried on COMPLETION for the same reason as `managedCommand`: the host
-    // mints the receipt while serving the call, and the tool result is the only
-    // place it is observable. Optional rather than defaulted for the same reason
-    // too - an omission is "nothing to say", not "no receipt". See
-    // `agentMessageReceiptSchema`.
-    agentMessageReceipt: agentMessageReceiptSchema.nullable().optional(),
-    // Where a cross-host send stands when the call completes - `queued`, read
-    // off the call's queued result (`chat.subscribe@1.29`; see
-    // `agentMessageDeliverySchema`). Optional rather than defaulted, like the
-    // receipt beside it: an omission is "nothing to say", so a re-completion
-    // cannot erase a stamp the first completion carried. Not on the
-    // hand-frozen `toolCallCompletedEventSchemaPreDelivery` below.
-    agentMessageDelivery: agentMessageDeliverySchema.nullable().optional(),
-    // The post a bot's send wrote, host-stamped like `artifact` below. See
-    // `botSendReceiptSchema`.
-    botSendReceipt: botSendReceiptSchema.nullable().optional(),
-    backgroundOutput: backgroundTaskOutputSchema.nullable().optional(),
-    // For detached background command/Monitor completion, this is the SDK task's
-    // own start time from BackgroundItem, not the short foreground spawn call.
-    backgroundStartedAt: z.number().optional(),
-    // Reinforces the persistent background marker at terminal (the runtime now
-    // knows for certain this was a backgrounded task). Optional/preserved.
-    backgroundTask: z.boolean().optional(),
-    // Images this call produced (`chat.subscribe@1.6`). The accumulator stamps
-    // this explicitly in both completion branches (started-then-completed and
-    // completion-without-start) so a persisted block always carries the same
-    // shape the live broadcast did. Defaulted so an old emitter that never
-    // sends this reproduces today's shipped (image-free) behavior.
-    imageResults: z.array(imageGenerationResultSchema).default([]),
-    // Host-stamped artifact and MCP App results. Optional, like managedCommand:
-    // adapters omit them, and a re-completion must not erase an earlier stamp.
-    // The frozen copies below keep each stamp off older stream lines.
-    artifact: toolCallArtifactStampSchema.nullable().optional(),
-    mcpApp: toolCallMcpAppStampSchema.nullable().optional(),
-    // The person's message a send to them answers, host-stamped like
-    // `artifact` (`chat.subscribe@1.48`). Optional for the same reason.
-    quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
+export const toolCallCompletedEventSchemaPreSandboxSetupProposal = lazySchema(
+  () =>
+    z.object({
+      ...baseRuntimeEventFields,
+      type: z.literal("tool_call.completed"),
+      toolName: z.string(),
+      agentMessageSend: agentMessageSendSchema.nullable().default(null),
+      // The shell a `traycer_run_shell` call created. Carried on COMPLETION rather
+      // than on `started` because the id does not exist until the host has minted
+      // it - the call's input names a command to run, not a shell that already is.
+      // Optional rather than defaulted, like `backgroundOutput` beside it: most
+      // adapters have no opinion about shells and omit it, and an omission must
+      // read as "nothing to say" rather than as "definitely not a shell", so a
+      // re-completion cannot erase what a first one established. See
+      // `toolCallManagedCommandSchema`.
+      managedCommand: toolCallManagedCommandSchema.nullable().optional(),
+      // Where a `traycer_send_message` call landed in the receiver's transcript.
+      // Carried on COMPLETION for the same reason as `managedCommand`: the host
+      // mints the receipt while serving the call, and the tool result is the only
+      // place it is observable. Optional rather than defaulted for the same reason
+      // too - an omission is "nothing to say", not "no receipt". See
+      // `agentMessageReceiptSchema`.
+      agentMessageReceipt: agentMessageReceiptSchema.nullable().optional(),
+      // Where a cross-host send stands when the call completes - `queued`, read
+      // off the call's queued result (`chat.subscribe@1.29`; see
+      // `agentMessageDeliverySchema`). Optional rather than defaulted, like the
+      // receipt beside it: an omission is "nothing to say", so a re-completion
+      // cannot erase a stamp the first completion carried. Not on the
+      // hand-frozen `toolCallCompletedEventSchemaPreDelivery` below.
+      agentMessageDelivery: agentMessageDeliverySchema.nullable().optional(),
+      // The post a bot's send wrote, host-stamped like `artifact` below. See
+      // `botSendReceiptSchema`.
+      botSendReceipt: botSendReceiptSchema.nullable().optional(),
+      backgroundOutput: backgroundTaskOutputSchema.nullable().optional(),
+      // For detached background command/Monitor completion, this is the SDK task's
+      // own start time from BackgroundItem, not the short foreground spawn call.
+      backgroundStartedAt: z.number().optional(),
+      // Reinforces the persistent background marker at terminal (the runtime now
+      // knows for certain this was a backgrounded task). Optional/preserved.
+      backgroundTask: z.boolean().optional(),
+      // Images this call produced (`chat.subscribe@1.6`). The accumulator stamps
+      // this explicitly in both completion branches (started-then-completed and
+      // completion-without-start) so a persisted block always carries the same
+      // shape the live broadcast did. Defaulted so an old emitter that never
+      // sends this reproduces today's shipped (image-free) behavior.
+      imageResults: z.array(imageGenerationResultSchema).default([]),
+      // Host-stamped artifact and MCP App results. Optional, like managedCommand:
+      // adapters omit them, and a re-completion must not erase an earlier stamp.
+      // The frozen copies below keep each stamp off older stream lines.
+      artifact: toolCallArtifactStampSchema.nullable().optional(),
+      mcpApp: toolCallMcpAppStampSchema.nullable().optional(),
+    }),
+);
+/** The completed event `chat.subscribe@1.48` ships: no quoted person message. */
+export const toolCallCompletedEventSchemaPreQuotedPerson = lazySchema(() =>
+  toolCallCompletedEventSchemaPreSandboxSetupProposal.extend({
+    sandboxSetupProposal: toolCallSandboxSetupProposalStampSchema.optional(),
   }),
 );
-// Wire-freeze copy of `toolCallCompletedEventSchema` as `chat.subscribe@1.37`
-// through `@1.47` ship it: the live event without the `quotedPersonMessage`
-// stamp. Hand-frozen, NOT derived from the live shape; keys keep the live
-// order.
-export const toolCallCompletedEventSchemaPreQuotedPerson = lazySchema(() =>
-  z.object({
-    ...baseRuntimeEventFields,
-    type: z.literal("tool_call.completed"),
-    toolName: z.string(),
-    agentMessageSend: agentMessageSendSchema.nullable().default(null),
-    managedCommand: toolCallManagedCommandSchema.nullable().optional(),
-    agentMessageReceipt: agentMessageReceiptSchema.nullable().optional(),
-    agentMessageDelivery: agentMessageDeliverySchema.nullable().optional(),
-    botSendReceipt: botSendReceiptSchema.nullable().optional(),
-    backgroundOutput: backgroundTaskOutputSchema.nullable().optional(),
-    backgroundStartedAt: z.number().optional(),
-    backgroundTask: z.boolean().optional(),
-    imageResults: z.array(imageGenerationResultSchema).default([]),
-    artifact: toolCallArtifactStampSchema.nullable().optional(),
-    mcpApp: toolCallMcpAppStampSchema.nullable().optional(),
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPreQuotedPerson.extend({
+    // The person's message a send to them answers, host-stamped like
+    // `artifact` (`chat.subscribe@1.49`). Optional for the same reason.
+    quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
   }),
 );
 // Frozen through chat.subscribe@1.30.
@@ -2127,24 +2117,21 @@ export type ImageResolutionUpdatedEvent = z.infer<
   typeof imageResolutionUpdatedEventSchema
 >;
 
-// ─── Frozen pre-`workflow.*` runtime-event union (`chat.subscribe@1.2`) ────
-//
-// Kept so `chat.subscribe@1.2`'s frozen `blockDelta` frame schema (see
-// `subscribe.ts`) parses only events a real 1.2 peer could produce. Do not
-// add the `workflow.*` variants here - a 1.2 peer must never observe them.
-//
-// It is `runtimeEventSchemaV12PreInReplyTo` below - not this union - that
-// `subscribe.ts` actually binds to the 1.2 frame; this one only supplies the
-// live `runtimeEventSchema` its non-`workflow.*` members. So per-event wire
-// freezes belong in that copy, and this list stays on the live schemas.
-export const runtimeEventSchemaV12 = lazySchema(() =>
-  z.discriminatedUnion("type", [
+function runtimeEventOptions<
+  T extends
+    | typeof toolCallCompletedEventSchema
+    | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal,
+  A extends
+    | typeof artifactOperationEventSchema
+    | typeof artifactOperationEventSchemaPreHtml,
+>(toolCallCompleted: T, artifactOperation: A) {
+  return [
     textDeltaEventSchema,
     textCompletedEventSchema,
     reasoningDeltaEventSchema,
     reasoningCompletedEventSchema,
     toolCallStartedEventSchema,
-    toolCallCompletedEventSchema,
+    toolCallCompleted,
     toolCallErroredEventSchema,
     toolCallProgressEventSchema,
     approvalRequestedEventSchema,
@@ -2164,7 +2151,7 @@ export const runtimeEventSchemaV12 = lazySchema(() =>
     subAgentCompletedEventSchema,
     fileChangeStartedEventSchema,
     fileChangeCompletedEventSchema,
-    artifactOperationEventSchemaPreHtml,
+    artifactOperation,
     commandStartedEventSchema,
     commandCompletedEventSchema,
     sessionCreatedEventSchema,
@@ -2177,22 +2164,41 @@ export const runtimeEventSchemaV12 = lazySchema(() =>
     steerSubmittedEventSchema,
     usageUpdatedEventSchema,
     errorEventSchema,
-  ]),
+  ] as const;
+}
+
+// The 1.2 wire uses runtimeEventSchemaV12PreInReplyTo below.
+export const runtimeEventSchemaV12 = lazySchema(() =>
+  z.discriminatedUnion(
+    "type",
+    runtimeEventOptions(
+      toolCallCompletedEventSchema,
+      artifactOperationEventSchemaPreHtml,
+    ),
+  ),
 );
 
-export const runtimeEventSchema = lazySchema(() =>
-  z.discriminatedUnion("type", [
-    artifactOperationEventSchema,
-    ...runtimeEventSchemaV12.def.options.filter(
-      (schema) => schema !== artifactOperationEventSchemaPreHtml,
-    ),
+function runtimeEvents<
+  T extends
+    | typeof toolCallCompletedEventSchema
+    | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal,
+>(toolCallCompleted: T) {
+  return z.discriminatedUnion("type", [
+    ...runtimeEventOptions(toolCallCompleted, artifactOperationEventSchema),
     workflowStartedEventSchema,
     workflowProgressEventSchema,
     workflowCompletedEventSchema,
     providerNoticeUpsertEventSchema,
     imageResolutionUpdatedEventSchema,
     userMessageAnchorTailUpdatedEventSchema,
-  ]),
+  ]);
+}
+
+export const runtimeEventSchemaPreSandboxSetupProposal = lazySchema(() =>
+  runtimeEvents(toolCallCompletedEventSchemaPreSandboxSetupProposal),
+);
+export const runtimeEventSchema = lazySchema(() =>
+  runtimeEvents(toolCallCompletedEventSchema),
 );
 export type RuntimeEvent = z.infer<typeof runtimeEventSchema>;
 

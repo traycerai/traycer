@@ -7,6 +7,7 @@ import {
   type ComposerFileAttachmentAttrs,
   type FileNodeSettlement,
 } from "@/lib/composer/file-attachments";
+import { COMPOSER_CHIP_HTML_MARKERS } from "@/lib/composer/composer-chip-html";
 
 import { FileAttachmentNodeView } from "../nodes/file-attachment-node-view";
 import { dataAttributeMap } from "./attribute-helpers";
@@ -63,14 +64,14 @@ export const FileAttachmentNode = TiptapNode.create({
   },
 
   parseHTML() {
-    return [{ tag: "span[data-composer-file-attachment]" }];
+    return [{ tag: `span[${COMPOSER_CHIP_HTML_MARKERS.fileAttachment}]` }];
   },
 
   renderHTML({ HTMLAttributes }) {
     return [
       "span",
       mergeAttributes(HTMLAttributes, {
-        "data-composer-file-attachment": "",
+        [COMPOSER_CHIP_HTML_MARKERS.fileAttachment]: "",
       }),
     ];
   },

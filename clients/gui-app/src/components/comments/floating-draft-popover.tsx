@@ -106,14 +106,19 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
     },
     [draftId],
   );
+  // One create mutation serves every draft this box shows, and its pending
+  // state follows only the latest call. Only the draft whose create is in
+  // flight is frozen and cannot be sent again; a draft opened after it was
+  // cancelled is a new composer the reader can type into and send at once.
+  const [savingDraftId, setSavingDraftId] = useState<string | null>(null);
   const sharedDraft = useMemo(
     () => ({
       content: draftContent,
       dirty: draftContent !== null,
-      pending: createThread.isPending,
+      pending: draftId !== null && savingDraftId === draftId,
       onChange: rememberContent,
     }),
-    [createThread.isPending, draftContent, rememberContent],
+    [draftContent, draftId, rememberContent, savingDraftId],
   );
   // This component retains the text when the portal unmounts. Keep its park
   // veto in place for the lifetime of that text.
@@ -281,6 +286,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         to = transaction.mapping.map(to, -1);
       };
       editor.on("transaction", mapSubmittedRange);
+      setSavingDraftId(ownedDraft.draftId);
       // Anchor attachment belongs to this save's result. Per-call `mutate`
       // callbacks can be dropped when the observer switches or unmounts.
       const data = await createThread
@@ -291,7 +297,12 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
           content,
           quotedText: ownedDraft.quotedText,
         })
-        .finally(() => editor.off("transaction", mapSubmittedRange));
+        .finally(() => {
+          editor.off("transaction", mapSubmittedRange);
+          setSavingDraftId((saving) =>
+            saving === ownedDraft.draftId ? null : saving,
+          );
+        });
       // The thread is saved even if decorating the document fails. Retiring
       // this draft first prevents an attachment failure from offering a retry
       // that would create another thread.
@@ -342,7 +353,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
           focusOnMount
           sharedDraft={sharedDraft}
           submitLabel="Comment"
-          isPending={createThread.isPending}
+          isPending={sharedDraft.pending}
           onSubmit={handleSubmit}
           onCancel={() => dismiss(false)}
           leadingActions={null}

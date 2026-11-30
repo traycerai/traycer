@@ -10,8 +10,9 @@ import {
   openChatEventSchema,
   openChatEventSchemaPreProviderSelection,
   openMessageSchema,
-  openMessageSchemaPreFeedbackOrigin,
+  openMessageSchemaPreSandboxSetupProposal,
   openMessageSchemaPreQuotedPerson,
+  openMessageSchemaPreFeedbackOrigin,
   openMessageSchemaPreConversationImages,
   openMessageSchemaPreFeedbackDraft,
   openMessageSchemaPreSlack,
@@ -875,13 +876,23 @@ export const openChatTranscriptWindowSchemaPreFeedbackOrigin = lazySchema(() =>
     events: z.array(openChatEventSchema),
   }),
 );
-/** The tail `chat.subscribe@1.45` through `@1.47` ship: the feedback draft leaves, no quoted person message. */
+/**
+ * The tail `chat.subscribe@1.45` through `@1.47` ship: `1.45` adds the
+ * feedback draft leaves; no setup proposal stamp.
+ */
+export const openChatTranscriptWindowSchemaPreSandboxSetupProposal = lazySchema(
+  () =>
+    openChatTranscriptWindowSchemaPreFeedbackOrigin.extend({
+      messages: z.array(openMessageSchemaPreSandboxSetupProposal),
+    }),
+);
+/** The tail `chat.subscribe@1.48` ships: the setup proposal stamp, no quoted person message. */
 export const openChatTranscriptWindowSchemaPreQuotedPerson = lazySchema(() =>
-  openChatTranscriptWindowSchemaPreFeedbackOrigin.extend({
+  openChatTranscriptWindowSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchemaPreQuotedPerson),
   }),
 );
-/** The live tail: `chat.subscribe@1.48` adds a tool call's quoted person message. */
+/** The live tail: `chat.subscribe@1.49` adds a tool call's quoted person message. */
 export const openChatTranscriptWindowSchema = lazySchema(() =>
   openChatTranscriptWindowSchemaPreQuotedPerson.extend({
     messages: z.array(openMessageSchema),
@@ -1313,13 +1324,23 @@ export const openChatRangeResponseSchemaPreFeedbackOrigin = lazySchema(() =>
     events: z.array(openChatEventSchema),
   }),
 );
-/** The range response `chat.subscribe@1.45` through `@1.47` ship: the feedback draft leaves, no quoted person message. */
+/**
+ * The range response `chat.subscribe@1.45` through `@1.47` ship: `1.45` adds
+ * the feedback draft leaves; no setup proposal stamp.
+ */
+export const openChatRangeResponseSchemaPreSandboxSetupProposal = lazySchema(
+  () =>
+    openChatRangeResponseSchemaPreFeedbackOrigin.extend({
+      messages: z.array(openMessageSchemaPreSandboxSetupProposal),
+    }),
+);
+/** The range response `chat.subscribe@1.48` ships: the setup proposal stamp, no quoted person message. */
 export const openChatRangeResponseSchemaPreQuotedPerson = lazySchema(() =>
-  openChatRangeResponseSchemaPreFeedbackOrigin.extend({
+  openChatRangeResponseSchemaPreSandboxSetupProposal.extend({
     messages: z.array(openMessageSchemaPreQuotedPerson),
   }),
 );
-/** The live range response: `chat.subscribe@1.48` adds a tool call's quoted person message. */
+/** The live range response: `chat.subscribe@1.49` adds a tool call's quoted person message. */
 export const openChatRangeResponseSchema = lazySchema(() =>
   openChatRangeResponseSchemaPreQuotedPerson.extend({
     messages: z.array(openMessageSchema),
