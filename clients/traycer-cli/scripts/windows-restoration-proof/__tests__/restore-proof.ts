@@ -174,7 +174,45 @@ function changeFixtureTask(action: "register" | "disable"): void {
 const initialVersion = "1.4.0";
 const initialCli = join(dirname(cli), "traycer-live.exe");
 const armedProgress = "windows-restart-helper-armed";
-const inJobProgress = "windows-restart-helper-refused-in-job";
+const parentFallbackProgress = "windows-restart-helper-parent-fallback";
+const armProofDurations = [
+  "elapsedMs",
+  "entryCheckedMs",
+  "incumbentCheckedMs",
+  "launcherSpawnedMs",
+  "launcherExitedMs",
+  "sentinelsCheckedMs",
+  "armedSentinelMs",
+  "refusalSentinelMs",
+  "pipeConnectedMs",
+  "beginConfirmedMs",
+] as const;
+const armProofFlags = [
+  "launcherExited",
+  "launcherSucceeded",
+  "armedSentinelObserved",
+  "refusalSentinelObserved",
+] as const;
+
+function printArmProof(message: string): void {
+  const snapshot: unknown = JSON.parse(message);
+  if (snapshot === null || typeof snapshot !== "object") return;
+  const fields = new Map<string, number | boolean | null>();
+  for (const key of armProofDurations) {
+    const value: unknown = Reflect.get(snapshot, key);
+    if (
+      value === null ||
+      (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+    )
+      fields.set(key, value);
+  }
+  for (const key of armProofFlags) {
+    const value: unknown = Reflect.get(snapshot, key);
+    if (typeof value === "boolean") fields.set(key, value);
+  }
+  if (fields.size === armProofDurations.length + armProofFlags.length)
+    console.log(`CLI arm proof: ${JSON.stringify(Object.fromEntries(fields))}`);
+}
 const sha256 = (path: string): string =>
   createHash("sha256").update(readFileSync(path)).digest("hex");
 
@@ -226,6 +264,12 @@ function fixtureProcess(
           console.error(
             `CLI result: ${event.error.code}: ${event.error.message}`,
           );
+        } else if (
+          event?.type === "progress" &&
+          event.stage === "windows-restart-arm-proof" &&
+          typeof event.message === "string"
+        ) {
+          printArmProof(event.message);
         } else if (
           event?.type === "progress" &&
           typeof event.stage === "string" &&
@@ -536,7 +580,7 @@ async function run(): Promise<void> {
   const pid = parent.pid;
   if (pid === undefined) throw new Error("The real host restart did not start");
   if (proofCase === "in-job") {
-    if ((await restart.done) !== 0 || helperPath !== inJobProgress)
+    if ((await restart.done) !== 0 || helperPath !== parentFallbackProgress)
       throw new Error(
         `The real restart did not take the in-job parent fallback: ${helperPath ?? "no helper decision"}`,
       );

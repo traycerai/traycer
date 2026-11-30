@@ -49,6 +49,13 @@ if (process.argv[2] === "runtime") {
     "v1.0",
     "powershell.exe",
   );
+  const tasklist = join(process.env.SystemRoot, "System32", "tasklist.exe");
+  // This POSIX harness records Windows tool calls and uses a local shell
+  // fixture. The real drive-qualified resolver has its own tests.
+  mock.module("@traycer/protocol/config/windows-process-tools", () => ({
+    windowsProcessToolPath: (tool: "tasklist" | "powershell") =>
+      tool === "tasklist" ? tasklist : shell,
+  }));
   mkdirSync(dirname(shell), { recursive: true });
   writeFileSync(
     shell,
@@ -120,7 +127,7 @@ printf '%s' '${startedAt}'
         : [
             {
               type: "progress",
-              stage: "windows-restart-helper-refused-in-job",
+              stage: "windows-restart-helper-parent-fallback",
             },
           ];
       events.push({ type: "result", status: "ok" });
@@ -144,7 +151,7 @@ printf '%s' '${startedAt}'
           readFileSync(taskXml, "utf16le").replace(/^\uFEFF/u, ""),
           "utf8",
         ).toString("base64");
-      } else if (command === "tasklist") {
+      } else if (command === tasklist) {
         const pid = Number(
           args.find((arg) => arg.startsWith("PID eq "))?.slice(7),
         );
@@ -156,7 +163,7 @@ printf '%s' '${startedAt}'
             ? `"fixture.exe","${pid}"`
             : "INFO: No tasks are running which match the specified criteria.";
       } else if (
-        command === "powershell" &&
+        command === shell &&
         [...instances.keys()].some((pid) =>
           args.some((arg) => arg.includes(String(pid))),
         )

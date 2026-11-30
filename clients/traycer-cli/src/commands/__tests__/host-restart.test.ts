@@ -14,10 +14,19 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
 import { writeAttemptRecordForEnvironment } from "./attempt-record-test-support";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { HostInstallRecord } from "../../manifest/host-install";
+import type { ProgressInfo } from "../../runner/output";
 
 // `host restart`'s command-level wiring (Host Update Layer Redesign Tech
 // Plan, "Lifecycle lock coverage" + "host restart --if-idle"): the whole
@@ -83,6 +92,12 @@ const mocks = vi.hoisted(() => ({
   scheduleOutcome: null as
     | import("../../upgrade/finalize-helper").ScheduleHelperResult
     | null,
+  schedulePromise: null as Promise<
+    import("../../upgrade/finalize-helper").ScheduleHelperResult
+  > | null,
+  scheduleReached: null as (() => void) | null,
+  connectFails: false,
+  connectAttempts: 0,
 }));
 
 vi.mock("../../host/install-auth", async (importOriginal) => {
@@ -287,31 +302,36 @@ vi.mock("../../upgrade/finalize-helper", async (importOriginal) => {
       ...args: Parameters<typeof actual.scheduleFinalizationHelper>
     ) => {
       mocks.scheduleCalls.push(args[0]);
+      mocks.scheduleReached?.();
+      if (mocks.schedulePromise !== null) return mocks.schedulePromise;
       return mocks.scheduleOutcome === null
         ? actual.scheduleFinalizationHelper(...args)
         : Promise.resolve(mocks.scheduleOutcome);
     },
     connectWindowsRestartControl: async (
       ...args: Parameters<typeof actual.connectWindowsRestartControl>
-    ) =>
-      mocks.realWindowsControl
-        ? actual.connectWindowsRestartControl(...args)
-        : {
-            begin: async () => {
-              expect(mocks.controllerCalls).toEqual([]);
-              if (!mocks.ownerAcknowledged)
-                throw new Error("No owned acknowledgement");
-              mocks.helperEvents.push("owned");
-            },
-            stopped: async () => {
-              expect(mocks.controllerCalls).toEqual(["stopForRestart"]);
-              mocks.helperEvents.push("stopped");
-              return true;
-            },
-            close: () => {
-              mocks.helperEvents.push("closed");
-            },
-          },
+    ) => {
+      mocks.connectAttempts += 1;
+      if (mocks.realWindowsControl)
+        return actual.connectWindowsRestartControl(...args);
+      if (mocks.connectFails) throw new Error("pipe connect failed");
+      return {
+        begin: async () => {
+          expect(mocks.controllerCalls).toEqual([]);
+          if (!mocks.ownerAcknowledged)
+            throw new Error("No owned acknowledgement");
+          mocks.helperEvents.push("owned");
+        },
+        stopped: async () => {
+          expect(mocks.controllerCalls).toEqual(["stopForRestart"]);
+          mocks.helperEvents.push("stopped");
+          return "taking" as const;
+        },
+        close: () => {
+          mocks.helperEvents.push("closed");
+        },
+      };
+    },
     defaultWriteImpl: async (
       ...args: Parameters<typeof actual.defaultWriteImpl>
     ) => {
@@ -349,10 +369,15 @@ const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
 let workHome: string;
 
-function fakeCtx(): CommandContext {
+type RestartProgress = Mock<(info: ProgressInfo) => void>;
+
+function createFakeCtx(json: boolean): CommandContext & {
+  readonly progress: RestartProgress;
+} {
+  const progress = vi.fn();
   return {
     runtime: {
-      json: false,
+      json,
       quiet: false,
       noProgress: false,
       noBootstrap: false,
@@ -372,8 +397,25 @@ function fakeCtx(): CommandContext {
       emitResult: vi.fn(),
       emitError: vi.fn(),
     },
-    progress: vi.fn(),
+    progress,
   };
+}
+
+function fakeCtx(): CommandContext {
+  return createFakeCtx(false);
+}
+
+function fakeJsonCtx(): {
+  readonly ctx: CommandContext;
+  readonly progress: RestartProgress;
+} {
+  const ctx = createFakeCtx(true);
+  return { ctx, progress: ctx.progress };
+}
+
+function expectWindowsParentFallback(progress: RestartProgress): void {
+  const stages = progress.mock.calls.map(([event]) => event.stage);
+  expect(stages).toContain("windows-restart-helper-parent-fallback");
 }
 
 // Returns the record it wrote so callers can compute the SAME
@@ -447,6 +489,10 @@ describe("buildHostRestartCommand", () => {
     mocks.publicationAdmissions = [];
     mocks.platform = null;
     mocks.scheduleOutcome = null;
+    mocks.schedulePromise = null;
+    mocks.scheduleReached = null;
+    mocks.connectFails = false;
+    mocks.connectAttempts = 0;
     mocks.scheduleCalls = [];
   });
 
@@ -764,7 +810,10 @@ describe("buildHostRestartCommand", () => {
     "commit-failed",
     "commit-timeout",
     "replaced-entry",
+    "runner-unavailable",
     "arm-failed",
+    "sentinel-failed",
+    "pipe-connect-failed",
     "in-job",
     "in-job-empty-retry",
     "in-job-supervisor",
@@ -777,11 +826,13 @@ describe("buildHostRestartCommand", () => {
       mocks.platform = "win32";
       const entryPath = join(workHome, "current", "traycer.exe");
       const entryBytes = "Windows packaged entry image fixture";
-      mkdirSync(dirname(entryPath), { recursive: true });
-      writeFileSync(entryPath, entryBytes);
-      const { captureWindowsCliFixture } =
-        await import("../../__tests__/support/windows-cli-entry-image");
-      captureWindowsCliFixture(entryPath);
+      if (state !== "runner-unavailable") {
+        mkdirSync(dirname(entryPath), { recursive: true });
+        writeFileSync(entryPath, entryBytes);
+        const { captureWindowsCliFixture } =
+          await import("../../__tests__/support/windows-cli-entry-image");
+        captureWindowsCliFixture(entryPath);
+      }
       const { stagedBinaryPath, liveBinaryPath } = writePriorSwapFailedMarker({
         serviceStartError: null,
       });
@@ -795,7 +846,7 @@ describe("buildHostRestartCommand", () => {
         };
       }
       const inJob = state.startsWith("in-job");
-      if (state === "arm-failed" || inJob) {
+      if (state === "arm-failed" || state === "sentinel-failed" || inJob) {
         mocks.scheduleOutcome = {
           status: "failed",
           platform: "win32",
@@ -805,10 +856,13 @@ describe("buildHostRestartCommand", () => {
           helperPid: null,
           errorMessage: inJob
             ? "the finalize helper did not arm (in-job)"
-            : `launcher failed at ${entryPath}`,
+            : state === "sentinel-failed"
+              ? `the helper sentinel was unreadable at ${join(workHome, "private.armed")}`
+              : `launcher failed at ${entryPath}`,
           ...(inJob && { refusalReason: "in-job" as const }),
         };
       }
+      mocks.connectFails = state === "pipe-connect-failed";
       mocks.commitFails = state === "commit-failed";
       mocks.ownerAcknowledged = state !== "no-owner";
       const stopError = new Error("stop fixture refused");
@@ -833,24 +887,52 @@ describe("buildHostRestartCommand", () => {
         expectedHost: null,
         lifecycleOrigin: "terminal",
       });
-      if (state === "replaced-entry" || state === "arm-failed") {
-        await expect(command(fakeCtx())).rejects.toThrow(
-          "The CLI upgrade helper did not arm.",
+      if (
+        state === "replaced-entry" ||
+        state === "runner-unavailable" ||
+        state === "arm-failed" ||
+        state === "sentinel-failed" ||
+        state === "pipe-connect-failed" ||
+        state === "no-owner"
+      ) {
+        mocks.credentialProvisionMock.mockResolvedValueOnce({
+          kind: "active",
+          minted: false,
+        });
+        const { ctx, progress } = fakeJsonCtx();
+        const result = await command(ctx);
+        expect(result.data).toMatchObject({
+          restarted: true,
+          cliUpgrade: { status: "still-locked" },
+          swapCommitted: false,
+        });
+        expect(result.human).toBe(
+          "Requested restart for service 'ai.traycer.host'. The CLI upgrade is still pending.",
         );
-        expect(mocks.controllerCalls).toEqual([]);
-        expect(mocks.helperEvents).toEqual([]);
+        expect(result.human).not.toContain(workHome);
+        expect(JSON.stringify(result.data)).not.toMatch(
+          /stagedBinaryPath|markerPath|sha256|private\.armed|current\\traycer/u,
+        );
+        expect(JSON.stringify(result)).not.toContain(workHome);
+        expect(mocks.controllerCalls).toEqual([
+          "stopForRestart",
+          "relaunchAfterRestart",
+        ]);
+        expect(mocks.helperEvents).toEqual(
+          state === "no-owner" ? ["closed"] : [],
+        );
         expect(mocks.scheduleCalls).toHaveLength(
-          state === "arm-failed" ? 1 : 0,
+          state === "arm-failed" ||
+            state === "sentinel-failed" ||
+            state === "pipe-connect-failed" ||
+            state === "no-owner"
+            ? 1
+            : 0,
         );
-        return;
-      }
-
-      if (state === "no-owner") {
-        await expect(command(fakeCtx())).rejects.toThrow(
-          "The CLI upgrade helper did not arm.",
+        expect(mocks.connectAttempts).toBe(
+          state === "pipe-connect-failed" || state === "no-owner" ? 1 : 0,
         );
-        expect(mocks.controllerCalls).toEqual([]);
-        expect(mocks.helperEvents).toEqual(["closed"]);
+        expectWindowsParentFallback(progress);
         return;
       }
 
@@ -899,7 +981,8 @@ describe("buildHostRestartCommand", () => {
           kind: "active",
           minted: false,
         });
-        const result = await command(fakeCtx());
+        const { ctx, progress } = fakeJsonCtx();
+        const result = await command(ctx);
         const supervisor = state === "in-job-supervisor";
         expect(result.data).toMatchObject({
           restarted: true,
@@ -909,8 +992,13 @@ describe("buildHostRestartCommand", () => {
           ...(supervisor ? { supervisorRelaunchingPid: 99005 } : {}),
         });
         expect(result.human).toBe(
-          "requested restart for service 'ai.traycer.host'; cli upgrade helper did not arm (the finalize helper did not arm (in-job)) - service relaunched, pending state retained",
+          "Requested restart for service 'ai.traycer.host'. The CLI upgrade is still pending.",
         );
+        expect(result.human).not.toContain(workHome);
+        expect(JSON.stringify(result.data)).not.toMatch(
+          /stagedBinaryPath|markerPath|sha256|helper\.ps1|fixture-helper/u,
+        );
+        expect(JSON.stringify(result)).not.toContain(workHome);
         expect(result.exitCode).toBe(0);
         expect(mocks.controllerCalls).toEqual([
           "stopForRestart",
@@ -918,6 +1006,7 @@ describe("buildHostRestartCommand", () => {
           ...(state === "in-job-empty-retry" ? ["relaunchAfterRestart"] : []),
         ]);
         expect(mocks.helperEvents).toEqual([]);
+        expectWindowsParentFallback(progress);
         const { readCliManifest } = await import("../../manifest/cli-manifest");
         expect(
           (await readCliManifest("production"))?.pendingUpgrade
@@ -993,8 +1082,95 @@ describe("buildHostRestartCommand", () => {
     },
   );
 
+  it("uses the parent path at the arm deadline and ignores a helper that arms afterward", async () => {
+    mocks.platform = "win32";
+    const entryPath = join(workHome, "current.exe");
+    writeFileSync(entryPath, "Windows packaged entry image fixture");
+    const { captureWindowsCliFixture } =
+      await import("../../__tests__/support/windows-cli-entry-image");
+    captureWindowsCliFixture(entryPath);
+    writePriorSwapFailedMarker({ serviceStartError: null });
+    rmSync(join(workHome, ".traycer", "cli", "post-finalize.json"));
+
+    const lateHelper: import("../../upgrade/finalize-helper").ScheduleHelperResult =
+      {
+        status: "armed",
+        platform: "win32",
+        scriptPath: join(workHome, "private-helper.ps1"),
+        armedPath: join(workHome, "private-helper.armed"),
+        markerPath: join(workHome, "private-marker.json"),
+        helperPid: 99001,
+        errorMessage: null,
+        restartHandoff: {
+          pipe: "late-arm-fixture",
+          commitPath: join(workHome, "private-helper.committed"),
+          helperPid: 99001,
+        },
+      };
+    const schedule =
+      Promise.withResolvers<
+        import("../../upgrade/finalize-helper").ScheduleHelperResult
+      >();
+    const scheduleReached = Promise.withResolvers<void>();
+    mocks.schedulePromise = schedule.promise;
+    mocks.scheduleReached = scheduleReached.resolve;
+
+    const { buildHostRestartCommand } = await import("../host-restart");
+    const { HELPER_ARM_WAIT_MS } =
+      await import("../../upgrade/finalize-helper");
+    const { ctx, progress } = fakeJsonCtx();
+    const command = buildHostRestartCommand({
+      ifIdle: false,
+      force: false,
+      deferIfParked: false,
+      expectedHost: null,
+      lifecycleOrigin: "terminal",
+    });
+    mocks.credentialProvisionMock.mockResolvedValueOnce({
+      kind: "active",
+      minted: false,
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const restart = command(ctx);
+      await scheduleReached.promise;
+      await vi.advanceTimersByTimeAsync(HELPER_ARM_WAIT_MS);
+      const result = await restart;
+
+      expect(result.data).toMatchObject({
+        restarted: true,
+        cliUpgrade: { status: "still-locked" },
+        swapCommitted: false,
+      });
+      expect(result.human).toBe(
+        "Requested restart for service 'ai.traycer.host'. The CLI upgrade is still pending.",
+      );
+      expect(result.human).not.toContain(workHome);
+      expect(JSON.stringify(result)).not.toContain(workHome);
+      expect(mocks.controllerCalls).toEqual([
+        "stopForRestart",
+        "relaunchAfterRestart",
+      ]);
+      expect(mocks.connectAttempts).toBe(0);
+      expect(mocks.helperEvents).not.toContain("commit");
+      expectWindowsParentFallback(progress);
+
+      schedule.resolve(lateHelper);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(mocks.controllerCalls).toEqual([
+        "stopForRestart",
+        "relaunchAfterRestart",
+      ]);
+      expect(mocks.connectAttempts).toBe(0);
+      expect(mocks.helperEvents).not.toContain("commit");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   type LateHelperFault =
-    | "taking arrived late"
     | "later Stop"
     | "newer Restart"
     | "successor during diagnostic";
@@ -1125,6 +1301,7 @@ describe("buildHostRestartCommand", () => {
       },
       stopForRestart: async () => {
         mocks.controllerCalls.push("stopForRestart");
+        await mocks.afterStop?.();
         return { forcedRecycle: false };
       },
     };
@@ -1147,12 +1324,11 @@ describe("buildHostRestartCommand", () => {
   it.each([
     "destroyed",
     "read expired",
-    "taking arrived late",
     "later Stop",
     "newer Restart",
     "successor during diagnostic",
   ] as const)(
-    "starts through the guarded parent path when the helper pipe is %s",
+    "classifies the helper pipe outcome without duplicating service start when %s",
     async (fault) => {
       mocks.platform = "win32";
       mocks.realWindowsControl = true;
@@ -1169,9 +1345,6 @@ describe("buildHostRestartCommand", () => {
       setArmedWindowsHelper(pipe);
       const frameReceived = Promise.withResolvers<string>();
       const readClosed = Promise.withResolvers<void>();
-      let taking: () => void = () => {
-        throw new Error("The helper never received the frame");
-      };
       const server = createServer((socket) => {
         const lines = createInterface({ input: socket });
         socket.on("error", () => undefined);
@@ -1182,13 +1355,7 @@ describe("buildHostRestartCommand", () => {
             socket.write("owned\n");
             if (fault === "destroyed") socket.end();
           } else if (line.startsWith("stopped ")) {
-            const requestedAt = line.split(" ")[2];
-            if (requestedAt === undefined)
-              throw new Error("Missing stop identity");
-            taking = () => {
-              socket.write("taking\n");
-            };
-            frameReceived.resolve(requestedAt);
+            frameReceived.resolve(line);
           }
         });
       });
@@ -1208,14 +1375,15 @@ describe("buildHostRestartCommand", () => {
         const { buildHostRestartCommand } = await import("../host-restart");
         const { HELPER_ARM_WAIT_MS } =
           await import("../../upgrade/finalize-helper");
+        const { ctx, progress } = fakeJsonCtx();
         const restart = buildHostRestartCommand({
           ifIdle: false,
           force: false,
           deferIfParked: false,
           expectedHost: null,
           lifecycleOrigin: "terminal",
-        })(fakeCtx());
-        if (fault === "read expired") {
+        })(ctx);
+        if (fault !== "destroyed") {
           await Promise.race([
             frameReceived.promise,
             restart.then(() => {
@@ -1224,117 +1392,36 @@ describe("buildHostRestartCommand", () => {
           ]);
           await vi.advanceTimersByTimeAsync(HELPER_ARM_WAIT_MS);
           vi.useRealTimers();
-          await restart;
-        } else if (fixture !== null) {
-          const requestedAt = await Promise.race([
-            frameReceived.promise,
-            restart.then(() => {
-              throw new Error("Restart exited before sending the frame");
-            }),
-          ]);
-          await vi.advanceTimersByTimeAsync(HELPER_ARM_WAIT_MS);
-          vi.useRealTimers();
-          await Promise.race([fixture.firstDemand, restart]);
-          expect(fixture.counts()).toEqual({
-            demands: 1,
-            instances: 1,
-            diagnostics: 0,
+          const refusal = await restart.catch((cause: unknown) => cause);
+          expect(refusal).toMatchObject({
+            code: "E_SERVICE_CONTROL_FAILED",
+            message:
+              "The service start could not be confirmed. Retry with 'traycer host start'.",
+            exitCode: 1,
           });
-          // The helper consumed the complete frame. Its taking response is now
-          // too late for the foreground, which has begun its one demand start.
-          taking();
-          fixture.allowParentToFinish();
-          await restart;
-          if (fault === "later Stop") {
-            const { buildHostStopCommand } = await import("../host-stop");
-            const stop = await buildHostStopCommand({
-              force: true,
-              ifIdle: false,
-              lifecycleOrigin: "terminal",
-            })(fakeCtx());
-            expect(stop.data).toMatchObject({ stopped: true });
-          }
-          if (fault === "newer Restart") {
-            const { readStopIntent } = await import("../../host/stop-intent");
-            const { hostStopIntentPath } = await import("../../store/paths");
-            const intent = await readStopIntent("production");
-            if (intent === null)
-              throw new Error("The parent did not write its stop intent");
-            expect(intent).toMatchObject({
-              reason: "restart",
-              requestedAt,
-              requestedByPid: process.pid,
-            });
-            writeFileSync(
-              hostStopIntentPath("production"),
-              JSON.stringify({
-                ...intent,
-                requestedAt: new Date(
-                  Date.parse(requestedAt) + 1,
-                ).toISOString(),
-              }),
-            );
-          }
-          const stdin = Object.getOwnPropertyDescriptor(process, "stdin");
-          const platform = Object.getOwnPropertyDescriptor(process, "platform");
-          if (stdin === undefined || platform === undefined)
-            throw new Error("Missing CLI stream or platform descriptor");
-          const { buildCliFinalizeUpgradeCommand } =
-            await import("../cli-finalize-upgrade");
-          const { uptime } = await import("node:os");
-          const bootMs = Math.floor(uptime() * 1000);
-          const recordedIncumbent = mocks.scheduleCalls[0]?.incumbent;
-          if (recordedIncumbent === undefined)
-            throw new Error(
-              "The helper did not receive the pre-stop incumbent",
-            );
-          const incumbent = Buffer.from(
-            JSON.stringify(recordedIncumbent),
-          ).toString("base64url");
-          Object.defineProperty(process, "platform", {
-            ...platform,
-            value: "win32",
-          });
-          Object.defineProperty(process, "stdin", {
-            value: Readable.from([
-              `restart start-only ${bootMs + 10_000} ${bootMs + 10_000} ${incumbent} ${requestedAt} ${process.pid}\n`,
-            ]),
-          });
-          try {
-            const recovery = buildCliFinalizeUpgradeCommand({
-              expectedStagedPath: stagedBinaryPath,
-              windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd",
-            })(fakeCtx());
-            const result = await recovery;
-            const superseded =
-              fault === "later Stop" || fault === "newer Restart";
+          expect(mocks.controllerCalls).toEqual(["stopForRestart"]);
+          expect(mocks.helperEvents).not.toContain("commit");
+          const stages = progress.mock.calls.map(([event]) => event.stage);
+          expect(stages).toContain(
+            "windows-restart-helper-handoff-unconfirmed",
+          );
+          expect(stages).not.toContain(
+            "windows-restart-helper-parent-fallback",
+          );
+          if (fixture !== null) {
             expect(fixture.counts()).toEqual({
-              demands: superseded ? 1 : 2,
-              instances: 1,
-              diagnostics: fault === "successor during diagnostic" ? 1 : 0,
+              demands: 0,
+              instances: 0,
+              diagnostics: 0,
             });
-            const status = superseded
-              ? "superseded-by-later-stop"
-              : fault === "successor during diagnostic"
-                ? "not-ready"
-                : "endpoint-ready";
-            expect(result.data).toEqual({
-              swapStatus: "deferred",
-              pendingStagedAtBase64: null,
-              serviceObservation:
-                status === "endpoint-ready"
-                  ? {
-                      status,
-                      metadataRuntimeVersion: "1.4.0",
-                      pidRecordCurrentBeforeAndAfter: true,
-                    }
-                  : { status },
-            });
-          } finally {
-            Object.defineProperty(process, "stdin", stdin);
-            Object.defineProperty(process, "platform", platform);
           }
+          return;
         }
+
+        mocks.credentialProvisionMock.mockResolvedValueOnce({
+          kind: "active",
+          minted: false,
+        });
         const result = await restart;
         expect(result.data).toMatchObject({
           restarted: true,
@@ -1342,15 +1429,18 @@ describe("buildHostRestartCommand", () => {
           serviceRestore: null,
           helper: { status: "failed" },
         });
-        expect(result.human).toContain(
-          "service relaunched, pending state retained",
+        expect(result.human).toBe(
+          "Requested restart for service 'ai.traycer.host'. The CLI upgrade is still pending.",
         );
+        expect(result.human).not.toContain(workHome);
+        expect(JSON.stringify(result)).not.toContain(workHome);
         expect(mocks.controllerCalls).toEqual(
           fixture === null
             ? ["stopForRestart", "relaunchAfterRestart"]
             : ["stopForRestart"],
         );
         expect(mocks.helperEvents).not.toContain("commit");
+        expectWindowsParentFallback(progress);
         const { readCliManifest } = await import("../../manifest/cli-manifest");
         expect(
           (await readCliManifest("production"))?.pendingUpgrade

@@ -156,7 +156,16 @@ export interface ScheduleHelperOptions {
   // The clock the wait for the armed sentinel runs on. Tests pass a fake
   // one, so the bound is proven without being waited out.
   readonly armWait: HelperArmWaitDeps;
+  readonly observeWindowsArm?: (stage: WindowsHelperArmObservation) => void;
 }
+
+export type WindowsHelperArmObservation =
+  | "launcher-spawned"
+  | "launcher-exited"
+  | "launcher-succeeded"
+  | "sentinels-checked"
+  | "armed-sentinel"
+  | "refusal-sentinel";
 
 interface WindowsFinalizeRunner {
   readonly path: string;
@@ -243,7 +252,10 @@ export interface WindowsRestartHandoff {
 
 export interface WindowsRestartControl {
   begin(): Promise<void>;
-  stopped(monotonicStopMs: number, stopRequestedAt: string): Promise<boolean>;
+  stopped(
+    monotonicStopMs: number,
+    stopRequestedAt: string,
+  ): Promise<"taking" | "not-sent" | "unconfirmed">;
   close(): void;
 }
 
@@ -298,19 +310,21 @@ export async function connectWindowsRestartControl(
         clearTimeout(connectDeadline);
       },
       stopped: async (monotonicStopMs, stopRequestedAt) => {
-        if (socket.destroyed || !socket.writable) return false;
+        if (socket.destroyed || !socket.writable) return "not-sent";
         const takingUntil = performance.now() + HELPER_ARM_WAIT_MS;
         takingDeadline = setTimeout(close, HELPER_ARM_WAIT_MS);
         try {
           socket.write(`stopped ${monotonicStopMs} ${stopRequestedAt}\n`);
           const acknowledged = await iterator.next();
-          return (
-            !acknowledged.done &&
+          return !acknowledged.done &&
             acknowledged.value === "taking" &&
             performance.now() < takingUntil
-          );
+            ? "taking"
+            : "unconfirmed";
         } catch {
-          return false;
+          // Once the write was attempted, the helper may own restoration even
+          // if its acknowledgement never reaches the parent.
+          return "unconfirmed";
         } finally {
           close();
         }
@@ -465,12 +479,14 @@ export async function scheduleFinalizationHelper(
     return failed(err instanceof Error ? err.message : String(err));
   }
 
+  if (platform === "win32") opts.observeWindowsArm?.("launcher-spawned");
   const armed = await awaitHelperArmed({
     platform,
     launched,
     armedPath: files.armedPath,
     notArmedPath: files.notArmedPath,
     wait: opts.armWait,
+    observeWindowsArm: opts.observeWindowsArm ?? null,
   }).catch(() => ({
     status: "failed" as const,
     helperPid: null,
@@ -520,6 +536,9 @@ async function awaitHelperArmed(opts: {
   readonly armedPath: string;
   readonly notArmedPath: string;
   readonly wait: HelperArmWaitDeps;
+  readonly observeWindowsArm:
+    | ((stage: WindowsHelperArmObservation) => void)
+    | null;
 }): Promise<
   Pick<
     ScheduleHelperResult,
@@ -534,6 +553,8 @@ async function awaitHelperArmed(opts: {
     const launcher: { exit: SpawnedProcessExit | null } = { exit: null };
     void launched.exited.then((exit) => {
       launcher.exit = exit;
+      opts.observeWindowsArm?.("launcher-exited");
+      if (exit.exitCode === 0) opts.observeWindowsArm?.("launcher-succeeded");
     });
     while (launcher.exit === null) {
       if (wait.now() >= deadline) {
@@ -549,6 +570,8 @@ async function awaitHelperArmed(opts: {
     }
     if (launcher.exit.exitCode !== 0) {
       const reason = await readNotArmedReason(opts.notArmedPath);
+      opts.observeWindowsArm?.("sentinels-checked");
+      if (reason !== null) opts.observeWindowsArm?.("refusal-sentinel");
       return {
         status: "failed",
         helperPid: null,
@@ -568,6 +591,8 @@ async function awaitHelperArmed(opts: {
     if (opts.platform === "win32") {
       const reason = await readNotArmedReason(opts.notArmedPath);
       if (reason !== null) {
+        opts.observeWindowsArm?.("sentinels-checked");
+        opts.observeWindowsArm?.("refusal-sentinel");
         return {
           status: "failed",
           helperPid: null,
@@ -580,6 +605,10 @@ async function awaitHelperArmed(opts: {
       }
     }
     const sentinel = await readArmedSentinel(opts.armedPath);
+    if (opts.platform === "win32") {
+      opts.observeWindowsArm?.("sentinels-checked");
+      if (sentinel.present) opts.observeWindowsArm?.("armed-sentinel");
+    }
     const expired = wait.now() >= deadline;
     if (sentinel.armed && !expired) {
       return { status: "armed", helperPid: sentinel.pid, errorMessage: null };
@@ -648,19 +677,20 @@ async function readNotArmedReason(
 async function readArmedSentinel(
   armedPath: string,
 ): Promise<
-  { readonly armed: false } | { readonly armed: true; readonly pid: number }
+  | { readonly present: boolean; readonly armed: false }
+  | { readonly present: true; readonly armed: true; readonly pid: number }
 > {
   let text: string;
   try {
     text = await readFile(armedPath, "utf8");
   } catch {
-    return { armed: false };
+    return { present: false, armed: false };
   }
   const contents = text.trim();
   const pid = Number(contents);
   return /^[1-9][0-9]*$/u.test(contents) && Number.isSafeInteger(pid)
-    ? { armed: true, pid }
-    : { armed: false };
+    ? { present: true, armed: true, pid }
+    : { present: true, armed: false };
 }
 
 // The script and its sidecar files, side by side:

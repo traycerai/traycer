@@ -781,7 +781,7 @@ function testActuators(
       },
       stopped: async () => {
         events?.push("stop-reported");
-        return true;
+        return "taking" as const;
       },
       close: () => undefined,
     }),
@@ -1948,8 +1948,8 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
 
   // Locked Windows case: the final rename fails with EBUSY while the
   // verified sibling copy can still be prepared.
-  // `sentinel` plays what the helper script's guard wrote before the CLI's
-  // arm wait gave up, including a late arm during the abandonment write.
+  // The recording launcher can publish a result on either side of the arm
+  // deadline. A late arm has no control connection from the parent.
   type HelperSentinel =
     | "armed"
     | "in-job"
@@ -2110,24 +2110,6 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
         sentinel === "armed" ||
         sentinel === "commit-failed" ||
         sentinel === "commit-blocked";
-      const knownRefusal =
-        sentinel === "in-job" || sentinel === "runner-replaced";
-      const verified =
-        expectsHandoff || knownRefusal
-          ? pending
-          : pending.then(
-              () => {
-                throw new Error("An unarmed helper was admitted");
-              },
-              (error: unknown) => {
-                expect(error).toMatchObject({
-                  message: expect.stringContaining(
-                    "The CLI upgrade helper did not arm.",
-                  ),
-                });
-                return null;
-              },
-            );
       if (blocking) {
         if (sentinel === "commit-blocked") {
           await Promise.race([
@@ -2148,12 +2130,8 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
         }
         await vi.advanceTimersByTimeAsync(10_000);
       }
-      const result = await verified;
-      if (
-        sentinel === "runner-replaced" ||
-        sentinel === "prep-failed" ||
-        sentinel === "late-arm"
-      ) {
+      const result = await pending;
+      if (!expectsHandoff) {
         expect(readFileSync(manifestPath, "utf8")).toBe(originalManifest);
         expect(readFileSync(liveBinaryPath, "utf8")).toBe("live-bytes");
         expect(readFileSync(stagedBinaryPath)).toEqual(stagedBytes);
@@ -2237,10 +2215,19 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
     "late-arm",
     "arm-publish-failed",
   ] as const)(
-    "keeps the host untouched if the helper cannot arm (%s)",
+    "restarts through the parent if the helper cannot arm (%s)",
     async (fault) => {
       const run = await runWindowsStillLocked(fault);
-      expect(run.calls.calls).toEqual([]);
+      expect(run.calls.calls).toEqual([
+        "stopForRestart",
+        "relaunchAfterRestart",
+      ]);
+      expect(run.result).toMatchObject({
+        helperArmed: false,
+        helperFallback: true,
+        finalize: { status: "still-locked" },
+        swapCommitted: false,
+      });
       expect(
         run.writeCalls.some(({ path }) => path.endsWith(".committed")),
       ).toBe(false);
