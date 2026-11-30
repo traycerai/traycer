@@ -358,8 +358,8 @@ Agent commands are for agents that Traycer launches. They read the Task and the 
 | `traycer agent list --compact` | Print one short line per agent, without folders, model, or session detail. |
 | `traycer agent list --json` | Each agent carries `archived`: `true`, `false`, or `null` when the host is too old to report it. Each agent also carries `profile` and `permissionMode`, the values `agent configure` takes as `--profile` and `--permission-mode`, or `null` when the host cannot say. |
 | `traycer agent create` | Create a child agent of the calling agent. See [Create Options](#create-options). |
-| `traycer agent fork --agent-id <id>` | Copy an agent on this host into a new agent, starting from its latest checkpoint. Works for Chat-interface agents and Claude Code Terminal agents. See [Fork Options](#fork-options). |
-| `traycer agent configure` | Change the coding agent, model, and account a Chat-interface agent uses from its next turn. See [Configure Options](#configure-options). |
+| `traycer agent fork --agent-id <id>` | Copy an agent on this host into a new agent, starting from its latest checkpoint. See [Fork Options](#fork-options). |
+| `traycer agent configure` | Change the coding agent, model, and account an agent uses from its next turn. See [Configure Options](#configure-options). |
 | `traycer agent stop --agent-id <id>` | Stop an agent's current turn. The agent is not deleted; a later message wakes it again. Add `--cascade` to also stop the agents it delegated to. |
 | `traycer agent archive --agent-id <id>` | Archive an agent. A working agent cannot be archived; stop it first. A later message to the agent unarchives it. |
 | `traycer agent archive --agent-id <id> --unarchive` | Unarchive an agent. |
@@ -368,8 +368,6 @@ Agent commands are for agents that Traycer launches. They read the Task and the 
 | `traycer agent send ... --expect-reply` | Ask for a reply. Without it, the other agent never reports back. |
 | `traycer agent send ... --response-id <id>` | Answer a request you received from that agent. |
 | `traycer agent transcript --agent-id <id>` | Print another agent's conversation. |
-| `traycer agent inbox` | Print the messages recently delivered to this agent, in full. `--after <cursor>` continues from the previous page, and `--agent-id <id>` reads a different agent's inbox. |
-| `traycer monitor` | Stream this agent's incoming messages as they arrive. It keeps running, and each message it prints is marked as delivered. `--agent-id <id>` monitors a different agent. |
 | `traycer agent selection-guide` | Print the agent selection guide, which says which coding agent, model, and reasoning effort to use. See [Settings › Agent selection](/settings/agents). |
 | `traycer agent list-harnesses` | List the coding agents enabled on this host, with the ids `--harness` accepts. |
 | `traycer agent list-harness-models <harness>` | List a coding agent's models and their options. |
@@ -384,12 +382,11 @@ The new agent's parent is the calling agent. Settings you leave out are inherite
 
 | Option | Purpose |
 | --- | --- |
-| `--surface <surface>` | `gui` for the Chat interface or `tui` for the Terminal interface. `tui` works only with `--harness claude`. Without `--surface`, the new agent uses the calling agent's interface. |
-| `--harness <id>` | Coding agent. `traycer agent list-harnesses` lists the ids. Required when `--surface` is set; otherwise, omitting it uses the calling agent's coding agent. |
+| `--harness <id>` | Coding agent. `traycer agent list-harnesses` lists the ids. Omitting it uses the calling agent's coding agent. |
 | `--model <id>` | Model. `traycer agent list-harness-models <harness>` lists them. |
 | `--name <name>` | Display name. |
 | `--reasoning-effort <effort>` | Reasoning effort, for models that support it. |
-| `--fast` | Fast mode, for supported models on the Chat interface. It can use more credits. |
+| `--fast` | Fast mode, for supported models. It can use more credits. |
 | `--profile <profile>` | Account: `ambient` for the coding agent's own CLI sign-in (the default), or a profile id from `traycer agent list-profiles`. |
 | `--cwd <path>` | Absolute path of the working directory, such as a path from `traycer worktree create`. |
 | `--workspace-path <path>` | Another existing folder the agent can use. Repeatable. |
@@ -445,15 +442,11 @@ There is no flag for the Task. Commands that need these values read them from th
 | --- | --- |
 | `TRAYCER_EPIC_ID` | `workspace list`, `terminal list`, `terminal output`, `comments list`, `comments set-status`, `agent stop`, `agent archive`, `agent transcript`, and `agent role list` |
 | `TRAYCER_EPIC_ID` and `TRAYCER_AGENT_ID` | `agent list`, `create`, `fork`, `configure`, `rename`, `send`, `selection-guide`, `list-profiles`, and `profile-rate-limits` |
-| `TRAYCER_EPIC_ID`, and `TRAYCER_AGENT_ID` or `--agent-id` | `agent inbox`, `agent role claim`, `agent role relinquish`, and `monitor` |
+| `TRAYCER_EPIC_ID`, and `TRAYCER_AGENT_ID` or `--agent-id` | `agent role claim` and `agent role relinquish` |
 | Neither | `agent list-harnesses` and `agent list-harness-models` |
 | Neither, and refused when either is set | `task create` |
 
-Run outside an agent, these commands fail with "epic id required - set TRAYCER_EPIC_ID." or "sender agent id required - set TRAYCER_AGENT_ID." `monitor` checks the agent first: "agent id required — pass --agent-id or set TRAYCER_AGENT_ID."
-
-### Read-Only Agents
-
-Traycer sets `TRAYCER_AGENT_CLI_SURFACE=readonly` for Codex and OpenCode agents on the Terminal interface. These agents can list agents and read transcripts, but these commands are hidden from their help and refused if they run them: `agent create`, `agent fork`, `agent configure`, `agent rename`, `agent stop`, `agent archive`, `agent send`, `agent role claim`, `agent role relinquish`, `task create`, and `worktree delete`. The `profile` commands that change a profile (`add`, `login`, `rename`, `enable`, `disable`, `remove`) are refused too; `profile list` still works.
+Run outside an agent, these commands fail with "epic id required - set TRAYCER_EPIC_ID." or "sender agent id required - set TRAYCER_AGENT_ID."
 
 ## JSON Output
 
@@ -507,7 +500,6 @@ To change how much the CLI and the host log, use **CLI log level** and **Host lo
 | --- | --- |
 | `TRAYCER_EPIC_ID` | The current Task. Set by Traycer for the agents it launches. |
 | `TRAYCER_AGENT_ID` | The current agent. Set by Traycer for the agents it launches. |
-| `TRAYCER_AGENT_CLI_SURFACE` | Set to `readonly` by Traycer to limit an agent to [read-only commands](#read-only-agents). |
 | `CI`, `TRAYCER_NONINTERACTIVE` | Any value other than empty, `0`, or `false` turns on non-interactive mode: no progress output and no prompts. |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | Proxy settings for the CLI's network requests. The lowercase names work too. |
 | `NO_COLOR` | Turn off colored output. |
@@ -538,7 +530,7 @@ Inside an agent session, create a worktree on a new branch, then start a Codex a
 WORKTREE=$(traycer worktree create --workspace "$PWD" --branch fix/login --json \
   | jq -r 'select(.type == "result") | .data.entries[0].path')
 
-traycer agent create --surface gui --harness codex --model <model-id> \
+traycer agent create --harness codex --model <model-id> \
   --cwd "$WORKTREE" --name "login fix"
 ```
 
@@ -561,7 +553,7 @@ traycer agent send --to <agent-id> \
   --message "Review the migration in db/ and list any blockers." --expect-reply
 ```
 
-The reply arrives in the sending agent's inbox. `traycer monitor` streams inbox messages as they arrive, and `traycer agent inbox` prints recent ones in full. To answer a request you received, pass its id with `--response-id`.
+To answer a request you received, pass its id with `--response-id`.
 
 ### Diagnose the Host
 

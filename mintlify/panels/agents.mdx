@@ -1,32 +1,24 @@
 ---
 title: "Agents"
-description: "Create, organize, and work with agents in a Task using the Chat or Terminal interface. Formerly the Chats panel."
+description: "Create, organize, and work with agents in a Task. Formerly the Chats panel."
 ---
 
 import { FeatureVideo } from "/snippets/feature-video.jsx";
 
 An **agent** is a durable coding-agent session inside a Task. The **Agents** panel is where agents are listed and organized.
 
-You interact with an agent through one of two **interfaces**: **Chat** or **Terminal**. The interface changes how you work with the agent and how much can change after it starts. It does not change what the agent is — both are agents, both live in the Agents panel, and both can be referenced, organized, and nested the same way.
-
-| Interface    | What it looks like                          | What can change after start                                                                                                                                                  |
-| ------------ | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Chat**     | In-app conversation with composer controls. | Model, permissions, thinking effort, fast mode, attachments, and voice can change turn by turn.                                                                              |
-| **Terminal** | Terminal-style coding-agent session.        | The launch setup is chosen at start and stays fixed. Traycer can resume the underlying coding-agent session on its original host.                                            |
-
-A plain **Terminal** is a different thing entirely: it is a shell session and lives under [Terminals](/panels/terminals). The full distinction is covered in [Terminal Agents VS Terminals](/concepts/terminal-agents-vs-terminals).
+A plain **Terminal** is a different thing: it is a shell session and lives under [Terminals](/panels/terminals).
 
 <Info>
   The Agents panel was previously called **Chats**. Existing agents, links, and
-  history are unchanged — only the naming moved to match the model: the agent is
-  the durable thing, and Chat and Terminal are interfaces on it.
+  history are unchanged.
 </Info>
 
 ## What Agents Keep
 
 Every agent keeps:
 
-- conversation history or terminal transcript
+- conversation history
 - the selected coding agent and model for each run
 - permission and thinking-effort choices
 - artifacts, file changes, tool calls, and follow-up context it produced
@@ -35,7 +27,7 @@ Agents are separate sessions. Changing settings on one agent does not rewrite an
 
 ## Composer
 
-The composer is the prompt area for an agent on the Chat interface. See [Composer](/panels/agents/composer) for mentions, slash commands, drafts, quotes, and context usage.
+The composer is the prompt area for an agent. See [Composer](/panels/agents/composer) for mentions, slash commands, drafts, quotes, and context usage.
 
 | Control                  | What it changes                                                                                          |
 | ------------------------ | -------------------------------------------------------------------------------------------------------- |
@@ -104,7 +96,7 @@ When Auto mode sends a command to you, the card can offer **Allow from now on…
 
 **Thinking effort** controls the reasoning level for models that support it. The available levels depend on the selected coding agent and model.
 
-**Fast mode** appears only when the selected model offers a faster service tier. Its button is named after the provider's tier, for example **Fast**. It is a Chat-interface control, not a Terminal launch option.
+**Fast mode** appears only when the selected model offers a faster service tier. Its button is named after the provider's tier, for example **Fast**.
 
 Both live in the footer of the model picker: drag the **Thinking effort** slider to change the effort, and click the fast-mode button to turn it on. The model chip shows the effort you picked. While the picker is open, ⌥1–9 / Alt+1–9 sets the effort and ⌥0 / Alt+0 toggles fast mode. To pick the effort from a list of buttons instead of a slider, change **Reasoning control** in [Layout](/settings/layout) › **Composer**.
 
@@ -222,24 +214,9 @@ To fold any of these panels into a small chip, use [Layout](/settings/layout) �
 
 When a reply ends with suggested next steps, each one is a button. Click it to send that suggestion as your next message, or use its copy icon to copy the text.
 
-## The Terminal Interface
-
-An agent on the Terminal interface starts with a fixed launch setup that you choose in **Start a new agent**. What goes into it, and why it stays fixed, is covered in [Launch Setup](/concepts/terminal-agents-vs-terminals#launch-setup).
-
-Traycer stores the upstream coding-agent session id so the agent can resume the same underlying session on its original host.
-
-Agents on the Terminal interface also receive Traycer's agent context: artifact guidance, skills, and agent-to-agent instructions. What other agents can do with them is covered in [Agent-to-Agent](/concepts/agent-to-agent).
-
-Not every coding agent can back the Terminal interface. The supported set is listed in [Agents & Models](/agents-and-models/coding-agents).
-
 ## Creating An Agent
 
-Click `+` in the Agents panel header to open **Start a new agent**. The dialog opens in the interface you used last: this Task's unsent new-agent draft if there is one, otherwise the interface of the Task's most recent agent. Use **Switch to Terminal** or **Switch to Chat** above the composer to change it:
-
-- **Chat** for an in-app conversation you steer turn by turn. Write a prompt and click **Send** to create the agent and start its first turn.
-- **Terminal** for a terminal-style session with a fixed launch setup. Configure the launch and click **Start**.
-
-⌘Enter / Ctrl+Enter also sends or starts. What you type in the dialog is kept as a [draft](/panels/agents/composer#drafts) until you send it.
+Click `+` in the Agents panel header to open **Start a new agent**. Write a prompt and click **Send** to create the agent and start its first turn. ⌘Enter / Ctrl+Enter also sends. What you type in the dialog is kept as a [draft](/panels/agents/composer#drafts) until you send it.
 
 The dialog has no name field. Until the agent has a generated title, it appears as **Untitled agent**; use **Rename** in its row menu to name it yourself.
 
@@ -254,17 +231,17 @@ The Agents panel is a tree, not a flat list.
 Top-level agents appear at the root of the panel. When an agent starts another agent, the new agent appears beneath the agent that spawned it. This creates a visible lineage:
 
 ```text
-Agent: feature planning                  (Chat)
-├─ Agent: investigate failing tests      (Terminal)
-│  ├─ Agent: summarize the failure cause (Chat)
-│  └─ Agent: rerun the focused test      (Terminal)
-├─ Agent: review proposed fix            (Chat)
-└─ Agent: update release notes           (Chat)
+Agent: feature planning
+├─ Agent: investigate failing tests
+│  ├─ Agent: summarize the failure cause
+│  └─ Agent: rerun the focused test
+├─ Agent: review proposed fix
+└─ Agent: update release notes
 ```
 
 These nested entries are often the sub-agents of the original work. They are separate agents with their own history, but the tree shows which agent created them. The delegation model is covered in [Agent-to-Agent](/concepts/agent-to-agent).
 
-Agents nest only under other agents, either because one agent started another or because you moved it there. A child can use either interface. To move an agent yourself:
+Agents nest only under other agents, either because one agent started another or because you moved it there. To move an agent yourself:
 
 - drag its row onto another agent's row to nest it there, or
 - drag it onto empty space in the panel to move it back to the root.
@@ -296,7 +273,6 @@ The **Filter agents** menu controls what the tree shows and in what order.
 | ------------- | ------------------------------------------------------------------------------------ |
 | **Ordering**  | **Last updated** (default), **Date created**, or **Name**; **Descending** or **Ascending**. |
 | **Show**      | **Unarchived only** (default), **Archived only**, or **All chats**.                  |
-| **Interface** | **All**, **Chat**, or **Terminal**.                                                  |
 | **Ownership** | **All**, **Mine**, or **Others**.                                                    |
 
 **Reset view** appears once anything differs from the defaults.
@@ -312,7 +288,7 @@ Open an agent row's ⋯ menu, or right-click the row:
 | **New child agent**                 | Opens **Start a new agent** for a child of this agent.                                            |
 | **Rename**                          | Edits the title in place. Press Enter to save or Esc to cancel.                                   |
 | **Archive** / **Unarchive**         | Hides the agent, or brings it back. See [Archiving](#archiving).                                  |
-| **Share with task** / **Make private** | Controls whether people you share the Task with can see this agent. Not shown for Terminal-interface agents. See [Sharing](/panels/sharing). |
+| **Share with task** / **Make private** | Controls whether people you share the Task with can see this agent. See [Sharing](/panels/sharing). |
 | **Copy ID**                         | Copies the agent's ID.                                                                            |
 | **Delete**                          | Deletes the agent after you confirm. By default, agents nested under it are kept, and the ones directly under it move to the top level. |
 
@@ -330,17 +306,10 @@ Archive an agent to hide it and the agents nested under it. Use **Archive** in t
 
 ### Row Status
 
-An icon at the start of a row shows when the agent is running, has background work, or needs your attention, for example an approval. Agents on the Terminal interface can also show:
-
-- **Asleep**: the session is paused. It resumes on the next message or when you open the agent.
-- **Stopped**: the session has ended.
+An icon at the start of a row shows when the agent is running, has background work, or needs your attention, for example an approval.
 
 ## Claude Scheduled Jobs
 
-When Claude Code schedules a job in a Chat session, open the chat’s **Background** panel to see its schedule and prompt. **Next run** appears when a future run time is available.
+When Claude Code schedules a job in a chat, open the chat’s **Background** panel to see its schedule and prompt. **Next run** appears when a future run time is available.
 
 Ask Claude to cancel a scheduled job; it has no individual Stop button in the panel. Scheduled jobs last only as long as their session; they do not survive the session ending.
-
-## Session State
-
-Each agent keeps its own history and active run state. An agent on the Chat interface is flexible turn by turn. An agent on the Terminal interface is fixed after launch, because it runs through a terminal-style coding-agent session.

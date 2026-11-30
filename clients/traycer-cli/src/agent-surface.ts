@@ -60,16 +60,14 @@ export function resolveAgentCliSurface(
  * hiding a command only keeps it out of `--help`, and an agent that types the
  * subcommand anyway still reaches the action. Hiding is also a WIDER set than
  * this one - the readonly surface hides the whole agent-to-agent surface,
- * reads included (`agent inbox`, `agent selection-guide`, the harness/profile
- * catalogs), because none of it is useful to a session that cannot act. Those
+ * reads included (`agent selection-guide`, the harness/profile catalogs),
+ * because none of it is useful to a session that cannot act. Those
  * reads stay runnable; only the mutations below are refused.
  *
  * Enforcement is centralised in `withRunner` (see `index.ts`), which looks up
  * the invoked command's path here on every runner-backed action. So adding a
  * mutating command to this table is the whole change - there is no second
  * per-command opt-in to forget.
- *
- * `traycer monitor` is deliberately absent; see `MONITOR_SURFACE_NOTE`.
  */
 const PROFILE_CHANGE_REFUSAL =
   "this session can list provider profiles but cannot change them - use Settings ▸ Providers, or run this from a full-surface session.";
@@ -105,54 +103,22 @@ export const READONLY_REFUSED_COMMANDS: Readonly<Record<string, string>> = {
   "task create": "this session cannot start Tasks.",
 };
 
-/**
- * Why the long-running inbox monitor is NOT in the table above, kept next to it
- * so the omission reads as a decision rather than an oversight.
- *
- * `traycer monitor` does mutate: it durably acknowledges the messages it prints
- * (`agent.inbox.ack` from the negotiated `@1.2`; on an older host the CLI has
- * no event id and the host retires the row itself), rotates and persists this
- * machine's stored credentials while it runs, and may provision a delegated
- * host credential. Those are disclosed in its description and in
- * `commands/monitor.ts`.
- *
- * It is an EXPLICIT EXCEPTION, not a command that happens to be out of reach.
- * It is normally the delivery daemon the Traycer plugin spawns for a session,
- * but it is also a registered command an agent can type, with its own
- * `--agent-id` - so leaving it ungated does leave a mutation reachable, and
- * the exception is granted with that understood. Two things decide it:
- *
- *  - Refusing it would break at-least-once delivery for any session the host
- *    DOES spawn a monitor for. Whether that happens is a host-side fact this
- *    repo cannot check, and the failure would be silent redelivery loops.
- *  - Refusing it would buy little even against a caller trying to get around
- *    the restriction, because this whole mechanism is an environment-variable
- *    rail (see `AgentCliSurface`): the same caller can clear the variable and
- *    run anything. The rail's job is to make the documented surface behave as
- *    documented, and monitor's documented behaviour is that it runs.
- *
- * Flipping this needs the host-side fact, and then one entry in the table
- * above.
- *
- * The same reasoning keeps the internal `agent *-from-hook` commands out of the
- * table: a provider hook firing on turn/session lifecycle is the harness
- * reporting what this session just did, not the agent asking for a change, and
- * refusing them would only desynchronise the host's record of a session it is
- * already running.
- *
- * Not in scope of that reasoning, and not gated today because the readonly
- * surface has never hidden it either: `comments set-status` is an agent-typed
- * mutation that a readonly session can still run. Whether the surface should
- * cover it is a contract question for the host, not something this table
- * should decide unilaterally.
- *
- * `worktree create` is not in the table for a different reason: what an agent
- * may do there is the user's Agent worktrees setting, not the surface, and it
- * is checked beside this table by `assertAgentWorktreeCreateAllowed`
- * (`agent-worktree-create.ts`) on either surface.
- */
-export const MONITOR_SURFACE_NOTE =
-  "traycer monitor is an explicit readonly-surface exception: refusing the delivery daemon would break inbox delivery rather than remove a capability";
+// Commands that are not in the table above, kept next to it so the omissions
+// read as decisions rather than oversights.
+//
+// The hidden `monitor` and `agent *-from-hook` commands do nothing at all
+// (see `commands/retired-terminal-agent-commands.ts`), so there is nothing to
+// refuse.
+//
+// Not gated today because the readonly surface has never hidden it either:
+// `comments set-status` is an agent-typed mutation that a readonly session can
+// still run. Whether the surface should cover it is a contract question for
+// the host, not something this table should decide unilaterally.
+//
+// `worktree create` is not in the table for a different reason: what an agent
+// may do there is the user's Agent worktrees setting, not the surface, and it
+// is checked beside this table by `assertAgentWorktreeCreateAllowed`
+// (`agent-worktree-create.ts`) on either surface.
 
 /**
  * The refusal every gated command shares. `FORBIDDEN` (not `INVALID_ARGUMENT`)

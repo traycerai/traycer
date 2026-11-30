@@ -1410,20 +1410,6 @@ describe("traycer CLI entrypoint registration", () => {
     expect(targetOption?.description).not.toMatch(/^override/i);
   });
 
-  it("hides internal agent hook commands from agent help", () => {
-    const program = buildProgram();
-    const agent = expectCommand(program, ["agent"]);
-    const help = agent.helpInformation();
-    expect(help).not.toContain("title-from-hook");
-    expect(help).not.toContain("activity-from-hook");
-    expect(help).not.toContain("turn-ended-from-hook");
-    expect(help).not.toContain("session-observed-from-hook");
-    expectCommand(program, ["agent", "title-from-hook"]);
-    expectCommand(program, ["agent", "activity-from-hook"]);
-    expectCommand(program, ["agent", "turn-ended-from-hook"]);
-    expectCommand(program, ["agent", "session-observed-from-hook"]);
-  });
-
   it("agent create exposes --name for a child agent display name", () => {
     const program = buildProgram();
     const cmd = expectCommand(program, ["agent", "create"]);
@@ -1465,7 +1451,6 @@ describe("traycer CLI entrypoint registration", () => {
       expect(help).not.toContain("list-harnesses [options]");
       expect(help).not.toContain("list-harness-models [options]");
       expect(help).not.toContain("send [options]");
-      expect(help).not.toContain("inbox [options]");
       expect(help).not.toContain("stop [options]");
       expect(help).not.toContain("archive [options]");
       expect(program.helpInformation()).not.toContain("monitor [options]");

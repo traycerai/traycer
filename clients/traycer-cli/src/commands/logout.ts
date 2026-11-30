@@ -16,7 +16,7 @@ import { forgetCliHostTokens } from "../internal/cli-host-tokens";
 //
 // Sign-out runs through the locked mutation store (§7): `signOut` deletes the
 // credentials file under the lock AND advances the tombstone, so a concurrent or
-// subsequent automatic `rotate` (a background monitor, the desktop app) can
+// subsequent automatic `rotate` (a running CLI command, the desktop app) can
 // never resurrect the signed-out session by re-spending a refresh token. A
 // pre-read reports whether a session actually existed so scripts can still
 // branch on `data.loggedOut`; a failed delete surfaces honestly (§5) instead of

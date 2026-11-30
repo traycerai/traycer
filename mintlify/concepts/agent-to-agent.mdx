@@ -24,12 +24,12 @@ An agent can:
 The result is still visible in the Task. Child agents appear in the [Agents](/panels/agents) tree under the agent that created them, so the lineage is not hidden. A child created in another Task appears at the top level of that Task's tree instead, so open that Task to find it. To see the messages themselves, open the [Agent office](#agent-office).
 
 ```text
-Agent: plan the implementation           (Chat)
-├─ Agent: review the database changes    (Chat)
-├─ Agent: inspect failing tests          (Terminal)
-│  └─ Agent: summarize the failure cause (Chat)
-├─ Agent: update the docs plan           (Chat)
-└─ Agent: verify the final changes       (Terminal)
+Agent: plan the implementation
+├─ Agent: review the database changes
+├─ Agent: inspect failing tests
+│  └─ Agent: summarize the failure cause
+├─ Agent: update the docs plan
+└─ Agent: verify the final changes
 ```
 
 The tree shows where each agent came from. It does not restrict which agents you can reference: referencing is not limited to a parent or a child.
@@ -85,64 +85,34 @@ Referencing an agent, reading its transcript, and sending it a message are **dif
 
 | Capability           | What it requires                                                                                                                                        |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Reference**        | Nothing beyond being an agent in the Task. Always available, on either interface.                                                                       |
-| **Transcript**       | Your own agent, on any of your hosts. In a shared Task, also another user's Chat agent, read-only, while they share the Task. See [Transcripts](#transcripts). |
-| **Receive messages** | Your own agent, on any of your hosts, with an inbox: any Chat agent, or a Claude Code agent on the Terminal interface. See [Messages](#messages).        |
+| **Reference**        | Nothing beyond being an agent in the Task. Always available.                                                                                            |
+| **Transcript**       | Your own agent, on any of your hosts. In a shared Task, also another user's agent, read-only, while they share the Task. See [Transcripts](#transcripts). |
+| **Receive messages** | Your own agent, on any of your hosts. See [Messages](#messages).                                                                                        |
 
 Referencing is the broad capability. Transcript access is narrower, and delivery is narrowest.
 
-## Agent-To-Agent Support
-
-This table shows what each coding agent can do on each interface. **Can send** means the agent has the agent-to-agent tools: it can create agents, send messages, list agents, and read transcripts. **Can receive** means it has an inbox, so other agents can message it.
-
-| Coding agent             | Chat: can send | Chat: can receive | Terminal: can send | Terminal: can receive |
-| ------------------------ | -------------- | ----------------- | ------------------ | --------------------- |
-| **Claude Code**          | Yes            | Yes               | Yes                | Yes                   |
-| **Codex**                | Yes            | Yes               | Yes                | No                    |
-| **OpenCode**             | Yes            | Yes               | Yes                | No                    |
-| Every other coding agent | Yes            | Yes               | No Terminal interface | No Terminal interface |
-
-Read this by interface, not by product:
-
-- On the **Chat** interface, every coding agent can send and receive.
-- On the **Terminal** interface, only **Claude Code** has an inbox. **Codex** and **OpenCode** Terminal agents can send, but they can't receive, so:
-  - they can't ask for a reply. They send fire-and-forget messages and read the other agent's result from an artifact or its transcript.
-  - another agent can't create a Codex or OpenCode Terminal agent, because the new agent could never receive its brief.
-- Which coding agents can back the Terminal interface at all is listed in [Agents & Models](/agents-and-models/coding-agents).
-
 ## Messages
 
-A message can go to any of **your own** agents that can receive:
+A message can go to any of **your own** agents:
 
 - **In the same Task**, or in **another Task** you can edit, including a Task someone shared with you as an editor.
 - **On any of your hosts.** The message is sent from the host the sending agent runs on. If the receiver runs on a different one of your hosts, Traycer delivers the message through the cloud, and the receiving host picks it up from there. The send returns **queued** once the cloud has accepted the message; this does not confirm delivery to the receiving agent. The sender's card shows no visible delivery badge or note unless something fails, apart from a note when the receiving host looked offline at send time. The receiving host can collect the message when it comes back online. If it has not collected the message within **24 hours**, the message expires: the card reads **Not delivered**, and a sending agent waiting for a reply is told.
 
 A message is rejected, not queued, when:
 
-- the receiver has no inbox (a Codex or OpenCode agent on the Terminal interface)
 - the receiver belongs to another user, including a collaborator's agent in a shared Task
 - the receiver's host has been revoked from your account
-- the sender asks for a reply but has no inbox for the reply to reach
 - the message is larger than 16 MB
 
 When a message asks for a reply, the reply comes back to the sending agent's inbox, in the sender's own Task, even when the receiver is in another Task.
 
 ## Transcripts
 
-- **Your Chat agents** can be read from any of your hosts. A Chat agent that runs on another host may be read from its synced copy. That copy is read-only and says it can lag the live chat.
-- **Your Terminal agents** are read on the host that runs them. From another host, Traycer sends the read to that host, so it has to be reachable. See [Durability Is Not Availability](#durability-is-not-availability).
-- **In a shared Task**, another user's Chat agent is readable, read-only, while they share the Task. Their Terminal agents are not readable.
+- **Your agents** can be read from any of your hosts. An agent that runs on another host may be read from its synced copy. That copy is read-only and says it can lag the live chat.
+- **In a shared Task**, another user's agent is readable, read-only, while they share the Task.
 - **In another Task**, reading needs editor access to that Task.
 
-## Durability Is Not Availability
-
-Closing a Terminal surface does **not** erase the agent's history. Traycer reads a Terminal-interface transcript from the coding agent's own session history rather than from terminal scrollback, so the record survives the terminal, and the app, closing.
-
-That is durability, not universal readability. Reading it still requires the host that runs the agent to be reachable and the coding agent's own session history to still be present. If either is missing, the transcript read fails rather than returning a partial or empty result.
-
 Plain [Terminals](/panels/terminals) do not take part in any of this. They are shell sessions, not agents.
-
-For the broader distinction, see [Terminal Agents VS Terminals](/concepts/terminal-agents-vs-terminals).
 
 ## Agent Office
 

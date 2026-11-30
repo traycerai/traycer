@@ -8,7 +8,6 @@ import {
   callHostRpc,
   callHostRpcAtEndpoint,
   callHostRpcAtResolvedEndpoint,
-  callHostRpcFastFail,
   callHostRpcWithDispatch,
   canonicalResponseSchemaFor,
   parseCanonicalHostResponse,
@@ -16,12 +15,6 @@ import {
   toAgentCliError,
 } from "../host-rpc";
 import { buildAgentSendCommand } from "../../commands/agent-send";
-import { buildAgentTitleFromHookCommand } from "../../commands/agent-title-from-hook";
-import {
-  makeCtx,
-  restoreStdin,
-  stubStdin,
-} from "../../commands/__tests__/hook-test-helpers";
 import { resolveHostAuth } from "../host-auth";
 import { nextCasePerson, type CasePerson } from "./case-person-test-support";
 import { hostTokenFailureCliError } from "../host-door-words";
@@ -421,19 +414,6 @@ function agentSendCommand(): Promise<unknown> {
   })(context);
 }
 
-function agentTitleHookCommand(): Promise<unknown> {
-  stubStdin({
-    isTTY: false,
-    chunks: [JSON.stringify({ prompt: "prompt from a provider hook" })],
-  });
-  return buildAgentTitleFromHookCommand({
-    provider: "claude",
-    epicId: "epic-1",
-    agentId: "agent-1",
-    harnessSessionId: null,
-  })(makeCtx());
-}
-
 function fatalDoorError(args: {
   readonly code: "UNAUTHORIZED" | "FORBIDDEN";
   readonly doorReason: HostDoorReason;
@@ -519,7 +499,6 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
-  restoreStdin();
   const home = testHome.path;
   testHome.path = null;
   if (home !== null) await rm(home, { recursive: true, force: true });
@@ -548,36 +527,6 @@ describe("agent command capability", () => {
       ...loggerMock.error.mock.calls,
     ];
     expect(JSON.stringify(loggerCalls)).not.toContain(capability);
-  });
-
-  it("presents the supplied capability from a provider hook", async () => {
-    const capability = "00000000-0000-4000-8000-000000000013";
-    agentEnvironment.capability = capability;
-    requestMock.mockResolvedValue({ accepted: true });
-
-    const result = await agentTitleHookCommand();
-
-    expect(result).toMatchObject({
-      data: { accepted: true, reason: null },
-      exitCode: 0,
-    });
-    expect(requestMock).toHaveBeenCalledWith(
-      "agent.tui.generateTitle",
-      expect.objectContaining({
-        epicId: "epic-1",
-        tuiAgentId: "agent-1",
-        harnessId: "claude",
-        promptText: "prompt from a provider hook",
-      }),
-      expect.anything(),
-    );
-    expect(presentedHostTokens).toEqual([capability]);
-    expect(agentEnvironment.names).toEqual([
-      "TRAYCER_AGENT_SESSION_CAPABILITY",
-    ]);
-    expect(resolveAuthMock).not.toHaveBeenCalled();
-    expect(requireCliHostSessionMock).not.toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("refuses a capabilityless agent before resolving the host or minting credentials", async () => {
@@ -771,18 +720,18 @@ describe("callHostRpc", () => {
     });
   });
 
-  it("fast-fail dials with a zero attestation window so a miss fails at the 15s response deadline", async () => {
+  it("a fail-fast dispatch dials with a zero attestation window so a miss fails at the 15s response deadline", async () => {
     requestMock.mockResolvedValue({ agents: [] });
 
-    await callHostRpcFastFail(METHOD, {
-      epicId: "e",
-      senderAgentId: "agent-1",
-      scope: "user",
-    });
+    await callHostRpcWithDispatch(
+      METHOD,
+      { epicId: "e", senderAgentId: "agent-1", scope: "user" },
+      { ...PLAIN_DISPATCH, failFast: true },
+    );
 
-    // Latency-bound IDE hooks never redial, so waiting for an attestation they
-    // cannot act on would only inflate time-to-failure. The policy therefore
-    // opts out of the window entirely while keeping the same 15s frame budget.
+    // A fail-fast call never redials, so waiting for an attestation it cannot
+    // act on would only inflate time-to-failure. The policy therefore opts out
+    // of the window entirely while keeping the same 15s frame budget.
     expect(rpcClientConstructorMock).toHaveBeenCalledTimes(1);
     const options: unknown = rpcClientConstructorMock.mock.calls[0]?.[0];
     expect(options).toMatchObject({
@@ -2479,34 +2428,6 @@ describe("parseCanonicalHostResponse", () => {
   });
 });
 
-describe("parseHostResponse creep guard", () => {
-  // Empty, as intended: #1508 carved out `workspace-list.ts` and
-  // `worktree-create.ts` while PR #1505 held them, and #1505 converted both to
-  // `parseCanonicalHostResponse` on landing. Do not add to it without
-  // justification - use `parseCanonicalHostResponse` instead. A call site that
-  // genuinely means a specific historical version (monitor.ts's frame decode)
-  // lives outside this directory.
-  const ALLOWLIST = new Set<string>([]);
-
-  it("no command calls the un-canonical parseHostResponse", () => {
-    const offenders: string[] = [];
-    for (const file of readdirSync(COMMANDS_DIR)) {
-      if (!file.endsWith(".ts") || ALLOWLIST.has(file)) continue;
-      const source = readFileSync(join(COMMANDS_DIR, file), "utf8");
-      if (/\bparseHostResponse\(/.test(source)) offenders.push(file);
-    }
-    expect(
-      offenders,
-      `${offenders.join(", ")} call parseHostResponse() directly. Use ` +
-        "parseCanonicalHostResponse(method, schema, value) instead - naming " +
-        "the method lets the compiler and the runtime identity check both " +
-        "prove the schema is canonical. If this call site genuinely needs a " +
-        "specific historical version (like monitor.ts's frame decode), " +
-        "justify it in this test's allowlist instead of failing silently.",
-    ).toEqual([]);
-  });
-});
-
 describe("canonical stream frame pairing (worktree.deleteByPath)", () => {
   it("worktreeDeleteByPathServerFrameSchemaV13 is the canonical serverFrameSchema for worktree.deleteByPath", () => {
     expect(
@@ -2525,12 +2446,9 @@ describe("canonical stream frame pairing (worktree.deleteByPath)", () => {
   // `hostStreamRpcRegistry`) is the only thing that would have caught this
   // specific skew.
   it("scans commands/*.ts for hand-picked ServerFrameSchemaV<N> usage outside the negotiated-dispatch allowlist", () => {
-    // `monitor.ts` parses agentInboxSubscribeServerFrameSchemaV10/V11/V12 (plus
-    // the base envelope) ON PURPOSE - that is per-connection negotiated-version
-    // dispatch (try newest, fall back), not a stale call site. `worktree-delete.ts`
-    // names `worktreeDeleteByPathServerFrameSchemaV13` explicitly, verified
-    // canonical by the assertion above.
-    const ALLOWLIST = new Set(["monitor.ts", "worktree-delete.ts"]);
+    // `worktree-delete.ts` names `worktreeDeleteByPathServerFrameSchemaV13`
+    // explicitly, verified canonical by the assertion above.
+    const ALLOWLIST = new Set(["worktree-delete.ts"]);
     const versionedFrameSchemaPattern = /[A-Za-z]+ServerFrameSchemaV\d+/;
     const offenders: string[] = [];
     for (const file of readdirSync(COMMANDS_DIR)) {

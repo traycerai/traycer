@@ -1,8 +1,7 @@
 /**
  * `traycer agent rename` command function.
  *
- * Pins: the rename reaches the host's `epic.renameChat@1.0` (GUI chat) or
- * `epic.renameTuiAgent@1.0` (terminal agent) with the agent id and the trimmed
+ * Pins: the rename reaches the host's `epic.renameChat@1.0` with the agent id and the trimmed
  * name, the result is printed, and a blank name or an agent that runs on
  * another host is refused before anything is written.
  */
@@ -107,7 +106,7 @@ function hostRpcError(code: "RPC_ERROR", message: string): HostRpcError {
     code,
     message,
     requestId: "req_1",
-    method: "epic.renameTuiAgent",
+    method: "epic.renameChat",
     fatalDetails: null,
   });
 }
@@ -153,7 +152,7 @@ describe("agent rename command function", () => {
     expect(result.exitCode).toBe(0);
   });
 
-  it("renames a terminal agent through epic.renameTuiAgent", async () => {
+  it("renames every listed agent through epic.renameChat", async () => {
     rpcMock.mockImplementation((method: string) => {
       if (method === "agent.list") {
         return Promise.resolve(
@@ -168,19 +167,15 @@ describe("agent rename command function", () => {
 
     const result = await command({ agentId: "tui_1", name: "Build watcher" });
 
-    expect(rpcMock).toHaveBeenCalledWith("epic.renameTuiAgent", {
+    expect(rpcMock).toHaveBeenCalledWith("epic.renameChat", {
       epicId: "epic_1",
-      tuiAgentId: "tui_1",
+      chatId: "tui_1",
       title: "Build watcher",
     });
-    expect(rpcMock).not.toHaveBeenCalledWith(
-      "epic.renameChat",
-      expect.anything(),
-    );
     expect(result.human).toBe('tui_1 renamed to "Build watcher"');
   });
 
-  it("reports no change when the terminal agent already carries the name", async () => {
+  it("reports no change when the listed agent already carries the name", async () => {
     rpcMock.mockImplementation((method: string) => {
       if (method === "agent.list") {
         return Promise.resolve(
@@ -267,7 +262,7 @@ describe("agent rename command function", () => {
     expect(result.exitCode).toBe(0);
   });
 
-  it("remaps the host's TARGET_NOT_LOCAL refusal to E_AGENT_NOT_LOCAL", async () => {
+  it("passes host rename errors through", async () => {
     rpcMock.mockImplementation((method: string) => {
       if (method === "agent.list") {
         return Promise.resolve(
@@ -276,12 +271,7 @@ describe("agent rename command function", () => {
           ]),
         );
       }
-      return Promise.reject(
-        hostRpcError(
-          "RPC_ERROR",
-          "TARGET_NOT_LOCAL: epic.renameTuiAgent refused terminal agent 'tui_1' - it is bound to host 'host_other'.",
-        ),
-      );
+      return Promise.reject(hostRpcError("RPC_ERROR", "rename refused"));
     });
 
     const error = await command({
@@ -291,8 +281,8 @@ describe("agent rename command function", () => {
 
     expect(error).toBeInstanceOf(CliError);
     if (!(error instanceof CliError)) throw new Error("unreachable");
-    expect(error.code).toBe(CLI_ERROR_CODES.AGENT_NOT_LOCAL);
-    expect(error.message).toContain("tui_1");
+    expect(error.code).not.toBe(CLI_ERROR_CODES.AGENT_NOT_LOCAL);
+    expect(error.message).toContain("rename refused");
   });
 
   it("fails with E_AGENT_RECORD_NOT_FOUND when the epic lists no such agent", async () => {

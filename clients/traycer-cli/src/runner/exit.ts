@@ -287,8 +287,8 @@ async function closeNetworkClients(): Promise<void> {
   // work KEEP RUNNING by design (see `markProcessFatal`): a runner command
   // reaches this step only after its body settled (`finishAfterProcessFatal`
   // defers the whole exit to the runner while one is in flight), but the
-  // paths that run OUTSIDE the runner - `monitor`, the relocation parent
-  // waiting on its child, `maintenance-lease` - take the fatal handler's own
+  // paths that run OUTSIDE the runner - the relocation parent waiting on its
+  // child, `maintenance-lease` - take the fatal handler's own
   // `finishAndExit(1)` at once and are still fetching through this very
   // dispatcher, because there is only one. And once this step has been
   // skipped it stays skipped (below), so a runner command that settles after

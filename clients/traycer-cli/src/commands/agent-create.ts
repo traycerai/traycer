@@ -2,10 +2,7 @@ import path from "node:path";
 import {
   createAgentRequestSchemaV32,
   createAgentResponseSchema,
-  canReceiveA2AMessages,
   type CreateAgentWorkspace,
-  guiHarnessIdSchema,
-  tuiHarnessIdSchema,
 } from "@traycer/protocol/host/agent/shared";
 import { AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION } from "@traycer/protocol/host/registry";
 import {
@@ -30,12 +27,8 @@ import type { CommandFn } from "../runner/runner";
  * `traycer agent create` - mint a child agent (`agent.create`). The new
  * agent's `parentId` is the sender.
  *
- * Surface selection:
- *   - `--surface gui|tui` (+ `--harness`, optional `--model` for gui)
- *     pins the child's surface + harness explicitly.
- *   - `--harness` without `--surface`: the host infers the surface from
- *     the sender and requested harness.
- *   - neither: the child inherits the sender's surface + harness.
+ * `--harness` picks the child's harness; without it the child inherits the
+ * sender's.
  *
  * Profile selection (`--profile`, see `internal/profile-selection.ts`):
  * omission and `ambient` select the destination environment's ambient account; anything
@@ -58,7 +51,6 @@ export function buildAgentCreateCommand(opts: {
   readonly epicId: string | null;
   readonly senderAgentId: string | null;
   readonly name: string | null;
-  readonly surface: string | null;
   readonly harness: string | null;
   readonly model: string | null;
   readonly reasoningEffort: string | null;
@@ -74,14 +66,15 @@ export function buildAgentCreateCommand(opts: {
     const epicId = resolveEpicId(opts.epicId);
     const senderAgentId = resolveSenderAgentId(opts.senderAgentId);
 
-    // Validate the full request locally so a bad --surface / --harness
+    // Validate the full request locally so a bad --harness
     // fails fast with a clear E_INVALID_ARGUMENT (listing the allowed harness
     // values) instead of round-tripping or leaking a raw ZodError stack.
     const request = parseUserInput(createAgentRequestSchemaV32, {
       senderAgentId,
       epicId,
       name: opts.name,
-      surface: opts.surface,
+      // Every agent is a chat; the host takes the surface from the sender.
+      surface: null,
       harnessId: opts.harness,
       model: opts.model,
       // Epic Mode was removed from the product; the protocol still carries the
@@ -100,7 +93,6 @@ export function buildAgentCreateCommand(opts: {
       // The CLI has no routing flag: the agent follows the device's routing.
       routing: null,
     });
-    assertSurfaceHarnessPair(request.surface, request.harnessId);
     const result = await toAgentCliError(
       request.serviceTier === undefined
         ? callAgentHostRpc("agent.create", request)
@@ -121,41 +113,6 @@ export function buildAgentCreateCommand(opts: {
         : `${agentId}\nWarnings:\n${warnings.map((warning) => `- ${warning}`).join("\n")}`;
     return { data: { agentId, warnings }, human, exitCode: 0 };
   };
-}
-
-// The host refuses these requests with an untyped error, which a caller sees
-// (and Sentry records) as an unexpected failure. They are a mistake in the
-// flags, so they fail here with the allowed values instead. The terminal set
-// is the host's own admission rule: a terminal child must be able to receive
-// agent messages, which leaves the other ids in `tuiHarnessIdSchema` (kept for
-// persisted records) unusable here.
-function assertSurfaceHarnessPair(
-  surface: "gui" | "tui" | null,
-  harnessId: string | null,
-): void {
-  if (surface === null) return;
-  const supported: readonly string[] =
-    surface === "gui"
-      ? guiHarnessIdSchema.options
-      : tuiHarnessIdSchema.options.filter((id) =>
-          canReceiveA2AMessages({ surface: "tui", harnessId: id }),
-        );
-  if (harnessId === null) {
-    throw cliError({
-      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-      message: `traycer: --surface ${surface} requires --harness (one of: ${supported.join(", ")}).`,
-      details: null,
-      exitCode: 1,
-    });
-  }
-  if (!supported.includes(harnessId)) {
-    throw cliError({
-      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-      message: `traycer: harness '${harnessId}' does not support the ${surface} surface (one of: ${supported.join(", ")}).`,
-      details: null,
-      exitCode: 1,
-    });
-  }
 }
 
 export function parseAgentCreateWorkspace(input: {

@@ -6,7 +6,7 @@ import { readCredentials } from "../store/credentials";
 /**
  * The CLI's host-auth boundary.
  *
- * The CLI talks to the host (unary `/rpc` and the `/stream` inbox monitor)
+ * The CLI talks to the host (unary `/rpc` and `/stream`)
  * with a bearer it reads from `~/.traycer/cli/credentials` - the single,
  * durable source seeded by `traycer login` (the Desktop runs
  * `traycer login --token` after sign-in). The credentials file is the sole
