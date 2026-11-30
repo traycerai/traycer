@@ -283,22 +283,43 @@ function persistedBlockIdsForChat(
 function adoptRetiredInterviewDrafts(): void {
   const prefix = retiredInterviewDraftKeyPrefix();
   for (const key of storageKeys()) {
-    if (!key.startsWith(prefix)) continue;
-    const suffix = key.slice(prefix.length);
-    const separatorIndex = suffix.indexOf(":");
-    const chatId =
-      separatorIndex <= 0 ? null : safeDecode(suffix.slice(0, separatorIndex));
-    const blockId =
-      separatorIndex <= 0 ? null : safeDecode(suffix.slice(separatorIndex + 1));
-    const epicId = retiredRowTask(window.localStorage.getItem(key));
-    if (chatId !== null && blockId !== null && epicId !== null) {
-      const raw = window.localStorage.getItem(key);
+    if (key.startsWith(prefix)) adoptRetiredInterviewDraft(key, prefix);
+  }
+}
+
+/**
+ * One retired row, on the rule at `adoptLegacyComposerDrafts`: its key is
+ * removed once the row has landed under its task or is deliberately dropped.
+ * A write storage refuses leaves the retired key for the next load, and the
+ * load goes on to the other rows and to the saved ones. The row is read once,
+ * so its task and its answers come from the same value.
+ */
+function adoptRetiredInterviewDraft(key: string, prefix: string): void {
+  const suffix = key.slice(prefix.length);
+  const separatorIndex = suffix.indexOf(":");
+  const chatId =
+    separatorIndex <= 0 ? null : safeDecode(suffix.slice(0, separatorIndex));
+  const blockId =
+    separatorIndex <= 0 ? null : safeDecode(suffix.slice(separatorIndex + 1));
+  try {
+    const raw = window.localStorage.getItem(key);
+    const epicId = retiredRowTask(raw);
+    if (
+      raw !== null &&
+      chatId !== null &&
+      blockId !== null &&
+      epicId !== null
+    ) {
       const target = interviewDraftKey(epicId, chatId, blockId);
-      if (raw !== null && window.localStorage.getItem(target) === null) {
+      if (window.localStorage.getItem(target) === null) {
         window.localStorage.setItem(target, withoutTask(raw));
       }
     }
     window.localStorage.removeItem(key);
+  } catch (error) {
+    appLogger.warn("[interview-draft] retired draft move failed", {
+      error: describeLogError(error),
+    });
   }
 }
 
@@ -718,8 +739,14 @@ function dropInterviewLocalMirror(draftId: string): void {
 export function findInterviewByDraftId(
   draftId: string,
 ): FoundInterviewDraft | null {
-  for (const found of storedInterviewDrafts()) {
-    if (found.draft.draftId === draftId) return found;
+  const draftsByAddress = useInterviewDraftStore.getState().draftsByAddress;
+  for (const [addressKey, chatDrafts] of Object.entries(draftsByAddress)) {
+    if (chatDrafts === undefined) continue;
+    for (const [blockId, draft] of Object.entries(chatDrafts)) {
+      if (draft === undefined || draft.draftId !== draftId) continue;
+      const address = chatDraftAddressFromKey(addressKey);
+      if (address !== null) return { address, blockId, draft };
+    }
   }
   return null;
 }

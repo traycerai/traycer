@@ -120,47 +120,113 @@ export function readWindowCanvasAnnotations(): CanvasAnnotationsByDraft {
 }
 
 /**
- * Moves this window's canvas annotations off the retired record keyed by chat
- * id alone, entry by entry, and removes it. Each entry goes to the one saved
- * draft of its chat (`addressesByChatId`, read from the moved drafts), unless
- * this window already holds annotations for that draft: those stay. An entry
- * whose chat has no saved draft - its draft named no task and was deleted - or
- * has more than one, is deleted with the record.
+ * Moves one window's retired annotation record (keyed by chat id alone) onto
+ * its record keyed by task and chat, entry by entry, then removes it. Each
+ * entry goes to the address `movedByChatId` gives its chat, unless the window
+ * already holds annotations for that draft: those stay. An entry whose chat
+ * has no address - its draft was dropped - is deleted with the record. Throws
+ * when storage refuses, and the retired record stays.
  */
-export function adoptRetiredWindowCanvasAnnotations(
-  addressesByChatId: ReadonlyMap<string, ReadonlyArray<ChatDraftAddress>>,
+function moveRetiredCanvasAnnotations(
+  storage: Storage,
+  retiredKey: string,
+  key: string,
+  movedByChatId: ReadonlyMap<string, ChatDraftAddress>,
 ): void {
+  const retired = storage.getItem(retiredKey);
+  if (retired === null) return;
+  const moved: CanvasAnnotationsByDraft = {};
+  for (const [draftKey, records] of Object.entries(
+    parseCanvasAnnotations(storage.getItem(key)),
+  )) {
+    if (records !== undefined && records.length > 0) moved[draftKey] = records;
+  }
+  let changed = false;
+  for (const [chatId, records] of Object.entries(
+    parseCanvasAnnotations(retired),
+  )) {
+    if (records === undefined || records.length === 0) continue;
+    const address = movedByChatId.get(chatId);
+    if (address === undefined) continue;
+    const draftKey = chatDraftKey(address);
+    if (moved[draftKey] !== undefined) continue;
+    moved[draftKey] = records;
+    changed = true;
+  }
+  if (changed) storage.setItem(key, JSON.stringify(moved));
+  storage.removeItem(retiredKey);
+}
+
+/**
+ * The move of the retired chat drafts carries every window's retired canvas
+ * annotations it can read with it, by where each draft went (`movedByChatId`:
+ * moved, or found already moved; a dropped draft has no address, so its
+ * annotations are deleted). Desktop windows keep theirs in `local`, one record
+ * per window id, so this one pass places them all. A web tab keeps its own in
+ * session storage, out of other tabs' reach; this tab's moves here too.
+ * Returns false when storage refused any record: each refused one stays, and
+ * the caller keeps the retired drafts for the next load.
+ */
+export function adoptRetiredCanvasAnnotationsForMove(
+  local: Storage,
+  movedByChatId: ReadonlyMap<string, ChatDraftAddress>,
+): boolean {
+  let complete = true;
+  const retiredPrefix = retiredComposerCanvasAnnotationsKeyPrefix();
+  try {
+    const retiredKeys: string[] = [];
+    for (let index = 0; index < local.length; index += 1) {
+      const key = local.key(index);
+      if (key !== null && key.startsWith(retiredPrefix)) retiredKeys.push(key);
+    }
+    for (const retiredKey of retiredKeys) {
+      try {
+        moveRetiredCanvasAnnotations(
+          local,
+          retiredKey,
+          `${composerCanvasAnnotationsKeyPrefix()}${retiredKey.slice(retiredPrefix.length)}`,
+          movedByChatId,
+        );
+      } catch {
+        complete = false;
+      }
+    }
+  } catch {
+    complete = false;
+  }
+  const target = windowStorage();
+  if (target !== null && target.storage !== local) {
+    try {
+      moveRetiredCanvasAnnotations(
+        target.storage,
+        target.retiredKey,
+        target.key,
+        movedByChatId,
+      );
+    } catch {
+      complete = false;
+    }
+  }
+  return complete;
+}
+
+/**
+ * Deletes this window's retired annotation record once no retired chat drafts
+ * are left to place it by. A desktop window's record moved with the drafts; a
+ * web tab's lives in its own session storage, out of reach of the tab that
+ * moved them, so a web tab that loads afterwards can still hold one. An entry
+ * would attach only to the draft it was made for, and the record names no
+ * draft, only a chat id that another task can share, so none is placed. The
+ * cost: a web tab that reloads after another tab moved the drafts loses its
+ * unsent canvas annotations.
+ */
+export function dropRetiredWindowCanvasAnnotations(): void {
   const target = windowStorage();
   if (target === null) return;
   try {
-    const retired = target.storage.getItem(target.retiredKey);
-    if (retired === null) return;
-    const moved: CanvasAnnotationsByDraft = {};
-    for (const [key, records] of Object.entries(
-      parseCanvasAnnotations(target.storage.getItem(target.key)),
-    )) {
-      if (records !== undefined && records.length > 0) moved[key] = records;
-    }
-    let changed = false;
-    for (const [chatId, records] of Object.entries(
-      parseCanvasAnnotations(retired),
-    )) {
-      if (records === undefined || records.length === 0) continue;
-      const addresses = addressesByChatId.get(chatId);
-      const address =
-        addresses !== undefined && addresses.length === 1
-          ? addresses[0]
-          : undefined;
-      if (address === undefined) continue;
-      const key = chatDraftKey(address);
-      if (moved[key] !== undefined) continue;
-      moved[key] = records;
-      changed = true;
-    }
-    if (changed) target.storage.setItem(target.key, JSON.stringify(moved));
     target.storage.removeItem(target.retiredKey);
   } catch {
-    // Storage blocked or full: the retired record stays for the next read.
+    // Storage blocked: the record stays, and the next read deletes it.
   }
 }
 

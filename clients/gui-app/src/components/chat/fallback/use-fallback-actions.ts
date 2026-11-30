@@ -301,17 +301,17 @@ export function useFallbackChooseTarget(
   });
 }
 
-/**
- * Hands a refused manual rung to the failed-turn cards' shared refusal record
- * (`failed-turn-actions.ts`), answering whether a card still on screen took
- * it. `false` means none is left, and the announcer speaks it instead.
- */
 /** The chat a manual rung acts on, in its task. */
 interface FallbackChat {
   readonly epicId: string;
   readonly chatId: string;
 }
 
+/**
+ * Hands a refused manual rung to the failed-turn cards' shared refusal record
+ * (`failed-turn-actions.ts`), answering whether a card still on screen took
+ * it. `false` means none is left, and the announcer speaks it instead.
+ */
 export type ManualRungRefusalRecorder = (
   response: ResponseOfMethod<HostRpcRegistry, "chat.fallback.runManualRung">,
   variables: RequestOfMethod<HostRpcRegistry, "chat.fallback.runManualRung">,

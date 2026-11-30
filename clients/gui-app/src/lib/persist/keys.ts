@@ -27,8 +27,9 @@ export const scopedPersistKey = (name: string, ...segments: string[]): string =>
   [persistKey(name), ...segments].join(":");
 
 // A window's canvas annotations, keyed inside by task and chat. The record
-// before that, keyed by chat id alone, is the retired prefix below: the draft
-// migration moves a window's entries off it once and removes it.
+// before that, keyed by chat id alone, is the retired prefix below: the move
+// of the retired chat drafts carries every window's entries it can read off
+// it, and removes it.
 export const composerCanvasAnnotationsKeyPrefix = (): string =>
   `${persistKey("composer-canvas-annotations-by-task")}:`;
 

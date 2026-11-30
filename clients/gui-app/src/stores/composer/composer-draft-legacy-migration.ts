@@ -1,14 +1,17 @@
 import type { StateStorage } from "zustand/middleware";
 import {
-  chatDraftAddressFromKey,
   chatDraftKey,
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { CURRENT_PERSIST_VERSION, persistKey, STORE_KEYS } from "@/lib/persist";
-import { adoptRetiredWindowCanvasAnnotations } from "./composer-canvas-persistence";
+import {
+  adoptRetiredCanvasAnnotationsForMove,
+  dropRetiredWindowCanvasAnnotations,
+} from "./composer-canvas-persistence";
 
-type AddressesByChatId = ReadonlyMap<string, ReadonlyArray<ChatDraftAddress>>;
+/** What the read found: no retired record, a completed move, or a refusal. */
+type RetiredComposerAdoption = "none" | "moved" | "failed";
 
 /**
  * Moves this device's chat drafts off the retired record keyed by chat id
@@ -27,32 +30,37 @@ type AddressesByChatId = ReadonlyMap<string, ReadonlyArray<ChatDraftAddress>>;
  * Moving the same retired rows again changes nothing, so a second run, or two
  * windows loading at the same moment, write the same record.
  *
- * Returns where each retired row's draft is, by chat id: its address when it
- * moved, now or on an earlier read that stopped before removing the retired
- * record; nothing when it was dropped. `null` when there was no retired
- * record, or storage refused and the retired record stays for the next read.
+ * Every window's retired canvas annotations it can read move in the same
+ * pass, by where each draft went (`adoptRetiredCanvasAnnotationsForMove`),
+ * before the retired drafts are removed.
+ *
+ * A retired record is removed only once every row it carried has landed or
+ * been deliberately dropped. A write storage refuses leaves the retired drafts
+ * and the retired annotations it did not move for the next load, and never
+ * stops the rest of the load. The retired interview drafts follow the same
+ * rule.
  *
  * A new key rather than a version bump of the old one, because an older build
  * reads and writes only the retired key: it starts with no chat drafts and
  * never overwrites these.
  */
-export function adoptLegacyComposerDrafts(
-  storage: Storage,
-): AddressesByChatId | null {
+function adoptLegacyComposerDrafts(storage: Storage): RetiredComposerAdoption {
   try {
     const retiredName = persistKey(STORE_KEYS.composerDraft);
     const retired = storage.getItem(retiredName);
-    if (retired === null) return null;
+    if (retired === null) return "none";
     const name = persistKey(STORE_KEYS.composerDraftByTask);
     const merge = withRetiredComposerDrafts(storage.getItem(name), retired);
     if (merge.record !== null) storage.setItem(name, merge.record);
+    if (!adoptRetiredCanvasAnnotationsForMove(storage, merge.moved)) {
+      return "failed";
+    }
     // A record that does not parse is removed unread: it could not have
     // hydrated either.
     storage.removeItem(retiredName);
-    return merge.moved;
+    return "moved";
   } catch {
-    // Storage blocked or full: the retired record stays for the next read.
-    return null;
+    return "failed";
   }
 }
 
@@ -89,17 +97,19 @@ function parseSavedComposerRecord(
 /**
  * The saved record with every placeable retired row added where no row is
  * saved at its task and chat (`record`, `null` when that adds nothing), and
- * the address of each retired row whose draft is now there. A saved record
- * that does not parse could not hydrate, so the retired rows replace it.
+ * the address of each retired row whose draft is now there, by chat id: moved
+ * now, or found already moved by an earlier read that stopped before removing
+ * the retired record. A dropped row has no address. A saved record that does
+ * not parse could not hydrate, so the retired rows replace it.
  */
 function withRetiredComposerDrafts(
   savedRaw: string | null,
   retiredRaw: string,
 ): {
   readonly record: string | null;
-  readonly moved: AddressesByChatId;
+  readonly moved: ReadonlyMap<string, ChatDraftAddress>;
 } {
-  const moved = new Map<string, ReadonlyArray<ChatDraftAddress>>();
+  const moved = new Map<string, ChatDraftAddress>();
   const retired = parseSavedComposerRecord(retiredRaw);
   if (retired === null) return { record: null, moved };
   const saved = parseSavedComposerRecord(savedRaw);
@@ -111,7 +121,7 @@ function withRetiredComposerDrafts(
   for (const [chatId, row] of Object.entries(retired.drafts)) {
     const placed = placeRetiredRow(drafts, chatId, row);
     if (placed === null) continue;
-    moved.set(chatId, [placed.address]);
+    moved.set(chatId, placed.address);
     if (placed.written) changed = true;
   }
   for (const [draftId, fence] of Object.entries(
@@ -134,8 +144,9 @@ function withRetiredComposerDrafts(
 /**
  * Where one retired row's draft is once placed in `drafts`: written at its
  * task and chat when no row is saved there, or found there already when the
- * saved row has its draft id - the same row, moved by an earlier read that
- * never removed the retired record (a crash, or a second window mid-move).
+ * saved row has its draft id, a non-empty one - the same row, moved by an
+ * earlier read that never removed the retired record (a crash, or a second
+ * window mid-move). Two rows without an id are not the same draft.
  * `null` when the row names no task, or a different draft holds its address:
  * that draft stays and this row is dropped.
  */
@@ -156,30 +167,13 @@ function placeRetiredRow(
     );
     return { address, written: true };
   }
-  return isRecord(savedRow) && savedRow.draftId === row.draftId
+  const { draftId } = row;
+  return isRecord(savedRow) &&
+    typeof draftId === "string" &&
+    draftId.length > 0 &&
+    savedRow.draftId === draftId
     ? { address, written: false }
     : null;
-}
-
-/** Every saved draft's address, by its chat id, from the saved record. */
-function savedDraftAddressesByChatId(raw: string | null): AddressesByChatId {
-  const byChatId = new Map<string, ChatDraftAddress[]>();
-  if (raw === null) return byChatId;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed) || !isRecord(parsed.state)) return byChatId;
-    if (!isRecord(parsed.state.drafts)) return byChatId;
-    for (const key of Object.keys(parsed.state.drafts)) {
-      const address = chatDraftAddressFromKey(key);
-      if (address === null) continue;
-      const addresses = byChatId.get(address.chatId) ?? [];
-      addresses.push(address);
-      byChatId.set(address.chatId, addresses);
-    }
-  } catch {
-    // An unreadable record places nothing.
-  }
-  return byChatId;
 }
 
 /**
@@ -187,19 +181,17 @@ function savedDraftAddressesByChatId(raw: string | null): AddressesByChatId {
  * records in front of every read, so a rehydrate meets the same rule as the
  * first launch.
  *
- * This window's canvas annotations follow the retired row of their chat
- * while the retired record is there to read. A window that loads after
- * another one removed it places each entry by the saved drafts instead.
+ * With no retired drafts left, retired canvas annotations this window still
+ * holds have no draft to follow and are deleted
+ * (`dropRetiredWindowCanvasAnnotations`).
  */
 export function composerDraftStorage(local: Storage): StateStorage {
   return {
     getItem: (name) => {
-      const moved = adoptLegacyComposerDrafts(local);
-      const raw = local.getItem(name);
-      adoptRetiredWindowCanvasAnnotations(
-        moved ?? savedDraftAddressesByChatId(raw),
-      );
-      return raw;
+      if (adoptLegacyComposerDrafts(local) === "none") {
+        dropRetiredWindowCanvasAnnotations();
+      }
+      return local.getItem(name);
     },
     setItem: (name, value) => {
       local.setItem(name, value);
