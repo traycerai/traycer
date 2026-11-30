@@ -19,6 +19,7 @@ import { TestRouterProvider } from "../../../__tests__/with-test-router";
 import { NotificationEmissionController } from "@/components/layout/bridges/notification-emission-controller";
 import { createPhoneNotificationRig } from "@/components/layout/__tests__/phone-notification-test-rig";
 import { NotificationsBell } from "@/components/notifications/notifications-bell";
+import { MobileNotificationsButton } from "@/components/notifications/mobile-notifications-button";
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAppIconBadge } from "@/hooks/notifications/use-app-icon-badge";
@@ -483,7 +484,7 @@ describe("useAppIconBadge", () => {
     },
   );
 
-  it("publishes phone Push mute changes to the drawer app-icon count", async () => {
+  it("clears the phone header, drawer, and app-icon marks when Push mutes a kind", async () => {
     const counts: number[] = [];
     const phone = createPhoneNotificationRig({
       userId: SIGNED_IN_PROFILE.userId,
@@ -508,14 +509,14 @@ describe("useAppIconBadge", () => {
             <TestRouterProvider>
               <NotificationEmissionController />
               <Publisher />
-              <NotificationsBell />
+              <MobileNotificationsButton />
               <MobileNavDrawer />
             </TestRouterProvider>
           </TooltipProvider>
         </RunnerHostProvider>
       </QueryClientProvider>,
     );
-    await screen.findByTestId("notifications-bell");
+    await screen.findByTestId("mobile-notifications-button");
     await waitFor(() => {
       expect(usePushCountedSeveritiesStore.getState()).toMatchObject({
         userId: SIGNED_IN_PROFILE.userId,
@@ -525,6 +526,7 @@ describe("useAppIconBadge", () => {
 
     act(() => applyFailureFeed());
     expect(renderedInteger("mobile-nav-notifications-attention-count")).toBe(1);
+    expect(renderedInteger("mobile-notifications-attention-count")).toBe(1);
     await expectPublished(counts, 1);
 
     act(() => {
@@ -538,6 +540,11 @@ describe("useAppIconBadge", () => {
       });
     });
     expectNoRowNumber();
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("mobile-notifications-attention-count"),
+      ).toBeNull();
+    });
     expect(
       useHostNotificationsStore.getState().byId["failure-for-badge"]?.readAt,
     ).toBeNull();

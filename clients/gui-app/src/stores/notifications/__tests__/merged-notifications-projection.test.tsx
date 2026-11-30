@@ -1271,9 +1271,10 @@ describe("cloud feed projection authority", () => {
   it("subtracts only switched-off joined copy rows from the cloud summary", () => {
     const failure = cloudFailure("joined-failure", 30, null);
     const done = cloudDone("joined-done", 20, null);
+    const patchedDone = cloudDone("joined-done-b", 10, null);
     useCloudNotificationsStore.getState().applySnapshot({
-      rows: [failure, done],
-      summary: { totalCount: 2, unreadCount: 2, attentionCount: 1 },
+      rows: [failure, done, patchedDone],
+      summary: { totalCount: 3, unreadCount: 3, attentionCount: 1 },
       version: 7,
     });
     cloudLaneReconnects();
@@ -1288,9 +1289,7 @@ describe("cloud feed projection authority", () => {
       useHostNotificationsStore.getState().setOriginReport("host-b", 7);
       useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
         rows: [],
-        patches: [
-          { entryId: "joined-failure", readAt: null, resolvedAt: null },
-        ],
+        patches: [{ entryId: "joined-done-b", readAt: 40, resolvedAt: null }],
         hiddenIds: [],
         copyVersion: 7,
       });
@@ -1300,6 +1299,9 @@ describe("cloud feed projection authority", () => {
     });
 
     const { result } = renderCenter();
+    const { result: patchedDoneRow } = renderHook(() =>
+      useMergedNotificationRow(cloudNotificationFeedId("joined-done-b")),
+    );
 
     expect(result.current.ids).toContain(
       cloudNotificationFeedId("joined-failure"),
@@ -1307,6 +1309,10 @@ describe("cloud feed projection authority", () => {
     expect(result.current.ids).not.toContain(
       cloudNotificationFeedId("joined-done"),
     );
+    expect(result.current.ids).toContain(
+      cloudNotificationFeedId("joined-done-b"),
+    );
+    expect(patchedDoneRow.current?.readAt).toBe(40);
     expect(result.current.bell).toEqual({ kind: "clear" });
 
     act(() => {
