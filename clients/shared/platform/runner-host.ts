@@ -1,3 +1,4 @@
+import { type SandboxSetupBuildCalls } from "./sandbox-setup-builds";
 import type { HostOwnershipResult } from "../host-client/host-ownership";
 import type { EnvironmentTransport } from "../environment/environment-cloud";
 import type { AutoPolicySaveResult } from "../host-client/auto-policy-save";
@@ -249,7 +250,7 @@ export interface IDeviceDictationHost {
  * passed explicitly into `<TraycerApp />`. Shared code does not resolve or
  * register it through module-level globals.
  */
-export interface IRunnerHost {
+export interface IRunnerHost extends SandboxSetupBuildCalls {
   /**
    * Durable renderer-crash sink. Desktop forwards directly to its main-process
    * file logger so a dying renderer cannot lose the boundary's component stack.

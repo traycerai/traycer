@@ -31,7 +31,10 @@ import { AutonomousResumeSegment } from "@/components/chat/segments/autonomous-r
  * not a button at all, so it must not register as a drag source either.
  */
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => null,
   useStreamMethodSupport: () => "supported",
   useStreamMethodSchemaVersion: () => null,

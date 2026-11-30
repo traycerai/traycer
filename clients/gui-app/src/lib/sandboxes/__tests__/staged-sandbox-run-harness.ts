@@ -9,6 +9,7 @@ import { QueryClient } from "@tanstack/react-query";
 import type {
   SandboxCatalogueReadinessRequest,
   SandboxCreateRequest,
+  SandboxLifecycleVerb,
   SandboxSummary,
   SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
@@ -16,6 +17,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import type {
   SandboxCatalogueFetchResult,
   SandboxCreateFetchResult,
+  SandboxLifecycleVerbFetchResult,
   SandboxListFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
@@ -27,6 +29,8 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
 export const NEW_HOST_ID = "host-new";
+/** The window's composer key the run reads at its handoff. */
+export const WINDOW_SURFACE_KEY = "composer:window-test";
 export const SANDBOX_ID = "sbx_new";
 
 export const SHAPE = {
@@ -74,6 +78,8 @@ export interface Script {
   readonly lists: SandboxListFetchResult[];
   /** One directory answer per `findById`; the last repeats. */
   readonly entries: Array<HostDirectoryEntry | null>;
+  /** One answer per lifecycle verb; the last repeats. */
+  readonly verbs: SandboxLifecycleVerbFetchResult[];
 }
 
 export const created: SandboxCreateFetchResult = {
@@ -95,14 +101,19 @@ export function scriptFor(overrides: Partial<Script>): Script {
     teamEnvironment: { kind: "ok", environmentId: "env-acme" },
     lists: [listOf(row({ state: "awake", guestConfigured: true }))],
     entries: [DIALABLE],
+    verbs: [{ kind: "ok", settled: true, state: "stopped" }],
     ...overrides,
   };
 }
 
-/** The real `AuthService`, its three sandbox reads answered by the script. */
+/** The real `AuthService`, its sandbox reads and lifecycle verbs answered by the script. */
 export class ScriptedAuth extends AuthService {
   readonly requests: SandboxCreateRequest[] = [];
   readonly environmentReads: string[] = [];
+  readonly verbs: Array<{
+    readonly sandboxId: string;
+    readonly verb: SandboxLifecycleVerb;
+  }> = [];
   listReads = 0;
   private readonly answers: Script;
 
@@ -129,6 +140,16 @@ export class ScriptedAuth extends AuthService {
   ): Promise<TeamEnvironmentFetchResult> {
     this.environmentReads.push(teamId);
     return Promise.resolve(this.answers.teamEnvironment);
+  }
+
+  override runSandboxVerb(
+    sandboxId: string,
+    verb: SandboxLifecycleVerb,
+  ): Promise<SandboxLifecycleVerbFetchResult> {
+    const { verbs } = this.answers;
+    const answer = verbs[Math.min(this.verbs.length, verbs.length - 1)];
+    this.verbs.push({ sandboxId, verb });
+    return Promise.resolve(answer);
   }
 
   override listSandboxes(): Promise<SandboxListFetchResult> {
@@ -176,6 +197,7 @@ export interface RunHarness {
   readonly wake: Mock<
     (hostId: string, gesture: SandboxVerbGesture) => Promise<boolean>
   >;
+  readonly refreshFleet: Mock<() => void>;
   readonly deps: StagedSandboxRunDeps;
   readonly clock: { now: number; sleeps: number };
 }
@@ -200,9 +222,11 @@ export function harness(
   const wake = vi.fn<
     (hostId: string, gesture: SandboxVerbGesture) => Promise<boolean>
   >(() => Promise.resolve(wakeResult));
+  const refreshFleet = vi.fn<() => void>();
   const deps: StagedSandboxRunDeps = {
     auth,
     directory,
+    refreshFleet,
     queryClient: new QueryClient({
       defaultOptions: { queries: { retry: false } },
     }),
@@ -210,6 +234,7 @@ export function harness(
     wake,
     // An older host has no environment.status: the baseline fixtures keep their old reading.
     readSettings: () => Promise.resolve("unsupported"),
+    windowSurfaceKey: () => WINDOW_SURFACE_KEY,
     now: () => clock.now,
     sleep: (ms) => {
       clock.now += ms;
@@ -217,5 +242,5 @@ export function harness(
       return Promise.resolve();
     },
   };
-  return { auth, directory, wake, deps, clock };
+  return { auth, directory, wake, refreshFleet, deps, clock };
 }

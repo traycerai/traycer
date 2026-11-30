@@ -1,3 +1,7 @@
+import {
+  createSandboxSetupBuildCalls,
+  type SandboxSetupBuildCalls,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { readSandboxCostsForAccount } from "../sandbox-cost-list";
 import { fetchEnvironmentTransport } from "../../environment/environment-cloud";
 import {
@@ -785,6 +789,53 @@ export class MockRunnerHost implements IRunnerHost {
   }
 
   // The sandbox control plane: same no-CORS-boundary parity as above.
+  private sandboxSetupBuildCalls(): SandboxSetupBuildCalls {
+    return createSandboxSetupBuildCalls(
+      this.serverBaseUrl,
+      async () => null,
+      fetchEnvironmentTransport,
+    );
+  }
+
+  listSandboxSetupBuilds: SandboxSetupBuildCalls["listSandboxSetupBuilds"] = (
+    bearer,
+    environmentId,
+  ) =>
+    this.sandboxSetupBuildCalls().listSandboxSetupBuilds(bearer, environmentId);
+
+  readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"] =
+    (bearer, environmentId, buildId, before) =>
+      this.sandboxSetupBuildCalls().readSandboxSetupBuildLog(
+        bearer,
+        environmentId,
+        buildId,
+        before,
+      );
+
+  rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"] = (
+    bearer,
+    environmentId,
+    approval,
+  ) =>
+    this.sandboxSetupBuildCalls().rebuildSandboxSetup(
+      bearer,
+      environmentId,
+      approval,
+    );
+
+  useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"] = (
+    bearer,
+    environmentId,
+    buildId,
+    turnOnCount,
+  ) =>
+    this.sandboxSetupBuildCalls().useSandboxSetupBuild(
+      bearer,
+      environmentId,
+      buildId,
+      turnOnCount,
+    );
+
   listSandboxes(bearerToken: string): Promise<SandboxListFetchResult> {
     return listSandboxesViaHttp(this.serverBaseUrl, bearerToken, null);
   }
