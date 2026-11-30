@@ -213,6 +213,57 @@ function printArmProof(message: string): void {
   if (fields.size === armProofDurations.length + armProofFlags.length)
     console.log(`CLI arm proof: ${JSON.stringify(Object.fromEntries(fields))}`);
 }
+
+function recoveryStartFailureClass(value: unknown): string {
+  if (typeof value !== "string") return "unavailable";
+  if (value === WINDOWS_RESTORE_UNCONFIRMED) return "recovery-edge-unconfirmed";
+  if (value === "host-start supervisor did not acknowledge its spawn")
+    return "spawn-ack-timeout";
+  if (value.startsWith("schtasks /Run failed for "))
+    return "scheduler-demand-failed";
+  if (
+    value.startsWith("schtasks /Run for ") &&
+    value.includes("accepted the request but no host spawn evidence appeared")
+  ) {
+    return "scheduler-demand-without-spawn";
+  }
+  return "unclassified";
+}
+
+function printRecoveryStartProof(lines: readonly string[]): void {
+  let swapAt = NaN;
+  let startFailure: string | null = null;
+  let swapToFailureMs: number | null = null;
+  let initialSupervisorInvoked = false;
+  let secondSupervisorInvoked = false;
+  for (const line of lines) {
+    try {
+      const entry = JSON.parse(line);
+      if (entry.message === "Host supervisor command invoked") {
+        secondSupervisorInvoked ||= initialSupervisorInvoked;
+        initialSupervisorInvoked = true;
+      } else if (entry.message === "Finalize-upgrade swap attempted") {
+        swapAt = Date.parse(entry.timestamp);
+      } else if (entry.message === "Finalize-upgrade service start failed") {
+        startFailure = recoveryStartFailureClass(entry.fields?.errorMessage);
+        const elapsed = Date.parse(entry.timestamp) - swapAt;
+        swapToFailureMs =
+          Number.isSafeInteger(elapsed) && elapsed >= 0 ? elapsed : null;
+      }
+    } catch {
+      // A partial log line carries no proof.
+    }
+  }
+  console.error(
+    `Fixture recovery start proof: ${JSON.stringify({
+      startFailure,
+      initialSupervisorInvoked,
+      secondSupervisorInvoked,
+      swapToFailureMs,
+    })}`,
+  );
+}
+
 const sha256 = (path: string): string =>
   createHash("sha256").update(readFileSync(path)).digest("hex");
 
@@ -776,10 +827,12 @@ export const proofRun = run()
       const cliLog = cliLogPath("dev");
       console.error(`Fixture CLI log: ${cliLog}`);
       if (existsSync(cliLog)) {
-        for (const line of readFileSync(cliLog, "utf8")
+        const lines = readFileSync(cliLog, "utf8")
           .trim()
           .split(/\r?\n/u)
-          .slice(-50)) {
+          .slice(-50);
+        printRecoveryStartProof(lines);
+        for (const line of lines) {
           try {
             const entry = JSON.parse(line);
             if (typeof entry.message === "string")
