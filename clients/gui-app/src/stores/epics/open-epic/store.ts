@@ -2695,12 +2695,18 @@ export function createOpenEpicStore(
     let sending = false;
     let authorityAdvancedWhileSending = false;
 
-    function isCurrent(): boolean {
+    function ownsPlacement(): boolean {
       return (
         sessionEndedReason === null &&
         getBodyWriteBinding() === binding &&
         bodyDocs.isResidentDoc(artifactId, liveDoc) &&
         incomingBodyCarries.get(artifactId) === pending
+      );
+    }
+
+    function isCurrent(): boolean {
+      return (
+        retryBodyCarryByArtifact.get(artifactId) === retry && ownsPlacement()
       );
     }
 
@@ -2839,7 +2845,7 @@ export function createOpenEpicStore(
 
     return (installedDoc) => {
       liveDoc = installedDoc;
-      if (!isCurrent()) return;
+      if (!ownsPlacement()) return;
       rememberPlacement(firstPlacement);
       retryBodyCarryByArtifact.set(artifactId, retry);
       retry(false);
