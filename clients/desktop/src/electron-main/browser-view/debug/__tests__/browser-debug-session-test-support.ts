@@ -252,8 +252,6 @@ export class FakeWebContents
 
   stop(): void {}
 
-  focus(): void {}
-
   findInPage(_text: string, _options: BrowserViewFindInPageOptions): number {
     return 0;
   }

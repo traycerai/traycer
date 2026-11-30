@@ -219,8 +219,6 @@ export interface BrowserViewWebContents {
   reload(): void;
   /** Cancels any pending navigation, without touching the committed page. */
   stop(): void;
-  /** Move OS keyboard focus into this guest, so keys reach the page. */
-  focus(): void;
   findInPage(text: string, options: BrowserViewFindInPageOptions): number;
   stopFindInPage(action: "clearSelection"): void;
   getZoomFactor(): number;

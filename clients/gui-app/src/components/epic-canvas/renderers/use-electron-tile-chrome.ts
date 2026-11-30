@@ -44,6 +44,8 @@ interface UseElectronTabChromeArgs {
   readonly canGoForward: boolean;
   readonly zoomPercent: number;
   readonly onAttemptedUrl: (url: string) => void;
+  /** Hand the keyboard to the page, as a click into it does. */
+  readonly focusPage: () => void;
 }
 
 interface ElectronTabChrome {
@@ -76,6 +78,7 @@ export function useElectronTabChrome(
     canGoForward,
     zoomPercent,
     onAttemptedUrl,
+    focusPage,
   } = args;
   const [certificateError, setCertificateError] =
     useState<BrowserViewCertificateErrorChange | null>(null);
@@ -197,7 +200,7 @@ export function useElectronTabChrome(
     );
     // Enter hands the keyboard to the page, as in Chrome: the next key
     // scrolls or types there instead of replacing the address.
-    void control({ kind: "focusPage" }).catch(ignoreError);
+    focusPage();
   };
 
   const stop = (): void => {

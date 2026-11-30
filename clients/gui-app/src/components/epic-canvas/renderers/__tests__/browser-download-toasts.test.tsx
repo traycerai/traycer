@@ -101,6 +101,7 @@ function DownloadToastHook(props: {
     canGoForward: false,
     zoomPercent: 100,
     onAttemptedUrl: () => undefined,
+    focusPage: () => undefined,
   });
   return null;
 }

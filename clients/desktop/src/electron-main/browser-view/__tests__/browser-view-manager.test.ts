@@ -515,12 +515,6 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
     this.stopCalls += 1;
   }
 
-  focusCalls = 0;
-
-  focus(): void {
-    this.focusCalls += 1;
-  }
-
   findInPage(
     text: string,
     options: {
@@ -2417,16 +2411,22 @@ describe("BrowserViewManager native tab lifecycle", () => {
       registrationId: ready.registrationId,
       action: { kind: "openDevTools" },
     });
+    // Main records the hand-off. It does not call webContents.focus(): that
+    // moves nothing on a <webview> guest, and this fake no longer has focus().
     const learned = vi.spyOn(harness.manager.agentFocus, "personHandsFocus");
-    const focused = vi.spyOn(view, "focus");
-    await harness.manager.controlElectronTab("window-1", {
-      ...nativeKey,
-      registrationId: ready.registrationId,
-      action: { kind: "focusPage" },
-    });
-    expect(learned.mock.invocationCallOrder[0]).toBeLessThan(
-      focused.mock.invocationCallOrder[0],
-    );
+    await expect(
+      harness.manager.controlElectronTab("window-1", {
+        ...nativeKey,
+        registrationId: ready.registrationId,
+        action: { kind: "personFocusesPage" },
+      }),
+    ).resolves.toBe(true);
+    expect(learned).toHaveBeenCalledTimes(1);
+    const handed = learned.mock.calls[0]?.[0];
+    if (handed === undefined) {
+      throw new Error("expected personHandsFocus to receive the tab");
+    }
+    expect(handed.webContents).toBe(view);
 
     expect(view.loadUrls).toEqual([
       "about:blank",
@@ -2438,7 +2438,6 @@ describe("BrowserViewManager native tab lifecycle", () => {
     expect(view.goForwardCalls).toBe(1);
     expect(view.zoomFactor).toBe(1);
     expect(view.openDevToolsCalls).toHaveLength(1);
-    expect(view.focusCalls).toBe(1);
 
     await expect(
       harness.manager.controlElectronTab("window-1", {

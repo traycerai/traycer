@@ -440,6 +440,41 @@ function queryTileGuestWrapper(): HTMLElement {
   return wrapper;
 }
 
+function isVoidFunction(value: unknown): value is () => void {
+  return typeof value === "function";
+}
+
+function callCapturedFocusPage(): void {
+  const focusPage = state.chromeInputs.at(-1)?.focusPage;
+  if (!isVoidFunction(focusPage)) {
+    throw new Error("expected the tile to pass focusPage");
+  }
+  focusPage();
+}
+
+/**
+ * jsdom will not focus an unknown `<webview>`. Electron's is focusable, so
+ * the test gives the mounted guest a tabindex before the tile tries to
+ * focus it. Without that, a mistaken focus would leave `activeElement`
+ * unchanged and the assertion would pass.
+ */
+function mountedGuestWebview(): HTMLElement {
+  const webview = queryTileGuestWrapper().querySelector("webview");
+  if (!(webview instanceof HTMLElement)) {
+    throw new Error("expected the mounted guest webview");
+  }
+  webview.tabIndex = 0;
+  return webview;
+}
+
+function focusNotesField(): HTMLInputElement {
+  const notes = document.createElement("input");
+  notes.setAttribute("aria-label", "Notes");
+  document.body.appendChild(notes);
+  notes.focus();
+  return notes;
+}
+
 describe("ElectronTabSurface", () => {
   beforeEach(() => {
     state.hostLabel = "Studio Mac";
@@ -857,6 +892,89 @@ describe("ElectronTabSurface", () => {
       expect(tooltip).not.toContain("host-1");
     },
   );
+
+  it("focuses the mounted guest only after personFocusesPage resolves", async () => {
+    mountGuestForTile();
+    const webview = mountedGuestWebview();
+    let resolveControl: (() => void) | undefined;
+    const control: ElectronTabBinding["control"] = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveControl = resolve;
+        }),
+    );
+    renderTile({
+      ...createBinding(() =>
+        Promise.resolve({ detach: () => Promise.resolve() }),
+      ),
+      control,
+    });
+    const notes = focusNotesField();
+    try {
+      expect(document.activeElement).toBe(notes);
+
+      callCapturedFocusPage();
+
+      expect(control).toHaveBeenCalledExactlyOnceWith({
+        kind: "personFocusesPage",
+      });
+      expect(document.activeElement).toBe(notes);
+
+      const resolve = resolveControl;
+      if (resolve === undefined) {
+        throw new Error("expected the control promise to be pending");
+      }
+      await act(async () => {
+        resolve();
+        await Promise.resolve();
+      });
+      expect(document.activeElement).toBe(webview);
+    } finally {
+      notes.remove();
+    }
+  });
+
+  it("does not focus the guest when personFocusesPage rejects", async () => {
+    mountGuestForTile();
+    const webview = mountedGuestWebview();
+    let rejectControl: ((error: Error) => void) | undefined;
+    const control: ElectronTabBinding["control"] = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectControl = reject;
+        }),
+    );
+    renderTile({
+      ...createBinding(() =>
+        Promise.resolve({ detach: () => Promise.resolve() }),
+      ),
+      control,
+    });
+    const notes = focusNotesField();
+    try {
+      expect(document.activeElement).toBe(notes);
+
+      callCapturedFocusPage();
+
+      expect(control).toHaveBeenCalledExactlyOnceWith({
+        kind: "personFocusesPage",
+      });
+      expect(document.activeElement).toBe(notes);
+
+      const reject = rejectControl;
+      if (reject === undefined) {
+        throw new Error("expected the control promise to be pending");
+      }
+      await act(async () => {
+        reject(new Error("control failed"));
+        await Promise.resolve();
+      });
+      expect(document.activeElement).toBe(notes);
+      expect(document.activeElement).not.toBe(webview);
+    } finally {
+      notes.remove();
+    }
+  });
 });
 
 /**

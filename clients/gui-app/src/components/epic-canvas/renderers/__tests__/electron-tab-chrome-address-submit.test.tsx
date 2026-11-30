@@ -40,6 +40,7 @@ function AddressBarHarness(props: {
   readonly control: (
     action: BrowserViewElectronTabControlAction,
   ) => Promise<void>;
+  readonly focusPage: () => void;
 }): ReactElement {
   const chrome = useElectronTabChrome({
     profile: "primary",
@@ -55,6 +56,7 @@ function AddressBarHarness(props: {
     canGoForward: false,
     zoomPercent: 100,
     onAttemptedUrl: () => undefined,
+    focusPage: props.focusPage,
   });
   return (
     <TooltipProvider>
@@ -89,6 +91,7 @@ describe("address bar submit routes through the real chrome hook", () => {
 
   it("reloads, and does not navigate, when Enter submits the exact current address", async () => {
     const control = vi.fn(() => Promise.resolve());
+    const focusPage = vi.fn();
     const user = userEvent.setup();
     const liveUrl = "https://example.com/dashboard";
     render(
@@ -96,6 +99,7 @@ describe("address bar submit routes through the real chrome hook", () => {
         liveUrl={liveUrl}
         control={control}
         navigationsEnded={0}
+        focusPage={focusPage}
       />,
     );
 
@@ -103,15 +107,17 @@ describe("address bar submit routes through the real chrome hook", () => {
 
     // Same address is a reload, and Enter still hands the keyboard to the page.
     // Reload discards the draft, so the field shows the page address.
-    expect(control.mock.calls).toEqual([
-      [{ kind: "reload" }],
-      [{ kind: "focusPage" }],
-    ]);
+    expect(control.mock.calls).toEqual([[{ kind: "reload" }]]);
+    expect(focusPage).toHaveBeenCalledOnce();
+    expect(control.mock.invocationCallOrder[0]).toBeLessThan(
+      focusPage.mock.invocationCallOrder[0],
+    );
     expect(addressField().value).toBe(liveUrl);
   });
 
   it("reloads when Enter submits a bare host that canonicalizes to the current root URL", async () => {
     const control = vi.fn(() => Promise.resolve());
+    const focusPage = vi.fn();
     const user = userEvent.setup();
     // The live URL is already in its canonical `URL#href` form (trailing
     // slash on an empty path); typing the bare host with no scheme produces
@@ -124,19 +130,22 @@ describe("address bar submit routes through the real chrome hook", () => {
         liveUrl={liveUrl}
         control={control}
         navigationsEnded={0}
+        focusPage={focusPage}
       />,
     );
 
     await submitAddress(user, "example.com");
 
-    expect(control.mock.calls).toEqual([
-      [{ kind: "reload" }],
-      [{ kind: "focusPage" }],
-    ]);
+    expect(control.mock.calls).toEqual([[{ kind: "reload" }]]);
+    expect(focusPage).toHaveBeenCalledOnce();
+    expect(control.mock.invocationCallOrder[0]).toBeLessThan(
+      focusPage.mock.invocationCallOrder[0],
+    );
   });
 
   it("navigates, rather than reloads, when the submitted address differs from the current one only by a trailing slash on a non-root path", async () => {
     const control = vi.fn(() => Promise.resolve());
+    const focusPage = vi.fn();
     const user = userEvent.setup();
     // Canonicalization must not overreach into stripping trailing slashes
     // wholesale: `/dashboard` and `/dashboard/` are different resources, and
@@ -148,6 +157,7 @@ describe("address bar submit routes through the real chrome hook", () => {
         liveUrl={liveUrl}
         control={control}
         navigationsEnded={0}
+        focusPage={focusPage}
       />,
     );
 
@@ -155,12 +165,16 @@ describe("address bar submit routes through the real chrome hook", () => {
 
     expect(control.mock.calls).toEqual([
       [{ kind: "navigate", url: "https://example.com/dashboard/" }],
-      [{ kind: "focusPage" }],
     ]);
+    expect(focusPage).toHaveBeenCalledOnce();
+    expect(control.mock.invocationCallOrder[0]).toBeLessThan(
+      focusPage.mock.invocationCallOrder[0],
+    );
   });
 
   it("navigates, and does not reload, when Enter submits a different address", async () => {
     const control = vi.fn(() => Promise.resolve());
+    const focusPage = vi.fn();
     const user = userEvent.setup();
     const liveUrl = "https://example.com/";
     render(
@@ -168,6 +182,7 @@ describe("address bar submit routes through the real chrome hook", () => {
         liveUrl={liveUrl}
         control={control}
         navigationsEnded={0}
+        focusPage={focusPage}
       />,
     );
 
@@ -175,8 +190,11 @@ describe("address bar submit routes through the real chrome hook", () => {
 
     expect(control.mock.calls).toEqual([
       [{ kind: "navigate", url: "https://other.example/page" }],
-      [{ kind: "focusPage" }],
     ]);
+    expect(focusPage).toHaveBeenCalledOnce();
+    expect(control.mock.invocationCallOrder[0]).toBeLessThan(
+      focusPage.mock.invocationCallOrder[0],
+    );
   });
 });
 
@@ -209,6 +227,7 @@ describe("address field draft", () => {
         liveUrl={PAGE_A}
         control={control}
         navigationsEnded={0}
+        focusPage={() => undefined}
       />,
     );
     const input = addressField();
@@ -231,6 +250,7 @@ describe("address field draft", () => {
           liveUrl={PAGE_A}
           control={control}
           navigationsEnded={0}
+          focusPage={() => undefined}
         />,
       );
       const input = addressField();
@@ -260,6 +280,7 @@ describe("address field draft", () => {
           liveUrl={PAGE_A}
           control={control}
           navigationsEnded={0}
+          focusPage={() => undefined}
         />,
       );
       const input = addressField();
@@ -282,6 +303,7 @@ describe("address field draft", () => {
         liveUrl={PAGE_A}
         control={control}
         navigationsEnded={0}
+        focusPage={() => undefined}
       />,
     );
     submitTypedAddress();
@@ -295,6 +317,7 @@ describe("address field draft", () => {
         liveUrl={PAGE_B}
         control={control}
         navigationsEnded={0}
+        focusPage={() => undefined}
       />,
     );
     expect(addressField().value).toBe(TYPED);
@@ -304,6 +327,7 @@ describe("address field draft", () => {
         liveUrl={PAGE_B}
         control={control}
         navigationsEnded={1}
+        focusPage={() => undefined}
       />,
     );
     expect(addressField().value).toBe(PAGE_B);
@@ -317,6 +341,7 @@ describe("address field draft", () => {
         liveUrl={PAGE_A}
         control={control}
         navigationsEnded={0}
+        focusPage={() => undefined}
       />,
     );
     submitTypedAddress();
@@ -329,6 +354,7 @@ describe("address field draft", () => {
         liveUrl={PAGE_A}
         control={control}
         navigationsEnded={1}
+        focusPage={() => undefined}
       />,
     );
     expect(addressField().value).toBe(PAGE_A);
@@ -348,11 +374,13 @@ describe("address field draft", () => {
 
   it("shows the page address when Reload discards typed text", () => {
     const control = vi.fn(() => Promise.resolve());
+    const focusPage = vi.fn();
     render(
       <AddressBarHarness
         liveUrl={PAGE_A}
         control={control}
         navigationsEnded={0}
+        focusPage={focusPage}
       />,
     );
     const input = addressField();
@@ -363,16 +391,19 @@ describe("address field draft", () => {
 
     expect(addressField().value).toBe(PAGE_A);
     expect(control.mock.calls).toEqual([[{ kind: "reload" }]]);
+    expect(focusPage).not.toHaveBeenCalled();
   });
 
   it("drops typed text when the page moves after Back", () => {
     const control = vi.fn(() => Promise.resolve());
+    const focusPage = vi.fn();
     const { rerender } = render(
       <AddressBarHarness
         liveUrl={PAGE_A}
         control={control}
         navigationsEnded={0}
         canGoBack
+        focusPage={focusPage}
       />,
     );
     const input = addressField();
@@ -385,6 +416,7 @@ describe("address field draft", () => {
     // Back itself does not discard the draft. The page moving does.
     expect(addressField().value).toBe(TYPED);
     expect(control.mock.calls).toEqual([[{ kind: "goBack" }]]);
+    expect(focusPage).not.toHaveBeenCalled();
 
     rerender(
       <AddressBarHarness
@@ -392,13 +424,16 @@ describe("address field draft", () => {
         control={control}
         navigationsEnded={0}
         canGoBack
+        focusPage={focusPage}
       />,
     );
     expect(addressField().value).toBe(PAGE_B);
+    expect(focusPage).not.toHaveBeenCalled();
   });
 
   it("navigates without focusing the page when navigateToUrl is called from outside the form", () => {
     const control = vi.fn(() => Promise.resolve());
+    const focusPage = vi.fn();
     const { result } = renderHook(() =>
       useElectronTabChrome({
         profile: "primary",
@@ -414,6 +449,7 @@ describe("address field draft", () => {
         canGoForward: false,
         zoomPercent: 100,
         onAttemptedUrl: () => undefined,
+        focusPage,
       }),
     );
 
@@ -422,6 +458,7 @@ describe("address field draft", () => {
     });
 
     expect(control.mock.calls).toEqual([[{ kind: "navigate", url: TYPED }]]);
+    expect(focusPage).not.toHaveBeenCalled();
     expect(result.current.controller.addressValue).toBe(TYPED);
   });
 
@@ -432,6 +469,7 @@ describe("address field draft", () => {
         liveUrl={PAGE_A}
         control={control}
         navigationsEnded={0}
+        focusPage={() => undefined}
       />,
     );
     fireEvent.focus(addressField());
@@ -441,6 +479,7 @@ describe("address field draft", () => {
         liveUrl={PAGE_B}
         control={control}
         navigationsEnded={0}
+        focusPage={() => undefined}
       />,
     );
 

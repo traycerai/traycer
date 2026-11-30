@@ -207,12 +207,13 @@ export type BrowserViewElectronTabControlAction =
   | { readonly kind: "resetZoom" }
   | { readonly kind: "openDevTools" }
   /**
-   * Hand the keyboard to the page, as a browser does after Enter in its
-   * address bar. Main moves OS focus into the guest, the reverse of what
-   * Cmd+L does in `browser-view-chords.ts`: focus moved only in the renderer
-   * would not move where keys go.
+   * The person is handing the keyboard to this tab's page (Enter in its
+   * address bar). Main records it with its agent-focus guard as their own
+   * move, as it records their press, so an agent input in flight does not
+   * take focus back. The renderer then focuses the `<webview>`, which is
+   * what moves the keys.
    */
-  | { readonly kind: "focusPage" };
+  | { readonly kind: "personFocusesPage" };
 
 export type BrowserViewElectronTabControl = BrowserViewNativeTabCapability & {
   readonly action: BrowserViewElectronTabControlAction;

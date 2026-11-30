@@ -37,6 +37,8 @@ import { PRIMARY_TILE_CHROME_CAPABILITIES } from "@/components/epic-canvas/rende
 import { useBrowserAnnotationSession } from "@/hooks/browser/use-browser-annotation-session";
 import { useElectronTabChrome } from "@/components/epic-canvas/renderers/use-electron-tile-chrome";
 import { isSameBrowserViewTile } from "@/lib/browser-view/tiles/browser-view-keys";
+import { focusBrowserGuest } from "@/lib/browser-view/guest/persistent-browser-guest-host";
+import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { resolveTileOverlay } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type { TileOverlaySurface } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type {
@@ -495,6 +497,16 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     canGoForward,
     zoomPercent,
     onAttemptedUrl: latchAttemptedUrl,
+    // Main records the hand-off as the person's before focus moves, so its
+    // agent-focus guard does not read the move as stray.
+    focusPage: () => {
+      const control = props.binding.control;
+      void control({ kind: "personFocusesPage" })
+        .then(() => {
+          focusBrowserGuest(registrationId);
+        })
+        .catch(ignoreError);
+    },
   });
 
   // Browser-scoped reserved chords: main claimed the keystroke from the guest

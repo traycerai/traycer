@@ -11,13 +11,13 @@ import {
  * would silently reach the page instead of the browser tab.
  */
 describe("browserViewIpcPayload.electronTabControl", () => {
-  it("accepts focusPage", () => {
+  it("accepts personFocusesPage", () => {
     const parsed = browserViewIpcPayload.electronTabControl.safeParse({
       hostId: "host-1",
       sessionId: "session-1",
       tabId: "tab-1",
       registrationId: "registration-1",
-      action: { kind: "focusPage" },
+      action: { kind: "personFocusesPage" },
     });
     expect(parsed.success).toBe(true);
   });
