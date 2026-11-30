@@ -29,7 +29,6 @@ import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { useActiveEpicHandle } from "@/lib/commands/sources/open/use-active-epic-projection";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { cn } from "@/lib/utils";
-import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEpicsWorkingCounts } from "@/stores/agent-activity-store";
 import type {
   ChatProjection,
@@ -81,7 +80,6 @@ import { SideTabGroupBlock } from "./side-tab-group-block";
 import { SideTabGroupLabel } from "./side-tab-group-label";
 import {
   groupTaskList,
-  taskListEnvironments,
   tickedEnvironmentIds,
   type TaskListCategory,
   type TaskListModel,
@@ -96,8 +94,7 @@ import {
   useOpenTaskFacts,
   type TaskListTabRow,
 } from "./task-list-tab-rows";
-
-const EMPTY_DIRECTORY: readonly [] = [];
+import { useTaskListEnvironments } from "./use-task-list-environments";
 
 /** What a row of the list reads besides its own tab. */
 interface RowContext {
@@ -131,7 +128,7 @@ export function TaskList(props: {
   readonly edge: EdgeSide;
 }): ReactNode {
   const { controller, edge } = props;
-  const environmentsQuery = useEnvironmentListQuery(true);
+  const environments = useTaskListEnvironments();
   const excludedEnvironmentIds = useSideTabStripStore(
     (state) => state.excludedEnvironmentIds,
   );
@@ -139,11 +136,6 @@ export function TaskList(props: {
     (state) => state.factoriesFolded,
   );
   const tasksFolded = useSideTabStripStore((state) => state.tasksFolded);
-  const directory = environmentsQuery.data?.environments ?? EMPTY_DIRECTORY;
-  const environments = useMemo(
-    () => taskListEnvironments(directory),
-    [directory],
-  );
   const tickedIds = useMemo(
     () => tickedEnvironmentIds(environments, excludedEnvironmentIds),
     [environments, excludedEnvironmentIds],

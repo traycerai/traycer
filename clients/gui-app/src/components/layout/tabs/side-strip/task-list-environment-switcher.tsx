@@ -5,7 +5,6 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { ChevronDown, Layers } from "lucide-react";
 import {
   DropdownMenu,
@@ -15,7 +14,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useRereadEnvironmentListOnFocus } from "@/hooks/environment/use-reread-environment-list-on-focus";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { cn } from "@/lib/utils";
@@ -23,13 +21,10 @@ import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
 import {
   environmentSwitchLabel,
-  taskListEnvironments,
   tickedEnvironmentIds,
   type TaskListEnvironmentOption,
 } from "./task-list-grouping";
-
-/** Stable while the directory has not answered, so the memo below holds. */
-const EMPTY_DIRECTORY: readonly EnvironmentDescriptorV11[] = [];
+import { useTaskListEnvironments } from "./use-task-list-environments";
 
 /**
  * The environments whose tasks the list shows. Any number can be ticked, but
@@ -42,15 +37,10 @@ const EMPTY_DIRECTORY: readonly EnvironmentDescriptorV11[] = [];
 export function TaskListEnvironmentSwitcher(props: {
   readonly rowRef: RefObject<HTMLDivElement | null>;
 }): ReactNode {
-  const query = useEnvironmentListQuery(true);
+  const environments = useTaskListEnvironments();
   useRereadEnvironmentListOnFocus(true);
   const excluded = useSideTabStripStore(
     (state) => state.excludedEnvironmentIds,
-  );
-  const directory = query.data?.environments ?? EMPTY_DIRECTORY;
-  const environments = useMemo(
-    () => taskListEnvironments(directory),
-    [directory],
   );
   const ticked = useMemo(
     () => tickedEnvironmentIds(environments, excluded),

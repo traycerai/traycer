@@ -7,8 +7,11 @@ import { epicDisplayTitle, displayTitle } from "@/lib/display-title";
 
 /** Switcher id of the person's own environment. Stable across directory ids. */
 export const TASK_LIST_PERSONAL_ID = "personal";
-/** Switcher id of this device's local tasks. Not a directory row. */
-export const TASK_LIST_LOCAL_ID = "local";
+/**
+ * Switcher id of the tasks kept only on the computer the list is read from,
+ * which no environment holds yet. Not a directory row.
+ */
+const TASK_LIST_LOCAL_ID = "local";
 
 const SHARED_HEADING = "Shared with me";
 
@@ -81,9 +84,13 @@ interface Placement {
   readonly shared: boolean;
 }
 
-/** Personal, then each team, then Local. Local is always present. */
+/**
+ * Personal, then each team, then the tasks kept only on the list's computer,
+ * which is always present and goes by `computerName`.
+ */
 export function taskListEnvironments(
   directory: readonly EnvironmentDescriptorV11[],
+  computerName: string,
 ): readonly TaskListEnvironmentOption[] {
   const personal = directory.find(
     (environment) => environment.kind === "personal",
@@ -112,7 +119,7 @@ export function taskListEnvironments(
     directoryId: null,
     ownerId: null,
     bucket: "local",
-    label: "Local",
+    label: computerName,
   });
   return options;
 }
@@ -152,9 +159,9 @@ export function environmentSwitchLabel(
  *
  * A row with an owner environment goes there. Otherwise an organization
  * permission goes to the team whose owner id is that organization, a local
- * home goes to Local, and a direct permission for the viewer, or no
- * permission on a task the viewer created, goes to Personal. Anything else is
- * under "Shared with me", after every environment.
+ * home goes to the computer's own group, and a direct permission for the
+ * viewer, or no permission on a task the viewer created, goes to Personal.
+ * Anything else is under "Shared with me", after every environment.
  *
  * An owner id that is not in the directory falls through, so the row is not
  * dropped on a directory the client has not read yet.
@@ -237,8 +244,9 @@ export interface TaskListPlacementTarget {
 /**
  * A row placed under `environment` by its own say: a draft, a tab that is not
  * a task, or a task no read has answered for yet. A team's row names the
- * team's environment, a local one is Local, and a personal one is the
- * viewer's own. `recentAt` is 0, which no row draws as a time.
+ * team's environment, a local one is the computer's own group, and a
+ * personal one is the viewer's own. `recentAt` is 0, which no row draws as a
+ * time.
  */
 export function groupInputInEnvironment(input: {
   readonly id: string;
