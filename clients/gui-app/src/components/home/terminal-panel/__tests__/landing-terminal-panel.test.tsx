@@ -3187,11 +3187,9 @@ describe("<LandingTerminalPanel />", () => {
     ).toBe("true");
   });
 
-  // A shell with no native browser capability can only WATCH a browser tab -
-  // the tile renders "View only" and an independent session has no agent
-  // driving it either - so the card would open a blank page nobody can
-  // navigate. Unlike the cap or the connecting wait, this does not resolve.
-  it("refuses the browser card on a shell that could only watch the tab", async () => {
+  // Phone and web shells have no native browserView. The card is refused
+  // only for the cap or while the device is connecting.
+  it("enables the browser card on a shell with no native browser", async () => {
     mocks.activeHostId = "host-a";
     mocks.clientActiveHostId = "host-a";
     mocks.primaryWorkspacePath = "/workspace/project";
@@ -3199,7 +3197,6 @@ describe("<LandingTerminalPanel />", () => {
     mocks.freshProbeData = mocks.probeData;
     mocks.plainAuthorityStatus = "capable";
     mocks.plainCanMutate = true;
-    // Web / mobile: no native browser capability.
     mocks.runnerHostHasBrowserView = false;
     const openTab = vi.fn(() =>
       Promise.resolve({
@@ -3217,30 +3214,17 @@ describe("<LandingTerminalPanel />", () => {
     const browserCard = await screen.findByTestId(
       "landing-new-tab-card-browser",
     );
-    // Disabled with a reason, the same shape the cap and the connecting wait
-    // use - and it stays that way, because a device answering changes nothing.
     await waitFor(() => {
-      expect(browserCard.getAttribute("aria-disabled")).toBe("true");
+      expect(browserCard.getAttribute("aria-disabled")).toBeNull();
     });
     expect(
-      screen.getByTestId("landing-new-tab-card-browser-reason").textContent,
-    ).toBe("Browser tabs need the desktop app");
+      screen.queryByTestId("landing-new-tab-card-browser-reason"),
+    ).toBeNull();
 
     fireEvent.click(browserCard);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+    await waitFor(() => {
+      expect(openTab).toHaveBeenCalledWith(null, "about:blank");
     });
-    expect(openTab).not.toHaveBeenCalled();
-    // The chooser is still there to pick a terminal from.
-    expect(useLandingPanelStore.getState().placeholder).not.toBe(null);
-
-    // The Terminal card is untouched: a shell that cannot drive a browser can
-    // still open a shell.
-    expect(
-      screen
-        .getByTestId("landing-new-tab-card-terminal")
-        .getAttribute("aria-disabled"),
-    ).toBeNull();
   });
 
   // The chooser's two cards are two answers to ONE row, and the device takes

@@ -11,7 +11,6 @@ import {
   runnerOpenExternalLinkModule,
   streamAuthRevalidatorModule,
   tabHostIdModule,
-  tileRoleRunnerHostModule,
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
@@ -20,8 +19,6 @@ const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
   visible: true,
 }));
-
-vi.mock("@/providers/use-runner-host", () => tileRoleRunnerHostModule());
 
 vi.mock("@/hooks/runner/use-open-external-link-mutation", () =>
   runnerOpenExternalLinkModule(),
@@ -180,6 +177,125 @@ function emitArmed(stream: FakeStreamSession): void {
   act(() => {
     stream.emit({ kind: "armed", hasBinaryPayload: false, armEpoch: 1 }, null);
   });
+}
+
+function insertTextEvent(data: string): InputEvent {
+  return new InputEvent("input", {
+    bubbles: true,
+    cancelable: true,
+    inputType: "insertText",
+    data,
+  });
+}
+
+function tapAt(button: HTMLElement, clientX: number, clientY: number): void {
+  fireEvent.pointerDown(button, touchInit({ clientX, clientY, buttons: 1 }));
+  fireEvent.pointerUp(button, touchInit({ clientX, clientY, buttons: 0 }));
+}
+
+function mouseClickAt(
+  button: HTMLElement,
+  clientX: number,
+  clientY: number,
+): void {
+  fireEvent.pointerDown(button, mouseInit({ clientX, clientY, buttons: 1 }));
+  fireEvent.pointerUp(button, mouseInit({ clientX, clientY, buttons: 0 }));
+}
+
+/**
+ * Clicks and committed text in the order the wire carried them. One pass over
+ * `sentFrames`, so a text frame cannot hide between two per-kind lists.
+ */
+function clickAndTextOrder(stream: FakeStreamSession): string[] {
+  const marks: string[] = [];
+  for (const frame of stream.sentFrames) {
+    if (
+      frame.kind === "pointer" &&
+      (frame.type === "down" || frame.type === "up")
+    ) {
+      marks.push(
+        `${frame.type}:${String(frame.normalizedX)},${String(frame.normalizedY)}`,
+      );
+    } else if (frame.kind === "insertText") {
+      marks.push(`text:${String(frame.text)}`);
+    }
+  }
+  return marks;
+}
+
+function keyboardFrames(
+  stream: FakeStreamSession,
+): Array<Record<string, unknown>> {
+  return stream.sentFrames.filter((frame) => frame.kind === "keyboard");
+}
+
+function emitArmedAt(stream: FakeStreamSession, armEpoch: number): void {
+  act(() => {
+    stream.emit({ kind: "armed", hasBinaryPayload: false, armEpoch }, null);
+  });
+}
+
+function emitRevoked(
+  stream: FakeStreamSession,
+  armEpoch: number,
+  cause: "stolen" | "denied",
+): void {
+  act(() => {
+    stream.emit(
+      { kind: "revoked", hasBinaryPayload: false, armEpoch, cause },
+      null,
+    );
+  });
+}
+
+function armEpochs(stream: FakeStreamSession): number[] {
+  const epochs: number[] = [];
+  for (const frame of stream.sentFrames) {
+    if (frame.kind === "arm" && typeof frame.armEpoch === "number") {
+      epochs.push(frame.armEpoch);
+    }
+  }
+  return epochs;
+}
+
+/**
+ * The IME keeps focus after another device takes control, and the tile is
+ * unarmed. Epoch 1 has already been granted and stolen.
+ */
+function leaveImeFocusedAfterSteal(stream: FakeStreamSession): {
+  readonly button: HTMLElement;
+  readonly ime: HTMLElement;
+} {
+  const button = overlayButton();
+  const ime = imeInput();
+  fireEvent.focus(button);
+  emitArmedAt(stream, 1);
+  emitRevoked(stream, 1, "stolen");
+  expect(document.activeElement).toBe(ime);
+  return { button, ime };
+}
+
+function pastePlain(target: HTMLElement, text: string): void {
+  fireEvent.paste(target, {
+    clipboardData: {
+      files: [],
+      items: [],
+      types: ["text/plain"],
+      getData: (type: string) => (type === "text/plain" ? text : ""),
+    },
+  });
+}
+
+/** Press and release with `between` while the finger is down. */
+function tapWithGap(
+  button: HTMLElement,
+  clientX: number,
+  clientY: number,
+  between: () => void,
+): void {
+  fireEvent.pointerDown(button, touchInit({ clientX, clientY, buttons: 1 }));
+  between();
+  fireEvent.pointerUp(button, touchInit({ clientX, clientY, buttons: 0 }));
 }
 
 /**
@@ -674,5 +790,279 @@ describe("BrowserPeekTile touch translation", () => {
 
     expect(pointerFrames(stream, "wheel")).toHaveLength(0);
     expect(pointerFrames(stream, "down")).toHaveLength(1);
+  });
+
+  it("replays two taps and the text between them in the order they were made", () => {
+    const stream = renderTile();
+    const button = overlayButton();
+
+    tapAt(button, 200, 300);
+    fireEvent(imeInput(), insertTextEvent("x"));
+    tapAt(button, 400, 150);
+    fireEvent(imeInput(), insertTextEvent("y"));
+    expect(clickAndTextOrder(stream)).toEqual([]);
+
+    emitArmed(stream);
+
+    expect(clickAndTextOrder(stream)).toEqual([
+      "down:0.25,0.5",
+      "up:0.25,0.5",
+      "text:x",
+      "down:0.5,0.25",
+      "up:0.5,0.25",
+      "text:y",
+    ]);
+  });
+
+  it("sends a buffered mouse click and typed text in the order they happened", () => {
+    const first = renderTile();
+    const button = overlayButton();
+    mouseClickAt(button, 200, 300);
+    fireEvent(imeInput(), insertTextEvent("x"));
+    emitArmed(first);
+    expect(clickAndTextOrder(first)).toEqual([
+      "down:0.25,0.5",
+      "up:0.25,0.5",
+      "text:x",
+    ]);
+
+    cleanup();
+    const second = renderTile();
+    const ime = imeInput();
+    fireEvent.focus(ime);
+    fireEvent(ime, insertTextEvent("x"));
+    mouseClickAt(overlayButton(), 400, 150);
+    emitArmed(second);
+    expect(clickAndTextOrder(second)).toEqual([
+      "text:x",
+      "down:0.5,0.25",
+      "up:0.5,0.25",
+    ]);
+  });
+
+  it("drops text that followed a tap the repaint discarded and keeps the next tap's text", () => {
+    const stream = renderTile();
+    const button = overlayButton();
+
+    tapAt(button, 200, 300);
+    paintNextFrame(stream, 8);
+    fireEvent(imeInput(), insertTextEvent("x"));
+    tapAt(button, 400, 150);
+    fireEvent(imeInput(), insertTextEvent("y"));
+    emitArmed(stream);
+
+    expect(clickAndTextOrder(stream)).toEqual([
+      "down:0.5,0.25",
+      "up:0.5,0.25",
+      "text:y",
+    ]);
+  });
+
+  it("drops text after a tap refused at release, then a later tap types again", () => {
+    const stream = renderTile();
+    const button = overlayButton();
+    const ime = imeInput();
+    // Focusing the tile moves focus to the IME and asks for control. A stolen
+    // revoke leaves that focus where it is.
+    fireEvent.focus(button);
+    emitArmedAt(stream, 1);
+    emitRevoked(stream, 1, "stolen");
+    expect(document.activeElement).toBe(ime);
+
+    tapWithGap(button, 200, 300, () => {
+      paintNextFrame(stream, 8);
+    });
+    fireEvent(ime, insertTextEvent("x"));
+    emitArmedAt(stream, 2);
+
+    expect(clickAndTextOrder(stream)).toEqual([]);
+
+    tapAt(button, 400, 150);
+    fireEvent(ime, insertTextEvent("y"));
+    expect(clickAndTextOrder(stream)).toEqual([
+      "down:0.5,0.25",
+      "up:0.5,0.25",
+      "text:y",
+    ]);
+  });
+
+  it("drops live text after a queued tap went stale before the grant", () => {
+    const stream = renderTile();
+    const button = overlayButton();
+    const ime = imeInput();
+
+    tapAt(button, 200, 300);
+    paintNextFrame(stream, 8);
+    emitArmed(stream);
+
+    expect(clickAndTextOrder(stream)).toEqual([]);
+    fireEvent(ime, insertTextEvent("z"));
+    expect(clickAndTextOrder(stream)).toEqual([]);
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    expect(keyboardFrames(stream)).toEqual([]);
+
+    tapAt(button, 400, 150);
+    expect(clickAndTextOrder(stream)).toEqual(["down:0.5,0.25", "up:0.5,0.25"]);
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    fireEvent(ime, insertTextEvent("a"));
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+    expect(keyboardFrames(stream)).toEqual([
+      expect.objectContaining({ type: "rawKeyDown", key: "a", code: "KeyA" }),
+      expect.objectContaining({ type: "char", key: "a", code: "KeyA" }),
+      expect.objectContaining({ type: "keyUp", key: "a", code: "KeyA" }),
+    ]);
+  });
+
+  it("drops keys and a paste after an armed tap the repaint refused", () => {
+    const stream = renderTile();
+    const button = overlayButton();
+    const ime = imeInput();
+    fireEvent.focus(ime);
+    emitArmed(stream);
+
+    tapWithGap(button, 200, 300, () => {
+      paintNextFrame(stream, 8);
+    });
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    pastePlain(ime, "z");
+
+    expect(keyboardFrames(stream)).toEqual([]);
+    expect(clickAndTextOrder(stream)).toEqual([]);
+
+    tapAt(button, 400, 150);
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    fireEvent(ime, insertTextEvent("a"));
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+    expect(keyboardFrames(stream)).toEqual([
+      expect.objectContaining({ type: "rawKeyDown", key: "a", code: "KeyA" }),
+      expect.objectContaining({ type: "char", key: "a", code: "KeyA" }),
+      expect.objectContaining({ type: "keyUp", key: "a", code: "KeyA" }),
+    ]);
+  });
+
+  it("drops a held key when an armed tap is refused", () => {
+    const stream = renderTile();
+    const button = overlayButton();
+    const ime = imeInput();
+    fireEvent.focus(ime);
+    emitArmed(stream);
+
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    tapWithGap(button, 200, 300, () => {
+      paintNextFrame(stream, 8);
+    });
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(keyboardFrames(stream)).toEqual([]);
+    expect(pointerFrames(stream, "down")).toEqual([]);
+    expect(pointerFrames(stream, "up")).toEqual([]);
+    expect(pointerFrames(stream, "wheel")).toEqual([]);
+  });
+
+  it("drops text typed after a denied arm discarded its tap, then a later tap types again", () => {
+    const stream = renderTile();
+    const { button, ime } = leaveImeFocusedAfterSteal(stream);
+
+    // The tap asks for control and waits in the queue. The host denies that
+    // epoch before the replay, so the page never receives the press.
+    tapAt(button, 200, 300);
+    emitRevoked(stream, 2, "denied");
+    fireEvent(ime, insertTextEvent("x"));
+    emitArmedAt(stream, 3);
+
+    expect(armEpochs(stream)).toEqual([1, 2, 3]);
+    expect(clickAndTextOrder(stream)).toEqual([]);
+
+    tapAt(button, 400, 150);
+    fireEvent(ime, insertTextEvent("y"));
+    expect(clickAndTextOrder(stream)).toEqual([
+      "down:0.5,0.25",
+      "up:0.5,0.25",
+      "text:y",
+    ]);
+  });
+
+  it("drops text typed after a denied arm discarded a tap refused at release", () => {
+    const stream = renderTile();
+    const { button, ime } = leaveImeFocusedAfterSteal(stream);
+
+    tapWithGap(button, 200, 300, () => {
+      paintNextFrame(stream, 8);
+    });
+    emitRevoked(stream, 2, "denied");
+    fireEvent(ime, insertTextEvent("x"));
+    emitArmedAt(stream, 3);
+
+    expect(armEpochs(stream)).toEqual([1, 2, 3]);
+    expect(clickAndTextOrder(stream)).toEqual([]);
+
+    tapAt(button, 400, 150);
+    fireEvent(ime, insertTextEvent("y"));
+    expect(clickAndTextOrder(stream)).toEqual([
+      "down:0.5,0.25",
+      "up:0.5,0.25",
+      "text:y",
+    ]);
+  });
+
+  it("drops text held with the tap when the arm is denied", () => {
+    const stream = renderTile();
+    const { button, ime } = leaveImeFocusedAfterSteal(stream);
+
+    tapAt(button, 200, 300);
+    fireEvent(ime, insertTextEvent("x"));
+    emitRevoked(stream, 2, "denied");
+    // A key that types nothing asks for the next arm. The only text that
+    // could arrive with that grant is the x the denial already discarded.
+    fireEvent.keyDown(ime, { key: "Enter", code: "Enter" });
+    emitArmedAt(stream, 3);
+
+    expect(armEpochs(stream)).toEqual([1, 2, 3]);
+    expect(clickAndTextOrder(stream)).toEqual([]);
+  });
+
+  it("drops text after a denial while the finger is still down, then a later tap types again", () => {
+    const stream = renderTile();
+    const { button, ime } = leaveImeFocusedAfterSteal(stream);
+
+    // The press has asked for control and the finger has not come up. The
+    // denial tears that touch down, so the release that follows finds nothing
+    // to record.
+    tapWithGap(button, 200, 300, () => {
+      emitRevoked(stream, 2, "denied");
+    });
+    fireEvent(ime, insertTextEvent("x"));
+    emitArmedAt(stream, 3);
+
+    expect(armEpochs(stream)).toEqual([1, 2, 3]);
+    expect(clickAndTextOrder(stream)).toEqual([]);
+
+    tapAt(button, 400, 150);
+    fireEvent(ime, insertTextEvent("y"));
+    expect(clickAndTextOrder(stream)).toEqual([
+      "down:0.5,0.25",
+      "up:0.5,0.25",
+      "text:y",
+    ]);
+  });
+
+  it("sends text after a denial that interrupted a scroll", () => {
+    const stream = renderTile();
+    const { button, ime } = leaveImeFocusedAfterSteal(stream);
+
+    // Past the 8px slop the finger is scrolling, and a scroll chooses no
+    // field. The denial must not treat it as a lost tap.
+    tapWithGap(button, 200, 300, () => {
+      fireEvent.pointerMove(
+        button,
+        touchInit({ clientX: 200, clientY: 340, buttons: 1 }),
+      );
+      emitRevoked(stream, 2, "denied");
+    });
+    fireEvent(ime, insertTextEvent("x"));
+    emitArmedAt(stream, 3);
+
+    expect(armEpochs(stream)).toEqual([1, 2, 3]);
+    expect(clickAndTextOrder(stream)).toEqual(["text:x"]);
   });
 });

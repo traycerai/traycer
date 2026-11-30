@@ -1,11 +1,18 @@
 import "../../../../__tests__/test-browser-apis";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  createEvent,
+  fireEvent,
+  screen,
+} from "@testing-library/react";
+import { BROWSER_DIALOG_MESSAGE_MAX_CHARS } from "@traycer/protocol/host/browser/contracts";
+import { useEffect, useState, type ReactElement } from "react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   FakeStreamClient,
   runnerOpenExternalLinkModule,
-  tileRoleRunnerHostModule,
   type FakeStreamSession,
   PEEK_NODE,
   epicNestedFocusNavigationModule,
@@ -15,14 +22,21 @@ import {
   tabHostIdModule,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
+import {
+  BrowserSessionsContext,
+  type BrowserSessionsState,
+} from "@/components/epic-canvas/renderers/browser-sessions-context";
+import {
+  sessionInfo,
+  tabInfo,
+} from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
+import { isMac } from "@/lib/keybindings/platform";
 
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
   streamClientFactory: null as (() => FakeStreamClient | null) | null,
   visible: true,
 }));
-
-vi.mock("@/providers/use-runner-host", () => tileRoleRunnerHostModule());
 
 vi.mock("@/hooks/runner/use-open-external-link-mutation", () =>
   runnerOpenExternalLinkModule(),
@@ -140,6 +154,393 @@ function armPeekTile(stream: FakeStreamSession): void {
   });
 }
 
+function renderStreamTile(): FakeStreamSession {
+  renderPeekTile(
+    <BrowserPeekTile
+      scope={{ kind: "epic", epicId: "epic-1" }}
+      visible={hookState.visible}
+      onConvertToPip={() => {}}
+      onRequestNewTab={null}
+      onRequestCloseTab={null}
+      node={PEEK_NODE}
+      completeMeans="ended"
+    />,
+  );
+  return liveStream();
+}
+
+/** Sessions inventory whose peeked tab is bound to `boundWindowId` (`null` is headless). */
+function peekSessions(boundWindowId: string | null): BrowserSessionsState {
+  return {
+    viewports: {},
+    setViewport: () => Promise.resolve(),
+    reportViewport: () => undefined,
+    hostId: PEEK_NODE.hostId,
+    lifecycle: "live",
+    inventoryReady: true,
+    canMaterializeElectron: false,
+    connectionGeneration: 1,
+    items: [
+      sessionInfo({
+        sessionId: PEEK_NODE.sessionId,
+        hostId: PEEK_NODE.hostId,
+        tabs: [tabInfo({ tabId: PEEK_NODE.tabId, boundWindowId })],
+      }),
+    ],
+    errorMessage: null,
+    retry: () => undefined,
+    openTab: () => Promise.reject(new Error("unused")),
+    prepareOpenTab: () => {
+      throw new Error("unused");
+    },
+    closeTab: () => Promise.resolve(),
+    attachTab: () => Promise.resolve(),
+    moveTab: () => Promise.resolve(),
+  };
+}
+
+function peekTileElement(): ReactElement {
+  return (
+    <BrowserPeekTile
+      scope={{ kind: "epic", epicId: "epic-1" }}
+      visible={hookState.visible}
+      onConvertToPip={() => {}}
+      onRequestNewTab={null}
+      onRequestCloseTab={null}
+      node={PEEK_NODE}
+      completeMeans="ended"
+    />
+  );
+}
+
+/**
+ * Keeps one tile mounted while the sessions value changes, so an open dialog
+ * (keyed by generation) is the same instance after the tab becomes native.
+ */
+function NativeBoundFlip(props: {
+  readonly initial: BrowserSessionsState | null;
+  readonly bindRef: { current: (() => void) | null };
+}): ReactElement {
+  const [sessions, setSessions] = useState(props.initial);
+  const { bindRef } = props;
+  useEffect(() => {
+    bindRef.current = () => {
+      setSessions(peekSessions("native-window"));
+    };
+  });
+  return (
+    <BrowserSessionsContext.Provider value={sessions}>
+      {peekTileElement()}
+    </BrowserSessionsContext.Provider>
+  );
+}
+
+function promptResponseInput(): HTMLInputElement {
+  const prompt = screen.getByRole("textbox", { name: "Prompt response" });
+  if (!(prompt instanceof HTMLInputElement)) {
+    throw new Error("expected prompt input");
+  }
+  return prompt;
+}
+
+/**
+ * Types `MAX + 10` while the route is unbounded, then marks the same dialog's
+ * tab native. The returned input is that same node, now under the bound.
+ */
+function expectBoundAfterNative(
+  initial: BrowserSessionsState | null,
+  generation: number,
+): {
+  readonly prompt: HTMLInputElement;
+  readonly stream: FakeStreamSession;
+  readonly answer: string;
+} {
+  const bindRef: { current: (() => void) | null } = { current: null };
+  renderPeekTile(<NativeBoundFlip initial={initial} bindRef={bindRef} />);
+  const stream = liveStream();
+  armPeekTile(stream);
+  const answer = overLongPrompt();
+  act(() => {
+    stream.emit(
+      {
+        kind: "dialogOpened",
+        hasBinaryPayload: false,
+        generation,
+        type: "prompt",
+        message: "Prompt message",
+        defaultValue: "initial value",
+      },
+      null,
+    );
+  });
+  const drafted = promptResponseInput();
+  fireEvent.change(drafted, { target: { value: answer } });
+  if (drafted.value !== answer) {
+    throw new Error("expected the draft to keep every typed character");
+  }
+  const bindNow = bindRef.current;
+  if (bindNow === null) {
+    throw new Error("expected the native bind");
+  }
+  act(() => {
+    bindNow();
+  });
+  const prompt = promptResponseInput();
+  if (prompt !== drafted) {
+    throw new Error("expected the same prompt dialog");
+  }
+  return { prompt, stream, answer };
+}
+
+function renderBoundPeek(boundWindowId: string | null): FakeStreamSession {
+  renderPeekTile(
+    <BrowserSessionsContext.Provider value={peekSessions(boundWindowId)}>
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />
+    </BrowserSessionsContext.Provider>,
+  );
+  return liveStream();
+}
+
+function submitPromptAnswer(
+  stream: FakeStreamSession,
+  generation: number,
+  defaultValue: string,
+  typed: string | null,
+): HTMLInputElement {
+  act(() => {
+    stream.emit(
+      {
+        kind: "dialogOpened",
+        hasBinaryPayload: false,
+        generation,
+        type: "prompt",
+        message: "Prompt message",
+        defaultValue,
+      },
+      null,
+    );
+  });
+  const prompt = screen.getByRole("textbox", { name: "Prompt response" });
+  if (!(prompt instanceof HTMLInputElement)) {
+    throw new Error("expected prompt input");
+  }
+  if (typed !== null) {
+    fireEvent.change(prompt, { target: { value: typed } });
+  }
+  fireEvent.click(screen.getByRole("button", { name: "OK" }));
+  return prompt;
+}
+
+function imeInput(): HTMLInputElement {
+  const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+  if (!(ime instanceof HTMLInputElement)) {
+    throw new Error("expected the browser IME input");
+  }
+  return ime;
+}
+
+function emitArmed(stream: FakeStreamSession, armEpoch: number): void {
+  act(() => {
+    stream.emit({ kind: "armed", hasBinaryPayload: false, armEpoch }, null);
+  });
+}
+
+function emitRevoked(
+  stream: FakeStreamSession,
+  armEpoch: number,
+  cause: "denied" | "stolen" | "disarmed",
+): void {
+  act(() => {
+    stream.emit(
+      { kind: "revoked", hasBinaryPayload: false, armEpoch, cause },
+      null,
+    );
+  });
+}
+
+/** Armed once, then revoked, so the IME keeps focus and nothing is in flight. */
+function focusedUnarmedIme(): {
+  readonly stream: FakeStreamSession;
+  readonly ime: HTMLInputElement;
+} {
+  const stream = renderStreamTile();
+  armPeekTile(stream);
+  const ime = imeInput();
+  emitRevoked(stream, 1, "stolen");
+  return { stream, ime };
+}
+
+function armFrame(armEpoch: number): Record<string, unknown> {
+  return { kind: "arm", hasBinaryPayload: false, armEpoch };
+}
+
+/** jsdom's `InputEvent` honors `inputType` and `data`. `fireEvent.input` does not: it builds a plain `Event`. */
+function imeInsertEvent(
+  inputType: "insertText" | "insertReplacementText" | "insertCompositionText",
+  data: string,
+): InputEvent {
+  return new InputEvent("input", {
+    bubbles: true,
+    cancelable: true,
+    inputType,
+    data,
+  });
+}
+
+function insertTextFrames(
+  stream: FakeStreamSession,
+): Array<Record<string, unknown>> {
+  return stream.sentFrames.filter((frame) => frame.kind === "insertText");
+}
+
+function pastePlain(target: HTMLElement, text: string): Event {
+  const event = createEvent.paste(target, {
+    clipboardData: {
+      files: [],
+      items: [],
+      types: ["text/plain"],
+      getData: (type: string) => (type === "text/plain" ? text : ""),
+    },
+  });
+  fireEvent(target, event);
+  return event;
+}
+
+/** The native event React's `onBeforeInput` never sees. */
+function compositionBeforeInput(): InputEvent {
+  return new InputEvent("beforeinput", {
+    bubbles: true,
+    cancelable: true,
+    inputType: "insertCompositionText",
+  });
+}
+
+function dispatchReloadChord(target: HTMLElement): void {
+  const mac = isMac();
+  target.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "r",
+      code: "KeyR",
+      metaKey: mac,
+      ctrlKey: !mac,
+    }),
+  );
+}
+
+/** A host `navState` frame, the same route the socket delivers. */
+function emitNavState(
+  stream: FakeStreamSession,
+  url: string,
+  loading: boolean,
+): void {
+  act(() => {
+    stream.emit(
+      {
+        kind: "navState",
+        hasBinaryPayload: false,
+        url,
+        canGoBack: false,
+        canGoForward: false,
+        loading,
+      },
+      null,
+    );
+  });
+}
+
+/** Hover, then the host grants it. Control stays unpublished. */
+function grantHoverPreArm(stream: FakeStreamSession): void {
+  fireEvent.pointerEnter(
+    screen.getByRole("button", { name: "Browser screencast controls" }),
+  );
+  const armEpoch = framesOfKind(stream, "preArm").at(-1)?.armEpoch;
+  if (typeof armEpoch !== "number") {
+    throw new Error("expected a hover pre-arm");
+  }
+  act(() => {
+    stream.emit({ kind: "armed", hasBinaryPayload: false, armEpoch }, null);
+  });
+}
+
+/** An accepted host `dialogOpened`. Alert, so the prompt field is absent. */
+function emitDialogOpened(stream: FakeStreamSession, generation: number): void {
+  act(() => {
+    stream.emit(
+      {
+        kind: "dialogOpened",
+        hasBinaryPayload: false,
+        generation,
+        type: "alert",
+        message: "Page dialog",
+        defaultValue: "",
+      },
+      null,
+    );
+  });
+}
+
+function emitDialogSettled(
+  stream: FakeStreamSession,
+  generation: number,
+): void {
+  act(() => {
+    stream.emit(
+      {
+        kind: "dialogSettled",
+        hasBinaryPayload: false,
+        generation,
+      },
+      null,
+    );
+  });
+}
+
+function framesOfKind(
+  stream: FakeStreamSession,
+  kind: string,
+): Array<Record<string, unknown>> {
+  return stream.sentFrames.filter((frame) => frame.kind === kind);
+}
+
+/** Prompt text from the latest dialog answer, or a throw when that frame is absent. */
+function latestPromptText(stream: FakeStreamSession): string {
+  const response = framesOfKind(stream, "dialogResponse").at(-1);
+  if (response === undefined) {
+    throw new Error("expected dialog response");
+  }
+  const promptText = response.promptText;
+  if (typeof promptText !== "string") {
+    throw new Error("expected prompt text");
+  }
+  return promptText;
+}
+
+function overLongPrompt(): string {
+  return "a".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS + 10);
+}
+
+/**
+ * Element blur, then the window blur, then focus back on the same element.
+ * Nothing here calls `blur()` or `focus()`, so `document.activeElement` stays
+ * inside the viewport and the restore record survives.
+ */
+function recordWindowRestore(element: HTMLElement): void {
+  element.dispatchEvent(new FocusEvent("blur"));
+  element.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+  window.dispatchEvent(new FocusEvent("blur"));
+  element.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+}
+
 describe("BrowserPeekTile", () => {
   beforeEach(() => {
     hookState.visible = true;
@@ -151,6 +552,9 @@ describe("BrowserPeekTile", () => {
   afterEach(() => {
     cleanup();
     hookState.streamClientFactory = null;
+    // The restore flag is module state. A pointer ends it so a later open in
+    // this file is not treated as the window handing focus back.
+    window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   });
 
   it("does not dispatch during render when the peek stream client identity churns", () => {
@@ -659,6 +1063,134 @@ describe("BrowserPeekTile", () => {
     });
   });
 
+  it("sends the first protocol-max characters of a longer prompt answer on a native-bound tab", () => {
+    const stream = renderBoundPeek("native-window");
+    armPeekTile(stream);
+    act(() => {
+      stream.emit(
+        {
+          kind: "dialogOpened",
+          hasBinaryPayload: false,
+          generation: 12,
+          type: "prompt",
+          message: "Prompt message",
+          defaultValue: "initial value",
+        },
+        null,
+      );
+    });
+    const prompt = screen.getByRole("textbox", { name: "Prompt response" });
+    if (!(prompt instanceof HTMLInputElement)) {
+      throw new Error("expected prompt input");
+    }
+    const answer = overLongPrompt();
+    fireEvent.change(prompt, { target: { value: answer } });
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+
+    const promptText = latestPromptText(stream);
+    expect(promptText.length).toBe(BROWSER_DIALOG_MESSAGE_MAX_CHARS);
+    expect(promptText).toBe(answer.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS));
+    expect(prompt.getAttribute("maxlength")).toBe(
+      String(BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+    );
+    expect(stream.sentFrames).toContainEqual({
+      kind: "dialogResponse",
+      hasBinaryPayload: false,
+      armEpoch: 1,
+      generation: 12,
+      accept: true,
+      promptText,
+    });
+  });
+
+  it("sends the first protocol-max characters of an unchanged longer prompt default on a native-bound tab", () => {
+    const stream = renderBoundPeek("native-window");
+    armPeekTile(stream);
+    const answer = overLongPrompt();
+    act(() => {
+      stream.emit(
+        {
+          kind: "dialogOpened",
+          hasBinaryPayload: false,
+          generation: 13,
+          type: "prompt",
+          message: "Prompt message",
+          defaultValue: answer,
+        },
+        null,
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+
+    const promptText = latestPromptText(stream);
+    expect(promptText.length).toBe(BROWSER_DIALOG_MESSAGE_MAX_CHARS);
+    expect(promptText).toBe(answer.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS));
+  });
+
+  it("sends a full prompt answer when the peeked tab's boundWindowId is null", () => {
+    const stream = renderBoundPeek(null);
+    armPeekTile(stream);
+    const answer = overLongPrompt();
+
+    const typed = submitPromptAnswer(stream, 14, "initial value", answer);
+    const typedText = latestPromptText(stream);
+    expect(typedText.length).toBe(answer.length);
+    expect(typedText).toBe(answer);
+    expect(typed.getAttribute("maxlength")).toBeNull();
+
+    const untouched = submitPromptAnswer(stream, 15, answer, null);
+    const defaultText = latestPromptText(stream);
+    expect(defaultText.length).toBe(answer.length);
+    expect(defaultText).toBe(answer);
+    expect(untouched.getAttribute("maxlength")).toBeNull();
+  });
+
+  it("sends a full prompt answer when there is no browser sessions context", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const answer = overLongPrompt();
+
+    const typed = submitPromptAnswer(stream, 16, "initial value", answer);
+    const typedText = latestPromptText(stream);
+    expect(typedText.length).toBe(answer.length);
+    expect(typedText).toBe(answer);
+    expect(typed.getAttribute("maxlength")).toBeNull();
+
+    const untouched = submitPromptAnswer(stream, 17, answer, null);
+    const defaultText = latestPromptText(stream);
+    expect(defaultText.length).toBe(answer.length);
+    expect(defaultText).toBe(answer);
+    expect(untouched.getAttribute("maxlength")).toBeNull();
+  });
+
+  it("bounds a prompt draft once a headless tab becomes native", () => {
+    const bound = expectBoundAfterNative(peekSessions(null), 18);
+    expect(bound.prompt.value.length).toBe(BROWSER_DIALOG_MESSAGE_MAX_CHARS);
+    expect(bound.prompt.value).toBe(
+      bound.answer.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    const promptText = latestPromptText(bound.stream);
+    expect(promptText.length).toBe(BROWSER_DIALOG_MESSAGE_MAX_CHARS);
+    expect(promptText).toBe(
+      bound.answer.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+    );
+  });
+
+  it("bounds a prompt draft once a tab with no sessions context becomes native", () => {
+    const bound = expectBoundAfterNative(null, 19);
+    expect(bound.prompt.value.length).toBe(BROWSER_DIALOG_MESSAGE_MAX_CHARS);
+    expect(bound.prompt.value).toBe(
+      bound.answer.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    const promptText = latestPromptText(bound.stream);
+    expect(promptText.length).toBe(BROWSER_DIALOG_MESSAGE_MAX_CHARS);
+    expect(promptText).toBe(
+      bound.answer.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS),
+    );
+  });
+
   it("drops stale dialog generations before presenting or responding", () => {
     renderPeekTile(
       <BrowserPeekTile
@@ -880,6 +1412,42 @@ describe("BrowserPeekTile", () => {
     expect(screen.getByText("Reconnected dialog")).toBeTruthy();
   });
 
+  it("does not re-arm a fresh open when the window restored focus to the IME", () => {
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    armPeekTile(stream);
+    const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+    expect(document.activeElement).toBe(ime);
+    recordWindowRestore(ime);
+    fireEvent.focus(ime);
+    expect(framesOfKind(stream, "arm")).toEqual([
+      { kind: "arm", hasBinaryPayload: false, armEpoch: 1 },
+    ]);
+
+    act(() => {
+      stream.emitStatus("reconnecting");
+    });
+    act(() => {
+      stream.emitStatus("open");
+    });
+
+    // The reconnect above, with no window blur, is the case that still sends
+    // `arm` epoch 2. This reopen is the same open onto a retained focus.
+    expect(framesOfKind(stream, "arm")).toEqual([
+      { kind: "arm", hasBinaryPayload: false, armEpoch: 1 },
+    ]);
+  });
+
   it("sends one insertText frame for a local CJK composition and shows its indicator", () => {
     renderPeekTile(
       <BrowserPeekTile
@@ -922,6 +1490,920 @@ describe("BrowserPeekTile", () => {
         text: "日本語",
       }),
     ]);
+  });
+
+  it("sends one insertText for a soft-keyboard commit that never composed", () => {
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    armPeekTile(stream);
+    const input = screen.getByRole("textbox", { name: "Browser IME input" });
+
+    fireEvent(input, imeInsertEvent("insertText", " "));
+
+    expect(insertTextFrames(stream)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+        text: " ",
+      }),
+    ]);
+  });
+
+  it("does not send insertText for an input event during a composition", () => {
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    armPeekTile(stream);
+    const input = screen.getByRole("textbox", { name: "Browser IME input" });
+
+    fireEvent.compositionStart(input);
+    fireEvent(input, imeInsertEvent("insertText", " "));
+
+    expect(insertTextFrames(stream)).toEqual([]);
+  });
+
+  it("does not send insertText when the input type is not insertText", () => {
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    armPeekTile(stream);
+    const input = screen.getByRole("textbox", { name: "Browser IME input" });
+
+    fireEvent(input, imeInsertEvent("insertReplacementText", "x"));
+
+    expect(insertTextFrames(stream)).toEqual([]);
+  });
+
+  it("sends a char for a printable key and no insertText when no input event follows", () => {
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    armPeekTile(stream);
+
+    const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+
+    // No input arrives, so the key is a key. It goes out at keyup, still not
+    // as insertText.
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+    expect(framesOfKind(stream, "keyboard")).toEqual([
+      expect.objectContaining({ type: "rawKeyDown", key: "a", code: "KeyA" }),
+      expect.objectContaining({ type: "char", key: "a", code: "KeyA" }),
+      expect.objectContaining({ type: "keyUp", key: "a", code: "KeyA" }),
+    ]);
+    expect(insertTextFrames(stream)).toEqual([]);
+  });
+
+  it("drops an iOS composition-starting letter and commits only the composed text", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    const sentBefore = stream.sentFrames.length;
+
+    // iOS WebKit starts a Romaji composition with isComposing false and the
+    // real letter, not keyCode 229. The keyup after the composition ends is
+    // what shows the letter was dropped: a key still held would flush there.
+    fireEvent.keyDown(ime, {
+      key: "k",
+      code: "KeyK",
+      keyCode: 75,
+      isComposing: false,
+    });
+    fireEvent.compositionStart(ime);
+    fireEvent(ime, imeInsertEvent("insertCompositionText", "k"));
+    fireEvent.keyDown(ime, {
+      key: "a",
+      code: "KeyA",
+      isComposing: true,
+    });
+    fireEvent.compositionEnd(ime, { data: "か" });
+    fireEvent.keyUp(ime, { key: "k", code: "KeyK" });
+
+    const produced = stream.sentFrames.slice(sentBefore);
+    expect(produced.map((frame) => frame.kind)).toEqual(["insertText"]);
+    expect(produced).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        text: "か",
+        seq: 0,
+      }),
+    ]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+  });
+
+  it("sends nothing for a keyCode 229 keydown and commits the following insertText", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+
+    fireEvent.keyDown(ime, { key: "Process", keyCode: 229 });
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+    expect(insertTextFrames(stream)).toEqual([]);
+
+    fireEvent.keyDown(ime, { key: "k", code: "KeyK", keyCode: 229 });
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+    expect(insertTextFrames(stream)).toEqual([]);
+
+    fireEvent(ime, imeInsertEvent("insertText", "k"));
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+    expect(insertTextFrames(stream)).toEqual([
+      expect.objectContaining({ kind: "insertText", text: "k", seq: 0 }),
+    ]);
+  });
+
+  it("drops a printable key when insertCompositionText arrives without compositionstart", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    const sentBefore = stream.sentFrames.length;
+
+    fireEvent.keyDown(ime, { key: "k", code: "KeyK" });
+    fireEvent(ime, imeInsertEvent("insertCompositionText", "k"));
+    // The keyup is what shows the drop. Until something flushes, a held key
+    // and a dropped key look the same on the wire.
+    fireEvent.keyUp(ime, { key: "k", code: "KeyK" });
+
+    expect(stream.sentFrames.slice(sentBefore)).toEqual([]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+  });
+
+  it("sends a printable key as keyboard frames when insertText follows, and at keyup when no input follows", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+
+    fireEvent.keyDown(ime, { key: "H", code: "KeyH" });
+    fireEvent(ime, imeInsertEvent("insertText", "H"));
+    expect(insertTextFrames(stream)).toEqual([]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "H",
+        code: "KeyH",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "H", code: "KeyH", seq: 1 }),
+    ]);
+    fireEvent.keyUp(ime, { key: "H", code: "KeyH" });
+    expect(framesOfKind(stream, "keyboard")).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "H",
+        code: "KeyH",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "H", code: "KeyH", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "H",
+        code: "KeyH",
+        seq: 2,
+      }),
+    ]);
+    expect(insertTextFrames(stream)).toEqual([]);
+
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+    expect(framesOfKind(stream, "keyboard")).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "H",
+        code: "KeyH",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "H", code: "KeyH", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "H",
+        code: "KeyH",
+        seq: 2,
+      }),
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "a",
+        code: "KeyA",
+        seq: 3,
+      }),
+      expect.objectContaining({ type: "char", key: "a", code: "KeyA", seq: 4 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "a",
+        code: "KeyA",
+        seq: 5,
+      }),
+    ]);
+    expect(insertTextFrames(stream)).toEqual([]);
+  });
+
+  it("sends Enter and Backspace at keydown and cancels the browser default", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+
+    const enter = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "Enter",
+      code: "Enter",
+    });
+    ime.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true);
+    expect(framesOfKind(stream, "keyboard")).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "Enter",
+        code: "Enter",
+        seq: 0,
+      }),
+    ]);
+
+    const backspace = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "Backspace",
+      code: "Backspace",
+    });
+    ime.dispatchEvent(backspace);
+    expect(backspace.defaultPrevented).toBe(true);
+    expect(framesOfKind(stream, "keyboard")).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "Enter",
+        code: "Enter",
+        seq: 0,
+      }),
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "Backspace",
+        code: "Backspace",
+        seq: 1,
+      }),
+    ]);
+  });
+
+  it("drops a held key when the IME blurs and sends only the key typed after focus returns", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    fireEvent.blur(ime);
+    fireEvent.focus(ime);
+    fireEvent.keyDown(ime, { key: "b", code: "KeyB" });
+    fireEvent(ime, imeInsertEvent("insertText", "b"));
+    fireEvent.keyUp(ime, { key: "b", code: "KeyB" });
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "b",
+        code: "KeyB",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "b", code: "KeyB", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "b",
+        code: "KeyB",
+        seq: 2,
+      }),
+    ]);
+    expect(insertTextFrames(stream)).toEqual([]);
+  });
+
+  it("drops a held key on paste and sends only the pasted text", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    pastePlain(ime, "z");
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        text: "z",
+        seq: 0,
+      }),
+    ]);
+  });
+
+  it("drops a held key when a reload is requested", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    dispatchReloadChord(ime);
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({ kind: "reload", armEpoch: 1, seq: 0 }),
+    ]);
+  });
+
+  it("drops a held key when the IME receives an insertCompositionText beforeinput", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "k", code: "KeyK" });
+    const mark = stream.sentFrames.length;
+
+    ime.dispatchEvent(compositionBeforeInput());
+    fireEvent.keyUp(ime, { key: "k", code: "KeyK" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+  });
+
+  it("keeps a held key when a beforeinput comes from the address field", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "k", code: "KeyK" });
+    const mark = stream.sentFrames.length;
+
+    screen
+      .getByRole("textbox", { name: "Browser address" })
+      .dispatchEvent(compositionBeforeInput());
+    fireEvent.keyUp(ime, { key: "k", code: "KeyK" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "k",
+        code: "KeyK",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "k", code: "KeyK", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "k",
+        code: "KeyK",
+        seq: 2,
+      }),
+    ]);
+  });
+
+  it("drops a held key when a beforeinput arrives during a granted hover pre-arm", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitRevoked(stream, 1, "stolen");
+    grantHoverPreArm(stream);
+    expect(document.activeElement).toBe(ime);
+    expect(screen.queryByText("Controlling")).toBeNull();
+
+    fireEvent.keyDown(ime, { key: "k", code: "KeyK" });
+    const mark = stream.sentFrames.length;
+    ime.dispatchEvent(compositionBeforeInput());
+    fireEvent.keyUp(ime, { key: "k", code: "KeyK" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+  });
+
+  it("drops a held key when the host reports a new page", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitNavState(stream, "http://localhost:3000", false);
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    emitNavState(stream, "http://localhost:3000/b", false);
+    expect(document.activeElement).toBe(ime);
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+  });
+
+  it("drops a held key when the host reports a load starting", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitNavState(stream, "http://localhost:3000", false);
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    emitNavState(stream, "http://localhost:3000", true);
+    expect(document.activeElement).toBe(ime);
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+  });
+
+  it("sends a held key when a navState repeats the same page", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitNavState(stream, "http://localhost:3000", false);
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    emitNavState(stream, "http://localhost:3000", false);
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "a",
+        code: "KeyA",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "a", code: "KeyA", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "a",
+        code: "KeyA",
+        seq: 2,
+      }),
+    ]);
+  });
+
+  it("drops a held key when a page dialog opens and sends only the key typed after it settles", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    emitDialogOpened(stream, 4);
+    expect(screen.getByRole("dialog", { name: "alert dialog" })).toBeTruthy();
+    expect(document.activeElement).toBe(ime);
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+    emitDialogSettled(stream, 4);
+
+    fireEvent.keyDown(ime, { key: "b", code: "KeyB" });
+    fireEvent(ime, imeInsertEvent("insertText", "b"));
+    fireEvent.keyUp(ime, { key: "b", code: "KeyB" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "b",
+        code: "KeyB",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "b", code: "KeyB", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "b",
+        code: "KeyB",
+        seq: 2,
+      }),
+    ]);
+  });
+
+  it("does not send a held key when its insertText arrives while a page dialog is open", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    emitDialogOpened(stream, 5);
+    expect(document.activeElement).toBe(ime);
+    fireEvent(ime, imeInsertEvent("insertText", "a"));
+
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+  });
+
+  it("sends nothing typed into an open page dialog and sends a letter after it settles", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitDialogOpened(stream, 8);
+    const mark = stream.sentFrames.length;
+
+    fireEvent.keyDown(ime, { key: "x", code: "KeyX" });
+    fireEvent(ime, imeInsertEvent("insertText", "x"));
+    fireEvent(ime, imeInsertEvent("insertText", "y"));
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+
+    emitDialogSettled(stream, 8);
+    fireEvent.keyDown(ime, { key: "b", code: "KeyB" });
+    fireEvent(ime, imeInsertEvent("insertText", "b"));
+    fireEvent.keyUp(ime, { key: "b", code: "KeyB" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "b",
+        code: "KeyB",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "b", code: "KeyB", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "b",
+        code: "KeyB",
+        seq: 2,
+      }),
+    ]);
+  });
+
+  it("sends a key typed after a stale dialogOpened is refused", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitDialogOpened(stream, 7);
+    const mark = stream.sentFrames.length;
+
+    act(() => {
+      stream.emit(
+        {
+          kind: "dialogOpened",
+          hasBinaryPayload: false,
+          generation: 6,
+          type: "alert",
+          message: "Stale dialog",
+          defaultValue: "",
+        },
+        null,
+      );
+    });
+    expect(screen.queryByText("Stale dialog")).toBeNull();
+    emitDialogSettled(stream, 7);
+
+    fireEvent.keyDown(ime, { key: "b", code: "KeyB" });
+    fireEvent(ime, imeInsertEvent("insertText", "b"));
+    fireEvent.keyUp(ime, { key: "b", code: "KeyB" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "b",
+        code: "KeyB",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "b", code: "KeyB", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "b",
+        code: "KeyB",
+        seq: 2,
+      }),
+    ]);
+  });
+
+  it("does not paste into an open page dialog and pastes after it settles", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitDialogOpened(stream, 9);
+    const mark = stream.sentFrames.length;
+
+    const blocked = pastePlain(ime, "z");
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+    expect(blocked.defaultPrevented).toBe(true);
+
+    emitDialogSettled(stream, 9);
+    pastePlain(ime, "z");
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        text: "z",
+        seq: 0,
+      }),
+    ]);
+  });
+
+  it("does not send a composition that ends while a page dialog is open", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    const mark = stream.sentFrames.length;
+
+    fireEvent.compositionStart(ime);
+    emitDialogOpened(stream, 10);
+    fireEvent.compositionEnd(ime, { data: "か" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+  });
+
+  it("does not send a composition that overlapped a page dialog after the dialog settles", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    const mark = stream.sentFrames.length;
+
+    fireEvent.compositionStart(ime);
+    emitDialogOpened(stream, 11);
+    emitDialogSettled(stream, 11);
+    fireEvent.compositionEnd(ime, { data: "か" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+  });
+
+  it("does not send a composition that starts and ends during a page dialog", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitDialogOpened(stream, 12);
+    const mark = stream.sentFrames.length;
+
+    fireEvent.compositionStart(ime);
+    fireEvent.compositionEnd(ime, { data: "か" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+  });
+
+  it("sends a fresh composition after a voided one once the page dialog settles", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitDialogOpened(stream, 13);
+    const mark = stream.sentFrames.length;
+
+    // The voided composition ends on this tile before the next one starts.
+    // A flag left set would keep that next composition from being sent.
+    fireEvent.compositionStart(ime);
+    fireEvent.compositionEnd(ime, { data: "か" });
+    expect(stream.sentFrames.slice(mark)).toEqual([]);
+
+    emitDialogSettled(stream, 13);
+    fireEvent.compositionStart(ime);
+    fireEvent.compositionEnd(ime, { data: "か" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        text: "か",
+        seq: 0,
+      }),
+    ]);
+  });
+
+  it("sends no frame for a dead key and sends the character that follows it", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+
+    // keyCode stays 0, the dead-key default. Naming it is a deprecated read.
+    const dead = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "Dead",
+      code: "KeyE",
+      isComposing: false,
+    });
+    ime.dispatchEvent(dead);
+    expect(dead.defaultPrevented).toBe(false);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+
+    fireEvent.keyDown(ime, { key: "ê", code: "KeyE" });
+    fireEvent(ime, imeInsertEvent("insertText", "ê"));
+    fireEvent.keyUp(ime, { key: "ê", code: "KeyE" });
+    expect(framesOfKind(stream, "keyboard")).toEqual([
+      expect.objectContaining({
+        type: "rawKeyDown",
+        key: "ê",
+        code: "KeyE",
+        seq: 0,
+      }),
+      expect.objectContaining({ type: "char", key: "ê", code: "KeyE", seq: 1 }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "ê",
+        code: "KeyE",
+        seq: 2,
+      }),
+    ]);
+    expect(insertTextFrames(stream)).toEqual([]);
+  });
+
+  it("sends insertText when the committed text is not the held key", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    fireEvent(ime, imeInsertEvent("insertText", "abc"));
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        text: "abc",
+        seq: 0,
+      }),
+    ]);
+  });
+
+  it("holds printable text typed before the grant and drops Enter", () => {
+    const stream = renderStreamTile();
+    armPeekTile(stream);
+    const ime = imeInput();
+    emitRevoked(stream, 1, "stolen");
+    recordWindowRestore(ime);
+    fireEvent.focus(ime);
+    expect(framesOfKind(stream, "arm")).toEqual([armFrame(1)]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    fireEvent(ime, imeInsertEvent("insertText", "a"));
+    fireEvent.keyDown(ime, { key: "b", code: "KeyB" });
+    fireEvent(ime, imeInsertEvent("insertText", "b"));
+    fireEvent.keyDown(ime, { key: "Enter", code: "Enter" });
+
+    expect(framesOfKind(stream, "arm")).toEqual([armFrame(1), armFrame(2)]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+    expect(insertTextFrames(stream)).toEqual([]);
+
+    emitArmed(stream, 2);
+    expect(insertTextFrames(stream)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        hasBinaryPayload: false,
+        armEpoch: 2,
+        seq: 0,
+        text: "ab",
+      }),
+    ]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+
+    fireEvent.keyDown(ime, { key: "c", code: "KeyC" });
+    fireEvent(ime, imeInsertEvent("insertText", "c"));
+    fireEvent.keyUp(ime, { key: "c", code: "KeyC" });
+    expect(framesOfKind(stream, "keyboard")).toEqual([
+      expect.objectContaining({ type: "rawKeyDown", key: "c", code: "KeyC" }),
+      expect.objectContaining({ type: "char", key: "c", code: "KeyC" }),
+      expect.objectContaining({ type: "keyUp", key: "c", code: "KeyC" }),
+    ]);
+    expect(insertTextFrames(stream)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        hasBinaryPayload: false,
+        armEpoch: 2,
+        seq: 0,
+        text: "ab",
+      }),
+    ]);
+  });
+
+  it("arms on composition start and on soft-keyboard text, then delivers that text after the grant", () => {
+    const { stream, ime } = focusedUnarmedIme();
+    expect(document.activeElement).toBe(ime);
+
+    // The arm is the composition starting. The end only commits, and only
+    // while that composition is still this tile's.
+    fireEvent.compositionStart(ime);
+    fireEvent.compositionEnd(ime, { data: "ok" });
+    expect(framesOfKind(stream, "arm")).toEqual([armFrame(1), armFrame(2)]);
+    expect(insertTextFrames(stream)).toEqual([]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+
+    emitArmed(stream, 2);
+    expect(insertTextFrames(stream)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        hasBinaryPayload: false,
+        armEpoch: 2,
+        seq: 0,
+        text: "ok",
+      }),
+    ]);
+
+    emitRevoked(stream, 2, "stolen");
+    // No keydown and no composition: this arm is `commitText`'s.
+    fireEvent(ime, imeInsertEvent("insertText", " "));
+    expect(framesOfKind(stream, "arm")).toEqual([
+      armFrame(1),
+      armFrame(2),
+      armFrame(3),
+    ]);
+    expect(insertTextFrames(stream)).toEqual([
+      expect.objectContaining({ text: "ok" }),
+    ]);
+
+    emitArmed(stream, 3);
+    expect(insertTextFrames(stream)).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        hasBinaryPayload: false,
+        armEpoch: 2,
+        text: "ok",
+      }),
+      expect.objectContaining({
+        kind: "insertText",
+        hasBinaryPayload: false,
+        armEpoch: 3,
+        seq: 0,
+        text: " ",
+      }),
+    ]);
+  });
+
+  it("does not type or re-arm a composition that outlives its arm", () => {
+    for (const cause of ["stolen", "denied"] as const) {
+      cleanup();
+      const { stream, ime } = focusedUnarmedIme();
+      fireEvent.compositionStart(ime);
+      expect(framesOfKind(stream, "arm")).toEqual([armFrame(1), armFrame(2)]);
+
+      emitRevoked(stream, 2, cause);
+      fireEvent.compositionEnd(ime, { data: "ok" });
+      expect(framesOfKind(stream, "arm")).toEqual([armFrame(1), armFrame(2)]);
+      expect(insertTextFrames(stream)).toEqual([]);
+
+      fireEvent.keyDown(ime, { key: "Enter", code: "Enter" });
+      expect(framesOfKind(stream, "arm")).toEqual([
+        armFrame(1),
+        armFrame(2),
+        armFrame(3),
+      ]);
+      emitArmed(stream, 3);
+      expect(insertTextFrames(stream)).toEqual([]);
+    }
+  });
+
+  it("does not arm an unarmed IME for a bare modifier or a mod chord", () => {
+    const { stream, ime } = focusedUnarmedIme();
+
+    fireEvent.keyDown(ime, { key: "Shift", code: "ShiftLeft" });
+    fireEvent.keyDown(ime, { key: "Meta", code: "MetaLeft" });
+    fireEvent.keyDown(ime, {
+      key: "k",
+      code: "KeyK",
+      metaKey: true,
+      ctrlKey: false,
+    });
+    fireEvent.keyDown(ime, {
+      key: "k",
+      code: "KeyK",
+      metaKey: false,
+      ctrlKey: true,
+    });
+
+    expect(framesOfKind(stream, "arm")).toEqual([armFrame(1)]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
+  });
+
+  it("drops held text when the arm is revoked and sends none of it on a later arm", () => {
+    for (const cause of ["denied", "stolen"] as const) {
+      cleanup();
+      const { stream, ime } = focusedUnarmedIme();
+      fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+      fireEvent(ime, imeInsertEvent("insertText", "ab"));
+      expect(insertTextFrames(stream)).toEqual([]);
+
+      emitRevoked(stream, 2, cause);
+      expect(insertTextFrames(stream)).toEqual([]);
+      expect(framesOfKind(stream, "keyboard")).toEqual([]);
+
+      fireEvent.keyDown(ime, { key: "Enter", code: "Enter" });
+      expect(framesOfKind(stream, "arm")).toEqual([
+        armFrame(1),
+        armFrame(2),
+        armFrame(3),
+      ]);
+      emitArmed(stream, 3);
+      expect(insertTextFrames(stream)).toEqual([]);
+    }
   });
 
   it("does not keep a screencast subscription while the tile is hidden", () => {

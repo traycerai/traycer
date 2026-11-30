@@ -32,6 +32,46 @@ export function screencastHistoryKey(
   };
 }
 
+/**
+ * Editing keys whose `key` is the same on every layout and under any
+ * modifier, each of which is also a canonical `code`.
+ */
+const NAMED_EDITING_KEYS: ReadonlySet<string> = new Set([
+  "Backspace",
+  "Tab",
+  "Enter",
+  "Escape",
+  "Delete",
+  "Insert",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+]);
+
+/**
+ * The `code` a key frame carries. The host derives from it, on a US layout,
+ * the key Chromium acts on: its virtual key code, and Enter's text. Android's
+ * WebView reports an empty `code` for every key a soft keyboard sends, and
+ * Backspace, Enter or an arrow sent without one reaches the page as a key
+ * that edits nothing, so a named editing key takes its own name as its code.
+ * A printable key keeps the empty code: its glyph changes with Shift, Caps
+ * Lock and layout, so no code read from it would pair its press or keep the
+ * page's `keydown.key`, and its `char` frame carries the text.
+ */
+export function screencastKeyCode(event: {
+  readonly code: string;
+  readonly key: string;
+}): string {
+  if (event.code !== "") return event.code;
+  const key = event.key;
+  return NAMED_EDITING_KEYS.has(key) ? key : "";
+}
+
 const POINTER_CLICK_COUNT_WINDOW_MS = 500;
 const POINTER_CLICK_COUNT_MAX = 8;
 

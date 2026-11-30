@@ -11,7 +11,6 @@ import {
   streamAuthRevalidatorModule,
   tabHostIdModule,
   runnerOpenExternalLinkModule,
-  tileRoleRunnerHostModule,
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
@@ -20,8 +19,6 @@ const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
   visible: true,
 }));
-
-vi.mock("@/providers/use-runner-host", () => tileRoleRunnerHostModule());
 
 vi.mock("@/hooks/runner/use-open-external-link-mutation", () =>
   runnerOpenExternalLinkModule(),
@@ -67,6 +64,16 @@ function framesOfKind(
   kind: string,
 ): Array<Record<string, unknown>> {
   return stream.sentFrames.filter((frame) => frame.kind === kind);
+}
+
+/** jsdom's InputEvent honors inputType and data. fireEvent.input does not. */
+function insertTextEvent(data: string): InputEvent {
+  return new InputEvent("input", {
+    bubbles: true,
+    cancelable: true,
+    inputType: "insertText",
+    data,
+  });
 }
 
 function pointerEventInit(input: {
@@ -1332,11 +1339,10 @@ describe("BrowserPeekTile input capture", () => {
     const stream = liveStream();
     armPeekTile(stream);
 
-    fireEvent.keyDown(imeInput(), {
-      key: "a",
-      code: "KeyA",
-      repeat: true,
-    });
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA", repeat: true });
+    fireEvent(ime, insertTextEvent("a"));
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA", repeat: true });
 
     expect(framesOfKind(stream, "keyboard")).toEqual([
       expect.objectContaining({
@@ -1353,7 +1359,51 @@ describe("BrowserPeekTile input capture", () => {
         autoRepeat: true,
         seq: 1,
       }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "a",
+        code: "KeyA",
+        autoRepeat: true,
+        seq: 2,
+      }),
     ]);
+  });
+
+  it("drops a held key when a pointer down is sent", () => {
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    fireEvent.pointerDown(
+      overlayButton(),
+      pointerEventInit({
+        clientX: 400,
+        clientY: 300,
+        button: 0,
+        buttons: 1,
+        detail: 0,
+      }),
+    );
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({ kind: "pointer", type: "down" }),
+    ]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
   });
 
   it("closes the stream and releases capture when the tile is hidden", () => {

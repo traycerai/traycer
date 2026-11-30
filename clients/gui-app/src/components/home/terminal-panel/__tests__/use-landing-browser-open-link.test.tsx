@@ -984,7 +984,6 @@ describe("useLandingBrowserOpenLink", () => {
         browserSessions: { [HOST_ID]: popupSessions },
       });
       const direct = useLandingBrowserOpenTab({
-        canDriveTabs: true,
         hostId: HOST_ID,
         browserSessions: { [HOST_ID]: chooserSessions },
         onOpened: () => undefined,

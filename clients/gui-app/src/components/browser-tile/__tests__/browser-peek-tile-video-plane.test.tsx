@@ -6,7 +6,6 @@ import { useEffect } from "react";
 import {
   FakeStreamClient,
   runnerOpenExternalLinkModule,
-  tileRoleRunnerHostModule,
   type FakeStreamSession,
   clearScreencastOwner,
   epicNestedFocusNavigationModule,
@@ -42,8 +41,6 @@ import type {
 const peers = vi.hoisted(
   () => [] as Array<{ readonly handlers: MediaPeerHandlers; closed: boolean }>,
 );
-
-vi.mock("@/providers/use-runner-host", () => tileRoleRunnerHostModule());
 
 vi.mock("@/hooks/runner/use-open-external-link-mutation", () =>
   runnerOpenExternalLinkModule(),
@@ -808,6 +805,21 @@ describe("BrowserPeekTile input ack", () => {
       .length;
   }
 
+  function typeLetter(key: string, code: string): void {
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key, code });
+    fireEvent(
+      ime,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: key,
+      }),
+    );
+    fireEvent.keyUp(ime, { key, code });
+  }
+
   interface FakeChannel extends MediaDataChannel {
     readonly sends: string[];
   }
@@ -872,7 +884,7 @@ describe("BrowserPeekTile input ack", () => {
         null,
       );
     });
-    fireEvent.keyDown(imeInput(), { code: "KeyA", key: "a" });
+    typeLetter("a", "KeyA");
     const beforeChannels = keyboardFrameCount(stream);
     expect(beforeChannels).toBeGreaterThan(0);
 
@@ -900,7 +912,7 @@ describe("BrowserPeekTile input ack", () => {
     });
 
     // Still the mux: the host has not said it consumed what is already there.
-    fireEvent.keyDown(imeInput(), { code: "KeyB", key: "b" });
+    typeLetter("b", "KeyB");
     expect(reliable.sends).toEqual([]);
     const beforeAck = keyboardFrameCount(stream);
     expect(beforeAck).toBeGreaterThan(beforeChannels);
@@ -916,11 +928,37 @@ describe("BrowserPeekTile input ack", () => {
         null,
       );
     });
-    fireEvent.keyDown(imeInput(), { code: "KeyC", key: "c" });
+    typeLetter("c", "KeyC");
 
-    // Promoted mid-arm: the next key rides the channel and the mux sees none.
-    expect(reliable.sends.length).toBeGreaterThan(0);
-    expect(keyboardFrameCount(stream)).toBe(beforeAck);
+    // Promoted mid-arm: the next key rides the channel, and the mux carries
+    // that same frame under the same seq. Dedup keeps one of them.
+    const channelKeys = reliable.sends.map((payload) => {
+      const frame = JSON.parse(payload) as {
+        readonly seq?: unknown;
+        readonly key?: unknown;
+        readonly type?: unknown;
+      };
+      return {
+        seq: frame.seq,
+        key: frame.key,
+        type: frame.type,
+      };
+    });
+    const copies = stream.sentFrames
+      .filter((frame) => frame.kind === "keyboard")
+      .slice(beforeAck);
+    expect(channelKeys.length).toBeGreaterThan(0);
+    expect(
+      copies.map(
+        (frame) =>
+          `${String(frame.type)}:${String(frame.seq)}:${String(frame.key)}`,
+      ),
+    ).toEqual(
+      channelKeys.map(
+        (frame) =>
+          `${String(frame.type)}:${String(frame.seq)}:${String(frame.key)}`,
+      ),
+    );
   });
 });
 
