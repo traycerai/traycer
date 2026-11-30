@@ -228,6 +228,12 @@ interface RecordUnit extends WriteStreak {
   undiscovered: boolean;
   /** Owned by the files: a scan, a delete or a clear decided it, so Local Storage no longer serves it. */
   scanned: boolean;
+  /**
+   * A snapshot left this device key in Local Storage this launch. It stays
+   * there for every window until a delete or a clear decides it, however the
+   * ledger changes meanwhile: one key is never served from two places.
+   */
+  servedLocally: boolean;
   /** The import of a scanned value, until its key is retired on disk. */
   importPending: PendingImport | null;
 }
@@ -406,6 +412,11 @@ export class DesktopStateService {
   private openAnswer(requestId: string): DesktopStateSnapshot {
     const snapshot = this.snapshot(requestId);
     if (snapshot.localStorageKeys.length > 0) this.importFrozen = true;
+    for (const unit of this.deviceRecords()) {
+      if (snapshot.localStorageKeys.includes(unit.route.key)) {
+        unit.servedLocally = true;
+      }
+    }
     return snapshot;
   }
 
@@ -908,11 +919,15 @@ export class DesktopStateService {
   private publishLedger(read: LedgerRead): void {
     this.ledger.blocked = false;
     this.ledger.blockedBy = null;
-    if (read.kind !== "retired") return;
-    for (const key of read.keys) {
-      this.ledger.retired.add(key);
-      this.ledger.retiredOnDisk.add(key);
+    if (read.kind === "retired") {
+      for (const key of read.keys) {
+        this.ledger.retired.add(key);
+        this.ledger.retiredOnDisk.add(key);
+      }
     }
+    // Retirements made while it was blocked are owed over its keys now.
+    for (const key of this.ledger.pending) this.ledger.retired.add(key);
+    this.ledger.pending.clear();
   }
 
   private async loadRecord(unit: RecordUnit): Promise<void> {
@@ -1319,8 +1334,6 @@ export class DesktopStateService {
         return;
       }
       this.publishLedger(read);
-      for (const key of this.ledger.pending) this.ledger.retired.add(key);
-      this.ledger.pending.clear();
     }
     if (!this.ledgerOwed()) return;
     const written = [...this.ledger.retired].toSorted();
@@ -1402,6 +1415,7 @@ export class DesktopStateService {
     unit.current = { value: null, revision };
     unit.dirty = !unit.blocked;
     unit.scanned = true;
+    unit.servedLocally = false;
     if (unit.importPending !== null) {
       settlePending(unit.importPending);
       unit.importPending = null;
@@ -1472,9 +1486,9 @@ export class DesktopStateService {
     for (const unit of this.deviceRecords()) {
       if (this.servedFromLocalStorage(unit)) {
         localStorageKeys.push(unit.route.key);
-      } else {
-        records[unit.route.key] = unit.current;
+        continue;
       }
+      records[unit.route.key] = unit.current;
       if (this.ledger.retiredOnDisk.has(unit.retireKey)) {
         retiredKeys.push(unit.route.key);
       }
@@ -1502,6 +1516,7 @@ export class DesktopStateService {
 
   /** Nothing has decided this key yet: the window keeps it in Local Storage. */
   private servedFromLocalStorage(unit: RecordUnit): boolean {
+    if (unit.servedLocally) return true;
     return (
       unit.route.scope === "device" &&
       unit.current.value === null &&
@@ -1708,6 +1723,7 @@ function newRecordUnit(
     retryAttempt: 0,
     failing: false,
     scanned: false,
+    servedLocally: false,
     importPending: null,
     undiscovered: false,
   };

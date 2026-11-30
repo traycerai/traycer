@@ -1716,6 +1716,82 @@ describe("DesktopStateService", () => {
     expect(broadcastRevision).toBeGreaterThan(snapshot.revision);
   });
 
+  it("keeps a device key in Local Storage across a mid-launch ledger recovery", async () => {
+    const dir = requireDirectory();
+    await writeStore(dir, "import", 1, [LAYOUT_KEY]);
+    const control = new FsControl();
+    let failLedgerRead = true;
+    control.readFileError = (path) =>
+      failLedgerRead && basename(path) === "import.json" ? errno("EIO") : null;
+    const { service } = start(dir, control);
+    await service.load();
+
+    const w1 = await service.open({
+      requestId: "w1-before-ledger-recovery",
+      importReport: { kind: "failed" },
+    });
+    expect(w1.localStorageKeys).toContain(LAYOUT_KEY);
+
+    let accepted = false;
+    await service.retireAccount({
+      requestId: "retire-account-during-ledger-error",
+      accountId: "account-a",
+      accepted: () => {
+        accepted = true;
+      },
+    });
+    expect(accepted).toBe(true);
+    failLedgerRead = false;
+    await service.flush();
+
+    const w2 = await service.open({
+      requestId: "w2-after-ledger-recovery",
+      importReport: { kind: "failed" },
+    });
+    expect(w2.localStorageKeys).toContain(LAYOUT_KEY);
+    expect(Object.hasOwn(w2.records, LAYOUT_KEY)).toBe(false);
+    expect(w2.retiredKeys).not.toContain(LAYOUT_KEY);
+    await expect(
+      service.setItem({
+        requestId: "w1-edit-after-w2-open",
+        id: layoutId,
+        value: themeRecord("still-local-storage"),
+      }),
+    ).rejects.toThrow(/still served from Local Storage/);
+  });
+
+  it("drains blocked account retirements when clear recovers the ledger", async () => {
+    const dir = requireDirectory();
+    await writeStore(dir, "import", 1, []);
+    const control = new FsControl();
+    let failLedgerRead = true;
+    control.readFileError = (path) =>
+      failLedgerRead && basename(path) === "import.json" ? errno("EIO") : null;
+    const { service } = start(dir, control);
+    await service.load();
+
+    let accepted = false;
+    const accountId = "account-a";
+    await service.retireAccount({
+      requestId: "retire-account-before-clear-recovery",
+      accountId,
+      accepted: () => {
+        accepted = true;
+      },
+    });
+    expect(accepted).toBe(true);
+
+    failLedgerRead = false;
+    await service.clear({ requestId: "clear-recovers-pending-retirement" });
+    expect(service.unsavedStores()).toEqual([]);
+    expect(await retiredKeys(dir)).toContain(
+      `${PINS_KEY}@${accountHash(accountId)}`,
+    );
+    const ledgerBytes = await readFile(join(dir, "import.json"), "utf8");
+    await service.flush();
+    expect(await readFile(join(dir, "import.json"), "utf8")).toBe(ledgerBytes);
+  });
+
   it("removeItem and clear reject when the import ledger is blocked, and removeItem rejects when the folder sync fails after unlink", async () => {
     const dir = requireDirectory();
     const stored = themeRecord("kept-blocked");
