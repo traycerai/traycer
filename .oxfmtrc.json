@@ -5,6 +5,10 @@
   "tabWidth": 2,
   "trailingComma": "all",
   "ignorePatterns": [
+    "CLAUDE.md",
+    "clients/gui-app/CLAUDE.md",
+    "clients/mobile/CLAUDE.md",
+    "mintlify/CLAUDE.md",
     "mintlify/**/*.mdx",
     "mintlify/snippets/model-pricing-catalog.generated.js",
     "clients/gui-app/src/lib/cn-tables.ts",
