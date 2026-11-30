@@ -64,7 +64,12 @@ export class PoolSessionPresence implements RemoteSessionEvidence<"pool-direct">
 
   sessionEstablished(hostId: string, sessionId: string): void {
     this.endHold(hostId);
-    this.reporter?.sessionEstablished(hostId, sessionId, "pool-direct");
+    this.reporter?.sessionEstablished(
+      hostId,
+      sessionId,
+      "pool-direct",
+      undefined,
+    );
   }
 
   sessionLost(hostId: string, sessionId: string): void {
@@ -84,6 +89,10 @@ export class PoolSessionPresence implements RemoteSessionEvidence<"pool-direct">
 
   reportDialIndeterminate(): void {
     // Says nothing about the pool.
+  }
+
+  reportFinalStop(): void {
+    // Direct pool sessions do not advertise the computer final-stop capability.
   }
 
   reportRestartIntent(

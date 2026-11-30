@@ -681,6 +681,7 @@ type RecordedEvidenceCall =
       readonly hostId: string;
       readonly sessionId: string;
       readonly transportKind: SelectionTransportKind;
+      readonly hostInstanceId?: string;
     }
   | {
       readonly method: "sessionLost";
@@ -693,6 +694,7 @@ type RecordedEvidenceCall =
       readonly hostId: string;
       readonly attemptId: string;
       readonly transportKind: SelectionTransportKind;
+      readonly hostInstanceId?: string;
     }
   | {
       readonly method: "reportDialRefusal";
@@ -726,6 +728,11 @@ type RecordedEvidenceCall =
       readonly hostId: string;
       readonly tombstoneId: string;
       readonly expiresAt: number | null;
+    }
+  | {
+      readonly method: "reportFinalStop";
+      readonly hostId: string;
+      readonly hostInstanceId: string;
     };
 
 /**
@@ -740,12 +747,14 @@ class RecordingEvidence implements TransportEvidenceReporter {
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
+    hostInstanceId: string | undefined,
   ): void {
     this.calls.push({
       method: "sessionEstablished",
       hostId,
       sessionId,
       transportKind,
+      ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
     });
   }
 
@@ -766,12 +775,14 @@ class RecordingEvidence implements TransportEvidenceReporter {
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
+    hostInstanceId: string | undefined,
   ): void {
     this.calls.push({
       method: "reportDialSuccess",
       hostId,
       attemptId,
       transportKind,
+      ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
     });
   }
 
@@ -844,6 +855,10 @@ class RecordingEvidence implements TransportEvidenceReporter {
       tombstoneId,
       expiresAt,
     });
+  }
+
+  reportFinalStop(hostId: string, hostInstanceId: string): void {
+    this.calls.push({ method: "reportFinalStop", hostId, hostInstanceId });
   }
 }
 

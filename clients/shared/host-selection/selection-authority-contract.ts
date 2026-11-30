@@ -173,6 +173,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isHostInstanceId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 64;
+}
+
 /** Finite epoch-ms/number check - rejects NaN and infinities. */
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
@@ -229,6 +233,7 @@ export type SelectionDialEvidence = {
   hostId: string;
   attemptId: string;
   outcome: "success" | "timeout" | "indeterminate" | "confirmed-refusal";
+  hostInstanceId?: string;
   transportKind: SelectionTransportKind;
   /**
    * Reporting window's clock, epoch ms. Diagnostic only - identity and
@@ -260,6 +265,8 @@ export interface SelectionSessionEvidence {
   sessionId: string;
   transition: "established" | "lost";
   transportKind: SelectionTransportKind;
+  /** Null means a legacy host was authenticated. Absence is unscoped proof. */
+  hostInstanceId?: string | null;
   /** Same caveat as dial `at`. */
   at: number;
 }
@@ -363,6 +370,14 @@ export interface SelectionRestartIntentEvidence {
   at: number;
 }
 
+/** A clean final stop reported by an authenticated session of this process. */
+export interface SelectionFinalStopEvidence {
+  kind: "final-stop";
+  hostId: string;
+  hostInstanceId: string;
+  at: number;
+}
+
 /**
  * Everything a window may report. Raw inbound values cross the binding
  * through {@link parseSelectionEvidenceReport}; a report that does not parse
@@ -372,7 +387,8 @@ export type SelectionEvidenceReport =
   | SelectionDialEvidence
   | SelectionSessionEvidence
   | SelectionCompatEvidence
-  | SelectionRestartIntentEvidence;
+  | SelectionRestartIntentEvidence
+  | SelectionFinalStopEvidence;
 
 /**
  * Raw-boundary parser for evidence reports. Applies every unknown-member
@@ -402,11 +418,15 @@ export function parseSelectionEvidenceReport(
         outcome === "confirmed-refusal"
           ? outcome
           : ("indeterminate" as const);
+      const hostInstanceId = record["hostInstanceId"];
       return {
         kind: "dial",
         hostId,
         attemptId,
         outcome: inertOutcome,
+        ...(inertOutcome === "success" && isHostInstanceId(hostInstanceId)
+          ? { hostInstanceId }
+          : {}),
         transportKind,
         at,
       };
@@ -416,12 +436,17 @@ export function parseSelectionEvidenceReport(
       const transition = record["transition"];
       if (typeof sessionId !== "string") return null;
       if (transition !== "established" && transition !== "lost") return null;
+      const hostInstanceId = record["hostInstanceId"];
       return {
         kind: "session",
         hostId,
         sessionId,
         transition,
         transportKind,
+        ...(transition === "established" &&
+        (hostInstanceId === null || isHostInstanceId(hostInstanceId))
+          ? { hostInstanceId }
+          : {}),
         at,
       };
     }
@@ -480,6 +505,12 @@ export function parseSelectionEvidenceReport(
         };
       }
       return null;
+    }
+    case "final-stop": {
+      const hostInstanceId = record["hostInstanceId"];
+      return isHostInstanceId(hostInstanceId)
+        ? { kind: "final-stop", hostId, hostInstanceId, at }
+        : null;
     }
     case "restart-intent": {
       const tombstoneId = record["tombstoneId"];
@@ -1076,6 +1107,7 @@ export interface LiveSessionAnnouncement {
   hostId: string;
   sessionId: string;
   transportKind: SelectionTransportKind;
+  hostInstanceId?: string | null;
 }
 
 /**
@@ -1137,10 +1169,14 @@ export function parseSelectionAttachRequest(
     const sessionId = entry["sessionId"];
     if (typeof hostId !== "string" || typeof sessionId !== "string") continue;
     if (counts.get(sessionId) !== 1) continue;
+    const hostInstanceId = entry["hostInstanceId"];
     liveSessions.push({
       hostId,
       sessionId,
       transportKind: parseTransportKind(entry["transportKind"]),
+      ...(hostInstanceId === null || isHostInstanceId(hostInstanceId)
+        ? { hostInstanceId }
+        : {}),
     });
   }
   return {

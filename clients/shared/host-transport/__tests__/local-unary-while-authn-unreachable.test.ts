@@ -130,6 +130,7 @@ function recordingEvidence(log: string[]): TransportEvidenceReporter {
     reportDialIndeterminate: record("dialIndeterminate"),
     reportCompatVerdict: record("compatVerdict"),
     reportRestartIntent: record("restartIntent"),
+    reportFinalStop: record("finalStop"),
   };
 }
 /** The idempotency key the driven call carries; none unless a test sets one. */
