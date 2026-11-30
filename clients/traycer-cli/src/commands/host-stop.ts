@@ -30,12 +30,13 @@ import {
 // host to free resources" has no supported path. Force is that consent:
 // running sessions and in-flight agent work are killed.
 //
-// `--if-idle` (hidden, internal - the desktop's automatic quit-time stop in
-// Linked and Stop-if-idle modes): after acquiring the lock, probe the host's
-// busy state immediately before `controller.stop()`; busy (or not provably
-// idle) -> `E_HOST_BUSY` with nothing touched, the stop intent included.
-// Plain stop asks a reachable host for a shutdown claim. If the host
-// cannot answer, the platform may use its ordinary service stop.
+// `--if-idle` is the desktop's automatic quit-time stop in Linked and
+// Stop-if-idle modes. Under the lock it checks for idle before actuation;
+// a busy or unprovably idle host is refused before announcing a stop.
+// A plain stop skips that probe. Linux and CLI-owned macOS ask a reachable
+// host for a shutdown claim before using the OS fallback. A busy answer
+// refuses with `E_HOST_BUSY`. Stops over a waiting update require a claim
+// from the identified host, or an authenticated preflight for `--force`.
 // `--if-idle` and `--force` are mutually exclusive.
 //
 // `cli-lock` coverage (Host Update Layer Redesign Tech Plan, "Lifecycle

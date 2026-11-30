@@ -107,16 +107,11 @@ import {
 // it just started - the whole marker-reconcile -> stop -> finalize ->
 // start sequence runs inside ONE lock acquisition.
 //
-// `--if-idle` (hidden, internal - the CLI-owned activation mode): after
-// acquiring the lock, probe `assertHostNotBusy` before the disruptive
-// step; busy -> `E_HOST_BUSY`, the lock releases with nothing touched.
-// The only step between the probe and `controller.stop()` is
-// `reconcilePostFinalizeMarker`'s local file read - not the network or
-// long-running work the TOCTOU-floor principle guards against - so the
-// probe runs immediately before this call rather than being threaded
-// into `restartWithPendingCliUpgradeFinalize` itself. Plain `host
-// restart` (no `--if-idle`) skips the probe entirely, keeping today's
-// unconditional semantics for explicit user restarts.
+// `--if-idle` is an internal option that checks for busy work under the
+// lock before entering the restart flow. A plain restart skips that
+// preliminary check. The platform still asks for a shutdown claim on
+// Linux and CLI-owned macOS before signalling the service. A busy answer
+// refuses with `E_HOST_BUSY` before the service is stopped or relaunched.
 // `--force` (user-facing): skip the cooperative shutdown claim and kill the
 // host process before relaunching. The user explicitly accepted losing
 // running sessions and in-flight agent work; see `host stop --force` for the
