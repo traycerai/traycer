@@ -1488,8 +1488,9 @@ describe("DesktopStateService", () => {
     expect(snapshot.retiredKeys).toEqual([LAYOUT_KEY]);
     expect(snapshot.records[LAYOUT_KEY].value).toEqual(marked);
     expect(snapshot.localStorageKeys).not.toContain(LAYOUT_KEY);
-    expect(snapshot.records[SEEN_KEY]).toBeUndefined();
-    expect(snapshot.localStorageKeys).toContain(SEEN_KEY);
+    expect(snapshot.records[SEEN_KEY].value).toEqual(unmarked);
+    expect(snapshot.localStorageKeys).not.toContain(SEEN_KEY);
+    expect(snapshot.retiredKeys).not.toContain(SEEN_KEY);
   });
 
   it("broadcasts retired when an import lands after open stops waiting", async () => {

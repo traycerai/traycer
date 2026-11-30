@@ -1012,12 +1012,12 @@ export class DesktopStateService {
     );
   }
 
-  /** The first certain commit of a marked record retires its key in the ledger. */
+  /** The first certain commit of a marked device record retires its key in the ledger. */
   private async retireAfterCommit(
     unit: RecordUnit,
     marked: boolean,
   ): Promise<void> {
-    if (marked && !this.ledger.blocked) {
+    if (unit.route.scope === "device" && marked && !this.ledger.blocked) {
       if (!this.ledger.retiredOnDisk.has(unit.retireKey)) {
         this.retireInMemory([unit.retireKey]);
         await this.flushLedger();
@@ -1201,27 +1201,22 @@ export class DesktopStateService {
 
   /**
    * Nothing has decided this key yet: the window keeps it in Local Storage.
-   * A file the app wrote without an import decides nothing, since a value
-   * Local Storage still holds replaces it at the next complete scan.
+   * A key with a file is this process's, marked or not, so a launch whose
+   * scan does not run still serves it.
    */
   private servedFromLocalStorage(unit: RecordUnit): boolean {
     return (
       unit.route.scope === "device" &&
+      unit.current.value === null &&
       !unit.scanned &&
-      !unit.blocked &&
-      !unit.marked &&
+      !hasFile(unit) &&
       (this.ledger.blocked || !this.isRetired(unit))
     );
   }
 
-  /**
-   * Whether a write of this record carries the import mark: a device record
-   * that holds an import, or whose key is retired.
-   */
+  /** Whether a write of this record carries the import mark: it holds an import, or its key is retired. */
   private marks(unit: RecordUnit): boolean {
-    return (
-      unit.route.scope === "device" && (unit.marked || this.isRetired(unit))
-    );
+    return unit.marked || this.isRetired(unit);
   }
 
   /** A record a write may change; a key still served from Local Storage is refused. */
@@ -1401,6 +1396,10 @@ function settlePending(pending: PendingImport): void {
   const waiters = [...pending.waiters];
   pending.waiters.clear();
   for (const waiter of waiters) waiter();
+}
+
+function hasFile(unit: RecordUnit): boolean {
+  return unit.blocked || unit.durable.value !== null;
 }
 
 function requireMembers(

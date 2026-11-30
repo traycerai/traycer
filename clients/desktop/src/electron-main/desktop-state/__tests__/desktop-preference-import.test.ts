@@ -1134,6 +1134,59 @@ describe("desktop preference import", () => {
     expect(await rehydratedTheme()).toBe("light");
   });
 
+  it("serves an unmarked file when a complete open hits its deadline, and keeps that window's edit", async () => {
+    const fs = new MemoryFs();
+    const writing = createService(fs, new FakeClock());
+    await openWindow(writing, new SaveGate());
+    const settings = await import("@/stores/settings/settings-store");
+    await settings.useSettingsStore.persist.rehydrate();
+    settings.useSettingsStore.getState().setTheme("dark");
+    await writing.flush();
+    expect(await fileImported(fs, "settings")).toBe(false);
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
+
+    vi.resetModules();
+    const clock = new FakeClock();
+    const service = createService(fs, clock);
+    await service.load();
+    const held = fs.holdNextWrite();
+    const removal = service.removeItem({
+      requestId: "preceding-turn",
+      id: { key: LAYOUT_KEY, accountId: null },
+    });
+    await held.started;
+    const deadline = clock.whenScheduled(OPEN_IMPORT_WAIT_MS);
+    const opening = openWindow(service, new SaveGate());
+    await deadline;
+    clock.advance(OPEN_IMPORT_WAIT_MS);
+    await opening;
+    expect(await servesLocal(HISTORY_KEY)).toBe(true);
+    expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+    const opened = await import("@/stores/settings/settings-store");
+    await opened.useSettingsStore.persist.rehydrate();
+    expect(opened.useSettingsStore.getState().theme).toBe("dark");
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(await fileImported(fs, "settings")).toBe(false);
+
+    opened.useSettingsStore.getState().setTheme("light");
+    const drained = service.flush();
+    held.release();
+    await removal;
+    await drained;
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("light");
+    expect(await fileImported(fs, "settings")).toBe(false);
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
+    const writes = fs.renameCount("settings");
+
+    vi.resetModules();
+    await openWindow(createService(fs, new FakeClock()), new SaveGate());
+    expect(await rehydratedTheme()).toBe("light");
+    expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("light");
+    expect(fs.renameCount("settings")).toBe(writes);
+  });
+
   it("a clear in a failed-scan launch drops the edit made before the notice", async () => {
     await seedInstall();
     vi.resetModules();
@@ -1686,48 +1739,6 @@ describe("desktop preference import", () => {
       USER_COMPLETED_AT,
     );
     expect(await ledgerKeys(wiped)).toContain(ONBOARDING_KEY);
-  });
-
-  it("serves an unmarked file's key from Local Storage for a frozen launch, then imports the edit over it", async () => {
-    const fs = new MemoryFs();
-    await plant(
-      fs,
-      "settings.json",
-      recordEnvelope(settingsRecord("dark"), false),
-    );
-    window.localStorage.setItem(
-      SETTINGS_KEY,
-      JSON.stringify(settingsRecord("light")),
-    );
-    const reads = new LocalReads();
-    try {
-      reads.blocked = true;
-      const service = createService(fs, new FakeClock());
-      await openWindow(service, new SaveGate());
-      reads.blocked = false;
-      expect(await servesLocal(SETTINGS_KEY)).toBe(true);
-      const settingsA = await import("@/stores/settings/settings-store");
-      await settingsA.useSettingsStore.persist.rehydrate();
-      expect(settingsA.useSettingsStore.getState().theme).toBe("light");
-
-      vi.resetModules();
-      await openWindow(service, new SaveGate());
-      expect(await servesLocal(SETTINGS_KEY)).toBe(true);
-
-      settingsA.useSettingsStore.getState().setTheme("system");
-      expect(window.localStorage.getItem(SETTINGS_KEY)).toContain("system");
-      await service.flush();
-      expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
-      expect(fs.renameCount("settings")).toBe(0);
-
-      vi.resetModules();
-      await openWindow(createService(fs, new FakeClock()), new SaveGate());
-      expect(await rehydratedTheme()).toBe("system");
-      expect(await fileImported(fs, "settings")).toBe(true);
-      expect(settingsTheme(await fileBody(fs, "settings"))).toBe("system");
-    } finally {
-      reads.stop();
-    }
   });
 
   it("imports nothing over a clear's tombstone while the ledger is unreadable, then serves defaults", async () => {
