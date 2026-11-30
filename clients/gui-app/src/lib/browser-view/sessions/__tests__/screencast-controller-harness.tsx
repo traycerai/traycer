@@ -4,9 +4,15 @@ import type { BrowserScreencastClientFrame } from "@traycer/protocol/host/browse
 import {
   createScreencastController,
   type ScreencastController,
+  type ScreencastPresentedFrame,
 } from "@/lib/browser-view/sessions/screencast-controller";
 
 export const FRAME_SIZE = { width: 800, height: 600 } as const;
+
+/** A painted frame of the run the controller starts in (no frame received yet). */
+export function presentedAt(sequence: number): ScreencastPresentedFrame {
+  return { sequence, run: 0 };
+}
 
 export type PointerFrame = Extract<
   BrowserScreencastClientFrame,

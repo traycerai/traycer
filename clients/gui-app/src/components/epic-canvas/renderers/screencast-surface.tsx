@@ -125,7 +125,7 @@ export function ScreencastSurface(props: {
         imageRef={imageRef}
         imageClassName={null}
         onImageLoad={
-          image === null ? null : () => session.notePresented(image.sequence)
+          image === null ? null : () => session.notePresented(image)
         }
         videoRef={videoRef}
         videoMounted={video.media !== null}
