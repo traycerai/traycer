@@ -526,6 +526,7 @@ export class BrowserViewManager {
         this.openEntryDevTools(entry, windowId);
         return true;
       case "focusPage":
+        this.agentFocus.personHandsFocus(entry);
         entry.webContents.focus();
         return true;
     }

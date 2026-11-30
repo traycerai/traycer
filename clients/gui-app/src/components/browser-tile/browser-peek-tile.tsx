@@ -1,7 +1,14 @@
 import { useBrowserViewport } from "./use-browser-viewport";
 import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
 import { BrowserViewportFrame } from "./browser-viewport-frame";
-import { useLayoutEffect, useMemo, useState, type ReactElement } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
 import { AlertTriangle, Monitor, Pause, Radio, WifiOff } from "lucide-react";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
 import {
@@ -225,6 +232,8 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
     ],
   );
 
+  // `navigationsEnded` when Enter on the start page asked for the keyboard.
+  const pageFocusOwedAtEndCountRef = useRef<number | null>(null);
   const chrome = useScreencastTileChrome({
     profile: sessionProfile,
     navState,
@@ -258,7 +267,13 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
     // Focusing the stream's key input arms it, as a click into the page does.
     // A viewer renders no such input, so this does nothing there.
     focusPage: () => {
-      session.refs.imeInputRef.current?.focus();
+      const keyInput = session.refs.imeInputRef.current;
+      if (keyInput === null) return;
+      if (keyInput.disabled) {
+        pageFocusOwedAtEndCountRef.current = session.navigationsEnded;
+        return;
+      }
+      keyInput.focus();
     },
   });
 
@@ -275,6 +290,18 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
   // The start page is a launcher - pure navigation, which a viewer cannot do.
   const showStartPage =
     !readOnly && chrome.controller.url === DEFAULT_BROWSER_TILE_URL;
+  // Enter on the start page owes the page the keyboard: the key input is
+  // disabled there, and the stream briefly reports the start page again as a
+  // load begins. The debt is paid once the navigation it started ends on a
+  // page, and dropped if it ends back on the start page, so a later
+  // navigation the person did not ask for never takes their keys.
+  const navigationsEnded = session.navigationsEnded;
+  useEffect(() => {
+    const owedAt = pageFocusOwedAtEndCountRef.current;
+    if (owedAt === null || owedAt === navigationsEnded) return;
+    pageFocusOwedAtEndCountRef.current = null;
+    if (!showStartPage) session.refs.imeInputRef.current?.focus();
+  }, [navigationsEnded, showStartPage, session.refs]);
   useBrowserAddressShortcut({
     enabled: visible && !readOnly && !chrome.controller.disabled,
     tileRef,

@@ -2417,11 +2417,16 @@ describe("BrowserViewManager native tab lifecycle", () => {
       registrationId: ready.registrationId,
       action: { kind: "openDevTools" },
     });
+    const learned = vi.spyOn(harness.manager.agentFocus, "personHandsFocus");
+    const focused = vi.spyOn(view, "focus");
     await harness.manager.controlElectronTab("window-1", {
       ...nativeKey,
       registrationId: ready.registrationId,
       action: { kind: "focusPage" },
     });
+    expect(learned.mock.invocationCallOrder[0]).toBeLessThan(
+      focused.mock.invocationCallOrder[0],
+    );
 
     expect(view.loadUrls).toEqual([
       "about:blank",

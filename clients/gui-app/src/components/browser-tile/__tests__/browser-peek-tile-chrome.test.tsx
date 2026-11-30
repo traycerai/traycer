@@ -16,9 +16,36 @@ import {
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
+import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
 import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
 
 const toast = vi.hoisted(() => vi.fn());
+
+// The real start page asks the host for its servers. Same boundary the
+// start-page tests use, so these cases render that page instead of a stand-in.
+const startPageClient = vi.hoisted(() => ({
+  requestWithSignal: (method: string) => {
+    if (method !== "resources.listLocalServers") {
+      return Promise.reject(new Error(`unexpected method ${method}`));
+    }
+    return Promise.resolve({ servers: [] });
+  },
+  getActiveHostId: () => "host-test",
+}));
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => ({
+    requestWithSignal: startPageClient.requestWithSignal,
+    request: startPageClient.requestWithSignal,
+    requestWithResponseTimeout: startPageClient.requestWithSignal,
+    getActiveHostId: startPageClient.getActiveHostId,
+  }),
+  useHostDirectoryEntryForHostId: () => ({ kind: "local" }),
+}));
+
+vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
+  useReactiveHostReadiness: () => ({ canExecute: true, hostId: "host-test" }),
+}));
 
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
@@ -83,6 +110,14 @@ function framesOfKind(
 }
 
 function emitNavState(stream: FakeStreamSession, url: string): void {
+  emitNavLoading(stream, url, false);
+}
+
+function emitNavLoading(
+  stream: FakeStreamSession,
+  url: string,
+  loading: boolean,
+): void {
   act(() => {
     stream.emit(
       {
@@ -91,11 +126,46 @@ function emitNavState(stream: FakeStreamSession, url: string): void {
         url,
         canGoBack: false,
         canGoForward: false,
-        loading: false,
+        loading,
       },
       null,
     );
   });
+}
+
+function imeInput(): HTMLInputElement {
+  const input = screen.getByRole("textbox", { name: "Browser IME input" });
+  if (!(input instanceof HTMLInputElement)) {
+    throw new Error("expected the browser key input");
+  }
+  return input;
+}
+
+function submitAddress(value: string): void {
+  const input = addressInput();
+  fireEvent.focus(input);
+  fireEvent.focusIn(input);
+  fireEvent.change(input, { target: { value } });
+  const form = input.closest("form");
+  if (!(form instanceof HTMLFormElement)) {
+    throw new Error("expected the address form");
+  }
+  fireEvent.submit(form);
+}
+
+function renderStartPage(): FakeStreamSession {
+  renderPeekTile(
+    <BrowserPeekTile
+      scope={{ kind: "epic", epicId: "epic-1" }}
+      visible={hookState.visible}
+      onConvertToPip={() => {}}
+      onRequestNewTab={null}
+      onRequestCloseTab={null}
+      node={{ ...PEEK_NODE, initialUrl: DEFAULT_BROWSER_TILE_URL }}
+      completeMeans="ended"
+    />,
+  );
+  return liveStream();
 }
 
 function emitUnsupported(
@@ -485,6 +555,49 @@ describe("BrowserPeekTile toolbar chrome", () => {
       );
     });
     expect(addressInput().value).toBe(URL_B);
+  });
+
+  it("focuses the page after Enter on the start page only once that navigation ends elsewhere", () => {
+    const stream = renderStartPage();
+    expect(imeInput().disabled).toBe(true);
+    submitAddress(URL_A);
+    expect(document.activeElement).not.toBe(imeInput());
+
+    // The load has begun, so the key input is enabled, but the navigation
+    // has not ended. The host then reports the start page again mid-load.
+    emitNavLoading(stream, URL_A, true);
+    expect(imeInput().disabled).toBe(false);
+    expect(document.activeElement).not.toBe(imeInput());
+
+    emitNavLoading(stream, DEFAULT_BROWSER_TILE_URL, true);
+    expect(imeInput().disabled).toBe(true);
+    expect(document.activeElement).not.toBe(imeInput());
+
+    emitNavLoading(stream, URL_A, false);
+    expect(imeInput().disabled).toBe(false);
+    expect(document.activeElement).toBe(imeInput());
+  });
+
+  it("drops Enter's focus request when the navigation ends on the start page", () => {
+    const stream = renderStartPage();
+    submitAddress(URL_A);
+    expect(document.activeElement).not.toBe(imeInput());
+
+    emitNavLoading(stream, URL_A, true);
+    expect(imeInput().disabled).toBe(false);
+    expect(document.activeElement).not.toBe(imeInput());
+    emitNavLoading(stream, DEFAULT_BROWSER_TILE_URL, false);
+    expect(imeInput().disabled).toBe(true);
+    expect(document.activeElement).not.toBe(imeInput());
+
+    // The request was dropped with that navigation, so a later load the
+    // person did not start from the address bar leaves the keys alone.
+    emitNavLoading(stream, URL_B, true);
+    expect(imeInput().disabled).toBe(false);
+    expect(document.activeElement).not.toBe(imeInput());
+    emitNavLoading(stream, URL_B, false);
+    expect(imeInput().disabled).toBe(false);
+    expect(document.activeElement).not.toBe(imeInput());
   });
 
   it("keeps control after leaving the tile from the address bar", async () => {

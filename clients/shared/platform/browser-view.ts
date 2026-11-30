@@ -84,8 +84,9 @@ export interface BrowserViewGuestDrawHoldApplied {
  *   command causes reaches the page inside its bracket, so the page can put
  *   the person's element back and keep the move from app code. `end` follows
  *   once that move has been handed back, not the agent page's answer.
- * - `personPress` arrives before Chromium's move for a press of the person's
- *   own into that guest, so the page leaves that move alone.
+ * - `personPress` arrives before a focus move of the person's own into that
+ *   guest (their press, or Enter in its address bar), so the page leaves that
+ *   move alone.
  * - `reclaim` asks the page to take focus back into its own frame now, and
  *   answer `reclaimed`. Chromium moves the window's focus back for a frame the
  *   page reports focused, even while the guest holding it has no focused frame
