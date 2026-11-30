@@ -165,12 +165,8 @@ export function useBrowserViewport(input: {
   useEffect(() => {
     // Activation can precede the first nonzero measurement. Keep it pending
     // across geometry changes without treating those changes as new activity.
-    // A window coming back is not an activation: nobody opened the tile.
     activationPending.current =
-      input.visible &&
-      paneFocused &&
-      document.hasFocus() &&
-      !isWindowBackWithoutInput();
+      input.visible && paneFocused && document.hasFocus();
   }, [input.visible, paneFocused, viewerId]);
 
   useEffect(() => {
@@ -207,6 +203,8 @@ export function useBrowserViewport(input: {
           tabId: input.tabId,
           viewerId,
           geometry,
+          // A window coming back is not an activation: nobody opened the
+          // tile, whatever focus the window hands around on its return.
           claim:
             activationPending.current &&
             document.hasFocus() &&
