@@ -1139,6 +1139,63 @@ describe("account records", () => {
     expect(await readBody(runPath)).toEqual(edit);
   });
 
+  it("waits for a held by-name account read past the open import budget", async () => {
+    const dir = requireDirectory();
+    await seedAccountRecord(dir, ACCOUNT_A, RUN_KEY, record("saved-run"));
+    const runPath = accountPath(dir, RUN_FILE, ACCOUNT_A);
+    const fs = createTrackedFs(new FsControl());
+    const readdir = fs.readdir;
+    const readFile = fs.readFile;
+    const readStarted = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    fs.readdir = async () => {
+      throw transientIoError();
+    };
+    fs.readFile = async (path) => {
+      if (path === runPath) {
+        readStarted.resolve();
+        await releaseRead.promise;
+      }
+      return readFile(path);
+    };
+    const first = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
+    const schedule = first.clock.schedule.bind(first.clock);
+    first.clock.schedule = (delayMs, callback) => {
+      const timer = schedule(delayMs, callback);
+      if (
+        first.clock.now() >= START_MS + OPEN_IMPORT_WAIT_MS &&
+        delayMs === 0
+      ) {
+        first.clock.advance(0);
+      }
+      return timer;
+    };
+    await first.service.load();
+    const loading = load(
+      first.service,
+      "held-unlisted-run",
+      ACCOUNT_A,
+      scan({}),
+    );
+    await readStarted.promise;
+    first.clock.advance(OPEN_IMPORT_WAIT_MS);
+    first.clock.advance(0);
+    releaseRead.resolve();
+
+    const answer = await loading;
+    expect(valueOf(answer, RUN_KEY)).toEqual(record("saved-run"));
+
+    const fresh = start(dir, new FsControl());
+    await fresh.service.load();
+    const reopened = await load(
+      fresh.service,
+      "reopen-unlisted-run",
+      ACCOUNT_A,
+      scan({}),
+    );
+    expect(valueOf(reopened, RUN_KEY)).toEqual(record("saved-run"));
+  });
+
   it("keeps an unreadable account file blocked when the folder cannot be listed", async () => {
     const dir = requireDirectory();
     await seedAccountPicks(dir);

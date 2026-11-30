@@ -14,6 +14,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { putConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { DesktopAuthSession } from "../../../../../desktop/src/electron-main/auth/desktop-auth-session";
+import type { DesktopAuthSessionSnapshot } from "../../../../../desktop/src/ipc-contracts/window-types";
 import type {
   BotDeleteResult,
   BotSetupWriteResult,
@@ -62,6 +63,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { ACCOUNT_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
 import {
   DesktopStateTestMain,
+  type DesktopStateTestBridge,
   freshAccountRecords,
   seedAllAccountRoutes,
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
@@ -143,6 +145,105 @@ function makeService(): { service: AuthService; host: MockRunnerHost } {
   });
   const service = trackService(new AuthService({ runnerHost: host }));
   return { service, host };
+}
+
+interface ProjectedTestWindow {
+  readonly service: AuthService;
+  readonly auth: typeof import("@/stores/auth/auth-store");
+  readonly surface: typeof import("@/stores/host/surface-host-selection-store");
+  readonly storage: typeof import("@/lib/persist/preference-storage");
+}
+
+async function createProjectedTestWindow(
+  host: MockRunnerHost,
+  bridge: DesktopStateTestBridge,
+): Promise<ProjectedTestWindow> {
+  vi.resetModules();
+  const authModule = await import("@/lib/auth/auth-service");
+  const auth = await import("@/stores/auth/auth-store");
+  const surface = await import("@/stores/host/surface-host-selection-store");
+  const storage = await import("@/lib/persist/preference-storage");
+  const edge = await import("@/providers/account-preference-edge");
+  const service = trackService(
+    new authModule.AuthService({ runnerHost: host }),
+  );
+  await service.start();
+  await storage.openDesktopPreferences(bridge);
+  trackedProjectionDisposers.push(
+    edge.startAccountPreferenceEdge({ onLaterEdge: () => undefined }),
+  );
+  return { service, auth, surface, storage };
+}
+
+function projectedSignedIn(userId: string, token: string): AuthSessionSnapshot {
+  return {
+    status: "signed-in",
+    token,
+    profile: {
+      userId,
+      userName: `${userId} display`,
+      email: `${userId}@example.com`,
+      avatarUrl: null,
+    },
+    contextMetadata: { userId, username: userId },
+    signedOutCause: null,
+  };
+}
+
+function desktopSnapshot(
+  snapshot: AuthSessionSnapshot,
+): DesktopAuthSessionSnapshot {
+  return {
+    status: snapshot.status,
+    token: snapshot.token,
+    profile:
+      snapshot.profile === null
+        ? null
+        : {
+            userId: snapshot.profile.userId,
+            userName: snapshot.profile.userName,
+            email: snapshot.profile.email,
+          },
+    signedOutCause: snapshot.signedOutCause,
+  };
+}
+
+interface AccountAWindowFixture {
+  readonly main: DesktopStateTestMain;
+  readonly mainSession: DesktopAuthSession;
+  readonly window: ProjectedTestWindow;
+}
+
+async function createAccountAWindowFixture(
+  host: MockRunnerHost,
+): Promise<AccountAWindowFixture> {
+  await host.tokenStore.signIn(
+    { token: "account-a-token", refreshToken: "account-a-refresh" },
+    { ...DEFAULT_IDENTITY },
+  );
+  const mainSession = new DesktopAuthSession();
+  mainSession.set({
+    status: "signed-in",
+    token: "account-a-token",
+    profile: {
+      userId: "user-1",
+      userName: DEFAULT_IDENTITY.name,
+      email: DEFAULT_IDENTITY.email,
+    },
+    signedOutCause: null,
+  });
+  const main = await DesktopStateTestMain.createWithSession(mainSession);
+  trackedDesktopMains.push(main);
+  await seedAllAccountRoutes(main, "user-1", "saved-a");
+  const window = await createProjectedTestWindow(host, main.bridge);
+  await vi.waitFor(() => {
+    expect(window.auth.useAuthStore.getState().profile?.userId).toBe("user-1");
+    expect(window.storage.boundAccountPreferences()?.accountId).toBe("user-1");
+    expect(
+      window.surface.useSurfaceHostSelectionStore.getState().selections,
+    ).toEqual({ surface: "saved-a" });
+  });
+  return { main, mainSession, window };
 }
 
 function startKnownSandboxCreate(
@@ -1046,6 +1147,362 @@ describe("AuthService", () => {
     second.dispose();
   });
 
+  it("drops an older held account projection after a sibling switches to B", async () => {
+    const host = new MockRunnerHost({
+      signInUrl:
+        "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+    });
+    const mainSession = new DesktopAuthSession();
+    const main = await DesktopStateTestMain.createWithSession(mainSession);
+    trackedDesktopMains.push(main);
+    await seedAllAccountRoutes(main, "user-1", "saved-a");
+    await seedAllAccountRoutes(main, "user-2", "saved-b");
+
+    const first = await createProjectedTestWindow(host, main.bridge);
+    const second = await createProjectedTestWindow(
+      host,
+      main.openWindow("window-2"),
+    );
+    await first.service.ingestProjectedSessionSnapshot(
+      projectedSignedIn("user-1", "account-a-token"),
+    );
+    await vi.waitFor(() => {
+      expect(first.auth.useAuthStore.getState().profile?.userId).toBe("user-1");
+    });
+
+    const holdA = Promise.withResolvers<Response>();
+    const holdB = Promise.withResolvers<Response>();
+    const aStarted = Promise.withResolvers<void>();
+    const bStarted = Promise.withResolvers<void>();
+    let bValidationCalls = 0;
+    restoreFetch();
+    restoreFetch = installFetch((input, init) => {
+      const url = typeof input === "string" ? input : String(input);
+      if (url !== NEGOTIATED_VALIDATION_URL)
+        return Promise.resolve(status(500));
+      const bearer = init?.headers?.Authorization;
+      if (bearer === "Bearer account-a-token") {
+        aStarted.resolve();
+        return holdA.promise;
+      }
+      if (bearer === "Bearer account-b-token") {
+        bValidationCalls += 1;
+        if (bValidationCalls === 1) return okWithProfileForUser("user-2");
+        bStarted.resolve();
+        return holdB.promise;
+      }
+      return okWithProfile();
+    });
+
+    const inbound: Array<Promise<void>> = [];
+    const onMainChange = (snapshot: DesktopAuthSessionSnapshot): void => {
+      inbound.push(
+        second.service.ingestProjectedSessionSnapshot({
+          status: snapshot.status,
+          token: snapshot.token,
+          profile:
+            snapshot.profile === null
+              ? null
+              : {
+                  userId: snapshot.profile.userId,
+                  userName: snapshot.profile.userName,
+                  email: snapshot.profile.email,
+                },
+          contextMetadata: null,
+          signedOutCause: snapshot.signedOutCause,
+        }),
+      );
+    };
+    mainSession.on("change", onMainChange);
+    trackedProjectionDisposers.push(() =>
+      mainSession.off("change", onMainChange),
+    );
+    const stopFirstProjection = first.service.onSessionSnapshotChange(
+      (snapshot) => {
+        mainSession.set(desktopSnapshot(snapshot));
+      },
+    );
+    trackedProjectionDisposers.push(() => stopFirstProjection.dispose());
+    await aStarted.promise;
+
+    await first.service.ingestProjectedSessionSnapshot(
+      projectedSignedIn("user-2", "account-b-token"),
+    );
+    await bStarted.promise;
+    holdA.resolve(await okWithProfileForUser("user-1"));
+    await inbound[0];
+    holdB.resolve(await okWithProfileForUser("user-2"));
+    await inbound[1];
+
+    await vi.waitFor(() => {
+      expect(first.auth.useAuthStore.getState().profile?.userId).toBe("user-2");
+      expect(second.auth.useAuthStore.getState().profile?.userId).toBe(
+        "user-2",
+      );
+      expect(first.storage.boundAccountPreferences()?.accountId).toBe("user-2");
+      expect(second.storage.boundAccountPreferences()?.accountId).toBe(
+        "user-2",
+      );
+      expect(
+        first.surface.useSurfaceHostSelectionStore.getState().selections,
+      ).toEqual({ surface: "saved-b" });
+      expect(
+        second.surface.useSurfaceHostSelectionStore.getState().selections,
+      ).toEqual({ surface: "saved-b" });
+    });
+    await main.flush();
+    const reopenedA = await freshAccountRecords(main, "user-1");
+    const reopenedB = await freshAccountRecords(main, "user-2");
+    expect(
+      reopenedA?.records["traycer-gui-app:surface-host-selection"]?.value,
+    ).toEqual({ version: 1, state: { selections: { surface: "saved-a" } } });
+    expect(
+      reopenedB?.records["traycer-gui-app:surface-host-selection"]?.value,
+    ).toEqual({ version: 1, state: { selections: { surface: "saved-b" } } });
+  });
+
+  it("does not resurrect a held A projection after a sibling retires A", async () => {
+    const host = new MockRunnerHost({
+      signInUrl:
+        "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+    });
+    const mainSession = new DesktopAuthSession();
+    mainSession.set({
+      status: "signed-in",
+      token: "account-a-token",
+      profile: {
+        userId: "user-1",
+        userName: "user-1 display",
+        email: "user-1@example.com",
+      },
+      signedOutCause: null,
+    });
+    const main = await DesktopStateTestMain.createWithSession(mainSession);
+    trackedDesktopMains.push(main);
+    await seedAllAccountRoutes(main, "user-1", "saved-a");
+
+    const first = await createProjectedTestWindow(host, main.bridge);
+    const secondBridge = main.openWindow("window-2");
+    const second = await createProjectedTestWindow(host, secondBridge);
+
+    await first.service.ingestProjectedSessionSnapshot(
+      projectedSignedIn("user-1", "account-a-token"),
+    );
+    await vi.waitFor(() => {
+      expect(first.storage.boundAccountPreferences()?.accountId).toBe("user-1");
+      expect(
+        first.surface.useSurfaceHostSelectionStore.getState().selections,
+      ).toEqual({ surface: "saved-a" });
+    });
+
+    const holdA = Promise.withResolvers<Response>();
+    const aStarted = Promise.withResolvers<void>();
+    restoreFetch();
+    restoreFetch = installFetch((input, init) => {
+      const url = typeof input === "string" ? input : String(input);
+      if (
+        url === NEGOTIATED_VALIDATION_URL &&
+        init?.headers?.Authorization === "Bearer account-a-token"
+      ) {
+        aStarted.resolve();
+        return holdA.promise;
+      }
+      return okWithProfile();
+    });
+
+    const inbound: Array<Promise<void>> = [];
+    const onMainChange = (snapshot: DesktopAuthSessionSnapshot): void => {
+      inbound.push(
+        second.service.ingestProjectedSessionSnapshot({
+          status: snapshot.status,
+          token: snapshot.token,
+          profile:
+            snapshot.profile === null
+              ? null
+              : {
+                  userId: snapshot.profile.userId,
+                  userName: snapshot.profile.userName,
+                  email: snapshot.profile.email,
+                },
+          contextMetadata: null,
+          signedOutCause: snapshot.signedOutCause,
+        }),
+      );
+    };
+    mainSession.on("change", onMainChange);
+    trackedProjectionDisposers.push(() =>
+      mainSession.off("change", onMainChange),
+    );
+    const stopFirstProjection = first.service.onSessionSnapshotChange(
+      (snapshot) => {
+        mainSession.set(desktopSnapshot(snapshot));
+      },
+    );
+    trackedProjectionDisposers.push(() => stopFirstProjection.dispose());
+    onMainChange(mainSession.get());
+    await aStarted.promise;
+
+    await first.service.signOut();
+    await inbound[1];
+    await vi.waitFor(() => {
+      expect(main.bridge.retireCalls).toContain("user-1");
+      expect(first.storage.boundAccountPreferences()).toBeNull();
+      expect(second.storage.boundAccountPreferences()).toBeNull();
+    });
+    holdA.resolve(await okWithProfileForUser("user-1"));
+    await inbound[0];
+
+    expect(first.auth.useAuthStore.getState().status).toBe("signed-out");
+    expect(second.auth.useAuthStore.getState().status).toBe("signed-out");
+    expect(first.auth.useAuthStore.getState().profile).toBeNull();
+    expect(second.auth.useAuthStore.getState().profile).toBeNull();
+    expect(second.storage.boundAccountPreferences()).toBeNull();
+    await main.flush();
+    const reopenedA = await freshAccountRecords(main, "user-1");
+    for (const key of ACCOUNT_PREFERENCE_KEYS) {
+      expect(reopenedA?.records[key]?.value ?? null).toBeNull();
+    }
+  });
+
+  it("applies an explicit failed-attempt projection to an unverified sibling without retiring A", async () => {
+    vi.useFakeTimers();
+    const { host } = makeService();
+    const { main, window } = await createAccountAWindowFixture(host);
+    const current = window.auth.useAuthStore.getState();
+    if (current.profile === null || current.contextMetadata === null) {
+      throw new Error("the restored A session has no local identity");
+    }
+    current.setUnverifiedSession(current.profile, current.contextMetadata);
+
+    await window.service.ingestProjectedSessionSnapshot({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      contextMetadata: null,
+      signedOutCause: null,
+    });
+    expect(window.auth.useAuthStore.getState().status).toBe("unverified");
+    expect(
+      window.surface.useSurfaceHostSelectionStore.getState().selections,
+    ).toEqual({ surface: "saved-a" });
+
+    await window.service.ingestProjectedSessionSnapshot({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      contextMetadata: null,
+      signedOutCause: "attempt-failed",
+    });
+    expect(window.auth.useAuthStore.getState().status).toBe("signed-out");
+    expect(window.auth.useAuthStore.getState().signedOutCause).toBe(
+      "attempt-failed",
+    );
+    expect(window.storage.boundAccountPreferences()?.accountId).toBe("user-1");
+    expect(
+      window.surface.useSurfaceHostSelectionStore.getState().selections,
+    ).toEqual({ surface: "saved-a" });
+    expect(main.bridge.retireCalls).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => {
+      expect(window.auth.useAuthStore.getState().status).toBe("signed-in");
+      expect(
+        window.surface.useSurfaceHostSelectionStore.getState().selections,
+      ).toEqual({ surface: "saved-a" });
+    });
+    await main.flush();
+    const reopened = await freshAccountRecords(main, "user-1");
+    expect(
+      reopened?.records["traycer-gui-app:surface-host-selection"]?.value,
+    ).toEqual({ version: 1, state: { selections: { surface: "saved-a" } } });
+  });
+
+  it("retires a held failed attempt when a sibling projects retirement", async () => {
+    vi.useFakeTimers();
+    const { host } = makeService();
+    const { main, mainSession, window } =
+      await createAccountAWindowFixture(host);
+    await window.service.ingestProjectedSessionSnapshot({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      contextMetadata: null,
+      signedOutCause: "attempt-failed",
+    });
+    expect(window.auth.useAuthStore.getState().signedOutCause).toBe(
+      "attempt-failed",
+    );
+    expect(window.storage.boundAccountPreferences()?.accountId).toBe("user-1");
+
+    mainSession.set({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      signedOutCause: "retired",
+    });
+    await window.service.ingestProjectedSessionSnapshot({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      contextMetadata: null,
+      signedOutCause: "retired",
+    });
+    await vi.waitFor(() => {
+      expect(window.auth.useAuthStore.getState().signedOutCause).toBe(
+        "retired",
+      );
+      expect(window.storage.boundAccountPreferences()).toBeNull();
+      expect(main.bridge.retireCalls).toContain("user-1");
+    });
+    await main.flush();
+    const reopened = await freshAccountRecords(main, "user-1");
+    for (const key of ACCOUNT_PREFERENCE_KEYS) {
+      expect(reopened?.records[key]?.value ?? null).toBeNull();
+    }
+  });
+
+  it("retires a held failed attempt when the credentials file disappears", async () => {
+    vi.useFakeTimers();
+    const { host } = makeService();
+    const { main, window } = await createAccountAWindowFixture(host);
+    await window.service.ingestProjectedSessionSnapshot({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      contextMetadata: null,
+      signedOutCause: "attempt-failed",
+    });
+    expect(window.auth.useAuthStore.getState().signedOutCause).toBe(
+      "attempt-failed",
+    );
+
+    await host.tokenStore.delete();
+    await vi.waitFor(() => {
+      expect(window.auth.useAuthStore.getState().signedOutCause).toBe(
+        "retired",
+      );
+      expect(window.storage.boundAccountPreferences()).toBeNull();
+      expect(main.bridge.retireCalls).toContain("user-1");
+    });
+    await main.flush();
+    const reopened = await freshAccountRecords(main, "user-1");
+    for (const key of ACCOUNT_PREFERENCE_KEYS) {
+      expect(reopened?.records[key]?.value ?? null).toBeNull();
+    }
+  });
+
   it("keeps two windows aligned through a failed attempt, sign-out, and account switch", async () => {
     vi.useFakeTimers();
     const host = new MockRunnerHost({
@@ -1062,9 +1519,19 @@ describe("AuthService", () => {
       { token: "account-a-token", refreshToken: "account-a-refresh" },
       { ...DEFAULT_IDENTITY },
     );
-    const main = await DesktopStateTestMain.create();
+    const mainSession = new DesktopAuthSession();
+    mainSession.set({
+      status: "signed-in",
+      token: "account-a-token",
+      profile: {
+        userId: "user-1",
+        userName: "Test User",
+        email: "test@example.com",
+      },
+      signedOutCause: null,
+    });
+    const main = await DesktopStateTestMain.createWithSession(mainSession);
     trackedDesktopMains.push(main);
-    main.setSignedIn("user-1", "test@example.com");
     await seedAllAccountRoutes(main, "user-1", "saved-a");
     await seedAllAccountRoutes(main, "user-2", "saved-b");
 
@@ -1098,18 +1565,7 @@ describe("AuthService", () => {
       secondEdge.startAccountPreferenceEdge({ onLaterEdge: () => undefined }),
     );
 
-    const mainSession = new DesktopAuthSession();
     mainSession.on("change", (snapshot) => {
-      if (snapshot.status === "signed-in") {
-        main.setSignedIn(
-          snapshot.profile?.userId ?? "",
-          snapshot.profile?.email ?? "",
-        );
-      } else if (snapshot.status === "signed-out") {
-        if (snapshot.signedOutCause !== "attempt-failed") {
-          main.setSignedOutCause(snapshot.signedOutCause ?? "retired");
-        }
-      }
       const projected: AuthSessionSnapshot = {
         status: snapshot.status,
         token: snapshot.token,
@@ -1181,8 +1637,17 @@ describe("AuthService", () => {
         secondSurface.useSurfaceHostSelectionStore.getState().selections,
       ).toEqual({ surface: "saved-a" });
     });
+    const admissionA = main.admissions.current();
+    expect(admissionA.accountId).toBe("user-1");
 
     await first.signIn();
+    expect(main.admissions.current()).toEqual(admissionA);
+    expect(
+      firstSurface.useSurfaceHostSelectionStore.getState().selections,
+    ).toEqual({ surface: "saved-a" });
+    expect(
+      secondSurface.useSurfaceHostSelectionStore.getState().selections,
+    ).toEqual({ surface: "saved-a" });
     host.deviceFlow.emitResult({ kind: "error" });
     await vi.waitFor(() => {
       expect(firstStore.useAuthStore.getState().signedOutCause).toBe(
@@ -1192,6 +1657,7 @@ describe("AuthService", () => {
         "attempt-failed",
       );
     });
+    expect(main.admissions.current()).toEqual(admissionA);
     const preservedA = await freshAccountRecords(main, "user-1");
     expect(main.bridge.retireCalls).toEqual([]);
     expect(
@@ -1270,7 +1736,6 @@ describe("AuthService", () => {
       { token: "account-a-token", refreshToken: "account-a-refresh" },
       { ...DEFAULT_IDENTITY },
     );
-    main.setSignedIn("user-1", "test@example.com");
     await first.signIn();
     host.deviceFlow.emitResult({
       kind: "authorized",

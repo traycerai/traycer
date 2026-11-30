@@ -847,6 +847,10 @@ export class AuthService
   // Bumped at the start of every reconcile; a newer reconcile drops an older one
   // after any await (mirrors identityGeneration for local mutations).
   private reconcileGeneration = 0;
+  // Bumped by every projected snapshot this window ingests, a terminal one
+  // that changes nothing here included: a projected sign-in still validating
+  // when a later one arrives is stale, whichever validation answers first.
+  private inboundSnapshotGeneration = 0;
   // Proactively rotates the bearer shortly before its ~4h TTL so a long-open
   // session never carries a dead token into a live host call. Constructed in the
   // constructor; armed on every bearer (re)assignment, stopped on sign-out.
@@ -1152,6 +1156,8 @@ export class AuthService
       return;
     }
     const generation = this.identityGeneration;
+    this.inboundSnapshotGeneration += 1;
+    const inbound = this.inboundSnapshotGeneration;
     if (snapshot.status === "signing-in") {
       if (!this.isIdentityCurrent(generation)) {
         return;
@@ -1168,12 +1174,14 @@ export class AuthService
       if (!this.isIdentityCurrent(generation)) {
         return;
       }
-      // A delayed projection can carry main's initial signed-out baseline,
-      // especially with an older shell that cannot restore a local identity.
-      // It must not erase the session this window restored from disk. A real
-      // sign-out deletes the shared credentials; the reconcile watcher and
-      // recovery loop retire that session independently of this projection.
-      if (useAuthStore.getState().status === "unverified") {
+      const state = useAuthStore.getState();
+      const cause = snapshot.signedOutCause;
+      // A signed-out no window caused can be main's initial baseline, delayed
+      // or from an older shell that cannot restore a local identity. It must
+      // not erase the session this window restored from disk. A real sign-out
+      // deletes the shared credentials; the reconcile watcher and recovery
+      // loop retire that session independently of this projection.
+      if (state.status === "unverified" && cause === null) {
         appLogger.debug(
           "[auth] withholding an inbound signed-out from an unverified session",
           {},
@@ -1183,18 +1191,24 @@ export class AuthService
       const live =
         this.contextProvider.current() !== null ||
         this.currentBearer !== null ||
-        useAuthStore.getState().status !== "signed-out";
-      // A sign-in that failed in another window touched no stored identity:
-      // this window ends it as that window did, holding the account and
-      // looking for the stored session again, never retiring it.
-      if (snapshot.signedOutCause === "attempt-failed") {
+        state.status !== "signed-out";
+      // Every window ends where the window that acted did. A sign-in that
+      // failed there touched no stored identity: this window holds the
+      // account too, and looks for the stored session again.
+      if (cause === "attempt-failed") {
         if (live) {
           this.applySignedOut("attempt-failed");
           this.scheduleSessionRecovery("interactive-failure");
         }
         return;
       }
-      if (live) this.applySignedOut("retired");
+      // A retirement there also ends an attempt this window is holding.
+      const held =
+        state.status === "signed-out" &&
+        state.signedOutCause === "attempt-failed";
+      if (live || (cause === "retired" && held)) {
+        this.applySignedOut("retired");
+      }
       return;
     }
     if (snapshot.token === null || snapshot.profile === null) {
@@ -1216,6 +1230,11 @@ export class AuthService
     // path; here we only mint the local UI session for the same identity.
     const outcome = await this.validateToken(inboundToken);
     if (!this.isIdentityCurrent(generation)) {
+      return;
+    }
+    if (inbound !== this.inboundSnapshotGeneration) {
+      // A later projection - another sign-in, or a sign-out - arrived while
+      // this one validated, and the window that acted has moved past it.
       return;
     }
     if (this.currentBearer !== bearerBefore) {
@@ -2123,7 +2142,7 @@ export class AuthService
       // left to hold the local plane for and it must not outlive the file.
       // Without this the offline session would persist indefinitely: this tick
       // settles the loop, so no later tick would revisit it.
-      this.clearUiSessionIfSignedIn();
+      this.clearUiSessionForMissingFile();
       this.settleSessionRecovery("no-stored-session");
       return;
     }
@@ -4550,6 +4569,22 @@ export class AuthService
   }
 
   /**
+   * The shared credentials file is gone. A held failed attempt kept its
+   * account only because that identity was still on disk, so it retires
+   * here like a projected session does.
+   */
+  private clearUiSessionForMissingFile(): void {
+    const state = useAuthStore.getState();
+    if (
+      this.hasProjectedSession() ||
+      (state.status === "signed-out" &&
+        state.signedOutCause === "attempt-failed")
+    ) {
+      this.clearUiSession();
+    }
+  }
+
+  /**
    * Credentials-file store fault (EACCES/EIO/malformed sidecar/…): surface
    * store-unavailable and project a UI-only signed-out. Never rethrows — a
    * fault must not tear down HostRuntimeProvider's startup, and never writes
@@ -4637,7 +4672,7 @@ export class AuthService
     }
 
     if (stored === null || stored.token.length === 0) {
-      this.clearUiSessionIfSignedIn();
+      this.clearUiSessionForMissingFile();
       return;
     }
 

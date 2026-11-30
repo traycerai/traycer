@@ -90,6 +90,10 @@ export class DesktopStateTestAuthSession implements DesktopStateAdmissionSession
   }
 }
 
+interface DesktopStateTestableAuthSession extends DesktopStateAdmissionSession {
+  set(snapshot: DesktopAuthSessionSnapshot): void;
+}
+
 interface DeferredLoad {
   readonly requestId: string;
   readonly result: PreferenceAccountLoad;
@@ -124,7 +128,7 @@ export class DesktopStateTestMain {
   readonly service: DesktopStateService;
   readonly admissions: DesktopStateAdmissions;
   readonly bridge: DesktopStateTestBridge;
-  private readonly session: DesktopStateTestAuthSession;
+  private readonly session: DesktopStateTestableAuthSession;
   private readonly clock: ManualClock;
   private readonly stopChanges: () => void;
   private readonly windows = new Set<DesktopStateTestBridge>();
@@ -132,7 +136,7 @@ export class DesktopStateTestMain {
   private constructor(args: {
     readonly directory: string;
     readonly service: DesktopStateService;
-    readonly session: DesktopStateTestAuthSession;
+    readonly session: DesktopStateTestableAuthSession;
     readonly admissions: DesktopStateAdmissions;
     readonly clock: ManualClock;
   }) {
@@ -149,10 +153,17 @@ export class DesktopStateTestMain {
   }
 
   static async create(): Promise<DesktopStateTestMain> {
+    return DesktopStateTestMain.createWithSession(
+      new DesktopStateTestAuthSession(),
+    );
+  }
+
+  static async createWithSession(
+    session: DesktopStateTestableAuthSession,
+  ): Promise<DesktopStateTestMain> {
     const directory = await mkdtemp(
       join(tmpdir(), "traycer-desktop-state-test-"),
     );
-    const session = new DesktopStateTestAuthSession();
     const admissions = new DesktopStateAdmissions(session);
     const clock = new ManualClock();
     const service = new DesktopStateService({
@@ -216,15 +227,6 @@ export class DesktopStateTestMain {
       token: null,
       profile: null,
       signedOutCause: null,
-    });
-  }
-
-  setSignedOutCause(cause: "retired" | "attempt-failed"): void {
-    this.session.set({
-      status: "signed-out",
-      token: null,
-      profile: null,
-      signedOutCause: cause,
     });
   }
 

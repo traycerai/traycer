@@ -473,17 +473,28 @@ export class DesktopStateService {
     const arrivedAt = this.options.clock.now();
     await this.load();
     const decided = Promise.withResolvers<boolean>();
+    const discovered = Promise.withResolvers<void>();
+    discovered.promise.catch(() => undefined);
     const applied = this.turn(async () => {
       const admitted = request.admit();
       decided.resolve(admitted);
-      if (!admitted) return;
+      if (!admitted) {
+        discovered.resolve();
+        return;
+      }
       await this.readUndiscoveredRecords(request.accountId);
+      discovered.resolve();
       await this.applyAccountScan(request);
     });
     applied.catch((error: unknown) => {
       decided.reject(error);
+      discovered.reject(error);
     });
     if (!(await decided.promise)) return null;
+    // A record read by name is the account's saved one, not an import: the
+    // answer carries it however long the read took, since nothing announces
+    // it later.
+    await discovered.promise;
     const remaining = (): number =>
       Math.max(0, arrivedAt + OPEN_IMPORT_WAIT_MS - this.options.clock.now());
     if (await this.settlesWithin(applied, remaining())) {

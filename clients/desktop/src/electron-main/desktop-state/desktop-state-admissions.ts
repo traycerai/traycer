@@ -26,7 +26,8 @@ interface WindowBinding {
  * window publishes it or the offline restore installs the stored identity.
  * Every change of what an account write may touch is a new admission with a
  * new id: the session's account changes (to or from none included), a window
- * retires the current account, or a clear is accepted. A window is bound to an
+ * retires the current account, or a clear is accepted. An interactive sign-in,
+ * in flight or failed, changes no account. A window is bound to an
  * account by loading its records under the current admission, and stays
  * bound until it loads another's or closes.
  *
@@ -54,6 +55,10 @@ export class DesktopStateAdmissions {
     const initial = session.get();
     this.admission = { admissionId: 1, accountId: accountOf(initial) };
     this.onSessionChange = (snapshot) => {
+      // An interactive sign-in, in flight or failed, leaves the stored
+      // identity where it was, as every window's binding does: only a
+      // retirement or another account moves the admission.
+      if (holdsAccount(snapshot)) return;
       const accountId = accountOf(snapshot);
       if (accountId === this.admission.accountId) return;
       this.advance(accountId);
@@ -150,6 +155,15 @@ export class DesktopStateAdmissions {
     this.session.off("change", this.onSessionChange);
     this.listeners.clear();
   }
+}
+
+/** A session in an interactive sign-in, in flight or failed, which leaves the account admitted. */
+function holdsAccount(snapshot: DesktopAuthSessionSnapshot): boolean {
+  return (
+    snapshot.status === "signing-in" ||
+    (snapshot.status === "signed-out" &&
+      snapshot.signedOutCause === "attempt-failed")
+  );
 }
 
 /** The account a session holds: signed in, or the stored identity admitted for local data. */

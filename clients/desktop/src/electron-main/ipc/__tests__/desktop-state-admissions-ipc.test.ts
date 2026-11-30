@@ -240,6 +240,15 @@ function signedOut(): DesktopAuthSessionSnapshot {
   };
 }
 
+function attemptFailed(): DesktopAuthSessionSnapshot {
+  return {
+    status: "signed-out",
+    token: null,
+    profile: null,
+    signedOutCause: "attempt-failed",
+  };
+}
+
 function record(label: string): DesktopStateRecordValue {
   return { version: 1, state: { label } };
 }
@@ -447,7 +456,7 @@ function runLabel(value: DesktopStateRecordValue | null): string | null {
 }
 
 describe("desktop state admissions", () => {
-  it("mints a new id only when the session account changes, including through signing-in and signed-out", async () => {
+  it("keeps the admitted account through an interactive sign-in, then changes ids on retirement", async () => {
     await withHarness(
       new FsControl(),
       async ({ session, accounts, bridge }) => {
@@ -460,7 +469,16 @@ describe("desktop state admissions", () => {
         });
 
         session.set(signingIn());
-        expect(accounts.current()).toEqual({ admissionId: 3, accountId: null });
+        expect(accounts.current()).toEqual({
+          admissionId: 2,
+          accountId: ACCOUNT_A,
+        });
+
+        session.set(attemptFailed());
+        expect(accounts.current()).toEqual({
+          admissionId: 2,
+          accountId: ACCOUNT_A,
+        });
 
         session.set(signedOut());
         expect(accounts.current()).toEqual({ admissionId: 3, accountId: null });
@@ -799,14 +817,18 @@ describe("desktop state account ipc", () => {
 
       harness.session.set(signingIn());
       expect(harness.session.get().status).toBe("signing-in");
-      expect(harness.accounts.current().accountId).toBeNull();
+      expect(harness.accounts.current().accountId).toBe(ACCOUNT_A);
+      const admissionBeforeRetire = harness.accounts.current().admissionId;
       await invoke(
         harness.bridge,
         RunnerHostInvoke.desktopStateRetireAccount,
         CONTENTS_1,
         { requestId: "retire-a-during-sign-in", accountId: ACCOUNT_A },
       );
-      expect(harness.accounts.current().accountId).toBeNull();
+      expect(harness.accounts.current()).toEqual({
+        admissionId: admissionBeforeRetire + 1,
+        accountId: ACCOUNT_A,
+      });
       harness.clock.advance(BATCH_MS);
       await harness.fs.settled();
 
