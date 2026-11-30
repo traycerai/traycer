@@ -18,6 +18,16 @@ import {
   yXmlFragmentToProseMirrorRootNode,
 } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
+import type {
+  BodyTarget,
+  CutId,
+  OwedSource,
+  ReplayCompletion,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  OwedRendererEdit,
+  StagedBodySettlement,
+} from "./named-body-obligations";
 import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
 
 type ArtifactBodyReplayPlacement =
@@ -95,6 +105,108 @@ export function stageArtifactBodyReplay(
     base.destroy();
     local.destroy();
   }
+}
+
+function groupRendererEdits(
+  target: BodyTarget,
+  sources: readonly OwedSource[],
+  edits: readonly OwedRendererEdit[],
+) {
+  const lastCutByGuid = new Map(
+    sources.map((source) => [source.sourceDocGuid, source.cutId]),
+  );
+  const tailByCut = new Map<CutId, OwedRendererEdit[]>();
+  const native: OwedRendererEdit[] = [];
+  for (const edit of edits) {
+    const cut = lastCutByGuid.get(edit.source.docGuid);
+    if (cut !== undefined) {
+      const tail = tailByCut.get(cut) ?? [];
+      tail.push(edit);
+      tailByCut.set(cut, tail);
+    } else if (edit.source.docGuid === target.docGuid) {
+      native.push(edit);
+    } else {
+      throw new Error(
+        "The worker did not retain the body basis for a local edit",
+      );
+    }
+  }
+
+  return { tailByCut, native };
+}
+
+/** Place the immutable lineage cuts in authorship order in one detached seed. */
+export function stageBodyObligation(input: {
+  readonly key: string;
+  readonly fresh: Y.Doc;
+  readonly target: BodyTarget;
+  readonly sources: readonly OwedSource[];
+  readonly edits: readonly OwedRendererEdit[];
+  readonly previous: StagedBodySettlement | null;
+}): StagedBodySettlement {
+  const { key, fresh, target, sources, edits, previous } = input;
+  const { tailByCut, native } = groupRendererEdits(target, sources, edits);
+  const updates: Uint8Array[] = [];
+  const rendererUpdates = [];
+  for (const source of sources) {
+    const tail = tailByCut.get(source.cutId) ?? [];
+    const priorBytes =
+      previous?.completion.target.docGuid === source.sourceDocGuid &&
+      previous.update.byteLength > 0
+        ? previous.update
+        : null;
+    const authored =
+      priorBytes === null
+        ? source
+        : {
+            ...source,
+            baseUpdate: Y.mergeUpdates([source.baseUpdate, priorBytes]),
+            localUpdate: Y.mergeUpdates([source.localUpdate, priorBytes]),
+          };
+    const raw = tail.map((edit) => edit.update);
+    const placed = stageArtifactBodyReplay(key, fresh, authored, raw);
+    if (placed.kind === "unplaced")
+      throw new Error("Could not place the owed body changes");
+    if (placed.update !== null) updates.push(placed.update);
+    if (raw.length > 0) {
+      rendererUpdates.push({
+        cutId: source.cutId,
+        sequences: tail.map((edit) => edit.sequence),
+        update: raw.length === 1 ? raw[0] : Y.mergeUpdates(raw),
+      });
+    }
+  }
+
+  for (const edit of native) {
+    Y.applyUpdate(fresh, edit.update);
+    updates.push(edit.update);
+  }
+  const update =
+    updates.length === 0 ? new Uint8Array() : Y.mergeUpdates(updates);
+  const completion: ReplayCompletion & {
+    readonly rendererUpdates: readonly {
+      readonly cutId: CutId;
+      readonly sequences: readonly number[];
+      readonly update: Uint8Array;
+    }[];
+  } = {
+    id: crypto.randomUUID(),
+    target,
+    sources: sources.map((source) => ({
+      cutId: source.cutId,
+      throughLocalSequence: source.includedLocalSequence,
+    })),
+    rendererSequences: edits.map((edit) => edit.sequence),
+    rendererUpdates,
+    placement:
+      update.byteLength === 0
+        ? {
+            kind: "equal",
+            comparedViewSnapshot: Y.encodeSnapshot(Y.snapshot(fresh)),
+          }
+        : { kind: "write" },
+  };
+  return { update, completion };
 }
 
 function mergeCanvasReplayOrder(

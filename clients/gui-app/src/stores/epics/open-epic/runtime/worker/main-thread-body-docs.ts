@@ -29,7 +29,6 @@ import {
 } from "y-protocols/awareness";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 
-import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { MainThreadBodyDocs } from "./artifact-body-lease-bridge";
 
 /**
@@ -60,15 +59,6 @@ const MAIN_BODY_REMOTE_ORIGIN = Symbol("open-epic/main-body-remote");
  * `(docKey, Uint8Array) => void`, so an ordering slip compiles clean and
  * routes document updates into the presence channel.
  */
-export interface ArtifactBodyReplayPreparation {
-  readonly docKey: string;
-  readonly targetDocGuid: string;
-  readonly freshDoc: Y.Doc;
-  readonly source: ArtifactBodyReplaySource;
-  readonly tail: readonly Uint8Array[];
-  readonly throughLocalSequence: number;
-}
-
 export interface MainThreadBodyDocSinks {
   /** Stage the replay against the fresh seed, then dispatch it after the swap. */
   readonly prepareCarry?: (
@@ -76,7 +66,6 @@ export interface MainThreadBodyDocSinks {
     docGuid: string,
     doc: Y.Doc,
   ) => (() => void) | undefined;
-  readonly prepareReplay: (input: ArtifactBodyReplayPreparation) => () => void;
   readonly onResidencyChange: (docKey: string | null) => void;
   /**
    * A resident doc was retired or replaced.
@@ -143,7 +132,12 @@ interface LiveBody {
  * can reach a body, because a `Y.XmlFragment` cannot cross a worker boundary
  * and the runtime that used to answer them is on the other side.
  */
+type BodyInstall = Parameters<MainThreadBodyDocs["install"]>[0] & {
+  readonly stage?: (doc: Y.Doc) => void;
+};
+
 export interface MainThreadBodyDocStore extends MainThreadBodyDocs {
+  install(input: BodyInstall): void;
   /**
    * The live fragment Tiptap binds to, or `null` when this body is not
    * resident.
@@ -247,6 +241,41 @@ export function createMainThreadBodyDocStore(
     };
   }
 
+  function prepareInstall(input: BodyInstall, held: LiveBody | undefined) {
+    const remoteUpdates = input.remoteUpdates ?? [];
+    // Prepare against a detached seed so a decode or replay failure leaves
+    // the old editor and its local document intact.
+    const doc = new Y.Doc();
+    let commitCarry: (() => void) | undefined;
+    try {
+      if (
+        held !== undefined &&
+        held.docGuid === input.docGuid &&
+        input.seedMode === "delta-against-offer"
+      ) {
+        Y.applyUpdate(
+          doc,
+          Y.encodeStateAsUpdate(held.doc),
+          MAIN_BODY_REMOTE_ORIGIN,
+        );
+      }
+      Y.applyUpdate(doc, input.update, MAIN_BODY_REMOTE_ORIGIN);
+      // The replacement observer may have received peer updates after the
+      // seed was encoded. Placement and deduplication need that newer view.
+      for (const update of remoteUpdates) {
+        Y.applyUpdate(doc, update, MAIN_BODY_REMOTE_ORIGIN);
+      }
+      input.stage?.(doc);
+      if (input.docGuid !== null) {
+        commitCarry = sinks.prepareCarry?.(input.docKey, input.docGuid, doc);
+      }
+    } catch (cause: unknown) {
+      doc.destroy();
+      throw cause;
+    }
+    return { doc, commitCarry };
+  }
+
   return {
     install(input): void {
       const held = bodies.get(input.docKey);
@@ -254,6 +283,7 @@ export function createMainThreadBodyDocStore(
       // A GUID-less full seed provides no lineage and replaces the held
       // document. A same-lineage update can be applied to it in place.
       if (
+        input.stage === undefined &&
         held !== undefined &&
         held.docGuid === input.docGuid &&
         (input.docGuid !== null || input.seedMode === "delta-against-offer")
@@ -266,35 +296,7 @@ export function createMainThreadBodyDocStore(
         return;
       }
 
-      // Prepare against a detached seed so a decode or replay failure leaves
-      // the old editor and its local document intact.
-      const doc = new Y.Doc();
-      let commitReplay: (() => void) | undefined;
-      let commitCarry: (() => void) | undefined;
-      try {
-        Y.applyUpdate(doc, input.update, MAIN_BODY_REMOTE_ORIGIN);
-        // The replacement observer may have received peer updates after the
-        // seed was encoded. Placement and deduplication need that newer view.
-        for (const update of remoteUpdates) {
-          Y.applyUpdate(doc, update, MAIN_BODY_REMOTE_ORIGIN);
-        }
-        if (input.replay !== undefined && input.docGuid !== null) {
-          commitReplay = sinks.prepareReplay({
-            docKey: input.docKey,
-            targetDocGuid: input.docGuid,
-            freshDoc: doc,
-            source: input.replay.source,
-            tail: input.replay.tail,
-            throughLocalSequence: input.replay.throughLocalSequence,
-          });
-        }
-        if (input.docGuid !== null) {
-          commitCarry = sinks.prepareCarry?.(input.docKey, input.docGuid, doc);
-        }
-      } catch (cause: unknown) {
-        doc.destroy();
-        throw cause;
-      }
+      const { doc, commitCarry } = prepareInstall(input, held);
 
       if (held !== undefined) {
         bodies.delete(input.docKey);
@@ -305,7 +307,6 @@ export function createMainThreadBodyDocStore(
       tracked.docGuid = input.docGuid;
       tracked.hostStateVector = input.hostStateVector;
       bodies.set(input.docKey, tracked);
-      commitReplay?.();
       commitCarry?.();
       sinks.onResidencyChange(input.docKey);
     },
