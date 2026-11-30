@@ -26,6 +26,7 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 import { buildProtocolSurface } from "@traycer/protocol/framework/surface-build";
 import {
   checkSurfaceCompatibility,
+  checkBaselineSurfaceCompatibility,
   matchMethodGlob,
   matchPathGlob,
   parseCompatExceptionsFile,
@@ -188,6 +189,91 @@ const optionalEntry = {
     downgradePathsFromLatest: {},
   },
 } as const;
+
+function statusRegistry(response: z.ZodType): UncheckedVersionedRpcRegistry {
+  const contract = defineRpcContract({
+    method: "host.status",
+    schemaVersion: { major: 1, minor: 0 } as const,
+    requestSchema: z.object({}),
+    responseSchema: response,
+  });
+  return {
+    "host.status": {
+      1: {
+        latestMinor: 0,
+        versions: { 0: { contract, upgradeFromPreviousVersion: null } },
+        downgradePathsFromLatest: {},
+      },
+    },
+  };
+}
+
+describe("below-floor surface admission", () => {
+  it("reports missing non-status methods as advisory", () => {
+    const mine = surfaceOfUnary(
+      statusRegistry(z.object({ ready: z.boolean() })),
+    );
+    const baseline = surfaceOfUnary({
+      ...statusRegistry(z.object({ ready: z.boolean() })),
+      "host.optional": optionalEntry,
+    });
+    const result = checkBaselineSurfaceCompatibility({
+      mine,
+      theirs: baseline,
+      theirsLabel: "old-client",
+      exceptions: [],
+      admission: { theirsClientEpoch: 2, releasedFloorMinimumEpoch: 4 },
+    });
+    expect(result.blocking).toEqual([]);
+    expect(result.findings).toMatchObject([
+      {
+        method: "host.optional",
+        severity: "advisory",
+        detail: expect.stringContaining("unsupported below floor"),
+      },
+    ]);
+  });
+
+  it("keeps an unbridgeable host.status fatal below the floor", () => {
+    const mine = surfaceOfUnary(
+      statusRegistry(z.object({ ready: z.boolean() })),
+    );
+    const baseline = surfaceOfUnary(
+      statusRegistry(z.object({ ready: z.string() })),
+    );
+    const result = checkBaselineSurfaceCompatibility({
+      mine,
+      theirs: baseline,
+      theirsLabel: "old-client",
+      exceptions: [],
+      admission: { theirsClientEpoch: 2, releasedFloorMinimumEpoch: 4 },
+    });
+    expect(result.blocking.length).toBeGreaterThan(0);
+    expect(
+      result.blocking.every((finding) => finding.method === "host.status"),
+    ).toBe(true);
+  });
+
+  it("keeps a missing method fatal for a baseline at the floor", () => {
+    const mine = surfaceOfUnary(
+      statusRegistry(z.object({ ready: z.boolean() })),
+    );
+    const baseline = surfaceOfUnary({
+      ...statusRegistry(z.object({ ready: z.boolean() })),
+      "host.optional": optionalEntry,
+    });
+    const result = checkBaselineSurfaceCompatibility({
+      mine,
+      theirs: baseline,
+      theirsLabel: "current-client",
+      exceptions: [],
+      admission: { theirsClientEpoch: 4, releasedFloorMinimumEpoch: 4 },
+    });
+    expect(
+      result.blocking.some((finding) => finding.method === "host.optional"),
+    ).toBe(true);
+  });
+});
 
 function blockingOf(
   mine: UncheckedVersionedRpcRegistry,

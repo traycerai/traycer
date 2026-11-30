@@ -1309,6 +1309,94 @@ export function checkSurfaceCompatibility(args: {
   };
 }
 
+/** The one method a host built from this tree serves a client below the floor epoch. */
+const STATUS_ONLY_SURFACE_METHOD = "host.status";
+
+/**
+ * How a host built from this tree admits a released baseline's clients:
+ * `theirsClientEpoch` is the epoch that baseline's clients declare (read from
+ * its own tree at its commit), `releasedFloorMinimumEpoch` this tree's
+ * `RELEASED_FLOOR_MINIMUM_EPOCH`.
+ */
+export type SurfaceAdmission = {
+  readonly theirsClientEpoch: number;
+  readonly releasedFloorMinimumEpoch: number;
+};
+
+/**
+ * True when this tree's floor excludes the baseline's clients from the full
+ * surface, so a host built from it serves them `host.status` alone.
+ */
+export function isStatusOnlyAdmission(admission: SurfaceAdmission): boolean {
+  return admission.theirsClientEpoch < admission.releasedFloorMinimumEpoch;
+}
+
+/**
+ * The gate's verdict for one released baseline, against exactly the surface
+ * a host built from this tree admits it to.
+ *
+ * At or above the floor epoch this is {@link checkSurfaceCompatibility},
+ * unchanged. Below it the host answers only `host.status` and refuses
+ * `/stream` and remote mux, so only `host.status` is checked: present on
+ * both sides, bridgeable both ways, and its wire schemas at every released
+ * minor unchanged. Each other unary method the baseline advertises and this
+ * tree lacks is reported as advisory (unsupported below the floor), never
+ * as a handshake-fatal mismatch.
+ */
+export function checkBaselineSurfaceCompatibility(args: {
+  readonly mine: ProtocolSurface;
+  readonly theirs: ProtocolSurface;
+  readonly theirsLabel: string;
+  readonly exceptions: readonly CompatException[];
+  readonly admission: SurfaceAdmission;
+}): SurfaceCompatibilityResult {
+  if (!isStatusOnlyAdmission(args.admission)) {
+    return checkSurfaceCompatibility(args);
+  }
+  const isExcepted = (finding: Omit<CompatFinding, "excepted">): boolean =>
+    finding.severity === "breaking" &&
+    args.exceptions.some((exception) =>
+      exceptionMatchesFinding(exception, finding),
+    );
+  const statusOnly = (
+    methods: Readonly<Record<string, SurfaceMethod>>,
+  ): Record<string, SurfaceMethod> => {
+    const method = methods[STATUS_ONLY_SURFACE_METHOD];
+    return method === undefined ? {} : { [STATUS_ONLY_SURFACE_METHOD]: method };
+  };
+  // A side missing `host.status` is a fatal name mismatch here, exactly as
+  // on the full surface.
+  const findings: CompatFinding[] = checkFamily(
+    "unary",
+    statusOnly(args.mine.unary),
+    statusOnly(args.theirs.unary),
+    args.theirsLabel,
+    canBridgeUnaryFromSurface,
+    isExcepted,
+  );
+  const reason = `${args.theirsLabel} declares client epoch ${String(args.admission.theirsClientEpoch)}, below this tree's floor epoch ${String(args.admission.releasedFloorMinimumEpoch)}: a host built from this tree serves it ${STATUS_ONLY_SURFACE_METHOD} only`;
+  for (const method of Object.keys(args.theirs.unary).sort()) {
+    if (method === STATUS_ONLY_SURFACE_METHOD) continue;
+    if (args.mine.unary[method] !== undefined) continue;
+    findings.push({
+      family: "unary",
+      method,
+      severity: "advisory",
+      version: null,
+      payload: null,
+      path: null,
+      detail: `unsupported below floor: missing from this tree but advertised by ${args.theirsLabel}; ${reason}`,
+      excepted: false,
+    });
+  }
+  return {
+    findings,
+    blocking: findings.filter(
+      (finding) => finding.severity !== "advisory" && !finding.excepted,
+    ),
+  };
+}
+
 /** Canonical handshake manifest (method -> version) from a surface family. */
 export function manifestFromSurface(
   surface: ProtocolSurface,

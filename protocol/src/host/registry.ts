@@ -8672,6 +8672,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
   "agent.tui.listHarnesses": {
     1: {
       latestMinor: 0,
@@ -8683,7 +8684,9 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       },
       downgradePathsFromLatest: {},
     },
+    degrade: { kind: "unsupported" },
   },
+  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
   "agent.tui.prepareLaunch": {
     1: {
       latestMinor: 1,
@@ -8699,6 +8702,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       },
       downgradePathsFromLatest: {},
     },
+    degrade: { kind: "unsupported" },
   },
   // Optional (non-floor) capability: read-only cross-profile fork-admission
   // preflight (tech plan governing mechanism 2). The `degrade: unsupported`
@@ -8721,6 +8725,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
   "agent.tui.generateTitle": {
     1: {
       latestMinor: 0,
@@ -8732,7 +8737,9 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       },
       downgradePathsFromLatest: {},
     },
+    degrade: { kind: "unsupported" },
   },
+  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
   "agent.tui.turnEnded": {
     1: {
       latestMinor: 0,
@@ -8744,7 +8751,9 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       },
       downgradePathsFromLatest: {},
     },
+    degrade: { kind: "unsupported" },
   },
+  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
   "agent.tui.recordActivity": {
     1: {
       latestMinor: 2,
@@ -8764,6 +8773,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       },
       downgradePathsFromLatest: {},
     },
+    degrade: { kind: "unsupported" },
   },
   // Optional (non-floor) capability: the `UserPromptSubmit` hook's combined
   // activity-edge + roles-digest-pull call (roles-snapshot-delivery pull
@@ -10658,6 +10668,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
   "epic.createTuiAgent": {
     1: {
       latestMinor: 1,
@@ -10673,7 +10684,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       },
       downgradePathsFromLatest: {},
     },
+    degrade: { kind: "unsupported" },
   },
+  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
   "epic.deleteTuiAgent": {
     1: {
       latestMinor: 1,
@@ -10689,7 +10702,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       },
       downgradePathsFromLatest: {},
     },
+    degrade: { kind: "unsupported" },
   },
+  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
   "epic.renameTuiAgent": {
     1: {
       latestMinor: 0,
@@ -10701,6 +10716,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       },
       downgradePathsFromLatest: {},
     },
+    degrade: { kind: "unsupported" },
   },
   "epic.updateTitle": {
     1: {
@@ -14225,6 +14241,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // Off the floor from RELEASED_FLOOR_MINIMUM_EPOCH (4): an epoch-4 peer may lack it.
   "providers.setTerminalAgentArgs": {
     1: {
       latestMinor: 0,
@@ -14254,6 +14271,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
         1: providersSetTerminalAgentArgsDowngradeV21ToV10,
       },
     },
+    degrade: { kind: "unsupported" },
   },
   "providers.setEnvOverride": {
     1: {

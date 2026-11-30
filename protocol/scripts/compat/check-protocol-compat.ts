@@ -14,14 +14,23 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { RELEASED_FLOOR_MINIMUM_EPOCH } from "../../src/host/released-floor";
 import {
-  checkSurfaceCompatibility,
+  checkBaselineSurfaceCompatibility,
   parseCompatExceptionsFile,
   protocolSurfaceSchema,
   type CompatFinding,
+  type SurfaceAdmission,
 } from "../../src/framework/surface-compat";
 
-type BaselineArg = { readonly label: string; readonly path: string };
+type BaselineArg = {
+  readonly label: string;
+  readonly path: string;
+  readonly clientEpoch: number;
+};
+
+const USAGE =
+  "Usage: check-protocol-compat [--json] --mine <surface.json> --baseline <label>=<surface.json> --baseline-epoch <label>=<epoch> [...]";
 
 function parseArgs(argv: readonly string[]): {
   minePath: string;
@@ -30,7 +39,8 @@ function parseArgs(argv: readonly string[]): {
 } {
   let minePath: string | null = null;
   let json = false;
-  const baselines: BaselineArg[] = [];
+  const surfaces: { label: string; path: string }[] = [];
+  const epochs = new Map<string, number>();
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--json") {
@@ -40,9 +50,7 @@ function parseArgs(argv: readonly string[]): {
     if (arg === "--mine") {
       const value = argv[index + 1];
       if (value === undefined) {
-        throw new Error(
-          "Usage: check-protocol-compat [--json] --mine <surface.json> --baseline <label>=<surface.json> [...]",
-        );
+        throw new Error(USAGE);
       }
       minePath = value;
       index += 1;
@@ -51,28 +59,49 @@ function parseArgs(argv: readonly string[]): {
     if (arg === "--baseline") {
       const value = argv[index + 1];
       if (value === undefined) {
-        throw new Error(
-          "Usage: check-protocol-compat [--json] --mine <surface.json> --baseline <label>=<surface.json> [...]",
-        );
+        throw new Error(USAGE);
       }
       index += 1;
       const separator = value.indexOf("=");
       if (separator <= 0) {
         throw new Error(`--baseline expects <label>=<path>, got '${value}'`);
       }
-      baselines.push({
+      surfaces.push({
         label: value.slice(0, separator),
         path: value.slice(separator + 1),
       });
       continue;
     }
+    if (arg === "--baseline-epoch") {
+      const value = argv[index + 1];
+      if (value === undefined) {
+        throw new Error(USAGE);
+      }
+      index += 1;
+      const separator = value.indexOf("=");
+      const epoch = Number(value.slice(separator + 1));
+      if (separator <= 0 || !Number.isSafeInteger(epoch) || epoch < 1) {
+        throw new Error(
+          `--baseline-epoch expects <label>=<positive integer>, got '${value}'`,
+        );
+      }
+      epochs.set(value.slice(0, separator), epoch);
+      continue;
+    }
     throw new Error(`Unknown argument '${arg}'`);
   }
-  if (minePath === null || baselines.length === 0) {
-    throw new Error(
-      "Usage: check-protocol-compat [--json] --mine <surface.json> --baseline <label>=<surface.json> [...]",
-    );
+  if (minePath === null || surfaces.length === 0) {
+    throw new Error(USAGE);
   }
+  // Every baseline names its epoch: one without would be checked against the
+  // full surface or the status-only one by accident, and either is a guess.
+  const baselines = surfaces.map((surface) => {
+    const clientEpoch = epochs.get(surface.label);
+    if (clientEpoch === undefined) {
+      throw new Error(`--baseline ${surface.label} has no --baseline-epoch`);
+    }
+    return { ...surface, clientEpoch };
+  });
   return { minePath, baselines, json };
 }
 
@@ -99,6 +128,13 @@ function formatFinding(finding: CompatFinding): string {
   return `  [${finding.severity.toUpperCase()}] ${location}${suffix}\n      ${finding.detail}`;
 }
 
+function admissionOf(baseline: BaselineArg): SurfaceAdmission {
+  return {
+    theirsClientEpoch: baseline.clientEpoch,
+    releasedFloorMinimumEpoch: RELEASED_FLOOR_MINIMUM_EPOCH,
+  };
+}
+
 const { minePath, baselines, json } = parseArgs(process.argv.slice(2));
 const mine = readSurface(minePath);
 const exceptionsPath = join(import.meta.dirname, "compat-exceptions.json");
@@ -109,11 +145,12 @@ const { exceptions } = parseCompatExceptionsFile(
 if (json) {
   const perBaseline = baselines.map((baseline) => ({
     baseline: baseline.label,
-    ...checkSurfaceCompatibility({
+    ...checkBaselineSurfaceCompatibility({
       mine,
       theirs: readSurface(baseline.path),
       theirsLabel: baseline.label,
       exceptions,
+      admission: admissionOf(baseline),
     }),
   }));
   process.stdout.write(
@@ -128,11 +165,12 @@ if (json) {
 } else {
   let blockingTotal = 0;
   for (const baseline of baselines) {
-    const result = checkSurfaceCompatibility({
+    const result = checkBaselineSurfaceCompatibility({
       mine,
       theirs: readSurface(baseline.path),
       theirsLabel: baseline.label,
       exceptions,
+      admission: admissionOf(baseline),
     });
     const advisory = result.findings.filter(
       (finding) => finding.severity === "advisory",

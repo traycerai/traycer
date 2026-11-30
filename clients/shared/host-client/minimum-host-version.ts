@@ -1,18 +1,16 @@
-import { compareHostVersions } from "../host-version/compare-host-versions";
+import { isHostVersionBelow } from "@traycer/protocol/host/minimum-host-version";
 import type { HostDirectoryEntry } from "./host-directory";
 import { isRemoteHostDirectoryEntry } from "./remote-fetcher";
 
-/** Raised with the paired host release, independently of app-only patches. */
-export const MINIMUM_HOST_VERSION = "0.0.0";
+export { MINIMUM_HOST_VERSION } from "@traycer/protocol/host/minimum-host-version";
 
 export function hostVersionNeedsUpdate(
   hostVersion: string | null | undefined,
   minimumHostVersion: string,
 ): boolean {
-  // The initial floor admits every host, including local development stamps.
+  // A source-tree client passes its own `0.0.0` as the floor: it admits every host.
   if (minimumHostVersion === "0.0.0" || hostVersion == null) return false;
-  const comparison = compareHostVersions(hostVersion, minimumHostVersion);
-  return comparison.comparable && comparison.ordering === "less";
+  return isHostVersionBelow(hostVersion, minimumHostVersion);
 }
 
 /** Local directory versions come from pid.json; remote versions from authn. */
