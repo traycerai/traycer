@@ -150,6 +150,11 @@ const buttonVariants = cva(
         // rectangle blooming behind the text reads as a rendering fault rather
         // than a press. The underline it already uses for hover is the feedback.
         link: "text-primary underline-offset-4 hover:underline active:underline",
+        // `link` in the info role, for a link whose words are a status (a
+        // bot's "Working with 2 agents"): `--primary` as text falls under
+        // 4.5:1 on a card in several presets, the info foreground in none.
+        "info-link":
+          "text-info-foreground underline-offset-4 hover:underline active:underline",
       },
       size: {
         default:
@@ -217,6 +222,10 @@ const buttonVariants = cva(
         // one call site.
         "card-row":
           "h-auto min-w-0 justify-start gap-3 rounded-xl px-4 py-3 text-left",
+        // `card-row` drawn as a chip under a message: the thread a bot's
+        // conversation opened from it, two short lines in a tighter box.
+        "thread-chip":
+          "h-auto min-w-0 justify-start gap-3 rounded-lg px-3 py-2 text-left",
         // One lettered choice among the flat rows of a question card: no box
         // of its own, as tall as its letter key needs, wrapping a long choice.
         "option-row":

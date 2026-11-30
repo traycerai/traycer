@@ -44,13 +44,13 @@ export function CourierBubbleQuote(props: {
       disabled={onJump === undefined}
       onClick={onJump}
       style={{ "--qc": quoteColor } as CSSProperties}
-      className="mb-2 flex w-full min-w-0 cursor-pointer flex-col gap-px rounded-md border-l-3 border-(--qc) bg-foreground/6 px-2.5 py-1.5 text-left text-ui-sm transition-colors outline-none hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:hover:bg-foreground/6"
+      className="-mx-2 -mt-1 mb-2 flex w-[calc(100%+--spacing(4))] min-w-0 cursor-pointer flex-col gap-px rounded-md border-l-3 border-(--qc) bg-foreground/6 px-2.5 py-1.5 text-left text-ui-sm transition-colors outline-none hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:hover:bg-foreground/6"
     >
       {author === null ? null : (
-        <b className="truncate font-semibold text-(--qc)">{author}</b>
+        <b className="truncate font-semibold text-foreground">{author}</b>
       )}
       {quote.text.length === 0 ? null : (
-        <span className="truncate text-foreground/80">{quote.text}</span>
+        <span className="truncate text-foreground">{quote.text}</span>
       )}
     </button>
   );
