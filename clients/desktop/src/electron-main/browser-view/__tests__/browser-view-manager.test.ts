@@ -958,6 +958,8 @@ function createHarnessWithOptions(
     },
     presentNativeDialog: () => Promise.resolve(false),
     displayScaleFactor: () => 1,
+    repaintGuest: () => undefined,
+    repaintWindow: () => undefined,
     onWindowShownChange: (listener) => {
       windowShownListeners.add(listener);
       return () => {

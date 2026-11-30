@@ -164,6 +164,8 @@ function setup(options: {
   const failures: string[] = [];
   let released = 0;
   let drawReleased = 0;
+  let drawHeld = 0;
+  const kicks: string[] = [];
   const source = new CdpScreencastSource({
     debugger: () => (options.guestGone?.() ? null : debuggerPort),
     acquireDebugger: () =>
@@ -173,11 +175,20 @@ function setup(options: {
           released += 1;
         },
       }) satisfies BrowserDebugLease,
-    holdDrawn: () => ({
-      release: () => {
-        drawReleased += 1;
-      },
-    }),
+    holdDrawn: () => {
+      drawHeld += 1;
+      kicks.push("hold");
+      return {
+        release: () => {
+          drawReleased += 1;
+          kicks.push("release");
+        },
+      };
+    },
+    repaint: {
+      guest: () => kicks.push("guest"),
+      embedder: () => kicks.push("embedder"),
+    },
     drawSignal: signal,
     devicePixelRatio: () => 2,
     pageZoom: () =>
@@ -246,6 +257,8 @@ function setup(options: {
     frameWithData: emitFrame,
     drawListener: () => drawListener,
     counts: () => ({ released, drawReleased }),
+    held: () => drawHeld,
+    kicks,
     renew: () => {
       renewing = true;
       debuggerPort.attached = false;
@@ -920,6 +933,112 @@ describe("CdpScreencastSource", () => {
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(h.debuggerPort.commands).toHaveLength(commandCountAfterStop);
+  });
+
+  it("kicks a silent return to drawing, cheapest first, until a frame goes out", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.frame(10);
+    h.draw("blocked");
+    h.draw("drawing");
+    await h.debuggerPort.waitForStarts(2);
+    const kicksBefore = h.kicks.length;
+    const kicks = () => h.kicks.slice(kicksBefore);
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(kicks()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(kicks()).toEqual(["guest"]);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(kicks()).toEqual(["guest"]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(kicks()).toEqual(["guest", "embedder"]);
+    const commandsBeforeHold = h.debuggerPort.commands.length;
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(kicks()).toEqual(["guest", "embedder", "release", "hold"]);
+    expect(
+      h.debuggerPort.commands
+        .slice(commandsBeforeHold)
+        .map((command) => command.method),
+    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(kicks()).toEqual(["guest", "embedder", "release", "hold", "guest"]);
+
+    h.frame(Date.now() / 1_000);
+    expect(h.frames).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(kicks()).toEqual(["guest", "embedder", "release", "hold", "guest"]);
+    h.source.stop();
+  });
+
+  it("caps the wait between kicks at thirty seconds", async () => {
+    vi.useFakeTimers();
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.draw("blocked");
+    h.draw("drawing");
+    await h.debuggerPort.waitForStarts(2);
+    const kicksBefore = h.kicks.length;
+    const kicked = () =>
+      h.kicks.slice(kicksBefore).filter((kick) => kick !== "release").length;
+
+    // Kicks at 1, 3, 7, 15 and 31 s, then every 30 s.
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(kicked()).toBe(5);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(kicked()).toBe(5);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(kicked()).toBe(6);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(kicked()).toBe(7);
+    h.source.stop();
+  });
+
+  it("sends no kick when the return's first frame comes inside the fence", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.frame(10);
+    h.draw("blocked");
+    h.draw("drawing");
+    await h.debuggerPort.waitForStarts(2);
+    const kicksBefore = h.kicks.length;
+    await vi.advanceTimersByTimeAsync(500);
+    h.frame(Date.now() / 1_000);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.frames).toHaveLength(2);
+    expect(h.kicks.slice(kicksBefore)).toEqual([]);
+    h.source.stop();
+  });
+
+  it("stops kicking when the block returns or the capture stops", async () => {
+    vi.useFakeTimers();
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.draw("blocked");
+    h.draw("drawing");
+    await h.debuggerPort.waitForStarts(2);
+    const kicksBefore = h.kicks.length;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.kicks.slice(kicksBefore)).toEqual(["guest"]);
+
+    h.draw("blocked");
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.kicks.slice(kicksBefore)).toEqual(["guest"]);
+
+    h.draw("drawing");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.kicks.slice(kicksBefore)).toEqual(["guest", "guest"]);
+    h.source.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(120_000);
+    // The stop's own release of the draw hold, and nothing after it.
+    expect(h.kicks.slice(kicksBefore)).toEqual(["guest", "guest", "release"]);
   });
 
   it("drops and restarts on a page zoom change before sending the new viewport", async () => {

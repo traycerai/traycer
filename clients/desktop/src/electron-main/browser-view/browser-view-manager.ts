@@ -134,6 +134,10 @@ interface BrowserViewManagerOptions {
   ) => Promise<boolean>;
   /** Device pixels per CSS pixel of the display the window is on. */
   readonly displayScaleFactor: (windowId: string) => number;
+  /** Asks Chromium to draw a guest afresh (`webContents.invalidate`). */
+  readonly repaintGuest: (webContentsId: number) => void;
+  /** Asks Chromium to draw a host window afresh. */
+  readonly repaintWindow: (windowId: string) => void;
   readonly createPopupWindowOptions: () => BrowserWindowConstructorOptions;
   readonly createPopupWindow: (input: {
     readonly windowOptions: BrowserWindowConstructorOptions;
@@ -288,6 +292,13 @@ export class BrowserViewManager {
         options.displayScaleFactor(
           entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
         ) * entry.webContents.getZoomFactor(),
+      repaint: {
+        guest: (entry) => options.repaintGuest(entry.webContents.id),
+        embedder: (entry) =>
+          options.repaintWindow(
+            entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
+          ),
+      },
       now: Date.now,
     });
     this.agentFocus = new BrowserViewAgentFocus({
