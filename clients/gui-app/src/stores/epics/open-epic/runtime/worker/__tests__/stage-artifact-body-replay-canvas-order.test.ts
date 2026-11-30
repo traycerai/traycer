@@ -174,7 +174,116 @@ function appendLocalHeading(doc: Y.Doc): void {
     .insert(1, [heading]);
 }
 
+function adjacentTextSeed(): Y.Doc {
+  const seed = bodyDoc("incoming first");
+  const paragraph = seed
+    .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+    .get(0);
+  if (!(paragraph instanceof Y.XmlElement))
+    throw new Error("expected an incoming paragraph");
+  paragraph.insert(1, [new Y.XmlText(" and second")]);
+  return seed;
+}
+
+function expectBothIncomingTextNodes(doc: Y.Doc): void {
+  const paragraph = doc
+    .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+    .get(0);
+  if (!(paragraph instanceof Y.XmlElement))
+    throw new Error("expected the incoming paragraph");
+  expect(
+    paragraph.toArray().map((node) => {
+      if (!(node instanceof Y.XmlText)) throw new Error("expected text");
+      return node.toJSON();
+    }),
+  ).toEqual(["incoming first", " and second"]);
+}
+
+function adjacentTextReplay() {
+  const seed = adjacentTextSeed();
+  const base = bodyDoc("incoming first and second");
+  const baseUpdate = Y.encodeStateAsUpdate(base);
+  const local = cloneFromUpdate(baseUpdate);
+  appendLocalHeading(local);
+  const source = {
+    cutId: "adjacent-text-cut",
+    sourceDocGuid: base.guid,
+    baseUpdate,
+    localUpdate: Y.encodeStateAsUpdate(local),
+    includedLocalSequence: 1,
+  };
+  base.destroy();
+  local.destroy();
+  return { seed, source };
+}
+
 describe("strict replay decode", () => {
+  it("places an owed heading without rewriting locally authored adjacent text", () => {
+    const { seed, source } = adjacentTextReplay();
+    const recipient = cloneFromUpdate(Y.encodeStateAsUpdate(seed));
+    try {
+      const placement = stageArtifactBodyReplay(ARTIFACT_ID, seed, source, []);
+      if (placement.kind !== "placed" || placement.update === null)
+        throw new Error("expected a placed heading update");
+      expectBothIncomingTextNodes(seed);
+      Y.applyUpdate(recipient, placement.update);
+      expectBothIncomingTextNodes(recipient);
+      expect(bodyText(recipient)).toContain("authored heading");
+    } finally {
+      recipient.destroy();
+      seed.destroy();
+    }
+  });
+
+  it("installs an owed heading on a named seed with adjacent text", () => {
+    const { seed, source } = adjacentTextReplay();
+    const seedUpdate = Y.encodeStateAsUpdate(seed);
+    const recipient = cloneFromUpdate(seedUpdate);
+    const store = createMainThreadBodyDocStore({
+      onResidencyChange: () => {},
+      onDocRetired: () => {},
+      onLocalDocUpdate: () => {},
+      onLocalAwareness: () => {},
+    });
+    try {
+      store.install({
+        docKey: ARTIFACT_ID,
+        docGuid: seed.guid,
+        seedMode: "full",
+        hostStateVector: null,
+        update: seedUpdate,
+        stage: (fresh) => {
+          const placement = stageBodyObligation({
+            key: ARTIFACT_ID,
+            fresh,
+            target: {
+              docGuid: seed.guid,
+              attachment: "target-attachment",
+              hold: "target-hold",
+            },
+            sources: [source],
+            edits: [],
+            previous: null,
+          });
+          if (placement?.completion.placement.kind !== "write")
+            throw new Error("expected a named heading update");
+          Y.applyUpdate(recipient, placement.update);
+        },
+      });
+      const installed = store.fragment(ARTIFACT_ID, ARTIFACT_ID)?.doc;
+      if (installed === null || installed === undefined)
+        throw new Error("expected an installed body");
+      expectBothIncomingTextNodes(installed);
+      expectBothIncomingTextNodes(recipient);
+      expect(bodyText(installed)).toContain("authored heading");
+      expect(bodyText(recipient)).toContain("authored heading");
+    } finally {
+      store.drop(ARTIFACT_ID);
+      recipient.destroy();
+      seed.destroy();
+    }
+  });
+
   it("keeps encoded comment-anchor and formatting marks on unaffected text", () => {
     const base = bodyDoc("marked text");
     const name = artifactBodyFragmentName(ARTIFACT_ID);

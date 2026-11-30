@@ -448,27 +448,18 @@ function readReplayElement(
   meta: ReplayBindingMetadata,
 ): ProseMirrorNode {
   const content: ProseMirrorNode[] = [];
-  let previousWasText = false;
   for (const child of element.toArray()) {
     if (child instanceof Y.XmlElement) {
       content.push(readReplayElement(schema, child, meta));
-      previousWasText = false;
       continue;
     }
     if (!(child instanceof Y.XmlText))
       throw new Error("Invalid body element child");
 
-    // The mounted binding joins adjacent text owned by its current client.
-    // Reject the same repair during replay rather than changing this seed.
-    if (
-      previousWasText &&
-      child.doc !== null &&
-      child._item?.id.client === child.doc.clientID
-    )
-      throw new Error("Body text requires Yjs normalization");
     for (const node of readReplayText(schema, child)) content.push(node);
-    previousWasText = true;
   }
+  // ProseMirror joins compatible adjacent text as it builds the fragment.
+  // Reading that run does not need the binding's Yjs-side normalization.
   const node = schema.node(element.nodeName, element.getAttributes(), content);
   meta.mapping.set(element, node);
   return node;
