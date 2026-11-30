@@ -16,6 +16,7 @@ import {
   callHostRpcWithDispatch,
   type HostRpcDispatch,
 } from "../../internal/host-rpc";
+import { resolveHostAuth } from "../../internal/host-auth";
 import { noopLogger } from "../../logger";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import type { CommandContext, CommandResult } from "../../runner/runner";
@@ -57,6 +58,8 @@ vi.mock("../../internal/host-rpc", async () => {
     callHostRpcWithDispatch: vi.fn(),
   };
 });
+
+vi.mock("../../internal/host-auth", () => ({ resolveHostAuth: vi.fn() }));
 
 const dispatchMock = vi.mocked(callHostRpcWithDispatch);
 
@@ -410,32 +413,47 @@ describe("traycer profile remove", () => {
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 
-  it("refuses without --yes in a JSON context before any RPC", async () => {
+  it.each([
+    { json: true, nonInteractive: false },
+    { json: false, nonInteractive: true },
+  ])(
+    "requires --yes when a local removal cannot prompt (%o)",
+    async ({ json, nonInteractive }) => {
+      const error = await failureOf(
+        buildProfileRemoveCommand({
+          provider: "claude",
+          profile: "prof_work",
+          yes: false,
+        })(makeCtx(json, nonInteractive)),
+      );
+
+      expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
+      expect(error.message).toBe(
+        "traycer: removing a profile deletes its stored sign-in - pass --yes to confirm.",
+      );
+      expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
+        "providers.list",
+      ]);
+    },
+  );
+
+  it("describes the reach of record removals when requiring --yes", async () => {
+    installRecord(null);
     const error = await failureOf(
       buildProfileRemoveCommand({
         provider: "claude",
-        profile: "prof_work",
+        profile: "old-id",
         yes: false,
       })(makeCtx(true, false)),
     );
 
     expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
-    expect(error.message).toContain("--yes");
-    expect(dispatchMock).not.toHaveBeenCalled();
-  });
-
-  it("refuses without --yes in a non-interactive context before any RPC", async () => {
-    const error = await failureOf(
-      buildProfileRemoveCommand({
-        provider: "claude",
-        profile: "prof_work",
-        yes: false,
-      })(makeCtx(false, true)),
+    expect(error.message).toBe(
+      "traycer: removing this profile removes it from every list in the environment - pass --yes to confirm.",
     );
-
-    expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
-    expect(error.message).toContain("--yes");
-    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
+      "providers.list",
+    ]);
   });
 
   it("removes through providers.setEnabled with the 2.1 floor when --yes is given", async () => {
@@ -504,7 +522,9 @@ describe("traycer profile remove", () => {
       expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
       expect(error.message).toBe("traycer: profile not removed.");
       expect(promptMock.close).toHaveBeenCalledTimes(1);
-      expect(dispatchMock).not.toHaveBeenCalled();
+      expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
+        "providers.list",
+      ]);
     });
 
     it("treats an answer other than yes as no, and removes nothing", async () => {
@@ -513,7 +533,32 @@ describe("traycer profile remove", () => {
       const error = await failureOf(removeAtPrompt());
 
       expect(error.message).toBe("traycer: profile not removed.");
-      expect(dispatchMock).not.toHaveBeenCalled();
+      expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
+        "providers.list",
+      ]);
+    });
+
+    it("asks to remove a synced record from every list before sending a write", async () => {
+      installRecord(null);
+      promptMock.question.mockResolvedValue("n");
+
+      const error = await failureOf(
+        buildProfileRemoveCommand({
+          provider: "claude",
+          profile: "old-id",
+          yes: false,
+        })(makeCtx(false, false)),
+      );
+
+      expect(error.message).toBe("traycer: profile not removed.");
+      expect(promptMock.question).toHaveBeenCalledExactlyOnceWith(
+        "Remove Work from every list in Personal. Running work finishes first. [y/N] ",
+      );
+      expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
+        "providers.list",
+        "environment.host.read",
+      ]);
+      expect(resolveHostAuth).not.toHaveBeenCalled();
     });
 
     it("removes the profile on a yes", async () => {
@@ -535,8 +580,11 @@ describe("traycer profile remove", () => {
         "providers.list",
         "providers.setEnabled",
       ]);
-      expect(questionAt).toBeLessThan(listAt);
-      expect(listAt).toBeLessThan(removalAt);
+      expect(promptMock.question).toHaveBeenCalledExactlyOnceWith(
+        "Remove claude (Claude Code) profile prof_work and its stored sign-in? [y/N] ",
+      );
+      expect(listAt).toBeLessThan(questionAt);
+      expect(questionAt).toBeLessThan(removalAt);
       expect(promptMock.close).toHaveBeenCalledTimes(1);
     });
   });
@@ -558,6 +606,7 @@ describe("traycer profile remove", () => {
 interface ListedRowSpec {
   readonly profileId: string;
   readonly aliases: readonly string[];
+  readonly environmentProfileId?: string;
   /** Null omits the key. An empty array is a row rename still sends as today. */
   readonly otherNames: readonly string[] | null;
 }
@@ -627,6 +676,7 @@ function publishList(
             email: "work@example.test",
           }),
           aliases: [...row.aliases],
+          environmentProfileId: row.environmentProfileId,
           personNotice: null,
           terminalOnThisComputer: false,
           ...(row.otherNames === null
@@ -650,39 +700,130 @@ const ALIAS_ROW: ListedRowSpec = {
   otherNames: null,
 };
 
-describe("alias look-up", () => {
-  it("rename addressed to an alias sends the row's own profile id", async () => {
-    publishList([ALIAS_ROW], []);
-
-    const result = await buildProfileRenameCommand({
-      provider: "claude",
-      profile: "old-id",
-      label: "Renamed",
-    })(makeCtx(false, false));
-
-    expect(onlyCallTo("providers.setEnabled")[1]).toEqual({
-      providerId: "claude-code",
-      enabled: true,
-      profileAction: {
-        type: "rename",
-        profileId: "row-own",
-        label: "Renamed",
-        environmentProfileId: null,
-      },
+function installRecord(otherNames: readonly string[] | null): void {
+  publishList(
+    [{ ...ALIAS_ROW, environmentProfileId: ALIAS_ROW.profileId, otherNames }],
+    [],
+  );
+  vi.mocked(resolveHostAuth).mockResolvedValue({
+    authnBaseUrl: "https://authn.example.test",
+    token: "fixture-session",
+    userId: "fixture-person",
+  });
+  dispatchMock.mockImplementation(async (method) => {
+    if (method === "providers.list") return listed;
+    if (method === "environment.host.read")
+      return {
+        environment: {
+          environmentId: "fixture-environment",
+          label: "Personal",
+        },
+      };
+    throw new HostRpcError({
+      code: "binding-changed",
+      message: "This connection changed. Refresh and try again.",
+      method,
+      requestId: "fixture-request",
+      fatalDetails: null,
     });
-    expect(result.exitCode).toBe(0);
-    expect(result.human).toBe(
-      'Renamed claude (Claude Code) profile row-own to "Renamed".',
+  });
+}
+
+function recordActionResponse() {
+  return {
+    profileId: ALIAS_ROW.profileId,
+    harnessId: "claude",
+    recordRevision: "1",
+  };
+}
+
+const RECORDS_PATH = "/api/v3/environments/fixture-environment/profile-records";
+const ITEMS_PATH = "/api/v3/environments/fixture-environment/items";
+
+describe("synced profile mutations", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reports a cloud refusal without trying a local mutation", async () => {
+    installRecord(null);
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      Response.json(
+        {
+          statusCode: 403,
+          error: "Forbidden",
+          code: "environment_action_forbidden",
+        },
+        { status: 403 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const error = await failureOf(
+      buildProfileRemoveCommand({
+        provider: "claude",
+        profile: "old-id",
+        yes: true,
+      })(makeCtx(true, true)),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.FORBIDDEN);
+    expect(error.details).toEqual({ reason: "environment_action_forbidden" });
+    expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
+      "providers.list",
+      "environment.host.read",
+    ]);
+  });
+
+  it("does not attempt a mutation when reading the list failed", async () => {
+    const listFailure = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "Provider list unavailable.",
+      method: "providers.list",
+      requestId: "fixture-request",
+      fatalDetails: null,
+    });
+    dispatchMock.mockRejectedValueOnce(listFailure);
+
+    const error = await failureOf(renameProfile("old-id", "Chosen"));
+
+    expect(error.message).toBe("Provider list unavailable.");
+    expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
+      "providers.list",
+    ]);
+    expect(resolveHostAuth).not.toHaveBeenCalled();
+  });
+
+  it("renames the record identified by the alias and prints the name authn returns", async () => {
+    installRecord(["Previous"]);
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      Response.json({ ...recordActionResponse(), name: "Settled" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await renameProfile("old-id", "Chosen");
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      new URL(`${RECORDS_PATH}/row-own/name`, "https://authn.example.test"),
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ harnessId: "claude", name: "Chosen" }),
+      }),
     );
     expect(result.data).toEqual({
       providerId: "claude-code",
       profileId: "row-own",
-      label: "Renamed",
+      label: "Settled",
     });
+    expect(result.human).toBe(
+      'Renamed claude (Claude Code) profile row-own to "Settled".',
+    );
   });
 
-  it("remove --yes addressed to an alias sends the row's own profile id", async () => {
-    publishList([ALIAS_ROW], []);
+  it("removes the record identified by the alias after authn accepts the marker", async () => {
+    installRecord(null);
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      Response.json(recordActionResponse()),
+    );
+    vi.stubGlobal("fetch", fetchMock);
 
     const result = await buildProfileRemoveCommand({
       provider: "claude",
@@ -690,13 +831,13 @@ describe("alias look-up", () => {
       yes: true,
     })(makeCtx(true, true));
 
-    expect(onlyCallTo("providers.setEnabled")[1]).toEqual({
-      providerId: "claude-code",
-      enabled: true,
-      profileAction: { type: "remove", profileId: "row-own" },
-    });
-    expect(result.exitCode).toBe(0);
-    expect(result.human).toBe("Removed claude (Claude Code) profile row-own.");
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      new URL(`${RECORDS_PATH}/row-own/remove`, "https://authn.example.test"),
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ harnessId: "claude" }),
+      }),
+    );
     expect(result.data).toEqual({
       providerId: "claude-code",
       profileId: "row-own",
@@ -704,54 +845,70 @@ describe("alias look-up", () => {
     });
   });
 
-  it("enable addressed to an alias sends the row's own profile id", async () => {
-    publishList([ALIAS_ROW], []);
-    mutationAnswer = { profileId: "echo-id", enabled: true };
+  it.each([
+    { enabled: true, verb: "Enabled" },
+    { enabled: false, verb: "Disabled" },
+  ])(
+    "$verb the record identified by the alias via the revision-checked item",
+    async ({ enabled, verb }) => {
+      installRecord(null);
+      const item = {
+        kind: "managed_profile",
+        key: "claude:row-own",
+        value: { enabled: !enabled, name: "Work" },
+        revision: 5,
+      };
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ items: [item] }))
+        .mockResolvedValueOnce(
+          Response.json({
+            item: { ...item, value: { ...item.value, enabled }, revision: 6 },
+          }),
+        );
+      vi.stubGlobal("fetch", fetchMock);
 
-    const result = await buildProfileSetEnabledCommand({
-      provider: "claude",
-      profile: "old-id",
-      enabled: true,
-    })(makeCtx(false, false));
+      const result = await buildProfileSetEnabledCommand({
+        provider: "claude",
+        profile: "old-id",
+        enabled,
+      })(makeCtx(false, false));
 
-    expect(onlyCallTo("providers.setProfileEnabled")[1]).toEqual({
-      providerId: "claude-code",
-      profileId: "row-own",
-      enabled: true,
-    });
-    expect(result.exitCode).toBe(0);
-    expect(result.human).toBe("Enabled claude (Claude Code) profile row-own.");
-    expect(result.data).toEqual({
-      providerId: "claude-code",
-      profileId: "row-own",
-      enabled: true,
-    });
-  });
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        1,
+        new URL(
+          `${ITEMS_PATH}?kind=managed_profile`,
+          "https://authn.example.test",
+        ),
+        expect.objectContaining({ method: "GET" }),
+      );
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        2,
+        new URL(`${ITEMS_PATH}/managed_profile`, "https://authn.example.test"),
+        expect.objectContaining({
+          method: "PUT",
+          body: JSON.stringify({
+            key: item.key,
+            os: null,
+            value: { ...item.value, enabled },
+            revision: item.revision,
+            upload: null,
+          }),
+        }),
+      );
+      expect(result.data).toEqual({
+        providerId: "claude-code",
+        profileId: "row-own",
+        enabled,
+      });
+      expect(result.human).toBe(
+        `${verb} claude (Claude Code) profile row-own.`,
+      );
+    },
+  );
+});
 
-  it("disable addressed to an alias sends the row's own profile id", async () => {
-    publishList([ALIAS_ROW], []);
-    mutationAnswer = { profileId: "echo-id", enabled: false };
-
-    const result = await buildProfileSetEnabledCommand({
-      provider: "claude",
-      profile: "old-id",
-      enabled: false,
-    })(makeCtx(false, false));
-
-    expect(onlyCallTo("providers.setProfileEnabled")[1]).toEqual({
-      providerId: "claude-code",
-      profileId: "row-own",
-      enabled: false,
-    });
-    expect(result.exitCode).toBe(0);
-    expect(result.human).toBe("Disabled claude (Claude Code) profile row-own.");
-    expect(result.data).toEqual({
-      providerId: "claude-code",
-      profileId: "row-own",
-      enabled: false,
-    });
-  });
-
+describe("alias look-up", () => {
   it("sends an unknown id as typed from rename, remove, enable and disable", async () => {
     publishList([ALIAS_ROW], []);
     const typed = "missing-id";

@@ -67,7 +67,7 @@ import {
 import { ProfileEditDialogPresentation } from "./profile-edit-dialog-presentation";
 import { usePickedTeamLabel } from "@/components/settings/environment/team-pick-label";
 import { ProfilePersonActionConfirmation } from "./profile-person-action-confirmation";
-import { profilePersonActionLabel } from "./profile-person-action-copy";
+import { profilePersonActionLabel } from "@traycer-clients/shared/providers/profile-person-action-copy";
 
 type ProviderId = ProviderCliState["providerId"];
 

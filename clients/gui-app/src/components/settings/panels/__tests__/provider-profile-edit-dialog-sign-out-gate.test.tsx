@@ -209,7 +209,7 @@ import { ProfileEditDialog } from "@/components/settings/panels/provider-profile
 import {
   profilePersonActionCopy,
   profilePersonActionLabel,
-} from "@/components/settings/panels/profile-person-action-copy";
+} from "@traycer-clients/shared/providers/profile-person-action-copy";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 type CredentialHome = NonNullable<ProviderProfile["credentialHome"]>;
