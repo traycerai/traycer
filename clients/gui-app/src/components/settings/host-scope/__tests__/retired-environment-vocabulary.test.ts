@@ -177,6 +177,17 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/settings/move/held-items-line-copy.ts",
     texts: ["this computer"],
   },
+  // The task list groups tasks by environment, and Local is the environment of
+  // tasks that live only on this computer: a switcher option, not a badge.
+  {
+    file: "components/layout/tabs/side-strip/task-list-grouping.ts",
+    texts: ["Local"],
+  },
+  // The switcher's id for that environment: an id, not copy.
+  {
+    file: "components/layout/tabs/side-strip/task-list-grouping.ts",
+    texts: ["local"],
+  },
 ];
 
 const ALL_MATCHES = [
