@@ -24,10 +24,7 @@ import {
   DEFAULT_ACCOUNT_CONTEXT,
   type AccountContext,
 } from "@traycer/protocol/common/schemas";
-import type {
-  ProviderRateLimits,
-  RateLimitChatCredential,
-} from "@traycer/protocol/host";
+import type { RateLimitChatCredential } from "@traycer/protocol/host";
 import type { ProvidersConsumeRateLimitResetCreditRequest } from "@traycer/protocol/host/rate-limit";
 import type {
   ProviderAuthStatus,
@@ -55,6 +52,7 @@ import { useSettingsSearchStore } from "@/stores/settings/settings-search-store"
 import type {
   AvailableProviderRateLimits,
   ProviderRateLimitEnvelope,
+  ProviderRateLimitSnapshot,
 } from "@/lib/rate-limits/rate-limit-envelope";
 import { NO_EPISODE } from "@/lib/rate-limits/rate-limit-envelope";
 import {
@@ -450,7 +448,7 @@ function setStatusBarPlacement(usageHost: "status-bar" | "header"): void {
 }
 
 function envelopeFor(
-  providerRateLimits: ProviderRateLimits,
+  providerRateLimits: ProviderRateLimitSnapshot,
 ): ProviderRateLimitEnvelope {
   if (providerRateLimits.available) {
     return {
@@ -473,7 +471,7 @@ function envelopeFor(
 }
 
 function readyResult(
-  providerRateLimits: ProviderRateLimits | null,
+  providerRateLimits: ProviderRateLimitSnapshot | null,
 ): QueryResult {
   return {
     data:

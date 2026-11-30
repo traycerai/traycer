@@ -87,7 +87,10 @@ import { ProviderMcpTab } from "./provider-mcp-tab";
 import { ProviderModelProvidersTab } from "./provider-model-providers-tab";
 import { ProviderPluginsTab } from "./provider-plugins-tab";
 import { ProviderSkillsTab } from "./provider-skills-tab";
-import { resolveRateLimitFetchEligibility } from "@/lib/rate-limit-providers";
+import {
+  isProviderUsageAllowed,
+  resolveRateLimitFetchEligibility,
+} from "@/lib/rate-limit-providers";
 import {
   AddProviderProfileDialog,
   type FailedProviderProfileAttempt,
@@ -160,9 +163,7 @@ type ProvidersListQuery = UseQueryResult<
 // `nativeCapabilities` object. An id this side renames that an older client
 // cannot parse fails the enum and drops that ENTIRE object, silently taking
 // MCP/Plugins/Skills with it. So every rename lands here, on the label, and
-// never on the id - `general` shows as "CLI & Args" and `usage` as
-// "Profiles & Limits", for every provider: the design names the tab the same
-// everywhere, whether or not this provider has profiles to put in it.
+// never on the id.
 const PROVIDER_TAB_LABELS: Record<ProviderTabKey, string> = {
   general: "CLI & Args",
   permissions: "Permissions",
@@ -1573,6 +1574,10 @@ function ProviderDetail({
     permissionsTab,
     useContext(ProvidersPanelViewContext),
   );
+  const tabLabel = (tab: ProviderTabKey): string =>
+    tab === "usage" && !isProviderUsageAllowed(providerId)
+      ? "Profiles"
+      : PROVIDER_TAB_LABELS[tab];
   // Bundled once here (rather than threaded as eight separate props) since
   // only the "usage" ("Profiles & Limits") tab body needs the profile-
   // management surface - the other tabs never see it.
@@ -1695,7 +1700,7 @@ function ProviderDetail({
               tabs={tabs}
               activeTab={activeTab}
               onSelect={onActiveTabChange}
-              labelFor={(tab) => PROVIDER_TAB_LABELS[tab]}
+              labelFor={tabLabel}
             />
           ) : (
             /* Line (underline) tabs, not the filled default. Seven unrelated
@@ -1713,7 +1718,7 @@ function ProviderDetail({
             >
               {tabs.map((tab) => (
                 <TabsTrigger key={tab} value={tab} className="flex-none">
-                  {PROVIDER_TAB_LABELS[tab]}
+                  {tabLabel(tab)}
                 </TabsTrigger>
               ))}
             </TabsList>
@@ -1752,7 +1757,7 @@ function ProviderDetail({
               {...(isMobile
                 ? {
                     "aria-labelledby": undefined,
-                    "aria-label": PROVIDER_TAB_LABELS[tab],
+                    "aria-label": tabLabel(tab),
                   }
                 : {})}
               className={cn(
