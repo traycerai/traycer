@@ -13,11 +13,11 @@ public class PushRegistrationJobService extends JobService {
 
     @Override
     public boolean onStartJob(JobParameters params) {
-        return PushRegistrationLane.get(this).holdWhileBusy(() -> jobFinished(params, false));
+        return PushRegistrationLane.get(this).holdWhileBusy(params.getJobId(), () -> jobFinished(params, false));
     }
 
     @Override
     public boolean onStopJob(JobParameters params) {
-        return PushRegistrationLane.get(this).releaseHold();
+        return PushRegistrationLane.get(this).releaseHold(params.getJobId());
     }
 }

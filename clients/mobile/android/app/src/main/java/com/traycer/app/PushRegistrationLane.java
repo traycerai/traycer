@@ -84,9 +84,15 @@ final class PushRegistrationLane {
     private final ArrayDeque<Item> queue = new ArrayDeque<>();
     private Request inFlight;
     private boolean away;
-    /** Run once the lane needs no hold: the running keep-alive job finishing. */
+    /** Run once the lane needs no hold: the holding keep-alive job finishing. */
     private Runnable onIdle;
-    /** The id the next keep-alive job is scheduled under. */
+    /** The id of the job holding the process, or -1. */
+    private int heldJobId = -1;
+    /**
+     * The id the next keep-alive job is scheduled under. A job leaving by any
+     * path retires its id, so work that lands while that job is still on its
+     * way out is covered by a job under the other id.
+     */
     private int keepAliveJobId = KEEP_ALIVE_JOB_ID;
 
     private PushRegistrationLane(Context context) {
@@ -132,25 +138,53 @@ final class PushRegistrationLane {
     }
 
     /**
-     * A keep-alive job asks whether to keep running. True (and onIdle saved)
-     * while the lane needs the hold; false when it does not. A job that takes
-     * over from one still holding finishes the older one.
+     * Keep-alive job `jobId` asks whether to keep running. True (and onIdle
+     * saved) while the lane needs the hold; false, retiring its id, when it
+     * does not. A job that takes over from one still holding finishes the
+     * older one.
      */
-    synchronized boolean holdWhileBusy(Runnable whenIdle) {
-        if (!holdNeeded()) return false;
+    synchronized boolean holdWhileBusy(int jobId, Runnable whenIdle) {
+        if (!holdNeeded()) {
+            retire(jobId);
+            return false;
+        }
         Runnable previous = onIdle;
+        int previousId = heldJobId;
         onIdle = whenIdle;
-        if (previous != null) previous.run();
+        heldJobId = jobId;
+        if (previous != null && previousId != jobId) {
+            retire(previousId);
+            previous.run();
+        }
         return true;
     }
 
     /**
-     * The OS stopped the job: true asks for it again while the app is away and
-     * the hold is still needed. In the foreground the web layer owns the send.
+     * The OS stopped job `jobId`: true asks for it again while it still holds,
+     * the app is away and the hold is still needed (in the foreground the web
+     * layer owns the send). A stop for a job another has taken over from
+     * changes nothing but its id.
      */
-    synchronized boolean releaseHold() {
+    synchronized boolean releaseHold(int jobId) {
+        if (jobId != heldJobId) {
+            retire(jobId);
+            return false;
+        }
         onIdle = null;
-        return away && holdNeeded();
+        heldJobId = -1;
+        if (away && holdNeeded()) return true;
+        retire(jobId);
+        return false;
+    }
+
+    /**
+     * Job `jobId` is leaving: the next job goes under the other id, and is
+     * asked for now if the lane still needs a hold. Called holding this.
+     */
+    private void retire(int jobId) {
+        if (keepAliveJobId != jobId) return;
+        keepAliveJobId = jobId == KEEP_ALIVE_JOB_ID ? OTHER_KEEP_ALIVE_JOB_ID : KEEP_ALIVE_JOB_ID;
+        if (holdNeeded()) keepAlive();
     }
 
     /** Whether a request is on the wire, waiting, or due to start now. */
@@ -210,9 +244,9 @@ final class PushRegistrationLane {
     }
 
     /**
-     * Finishes the keep-alive job once the hold is no longer needed. The next
-     * job goes under the other id, so work that lands while this one is still
-     * finishing schedules a job of its own.
+     * Finishes the holding keep-alive job once the hold is no longer needed,
+     * retiring its id first, so work that lands while it is still finishing
+     * schedules a job of its own.
      */
     private void settleIdle() {
         Runnable finish;
@@ -220,7 +254,8 @@ final class PushRegistrationLane {
             if (holdNeeded() || onIdle == null) return;
             finish = onIdle;
             onIdle = null;
-            keepAliveJobId = keepAliveJobId == KEEP_ALIVE_JOB_ID ? OTHER_KEEP_ALIVE_JOB_ID : KEEP_ALIVE_JOB_ID;
+            retire(heldJobId);
+            heldJobId = -1;
         }
         finish.run();
     }
