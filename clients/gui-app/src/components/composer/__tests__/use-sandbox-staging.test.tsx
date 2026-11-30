@@ -159,7 +159,10 @@ vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
   useSandboxCosts: () => ({ data: mocks.costs }),
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-defaults", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-defaults")
+  >()),
   useSandboxDefaultsLookup: () => (key: string) => mocks.defaults[key] ?? null,
 }));
 // The open task's chats name the agent that created an agent sandbox.
@@ -543,16 +546,19 @@ describe("a staged name at create", () => {
       completed = runStagedSandbox(surfaceKey, fresh, request, {
         auth,
         directory,
+        refreshFleet: () => undefined,
         queryClient: client,
         userId: null,
         wake: () => Promise.resolve(false),
         readSettings: () => Promise.resolve("unsupported"),
+        windowSurfaceKey: () => SURFACE,
         now: Date.now,
         sleep: () => Promise.resolve(),
       });
     };
     try {
-      if (action === "terminal") openLandingStagedTerminal(SURFACE, runner);
+      if (action === "terminal")
+        openLandingStagedTerminal(SURFACE, SURFACE, runner);
       else {
         pendingId = handPendingSandboxSend({
           fromSurfaceKey: SURFACE,

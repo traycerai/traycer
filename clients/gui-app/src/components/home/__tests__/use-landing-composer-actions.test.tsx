@@ -103,6 +103,16 @@ const landingMocks = vi.hoisted(() => ({
   })),
 }));
 
+// Only a draft carrying `sandboxSetupFixFile` reaches the preparation, so every
+// other case in this file never calls it.
+const fixFileMocks = vi.hoisted(() => ({
+  prepare: vi.fn<(...args: readonly unknown[]) => Promise<void>>(),
+}));
+
+vi.mock("@/hooks/sandbox-setup/use-setup-fix-file-preparation", () => ({
+  useSetupFixFilePreparation: () => fixFileMocks.prepare,
+}));
+
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => landingMocks.navigate,
   useRouter: () => ({ state: { location: { pathname: "/" } } }),
@@ -380,6 +390,7 @@ describe("useLandingComposerActions", () => {
         { userId: "user-landing", username: "U" },
         [],
       );
+    fixFileMocks.prepare.mockReset();
     landingMocks.request.mockReset();
     landingMocks.createTerminalAgent.mockReset();
     landingMocks.navigate.mockReset();
@@ -2722,6 +2733,89 @@ describe("useLandingComposerActions", () => {
     expect(toast.info).toHaveBeenCalledWith("Epic created in the background.");
     queryClient.clear();
   });
+
+  it.each([{ outcome: "resolves" }, { outcome: "rejects" }])(
+    "frees a setup-fix draft edited while its file is prepared once the preparation $outcome, and sends no create",
+    async ({ outcome }) => {
+      const draftId = useLandingDraftStore
+        .getState()
+        .createDraftWithId("draft-fix-file-edited", null);
+      useLandingDraftStore.setState((state) => ({
+        drafts: state.drafts.map((draft) =>
+          draft.id === draftId
+            ? {
+                ...draft,
+                sandboxSetupFixFile: {
+                  environmentId: "env-1",
+                  versionId: "version-1",
+                  buildId: "build-1",
+                  nodeId: "node-1",
+                },
+              }
+            : draft,
+        ),
+      }));
+      const draftRef = { kind: "draft" as const, id: draftId };
+      useTabsStore.setState({
+        items: [{ kind: "tab", id: tabItemId(draftRef), ref: draftRef }],
+        activeItemId: tabItemId(draftRef),
+        systemTabs: { history: null, settings: null },
+        stripOrder: [draftRef],
+      });
+      const preparation = deferred<void>();
+      fixFileMocks.prepare.mockReturnValue(preparation.promise);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderHook(
+        () => useLandingComposerActions(useTestPlacementTarget()),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+
+      act(() => {
+        result.current.submit({
+          draftId,
+          editor: editorHandleForPrompt("fix the build"),
+          slashCatalog: null,
+          owner: null,
+          teamSandboxHarnessBlocked: false,
+          settled: null,
+          toolbar: defaultToolbar(),
+        });
+      });
+      await waitFor(() => {
+        expect(fixFileMocks.prepare).toHaveBeenCalledTimes(1);
+      });
+      const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+      if (runtime === null) throw new Error("expected draft runtime");
+      expect(runtime.store.getState().isSubmitting).toBe(true);
+      runtime.setSnapshot(jsonContentForPrompt("edited while preparing"), null);
+
+      if (outcome === "resolves") preparation.resolve();
+      else preparation.reject(new Error("upload failed"));
+
+      await waitFor(() => {
+        expect(runtime.store.getState().isSubmitting).toBe(false);
+      });
+      expect(
+        landingMocks.request.mock.calls.some(
+          (call) => call[0] === "epic.create",
+        ),
+      ).toBe(false);
+      expect(
+        runtime.startSubmission(
+          {
+            refKey: "draft-fix-file-edited",
+            activeItemId: null,
+            focusedRefKey: null,
+            layoutRevision: "",
+          },
+          null,
+        ),
+      ).not.toBeNull();
+      queryClient.clear();
+    },
+  );
 
   it("replaces the draft in place when only the caret moves after submit", async () => {
     // Under the event-driven contract, `setEditable(!disabled, false)` no
