@@ -517,21 +517,15 @@ describe("HostDangerZone", () => {
   });
 
   it("tells the truth in the confirmation: nothing is uninstalled, and the host does NOT come back on its own", () => {
-    // Pinned because the copy is a claim about behaviour two repos away, and
-    // the first version of it was WRONG in the reassuring direction — it said a
-    // running host "re-enrols on its own and comes back".
+    // Pinned because the copy is a claim about behaviour the client does not
+    // decide. `POST /api/v3/hosts/:id/deregister` stamps `deregisteredAt` and
+    // clears the presence lease: no revoke, nothing touched on the box. The
+    // computer then stays out of the account, even while it runs and holds its
+    // sign-in, until someone signs in on that computer after the removal; that
+    // sign-in brings back the same id with its name and settings. The sign-in
+    // service decides this when the host enrols.
     //
-    // It does not. `POST /api/v3/hosts/:id/deregister` stamps `deregisteredAt`
-    // and clears the presence lease (no revoke, nothing touched on the box).
-    // The host's next heartbeat 404s and it reads that as `not-registered`, but
-    // `reconcile()` then finds the on-box device credential still present and
-    // still matching, takes `adoptActiveCredential()` and RETURNS — before
-    // either enrollment source, and `registerHost()` is the only caller that
-    // clears `deregisteredAt`. So it loops instead of recovering, and the
-    // interactive login path sits below that same early return, which is why
-    // the copy must not offer "sign in again" as the remedy either.
-    //
-    // This asserts the NEGATIVE claims explicitly. A dialog that quietly
+    // This asserts the NEGATIVE claim explicitly. A dialog that quietly
     // promises self-recovery is worse than one that says nothing: it is the
     // reason someone would leave a host removed and expect it back.
     runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
@@ -549,18 +543,15 @@ describe("HostDangerZone", () => {
     const dialog = screen.getByRole("dialog");
     const copy = dialog.textContent;
     expect(copy).toMatch(/nothing on that computer changes/i);
-    // The two negatives, stated rather than implied.
+    // The negative, stated rather than implied.
     expect(copy).toMatch(/won't rejoin on its own/i);
-    expect(copy).toMatch(
-      /signing in on that computer again won't bring it back/i,
-    );
-    // ...and the one positive that IS true: the row is deregistered, not
-    // revoked, so the id survives and a re-setup restores name and settings.
-    expect(copy).toMatch(/host ID is kept/i);
+    // The way back: the row is deregistered, not revoked, so a sign-in on that
+    // computer restores the same host.
+    expect(copy).toMatch(/signing in again on that computer adds it back/i);
+    expect(copy).toMatch(/with the same name and settings/i);
     expect(copy).not.toMatch(/deregister/i);
-    // The refuted claim, pinned as ABSENT. Without this the copy could drift
-    // back to promising self-recovery and every assertion above would still
-    // pass.
+    // Self-recovery, pinned as ABSENT: every positive assertion above still
+    // passes beside a sentence that promises it.
     expect(copy).not.toMatch(/re-enrols on its own|re-enrolls on its own/i);
 
     fireEvent.click(
