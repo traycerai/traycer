@@ -83,6 +83,7 @@ const mode = flag("--mode");
 const proofCase = flag("--case");
 const cli = resolve(flag("--cli"));
 const oldCli = flags.get("--old-cli");
+const holdPreparedSupervisorExit = flags.get("--hold-first-supervisor-exit");
 if (
   process.platform !== "win32" ||
   !/^[a-f0-9]{32}$/.test(id) ||
@@ -91,6 +92,10 @@ if (
   (proofCase === "legacy"
     ? mode !== "Logon" || !oldCli
     : oldCli !== undefined) ||
+  (holdPreparedSupervisorExit !== undefined &&
+    (holdPreparedSupervisorExit !== "true" ||
+      proofCase !== "prepare" ||
+      mode !== "Boot")) ||
   ![
     "cold",
     "legacy",
@@ -351,6 +356,44 @@ for ($index = 1; $index -le $collection.Count; $index++) {
 [Console]::Out.Write((ConvertTo-Json -InputObject @{ taskState = [int]$registered.State; instances = $items.ToArray() } -Compress -Depth 4))
 `;
   return parseScheduledTaskSnapshot(runPowerShell(script));
+}
+
+interface ScheduledTaskPrincipalSnapshot {
+  readonly logonType: number;
+  readonly runLevel: number;
+}
+
+function taskPrincipalSnapshot(): ScheduledTaskPrincipalSnapshot {
+  const taskLeaf = task.split("\\").at(-1);
+  if (taskLeaf === undefined || taskLeaf === "") {
+    throw new Error("The disposable task name is invalid");
+  }
+  const script = `
+$ErrorActionPreference = 'Stop'
+$scheduler = New-Object -ComObject 'Schedule.Service'
+$scheduler.Connect()
+$registered = $scheduler.GetFolder('\\Traycer').GetTask(${psLiteral(taskLeaf)})
+[Console]::Out.Write("$([int]$registered.Definition.Principal.LogonType),$([int]$registered.Definition.Principal.RunLevel)")
+`;
+  const values = runPowerShell(script).trim().split(",");
+  const logonType = Number(values[0]);
+  const runLevel = Number(values[1]);
+  if (
+    values.length !== 2 ||
+    !Number.isSafeInteger(logonType) ||
+    !Number.isSafeInteger(runLevel)
+  ) {
+    throw new Error("The registered task principal was not readable");
+  }
+  return { logonType, runLevel };
+}
+
+function taskXmlElementValue(xml: string, element: string): string | null {
+  return (
+    new RegExp(`<${element}>\\s*([^<\\s]+)\\s*</${element}>`, "u").exec(
+      xml,
+    )?.[1] ?? null
+  );
 }
 
 function readFixtureProcessIdentity(role: string): FixtureProcessIdentity {
@@ -693,6 +736,14 @@ async function holdTaskInvocation(
   const expectedLogonType = mode === "Boot" ? "S4U" : "InteractiveToken";
   const expectedRunLevel =
     mode === "Boot" ? "HighestAvailable" : "LeastPrivilege";
+  const actualLogonType = taskXmlElementValue(xml, "LogonType");
+  const actualRunLevel = taskXmlElementValue(xml, "RunLevel");
+  const principal = taskPrincipalSnapshot();
+  const expectedComLogonType = mode === "Boot" ? 2 : 3;
+  const expectedComRunLevel = mode === "Boot" ? 1 : 0;
+  console.log(
+    `Registered proof principal: XML LogonType=${actualLogonType ?? "omitted"}; XML RunLevel=${actualRunLevel ?? "omitted"}; COM LogonType=${principal.logonType}; COM RunLevel=${principal.runLevel}`,
+  );
   if (
     !/<UseUnifiedSchedulingEngine>\s*true\s*<\/UseUnifiedSchedulingEngine>/u.test(
       xml,
@@ -703,13 +754,15 @@ async function holdTaskInvocation(
     );
   }
   if (
-    !new RegExp(
-      `<LogonType>\\s*${expectedLogonType}\\s*<\\/LogonType>`,
-      "u",
-    ).test(xml) ||
-    !new RegExp(`<RunLevel>\\s*${expectedRunLevel}\\s*<\\/RunLevel>`, "u").test(
-      xml,
-    )
+    actualLogonType !== expectedLogonType ||
+    (actualRunLevel !== expectedRunLevel &&
+      !(
+        mode === "Logon" &&
+        actualRunLevel === null &&
+        principal.runLevel === 0
+      )) ||
+    principal.logonType !== expectedComLogonType ||
+    principal.runLevel !== expectedComRunLevel
   ) {
     throw new Error(
       "The isolated task principal did not retain its proof defaults",
@@ -1205,7 +1258,9 @@ async function prepareTask(): Promise<void> {
       supervisorStderr,
       powerShellPath: powershell,
       holdFirstSupervisorExit:
-        proofCase === "instance-guid" || proofCase === "ordinary-running",
+        holdPreparedSupervisorExit === "true" ||
+        proofCase === "instance-guid" ||
+        proofCase === "ordinary-running",
     }),
   );
   const taskXmlPath = join(root, "task.xml");
