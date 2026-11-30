@@ -4,6 +4,7 @@ import { BrowserViewportFrame } from "./browser-viewport-frame";
 import { useLayoutEffect, useMemo, useState, type ReactElement } from "react";
 import { AlertTriangle, Monitor, Pause, Radio, WifiOff } from "lucide-react";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
+import { BROWSER_DIALOG_MESSAGE_MAX_CHARS } from "@traycer/protocol/host/browser/contracts";
 import {
   BrowserTileToolbar,
   BrowserTileToolbarCompact,
@@ -32,6 +33,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostStreamClientFor } from "@/hooks/host/use-host-stream-client-for";
 import { useRegisterVisibleBrowserTile } from "@/lib/browser-view/tiles/visible-tile-registry";
+import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-restore";
 import { compositeKey } from "@/lib/browser-view/tiles/browser-view-keys";
 import {
   browserPeekFrameKey,
@@ -46,7 +48,10 @@ import {
 } from "@/lib/browser-view/sessions/use-screencast-session";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import { cn } from "@/lib/utils";
-import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
+import {
+  screencastArmedInputAttributes,
+  useScreencastArmedStore,
+} from "@/stores/screencast-armed-store";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
 import { toast } from "sonner";
 import {
@@ -171,17 +176,26 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
   // A peeked session can be isolated too; the toolbar has to say so rather
   // than describe saved logins that this session never had.
   const browserSessions = useMaybeBrowserSessionsContext();
-  const sessionProfile =
-    browserSessions?.items.find((item) => item.sessionId === node.sessionId)
-      ?.profile ?? "primary";
-  const { image, navState, armedEpoch, dialog, readOnly } = session;
+  const peekedSession = browserSessions?.items.find(
+    (item) => item.sessionId === node.sessionId,
+  );
+  const sessionProfile = peekedSession?.profile ?? "primary";
+  // A desktop window's native route answers this tab's dialogs, and that
+  // route refuses a prompt answer past the protocol's bound: the dialog then
+  // moves to the desktop unanswered. A headless tab's host takes any length.
+  const promptAnswerMaxChars =
+    (peekedSession?.tabs.find((tab) => tab.tabId === node.tabId)
+      ?.boundWindowId ?? null) === null
+      ? null
+      : BROWSER_DIALOG_MESSAGE_MAX_CHARS;
+  const { image, navState, armedEpoch, dialog } = session;
   const viewport = useBrowserViewport({
     hostId: node.hostId,
     sessionId: node.sessionId,
     tabId: node.tabId,
     instanceId: node.instanceId,
     visible,
-    disabled: client === null || readOnly,
+    disabled: client === null,
     pageZoom: 1,
     native: false,
     registrationId: null,
@@ -230,10 +244,7 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
     profile: sessionProfile,
     navState,
     initialUrl: node.initialUrl,
-    // A `viewer` subscription is refused every nav frame too (H07's
-    // `viewer-passive` list is the whole client-frame set), so the toolbar
-    // reads as the read-only chrome it is instead of silently dropping clicks.
-    disabled: readOnly || client === null,
+    disabled: client === null,
     onNavigateUrl: (url) => {
       // A sandbox's browser is not sent a URL carrying a sign-in.
       const refusal = credentialedUrlRefusal(hostEntry, url);
@@ -266,11 +277,9 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
       chrome.onAddressFocusChange(focused);
     },
   };
-  // The start page is a launcher - pure navigation, which a viewer cannot do.
-  const showStartPage =
-    !readOnly && chrome.controller.url === DEFAULT_BROWSER_TILE_URL;
+  const showStartPage = chrome.controller.url === DEFAULT_BROWSER_TILE_URL;
   useBrowserAddressShortcut({
-    enabled: visible && !readOnly && !chrome.controller.disabled,
+    enabled: visible && !chrome.controller.disabled,
     tileRef,
     focusAddress: chrome.controller.focusAddress,
   });
@@ -280,7 +289,10 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
       ref={tileRef}
       className="flex h-full w-full flex-col bg-canvas text-foreground"
       onPointerDownCapture={viewport.onInteraction}
-      onFocusCapture={viewport.onInteraction}
+      onFocusCapture={(event) => {
+        if (isWindowFocusRestore(event.target)) return;
+        viewport.onInteraction(event);
+      }}
       onKeyDownCapture={viewport.onInteraction}
       data-testid={`browser-peek-tile-${node.instanceId}`}
     >
@@ -288,7 +300,6 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
         <BrowserTileToolbarCompact
           controller={controller}
           loading={navState.loading}
-          readOnly={readOnly}
           openOnPhone={
             <OpenOnThisPhoneButton
               scope={props.scope}
@@ -310,7 +321,6 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
           }}
           loading={navState.loading}
           armed={armedEpoch !== null}
-          readOnly={readOnly}
           status={status}
           onRelease={session.disarm}
         />
@@ -337,12 +347,14 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
             session={session}
             overlay={status.overlay}
             showStartPage={showStartPage}
+            inputOwnerId={inputOwnerId}
           />
           {showStartPage || dialog === null ? null : (
             <BrowserDialogOverlay
               key={dialog.generation}
               dialog={dialog}
               sheet={coarsePointer}
+              promptAnswerMaxChars={promptAnswerMaxChars}
               onRespond={session.respondToDialog}
             />
           )}
@@ -352,51 +364,18 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
   );
 }
 
-/**
- * The pixels and everything that reaches them. A `viewer` subscription gets
- * the pixels alone (H12): the host refuses its every claim and input frame,
- * so an overlay button and an IME input here would be controls that start a
- * gesture nothing finishes - which is what reads as a broken tab.
- */
+/** The pixels and everything that reaches them. */
 function ScreencastPeekSurface(props: {
   readonly session: ScreencastSession;
   readonly overlay: string | null;
   readonly showStartPage: boolean;
+  /** The armed tile's owner id, `null` while unarmed. */
+  readonly inputOwnerId: string | null;
 }) {
   const session = props.session;
+  const inputOwnerId = props.inputOwnerId;
   const { overlayButtonRef, imeInputRef } = session.refs;
   const frameSize = session.frameSize;
-  const pixels = (
-    <>
-      <ScreencastSurface session={session} />
-      {props.overlay === null ? null : (
-        <div className="pointer-events-none absolute inset-x-3 bottom-3 rounded border border-border bg-popover/95 px-3 py-2 text-ui-sm text-popover-foreground shadow-sm">
-          {props.overlay}
-        </div>
-      )}
-      {import.meta.env.DEV && frameSize !== null ? (
-        <div className="pointer-events-none absolute left-3 top-3 rounded-sm bg-background/80 px-2 py-1 font-mono text-ui-xs text-muted-foreground">
-          {frameSize.width} x {frameSize.height}
-        </div>
-      ) : null}
-    </>
-  );
-
-  if (session.readOnly) {
-    return (
-      // `role="img"`: the `<img alt>` underneath is hidden while the video
-      // plane paints, so the surface itself has to carry the label.
-      <div
-        role="img"
-        aria-label="Browser screencast, view only"
-        data-testid="browser-screencast-view"
-        data-history-gesture-owner=""
-        className={SCREENCAST_SURFACE_CLASS}
-      >
-        {pixels}
-      </div>
-    );
-  }
   return (
     <>
       <button
@@ -408,11 +387,24 @@ function ScreencastPeekSurface(props: {
         data-history-gesture-owner=""
         {...session.overlayHandlers}
       >
-        {pixels}
+        <ScreencastSurface session={session} />
+        {props.overlay === null ? null : (
+          <div className="pointer-events-none absolute inset-x-3 bottom-3 rounded border border-border bg-popover/95 px-3 py-2 text-ui-sm text-popover-foreground shadow-sm">
+            {props.overlay}
+          </div>
+        )}
+        {import.meta.env.DEV && frameSize !== null ? (
+          <div className="pointer-events-none absolute left-3 top-3 rounded-sm bg-background/80 px-2 py-1 font-mono text-ui-xs text-muted-foreground">
+            {frameSize.width} x {frameSize.height}
+          </div>
+        ) : null}
       </button>
       <input
         ref={imeInputRef}
         aria-label="Browser IME input"
+        {...(inputOwnerId === null
+          ? {}
+          : screencastArmedInputAttributes(inputOwnerId))}
         autoComplete="off"
         disabled={props.showStartPage}
         className="pointer-events-none absolute left-0 top-0 size-px opacity-0"
@@ -435,7 +427,6 @@ function ScreencastPeekChromeBar(props: {
   readonly pictureInPicture: BrowserPictureInPictureControl;
   readonly loading: boolean;
   readonly armed: boolean;
-  readonly readOnly: boolean;
   readonly status: BrowserPeekStatus;
   readonly onRelease: () => void;
 }) {
@@ -450,7 +441,6 @@ function ScreencastPeekChromeBar(props: {
           />
         </div>
         <div className="flex shrink-0 items-center gap-2 pr-2">
-          {props.readOnly ? <Badge variant="outline">View only</Badge> : null}
           {props.armed ? (
             <div className="flex shrink-0 items-center gap-1">
               <Badge variant="outline">Controlling</Badge>
@@ -490,13 +480,20 @@ function ScreencastPeekChromeBar(props: {
 function BrowserDialogOverlay(props: {
   readonly dialog: ScreencastDialog;
   readonly sheet: boolean;
+  /** The longest answer the dialog's route accepts, `null` when unbounded. */
+  readonly promptAnswerMaxChars: number | null;
   readonly onRespond: (
     generation: number,
     accept: boolean,
     promptText: string | null,
   ) => void;
 }) {
-  const [promptText, setPromptText] = useState(props.dialog.defaultValue);
+  const maxChars = props.promptAnswerMaxChars;
+  const bounded = (text: string): string =>
+    maxChars === null ? text : text.slice(0, maxChars);
+  const [promptText, setPromptText] = useState(() =>
+    bounded(props.dialog.defaultValue),
+  );
   const isAlert = props.dialog.type === "alert";
   const isPrompt = props.dialog.type === "prompt";
   let title = "Confirm";
@@ -506,7 +503,9 @@ function BrowserDialogOverlay(props: {
     props.onRespond(
       props.dialog.generation,
       accept,
-      accept && isPrompt ? promptText : null,
+      // Bounded again here: the route can turn out to be native after the
+      // answer was typed, and the answer sent is what the route must take.
+      accept && isPrompt ? bounded(promptText) : null,
     );
   };
   const promptInput = (className: string): ReactElement | null =>
@@ -517,8 +516,9 @@ function BrowserDialogOverlay(props: {
           "rounded border border-input bg-background px-3 py-2 text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring",
           className,
         )}
-        value={promptText}
-        onChange={(event) => setPromptText(event.currentTarget.value)}
+        value={bounded(promptText)}
+        {...(maxChars === null ? {} : { maxLength: maxChars })}
+        onChange={(event) => setPromptText(bounded(event.currentTarget.value))}
       />
     ) : null;
   const actions = (

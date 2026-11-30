@@ -22,7 +22,6 @@ import {
   streamAuthRevalidatorModule,
   tabHostIdModule,
   runnerOpenExternalLinkModule,
-  tileRoleRunnerHostModule,
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import {
@@ -32,14 +31,6 @@ import {
 import { isMac } from "@/lib/keybindings/platform";
 import { useScreencastArmedStore } from "@/stores/screencast-armed-store";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
-// Imported after the fixture above, not just textually but in evaluation
-// order: `KeybindingProvider`'s module graph reaches the real
-// `@/providers/use-runner-host` (through `host-runtime-provider.tsx`), which
-// this file's `vi.mock` intercepts with a factory that calls
-// `tileRoleRunnerHostModule()`. That factory only runs the first time
-// something actually imports the mocked specifier - if this import ran
-// earlier than the fixture import above, it would trigger the factory before
-// `tileRoleRunnerHostModule` was initialized and crash with a TDZ error.
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import type { KeybindingRouterSource } from "@/lib/keybindings/router-adapter";
 
@@ -78,8 +69,6 @@ const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
   visible: true,
 }));
-
-vi.mock("@/providers/use-runner-host", () => tileRoleRunnerHostModule());
 
 vi.mock("@/hooks/runner/use-open-external-link-mutation", () =>
   runnerOpenExternalLinkModule(),
@@ -177,6 +166,16 @@ function firePlatformModKey(
   });
   target.dispatchEvent(event);
   return event;
+}
+
+/** jsdom's InputEvent honors inputType and data. fireEvent.input does not. */
+function insertTextEvent(data: string): InputEvent {
+  return new InputEvent("input", {
+    bubbles: true,
+    cancelable: true,
+    inputType: "insertText",
+    data,
+  });
 }
 
 function pastePlainText(target: HTMLElement, text: string): void {
@@ -378,7 +377,9 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     expect(document.activeElement).toBe(addressInput());
     expect(document.activeElement).not.toBe(imeInput());
     expect(screen.getByText("Controlling")).not.toBeNull();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
     expect(keyboardFramesFor(stream, "l", "KeyL")).toEqual([]);
   });
 
@@ -664,12 +665,14 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     const stream = liveStream();
     armPeekTile(stream);
     await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     firePlatformModKey(imeInput(), "keydown", "w", "KeyW");
     await flushMacrotask();
 
-    expect(useScreencastArmedStore.getState().ownerId).toBeNull();
+    expect(useScreencastArmedStore.getState().owners.size).toBe(0);
   });
 
   it("reloads on Cmd+R without forwarding R", async () => {
@@ -768,7 +771,9 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     const stream = liveStream();
     armPeekTile(stream);
     await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     act(() => {
       stream.emit(
@@ -783,7 +788,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     });
     await flushMacrotask();
 
-    expect(useScreencastArmedStore.getState().ownerId).toBeNull();
+    expect(useScreencastArmedStore.getState().owners.size).toBe(0);
   });
 
   it("clears the armed flag when the tile is hidden", async () => {
@@ -801,7 +806,9 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     const stream = liveStream();
     armPeekTile(stream);
     await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     hookState.visible = false;
     view.rerender(
@@ -817,7 +824,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     );
     await flushMacrotask();
 
-    expect(useScreencastArmedStore.getState().ownerId).toBeNull();
+    expect(useScreencastArmedStore.getState().owners.size).toBe(0);
   });
 
   it("clears the armed flag when Release control is clicked", async () => {
@@ -835,12 +842,14 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     const stream = liveStream();
     armPeekTile(stream);
     await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "Release control" }));
     await flushMacrotask();
 
-    expect(useScreencastArmedStore.getState().ownerId).toBeNull();
+    expect(useScreencastArmedStore.getState().owners.size).toBe(0);
   });
 
   it("keeps control across a blur out of the tile", async () => {
@@ -858,14 +867,18 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     const stream = liveStream();
     armPeekTile(stream);
     await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     fireEvent.blur(imeInput(), { relatedTarget: document.body });
     await flushMacrotask();
 
     // Focus is not ownership: release is explicit (the Release button above),
     // or a steal, a hidden tile, or a dead transport - never a click away.
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
     expect(framesOfKind(stream, "disarm")).toEqual([]);
     // The badge reads arm state, not focus state.
     expect(screen.getByText("Controlling")).not.toBeNull();
@@ -984,7 +997,11 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     armPeekTile(stream);
     await flushMacrotask();
 
-    fireEvent.keyDown(imeInput(), { key: "a", code: "KeyA" });
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    // insertText says the letter typed. The key stays down, so the focus
+    // change below is what releases it.
+    fireEvent(ime, insertTextEvent("a"));
     expect(keyboardFramesFor(stream, "a", "KeyA")).toEqual([
       expect.objectContaining({
         type: "rawKeyDown",
@@ -1052,7 +1069,9 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     const stream = liveStream();
     armPeekTile(stream);
     await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     act(() => {
       stream.emit(
@@ -1066,7 +1085,7 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     });
     await flushMacrotask();
 
-    expect(useScreencastArmedStore.getState().ownerId).toBeNull();
+    expect(useScreencastArmedStore.getState().owners.size).toBe(0);
     expect(screen.queryByText("Controlling")).toBeNull();
   });
 
@@ -1085,14 +1104,16 @@ describe("BrowserPeekTile shortcuts and paste", () => {
     const stream = liveStream();
     armPeekTile(stream);
     await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     act(() => {
       stream.emit({ kind: "complete", hasBinaryPayload: false }, null);
     });
     await flushMacrotask();
 
-    expect(useScreencastArmedStore.getState().ownerId).toBeNull();
+    expect(useScreencastArmedStore.getState().owners.size).toBe(0);
     expect(screen.queryByText("Controlling")).toBeNull();
   });
 
@@ -1134,7 +1155,9 @@ describe("BrowserPeekTile shortcuts and paste", () => {
       );
     });
     await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     view.rerender(
       <div>
@@ -1159,7 +1182,9 @@ describe("BrowserPeekTile shortcuts and paste", () => {
       </div>,
     );
     await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     view.rerender(
       <div>
@@ -1175,7 +1200,9 @@ describe("BrowserPeekTile shortcuts and paste", () => {
       </div>,
     );
     await flushMacrotask();
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
     expect(screen.getByText("Controlling")).not.toBeNull();
   });
 });
@@ -1236,7 +1263,7 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
     expect(event?.defaultPrevented).toBe(true);
     // The shortcut is not a control claim - it works without ever arming the
     // stream, and must not arm it as a side effect either.
-    expect(useScreencastArmedStore.getState().ownerId).toBeNull();
+    expect(useScreencastArmedStore.getState().owners.size).toBe(0);
     expect(keyboardFramesFor(stream, "l", "KeyL")).toEqual([]);
   });
 
@@ -1301,7 +1328,9 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
     armPeekTile(stream);
     await flushMacrotask();
     expect(document.activeElement).toBe(imeInput());
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
 
     // Blurred while still enabled, before the navigation below disables it:
     // jsdom does not implement the spec's "unfocusing steps" a real browser
@@ -1346,7 +1375,9 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
     expect(document.activeElement).toBe(input);
     expect(input.selectionStart).toBe(0);
     expect(input.selectionEnd).toBe(input.value.length);
-    expect(useScreencastArmedStore.getState().ownerId).toBe(PEEK_OWNER_ID);
+    expect(useScreencastArmedStore.getState().owners.has(PEEK_OWNER_ID)).toBe(
+      true,
+    );
     expect(keyboardFramesFor(stream, "l", "KeyL")).toEqual([]);
   });
 
@@ -1373,7 +1404,9 @@ describe("BrowserPeekTile address shortcut through the real KeybindingProvider",
     // the direct-focus version of this test uses - not just that a key typed
     // afterwards fails to reach the page, which would be true even if release
     // were never called.
-    fireEvent.keyDown(imeInput(), { key: "a", code: "KeyA" });
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    fireEvent(ime, insertTextEvent("a"));
     expect(keyboardFramesFor(stream, "a", "KeyA")).toEqual([
       expect.objectContaining({ type: "rawKeyDown", key: "a", code: "KeyA" }),
       expect.objectContaining({ type: "char", key: "a", code: "KeyA" }),

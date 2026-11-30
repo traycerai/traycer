@@ -13,7 +13,6 @@ import type {
   BrowserScreencastCaptureMode,
   BrowserScreencastClientFrame,
   BrowserScreencastServerFrame,
-  BrowserScreencastViewerRole,
 } from "@traycer/protocol/host/browser/contracts";
 import { BrowserScreencastStreamClient } from "@traycer-clients/shared/host-transport/browser-screencast-stream-client";
 import type {
@@ -24,13 +23,12 @@ import type {
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
-import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import {
   EMPTY_SCREENCAST_NAV_STATE,
   toastScreencastUnsupportedInteraction,
 } from "@/components/epic-canvas/renderers/use-screencast-tile-chrome";
 import { bytesToBase64 } from "@/lib/composer/image-base64";
-import { useRunnerHostOrNull } from "@/providers/use-runner-host";
+import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-restore";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { isMac } from "@/lib/keybindings/platform";
@@ -130,14 +128,6 @@ export interface ScreencastSession {
   readonly details: string | null;
   readonly frameSize: ScreencastFrameSize | null;
   readonly navState: BrowserNavState;
-  /**
-   * This subscription is a `"viewer"`, the tier the host refuses every claim
-   * and every input frame from (`viewer-passive`, H07). A tile reading `true`
-   * must render no arm and no input affordance at all: the alternative is a
-   * control that starts a gesture the host will not finish, which reads as a
-   * broken tab (H12).
-   */
-  readonly readOnly: boolean;
   /** Non-null only while this tile is visible AND the host has armed input. */
   readonly armedEpoch: number | null;
   readonly dialog: ScreencastDialog | null;
@@ -282,25 +272,6 @@ function scopeEpicId(scope: HostResourceScope): string | null {
 }
 
 /**
- * The control tier a shell may subscribe at. `"tile"` only where the shell
- * owns a native browser of its own - which is exactly the desktop, since
- * `browserView` is the shell's own "I have a real BrowserView" capability and
- * both the web bundle (no runner host at all) and the mobile shell
- * (`MobileRunnerHost.browserView = null`) answer `null`.
- *
- * Everything else is a `"viewer"`: it watches the tab, and the host refuses
- * its `arm` and its input frames outright (root cause G). The
- * declaration is what the host acts on, so a modified client can still claim
- * `"tile"` - the tier bounds a cooperating viewer, it does not authorize one.
- */
-export function screencastRoleForShell(
-  runnerHost: Pick<IRunnerHost, "browserView"> | null,
-): BrowserScreencastViewerRole {
-  if (runnerHost === null || runnerHost.browserView === null) return "viewer";
-  return "tile";
-}
-
-/**
  * Headless `browser.screencast` viewer. This hook owns only what a render
  * reads - the frame image, the lifecycle, the armed epoch and the composing
  * flag - plus the transport that feeds them. Everything with its own state
@@ -333,7 +304,6 @@ export function useScreencastSession(
   // A module constant chosen by the shell this bundle booted into, so the
   // reference is stable across renders and safe to depend on below.
   const profile = screencastProfile();
-  const role = screencastRoleForShell(useRunnerHostOrNull());
   const streamRef = useRef<BrowserScreencastStreamClient | null>(null);
   const videoPlaneRef = useRef<VideoPlaneSession | null>(null);
   /**
@@ -665,7 +635,12 @@ export function useScreencastSession(
         if (knownViewport !== null) {
           send({ kind: "viewport", hasBinaryPayload: false, ...knownViewport });
         }
-        if (viewportRef.current?.contains(document.activeElement) === true) {
+        // A focus the window only handed back (an unlock or app switch, with
+        // the stream lost meanwhile) is not someone reaching for the tab.
+        if (
+          viewportRef.current?.contains(document.activeElement) === true &&
+          !isWindowFocusRestore(document.activeElement)
+        ) {
           send({
             kind: "arm",
             hasBinaryPayload: false,
@@ -761,6 +736,7 @@ export function useScreencastSession(
       videoPlane.handleServerFrame(frame);
       handleScreencastFrame(frame, binaryPayload, patchStreamState);
       if (frame.kind === "navState") {
+        controller.noteNavState(frame.url, frame.loading);
         patchStreamState({
           navState: {
             url: frame.url,
@@ -793,7 +769,9 @@ export function useScreencastSession(
       maxHeight: profile.maxHeight,
       quality: profile.quality,
       format: "jpeg",
-      role,
+      // Every shell drives the tab it shows: phone, web and desktop alike.
+      // The host still honours `"viewer"` from older builds that declare it.
+      role: "tile",
       // Read at subscribe time rather than held as a value: in the common
       // order the open that minted it resolved before this tile could mount.
       // `handoffTokenGeneration` in the deps covers the other order - a token
@@ -832,7 +810,6 @@ export function useScreencastSession(
     patchStreamState,
     profile,
     readControlPlaneRttMs,
-    role,
     sessionId,
     tabId,
     visible,
@@ -1016,7 +993,7 @@ export function useScreencastSession(
 
   useEffect(() => {
     const tile = tileRef.current;
-    if (tile === null || armedEpoch === null || role === "viewer") return;
+    if (tile === null || armedEpoch === null) return;
     const onKeyDown = (event: KeyboardEvent): void => {
       controller.handleTileKeyDown(event);
     };
@@ -1034,7 +1011,20 @@ export function useScreencastSession(
       tile.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("blur", onWindowBlur);
     };
-  }, [armedEpoch, controller, role]);
+  }, [armedEpoch, controller]);
+
+  // For the controller's whole life, not only while the render shows it
+  // armed: a granted pre-arm, or a grant whose render has not yet committed,
+  // already holds keys. The controller acts only on its own IME input.
+  useEffect(() => {
+    const onBeforeInput = (event: InputEvent): void => {
+      controller.handleBeforeInput(event);
+    };
+    document.addEventListener("beforeinput", onBeforeInput, true);
+    return () => {
+      document.removeEventListener("beforeinput", onBeforeInput, true);
+    };
+  }, [controller]);
 
   useEffect(() => {
     const button = overlayButtonRef.current;
@@ -1102,7 +1092,6 @@ export function useScreencastSession(
   return {
     refs,
     ...planeView,
-    readOnly: role === "viewer",
     armedEpoch,
     dialog,
     composing,

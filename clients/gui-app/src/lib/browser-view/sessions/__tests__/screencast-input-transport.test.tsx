@@ -48,8 +48,8 @@ function channelRecorder(): ChannelRecorder {
   return recorder;
 }
 
-/** An armed tile whose plane is video and whose channels are open. */
-function armedOnChannels(): MountedController & {
+/** Video plane, viewport epoch stamped, channels installed, not yet armed. */
+function videoChannels(): MountedController & {
   readonly channels: ChannelRecorder;
 } {
   const mounted = mountController(undefined);
@@ -57,8 +57,16 @@ function armedOnChannels(): MountedController & {
   mounted.controller.setCaptureMode("video");
   mounted.controller.noteViewportEpoch(4);
   mounted.controller.setInputTransport(channels.transport);
-  armViaGesture(mounted, 1);
   return { ...mounted, channels };
+}
+
+/** An armed tile whose plane is video and whose channels are open. */
+function armedOnChannels(): MountedController & {
+  readonly channels: ChannelRecorder;
+} {
+  const mounted = videoChannels();
+  armViaGesture(mounted, 1);
+  return mounted;
 }
 
 const CLICK_POINT = { clientX: 200, clientY: 300 } as const;
@@ -83,6 +91,154 @@ function kinds(
   );
 }
 
+const TOUCH_POINTER_ID = 3;
+
+function touchAt(
+  overlay: HTMLElement,
+  type: "pointerDown" | "pointerUp" | "pointerMove",
+  point: {
+    readonly clientX: number;
+    readonly clientY: number;
+    readonly buttons: number;
+  },
+): void {
+  fireEvent[type](overlay, {
+    pointerId: TOUCH_POINTER_ID,
+    pointerType: "touch",
+    clientX: point.clientX,
+    clientY: point.clientY,
+    button: 0,
+    buttons: point.buttons,
+    detail: 0,
+  });
+}
+
+function touchTap(
+  overlay: HTMLElement,
+  clientX: number,
+  clientY: number,
+): void {
+  touchAt(overlay, "pointerDown", { clientX, clientY, buttons: 1 });
+  touchAt(overlay, "pointerUp", { clientX, clientY, buttons: 0 });
+}
+
+/** One finger-travel past the scroll slop. The release adds no second segment. */
+function touchScroll(
+  overlay: HTMLElement,
+  clientX: number,
+  clientY: number,
+  deltaY: number,
+): void {
+  touchAt(overlay, "pointerDown", { clientX, clientY, buttons: 1 });
+  touchAt(overlay, "pointerMove", {
+    clientX,
+    clientY: clientY + deltaY,
+    buttons: 1,
+  });
+  touchAt(overlay, "pointerUp", {
+    clientX,
+    clientY: clientY + deltaY,
+    buttons: 0,
+  });
+}
+
+function insertTextEvent(data: string): InputEvent {
+  return new InputEvent("input", {
+    bubbles: true,
+    cancelable: true,
+    inputType: "insertText",
+    data,
+  });
+}
+
+function completePrintableKey(
+  ime: HTMLElement,
+  key: string,
+  code: string,
+): void {
+  fireEvent.keyDown(ime, { key, code });
+  fireEvent(ime, insertTextEvent(key));
+  fireEvent.keyUp(ime, { key, code });
+}
+
+function frameSeq(frame: BrowserScreencastClientFrame): number {
+  if (
+    frame.kind === "pointer" ||
+    frame.kind === "keyboard" ||
+    frame.kind === "insertText" ||
+    frame.kind === "goBack" ||
+    frame.kind === "goForward" ||
+    frame.kind === "reload" ||
+    frame.kind === "navigate"
+  ) {
+    return frame.seq;
+  }
+  throw new Error(`${frame.kind} has no input seq`);
+}
+
+function keyboardMarks(
+  frames: readonly BrowserScreencastClientFrame[],
+): string[] {
+  const marks: string[] = [];
+  for (const frame of frames) {
+    if (frame.kind === "keyboard") marks.push(`${frame.type}:${frame.key}`);
+  }
+  return marks;
+}
+
+/**
+ * The host's watermark: one `lastSeq` per arm epoch. A frame whose seq is not
+ * strictly newer is refused before it would be dispatched to the page.
+ */
+function createFakeHost(): {
+  readonly dispatched: BrowserScreencastClientFrame[];
+  readonly accept: (frame: BrowserScreencastClientFrame) => void;
+} {
+  const lastSeqByEpoch = new Map<number, number>();
+  const dispatched: BrowserScreencastClientFrame[] = [];
+  return {
+    dispatched,
+    accept: (frame) => {
+      const seq = frameSeq(frame);
+      if (!("armEpoch" in frame) || typeof frame.armEpoch !== "number") {
+        throw new Error("input frame has no arm epoch");
+      }
+      const last = lastSeqByEpoch.get(frame.armEpoch);
+      if (last !== undefined && seq <= last) return;
+      lastSeqByEpoch.set(frame.armEpoch, seq);
+      dispatched.push(frame);
+    },
+  };
+}
+
+/** Deliver each key frame's mux copy and channel copy, in one order. */
+function deliverKeyCopies(
+  muxFirst: boolean,
+  mux: readonly BrowserScreencastClientFrame[],
+  channel: readonly ChannelSend[],
+): string[] {
+  const muxKeys = mux.filter((frame) => frame.kind === "keyboard");
+  const channelKeys = channel
+    .map((send) => send.frame)
+    .filter((frame) => frame.kind === "keyboard");
+  if (muxKeys.length !== channelKeys.length) {
+    throw new Error("key copies diverged");
+  }
+  const host = createFakeHost();
+  for (let index = 0; index < muxKeys.length; index += 1) {
+    const muxFrame = muxKeys[index];
+    const channelFrame = channelKeys[index];
+    if (muxFirst) {
+      host.accept(muxFrame);
+      host.accept(channelFrame);
+    } else {
+      host.accept(channelFrame);
+      host.accept(muxFrame);
+    }
+  }
+  return keyboardMarks(host.dispatched);
+}
+
 describe("screencast input transport", () => {
   it("routes moves to the lossy channel and discretes to the reliable one", () => {
     const { controller, sent, overlay, imeInput, channels } = armedOnChannels();
@@ -90,11 +246,12 @@ describe("screencast input transport", () => {
     pointerMove(overlay, 100);
     pointerDown(overlay);
     pointerUp(overlay);
-    fireEvent.keyDown(imeInput, { code: "KeyA", key: "a" });
+    completePrintableKey(imeInput, "a", "KeyA");
     controller.requestNav({ kind: "reload" });
 
     expect(channels.sends.map((send) => send.label)).toEqual([
       "input-lossy",
+      "input-reliable",
       "input-reliable",
       "input-reliable",
       "input-reliable",
@@ -106,10 +263,24 @@ describe("screencast input transport", () => {
       "pointer:up",
       "keyboard",
       "keyboard",
+      "keyboard",
     ]);
-    // Control stays on the mux unconditionally - nav included, even though it
-    // travels the same `sendInput` path as the frames above.
-    expect(kinds(sent)).toEqual(["reload"]);
+    // The move went out before any reliable frame, so it stays lossy-only.
+    // Each reliable frame is also on the mux under the same seq. Nav stays
+    // mux-only: it is control, and it demotes the channel behind it.
+    const reliable = channels.sends.slice(1);
+    expect(kinds(sent)).toEqual([
+      "pointer:down",
+      "pointer:up",
+      "keyboard",
+      "keyboard",
+      "keyboard",
+      "reload",
+    ]);
+    expect(sent.slice(0, reliable.length)).toEqual(
+      reliable.map((send) => send.frame),
+    );
+    expect(sent.at(-1)?.kind).toBe("reload");
   });
 
   it("keeps seq contiguous across the two transports", () => {
@@ -119,12 +290,13 @@ describe("screencast input transport", () => {
     pointerDown(overlay);
     pointerUp(overlay);
 
-    expect(
-      channels.sends.map((send) =>
-        send.frame.kind === "pointer" ? send.frame.seq : null,
-      ),
-    ).toEqual([0, 1, 2]);
-    expect(sent).toEqual([]);
+    const channelFrames = channels.sends.map((send) => send.frame);
+    expect(channelFrames.map((frame) => frameSeq(frame))).toEqual([0, 1, 2]);
+    // The lossy move is channel-only. The down and the up are copied onto
+    // the mux with the same seq, so dedup leaves 0, 1, 2 once each.
+    expect(sent.map((frame) => frameSeq(frame))).toEqual([1, 2]);
+    expect(sent[0]).toEqual(channelFrames[1]);
+    expect(sent[1]).toEqual(channelFrames[2]);
   });
 
   it("falls back to the mux when no channel is installed", () => {
@@ -152,6 +324,52 @@ describe("screencast input transport", () => {
     expect(kinds(mounted.sent)).toEqual(["pointer:move", "pointer:down"]);
   });
 
+  it("holds the channel back when video returns before a JPEG mux frame is acked", () => {
+    const mounted = mountController(undefined);
+    const channels = channelRecorder();
+    mounted.controller.notePresentedSequence(7);
+    mounted.controller.setInputTransport(channels.transport);
+    armViaGesture(mounted, 1);
+
+    // JPEG never takes the channel. The key still occupies the mux, and the
+    // adopted channel has to step aside until that frame is acked — even
+    // though the plane is not video while the key is sent.
+    completePrintableKey(mounted.imeInput, "a", "KeyA");
+    const jpegSide = mounted.sent.filter((frame) => frame.kind === "keyboard");
+    expect(channels.sends).toEqual([]);
+    expect(jpegSide.map((frame) => frameSeq(frame))).toEqual([0, 1, 2]);
+    const jpegFrame = jpegSide.at(-1);
+    if (jpegFrame === undefined) throw new Error("jpeg key produced no frame");
+    const jpegSeq = frameSeq(jpegFrame);
+
+    mounted.controller.setCaptureMode("video");
+    mounted.controller.noteViewportEpoch(4);
+    const muxBefore = mounted.sent.length;
+    completePrintableKey(mounted.imeInput, "b", "KeyB");
+    const follow = mounted.sent.slice(muxBefore);
+    expect(channels.sends).toEqual([]);
+    expect(kinds(follow)).toEqual(["keyboard", "keyboard", "keyboard"]);
+
+    const followFrame = follow.at(-1);
+    if (followFrame === undefined)
+      throw new Error("follow-up key produced no frame");
+    const drained = frameSeq(followFrame);
+    expect(drained).toBeGreaterThanOrEqual(jpegSeq);
+    mounted.controller.noteInputAck(1, drained);
+
+    const muxAtAck = mounted.sent.length;
+    completePrintableKey(mounted.imeInput, "c", "KeyC");
+    const channelKeys = channels.sends;
+    expect(channelKeys.map((send) => send.label)).toEqual([
+      "input-reliable",
+      "input-reliable",
+      "input-reliable",
+    ]);
+    expect(mounted.sent.slice(muxAtAck)).toEqual(
+      channelKeys.map((send) => send.frame),
+    );
+  });
+
   it("flushes the pending move on the lossy channel before the discrete", () => {
     const { overlay, channels } = armedOnChannels();
 
@@ -173,27 +391,36 @@ describe("screencast input transport", () => {
     ).toBeCloseTo(140 / 600);
   });
 
-  it("sends each discrete on exactly one transport across a switchover", () => {
+  it("sends each discrete once per seq across a switchover", () => {
     const { sent, overlay, channels } = armedOnChannels();
 
     pointerDown(overlay);
     pointerUp(overlay);
-    // The channel dies between gestures: the next discrete must land on the
-    // mux and nowhere else, and the ones before it must not be re-sent.
+    // The channel dies between gestures. The click already sent is on the
+    // channel and copied onto the mux under the same seq; the next click
+    // finds the channel closed and lands on the mux alone, as a new seq.
     channels.open = false;
     pointerDown(overlay);
     pointerUp(overlay);
 
-    const everySend = [...channels.sends.map((send) => send.frame), ...sent];
-    const pointerSeqs = everySend
-      .filter((frame) => frame.kind === "pointer")
-      .map((frame) => frame.seq);
-    expect(new Set(pointerSeqs).size).toBe(pointerSeqs.length);
-    expect(kinds(channels.sends.map((send) => send.frame))).toEqual([
+    const channelFrames = channels.sends.map((send) => send.frame);
+    expect(kinds(channelFrames)).toEqual(["pointer:down", "pointer:up"]);
+    expect(channelFrames.map((frame) => frameSeq(frame))).toEqual([0, 1]);
+    expect(kinds(sent)).toEqual([
+      "pointer:down",
+      "pointer:up",
       "pointer:down",
       "pointer:up",
     ]);
-    expect(kinds(sent)).toEqual(["pointer:down", "pointer:up"]);
+    expect(sent.map((frame) => frameSeq(frame))).toEqual([0, 1, 2, 3]);
+    expect(sent[0]).toEqual(channelFrames[0]);
+    expect(sent[1]).toEqual(channelFrames[1]);
+    const host = createFakeHost();
+    for (const frame of channelFrames) host.accept(frame);
+    for (const frame of sent) host.accept(frame);
+    expect(host.dispatched.map((frame) => frameSeq(frame))).toEqual([
+      0, 1, 2, 3,
+    ]);
   });
 
   it("holds a mid-arm promotion until the host acks the mux", () => {
@@ -272,6 +499,214 @@ describe("screencast input transport", () => {
     expect(
       channels.sends.every((send) => send.label === "input-reliable"),
     ).toBe(true);
-    expect(kinds(mounted.sent)).toEqual(["arm"]);
+    // The arm stays mux-only. The replayed click is copied there too, same seq.
+    expect(kinds(mounted.sent)).toEqual(["arm", "pointer:down", "pointer:up"]);
+    expect(mounted.sent[1]).toEqual(channels.sends[0]?.frame);
+    expect(mounted.sent[2]).toEqual(channels.sends[1]?.frame);
+  });
+
+  it("keeps the scroll behind a tap ordered when the wheel beats the tap's mux copy", () => {
+    const { controller, sent, overlay, channels } = armedOnChannels();
+
+    touchTap(overlay, 200, 300);
+    const tapChannel = channels.sends.map((send) => send.frame);
+    expect(channels.sends.map((send) => send.label)).toEqual([
+      "input-reliable",
+      "input-reliable",
+    ]);
+    expect(kinds(tapChannel)).toEqual(["pointer:down", "pointer:up"]);
+    expect(sent).toEqual(tapChannel);
+    const up = tapChannel[1];
+    const upSeq = frameSeq(up);
+
+    pointerMove(overlay, 120);
+    touchScroll(overlay, 240, 300, 40);
+    const behind = channels.sends.slice(tapChannel.length);
+    expect(behind.map((send) => send.label)).toEqual([
+      "input-reliable",
+      "input-reliable",
+    ]);
+    expect(kinds(behind.map((send) => send.frame))).toEqual([
+      "pointer:move",
+      "pointer:wheel",
+    ]);
+    expect(behind.every((send) => frameSeq(send.frame) > upSeq)).toBe(true);
+    expect(sent).toEqual(tapChannel);
+
+    // Channel first, and the wheel before either mux copy of the tap.
+    const host = createFakeHost();
+    for (const frame of tapChannel) host.accept(frame);
+    for (const send of behind) host.accept(send.frame);
+    for (const frame of sent) host.accept(frame);
+    expect(kinds(host.dispatched)).toEqual([
+      "pointer:down",
+      "pointer:up",
+      "pointer:move",
+      "pointer:wheel",
+    ]);
+
+    controller.noteInputAck(1, upSeq);
+    const before = channels.sends.length;
+    touchScroll(overlay, 240, 360, 40);
+    const next = channels.sends.slice(before);
+    expect(next.map((send) => send.label)).toEqual(["input-lossy"]);
+    expect(kinds(next.map((send) => send.frame))).toEqual(["pointer:wheel"]);
+  });
+
+  it("sends a wheel and a move on the lossy channel alone when nothing is pending", () => {
+    const { controller, sent, overlay, channels } = armedOnChannels();
+
+    pointerMove(overlay, 120);
+    touchScroll(overlay, 200, 300, 40);
+    expect(channels.sends.map((send) => send.label)).toEqual([
+      "input-lossy",
+      "input-lossy",
+    ]);
+    expect(kinds(channels.sends.map((send) => send.frame))).toEqual([
+      "pointer:move",
+      "pointer:wheel",
+    ]);
+    expect(sent).toEqual([]);
+
+    touchTap(overlay, 200, 300);
+    const up = channels.sends.at(-1)?.frame;
+    if (up === undefined) throw new Error("tap produced no up");
+    controller.noteInputAck(1, frameSeq(up));
+    const muxBefore = sent.length;
+    const channelBefore = channels.sends.length;
+    pointerMove(overlay, 80);
+    touchScroll(overlay, 200, 400, 40);
+    const afterAck = channels.sends.slice(channelBefore);
+    expect(afterAck.map((send) => send.label)).toEqual([
+      "input-lossy",
+      "input-lossy",
+    ]);
+    expect(kinds(afterAck.map((send) => send.frame))).toEqual([
+      "pointer:move",
+      "pointer:wheel",
+    ]);
+    expect(sent.slice(muxBefore)).toEqual([]);
+  });
+
+  it("returns the next wheel to the lossy channel when the tap is acked mid-scroll", () => {
+    const { controller, sent, overlay, channels } = armedOnChannels();
+
+    touchTap(overlay, 200, 300);
+    const up = channels.sends.at(-1)?.frame;
+    if (up === undefined) throw new Error("tap produced no up");
+    const upSeq = frameSeq(up);
+    touchScroll(overlay, 200, 300, 40);
+    touchScroll(overlay, 200, 360, 40);
+    const wheels = channels.sends.slice(2);
+    expect(wheels.map((send) => send.label)).toEqual([
+      "input-reliable",
+      "input-reliable",
+    ]);
+    expect(wheels.every((send) => frameSeq(send.frame) > upSeq)).toBe(true);
+    expect(kinds(sent)).toEqual(["pointer:down", "pointer:up"]);
+
+    controller.noteInputAck(1, upSeq);
+    const before = channels.sends.length;
+    touchScroll(overlay, 200, 420, 40);
+    const next = channels.sends.slice(before);
+    expect(next.map((send) => send.label)).toEqual(["input-lossy"]);
+    expect(kinds(next.map((send) => send.frame))).toEqual(["pointer:wheel"]);
+  });
+
+  it("holds the tap after a Back on the mux until that Back is acked", () => {
+    const { controller, sent, overlay, channels } = armedOnChannels();
+
+    controller.requestNav({ kind: "goBack" });
+    touchTap(overlay, 200, 300);
+
+    expect(channels.sends).toEqual([]);
+    expect(kinds(sent)).toEqual(["goBack", "pointer:down", "pointer:up"]);
+    const coveredFrame = sent.at(-1);
+    if (coveredFrame === undefined)
+      throw new Error("nav replay produced no seq");
+    const covered = frameSeq(coveredFrame);
+
+    controller.noteInputAck(1, covered);
+    touchTap(overlay, 400, 150);
+    const added = channels.sends;
+    expect(added.map((send) => send.label)).toEqual([
+      "input-reliable",
+      "input-reliable",
+    ]);
+    expect(kinds(added.map((send) => send.frame))).toEqual([
+      "pointer:down",
+      "pointer:up",
+    ]);
+    expect(sent.slice(3)).toEqual(added.map((send) => send.frame));
+  });
+
+  it("replays a held tap, its text and the wheel behind them with the channel adopted", () => {
+    const { controller, sent, overlay, channels, imeInput } = videoChannels();
+
+    touchTap(overlay, 200, 300);
+    fireEvent(imeInput, insertTextEvent("x"));
+    touchScroll(overlay, 200, 300, 40);
+    expect(kinds(sent)).toEqual(["arm"]);
+    expect(channels.sends).toEqual([]);
+
+    controller.noteArmed(1);
+
+    expect(channels.sends.map((send) => send.label)).toEqual([
+      "input-reliable",
+      "input-reliable",
+      "input-reliable",
+      "input-reliable",
+    ]);
+    expect(kinds(channels.sends.map((send) => send.frame))).toEqual([
+      "pointer:down",
+      "pointer:up",
+      "insertText",
+      "pointer:wheel",
+    ]);
+    const copied = channels.sends.slice(0, 3).map((send) => send.frame);
+    expect(kinds(sent)).toEqual([
+      "arm",
+      "pointer:down",
+      "pointer:up",
+      "insertText",
+    ]);
+    expect(sent.slice(1)).toEqual(copied);
+    const wheel = channels.sends.at(-1)?.frame;
+    const text = copied.at(-1);
+    if (wheel === undefined || text === undefined) {
+      throw new Error("replay produced no wheel");
+    }
+    expect(frameSeq(wheel)).toBeGreaterThan(frameSeq(text));
+  });
+
+  it("dispatches a key once whichever copy the host sees first", () => {
+    const { sent, imeInput, channels } = armedOnChannels();
+
+    completePrintableKey(imeInput, "a", "KeyA");
+
+    const channelKeys = channels.sends.map((send) => send.frame);
+    const muxKeys = sent.filter((frame) => frame.kind === "keyboard");
+    expect(keyboardMarks(channelKeys)).toEqual([
+      "rawKeyDown:a",
+      "char:a",
+      "keyUp:a",
+    ]);
+    expect(keyboardMarks(muxKeys)).toEqual([
+      "rawKeyDown:a",
+      "char:a",
+      "keyUp:a",
+    ]);
+    // Channel first is the order a fast DataChannel produces. Mux first is
+    // the other arrival. Same seq, so the second copy is refused.
+    expect(deliverKeyCopies(false, sent, channels.sends)).toEqual([
+      "rawKeyDown:a",
+      "char:a",
+      "keyUp:a",
+    ]);
+    expect(deliverKeyCopies(true, sent, channels.sends)).toEqual([
+      "rawKeyDown:a",
+      "char:a",
+      "keyUp:a",
+    ]);
   });
 });

@@ -51,8 +51,8 @@ import {
  *
  * NATIVE ONLY, and there is a second half. A tile whose pixels are STREAMED
  * (`BrowserPeekTile`) has no main process in its input path: the app's own
- * keybinding registry is skipped for every action while a tile is armed
- * (`keybinding-provider.tsx`), and everything the screencast controller does
+ * keybinding registry is skipped for every action on a key pressed inside an
+ * armed tile (`keybinding-provider.tsx`), and everything the screencast controller does
  * not claim is forwarded to the remote page. That controller is where the
  * browser-scoped rows have to be honoured for a streamed tile, and it now
  * claims every one of them: `focusAddressBar` (`mod+l`), reload (`mod+r`),
