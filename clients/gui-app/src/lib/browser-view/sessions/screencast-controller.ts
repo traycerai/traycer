@@ -598,7 +598,10 @@ export function createScreencastController(options: {
     });
   };
 
-  const armBuffer = createScreencastArmBuffer<ScreencastPointerInput, PressSurface>(
+  const armBuffer = createScreencastArmBuffer<
+    ScreencastPointerInput,
+    PressSurface
+  >(
     () => {
       pointerClickCount = null;
       pendingInput = pendingInput.map((entry) =>

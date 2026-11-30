@@ -124,9 +124,7 @@ export function ScreencastSurface(props: {
         imageAlt="Browser screencast"
         imageRef={imageRef}
         imageClassName={null}
-        onImageLoad={
-          image === null ? null : () => session.notePresented(image)
-        }
+        onImageLoad={image === null ? null : () => session.notePresented(image)}
         videoRef={videoRef}
         videoMounted={video.media !== null}
         videoActive={video.active}

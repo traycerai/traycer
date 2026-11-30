@@ -64,7 +64,10 @@ describe("createScreencastArmBuffer", () => {
     expect(buffer.hasPending()).toBe(true);
 
     buffer.storeMatchingUp(upAt("up", true, 12, 21));
-    expect(buffer.takeIfCurrent(onScreen(7))).toEqual({ down: "down", up: "up" });
+    expect(buffer.takeIfCurrent(onScreen(7))).toEqual({
+      down: "down",
+      up: "up",
+    });
     expect(buffer.hasPending()).toBe(false);
     expect(buffer.takeIfCurrent(onScreen(7))).toBeNull();
   });
@@ -120,7 +123,10 @@ describe("createScreencastArmBuffer", () => {
     buffer.noteMove(10, 20 + SCREENCAST_ARM_BUFFER_CLICK_SLOP_PX);
     expect(buffer.hasPending()).toBe(true);
     buffer.storeMatchingUp(upAt("up", true, 10, 20));
-    expect(buffer.takeIfCurrent(onScreen(7))).toEqual({ down: "down", up: "up" });
+    expect(buffer.takeIfCurrent(onScreen(7))).toEqual({
+      down: "down",
+      up: "up",
+    });
   });
 
   it("drops a non-primary up as arm-only instead of delivering a partial gesture", () => {
@@ -149,7 +155,10 @@ describe("createScreencastArmBuffer", () => {
     buffer.storeDown(downAt("first", 7, 10, 20));
     buffer.storeDown(downAt("second", 8, 40, 50));
     buffer.storeMatchingUp(upAt("up", true, 10, 20));
-    expect(buffer.takeIfCurrent(onScreen(7))).toEqual({ down: "first", up: "up" });
+    expect(buffer.takeIfCurrent(onScreen(7))).toEqual({
+      down: "first",
+      up: "up",
+    });
   });
 
   it("times out at SCREENCAST_ARM_BUFFER_TIMEOUT_MS", () => {
@@ -178,7 +187,10 @@ describe("createScreencastArmBuffer", () => {
     buffer.storeDown(downAt("second", 9, 30, 40));
     vi.advanceTimersByTime(SCREENCAST_ARM_BUFFER_TIMEOUT_MS - 1);
     buffer.storeMatchingUp(upAt("up", true, 30, 40));
-    expect(buffer.takeIfCurrent(onScreen(9))).toEqual({ down: "second", up: "up" });
+    expect(buffer.takeIfCurrent(onScreen(9))).toEqual({
+      down: "second",
+      up: "up",
+    });
   });
 
   it("derives the timeout from the reader at storeDown time (ticket 18)", () => {
