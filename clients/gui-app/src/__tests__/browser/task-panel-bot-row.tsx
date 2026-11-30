@@ -1,0 +1,282 @@
+import { useEffect, type ReactNode } from "react";
+import { QueryClient } from "@tanstack/react-query";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  closeBotSettings,
+  useBotSettingsDialogStore,
+} from "@/components/task-bots/bot-settings-dialog-store";
+import type {
+  TaskBotSummary,
+  TaskChatRow,
+} from "@/components/task-bots/task-panel/task-bots-model";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
+import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
+import {
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  setWorkingAgentsOpen,
+  useWorkingAgentsOpen,
+} from "@/stores/task-bots/working-agents-open-store";
+import * as Y from "yjs";
+import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { FixtureProviders } from "./chat-tree-fixture-providers";
+import {
+  createFixtureMessengerFactory,
+  createFixtureRunnerHost,
+  mountFixturePage,
+  openFixtureSession,
+} from "./chat-tree-fixture-session";
+import "@/lib/theme-applier";
+import "@/index.css";
+
+/**
+ * THE TASK PANEL'S BOT ROW, in real Chrome with real mouse and keyboard input.
+ *
+ * The real `TaskPanelBotsTab` in a phone-width column over two bots, one idle
+ * and one working with three agents, on a host that negotiated
+ * `epic.createChat` at the version that shows each row's New thread. The
+ * stores a click lands in are the product's own: the task's canvas (a bot
+ * opened is a chat tile of its id), the bot settings dialog store and the
+ * working-agents-open store.
+ *
+ * `window.__botRowProbe` reads those stores back, `reset` puts them back to
+ * the seeded state, and `clickedControls` lists the button each click landed
+ * on, so a negative claim can wait for the click to have been delivered.
+ */
+
+interface BotRowProbe {
+  readonly ready: true;
+  /** The chat ids of the bots open as tiles in the task's canvas. */
+  readonly openedBotIds: () => ReadonlyArray<string>;
+  /** The bot whose settings dialog is open, or `null`. */
+  readonly settingsOpenFor: () => string | null;
+  /** Whether the bot's "Working with N agents" list is marked open. */
+  readonly agentsOpenFor: (chatId: string) => boolean;
+  /** The accessible name of the button each click landed on, oldest first. */
+  readonly clickedControls: () => ReadonlyArray<string>;
+  readonly reset: () => void;
+}
+
+declare global {
+  interface Window {
+    __botRowProbe?: BotRowProbe;
+  }
+}
+
+const EPIC_ID = "bot-row-epic";
+const HOST_ID = "bot-row-host";
+const IDLE_BOT_ID = "bot-row-idle";
+const WORKING_BOT_ID = "bot-row-working";
+const NOW = Date.now();
+
+function botRow(id: string, title: string): TaskChatRow {
+  return {
+    id,
+    title,
+    parentId: null,
+    threadOf: null,
+    creatorIsAgent: false,
+    creatorOrigin: null,
+    appearance: undefined,
+    createdAt: NOW - 60_000,
+    updatedAt: NOW - 60_000,
+    archivedAt: null,
+    ownedByViewer: true,
+    hostId: HOST_ID,
+    userId: null,
+  };
+}
+
+const BOTS: ReadonlyArray<TaskBotSummary> = [
+  {
+    chat: botRow(IDLE_BOT_ID, "Release helper"),
+    state: { kind: "idle" },
+    threads: [],
+    archivedThreadIds: [],
+    settled: true,
+  },
+  {
+    chat: botRow(WORKING_BOT_ID, "Build runner"),
+    state: { kind: "working", agents: 3 },
+    threads: [],
+    archivedThreadIds: [],
+    settled: true,
+  },
+];
+
+const clickedControls: string[] = [];
+document.addEventListener(
+  "click",
+  (event) => {
+    if (!(event.target instanceof Element)) return;
+    const control = event.target.closest("button");
+    if (control === null) return;
+    clickedControls.push(
+      control.getAttribute("aria-label") ?? control.textContent,
+    );
+  },
+  { capture: true },
+);
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+const runnerHost = createFixtureRunnerHost();
+const messengerFactory = createFixtureMessengerFactory({
+  requestIdPrefix: "task-panel-bot-row",
+  extra: {
+    "host.status": () => ({
+      ready: true,
+      hostVersion: "1.2.3",
+      protocolVersion: { major: 1, minor: 2 },
+      busy: false,
+      busySessionCount: 0,
+      updateProgress: null,
+      busyBreakdown: null,
+      updateOperation: null,
+      updateTransaction: null,
+      storeFormats: null,
+      install: null,
+      processMemory: null,
+      crossHostMessaging: null,
+      sessions: null,
+      updatesExternallyManaged: null,
+      previousExit: null,
+    }),
+  },
+});
+
+function encodeBase64(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes));
+}
+
+function makeMeta(): SnapshotMetaEpic {
+  return {
+    schemaVersion: "1.0",
+    epicLight: {
+      id: EPIC_ID,
+      title: "Task",
+      initialUserPrompt: "",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "open",
+      createdAt: 0,
+      updatedAt: 0,
+      createdBy: "u",
+      version: "1",
+    },
+    permissionRole: "editor",
+    repos: [],
+    workspaces: [],
+    repoMapping: [],
+    workspaceFolders: [],
+    unresolvedRepos: [],
+    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
+  };
+}
+
+const SESSION = openFixtureSession({
+  epicId: EPIC_ID,
+  userId: null,
+  meta: makeMeta(),
+  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+});
+handleHostIds.set(SESSION, HOST_ID);
+
+/** The bot's fresh-thread plus shows from `epic.createChat` 1.6 on. */
+recordNegotiatedHostManifest(HOST_ID, {
+  "epic.createChat": { major: 1, minor: 6 },
+});
+useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+const seededCanvas = useEpicCanvasStore.getState();
+
+const BOT_IDS: ReadonlySet<string> = new Set(BOTS.map((bot) => bot.chat.id));
+
+/** A thread the plus opens is a chat tile too, so only the bots' ids count. */
+function openedBotIds(): ReadonlyArray<string> {
+  const ids: string[] = [];
+  for (const canvas of Object.values(
+    useEpicCanvasStore.getState().canvasByTabId,
+  )) {
+    if (canvas === undefined) continue;
+    for (const ref of Object.values(canvas.tilesByInstanceId)) {
+      if (ref !== undefined && ref.type === "chat" && BOT_IDS.has(ref.id)) {
+        ids.push(ref.id);
+      }
+    }
+  }
+  return ids;
+}
+
+let agentsOpen: Readonly<Record<string, boolean>> = {};
+
+/** Mirrors the working-agents-open store through its own hook. */
+export function AgentsOpenMirror(props: {
+  readonly chatId: string;
+}): ReactNode {
+  const open = useWorkingAgentsOpen(props.chatId);
+  useEffect(() => {
+    agentsOpen = { ...agentsOpen, [props.chatId]: open };
+  }, [open, props.chatId]);
+  return null;
+}
+
+function buildProbe(): BotRowProbe {
+  return {
+    ready: true,
+    openedBotIds,
+    settingsOpenFor: () =>
+      useBotSettingsDialogStore.getState().target?.botChatId ?? null,
+    agentsOpenFor: (chatId) => agentsOpen[chatId],
+    clickedControls: () => [...clickedControls],
+    reset: () => {
+      useEpicCanvasStore.setState(seededCanvas, true);
+      closeBotSettings();
+      for (const bot of BOTS) setWorkingAgentsOpen(bot.chat.id, false);
+      clickedControls.length = 0;
+    },
+  };
+}
+
+export function BotRowFixture(): ReactNode {
+  useEffect(() => {
+    window.__botRowProbe = buildProbe();
+    return () => {
+      window.__botRowProbe = undefined;
+    };
+  }, []);
+  return (
+    <FixtureProviders
+      queryClient={queryClient}
+      runnerHost={runnerHost}
+      messengerFactory={messengerFactory}
+    >
+      <EpicSessionContext value={SESSION}>
+        <SnapshotLoadingProvider
+          value={{ snapshotLoaded: true, snapshotFetchError: null }}
+        >
+          <div className="h-dvh bg-canvas p-4 text-canvas-foreground">
+            <div className="w-80">
+              <TaskPanelBotsTab
+                epicId={EPIC_ID}
+                sessionHostId={HOST_ID}
+                bots={BOTS}
+                frontBotId={null}
+              />
+            </div>
+          </div>
+          {BOTS.map((bot) => (
+            <AgentsOpenMirror key={bot.chat.id} chatId={bot.chat.id} />
+          ))}
+        </SnapshotLoadingProvider>
+      </EpicSessionContext>
+    </FixtureProviders>
+  );
+}
+
+mountFixturePage(() => <BotRowFixture />);
