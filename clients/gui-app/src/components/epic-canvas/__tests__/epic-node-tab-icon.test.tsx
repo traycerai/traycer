@@ -407,6 +407,7 @@ describe("artifact glyphs on mention surfaces", () => {
     const { container } = render(
       <ComposerMentionDecorator
         density="regular"
+        clipboardTwin={null}
         mention={artifactMention("html", "html-1", "Sidebar artifact icons")}
       />,
     );
@@ -430,6 +431,7 @@ describe("artifact glyphs on mention surfaces", () => {
     const { container } = render(
       <ComposerMentionDecorator
         density="regular"
+        clipboardTwin={null}
         mention={artifactMention("file-artifact", "video-1", "walkthrough.mp4")}
       />,
     );
