@@ -14,12 +14,21 @@
  * editor.
  */
 import { stubMainCallHandlers } from "@traycer-clients/shared/replica-runtime/worker/test-support/stub-main-call-handlers";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
 import { createMainBridgeEndpoint } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
 import {
   createFakeBridgePair,
   type FakeBridgePair,
 } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
+import {
+  bodyTextInDoc,
+  bodyUpdateWithText,
+  createBodyObligationWorker,
+  openBodyObligationStore,
+  type BodyObligationWorker,
+  type BodyStoreHandle,
+} from "@/stores/epics/open-epic/test-support/body-obligation-worker";
 import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   RuntimeScheduler,
@@ -1770,5 +1779,326 @@ describe("retryAwaitingBodies re-materializes with the artifact the caller names
     await settle();
 
     expect(materializeArtifactIds).toEqual(["a1", "a1"]);
+  });
+});
+
+const NAMED_ARTIFACT = "named-artifact-raced-grant";
+const namedRigs: Array<{
+  readonly handle: BodyStoreHandle;
+  readonly worker: BodyObligationWorker;
+}> = [];
+
+afterEach(() => {
+  for (const rig of namedRigs.splice(0)) {
+    rig.handle.dispose();
+    rig.worker.destroy();
+  }
+});
+
+function applyNamedProjection(
+  handle: BodyStoreHandle,
+  revision: number,
+  attachment: string,
+  docGuid: string,
+): void {
+  handle.projection.apply(
+    {
+      installedArm: "lanes",
+      artifactRooms: {
+        stateByArtifactId: { [NAMED_ARTIFACT]: "ready" },
+        bodySyncingByArtifactId: {},
+        attachmentByArtifactId: { [NAMED_ARTIFACT]: attachment },
+        docGuidByArtifactId: { [NAMED_ARTIFACT]: docGuid },
+      },
+      isDirty: false,
+    },
+    revision,
+  );
+}
+
+async function flushNamedBridge(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+describe("named body grants through the real app store", () => {
+  it.each([
+    ["demote reply first", "same GUID, changed bytes", "guid-raced-body"],
+    [
+      "fresh materialize reply first",
+      "same GUID, changed bytes",
+      "guid-raced-body",
+    ],
+    ["demote reply first", "different GUID", "guid-replaced-body"],
+    ["fresh materialize reply first", "different GUID", "guid-replaced-body"],
+  ] as const)(
+    "keeps the new seed and exact hold across %s (%s)",
+    async (replyOrder, _grantChange, nextGuid) => {
+      const pair = createFakeBridgePair("sync");
+      const worker = createBodyObligationWorker(pair);
+      worker.queueMaterialize({
+        docGuid: "guid-raced-body",
+        attachment: "attachment-raced-1",
+        update: bodyUpdateWithText(NAMED_ARTIFACT, "old resident"),
+      });
+      const { handle } = openBodyObligationStore(
+        pair,
+        `epic-raced-grant-${replyOrder}-${nextGuid}`,
+      );
+      namedRigs.push({ handle, worker });
+      applyNamedProjection(handle, 1, "attachment-raced-1", "guid-raced-body");
+
+      const firstLease = handle.store
+        .getState()
+        .acquireResidentArtifactBodyLease(NAMED_ARTIFACT, "immediate");
+      await firstLease.resident;
+      firstLease.release();
+      await flushNamedBridge();
+      expect(worker.endCalls).toHaveLength(1);
+      expect(worker.endCalls[0]?.kind).toBe("body/demote");
+      worker.acceptEndAtWorker(0);
+
+      worker.queueMaterialize({
+        docGuid: nextGuid,
+        attachment: "attachment-raced-2",
+        update: bodyUpdateWithText(NAMED_ARTIFACT, "new resident"),
+        defer: true,
+      });
+      applyNamedProjection(handle, 2, "attachment-raced-2", nextGuid);
+      const nextLease = handle.store
+        .getState()
+        .acquireResidentArtifactBodyLease(NAMED_ARTIFACT, "immediate");
+      expect(worker.materializeCalls).toHaveLength(2);
+
+      const oldEndRequest = worker.endCalls[0]?.request as {
+        readonly hold?: string;
+      };
+      expect(oldEndRequest.hold).toBe("hold-1");
+      const firstMaterialize = worker.materializeCalls[0]?.request as {
+        readonly binding?: string;
+      };
+      const secondMaterialize = worker.materializeCalls[1]?.request as {
+        readonly binding?: string;
+        readonly previousHold?: string | null;
+      };
+      expect(firstMaterialize.binding).toBeTruthy();
+      expect(secondMaterialize.binding).toBe(firstMaterialize.binding);
+      expect(secondMaterialize.previousHold).toBe("hold-1");
+
+      if (replyOrder === "demote reply first") {
+        worker.respondEnd(0, {
+          accepted: true,
+          settledBytes: 128,
+          reason: null,
+        });
+        await flushNamedBridge();
+        worker.replyMaterialize(0);
+      } else {
+        worker.replyMaterialize(0);
+        await nextLease.resident;
+        worker.respondEnd(0, {
+          accepted: true,
+          settledBytes: 128,
+          reason: null,
+        });
+      }
+      await nextLease.resident;
+      await flushNamedBridge();
+
+      const current = handle.store
+        .getState()
+        .getArtifactFragment(NAMED_ARTIFACT);
+      if (current === null || current.doc === null) {
+        throw new Error("new materialize lost its installed resident");
+      }
+      expect(current.doc).toBeInstanceOf(Y.Doc);
+      const currentText = JSON.stringify(current.toJSON());
+      expect(currentText).toContain("new resident");
+      if (nextGuid !== "guid-raced-body") {
+        expect(currentText).not.toContain("old resident");
+      }
+      const target = worker.targetsByAttachment.get("attachment-raced-2");
+      if (target === undefined)
+        throw new Error("new attachment was not seeded");
+      expect(bodyTextInDoc(target, NAMED_ARTIFACT)).toContain("new resident");
+
+      nextLease.release();
+      await flushNamedBridge();
+      expect(worker.endCalls).toHaveLength(2);
+      const currentEndRequest = worker.endCalls[1]?.request as {
+        readonly hold?: string;
+      };
+      expect(currentEndRequest.hold).toBe("hold-2");
+      worker.respondEnd(1, {
+        accepted: true,
+        settledBytes: 128,
+        reason: null,
+      });
+    },
+  );
+
+  it("skips an awaiting stale resident and makes cap progress on the next evictable body", async () => {
+    const hotRoomCap = 32;
+    const bulkIds = Array.from(
+      { length: hotRoomCap - 1 },
+      (_unused, index) => `named-cap-${index}`,
+    );
+    const firstBulkId = bulkIds.at(0);
+    if (firstBulkId === undefined) {
+      throw new Error("cap fixture needs at least one evictable body");
+    }
+    const pair = createFakeBridgePair("sync");
+    const worker = createBodyObligationWorker(pair);
+    worker.queueMaterialize({
+      docGuid: "guid-stale-resident",
+      attachment: "attachment-stale-1",
+      update: bodyUpdateWithText(NAMED_ARTIFACT, "old resident"),
+    });
+    worker.queueMaterialize({
+      docGuid: null,
+      attachment: null,
+      update: null,
+    });
+    for (const artifactId of bulkIds) {
+      worker.queueMaterialize({
+        docGuid: `guid-${artifactId}`,
+        attachment: `attachment-${artifactId}`,
+        update: bodyUpdateWithText(artifactId, artifactId),
+      });
+    }
+    worker.queueMaterialize({
+      docGuid: "guid-cap-extra",
+      attachment: "attachment-cap-extra",
+      update: bodyUpdateWithText("named-cap-extra", "extra"),
+    });
+    const { handle } = openBodyObligationStore(pair, "epic-named-cap-progress");
+    namedRigs.push({ handle, worker });
+
+    const stateByArtifactId: Record<string, "ready"> = {
+      [NAMED_ARTIFACT]: "ready",
+      "named-cap-extra": "ready",
+    };
+    const attachmentByArtifactId: Record<string, string> = {
+      [NAMED_ARTIFACT]: "attachment-stale-1",
+      "named-cap-extra": "attachment-cap-extra",
+    };
+    const docGuidByArtifactId: Record<string, string> = {
+      [NAMED_ARTIFACT]: "guid-stale-resident",
+      "named-cap-extra": "guid-cap-extra",
+    };
+    for (const artifactId of bulkIds) {
+      stateByArtifactId[artifactId] = "ready";
+      attachmentByArtifactId[artifactId] = `attachment-${artifactId}`;
+      docGuidByArtifactId[artifactId] = `guid-${artifactId}`;
+    }
+    handle.projection.apply(
+      {
+        installedArm: "lanes",
+        artifactRooms: {
+          stateByArtifactId,
+          bodySyncingByArtifactId: {},
+          attachmentByArtifactId,
+          docGuidByArtifactId,
+        },
+        isDirty: false,
+      },
+      1,
+    );
+
+    const oldLease = handle.store
+      .getState()
+      .acquireResidentArtifactBodyLease(NAMED_ARTIFACT, "immediate");
+    await oldLease.resident;
+    oldLease.release();
+    await flushNamedBridge();
+    expect(worker.endCalls[0]?.kind).toBe("body/demote");
+    worker.acceptEndAtWorker(0);
+
+    const awaitingLease = handle.store
+      .getState()
+      .acquireResidentArtifactBodyLease(NAMED_ARTIFACT, "immediate");
+    await flushNamedBridge();
+    expect(worker.materializeCalls).toHaveLength(2);
+    worker.respondEnd(0, {
+      accepted: true,
+      settledBytes: 128,
+      reason: null,
+    });
+    await flushNamedBridge();
+    const oldDisplay = handle.store
+      .getState()
+      .getArtifactFragment(NAMED_ARTIFACT);
+    expect(JSON.stringify(oldDisplay?.toJSON())).toContain("old resident");
+
+    const awaitingResidentCancelled = awaitingLease.resident.then(
+      () => false,
+      () => true,
+    );
+    awaitingLease.release();
+    expect(await awaitingResidentCancelled).toBe(true);
+    await flushNamedBridge();
+    const awaitingReleaseIndex = worker.endCalls.findIndex(
+      (call) => call.kind === "body/release",
+    );
+    expect(awaitingReleaseIndex).toBeGreaterThanOrEqual(0);
+    const awaitingRelease = worker.endCalls.at(awaitingReleaseIndex);
+    const awaitingRequest = awaitingRelease?.request as {
+      readonly hold?: string;
+    };
+    expect(awaitingRequest.hold).toBe("hold-2");
+    worker.respondEnd(awaitingReleaseIndex, {
+      released: false,
+      reason: "pinned",
+    });
+    await flushNamedBridge();
+    expect(
+      JSON.stringify(
+        handle.store.getState().getArtifactFragment(NAMED_ARTIFACT)?.toJSON(),
+      ),
+    ).toContain("old resident");
+
+    for (const artifactId of bulkIds) {
+      const lease = handle.store
+        .getState()
+        .acquireResidentArtifactBodyLease(artifactId, "linger");
+      await lease.resident;
+      lease.release();
+    }
+    expect(
+      handle.store.getState().getArtifactFragment(firstBulkId),
+    ).not.toBeNull();
+
+    const extraLease = handle.store
+      .getState()
+      .acquireResidentArtifactBodyLease("named-cap-extra", "linger");
+    await extraLease.resident;
+    extraLease.release();
+    await flushNamedBridge();
+
+    const capDemoteIndex = worker.endCalls.findIndex((call) => {
+      if (call.kind !== "body/demote") return false;
+      const request = call.request as { readonly docKey?: string };
+      return request.docKey !== NAMED_ARTIFACT;
+    });
+    expect(capDemoteIndex).toBeGreaterThanOrEqual(0);
+    const capDemote = worker.endCalls.at(capDemoteIndex);
+    const capDemoteRequest = capDemote?.request as {
+      readonly docKey?: string;
+    };
+    expect(capDemoteRequest.docKey).toBe(firstBulkId);
+    worker.respondEnd(capDemoteIndex, {
+      accepted: true,
+      settledBytes: 128,
+      reason: null,
+    });
+    await flushNamedBridge();
+    expect(handle.store.getState().getArtifactFragment(firstBulkId)).toBeNull();
+    expect(
+      handle.store.getState().getArtifactFragment(NAMED_ARTIFACT),
+    ).not.toBeNull();
+    expect(
+      handle.store.getState().getArtifactFragment("named-cap-extra"),
+    ).not.toBeNull();
   });
 });

@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -17,6 +24,7 @@ import type {
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateRequestV11,
   HostNotificationsIndicatorStateResponse,
+  HostNotificationsCopyDeltaFrameV19,
 } from "@traycer/protocol/host/notifications/contracts";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -35,12 +43,18 @@ import {
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
 import {
+  __resetHostNotificationsStoreForTests,
+  useHostNotificationsStore,
+} from "@/stores/notifications/host-notifications-store";
+import {
   __resetAppLocalNotificationsStoreForTests,
   useAppLocalNotificationsStore,
 } from "@/stores/notifications/app-local-notifications-store";
+import { useCloudIndicatorRows } from "@/stores/notifications/host-copy-delta";
 import {
   useMergedNotificationRow,
   useMergedNotificationsActions,
+  useMergedNotificationUnreadCount,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 
@@ -59,6 +73,7 @@ const hostClientRef = vi.hoisted(() => ({
 const feedMode = vi.hoisted<{ value: "local" | "cloud" }>(() => ({
   value: "cloud",
 }));
+const includeOtherOriginInDirectory = vi.hoisted(() => ({ value: false }));
 
 function requireHostClient(): HostClient<HostRpcRegistry> {
   const client = hostClientRef.current;
@@ -156,6 +171,7 @@ const CONNECTED_HOST_ID = mockLocalHostEntry.hostId;
 const OTHER_HOST_ID = "host-b";
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
+type CopyDeltaRow = HostNotificationsCopyDeltaFrameV19["rows"][number];
 const ENTITY: HostNotificationsEntityRef = {
   epicId: EPIC_ID,
   chatId: CHAT_ID,
@@ -176,6 +192,7 @@ interface Harness {
   readonly queryClient: QueryClient;
   readonly hostIndicators: HostIndicatorStub;
   readonly cloudMarkRead: CloudMarkReadStub;
+  readonly hostBulkCalls: Array<{ beforeUpdatedAt: number; home?: "local" }>;
 }
 
 function createHarness(
@@ -202,14 +219,19 @@ function createHarnessAnswering(
   const requestCount = { value: 0 };
   const requests: HostNotificationsIndicatorStateRequestV11[] = [];
   const cloudMarkRead: CloudMarkReadStub = { calls: [], mode: "applied" };
+  const hostBulkCalls: Array<{ beforeUpdatedAt: number; home?: "local" }> = [];
   let requestId = 0;
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
     findHostById: (hostId) =>
-      [mockLocalHostEntry, mockRemoteHostEntry].find(
-        (entry) => entry.hostId === hostId,
-      ) ?? null,
+      [
+        mockLocalHostEntry,
+        mockRemoteHostEntry,
+        ...(includeOtherOriginInDirectory.value
+          ? [{ ...mockRemoteHostEntry, hostId: OTHER_HOST_ID }]
+          : []),
+      ].find((entry) => entry.hostId === hostId) ?? null,
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => {
@@ -231,6 +253,10 @@ function createHarnessAnswering(
             ? { status: "applied", version: 2 }
             : { status: "unavailable", version: null };
         },
+        "host.notifications.markAllRead": (params) => {
+          hostBulkCalls.push(params);
+          return {};
+        },
       },
     }),
   });
@@ -249,6 +275,7 @@ function createHarnessAnswering(
     queryClient,
     hostIndicators: { response: hostResponse, requestCount, requests },
     cloudMarkRead,
+    hostBulkCalls,
   };
 }
 
@@ -350,6 +377,36 @@ function MarkReadButton(props: { readonly entryId: string }): ReactNode {
   );
 }
 
+function BulkActionsProbe(): ReactNode {
+  const actions = useMergedNotificationsActions();
+  const unreadCount = useMergedNotificationUnreadCount();
+  return (
+    <>
+      <span data-testid="bulk-unread-count">{unreadCount}</span>
+      <button type="button" onClick={() => actions.markAllAsRead()}>
+        Mark all read
+      </button>
+    </>
+  );
+}
+
+function CloudIndicatorRowsProbe(): ReactNode {
+  const { rows } = useCloudIndicatorRows();
+  return (
+    <span data-testid="cloud-indicator-rows">
+      {Object.keys(rows).sort().join(",")}
+    </span>
+  );
+}
+
+function renderBulkActions(harness: Harness): void {
+  render(
+    <QueryClientProvider client={harness.queryClient}>
+      <BulkActionsProbe />
+    </QueryClientProvider>,
+  );
+}
+
 function IndicatorSurface(props: {
   readonly epicIds: ReadonlyArray<string>;
   readonly chatIds: ReadonlyArray<string>;
@@ -448,6 +505,35 @@ function cloudRow(input: {
   };
 }
 
+function cloudFailureRow(
+  entryId: string,
+  originHostId: string,
+): HostNotificationsCloudFeedRow {
+  return {
+    entryId,
+    originHostId,
+    coalesceKey: `agent.stopped:${CHAT_ID}`,
+    entry: {
+      id: entryId,
+      updatedAt: 1_000,
+      readAt: null,
+      kind: "agent.stopped",
+      sourceRef: entryId,
+      severity: "failure",
+      outcome: "errored",
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      payload: {
+        kind: "chat",
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        outcome: "errored",
+      },
+    },
+    presentation: { epicTitle: "Epic", chatTitle: "Chat" },
+  };
+}
+
 function cloudApproval(input: {
   readonly entryId: string;
   readonly originHostId: string;
@@ -539,8 +625,10 @@ function seedAppLocalFailure(): void {
 afterEach(() => {
   cleanup();
   hostClientRef.current = null;
+  includeOtherOriginInDirectory.value = false;
   feedMode.value = "cloud";
   useCloudNotificationsStore.getState().reset();
+  __resetHostNotificationsStoreForTests();
   __resetAppLocalNotificationsStoreForTests();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
@@ -1411,5 +1499,247 @@ describe("ordinary and Activity notification indicator observers over one key", 
 
     expect(aloneReads).toBe(1);
     expect(beside.hostIndicators.requestCount.value).toBe(aloneReads);
+  });
+});
+
+describe("notification host indicators while its copy delta is shown", () => {
+  it("marks the notification host's whole origin during its outage without home", async () => {
+    const harness = createHarness(EMPTY_HOST_RESPONSE);
+    applyCloudSnapshot([], 7);
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    useHostNotificationsStore.setState({ copyReport: 7, deltaReader: true });
+    renderBulkActions(harness);
+
+    fireEvent.click(screen.getByRole("button", { name: "Mark all read" }));
+
+    await waitFor(() => {
+      expect(harness.hostBulkCalls).toHaveLength(1);
+    });
+    expect(typeof harness.hostBulkCalls[0]?.beforeUpdatedAt).toBe("number");
+    expect(harness.hostBulkCalls[0]).not.toHaveProperty("home");
+  });
+
+  it("keeps home local for a serving-null notification host reader", async () => {
+    const harness = createHarness(EMPTY_HOST_RESPONSE);
+    applyCloudSnapshot([], 7);
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    useHostNotificationsStore.setState({ copyReport: 7, deltaReader: false });
+    renderBulkActions(harness);
+
+    fireEvent.click(screen.getByRole("button", { name: "Mark all read" }));
+
+    await waitFor(() => {
+      expect(harness.hostBulkCalls).toHaveLength(1);
+    });
+    expect(harness.hostBulkCalls[0]).toMatchObject({ home: "local" });
+  });
+
+  it("marks host B's slice rows locally after its whole-origin bulk write succeeds", async () => {
+    includeOtherOriginInDirectory.value = true;
+    const harness = createHarness(EMPTY_HOST_RESPONSE);
+    applyCloudSnapshot([], 7);
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    useHostNotificationsStore.getState().setOriginReport(OTHER_HOST_ID, 7);
+    useHostNotificationsStore.getState().noteDeltaOrigin(OTHER_HOST_ID);
+    useHostNotificationsStore.getState().applyOriginCopyDelta(OTHER_HOST_ID, {
+      rows: [
+        {
+          id: "failure-b",
+          updatedAt: 20,
+          readAt: null,
+          kind: "agent.stopped",
+          sourceRef: "failure-b",
+          severity: "failure",
+          outcome: "errored",
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          payload: {
+            kind: "chat",
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            outcome: "errored",
+          },
+        },
+      ],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 7,
+    });
+    renderBulkActions(harness);
+
+    expect(screen.getByTestId("bulk-unread-count").textContent).toBe("1");
+    fireEvent.click(screen.getByRole("button", { name: "Mark all read" }));
+
+    await waitFor(() => {
+      expect(harness.hostBulkCalls).toHaveLength(2);
+      expect(screen.getByTestId("bulk-unread-count").textContent).toBe("0");
+    });
+    expect(
+      harness.hostBulkCalls.map((call) => Object.hasOwn(call, "home")).sort(),
+    ).toEqual([false, true]);
+    const wholeOriginCall = harness.hostBulkCalls.find(
+      (call) => !Object.hasOwn(call, "home"),
+    );
+    expect(typeof wholeOriginCall?.beforeUpdatedAt).toBe("number");
+  });
+
+  it("lights host B's chat dot from a later origin delta without re-reading indicatorState", async () => {
+    const harness = createHarness(EMPTY_HOST_RESPONSE);
+    applyCloudSnapshot([], 7);
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    useHostNotificationsStore.getState().setOriginReport(OTHER_HOST_ID, 7);
+    useHostNotificationsStore.getState().noteDeltaOrigin(OTHER_HOST_ID);
+
+    const failure: CopyDeltaRow = {
+      id: "failure-b",
+      updatedAt: 20,
+      readAt: null,
+      kind: "agent.stopped",
+      sourceRef: "failure-b",
+      severity: "failure",
+      outcome: "errored",
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      payload: {
+        kind: "chat",
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        outcome: "errored",
+      },
+    };
+
+    renderSurface(harness, {
+      epicIds: [],
+      chatIds: [CHAT_ID],
+      children: (
+        <>
+          <HostScopedIndicatorProbe
+            entity={ENTITY}
+            originHostId={OTHER_HOST_ID}
+            testId="host-b-chat"
+          />
+          <CloudIndicatorRowsProbe />
+        </>
+      ),
+    });
+
+    act(() => {
+      useHostNotificationsStore.getState().applyOriginCopyDelta(OTHER_HOST_ID, {
+        rows: [],
+        patches: [],
+        hiddenIds: [],
+        copyVersion: 7,
+      });
+    });
+    await waitFor(() => {
+      expect(harness.hostIndicators.requestCount.value).toBe(1);
+      expect(indicatorText("host-b-chat")).toBe("none");
+    });
+
+    act(() => {
+      useHostNotificationsStore.getState().applyOriginCopyDelta(OTHER_HOST_ID, {
+        rows: [failure],
+        patches: [],
+        hiddenIds: ["copy-failure"],
+        copyVersion: 7,
+      });
+    });
+
+    await waitFor(() => {
+      expect(indicatorText("cloud-indicator-rows")).toBe(
+        "origin:host-b:failure-b",
+      );
+      expect(indicatorText("host-b-chat")).toBe("unreadFailure");
+    });
+    expect(harness.hostIndicators.requestCount.value).toBe(1);
+
+    act(() => {
+      applyCloudSnapshot([cloudFailureRow("copy-failure", OTHER_HOST_ID)], 7);
+      useHostNotificationsStore.getState().dropOrigin(OTHER_HOST_ID);
+    });
+
+    await waitFor(() => {
+      expect(indicatorText("cloud-indicator-rows")).toBe("cloud:copy-failure");
+      expect(indicatorText("host-b-chat")).toBe("unreadFailure");
+    });
+    expect(harness.hostIndicators.requestCount.value).toBe(1);
+  });
+
+  it("keeps the host answer fork-only and attests a delta approval while cloud is stale", async () => {
+    const hostAnswer: HostNotificationsIndicatorStateResponse = {
+      epics: {},
+      chats: {
+        [CHAT_ID]: {
+          pendingApproval: false,
+          pendingInterview: false,
+          pendingFork: true,
+          unreadFailure: false,
+          unreadDone: false,
+          unreadCount: 0,
+        },
+      },
+      complete: true,
+    };
+    const harness = createHarness(hostAnswer);
+    applyCloudSnapshot([], 7);
+    useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+    const entry = cloudApproval({
+      entryId: "host-approval",
+      originHostId: CONNECTED_HOST_ID,
+      readAt: null,
+      resolvedAt: null,
+    }).entry;
+    useHostNotificationsStore.getState().applyCopyDelta({
+      rows: [entry],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 7,
+    });
+    useHostNotificationsStore.setState({ copyReport: 7 });
+
+    function PositiveProbe(): ReactNode {
+      const state = useNotificationIndicatorsWithFreshness({
+        hostId: null,
+        epicIds: [],
+        chatIds: [CHAT_ID],
+        enabled: true,
+      });
+      const positive =
+        state.hostPositiveIndicators.byOriginHostId?.[CONNECTED_HOST_ID]?.chats[
+          CHAT_ID
+        ];
+      return (
+        <span data-testid="host-positive">
+          {[
+            positive?.pendingFork ? "pendingFork" : "",
+            positive?.pendingApproval ? "pendingApproval" : "",
+          ]
+            .filter((flag) => flag.length > 0)
+            .join(",")}
+        </span>
+      );
+    }
+
+    renderSurface(harness, {
+      epicIds: [],
+      chatIds: [CHAT_ID],
+      children: (
+        <>
+          <IndicatorProbe entity={ENTITY} testId="chat" />
+          <PositiveProbe />
+        </>
+      ),
+    });
+
+    await waitFor(() => {
+      expect(harness.hostIndicators.requestCount.value).toBe(1);
+      expect(indicatorText("chat")).toBe("pendingFork,pendingApproval");
+      expect(indicatorText("host-positive")).toBe(
+        "pendingFork,pendingApproval",
+      );
+    });
+    expect(useCloudNotificationsStore.getState().connectionState).toBe(
+      "reconnecting",
+    );
   });
 });

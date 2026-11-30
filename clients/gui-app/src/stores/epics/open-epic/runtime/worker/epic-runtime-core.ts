@@ -130,10 +130,7 @@ export interface EpicRuntimeCorePorts {
       input: RuntimeWorkerCallRequest<"body/read-carry">,
     ): ArtifactBodyCarryManifest;
     materialize(
-      artifactId: string,
-      sourceDocGuid: string | null,
-      binding: WriteBinding | undefined,
-      previousHold: HoldId | undefined,
+      request: RuntimeWorkerCallRequest<"body/materialize">,
     ): Promise<ArtifactBodyMaterialization | null>;
     settle(input: RuntimeWorkerCallRequest<"body/demote">): Promise<{
       readonly accepted: boolean;
@@ -351,19 +348,11 @@ export function createEpicRuntimeWorkerCore(
       return ports.attachments.read(hash);
     },
     async materializeBody(
-      artifactId,
-      sourceDocGuid,
-      binding,
-      previousHold,
+      request,
     ): Promise<ArtifactBodyMaterialization | null> {
       if (!serving) return null;
-      const materialized = await ports.bodies.materialize(
-        artifactId,
-        sourceDocGuid,
-        binding,
-        previousHold,
-      );
-      if (binding !== undefined) return materialized;
+      const materialized = await ports.bodies.materialize(request);
+      if (request.binding !== undefined) return materialized;
       // A new lifetime for this doc starts a new generation sequence, so the
       // previous lifetime's settled answer must not shadow it. The epoch bump
       // is the same statement made durably: it also invalidates any settle

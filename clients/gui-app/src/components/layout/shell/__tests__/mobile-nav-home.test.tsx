@@ -165,12 +165,18 @@ vi.mock("@/hooks/notifications/use-open-mobile-notification-center", () => ({
   useOpenMobileNotificationCenter: () => () => {},
 }));
 
-vi.mock("@/providers/use-runner-host", () => ({
-  useRunnerHost: () => ({
+// A shell without push: the drawer's marks count by its Notify switches
+// (`useCountedNotificationSeverities` asks `useRunnerHostOrNull`).
+vi.mock("@/providers/use-runner-host", () => {
+  const runnerHost = {
     authnBaseUrl: "https://authn.test",
     signInUrl: "https://platform.test/sign-in",
-  }),
-}));
+  };
+  return {
+    useRunnerHost: () => runnerHost,
+    useRunnerHostOrNull: () => runnerHost,
+  };
+});
 
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({

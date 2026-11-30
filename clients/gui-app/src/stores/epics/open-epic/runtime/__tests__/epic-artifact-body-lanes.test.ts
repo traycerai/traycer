@@ -236,6 +236,32 @@ function createLanesRig(initialAuthorityEpoch: string | null): LanesRig {
 }
 
 describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () => {
+  it("restarts only the discarded lane and preserves its shared demand", () => {
+    const rig = createLanesRig("epoch-live");
+    rig.lanes.ensureAttached("art-1");
+    rig.lanes.ensureAttached("art-1");
+    rig.lanes.ensureAttached("art-2");
+    const discarded = rig.artifacts.clients.at(0);
+    const other = rig.artifacts.clients.at(1);
+    if (discarded === undefined || other === undefined) {
+      throw new Error("expected both body lanes");
+    }
+
+    rig.lanes.restartAfterDiscard("art-1");
+    expect(discarded.closeCount()).toBe(1);
+    expect(other.closeCount()).toBe(0);
+    expect(rig.artifacts.clients.map(({ artifactId }) => artifactId)).toEqual([
+      "art-1",
+      "art-2",
+      "art-1",
+    ]);
+    rig.lanes.release("art-1", "superseded");
+    expect(rig.lanes.attachedArtifactIds()).toContain("art-1");
+    rig.lanes.release("art-1", "superseded");
+    expect(rig.lanes.attachedArtifactIds()).toEqual(["art-2"]);
+    rig.lanes.detachAll("superseded");
+  });
+
   it("(a) demand held before an epoch exists: ensureAttached opens nothing and does not throw; syncToAuthorityEpoch opens it once the epoch lands", () => {
     const rig = createLanesRig(null);
 

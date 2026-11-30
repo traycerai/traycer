@@ -309,6 +309,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
             ),
           ),
           complete: true,
+          copyDelta: null,
         };
       },
       "epic.getTaskContexts": (request) => ({

@@ -119,6 +119,7 @@ export function parseLandingDraft(
     return null;
   }
   const returnedSandbox = parseJsonValue(obj.returnedSandbox) ?? null;
+  const sandboxSetupFixFile = parseJsonValue(obj.sandboxSetupFixFile);
   return {
     id: obj.id,
     content,
@@ -140,6 +141,7 @@ export function parseLandingDraft(
     ...(typeof obj.namedHostId === "string" && obj.namedHostId.length > 0
       ? { namedHostId: obj.namedHostId }
       : {}),
+    ...(sandboxSetupFixFile === undefined ? {} : { sandboxSetupFixFile }),
   };
 }
 

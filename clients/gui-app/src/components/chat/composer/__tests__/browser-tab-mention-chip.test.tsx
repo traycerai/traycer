@@ -143,10 +143,12 @@ describe("browser-tab mention chip inside a remote-host chat tile", () => {
       <BrowserSessionsContext.Provider value={tileHostSessionsState()}>
         <ComposerMentionDecorator
           density="regular"
+          clipboardTwin={null}
           mention={mention({ sessionId: "session-tile", tabId: "tab-tile" })}
         />
         <ComposerMentionDecorator
           density="regular"
+          clipboardTwin={null}
           mention={mention({
             sessionId: "session-canvas",
             tabId: "tab-canvas",
@@ -171,6 +173,7 @@ describe("browser-tab mention chip inside a remote-host chat tile", () => {
     render(
       <ComposerMentionDecorator
         density="regular"
+        clipboardTwin={null}
         mention={mention({ sessionId: "session-canvas", tabId: "tab-canvas" })}
       />,
     );

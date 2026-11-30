@@ -38,6 +38,7 @@ import {
   type AttachmentId,
   type HoldId,
   type OwedSource,
+  type SettledBodyCompletion,
   type WriteBinding,
   type ArtifactBodySeedMode,
   type EpicMutation,
@@ -89,10 +90,7 @@ export interface EpicRuntimeWorkerCore {
    * is where Tiptap needs it.
    */
   materializeBody(
-    artifactId: string,
-    sourceDocGuid: string | null,
-    binding: WriteBinding | undefined,
-    previousHold: HoldId | undefined,
+    request: RuntimeWorkerCallRequest<"body/materialize">,
   ): Promise<ArtifactBodyMaterialization | null>;
   /**
    * Take an artifact body's encoded state back and settle it.
@@ -235,6 +233,7 @@ export interface ArtifactBodyMaterialization {
   readonly hold?: HoldId;
   readonly attachment?: AttachmentId;
   readonly sources?: readonly OwedSource[];
+  readonly settledCompletions?: readonly SettledBodyCompletion[];
 }
 
 export interface EpicRuntimeWorkerHost {
@@ -398,16 +397,7 @@ export function startEpicRuntimeWorkerHost(
       };
     },
     "body/materialize": async (request) => {
-      const { artifactId, sourceDocGuid, binding, previousHold } = request;
-      const held =
-        core === null
-          ? null
-          : await core.materializeBody(
-              artifactId,
-              sourceDocGuid,
-              binding,
-              previousHold,
-            );
+      const held = core === null ? null : await core.materializeBody(request);
       if (held === null) {
         // No core, or no body for that artifact. Both reach the main thread as
         // an `unavailable` grant, which is what a lease with nothing behind it
@@ -425,6 +415,12 @@ export function startEpicRuntimeWorkerHost(
           transfer: NO_TRANSFER,
         };
       }
+      const grant = {
+        ...(held.hold === undefined ? {} : { hold: held.hold }),
+        ...(held.settledCompletions === undefined
+          ? {}
+          : { settledCompletions: held.settledCompletions }),
+      };
       if (held.update === null) {
         // AWAITING SEED. `docKey` is stated and `update` is not, which is the
         // discriminator main reads - see `ArtifactBodyMaterialization`.
@@ -437,7 +433,7 @@ export function startEpicRuntimeWorkerHost(
         return {
           value: {
             docKey: held.docKey,
-            ...(held.hold === undefined ? {} : { hold: held.hold }),
+            ...grant,
             update: null,
             docGuid: null,
             seedMode: "full",
@@ -457,7 +453,7 @@ export function startEpicRuntimeWorkerHost(
           hostStateVector: held.hostStateVector,
           awarenessFrames: held.awarenessFrames,
           ...(held.replay === undefined ? {} : { replay: held.replay }),
-          ...(held.hold === undefined ? {} : { hold: held.hold }),
+          ...grant,
           ...(held.attachment === undefined
             ? {}
             : { attachment: held.attachment }),

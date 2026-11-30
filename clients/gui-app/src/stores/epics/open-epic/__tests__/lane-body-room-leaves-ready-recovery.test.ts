@@ -165,8 +165,15 @@ interface RecoveryRig {
   continueBodyTransport(): Promise<void>;
   /** Re-serve a compatible seed from the same Yjs lineage. */
   reseed(donor: Y.Doc, docGuid: string, authorityEpoch: string): Promise<void>;
+  reseedFresh(donor: Y.Doc): Promise<void>;
   /** Captured client body writes, including their document generation. */
   writes(): readonly BodyWrite[];
+  captureBodyAcknowledger(): (authority: Y.Doc) => Promise<void>;
+  changePermission(role: "editor" | null, securityEpoch: number): Promise<void>;
+  restatePermission(
+    role: "editor" | null,
+    securityEpoch: number,
+  ): Promise<void>;
   /** The authority applies one captured write and acknowledges its coverage. */
   applyAndAcknowledgeWrite(
     writeIndex: number,
@@ -174,6 +181,19 @@ interface RecoveryRig {
     authority: Y.Doc,
     authorityEpoch: string,
   ): Promise<string>;
+}
+
+function bodyAck(docGuid: string, authorityEpoch: string, authority: Y.Doc) {
+  const parsed = artifactSubscribeServerFrameSchemaV10.parse({
+    kind: "docAck",
+    hasBinaryPayload: false,
+    authorityEpoch,
+    artifactId: ARTIFACT,
+    docGuid,
+    coverageStateVectorBase64: encodeDocStateVectorBase64(authority),
+  });
+  if (parsed.kind !== "docAck") throw new Error("expected a docAck frame");
+  return parsed;
 }
 
 interface BodyWrite {
@@ -261,6 +281,29 @@ function createRecoveryRig(): RecoveryRig {
   async function settle(): Promise<void> {
     await handle.flush();
     await handle.flush();
+  }
+
+  function sendBodySeed(
+    donor: Y.Doc,
+    docGuid: string,
+    authorityEpoch: string,
+    delta: boolean,
+  ): void {
+    const common = {
+      kind: "doc",
+      hasBinaryPayload: true,
+      authorityEpoch,
+      artifactId: ARTIFACT,
+      docGuid,
+      stateVectorBase64: encodeDocStateVectorBase64(donor),
+    } as const;
+    const parsed = artifactSubscribeServerFrameSchemaV10.parse(
+      delta ? { ...common, seededFromOffer: true } : common,
+    );
+    if (parsed.kind !== "doc") {
+      throw new Error(`expected a doc frame, got ${parsed.kind}`);
+    }
+    liveBody().onDoc(parsed, Y.encodeStateAsUpdate(donor));
   }
 
   return {
@@ -361,24 +404,42 @@ function createRecoveryRig(): RecoveryRig {
       docGuid: string,
       authorityEpoch: string,
     ): Promise<void> {
-      const common = {
-        kind: "doc",
-        hasBinaryPayload: true,
-        authorityEpoch,
-        artifactId: ARTIFACT,
-        docGuid,
-        stateVectorBase64: encodeDocStateVectorBase64(donor),
-      } as const;
-      const parsed = artifactSubscribeServerFrameSchemaV10.parse(
-        docGuid === DOC_GUID ? { ...common, seededFromOffer: true } : common,
-      );
-      if (parsed.kind !== "doc") {
-        throw new Error(`expected a doc frame, got ${parsed.kind}`);
-      }
-      liveBody().onDoc(parsed, Y.encodeStateAsUpdate(donor));
+      sendBodySeed(donor, docGuid, authorityEpoch, docGuid === DOC_GUID);
+      await settle();
+    },
+    async reseedFresh(donor) {
+      sendBodySeed(donor, DOC_GUID, EPOCH, false);
       await settle();
     },
     writes: () => bodyWrites,
+    captureBodyAcknowledger() {
+      const callbacks = liveBody();
+      return async (authority) => {
+        callbacks.onDocAck(bodyAck(DOC_GUID, EPOCH, authority));
+        await settle();
+      };
+    },
+    async changePermission(role, securityEpoch) {
+      const parsed = epicStatusSubscribeServerFrameSchemaV12.parse({
+        kind: "permissionChanged",
+        hasBinaryPayload: false,
+        authorityEpoch: EPOCH,
+        securityEpoch,
+        permissionRole: role,
+      });
+      if (parsed.kind !== "permissionChanged") {
+        throw new Error("expected a permissionChanged frame");
+      }
+      liveStatus().onTransition(parsed, true);
+      await settle();
+    },
+    async restatePermission(role, securityEpoch) {
+      liveStatus().onSnapshot(
+        { ...statusSnapshot(EPOCH), permissionRole: role, securityEpoch },
+        true,
+      );
+      await settle();
+    },
     async applyAndAcknowledgeWrite(
       writeIndex: number,
       docGuid: string,
@@ -390,21 +451,10 @@ function createRecoveryRig(): RecoveryRig {
         throw new Error(`no body write at index ${writeIndex} to acknowledge`);
       }
       Y.applyUpdate(authority, write.update);
-      const coverageStateVectorBase64 = encodeDocStateVectorBase64(authority);
-      const parsed = artifactSubscribeServerFrameSchemaV10.parse({
-        kind: "docAck",
-        hasBinaryPayload: false,
-        authorityEpoch,
-        artifactId: ARTIFACT,
-        docGuid,
-        coverageStateVectorBase64,
-      });
-      if (parsed.kind !== "docAck") {
-        throw new Error(`expected a docAck frame, got ${parsed.kind}`);
-      }
-      liveBody().onDocAck(parsed);
+      const ack = bodyAck(docGuid, authorityEpoch, authority);
+      liveBody().onDocAck(ack);
       await settle();
-      return coverageStateVectorBase64;
+      return ack.coverageStateVectorBase64;
     },
     async dropRoom(): Promise<void> {
       const parsed = artifactSubscribeServerFrameSchemaV10.parse({
@@ -429,6 +479,31 @@ function createRecoveryRig(): RecoveryRig {
     closeCount: () => closes,
     subscriptionIsOpen: () => subscribes > 0 && closes < subscribes,
   };
+}
+
+async function changeBodyText(
+  rig: RecoveryRig,
+  change: (text: Y.XmlText) => void,
+): Promise<void> {
+  const fragment = rig.handle.store.getState().getArtifactFragment(ARTIFACT);
+  const paragraph = fragment?.get(0);
+  const text = paragraph instanceof Y.XmlElement ? paragraph.get(0) : null;
+  if (!(text instanceof Y.XmlText))
+    throw new Error("expected a live body text");
+  change(text);
+  await rig.handle.flush();
+  await rig.handle.flush();
+}
+
+function applyFirstWriteWithoutAcknowledging(
+  rig: RecoveryRig,
+  authority: Y.Doc,
+): void {
+  const first = rig.writes().at(0);
+  if (first === undefined)
+    throw new Error("expected an outstanding body write");
+  expect(first.docGuid).toBe(DOC_GUID);
+  Y.applyUpdate(authority, first.update);
 }
 
 describe("a body whose room leaves ready while a lease is still held", () => {
@@ -581,6 +656,130 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     expect(rig.handle.store.getState().isDirty).toBe(false);
     expect(rig.handle.isClean()).toBe(true);
     tile.release();
+  });
+
+  it("fences a late same-GUID ACK on discard and restores the lane for both holders", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const firstTile = await rig.mountTile();
+    const secondTile = await rig.mountTile();
+    const authority = await rig.seed("abcd");
+    try {
+      const oldAcknowledge = rig.captureBodyAcknowledger();
+      await changeBodyText(rig, (text) =>
+        text.insert(text.length, " old write"),
+      );
+      expect(rig.writes()).toHaveLength(1);
+      applyFirstWriteWithoutAcknowledging(rig, authority);
+
+      rig.handle.store.getState().discardUnsyncedEdits();
+      await rig.handle.flush();
+      await rig.handle.flush();
+      expect(rig.closeCount()).toBe(1);
+      expect(rig.subscriptionCount()).toBe(2);
+      await rig.recoverBodyTransport();
+      await rig.reseedFresh(authority);
+      firstTile.release();
+      expect(rig.subscriptionIsOpen()).toBe(true);
+
+      await changeBodyText(rig, (text) => text.delete(0, 1));
+      const second = rig.writes().at(1);
+      if (second === undefined) throw new Error("expected the successor write");
+      expect(second.docGuid).toBe(DOC_GUID);
+      expect(Y.parseUpdateMeta(second.update).to.size).toBe(0);
+      const oldCoverage = encodeDocStateVectorBase64(authority);
+      await oldAcknowledge(authority);
+      expect(rig.handle.store.getState().isDirty).toBe(true);
+      const currentCoverage = await rig.applyAndAcknowledgeWrite(
+        1,
+        DOC_GUID,
+        authority,
+        EPOCH,
+      );
+      expect(currentCoverage).toBe(oldCoverage);
+      expect(
+        authority.getXmlFragment(artifactBodyFragmentName(ARTIFACT)).toJSON(),
+      ).toContain("bcd old write");
+      expect(rig.handle.store.getState().isDirty).toBe(false);
+
+      rig.handle.store.getState().discardUnsyncedEdits();
+      await rig.handle.flush();
+      expect(rig.subscriptionCount()).toBe(2);
+    } finally {
+      firstTile.release();
+      secondTile.release();
+      authority.destroy();
+    }
+  });
+
+  it.each([1, 2])(
+    "keeps the abandoned lane closed until a writable regrant at security epoch %s",
+    async (securityEpoch) => {
+      const rig = rigUnderTest();
+      await rig.announceEpoch();
+      const tile = await rig.mountTile();
+      const authority = await rig.seed("abcd");
+      try {
+        const oldAcknowledge = rig.captureBodyAcknowledger();
+        await changeBodyText(rig, (text) =>
+          text.insert(text.length, " old write"),
+        );
+        expect(rig.writes()).toHaveLength(1);
+        applyFirstWriteWithoutAcknowledging(rig, authority);
+
+        await rig.changePermission(null, securityEpoch);
+        expect(rig.subscriptionIsOpen()).toBe(false);
+        expect(rig.subscriptionCount()).toBe(1);
+        rig.handle.store.getState().retryArtifactBody(ARTIFACT);
+        await rig.handle.flush();
+        await rig.restatePermission(null, securityEpoch);
+        expect(rig.subscriptionCount()).toBe(1);
+        expect(rig.writes()).toHaveLength(1);
+
+        if (securityEpoch === 1)
+          await rig.changePermission("editor", securityEpoch);
+        else await rig.restatePermission("editor", securityEpoch);
+        expect(rig.subscriptionCount()).toBe(2);
+        await rig.recoverBodyTransport();
+        await rig.reseedFresh(authority);
+        await changeBodyText(rig, (text) => text.delete(0, 1));
+        expect(rig.writes()).toHaveLength(2);
+        const successor = rig.writes().at(1);
+        if (successor === undefined)
+          throw new Error("expected the successor write");
+        expect(Y.parseUpdateMeta(successor.update).to.size).toBe(0);
+        await oldAcknowledge(authority);
+        expect(rig.handle.store.getState().isDirty).toBe(true);
+        await rig.applyAndAcknowledgeWrite(1, DOC_GUID, authority, EPOCH);
+        expect(rig.handle.store.getState().isDirty).toBe(false);
+      } finally {
+        tile.release();
+        authority.destroy();
+      }
+    },
+  );
+
+  it("does not reopen a held lane when discard clears only queued writes", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    const authority = await rig.seed("base");
+    try {
+      await rig.holdBodyTransport();
+      await changeBodyText(rig, (text) => text.insert(text.length, " queued"));
+      expect(rig.writes()).toHaveLength(0);
+      expect(rig.handle.store.getState().isDirty).toBe(true);
+      rig.handle.store.getState().discardUnsyncedEdits();
+      await rig.handle.flush();
+      await rig.continueBodyTransport();
+      expect(rig.subscriptionCount()).toBe(1);
+      expect(rig.closeCount()).toBe(0);
+      expect(rig.writes()).toHaveLength(0);
+      expect(rig.handle.store.getState().isDirty).toBe(false);
+    } finally {
+      tile.release();
+      authority.destroy();
+    }
   });
 
   it("keeps a delete-only replay dirty until the matching second coverage ack", async () => {

@@ -2943,13 +2943,27 @@ export function createOpenEpicStore(
         ? null
         : { docGuid, attachment };
     },
+    isRoomUnavailable: (key) => {
+      const availability =
+        storeApi?.getState().artifactRooms.stateByArtifactId[key];
+      return availability !== undefined && availability !== "ready";
+    },
     beforeMaterialize: () => bodyCarryBarrier,
-    materialize: (artifactId, binding, previousHold, sourceDocGuid) => {
+    materialize: ({
+      key: artifactId,
+      binding,
+      previousHold,
+      sourceGuid: sourceDocGuid,
+      completionIds,
+    }) => {
       const request = {
         artifactId,
         binding,
         sourceDocGuid,
         ...(previousHold === null ? {} : { previousHold }),
+        ...(completionIds.length === 0
+          ? {}
+          : { pendingCompletionIds: completionIds }),
       };
       return runtime.port.call("body/materialize", request, NO_TRANSFER);
     },
@@ -3006,7 +3020,12 @@ export function createOpenEpicStore(
             new Error(answer.outcome.reason),
           );
         }
-        return answer.admission ?? { kind: "refused" };
+        if (answer.admission === undefined) {
+          throw new Error(
+            "The named body update did not return an admission receipt",
+          );
+        }
+        return answer.admission;
       });
     },
     install: ({ key, target, seed, remoteUpdates, edits, previous }) => {

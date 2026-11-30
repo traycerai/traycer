@@ -128,7 +128,11 @@ import {
   useRoutedStreamClient,
   type RoutedStreamClient,
 } from "@/hooks/host/use-pool-tier";
-import { useViewReplicaPaint } from "@/lib/view-replica/view-replica-store";
+import { OtherOriginCopyDeltaStreams } from "@/providers/other-origin-copy-delta-streams";
+import {
+  useViewReplicaPaintWithGeneration,
+  type ViewReplicaPaint,
+} from "@/lib/view-replica/view-replica-store";
 import {
   notificationFeedReplicaAddress,
   notificationFeedReplicaService,
@@ -145,9 +149,9 @@ import {
 function cloudLaneFromPeer(
   cloudFeedPeerHostId: string | null,
   streamHostId: string,
-): HostNotificationsCloudLane | null {
+): HostNotificationsCloudLane {
   return cloudFeedPeerHostId === null || cloudFeedPeerHostId === streamHostId
-    ? null
+    ? HOST_OBSERVED_CLOUD_LANE
     : POOL_CLOUD_LANE;
 }
 
@@ -173,9 +177,45 @@ function cloudFeedRecoveryHostId(
   return cloudFeedPeerHostId ?? streamHostId;
 }
 
+/**
+ * Whether the selected feed mode paints the cloud copy (cloud mode). The
+ * lanes report a copy version only then: a local-mode list never shows the
+ * copy, and a delta against it would replace that list's whole-origin rows.
+ */
+let cloudCopyShown = false;
+const cloudCopyShownListeners = new Set<() => void>();
+
+function setCloudCopyShown(shown: boolean): void {
+  if (cloudCopyShown === shown) return;
+  cloudCopyShown = shown;
+  for (const listener of [...cloudCopyShownListeners]) listener();
+}
+
+function shownCloudCopyVersion(): number | null {
+  return cloudCopyShown
+    ? useCloudNotificationsStore.getState().copyVersion
+    : null;
+}
+
+function subscribeCloudLane(listener: () => void): () => void {
+  const unsubscribeStore = useCloudNotificationsStore.subscribe(listener);
+  cloudCopyShownListeners.add(listener);
+  return () => {
+    unsubscribeStore();
+    cloudCopyShownListeners.delete(listener);
+  };
+}
+
 const POOL_CLOUD_LANE: HostNotificationsCloudLane = {
   serving: () => selectCloudLaneServing(useCloudNotificationsStore.getState()),
-  subscribe: (listener) => useCloudNotificationsStore.subscribe(listener),
+  copyVersion: shownCloudCopyVersion,
+  subscribe: subscribeCloudLane,
+};
+
+const HOST_OBSERVED_CLOUD_LANE: HostNotificationsCloudLane = {
+  serving: () => null,
+  copyVersion: shownCloudCopyVersion,
+  subscribe: subscribeCloudLane,
 };
 
 export interface NotificationsSessionProviderProps {
@@ -284,13 +324,13 @@ function useNotificationsFeedComposition(requestContextUserId: string | null) {
   const replicaAccountId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? null,
   );
-  const replicaFeed = useViewReplicaPaint(
+  const replicaFeed = useViewReplicaPaintWithGeneration(
     notificationFeedReplicaService,
     replicaAccountId === null || !admitsLocalPlane(replicaStatus)
       ? null
       : notificationFeedReplicaAddress(replicaAccountId, cloudFeed.peerHostId),
   );
-  const cachedCloudFeedVersion = replicaFeed?.cloudFeedVersion ?? null;
+  const cachedCloudFeedVersion = replicaFeed?.page.cloudFeedVersion ?? null;
   const negotiatedFeedMode = useNotificationFeedModeFor(
     servingStreamClient,
     cloudFeedStreamClient,
@@ -430,8 +470,9 @@ interface NotificationsSessionBodyProps extends NotificationsSessionProviderProp
   /** The pool serves the app and no computer serves the notifications. */
   readonly cloudOnly: boolean;
   readonly notificationFeedMode: NotificationFeedMode;
-  /** The replica tier's feed for this account, painted until a snapshot. */
-  readonly replicaFeed: NotificationFeedReplicaPage | null;
+  /** The replica tier's feed for this account, painted until a snapshot,
+   * with the feed version it was stored with. */
+  readonly replicaFeed: ViewReplicaPaint<NotificationFeedReplicaPage> | null;
 }
 
 function NotificationsSessionBody(
@@ -445,6 +486,10 @@ function NotificationsSessionBody(
   // Already HELD across a client rebuild's `unknown` beat by the shell, so it
   // is the same value the mode context publishes to every other consumer.
   const notificationFeedMode = props.notificationFeedMode;
+  useEffect(() => {
+    setCloudCopyShown(notificationFeedMode === "cloud");
+    return () => setCloudCopyShown(false);
+  }, [notificationFeedMode]);
   // Unary acknowledgements share the stream's serving-host binding (the local
   // host where one exists, the bound host on a shell without one). The
   // app-wide effective host can still be unresolved when this stream opens.
@@ -496,7 +541,13 @@ function NotificationsSessionBody(
   useEffect(() => {
     const store = useCloudNotificationsStore.getState();
     if (replicaFeed === null || userId === null) store.revokeReplicaSeed();
-    else store.seedFromReplica({ ...replicaFeed, accountId: userId });
+    else {
+      store.seedFromReplica({
+        ...replicaFeed.page,
+        accountId: userId,
+        sourceGeneration: replicaFeed.sourceGeneration,
+      });
+    }
   }, [replicaFeed, cloudSessionEpoch, userId]);
   const disposerRef = useRef<(() => void) | null>(null);
   const activityDisposerRef = useRef<(() => void) | null>(null);
@@ -730,6 +781,22 @@ function NotificationsSessionBody(
               semanticId: entry.id,
             }),
           ),
+        );
+        return;
+      }
+      // A copy delta replaces the host's rows whole, as a snapshot does.
+      if (frame.kind === "copyDelta") {
+        invalidateNotificationIndicators(
+          queryClient,
+          hostId,
+          servingHostClient,
+        );
+        recordCompletions(
+          frame.rows.map((entry) => ({
+            entry,
+            originHostId: hostId,
+            semanticId: entry.id,
+          })),
         );
         return;
       }
@@ -1548,6 +1615,7 @@ function NotificationsSessionBody(
               onPresenceChanged(frame, streamHostId),
             onStreamOpened: onHostStreamOpened,
             cloudLane: cloudLaneFromPeer(cloudFeedPeerHostId, streamHostId),
+            role: { kind: "notificationHost", hostId: streamHostId },
           },
         );
       }
@@ -1824,6 +1892,16 @@ function NotificationsSessionBody(
 
   return (
     <NotificationConsumptionContext.Provider value={consumeFocusedEntity}>
+      {/* Every other reachable host's copy delta while the cloud lane does
+          not serve, under the account it opens as. */}
+      {notificationFeedMode === "cloud" &&
+      admitsLocalPlane(status) &&
+      userId !== null ? (
+        <OtherOriginCopyDeltaStreams
+          key={userId}
+          servingHostId={servingHostId}
+        />
+      ) : null}
       {props.children}
     </NotificationConsumptionContext.Provider>
   );

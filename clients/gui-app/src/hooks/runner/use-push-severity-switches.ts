@@ -7,6 +7,9 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 export interface PushSeveritySwitches {
   /** A switch's position: on while its severity is NOT muted. */
   readonly delivers: (severity: PushSeverity) => boolean;
+  /** Whether `delivers` reads this account's set as read since the switches
+   * started showing it, rather than an answer cached before. */
+  readonly known: boolean;
   /** Whether the switches move at all right now. */
   readonly editable: boolean;
   readonly setDelivered: (severity: PushSeverity, delivered: boolean) => void;
@@ -43,6 +46,7 @@ export function usePushSeveritySwitches(): PushSeveritySwitches {
   const shown = query.data ?? [];
   return {
     delivers: (severity) => !shown.includes(severity),
+    known: loaded !== undefined,
     editable: editing !== null,
     setDelivered: (severity, delivered) => {
       if (editing === null) return;

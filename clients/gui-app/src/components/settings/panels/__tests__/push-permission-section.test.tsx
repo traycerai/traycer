@@ -428,8 +428,8 @@ function hostForRegistration(
     retryRegistration: () => push.retryRegistration(),
     request: () => push.requestPermission(),
     openSettings: () => Promise.resolve(),
-    getMutedSeverities: () => push.getMutedSeverities(),
-    setMutedSeverities: (set) => push.setMutedSeverities(set),
+    getMutedSeverities: (userId) => push.getMutedSeverities(userId),
+    setMutedSeverities: (userId, set) => push.setMutedSeverities(userId, set),
     onChange: (handler) => {
       const registration = push.onRegistrationChange(handler);
       return {

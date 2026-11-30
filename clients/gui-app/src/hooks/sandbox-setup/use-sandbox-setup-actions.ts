@@ -1,0 +1,190 @@
+import { useCallback, useSyncExternalStore } from "react";
+import {
+  useQueryClient,
+  type QueryKey,
+  type UseMutateFunction,
+} from "@tanstack/react-query";
+import { z } from "zod";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  actOnSandboxSetupVersion,
+  declineSandboxSetup,
+  SandboxSetupAccountError,
+  sandboxSetupVersionStatusSchema,
+  type SandboxSetupProposalRead,
+  type SandboxSetupRepository,
+  type SandboxSetupVersionDecision,
+} from "@/components/sandbox-setup/sandbox-setup-account";
+import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
+
+export function useDeclineSandboxSetup(environmentId: string) {
+  const { auth, userId } = useSandboxSetupIdentity();
+  const queryClient = useQueryClient();
+  return usePressCapturedMutation(
+    () => {
+      if (auth === null) throw new Error("Sign in to set up a sandbox.");
+      return auth.environmentCloud();
+    },
+    {
+      mutationKey: sandboxSetupQueryKeys.action(environmentId, "decline"),
+      mutationFn: (
+        input: {
+          readonly repository: SandboxSetupRepository;
+          readonly turnOnCount: number;
+        },
+        cloud,
+      ) =>
+        declineSandboxSetup(
+          cloud,
+          environmentId,
+          input.repository,
+          input.turnOnCount,
+        ),
+      onSuccess: async () => {
+        await queryClient.invalidateQueries({
+          queryKey: sandboxSetupQueryKeys.environment(userId, environmentId),
+        });
+      },
+    },
+  );
+}
+
+const versionActionOutcomeSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.enum(["approved", "sent", "discarded"]) }),
+  z.object({
+    kind: z.literal("wrong-state"),
+    version: sandboxSetupVersionStatusSchema,
+  }),
+  z.object({
+    kind: z.literal("refused"),
+    code: z.enum(["setup_waiting", "setup_out_of_date"]),
+  }),
+]);
+type VersionActionOutcome = z.infer<typeof versionActionOutcomeSchema>;
+
+const versionActionOutcomes = {
+  approve: "approved",
+  send: "sent",
+  discard: "discarded",
+} as const;
+
+const versionActionPressSchema = z.object({
+  action: z.enum(["approve", "send", "discard"]),
+});
+export type SandboxSetupVersionIntent = z.infer<
+  typeof versionActionPressSchema
+>["action"];
+
+type VersionActionInput = Omit<SandboxSetupVersionDecision, "environmentId"> & {
+  readonly action: SandboxSetupVersionIntent;
+};
+
+export function useSandboxSetupVersionAction(
+  environmentId: string,
+  versionId: string | null,
+  turnOnCount: number,
+) {
+  const { auth, userId } = useSandboxSetupIdentity();
+  const queryClient = useQueryClient();
+  const key = sandboxSetupQueryKeys.versionAction(
+    environmentId,
+    userId,
+    versionId,
+    turnOnCount,
+  );
+  const mutation = usePressCapturedMutation(
+    () => {
+      if (auth === null) throw new Error("Sign in to save setup.");
+      return auth.environmentCloud();
+    },
+    {
+      mutationKey: key,
+      retry: false,
+      mutationFn: async (
+        input: VersionActionInput,
+        cloud,
+      ): Promise<VersionActionOutcome> => {
+        try {
+          const version = await actOnSandboxSetupVersion(cloud, input.action, {
+            environmentId,
+            versionId: input.versionId,
+            turnOnCount: input.turnOnCount,
+            expectedState: input.expectedState,
+          });
+          return version === null
+            ? { kind: versionActionOutcomes[input.action] }
+            : { kind: "wrong-state", version };
+        } catch (error) {
+          if (!(error instanceof SandboxSetupAccountError)) throw error;
+          if (
+            error.code !== "setup_waiting" &&
+            error.code !== "setup_out_of_date"
+          )
+            throw error;
+          return { kind: "refused", code: error.code };
+        }
+      },
+      onSuccess: async (outcome, input) => {
+        if (outcome.kind !== "wrong-state") return;
+        const queryKey = sandboxSetupQueryKeys.version(
+          auth,
+          userId,
+          environmentId,
+          input.versionId,
+        );
+        await queryClient.cancelQueries({ queryKey, exact: true });
+        queryClient.setQueryData<SandboxSetupProposalRead | null>(
+          queryKey,
+          (read) =>
+            read === undefined || read === null
+              ? read
+              : { setup: read.setup, version: outcome.version },
+        );
+      },
+      onSettled: async () => {
+        await queryClient.invalidateQueries({
+          queryKey: sandboxSetupQueryKeys.environment(userId, environmentId),
+        });
+      },
+    },
+  );
+  return useSharedSetupAction(key, mutation.mutate, versionActionOutcomeSchema);
+}
+
+function useSharedSetupAction<TData, TError, TVariables>(
+  mutationKey: QueryKey,
+  dispatch: UseMutateFunction<TData, TError, TVariables>,
+  schema: z.ZodType<TData>,
+) {
+  const cache = useQueryClient().getMutationCache();
+  const filters = { mutationKey, exact: true };
+  const subscribe = useCallback(
+    (changed: () => void) => cache.subscribe(changed),
+    [cache],
+  );
+  const last = useSyncExternalStore(
+    subscribe,
+    () => cache.findAll(filters).at(-1)?.state,
+  );
+  const parsed =
+    last?.status === "success" ? schema.safeParse(last.data) : null;
+  const working =
+    last?.status === "pending"
+      ? versionActionPressSchema.safeParse(last.variables)
+      : null;
+  const mutate: UseMutateFunction<TData, TError, TVariables> = (
+    input,
+    options,
+  ) => {
+    if (cache.find({ ...filters, status: "pending" }) !== undefined) return;
+    dispatch(input, options);
+  };
+  return {
+    mutate,
+    isPending: last?.status === "pending",
+    pendingAction: working?.success === true ? working.data.action : undefined,
+    isError: last?.status === "error",
+    data: parsed?.success === true ? parsed.data : undefined,
+  };
+}
