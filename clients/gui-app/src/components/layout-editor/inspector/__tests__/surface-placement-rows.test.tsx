@@ -327,17 +327,16 @@ describe("<SideStripViewRow /> (D8)", () => {
     expect(controlGroupOf("Side tab view").disabled).toBe(false);
   });
 
-  it("draws Tab overflow, then Side tab view, one level under Placement - the live one first at the shipped default", () => {
+  it("draws Side tab view one level under Placement, and no Tab overflow row", () => {
     render(<AreaRows surface="topBar" place="leading" />);
 
-    const rows = ["Placement", "Tab overflow", "Side tab view"].map((label) => {
+    const rows = ["Placement", "Side tab view"].map((label) => {
       const row = screen.getByText(label).closest("[data-layout-form-row]");
       if (row === null) throw new Error(`${label} is not a form row`);
       return row;
     });
     expect(rows.map((row) => row.getAttribute("data-row-depth"))).toEqual([
       "0",
-      "1",
       "1",
     ]);
     // Nothing else is drawn, and in this order.
@@ -702,17 +701,6 @@ describe("the Wide column width row", () => {
 });
 
 describe("<TabOverflowRow />", () => {
-  /** The shipped strip is vertical, where overflow has nothing to fit. */
-  function withTopTabs(): void {
-    useLayoutStore.setState({
-      ...DEFAULT_LAYOUT_SNAPSHOT,
-      arrangement: {
-        ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
-        tabStripPlacement: "top",
-      },
-    });
-  }
-
   it("draws Scroll / Shrink to fit over the stored layout", () => {
     render(<TabOverflowRow {...LIVE_ROW} />);
 
@@ -732,37 +720,25 @@ describe("<TabOverflowRow />", () => {
     expect(screen.getByText("Tab overflow")).toBeTruthy();
   });
 
-  it("is enabled with no status while the tabs sit at the top", () => {
-    withTopTabs();
-    render(<AreaRows surface="topBar" place="leading" />);
-
-    const options = screen
-      .getByRole("radiogroup", { name: "Tab overflow" })
-      .querySelectorAll<HTMLButtonElement>("[role='radio']");
-    // Off by the row's fieldset, which `:disabled` reads and the button's own
-    // `disabled` attribute does not.
-    expect(options.length).toBeGreaterThan(0);
-    expect([...options].some((option) => option.matches(":disabled"))).toBe(
-      false,
-    );
-    expect(screen.queryByText("Set Placement to Top to use this.")).toBeNull();
-    expect(controlGroupOf("Tab overflow").disabled).toBe(false);
-  });
-
-  it("is disabled with a reason while the tabs sit at a side, the shipped default, which never scrolls or shrinks its own", () => {
-    render(<AreaRows surface="topBar" place="leading" />);
-
-    const options = screen
-      .getByRole("radiogroup", { name: "Tab overflow" })
-      .querySelectorAll<HTMLButtonElement>("[role='radio']");
-    expect([...options].every((option) => option.matches(":disabled"))).toBe(
-      true,
-    );
-    const reason = screen.getByText("Set Placement to Top to use this.");
-    expect(reason.getAttribute("data-row-availability")).toBe("disabled");
-    const group = controlGroupOf("Tab overflow");
-    expect(group.disabled).toBe(true);
-    expect(group.getAttribute("aria-describedby")).toBe(reason.id);
+  it("is not drawn among the Tabs rows at any placement, since no shell draws tabs across the top", () => {
+    for (const tabStripPlacement of ["top", "left", "right"] as const) {
+      useLayoutStore.setState({
+        ...DEFAULT_LAYOUT_SNAPSHOT,
+        arrangement: {
+          ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
+          tabStripPlacement,
+        },
+      });
+      const { unmount } = render(<AreaRows surface="topBar" place="leading" />);
+      expect(
+        screen.queryByRole("radiogroup", { name: "Tab overflow" }),
+        tabStripPlacement,
+      ).toBeNull();
+      expect(
+        screen.getByRole("radiogroup", { name: "Tab placement" }),
+      ).toBeTruthy();
+      unmount();
+    }
   });
 
   it("writes the store at rest, with no history", () => {
@@ -1045,14 +1021,6 @@ describe("in the installed mobile app", () => {
     beforeEach(() => {
       originalInnerWidth = window.innerWidth;
       window.innerWidth = 500;
-      // Tabs at the top, so Tab overflow is one of the live rows checked.
-      useLayoutStore.setState({
-        ...DEFAULT_LAYOUT_SNAPSHOT,
-        arrangement: {
-          ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
-          tabStripPlacement: "top",
-        },
-      });
     });
 
     afterEach(() => {
@@ -1064,7 +1032,6 @@ describe("in the installed mobile app", () => {
 
       for (const label of [
         "Placement",
-        "Tab overflow",
         "Side",
         "Collapsed in new tasks",
         "Readings on agent rows",

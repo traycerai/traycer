@@ -82,8 +82,9 @@ export function alwaysAvailable(
 
 /**
  * Offered by no shell: a page the sidebar no longer lists
- * (`RETIRED_SETTINGS_SECTION_IDS`), whose route still resolves. Search must
- * not lead anyone to it either.
+ * (`RETIRED_SETTINGS_SECTION_IDS`), whose route still resolves, or a row
+ * nothing reads any more whose stored value is kept. Search must not lead
+ * anyone to it either.
  */
 export function neverOffered(_context: SettingsAvailabilityContext): boolean {
   return false;
@@ -173,7 +174,7 @@ export function isMobileFooterRowAvailable(
 /**
  * Layout rows the installed app can never draw, whatever its window: it
  * always draws its own header and no tab strip or sidebar, so the tab
- * strip's placement, view and overflow, the sidebar's side, the readings on
+ * strip's placement and view, the sidebar's side, the readings on
  * agent rows (the phone's switcher lists draw none), the reading width (a
  * phone is narrower than even the Comfortable column) and the minimap's edge
  * rail (its minimap is the tile bar's drawer, which ignores the region) have
