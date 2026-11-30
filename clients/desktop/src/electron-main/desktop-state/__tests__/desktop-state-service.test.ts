@@ -3124,7 +3124,7 @@ describe("DesktopStateService", () => {
     });
     expect(second.localStorageKeys).toContain(SEEN_KEY);
     expect(second.records[SEEN_KEY]).toBeUndefined();
-    expect(second.retiredKeys).toContain(SEEN_KEY);
+    expect(second.retiredKeys).not.toContain(SEEN_KEY);
     expect(second.records[LAYOUT_KEY].value).toBeNull();
 
     await expect(

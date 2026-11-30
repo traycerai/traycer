@@ -1994,4 +1994,79 @@ describe("desktop preference import", () => {
     expect(await rehydratedTheme()).toBe("light");
     expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(light);
   });
+
+  it("keeps a Local Storage edit when a second window opens after the ledger recovers", async () => {
+    const fs = new MemoryFs();
+    const clock = new FakeClock();
+    await plant(
+      fs,
+      "layout.json",
+      recordEnvelope({ version: 1, state: { kept: "marked-layout" } }, true),
+    );
+    await plant(fs, "import.json", recordEnvelope([SETTINGS_KEY], false));
+    fs.unreadableFile = "import.json";
+    window.localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify(settingsRecord("dark")),
+    );
+    const service = createService(fs, clock);
+    await openWindow(service, new SaveGate());
+    const preferencesA = await import("@/lib/persist/preference-storage");
+    const settingsA = await import("@/stores/settings/settings-store");
+    await settingsA.useSettingsStore.persist.rehydrate();
+    expect(
+      preferencesA.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
+    ).toBe(true);
+    expect(settingsA.useSettingsStore.getState().theme).toBe("dark");
+    settingsA.useSettingsStore.getState().setTheme("light");
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toContain("light");
+    expect(
+      preferencesA.preferenceStorage.servesFromLocalStorage(LAYOUT_KEY),
+    ).toBe(false);
+
+    await expect(
+      service.removeItem({
+        requestId: "delete-marked-layout",
+        id: { key: LAYOUT_KEY, accountId: null },
+      }),
+    ).rejects.toThrow(/cannot save retired keys/);
+    expect(await fileImported(fs, "layout")).toBe(true);
+
+    fs.unreadableFile = null;
+    const rewritten = fs.nextRename(`${DIRECTORY}/import.json`);
+    clock.advance(1_000);
+    await rewritten;
+    await service.flush();
+    expect(service.isDrained()).toBe(true);
+    expect(fs.hasFile("layout.json")).toBe(false);
+    expect(await ledgerKeys(fs)).toContain(SETTINGS_KEY);
+    expect(await ledgerKeys(fs)).toContain(LAYOUT_KEY);
+
+    vi.resetModules();
+    await openWindow(service, new SaveGate());
+    const preferencesB = await import("@/lib/persist/preference-storage");
+    const settingsB = await import("@/stores/settings/settings-store");
+    await settingsB.useSettingsStore.persist.rehydrate();
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toContain("light");
+    expect(preferencesA.preferenceStorage.getItem(SETTINGS_KEY)).toContain(
+      "light",
+    );
+    expect(preferencesB.preferenceStorage.getItem(SETTINGS_KEY)).toContain(
+      "light",
+    );
+    expect(
+      preferencesA.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
+    ).toBe(true);
+    expect(
+      preferencesB.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
+    ).toBe(true);
+    expect(settingsA.useSettingsStore.getState().theme).toBe("light");
+    expect(settingsB.useSettingsStore.getState().theme).toBe("light");
+
+    await preferencesB.clearDesktopPreferences();
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
+    expect(preferencesA.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
+    expect(preferencesB.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
+    expect(settingsB.useSettingsStore.getState().theme).toBe("system");
+  });
 });

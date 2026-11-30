@@ -1261,9 +1261,11 @@ export class DesktopStateService {
       if (this.servedFromLocalStorage(unit)) {
         unit.servedLocally = true;
         localStorageKeys.push(unit.route.key);
-      } else {
-        records[unit.route.key] = unit.current;
+        // Never in the cleanup list too: the window would delete the copy it
+        // and every other window still serve.
+        continue;
       }
+      records[unit.route.key] = unit.current;
       if (this.ledger.retiredOnDisk.has(unit.retireKey)) {
         retiredKeys.push(unit.route.key);
       }
