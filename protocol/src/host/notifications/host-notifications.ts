@@ -2112,6 +2112,138 @@ export type HostNotificationsSubscribeClientFrameV15 = z.infer<
   typeof hostNotificationsSubscribeClientFrameSchemaV15
 >;
 
+/**
+ * The first `host.notifications.feed.subscribe` minor that carries
+ * `cloudLanePresence.copyVersion` and the `copyDelta` server frame. The host
+ * emits `copyDelta` only to a stream negotiated at or above it; read this
+ * rather than restating the number.
+ */
+export const HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR = 9;
+
+/** A feed version from the user's cloud `feed_version` counter. */
+const hostNotificationsCopyVersionSchema = lazySchema(() =>
+  z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+);
+
+/**
+ * `host.notifications.feed.subscribe@1.9` client frames: `@1.5`'s, with
+ * `cloudLanePresence.copyVersion`, the feed version of the cloud copy the
+ * client shows (`null` when it shows none). While the lane does not serve, a
+ * stream that reports a non-null `copyVersion` is served `copyDelta` in place
+ * of the complete projection.
+ *
+ * `serving` may be `null` here (never before `@1.9`): the client has no lane
+ * of its own to report (a build without a server pool), so the host observes
+ * the lane itself and decides by its own relay, as for a stream that sends no
+ * `cloudLanePresence`. `copyVersion` still carries the copy's version.
+ */
+export const hostNotificationsSubscribeClientFrameSchemaV19 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("ping"), ...textFrameFields }),
+    z.object({
+      kind: z.literal("presence"),
+      ...textFrameFields,
+      windowId: z.string(),
+      focused: z.boolean(),
+      entity: hostNotificationsPresenceEntitySchema.nullable(),
+      at: z.number().int().nonnegative(),
+    }),
+    z.object({
+      kind: z.literal("cloudLanePresence"),
+      ...textFrameFields,
+      serving: z.boolean().nullable(),
+      copyVersion: hostNotificationsCopyVersionSchema.nullable(),
+    }),
+  ]),
+);
+export type HostNotificationsSubscribeClientFrameV19 = z.infer<
+  typeof hostNotificationsSubscribeClientFrameSchemaV19
+>;
+
+/**
+ * A `@1.9` stream's cloud-lane report, as its open request carries it: the
+ * fields of the `cloudLanePresence` client frame.
+ */
+export const hostNotificationsCloudLanePresenceSchemaV19 = lazySchema(() =>
+  z.object({
+    serving: z.boolean().nullable(),
+    copyVersion: hostNotificationsCopyVersionSchema.nullable(),
+  }),
+);
+export type HostNotificationsCloudLanePresenceV19 = z.infer<
+  typeof hostNotificationsCloudLanePresenceSchemaV19
+>;
+
+/**
+ * `host.notifications.feed.subscribe@1.9`'s open request: the earlier one,
+ * plus the client's cloud-lane report as it stands at open
+ * (`cloudLanePresence`, `null` when it has none to make). The host takes it
+ * before the stream joins the person's lane answer, so a delta reader is one
+ * from its first moment rather than from its first frame; the client still
+ * sends the frame whenever its report changes.
+ */
+export const hostNotificationsSubscribeOpenRequestSchemaV19 = lazySchema(() =>
+  z.object({
+    initialAttentionLimit: z.number().int().min(1).max(500),
+    initialRecentLimit: z.number().int().min(1).max(500),
+    cloudLanePresence: hostNotificationsCloudLanePresenceSchemaV19.nullable(),
+  }),
+);
+export type HostNotificationsSubscribeOpenRequestV19 = z.infer<
+  typeof hostNotificationsSubscribeOpenRequestSchemaV19
+>;
+
+/** Marker news for a row the reader's copy may hold. `entryId` is the cloud
+ * entry id, the copy's `entryId`. */
+const hostNotificationsCopyDeltaPatchSchemaV19 = lazySchema(() =>
+  z.object({
+    entryId: hostNotificationEntryBaseFields.id,
+    readAt: hostNotificationEntryBaseFields.readAt,
+    resolvedAt: z.number().int().nonnegative().nullable(),
+  }),
+);
+
+/**
+ * What differs between the host's rows and the reader's copy at
+ * `copyVersion`:
+ * - `rows` are entries the copy cannot hold; the client adds them. Their `id`
+ *   is the local wire id, as in every other local frame, so the client never
+ *   joins a row to the copy by id;
+ * - `patches` carry markers for rows the copy may hold; the client applies
+ *   one only to an id its copy holds and never adds a row from it;
+ * - `hiddenIds` name every copy row to drop; an id the copy lacks is a no-op.
+ *
+ * `hiddenIds` and `patches[].entryId` are cloud entry ids (the copy's
+ * `entryId`), not local wire ids.
+ *
+ * Sent as the `copyDelta` frame of `feed.subscribe@1.9`, whole on every
+ * change, by every host the reader opens that stream to: each host's frame
+ * speaks for its own origin's rows.
+ */
+export const hostNotificationsCopyDeltaFrameSchemaV19 = lazySchema(() =>
+  z.object({
+    kind: z.literal("copyDelta"),
+    ...textFrameFields,
+    rows: z.array(hostNotificationEntrySchemaV27),
+    patches: z.array(hostNotificationsCopyDeltaPatchSchemaV19),
+    hiddenIds: nonDuplicateIdArraySchema(0),
+    copyVersion: hostNotificationsCopyVersionSchema,
+  }),
+);
+export type HostNotificationsCopyDeltaFrameV19 = z.infer<
+  typeof hostNotificationsCopyDeltaFrameSchemaV19
+>;
+
+export const hostNotificationsSubscribeServerFrameSchemaV19 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...hostNotificationsSubscribeServerFrameSchemaV18.options,
+    hostNotificationsCopyDeltaFrameSchemaV19,
+  ]),
+);
+export type HostNotificationsSubscribeServerFrameV19 = z.infer<
+  typeof hostNotificationsSubscribeServerFrameSchemaV19
+>;
+
 /** Released `indicatorState@1.0` entity flags. FROZEN. */
 export const hostNotificationsIndicatorStateSchemaV10 = lazySchema(() =>
   z.object({
@@ -3510,6 +3642,20 @@ export const hostNotificationsFeedSubscribeV18 = defineStreamRpcContract({
   openRequestSchema: hostNotificationsSubscribeOpenRequestSchema,
   serverFrameSchema: hostNotificationsSubscribeServerFrameSchemaV18,
   clientFrameSchema: hostNotificationsSubscribeClientFrameSchemaV15,
+});
+
+/** Additive minor: `@1.8`'s server frames, plus the `copyDelta` server frame;
+ * `cloudLanePresence` carries `copyVersion`, the feed version of the reader's
+ * cloud copy, and the open request carries the report as it stands at open.
+ * While that reader's lane does not serve, a host serves it the rows that may
+ * differ from that copy instead of the complete projection. A frame kind
+ * cannot join `@1.8`, on staging. */
+export const hostNotificationsFeedSubscribeV19 = defineStreamRpcContract({
+  method: "host.notifications.feed.subscribe",
+  schemaVersion: { major: 1, minor: 9 } as const,
+  openRequestSchema: hostNotificationsSubscribeOpenRequestSchemaV19,
+  serverFrameSchema: hostNotificationsSubscribeServerFrameSchemaV19,
+  clientFrameSchema: hostNotificationsSubscribeClientFrameSchemaV19,
 });
 
 export const hostNotificationsGetConfig = defineRpcContract({

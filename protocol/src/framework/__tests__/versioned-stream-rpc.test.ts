@@ -157,11 +157,11 @@ describe("validateVersionedStreamRpcRegistry", () => {
     expect(
       hostStreamRpcRegistry["notifications.subscribe"][1].latestMinor,
     ).toBe(1);
-    // The host feed stays on @1.8; cloudFeed @1.8 adds read-only retirement
-    // notices while @1.7 keeps its released feedback-only widening.
+    // The host feed's @1.9 carries copy deltas; cloudFeed @1.8 adds read-only
+    // retirement notices while @1.7 keeps its released feedback-only widening.
     expect(
       hostStreamRpcRegistry["host.notifications.feed.subscribe"][1].latestMinor,
-    ).toBe(8);
+    ).toBe(9);
     expect(
       hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"][1]
         .latestMinor,

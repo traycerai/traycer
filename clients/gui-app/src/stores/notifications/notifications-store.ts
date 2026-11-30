@@ -19,6 +19,7 @@ import {
   type HostReconnectEngine,
 } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { isUnreadGlobalAttention } from "@/lib/notifications/global-notification-severity";
+import { notificationCountsTowardUnread } from "@/lib/notifications/notification-count-gate";
 
 /** The surface `openNotificationsStream` needs from a stream client; the
  * only two members production and test doubles both provide. */
@@ -37,8 +38,11 @@ interface NotificationsState {
   readonly connectionStatus: StreamConnectionStatus;
   readonly entries: ReadonlyArray<NotificationEntry>;
   readonly entryIds: ReadonlyArray<string>;
+  /** Unread entries the counts take (`notificationCountsTowardUnread`): an
+   * invitation is listed, and unread, but not counted. */
   readonly unreadCount: number;
-  /** Unread entries that count on the bell (`isUnreadGlobalAttention`). */
+  /** Counted unread entries that are attention-grade
+   * (`isUnreadGlobalAttention`). */
   readonly attentionCount: number;
   readonly revision: number;
   markAsRead: (notificationId: string) => void;
@@ -107,6 +111,14 @@ function createNotificationsReplica(): NotificationsReplica {
       const parsed = parseNotificationRoomEntry(arr.get(i));
       if (parsed !== undefined) {
         out.push(parsed);
+        if (
+          !notificationCountsTowardUnread({
+            plane: "room",
+            event: parsed.event,
+          })
+        ) {
+          continue;
+        }
         if (parsed.readAt === null) unread++;
         if (isUnreadGlobalAttention(parsed)) attention++;
       }

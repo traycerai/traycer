@@ -617,7 +617,10 @@ function createHarness(initialEvent: ChatForkEvent | null): Harness {
         },
         "host.notifications.indicatorState": () => {
           calls.push("host.notifications.indicatorState");
-          return indicatorResponse(forkEvent.value !== null);
+          return {
+            ...indicatorResponse(forkEvent.value !== null),
+            copyDelta: null,
+          };
         },
         // The redirect the sidebar folds the cloud list on. It is minted BY the
         // fork, so its answer flips exactly across the episode this test drives.

@@ -436,7 +436,8 @@ describe("SideStripNavRows", () => {
     renderStrip("left");
     await screen.findByTestId("side-tab-strip");
     seedApprovals(2);
-    // The summary goes stale; the waiting prompts it filed stay.
+    // The summary goes stale; the waiting prompts it filed stay, and stay
+    // counted unread.
     act(() => {
       useHostNotificationsStore.getState().markSummaryUnknown();
     });
@@ -447,7 +448,7 @@ describe("SideStripNavRows", () => {
     ).toBeNull();
     expect(
       screen.getByTestId("side-strip-inbox").getAttribute("aria-label"),
-    ).toBe("Notifications, 2 need you, status unavailable");
+    ).toBe("Notifications, 2 need you, 2 unread, status unavailable");
   });
 
   it("hides the unavailable indicator once the host summary is known and clear", async () => {

@@ -586,6 +586,7 @@ describe("the notification center carries agent states only", () => {
   it("drops every non-agent kind and operation from a cloud replica seed", () => {
     const rows = [agentFailureEntry(AGENT_ID), ...droppedEntries()];
     useCloudNotificationsStore.getState().seedFromReplica({
+      sourceGeneration: null,
       accountId: "user-a",
       rows: rows.map(cloudRow),
       summary: {

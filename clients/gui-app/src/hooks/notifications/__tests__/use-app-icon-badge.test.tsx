@@ -8,6 +8,10 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  HostNotificationEntry,
+  HostNotificationsCloudFeedRow,
+} from "@traycer/protocol/host/notifications/contracts";
 import type { AppIconBadgeCountSource } from "@traycer-clients/shared/platform/runner-host";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { TestRouterProvider } from "../../../__tests__/with-test-router";
@@ -70,6 +74,22 @@ vi.mock("@/hooks/notifications/use-notification-indicators-query", () => ({
   useNotificationIndicators: () => ({ epics: {}, chats: {} }),
 }));
 
+const notificationFeedModeRef = vi.hoisted(() => ({
+  value: "local" as "local" | "cloud",
+}));
+
+vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
+  const actual =
+    await importActual<
+      typeof import("@/lib/notifications/notification-feed-mode")
+    >();
+  return {
+    ...actual,
+    useNotificationFeedMode: () => notificationFeedModeRef.value,
+    useNotificationFeedModeSettling: () => false,
+  };
+});
+
 const SIGNED_IN_PROFILE = {
   userId: "badge-user",
   userName: "Badge User",
@@ -101,6 +121,68 @@ function resetPlanes(): void {
   useNotificationsPopoverStore.getState().setOpen(false);
   useMobileNavStore.setState({ open: false });
   window.localStorage.clear();
+}
+
+/** An unread approval prompt the host holds, made at `updatedAt`. */
+function hostPrompt(id: string, updatedAt: number): HostNotificationEntry {
+  return {
+    id,
+    updatedAt,
+    readAt: null,
+    kind: "approval.requested",
+    sourceRef: id,
+    severity: "needs_action",
+    outcome: null,
+    resolvedAt: null,
+    epicId: "epic-1",
+    chatId: "chat-1",
+    payload: {
+      kind: "approval",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      chatTitle: "Deploy checkout fix",
+      taskTitle: "Checkout notifications",
+      approvalId: id,
+    },
+  };
+}
+
+/** A read completion the cloud copy holds, made at `updatedAt`. */
+function readCloudRow(
+  entryId: string,
+  updatedAt: number,
+): HostNotificationsCloudFeedRow {
+  return {
+    entryId,
+    originHostId: "host-cloud",
+    coalesceKey: `agent.stopped:${entryId}`,
+    entry: {
+      id: entryId,
+      updatedAt,
+      readAt: updatedAt,
+      kind: "agent.stopped",
+      sourceRef: entryId,
+      severity: "done",
+      outcome: "completed",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      payload: {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        outcome: "completed",
+      },
+    },
+    presentation: { epicTitle: null, chatTitle: null },
+  };
+}
+
+function applyHostEntries(entries: ReadonlyArray<HostNotificationEntry>): void {
+  useHostNotificationsStore.getState().applySnapshot({
+    attention: { entries, nextCursor: null },
+    recent: { entries, nextCursor: null },
+    summary: { unreadCount: entries.length, attentionCount: entries.length },
+  });
 }
 
 function applyHostSummary(unreadCount: number, attentionCount: number): void {
@@ -185,6 +267,7 @@ describe("useAppIconBadge", () => {
 
   afterEach(() => {
     cleanup();
+    notificationFeedModeRef.value = "local";
     resetPlanes();
     useAuthStore.getState().setSignedOut();
   });
@@ -352,6 +435,103 @@ describe("useAppIconBadge", () => {
         .textContent.trim(),
     ).toBe("99+");
     await expectPublished(counts, ATTENTION_OVER_CAP);
+  });
+
+  it("publishes the cloud count through a cloud-lane reconnect, and a host prompt made after it", async () => {
+    notificationFeedModeRef.value = "cloud";
+    const counts: number[] = [];
+    await renderPublisher({
+      countSource: "attention",
+      drawer: false,
+      setCount: (count) => {
+        counts.push(count);
+        return Promise.resolve();
+      },
+    });
+
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [readCloudRow("cloud-read", 2_000)],
+        summary: { totalCount: 1, unreadCount: 0, attentionCount: 0 },
+        version: 1,
+      });
+      useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+      // The host's opening projection still holds a prompt the cloud has
+      // since let go; the copy's version is reported, and its delta is not
+      // here yet.
+      applyHostEntries([hostPrompt("stale-prompt", 1_000)]);
+      useHostNotificationsStore.setState({ copyReport: 1 });
+    });
+    await expectPublished(counts, 0);
+    expect(counts.includes(1)).toBe(false);
+
+    act(() => {
+      useHostNotificationsStore.getState().applyCopyDelta({
+        rows: [hostPrompt("new-prompt", 3_000)],
+        patches: [],
+        hiddenIds: [],
+        copyVersion: 1,
+      });
+    });
+    expect(renderedInteger("notifications-attention-count")).toBe(1);
+    await expectPublished(counts, 1);
+  });
+
+  it("drops the icon when a copy-delta patch reads its prompt during an outage", async () => {
+    notificationFeedModeRef.value = "cloud";
+    const counts: number[] = [];
+    await renderPublisher({
+      countSource: "attention",
+      drawer: false,
+      setCount: (count) => {
+        counts.push(count);
+        return Promise.resolve();
+      },
+    });
+    const done = readCloudRow("copy-prompt", 1_000);
+    const prompt: HostNotificationsCloudFeedRow = {
+      ...done,
+      coalesceKey: "approval.requested:copy-prompt",
+      entry: {
+        ...done.entry,
+        kind: "approval.requested",
+        severity: "needs_action",
+        outcome: null,
+        resolvedAt: null,
+        readAt: null,
+        payload: {
+          kind: "approval",
+          epicId: "epic-1",
+          chatId: "chat-1",
+          chatTitle: "Deploy checkout fix",
+          taskTitle: "Checkout notifications",
+          approvalId: "copy-prompt",
+        },
+      },
+    };
+
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [prompt],
+        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+        version: 4,
+      });
+      useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+      applyHostEntries([hostPrompt("stale-prompt", 500)]);
+      useHostNotificationsStore.setState({ copyReport: 4 });
+    });
+    await expectPublished(counts, 1);
+
+    act(() => {
+      useHostNotificationsStore.getState().applyCopyDelta({
+        rows: [],
+        patches: [{ entryId: "copy-prompt", readAt: 5, resolvedAt: 6 }],
+        hiddenIds: [],
+        copyVersion: 4,
+      });
+    });
+    await expectPublished(counts, 0);
+    expectNoBellNumber();
   });
 
   it("publishes 0 when the session signs out", async () => {
