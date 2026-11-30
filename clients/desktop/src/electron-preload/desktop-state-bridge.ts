@@ -1,18 +1,23 @@
 import { ipcRenderer } from "electron";
 import type {
+  DesktopStateAdmission,
   DesktopStateChange,
   DesktopStateClearRequest,
   DesktopStateClearResult,
+  DesktopStateLoadAccountRequest,
+  DesktopStateLoadAccountResult,
   DesktopStateMarkSeenRequest,
   DesktopStateOpenRequest,
   DesktopStateRemoveItemRequest,
   DesktopStateRemoveResult,
+  DesktopStateRetireAccountRequest,
   DesktopStateSaveConfirmedRequest,
   DesktopStateSaveConfirmedResult,
   DesktopStateSetClearTimeRequest,
   DesktopStateSetItemRequest,
   DesktopStateSetPinsRequest,
   DesktopStateSnapshot,
+  DesktopStateWriteAdmission,
   DesktopStateWriteResult,
 } from "../ipc-contracts/desktop-state-types";
 import {
@@ -25,25 +30,31 @@ import { subscribe, type Disposable, type Listener } from "./subscribe";
 export interface DesktopStateBridge {
   open(request: DesktopStateOpenRequest): Promise<DesktopStateSnapshot>;
   setItem(
-    request: DesktopStateSetItemRequest,
+    request: DesktopStateSetItemRequest & DesktopStateWriteAdmission,
   ): Promise<DesktopStateWriteResult>;
   removeItem(
     request: DesktopStateRemoveItemRequest,
   ): Promise<DesktopStateRemoveResult>;
   saveConfirmed(
-    request: DesktopStateSaveConfirmedRequest,
+    request: DesktopStateSaveConfirmedRequest & DesktopStateWriteAdmission,
   ): Promise<DesktopStateSaveConfirmedResult>;
   setPins(
-    request: DesktopStateSetPinsRequest,
+    request: DesktopStateSetPinsRequest & DesktopStateWriteAdmission,
   ): Promise<DesktopStateWriteResult>;
   setClearTime(
-    request: DesktopStateSetClearTimeRequest,
+    request: DesktopStateSetClearTimeRequest & DesktopStateWriteAdmission,
   ): Promise<DesktopStateWriteResult>;
   markSeen(
-    request: DesktopStateMarkSeenRequest,
+    request: DesktopStateMarkSeenRequest & DesktopStateWriteAdmission,
   ): Promise<DesktopStateWriteResult>;
   clear(request: DesktopStateClearRequest): Promise<DesktopStateClearResult>;
+  admission(): Promise<DesktopStateAdmission>;
+  loadAccount(
+    request: DesktopStateLoadAccountRequest,
+  ): Promise<DesktopStateLoadAccountResult>;
+  retireAccount(request: DesktopStateRetireAccountRequest): Promise<void>;
   onChange(handler: Listener<DesktopStateChange>): Disposable;
+  onAdmission(handler: Listener<DesktopStateAdmission>): Disposable;
 }
 
 export function buildDesktopStateBridge(): DesktopStateBridge {
@@ -88,9 +99,28 @@ export function buildDesktopStateBridge(): DesktopStateBridge {
         RunnerHostInvoke.desktopStateClear,
         request,
       ) as Promise<DesktopStateClearResult>,
+    admission: () =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.desktopStateAdmission,
+      ) as Promise<DesktopStateAdmission>,
+    loadAccount: (request) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.desktopStateLoadAccount,
+        request,
+      ) as Promise<DesktopStateLoadAccountResult>,
+    retireAccount: (request) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.desktopStateRetireAccount,
+        request,
+      ) as Promise<void>,
     onChange: (handler) =>
       subscribe<DesktopStateChange>(
         RunnerHostEvent.desktopStateChange,
+        handler,
+      ),
+    onAdmission: (handler) =>
+      subscribe<DesktopStateAdmission>(
+        RunnerHostEvent.desktopStateAdmission,
         handler,
       ),
   };

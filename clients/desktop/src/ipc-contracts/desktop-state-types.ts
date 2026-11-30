@@ -105,6 +105,83 @@ export interface DesktopStateSnapshot {
   readonly retiredKeys: readonly string[];
 }
 
+/**
+ * The account the main process's session holds, under the id it gave that
+ * admission. A new id is given every time what an account write may touch
+ * changes: the session's account changes (to and from no account included),
+ * the account is retired, or a clear is accepted. So an id names one stretch
+ * of one account's records. `accountId` is `null` while the session holds
+ * none.
+ */
+export interface DesktopStateAdmission {
+  readonly admissionId: number;
+  readonly accountId: string | null;
+}
+
+export interface DesktopStateLoadAccountRequest {
+  readonly requestId: string;
+  readonly admissionId: number;
+  readonly accountId: string;
+  /** The account's own buckets, keyed by routed key, as `open()`'s report. */
+  readonly importReport: DesktopStateImportReport;
+  /**
+   * The account's old email-named buckets, read in the same scan and left in
+   * place; `null` when the account has no email to look under.
+   */
+  readonly emailImport: DesktopStateEmailImport | null;
+}
+
+/**
+ * An account's old email-named buckets, keyed by routed key. Each is
+ * decided once per email, for the first account with that email to load: it
+ * fills a key the account has neither a bucket of its own nor a file for,
+ * and is otherwise declined. A bucket of the account's own takes precedence.
+ */
+export interface DesktopStateEmailImport {
+  readonly email: string;
+  readonly values: Readonly<Record<string, string>>;
+}
+
+/**
+ * The answer to `loadAccount`.
+ *
+ * - `loaded`: every account-scoped key's record; the window is now bound to
+ *   the account under `admissionId`. `revision` is the main process's
+ *   revision when it answered: a change no newer is already in `records`.
+ *   `retiredKeys` names the keys whose bucket's move is on disk: only these
+ *   may be deleted from Local Storage.
+ * - `stale`: the admission is no longer current, or names another account;
+ *   `admission` is the current one.
+ */
+export type DesktopStateLoadAccountResult =
+  | {
+      readonly kind: "loaded";
+      readonly requestId: string;
+      readonly admissionId: number;
+      readonly accountId: string;
+      readonly revision: number;
+      readonly records: Readonly<Record<string, DesktopStateRecord>>;
+      readonly retiredKeys: readonly string[];
+      /** The keys whose email-named bucket, under the request's email, is decided on disk. */
+      readonly retiredEmailKeys: readonly string[];
+    }
+  | {
+      readonly kind: "stale";
+      readonly requestId: string;
+      readonly admission: DesktopStateAdmission;
+    };
+
+/**
+ * Sent beside every write a window makes (`setItem`, `saveConfirmed` and the
+ * member operations): the admission an account record's copy was installed
+ * under, or `null` for a device record. The main process refuses an account
+ * write whose admission is not current, so a copy from before a switch, a
+ * retirement or a clear can never write.
+ */
+export interface DesktopStateWriteAdmission {
+  readonly admissionId: number | null;
+}
+
 export interface DesktopStateSetItemRequest {
   readonly requestId: string;
   readonly id: DesktopStateRecordId;
@@ -195,6 +272,18 @@ export interface DesktopStateSaveConfirmedResult {
 export interface DesktopStateClearResult {
   readonly requestId: string;
   readonly revision: number;
+  /** The admission current once the clear was accepted: the account's records start again under it. */
+  readonly admission: DesktopStateAdmission;
+}
+
+/**
+ * This window retired `accountId`: an explicit sign-out or a dead credential,
+ * never a failed attempt. The main process deletes the account's records and
+ * ends its admission if it is current.
+ */
+export interface DesktopStateRetireAccountRequest {
+  readonly requestId: string;
+  readonly accountId: string;
 }
 
 /**

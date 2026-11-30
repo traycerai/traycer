@@ -10,6 +10,10 @@ import {
   type SetupGuideShell,
 } from "@/stores/onboarding/setup-guides";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  migrateOnRead,
+  type PersistMigration,
+} from "@/lib/persist/migrate-on-read";
 
 const setupProgressSchema = z.object({
   agents: z.number().int().min(-1).max(setupGuideLength("agents")).catch(-1),
@@ -158,8 +162,8 @@ function readOnboardingPersistedState(
  * existed: they have been using the app already, so three untouched cards and
  * a reminder toast are a nag about work they are not waiting on. Only an
  * untouched checklist is settled - someone part-way through a guide keeps
- * their progress and is still offered the rest of it. `migrate` runs on the
- * version bump alone, which is exactly the once this should happen.
+ * their progress and is still offered the rest of it. `migrate` translates
+ * only a record written before the bump.
  */
 function migrateOnboardingPersistedState(
   persistedState: unknown,
@@ -176,6 +180,11 @@ function migrateOnboardingPersistedState(
     setupReminderDismissed: true,
   };
 }
+
+const ONBOARDING_MIGRATION = {
+  version: ONBOARDING_PERSIST_VERSION,
+  migrate: (persisted: unknown) => migrateOnboardingPersistedState(persisted),
+} satisfies PersistMigration;
 
 export const useOnboardingStore = create<OnboardingState>()(
   persist(
@@ -223,10 +232,10 @@ export const useOnboardingStore = create<OnboardingState>()(
     }),
     {
       ...basePersistOptions(ONBOARDING_PERSIST_KEY),
-      version: ONBOARDING_PERSIST_VERSION,
-      storage: createJSONStorage(() => preferenceStorage),
-      migrate: (persistedState) =>
-        migrateOnboardingPersistedState(persistedState),
+      ...ONBOARDING_MIGRATION,
+      storage: createJSONStorage(() =>
+        migrateOnRead(preferenceStorage, ONBOARDING_MIGRATION),
+      ),
       merge: (persistedState, currentState) => ({
         ...currentState,
         ...readOnboardingPersistedState(persistedState),

@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
+import {
+  ACCOUNT_PREFERENCE_KEYS,
+  DEVICE_PREFERENCE_KEYS,
+} from "@/lib/persist/routed-preference-keys";
 import type { ThemeDefinition } from "@/lib/themes/theme-definition";
 import type {
   DesktopPreferenceBridge,
@@ -600,8 +603,37 @@ class ServiceBridge implements DesktopPreferenceBridge {
     };
   };
 
-  clear: DesktopPreferenceBridge["clear"] = (request) =>
-    this.service.clear({ requestId: request.requestId });
+  clear: DesktopPreferenceBridge["clear"] = async (request) => ({
+    ...(await this.service.clear({ requestId: request.requestId })),
+    admission: { admissionId: 2, accountId: null },
+  });
+
+  setPins: DesktopPreferenceBridge["setPins"] = async (request) => {
+    const result = await this.service.setPins({
+      requestId: request.requestId,
+      id: { key: request.id.key, accountId: request.id.accountId },
+      version: request.version,
+      changes: request.changes,
+    });
+    return {
+      requestId: result.requestId,
+      record: toPreferenceRecord(result.record),
+    };
+  };
+
+  // These windows stay signed out: no account is ever admitted.
+  admission: DesktopPreferenceBridge["admission"] = () =>
+    Promise.resolve({ admissionId: 1, accountId: null });
+
+  loadAccount: DesktopPreferenceBridge["loadAccount"] = () =>
+    Promise.reject(new Error("no account is admitted in this test"));
+
+  retireAccount: DesktopPreferenceBridge["retireAccount"] = () =>
+    Promise.resolve();
+
+  onAdmission: DesktopPreferenceBridge["onAdmission"] = () => ({
+    dispose: () => undefined,
+  });
 
   onChange: DesktopPreferenceBridge["onChange"] = (handler) => {
     const unsubscribe = this.service.onChange((change) => {
@@ -1572,10 +1604,13 @@ describe("desktop preference import", () => {
     expect(recordState(written)).toBeNull();
   });
 
-  it("lists the same device keys as the renderer", () => {
-    expect([...DESKTOP_STATE_ROUTES.map((route) => route.key)].sort()).toEqual(
-      [...DEVICE_PREFERENCE_KEYS].sort(),
-    );
+  it("lists the same device and account keys as the renderer", () => {
+    const keysOf = (scope: "device" | "account"): string[] =>
+      DESKTOP_STATE_ROUTES.filter((route) => route.scope === scope)
+        .map((route) => route.key)
+        .sort();
+    expect(keysOf("device")).toEqual([...DEVICE_PREFERENCE_KEYS].sort());
+    expect(keysOf("account")).toEqual([...ACCOUNT_PREFERENCE_KEYS].sort());
   });
 
   it("an empty scan's onboarding default stays unmarked, and the next launch imports the user's value over it", async () => {

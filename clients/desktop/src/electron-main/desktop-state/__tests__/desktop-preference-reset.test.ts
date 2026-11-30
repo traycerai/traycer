@@ -484,8 +484,37 @@ class ServiceBridge implements DesktopPreferenceBridge {
     };
   };
 
-  clear: DesktopPreferenceBridge["clear"] = (request) =>
-    this.service.clear({ requestId: request.requestId });
+  clear: DesktopPreferenceBridge["clear"] = async (request) => ({
+    ...(await this.service.clear({ requestId: request.requestId })),
+    admission: { admissionId: 2, accountId: null },
+  });
+
+  setPins: DesktopPreferenceBridge["setPins"] = async (request) => {
+    const result = await this.service.setPins({
+      requestId: request.requestId,
+      id: { key: request.id.key, accountId: request.id.accountId },
+      version: request.version,
+      changes: request.changes,
+    });
+    return {
+      requestId: result.requestId,
+      record: toPreferenceRecord(result.record),
+    };
+  };
+
+  // These windows stay signed out: no account is ever admitted.
+  admission: DesktopPreferenceBridge["admission"] = () =>
+    Promise.resolve({ admissionId: 1, accountId: null });
+
+  loadAccount: DesktopPreferenceBridge["loadAccount"] = () =>
+    Promise.reject(new Error("no account is admitted in this test"));
+
+  retireAccount: DesktopPreferenceBridge["retireAccount"] = () =>
+    Promise.resolve();
+
+  onAdmission: DesktopPreferenceBridge["onAdmission"] = () => ({
+    dispose: () => undefined,
+  });
 
   onChange: DesktopPreferenceBridge["onChange"] = (handler) => {
     const unsubscribe = this.service.onChange((change) => {

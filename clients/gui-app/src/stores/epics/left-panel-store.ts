@@ -34,6 +34,10 @@ import {
   type SortMode,
 } from "@/lib/epic-sort";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  migrateOnRead,
+  type PersistMigration,
+} from "@/lib/persist/migrate-on-read";
 
 // The two panels that own a root-create affordance and a reparent drop target
 // (the chat/agent tree and the artifact tree). Kept as a runtime tuple so DnD
@@ -594,6 +598,11 @@ function getPanelRootPending<T>(
   return currentPanels[panelId] ?? null;
 }
 
+const LEFT_PANEL_MIGRATION = {
+  version: 3,
+  migrate: (persisted: unknown) => migrateLeftPanelPersistedState(persisted),
+} satisfies PersistMigration;
+
 export const useLeftPanelStore = create<LeftPanelStore>()(
   persist(
     (set, get) => ({
@@ -1138,8 +1147,10 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
     }),
     {
       ...basePersistOptions(PERSIST_KEY),
-      version: 3,
-      storage: createJSONStorage(() => preferenceStorage),
+      ...LEFT_PANEL_MIGRATION,
+      storage: createJSONStorage(() =>
+        migrateOnRead(preferenceStorage, LEFT_PANEL_MIGRATION),
+      ),
       partialize: (state) => ({
         activePanelIdByTabId: getPersistedActivePanelIds(
           state.activePanelIdByTabId,
@@ -1174,7 +1185,6 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
           isSortModeActive,
         ),
       }),
-      migrate: (persisted) => migrateLeftPanelPersistedState(persisted),
       merge: mergeLeftPanelPersistedState,
     },
   ),

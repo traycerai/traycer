@@ -41,13 +41,9 @@ import { HostTrustAlertBridge } from "@/providers/host-trust-alert-bridge";
 import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
 import { CommandPaletteProvider } from "@/providers/command-palette-provider";
 import { HostCredentialProvisionProvider } from "@/providers/host-credential-provision-provider";
-import { ComposerRunSettingsPersistLifecycleBridge } from "@/providers/composer-run-settings-persist-lifecycle-bridge";
 import { SettingsSaveCoordinatorProvider } from "@/providers/settings-save-coordinator-provider";
-import { SurfaceHostSelectionPersistLifecycleBridge } from "@/providers/surface-host-selection-persist-lifecycle-bridge";
 import { BotDraftsPersistLifecycleBridge } from "@/providers/bot-drafts-persist-lifecycle-bridge";
-import { GithubMentionFiltersPersistLifecycleBridge } from "@/providers/github-mention-filters-persist-lifecycle-bridge";
-import { ComposerHarnessMemoryPersistLifecycleBridge } from "@/providers/composer-harness-memory-persist-lifecycle-bridge";
-import { WorktreeIntentMemoryPersistLifecycleBridge } from "@/providers/worktree-intent-memory-persist-lifecycle-bridge";
+import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
 import { WorktreeIntentStagingPersistLifecycleBridge } from "@/providers/worktree-intent-staging-persist-lifecycle-bridge";
 import { EpicCanvasPersistLifecycleBridge } from "@/providers/epic-canvas-persist-lifecycle-bridge";
 import { ViewReplicaLifecycleMount } from "@/providers/view-replica-lifecycle-mount";
@@ -300,63 +296,55 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
           <HostCredentialProvisionProvider>
             <EpicSessionLifecycleBridge>
               <SettingsSaveCoordinatorProvider>
-                <ComposerRunSettingsPersistLifecycleBridge>
-                  <SurfaceHostSelectionPersistLifecycleBridge>
-                    <BotDraftsPersistLifecycleBridge>
-                      <GithubMentionFiltersPersistLifecycleBridge>
-                        <ComposerHarnessMemoryPersistLifecycleBridge>
-                          <WorktreeIntentMemoryPersistLifecycleBridge>
-                            <WorktreeIntentStagingPersistLifecycleBridge>
-                              <EpicCanvasPersistLifecycleBridge>
-                                <LandingTerminalPersistLifecycleBridge>
-                                  <LandingTerminalTombstoneRecoveryBridge />
-                                  <EpicSessionControllerBridge />
-                                  <EpicTabExistenceReconciler />
-                                  <PoolSessionMount />
-                                  <PendingSandboxSendsDriver />
-                                  <ViewReplicaLifecycleMount />
-                                  <HistoryLocalContributionMount />
-                                  <HostStreamProvider>
-                                    <HostScopeReady scope="default-host">
-                                      <WorktreeChangedStreamMount />
-                                      <ProvidersChangedStreamMount />
-                                      <ChatRecordsStreamMount />
-                                      <LandingDraftMirrorMount />
-                                    </HostScopeReady>
-                                    {/* Outside the default-host gate: a read stranded on
+                <BotDraftsPersistLifecycleBridge>
+                  <WorktreeIntentStagingPersistLifecycleBridge>
+                    <EpicCanvasPersistLifecycleBridge>
+                      <LandingTerminalPersistLifecycleBridge>
+                        <LandingTerminalTombstoneRecoveryBridge />
+                        <EpicSessionControllerBridge />
+                        <EpicTabExistenceReconciler />
+                        <PoolSessionMount />
+                        <PendingSandboxSendsDriver />
+                        <ViewReplicaLifecycleMount />
+                        <HistoryLocalContributionMount />
+                        <HostStreamProvider>
+                          <HostScopeReady scope="default-host">
+                            <WorktreeChangedStreamMount />
+                            <ProvidersChangedStreamMount />
+                            <ChatRecordsStreamMount />
+                            <LandingDraftMirrorMount />
+                          </HostScopeReady>
+                          {/* Outside the default-host gate: a read stranded on
                                   any host, a remote one included, rings that host's
                                   own doorbell. */}
-                                    <CloudRecoveryDoorbellMount />
-                                    {/* Above the shell split on purpose: the onboarding tour
+                          <CloudRecoveryDoorbellMount />
+                          {/* Above the shell split on purpose: the onboarding tour
                                   renders through `StandaloneShell`, not `AppShell`, so a
                                   mount inside the app shell left the tour's Import button
                                   with no run handle to call. This is the lowest node both
                                   shells share that still has the host stream. */}
-                                    <SessionImportRunController />
-                                    <EnvironmentArmScopeMount />
-                                    <AppLocalNotificationsPersistLifecycleBridge>
-                                      <ReadingPositionPersistLifecycleBridge>
-                                        <NotificationsSessionProvider
-                                          navigate={props.router.navigate}
-                                        >
-                                          <ChatServingWitnessProvider>
-                                            <TraycerAppRuntimeSurface
-                                              router={props.router}
-                                            />
-                                          </ChatServingWitnessProvider>
-                                        </NotificationsSessionProvider>
-                                      </ReadingPositionPersistLifecycleBridge>
-                                    </AppLocalNotificationsPersistLifecycleBridge>
-                                  </HostStreamProvider>
-                                </LandingTerminalPersistLifecycleBridge>
-                              </EpicCanvasPersistLifecycleBridge>
-                            </WorktreeIntentStagingPersistLifecycleBridge>
-                          </WorktreeIntentMemoryPersistLifecycleBridge>
-                        </ComposerHarnessMemoryPersistLifecycleBridge>
-                      </GithubMentionFiltersPersistLifecycleBridge>
-                    </BotDraftsPersistLifecycleBridge>
-                  </SurfaceHostSelectionPersistLifecycleBridge>
-                </ComposerRunSettingsPersistLifecycleBridge>
+                          <SessionImportRunController />
+                          <EnvironmentArmScopeMount />
+                          <AppLocalNotificationsPersistLifecycleBridge>
+                            <ReadingPositionPersistLifecycleBridge>
+                              <AccountPreferencesGate>
+                                <NotificationsSessionProvider
+                                  navigate={props.router.navigate}
+                                >
+                                  <ChatServingWitnessProvider>
+                                    <TraycerAppRuntimeSurface
+                                      router={props.router}
+                                    />
+                                  </ChatServingWitnessProvider>
+                                </NotificationsSessionProvider>
+                              </AccountPreferencesGate>
+                            </ReadingPositionPersistLifecycleBridge>
+                          </AppLocalNotificationsPersistLifecycleBridge>
+                        </HostStreamProvider>
+                      </LandingTerminalPersistLifecycleBridge>
+                    </EpicCanvasPersistLifecycleBridge>
+                  </WorktreeIntentStagingPersistLifecycleBridge>
+                </BotDraftsPersistLifecycleBridge>
               </SettingsSaveCoordinatorProvider>
             </EpicSessionLifecycleBridge>
           </HostCredentialProvisionProvider>

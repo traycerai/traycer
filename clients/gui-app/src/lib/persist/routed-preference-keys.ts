@@ -17,8 +17,9 @@ export type RoutedPreferenceMembers =
 export interface RoutedPreferenceKey {
   readonly key: string;
   /**
-   * `account` keys are bucketed per account (the key here is the bucket's
-   * prefix) and are not routed yet: their stores keep Local Storage.
+   * `account` keys are bucketed per account: the key here is the prefix of
+   * the store's per-account name (`<key>:<account>`), and each account's
+   * records load only once the window is admitted for that account.
    */
   readonly scope: "device" | "account";
   readonly members: RoutedPreferenceMembers;
@@ -190,3 +191,21 @@ export const DEVICE_PREFERENCE_KEYS: readonly string[] =
   ROUTED_PREFERENCE_KEYS.filter((entry) => entry.scope === "device").map(
     (entry) => entry.key,
   );
+
+/** The account-scoped routed keys, each a per-account name's prefix. */
+export const ACCOUNT_PREFERENCE_KEYS: readonly string[] =
+  ROUTED_PREFERENCE_KEYS.filter((entry) => entry.scope === "account").map(
+    (entry) => entry.key,
+  );
+
+/**
+ * The account-scoped keys whose bucket was named by the account's email
+ * before it was named by the account id. The main process adopts that bucket
+ * once, for the first account with the email to load its records.
+ */
+export const EMAIL_BUCKETED_ACCOUNT_KEYS: readonly string[] = [
+  "traycer-gui-app:composer-run-settings",
+  "traycer-gui-app:composer-harness-memory",
+  "traycer-gui-app:worktree-intent-memory",
+  "traycer-gui-app:github-mention-filters",
+];

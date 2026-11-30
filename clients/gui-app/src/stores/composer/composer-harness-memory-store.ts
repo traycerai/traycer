@@ -1,5 +1,10 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { accountPreferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  migrateOnRead,
+  type PersistMigration,
+} from "@/lib/persist/migrate-on-read";
 import type { GuiHarnessId } from "@traycer/protocol/host";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { cappedByUpdatedAt } from "@/lib/bounded-record";
@@ -370,6 +375,12 @@ export function migrateComposerHarnessMemoryPersistedStateV3(
   };
 }
 
+const HARNESS_MEMORY_MIGRATION = {
+  version: 3,
+  migrate: (persisted: unknown) =>
+    migrateComposerHarnessMemoryPersistedStateV3(persisted),
+} satisfies PersistMigration;
+
 export const useComposerHarnessMemoryStore =
   create<ComposerHarnessMemoryStore>()(
     persist(
@@ -537,14 +548,14 @@ export const useComposerHarnessMemoryStore =
       }),
       {
         ...basePersistOptions(composerHarnessMemoryKey(null)),
-        version: 3,
-        storage: createJSONStorage(() => window.localStorage),
+        ...HARNESS_MEMORY_MIGRATION,
+        storage: createJSONStorage(() =>
+          migrateOnRead(accountPreferenceStorage, HARNESS_MEMORY_MIGRATION),
+        ),
         partialize: (state) => ({
           byHost: state.byHost,
           legacy: state.legacy,
         }),
-        migrate: (persisted) =>
-          migrateComposerHarnessMemoryPersistedStateV3(persisted),
       },
     ),
   );

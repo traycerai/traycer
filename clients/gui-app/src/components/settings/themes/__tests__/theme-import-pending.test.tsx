@@ -107,6 +107,23 @@ class HeldBridge implements DesktopPreferenceBridge {
       new Error(`this bridge serves no clear: ${request.requestId}`),
     );
 
+  setPins: DesktopPreferenceBridge["setPins"] = (request) =>
+    Promise.resolve(answered(request.requestId, null, 1));
+
+  // This window stays signed out: no account is ever admitted.
+  admission: DesktopPreferenceBridge["admission"] = () =>
+    Promise.resolve({ admissionId: 1, accountId: null });
+
+  loadAccount: DesktopPreferenceBridge["loadAccount"] = () =>
+    Promise.reject(new Error("no account is admitted in this test"));
+
+  retireAccount: DesktopPreferenceBridge["retireAccount"] = () =>
+    Promise.resolve();
+
+  onAdmission: DesktopPreferenceBridge["onAdmission"] = () => ({
+    dispose: () => undefined,
+  });
+
   onChange: DesktopPreferenceBridge["onChange"] = () => ({
     dispose: () => undefined,
   });

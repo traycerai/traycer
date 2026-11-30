@@ -56,8 +56,14 @@ function preferenceBridge(
     saveConfirmed: () => unusedBridgeCall("saveConfirmed"),
     setClearTime: () => unusedBridgeCall("setClearTime"),
     markSeen: () => unusedBridgeCall("markSeen"),
+    setPins: () => unusedBridgeCall("setPins"),
     clear,
+    // This window stays signed out: no account is ever admitted.
+    admission: () => Promise.resolve({ admissionId: 1, accountId: null }),
+    loadAccount: () => unusedBridgeCall("loadAccount"),
+    retireAccount: () => unusedBridgeCall("retireAccount"),
     onChange: () => ({ dispose: () => undefined }),
+    onAdmission: () => ({ dispose: () => undefined }),
   };
 }
 
@@ -296,7 +302,11 @@ describe("clear local app state toast", () => {
     try {
       await openDesktopPreferences(
         preferenceBridge((request) =>
-          Promise.resolve({ requestId: request.requestId, revision: 1 }),
+          Promise.resolve({
+            requestId: request.requestId,
+            revision: 1,
+            admission: { admissionId: 2, accountId: null },
+          }),
         ),
       );
       renderClearPanel();

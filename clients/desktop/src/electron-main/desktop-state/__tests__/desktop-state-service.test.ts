@@ -412,6 +412,29 @@ function pinRecord(hostId: string): DesktopStateRecordValue {
   };
 }
 
+async function shownPins(
+  service: DesktopStateService,
+  requestId: string,
+  accountId: string,
+): Promise<DesktopStateRecordValue | null> {
+  const loaded = await service.loadAccount({
+    requestId,
+    accountId,
+    importReport: { kind: "complete", values: {} },
+    emailImport: null,
+    admit: () => true,
+    stillAdmitted: () => true,
+  });
+  if (loaded === null) throw new Error("loadAccount refused an admitted load");
+  const record = Object.hasOwn(loaded.records, PINS_KEY)
+    ? loaded.records[PINS_KEY]
+    : undefined;
+  if (record === undefined) {
+    throw new Error("loadAccount left the pins out of the records");
+  }
+  return record.value;
+}
+
 function errno(code: string): NodeJS.ErrnoException {
   const error: NodeJS.ErrnoException = new Error(code);
   error.code = code;
@@ -1772,6 +1795,82 @@ describe("DesktopStateService", () => {
     expect(broadcastRevision).toBeGreaterThan(snapshot.revision);
   });
 
+  it("keeps a device key in Local Storage across a mid-launch ledger recovery", async () => {
+    const dir = requireDirectory();
+    await writeStore(dir, "import", 1, [LAYOUT_KEY]);
+    const control = new FsControl();
+    let failLedgerRead = true;
+    control.readFileError = (path) =>
+      failLedgerRead && basename(path) === "import.json" ? errno("EIO") : null;
+    const { service } = start(dir, control);
+    await service.load();
+
+    const w1 = await service.open({
+      requestId: "w1-before-ledger-recovery",
+      importReport: { kind: "failed" },
+    });
+    expect(w1.localStorageKeys).toContain(LAYOUT_KEY);
+
+    let accepted = false;
+    await service.retireAccount({
+      requestId: "retire-account-during-ledger-error",
+      accountId: "account-a",
+      accepted: () => {
+        accepted = true;
+      },
+    });
+    expect(accepted).toBe(true);
+    failLedgerRead = false;
+    await service.flush();
+
+    const w2 = await service.open({
+      requestId: "w2-after-ledger-recovery",
+      importReport: { kind: "failed" },
+    });
+    expect(w2.localStorageKeys).toContain(LAYOUT_KEY);
+    expect(Object.hasOwn(w2.records, LAYOUT_KEY)).toBe(false);
+    expect(w2.retiredKeys).not.toContain(LAYOUT_KEY);
+    await expect(
+      service.setItem({
+        requestId: "w1-edit-after-w2-open",
+        id: layoutId,
+        value: themeRecord("still-local-storage"),
+      }),
+    ).rejects.toThrow(/still served from Local Storage/);
+  });
+
+  it("drains blocked account retirements when clear recovers the ledger", async () => {
+    const dir = requireDirectory();
+    await writeStore(dir, "import", 1, []);
+    const control = new FsControl();
+    let failLedgerRead = true;
+    control.readFileError = (path) =>
+      failLedgerRead && basename(path) === "import.json" ? errno("EIO") : null;
+    const { service } = start(dir, control);
+    await service.load();
+
+    let accepted = false;
+    const accountId = "account-a";
+    await service.retireAccount({
+      requestId: "retire-account-before-clear-recovery",
+      accountId,
+      accepted: () => {
+        accepted = true;
+      },
+    });
+    expect(accepted).toBe(true);
+
+    failLedgerRead = false;
+    await service.clear({ requestId: "clear-recovers-pending-retirement" });
+    expect(service.unsavedStores()).toEqual([]);
+    expect(await retiredKeys(dir)).toContain(
+      `${PINS_KEY}@${accountHash(accountId)}`,
+    );
+    const ledgerBytes = await readFile(join(dir, "import.json"), "utf8");
+    await service.flush();
+    expect(await readFile(join(dir, "import.json"), "utf8")).toBe(ledgerBytes);
+  });
+
   it("removeItem and clear reject when the import ledger is blocked, and removeItem rejects when the folder sync fails after unlink", async () => {
     const dir = requireDirectory();
     const stored = themeRecord("kept-blocked");
@@ -2938,6 +3037,48 @@ describe("DesktopStateService", () => {
     expect(await directoryHasText(dir, asideBody)).toBe(false);
   });
 
+  it("an edit of an undiscovered account bucket stays in memory through a clear and is absent after a reopen", async () => {
+    const dir = requireDirectory();
+    const accountId = "acct-memory";
+    const control = new FsControl();
+    let listings = 0;
+    control.readdirError = () => {
+      listings += 1;
+      if (listings === 1) return errno("EIO");
+      return null;
+    };
+    const { clock, fs, service } = start(dir, control);
+    await service.load();
+    const id: DesktopStateRecordId = { key: PINS_KEY, accountId };
+    await service.setPins({
+      requestId: "pins-before-clear",
+      id,
+      version: 3,
+      changes: [{ surfaceKey: "composer", hostId: "host-before-clear" }],
+    });
+    await service.clear({ requestId: "clear-undiscovered" });
+    const edited = await service.setPins({
+      requestId: "pins-after-clear",
+      id,
+      version: 3,
+      changes: [{ surfaceKey: "composer", hostId: "host-after-clear" }],
+    });
+    expect(edited.record.value).toEqual(pinRecord("host-after-clear"));
+    expect(await shownPins(service, "memory-after-clear", accountId)).toEqual(
+      pinRecord("host-after-clear"),
+    );
+
+    await service.flush();
+    await advanceSettled(clock, fs, 100);
+
+    const restarted = start(dir, new FsControl());
+    await restarted.service.load();
+    expect(
+      await shownPins(restarted.service, "reopen-undiscovered", accountId),
+    ).toBeNull();
+    expect(await directoryHasText(dir, "host-after-clear")).toBe(false);
+  });
+
   it("isDrained is true when idle, false while a write is held, and true again after it lands", async () => {
     const dir = requireDirectory();
     const stored = themeRecord("drained-later");
@@ -3051,7 +3192,7 @@ describe("DesktopStateService", () => {
     expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(next);
   });
 
-  it("sets an unreadable account file aside and retires its bucket, and an account write carries no import mark", async () => {
+  it("sets an unreadable account file aside and retires its bucket, and an account write after a clear carries the import mark", async () => {
     const dir = requireDirectory();
     const accountId = "acct-quarantine";
     const hash = accountHash(accountId);
@@ -3075,8 +3216,10 @@ describe("DesktopStateService", () => {
     });
     await service.flush();
     const written = await readFile(join(dir, `${stem}.json`), "utf8");
-    expect(written).not.toContain('"imported"');
-    expect(await fileImported(join(dir, `${stem}.json`))).toBe(false);
+    // The clear retired every account's bucket, so nothing is imported over
+    // the record: the write carries the mark, as a device write does.
+    expect(written).toContain('"imported"');
+    expect(await fileImported(join(dir, `${stem}.json`))).toBe(true);
     expect((await readEnvelope(join(dir, `${stem}.json`))).body).toEqual(
       pinRecord("host-after-clear"),
     );

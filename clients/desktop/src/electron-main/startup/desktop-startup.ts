@@ -155,7 +155,7 @@ import {
 } from "../desktop-state/desktop-state-service";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state/desktop-state-routes";
 import { QUIT_STATE_FLUSH_TIMEOUT_MS, QuitGate } from "./quit-gate";
-import { UNBOUND_DESKTOP_STATE_ACCOUNTS } from "../ipc/desktop-state-ipc";
+import { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
 import {
   createWindowZoomController,
   loadInitialZoomPercentSync,
@@ -1048,10 +1048,11 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     quitState: shellQuitState,
   });
   bridge.install();
-  bridge.installDesktopState(
-    desktopStateService,
-    UNBOUND_DESKTOP_STATE_ACCOUNTS,
-  );
+  const desktopStateAdmissions = new DesktopStateAdmissions(authSession);
+  bridge.disposeFns.push(() => {
+    desktopStateAdmissions.dispose();
+  });
+  bridge.installDesktopState(desktopStateService, desktopStateAdmissions);
   // Before any window loads: the preload reads `localHostCapability`
   // synchronously at load.
   bridge.installHostLifecycle(hostLifecycle, localHostCapability);

@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { putConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type {
@@ -45,6 +47,12 @@ import {
   AUTH_ERROR_STORE_UNAVAILABLE,
 } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { ACCOUNT_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
+import {
+  DesktopStateTestMain,
+  freshAccountRecords,
+  seedAllAccountRoutes,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
 
 type FetchHandler = (
   input: unknown,
@@ -89,6 +97,8 @@ function collapseConsecutiveCalls(calls: readonly string[]): string[] {
 }
 
 const trackedServices: AuthService[] = [];
+const trackedDesktopMains: DesktopStateTestMain[] = [];
+const trackedProjectionDisposers: Array<() => void> = [];
 
 function makeService(): { service: AuthService; host: MockRunnerHost } {
   const host = new MockRunnerHost({
@@ -526,6 +536,97 @@ async function startWithRetriesElapsed(service: AuthService): Promise<void> {
   await start;
 }
 
+async function mountAccountPreferencesGate(
+  service: AuthService,
+  main: DesktopStateTestMain,
+): Promise<{
+  readonly preferences: typeof import("@/lib/persist/preference-storage");
+  readonly stopProjection: () => void;
+}> {
+  const preferences = await import("@/lib/persist/preference-storage");
+  await preferences.openDesktopPreferences(main.bridge);
+  const { AccountPreferencesGate } =
+    await import("@/providers/account-preferences-gate");
+  const projection = service.onSessionSnapshotChange((snapshot) => {
+    if (
+      (snapshot.status === "signed-in" || snapshot.status === "unverified") &&
+      snapshot.profile !== null
+    ) {
+      main.setSignedIn(snapshot.profile.userId, snapshot.profile.email);
+    } else if (snapshot.status === "signing-in") {
+      main.setSigningIn();
+    } else {
+      main.setSignedOut();
+    }
+  });
+  render(
+    createElement(AccountPreferencesGate, {
+      children: "account-preference-app",
+    }),
+  );
+  const stopProjection = (): void => projection.dispose();
+  trackedProjectionDisposers.push(stopProjection);
+  return { preferences, stopProjection };
+}
+
+async function waitForInstalledAccount(
+  preferences: typeof import("@/lib/persist/preference-storage"),
+  accountId: string,
+): Promise<void> {
+  if (preferences.installedAccountPreferences() === accountId) return;
+  await new Promise<void>((resolve) => {
+    const stop = preferences.subscribeAccountPreferences(() => {
+      if (preferences.installedAccountPreferences() !== accountId) return;
+      stop();
+      resolve();
+    });
+  });
+}
+
+async function expectFreshAccountAbsent(
+  main: DesktopStateTestMain,
+  accountId: string,
+): Promise<void> {
+  const reopened = await freshAccountRecords(main, accountId);
+  if (reopened === null)
+    throw new Error("fresh service refused the account load");
+  for (const key of ACCOUNT_PREFERENCE_KEYS) {
+    expect(reopened.records[key]?.value ?? null).toBeNull();
+  }
+}
+
+function expectStoreDataInitial(store: {
+  getState(): object;
+  getInitialState(): object;
+}): void {
+  const data = (state: object): string | undefined =>
+    JSON.stringify(state, (_key, value: unknown) =>
+      typeof value === "function" ? undefined : value,
+    );
+  expect(data(store.getState())).toBe(data(store.getInitialState()));
+}
+
+async function expectAccountStoresDefault(): Promise<void> {
+  const [
+    runSettings,
+    harnessMemory,
+    worktreeIntent,
+    surfaceSelection,
+    mentionFilters,
+  ] = await Promise.all([
+    import("@/stores/composer/composer-run-settings-store"),
+    import("@/stores/composer/composer-harness-memory-store"),
+    import("@/stores/worktree/worktree-intent-memory-store"),
+    import("@/stores/host/surface-host-selection-store"),
+    import("@/stores/composer/github-mention-filter-store"),
+  ]);
+  expectStoreDataInitial(runSettings.useComposerRunSettingsStore);
+  expectStoreDataInitial(harnessMemory.useComposerHarnessMemoryStore);
+  expectStoreDataInitial(worktreeIntent.useWorktreeIntentMemoryStore);
+  expectStoreDataInitial(surfaceSelection.useSurfaceHostSelectionStore);
+  expectStoreDataInitial(mentionFilters.useGithubMentionFilterStore);
+}
+
 describe("AuthService", () => {
   let restoreFetch: () => void = () => undefined;
 
@@ -540,7 +641,11 @@ describe("AuthService", () => {
     restoreFetch = installFetch(() => okWithProfile());
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    cleanup();
+    for (const stopProjection of trackedProjectionDisposers.splice(0)) {
+      stopProjection();
+    }
     while (trackedServices.length > 0) {
       const service = trackedServices.pop();
       if (service !== undefined) {
@@ -552,6 +657,109 @@ describe("AuthService", () => {
     useAuthStore.getState().setCloudVerdictLoss("unreachable");
     vi.useRealTimers();
     restoreFetch();
+    for (const main of trackedDesktopMains.splice(0)) await main.close();
+  });
+
+  it("distinguishes direct A to B projection from retirement after a tombstoned rotate", async () => {
+    const { service, host } = makeService();
+    const main = await DesktopStateTestMain.create();
+    trackedDesktopMains.push(main);
+    await seedAllAccountRoutes(main, "user-1", "saved-a");
+    await seedAllAccountRoutes(main, "user-2", "saved-b");
+    await service.start();
+    const mounted = await mountAccountPreferencesGate(service, main);
+    await deviceSignIn(service, host, "account-a-token");
+    await waitForInstalledAccount(mounted.preferences, "user-1");
+
+    service.applyExternalSession(
+      externalSessionForUser("user-2", "account-b-token"),
+    );
+    await waitForInstalledAccount(mounted.preferences, "user-2");
+    expect(mounted.preferences.installedAccountPreferences()).toBe("user-2");
+    expect(main.bridge.retireCalls).toEqual([]);
+    const directSwitchA = await freshAccountRecords(main, "user-1");
+    expect(
+      directSwitchA?.records["traycer-gui-app:composer-run-settings"]?.value,
+    ).toEqual({ version: 1, state: {} });
+
+    service.applyExternalSession(
+      externalSessionForUser("user-1", "account-a-token"),
+    );
+    await waitForInstalledAccount(mounted.preferences, "user-1");
+    host.tokenStore.rotate = (): Promise<TokenRotateResult> =>
+      Promise.resolve({
+        outcome: "tombstoned",
+        pair: null,
+        rejection: null,
+        diskPressure: null,
+      });
+    restoreFetch();
+    restoreFetch = installFetch((input) => {
+      const url = typeof input === "string" ? input : String(input);
+      return url === NEGOTIATED_VALIDATION_URL ? status(401) : status(500);
+    });
+
+    await service.revalidateCurrentContext();
+    await main.flush();
+
+    expect(useAuthStore.getState().status).toBe("signed-out");
+    expect(screen.getByText("account-preference-app")).toBeTruthy();
+    expect(mounted.preferences.installedAccountPreferences()).toBeNull();
+    await expectAccountStoresDefault();
+    expect(main.bridge.retireCalls).toEqual(["user-1"]);
+    await expectFreshAccountAbsent(main, "user-1");
+    const bAfterTombstone = await freshAccountRecords(main, "user-2");
+    for (const key of ACCOUNT_PREFERENCE_KEYS) {
+      expect(bAfterTombstone?.records[key]?.value).not.toBeNull();
+    }
+    mounted.stopProjection();
+  });
+
+  it("retires A after a user-mismatch rotate while preserving B's records", async () => {
+    const { service, host } = makeService();
+    const main = await DesktopStateTestMain.create();
+    trackedDesktopMains.push(main);
+    await seedAllAccountRoutes(main, "user-1", "saved-a");
+    await seedAllAccountRoutes(main, "user-2", "saved-b");
+    await service.start();
+    const mounted = await mountAccountPreferencesGate(service, main);
+    await deviceSignIn(service, host, "account-a-token");
+    await waitForInstalledAccount(mounted.preferences, "user-1");
+    host.tokenStore.rotate = (): Promise<TokenRotateResult> =>
+      Promise.resolve({
+        outcome: "user-mismatch",
+        pair: {
+          token: "account-b-token",
+          refreshToken: "account-b-refresh",
+          savedAt: "2026-11-30T00:00:00.000Z",
+          user: {
+            id: "user-2",
+            email: "user-2@example.com",
+            name: "user-2 display",
+          },
+        },
+        rejection: null,
+        diskPressure: null,
+      });
+    restoreFetch();
+    restoreFetch = installFetch((input) => {
+      const url = typeof input === "string" ? input : String(input);
+      return url === NEGOTIATED_VALIDATION_URL ? status(401) : status(500);
+    });
+
+    await service.revalidateCurrentContext();
+    await main.flush();
+
+    expect(useAuthStore.getState().status).toBe("signed-out");
+    expect(mounted.preferences.installedAccountPreferences()).toBeNull();
+    await expectAccountStoresDefault();
+    expect(main.bridge.retireCalls).toEqual(["user-1"]);
+    await expectFreshAccountAbsent(main, "user-1");
+    const bAfterMismatch = await freshAccountRecords(main, "user-2");
+    for (const key of ACCOUNT_PREFERENCE_KEYS) {
+      expect(bAfterMismatch?.records[key]?.value).not.toBeNull();
+    }
+    mounted.stopProjection();
   });
 
   it("forwards all bot setup writes on the verified bearer and makes no signed-out call", async () => {

@@ -3,6 +3,10 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import type { PrState } from "@traycer/protocol/host/pr-schemas";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  migrateOnRead,
+  type PersistMigration,
+} from "@/lib/persist/migrate-on-read";
 
 /** Which pull requests the panel lists: one wire state, or every row. */
 export type PrStateFilter = PrState | "all";
@@ -75,6 +79,14 @@ function migrateOpenOnly(persisted: unknown): PrPanelPersistedState {
   return { stateFilter: DEFAULT_PR_STATE_FILTER };
 }
 
+const PR_PANEL_MIGRATION = {
+  version: PR_PANEL_PERSIST_VERSION,
+  migrate: (persisted: unknown, version: number) =>
+    version < PR_PANEL_PERSIST_VERSION
+      ? migrateOpenOnly(persisted)
+      : coercePrPanelPersistedState(persisted),
+} satisfies PersistMigration;
+
 export const usePrPanelStore = create<PrPanelStore>()(
   persist(
     (set) => ({
@@ -97,16 +109,13 @@ export const usePrPanelStore = create<PrPanelStore>()(
     }),
     {
       ...basePersistOptions(PR_PANEL_PERSIST_KEY),
-      version: PR_PANEL_PERSIST_VERSION,
-      storage: createJSONStorage(() => preferenceStorage),
+      ...PR_PANEL_MIGRATION,
+      storage: createJSONStorage(() =>
+        migrateOnRead(preferenceStorage, PR_PANEL_MIGRATION),
+      ),
       partialize: (state): PrPanelPersistedState => ({
         stateFilter: state.stateFilter,
       }),
-      // Runs once per older blob; the result is written back at v2.
-      migrate: (persisted, version) =>
-        version < PR_PANEL_PERSIST_VERSION
-          ? migrateOpenOnly(persisted)
-          : coercePrPanelPersistedState(persisted),
       // A blob at the current version skips `migrate`, so a hand-edited or
       // corrupted value is coerced here too rather than trusted.
       merge: (persisted, current) => ({

@@ -81,8 +81,8 @@ export const openEpicKey = (identity: string | null, epicId: string): string =>
 // stored repository selection names a GitHub host, owner and repo - private
 // coordinates for a private repository - so an identity-free bucket would
 // leave them readable after sign-out and hand them to the next account on
-// this profile. The lifecycle bridge retargets on sign-in and wipes the
-// bucket on sign-out, same as composer run settings.
+// this profile. The account preference edge retargets on sign-in and wipes
+// the bucket on sign-out, same as composer run settings.
 export const githubMentionFiltersKey = (identity: string | null): string =>
   scopedPersistKey(STORE_KEYS.githubMentionFilters, scopeBucket(identity));
 

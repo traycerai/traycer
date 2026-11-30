@@ -5,7 +5,15 @@ import {
   type PersistStorage,
 } from "zustand/middleware";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import { basePersistOptions, surfaceHostSelectionKey } from "@/lib/persist";
+import {
+  basePersistOptions,
+  CURRENT_PERSIST_VERSION,
+  surfaceHostSelectionKey,
+} from "@/lib/persist";
+import {
+  accountPreferenceStorage,
+  type PreferencePinChange,
+} from "@/lib/persist/preference-storage";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 
 /**
@@ -306,14 +314,14 @@ interface PersistedSurfaceSelections {
 }
 
 /**
- * A `localStorage` view that MERGES every write against what is already
- * stored, instead of replacing it.
+ * A storage view that writes only the pins this instance CHANGED, as set and
+ * delete operations against what is stored, instead of the whole map.
  *
  * WHY. Every window runs its own instance of this store, and they all persist
- * to one account-scoped key - the whole `selections` map, every time. A window
- * only knows the pins it hydrated with, so the second window to write erased
- * the first window's newer pin, and the loss only became visible after the
- * first window reloaded and its composer or sidebar silently followed
+ * to one account-scoped record - the whole `selections` map, every time. A
+ * window only knows the pins it hydrated with, so the second window to write
+ * erased the first window's newer pin, and the loss only became visible after
+ * the first window reloaded and its composer or sidebar silently followed
  * `effective` instead of the host the user had chosen. Per-window surface keys
  * do not help: distinct keys still share one stored object.
  *
@@ -323,12 +331,13 @@ interface PersistedSurfaceSelections {
  * every pin the user just cleared, turning a lost-write bug into an
  * undeletable one.
  *
- * So the merge is three-way, with this instance's PREVIOUS map as the base.
+ * So the rule is three-way, with this instance's PREVIOUS map as the base.
  * Only keys that CHANGED against that base are written - added, updated, or
  * dropped; everything else in this instance's map is stale hydrated state
  * about which it has no opinion, and storage stands. Same-key conflicts
  * resolve to the writer, which is correct because the writer is the window
- * that just acted.
+ * that just acted. The storage applies the changes to its current record (on
+ * the desktop, the main process's), so no read-then-write window exists.
  *
  * Ownership is deliberately not inferred from the key. Sidebar surfaces are
  * keyed by TAB id precisely so a tab keeps its pins when it moves windows, so
@@ -339,12 +348,12 @@ interface PersistedSurfaceSelections {
  */
 function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
   const inner = createJSONStorage<PersistedSurfaceSelections>(
-    () => window.localStorage,
+    () => accountPreferenceStorage,
   );
   if (inner === undefined) {
     throw new Error("surface host selection store needs a JSON storage");
   }
-  // This instance's last known map - the base of the three-way merge. Seeded
+  // This instance's last known map - the base of the three-way rule. Seeded
   // on hydration, replaced on every write.
   let base: SurfaceSelectionMap = {};
   return {
@@ -357,39 +366,35 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
       return stored;
     },
     setItem: (name, value) => {
-      const current = inner.getItem(name);
-      if (current instanceof Promise) {
-        throw new Error("surface host selection storage must be synchronous");
-      }
       const own = value.state.selections;
       // ONLY THE KEYS THIS INSTANCE ACTUALLY CHANGED are written; the rest of
       // `own` is stale hydrated state and must assert nothing.
       //
-      // Spreading `own` wholesale was the earlier version's bug, and it was the
-      // mirror of the one this merge exists to fix: two windows hydrate pin
+      // Writing `own` wholesale was an earlier version's bug, and it was the
+      // mirror of the one this rule exists to fix: two windows hydrate pin
       // `x`, window B unpins it and persists the deletion, and then ANY
       // unrelated write from window A - which still carries `x` in memory -
-      // republished it. `x` also survived the deletion loop, because it was
-      // still present in `own`. So an explicit return-to-following was undone
-      // by ordinary activity in another window.
+      // republished it. So an explicit return-to-following was undone by
+      // ordinary activity in another window.
       //
       // A key equal in `base` and `own` was not touched between these two
       // writes, so this instance has no opinion about it and whatever storage
       // holds - including its absence - stands.
-      const merged: Partial<Record<string, string>> =
-        current === null ? {} : { ...current.state.selections };
+      const changes: PreferencePinChange[] = [];
       for (const surfaceKey of Object.keys(own)) {
         if (own[surfaceKey] !== base[surfaceKey]) {
-          merged[surfaceKey] = own[surfaceKey];
+          changes.push({ surfaceKey, hostId: own[surfaceKey] ?? null });
         }
       }
       for (const surfaceKey of Object.keys(base)) {
-        if (!(surfaceKey in own)) delete merged[surfaceKey];
+        if (!(surfaceKey in own)) changes.push({ surfaceKey, hostId: null });
       }
       base = { ...own };
-      return inner.setItem(name, {
-        ...value,
-        state: { selections: merged },
+      if (changes.length === 0) return;
+      accountPreferenceStorage.setPins({
+        name,
+        version: value.version ?? CURRENT_PERSIST_VERSION,
+        changes,
       });
     },
     removeItem: (name) => {
