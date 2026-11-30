@@ -17,6 +17,7 @@ import type {
   HotBodyBudget,
   MainThreadBodyDocs,
 } from "./artifact-body-lease-bridge";
+import { bodyOwesWork, type BodyWorkHolders } from "../body-work-custody";
 import type { MainThreadBodyDocStore } from "./main-thread-body-docs";
 
 export type BodyProof = Pick<BodyTarget, "attachment" | "docGuid">;
@@ -98,6 +99,9 @@ interface Options {
   readonly scheduler: RuntimeScheduler;
   readonly lingerMs: number;
   readonly maxHotDocs: number;
+  readonly readCarryWork: (
+    key: string,
+  ) => Pick<BodyWorkHolders, "incomingCarry" | "outgoingCarry">;
   readonly beforeMaterialize: () => Promise<void> | null;
   readonly readProof: (key: string) => BodyProof | null;
   readonly isRoomUnavailable: (key: string) => boolean;
@@ -128,7 +132,7 @@ interface Options {
     readonly remoteUpdates: readonly Uint8Array[];
     readonly edits: readonly OwedRendererEdit[];
     readonly previous: StagedBodySettlement | null;
-    readonly owesRendererWork: boolean;
+    readonly owesBodyWork: boolean;
   }) => StagedBodySettlement | null;
   readonly nextSequence: () => number;
   readonly onDirtyChange: () => void;
@@ -162,32 +166,6 @@ function hasUnadmittedEdits(room: Room): boolean {
   return false;
 }
 
-function hasOwedWork(room: Room): boolean {
-  return (
-    room.edits.size > 0 ||
-    room.pending !== null ||
-    room.transferRevision !== null
-  );
-}
-
-function canEnd(room: Room): boolean {
-  return (
-    room.holders.size === 0 &&
-    room.hold !== null &&
-    room.ending === null &&
-    room.attempt === null &&
-    !hasOwedWork(room)
-  );
-}
-
-function canEvict(room: Room): boolean {
-  return (
-    canEnd(room) &&
-    room.displayed?.hold === room.hold &&
-    sameProof(room.displayed, room.desired)
-  );
-}
-
 /** Custody and grant lifetime for named bodies, keyed by canonical artifact ID. */
 export function createNamedBodyObligations(options: Options) {
   const rooms = new Map<string, Room>();
@@ -197,6 +175,35 @@ export function createNamedBodyObligations(options: Options) {
   let active = true;
   let attached = true;
   let workerAlive = true;
+
+  function hasOwedWork(room: Room, seed: Materialize | undefined): boolean {
+    return bodyOwesWork({
+      rendererTail: room.edits.size > 0,
+      rendererReplay: room.pending !== null,
+      rendererTransfer: room.transferRevision !== null,
+      archivedSource: (seed?.sources?.length ?? 0) > 0,
+      workerReadCut: seed?.workerOwesBodyWork === true,
+      ...options.readCarryWork(room.key),
+    });
+  }
+
+  function canEnd(room: Room): boolean {
+    return (
+      room.holders.size === 0 &&
+      room.hold !== null &&
+      room.ending === null &&
+      room.attempt === null &&
+      !hasOwedWork(room, undefined)
+    );
+  }
+
+  function canEvict(room: Room): boolean {
+    return (
+      canEnd(room) &&
+      room.displayed?.hold === room.hold &&
+      sameProof(room.displayed, room.desired)
+    );
+  }
 
   function roomIsCurrent(room: Room, expected: WriteBinding): boolean {
     return active && expected === binding && rooms.get(room.key) === room;
@@ -220,7 +227,7 @@ export function createNamedBodyObligations(options: Options) {
       room.hold !== null ||
       room.attempt !== null ||
       room.ending !== null ||
-      hasOwedWork(room)
+      hasOwedWork(room, undefined)
     )
       return;
     cancelLinger(room);
@@ -244,7 +251,7 @@ export function createNamedBodyObligations(options: Options) {
         room.hold = null;
         // A newer acquire may still be installing. Keep its old display
         // available until that exact acquire decides what to install.
-        if (hasOwedWork(room)) {
+        if (hasOwedWork(room, undefined)) {
           room.cursor += 1;
           drive(room);
         } else if (room.holders.size === 0 && room.attempt === null) {
@@ -459,7 +466,7 @@ export function createNamedBodyObligations(options: Options) {
           (edit) => edit.dirtyRevision === null,
         ),
         previous: room.pending?.staged ?? null,
-        owesRendererWork: hasOwedWork(room),
+        owesBodyWork: hasOwedWork(room, seed),
       });
       room.pending =
         staged === null
@@ -503,7 +510,7 @@ export function createNamedBodyObligations(options: Options) {
       attachment === undefined
     )
       return null;
-    if (room.holders.size === 0 && !hasOwedWork(room)) return null;
+    if (room.holders.size === 0 && !hasOwedWork(room, undefined)) return null;
     const target = { docGuid, hold, attachment };
     if (sameProof(room.desired, target)) return target;
     if (
@@ -537,7 +544,10 @@ export function createNamedBodyObligations(options: Options) {
       installGrant(room, attempt, { ...seed, update: seed.update }, target);
     } else if (room.hold !== null) {
       settleAcquires(room, "awaiting-seed");
-    } else if (!hasOwedWork(room) && room.cursor === attempt.cursor) {
+    } else if (
+      !hasOwedWork(room, undefined) &&
+      room.cursor === attempt.cursor
+    ) {
       settleAcquires(room, "unavailable");
     }
     if (room.cursor > attempt.cursor) drive(room);
@@ -550,7 +560,7 @@ export function createNamedBodyObligations(options: Options) {
       !attached ||
       room.attempt !== null ||
       room.cursor === room.attempted ||
-      (room.holders.size === 0 && !hasOwedWork(room))
+      (room.holders.size === 0 && !hasOwedWork(room, undefined))
     )
       return;
     const installed = room.displayed;
@@ -607,7 +617,7 @@ export function createNamedBodyObligations(options: Options) {
     if (
       proof === null &&
       options.isRoomUnavailable(room.key) &&
-      !hasOwedWork(room)
+      !hasOwedWork(room, undefined)
     )
       dropDisplay(room);
     if (sameProof(previous, proof)) return;
@@ -745,9 +755,15 @@ export function createNamedBodyObligations(options: Options) {
     },
     hasOwedWork(): boolean {
       for (const room of rooms.values()) {
-        if (hasOwedWork(room)) return true;
+        if (hasOwedWork(room, undefined)) return true;
       }
       return false;
+    },
+    carryWorkChanged(key: string): void {
+      const room = rooms.get(key);
+      if (room !== undefined && room.holders.size === 0)
+        afterLastHolder(room, "linger");
+      options.onDirtyChange();
     },
     hasUnadmittedWork(
       inScope: ((key: string) => boolean) | undefined,

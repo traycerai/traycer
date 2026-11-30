@@ -1,3 +1,4 @@
+import { bodyOwesWork } from "./body-work-custody";
 import {
   MAX_ARTIFACT_SEED_SNAPSHOT_BASE64_CHARS,
   type ArtifactSeedCoverage,
@@ -2794,7 +2795,14 @@ export function createArtifactRoomTier(
         seedMode: "full",
         hostStateVector: entry.latestHostStateVectorBase64,
         docGuid,
-        ...(hasLocalWork(entry) || entry.pendingReplays.size > 0
+        ...(bodyOwesWork({
+          dirtyWatermark: entry.dirtyWatermarkStateVectorBase64 !== null,
+          sentBatch: entry.inFlightUpdate !== null,
+          reconnectOffer: entry.offeredUpdate !== null,
+          queuedBytes: entry.pendingUpdates.length > 0,
+          reconcileBytes: entry.pendingReconcileUpdate !== null,
+          replayMembership: entry.pendingReplays.size > 0,
+        })
           ? { workerOwesBodyWork: true as const }
           : {}),
       };

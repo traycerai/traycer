@@ -117,6 +117,7 @@ import { ARTIFACT_ROOM_LEASE_POLICY } from "./runtime/artifact-room-tier";
 import { createHotBodyBudgetAdapter } from "./runtime/worker/hot-body-budget-adapter";
 import { createMainThreadBodyDocStore } from "./runtime/worker/main-thread-body-docs";
 import {
+  assertOwedBodyCandidateCanInstall,
   stageArtifactBodyReplay,
   stageBodyObligation,
 } from "./runtime/worker/stage-artifact-body-replay";
@@ -2490,6 +2491,30 @@ export function createOpenEpicStore(
     };
   }
 
+  function stageHeldCarryCandidate(
+    artifactId: string,
+    resident: Y.Doc,
+    captures: readonly OpenEpicBodyCarryPlacement[],
+  ): StagedBodyCarries | null {
+    const candidate = new Y.Doc();
+    try {
+      Y.applyUpdate(candidate, Y.encodeStateAsUpdate(resident));
+      const staged = stageBodyCarries(artifactId, candidate, captures);
+      if (staged.unplacedCarries.length > 0) return null;
+      assertOwedBodyCandidateCanInstall(artifactId, candidate);
+      return staged;
+    } catch (cause: unknown) {
+      appLogger.error(
+        "[open-epic] could not stage a held body carry",
+        { artifactId },
+        cause,
+      );
+      return null;
+    } finally {
+      candidate.destroy();
+    }
+  }
+
   async function placeHeldBodyCarry(
     artifactId: string,
     at: ArtifactBodyTakeoverSeed,
@@ -2522,15 +2547,8 @@ export function createOpenEpicStore(
       return false;
     }
 
-    const candidate = new Y.Doc();
-    let staged: StagedBodyCarries;
-    try {
-      Y.applyUpdate(candidate, Y.encodeStateAsUpdate(resident));
-      staged = stageBodyCarries(artifactId, candidate, captures);
-    } finally {
-      candidate.destroy();
-    }
-    if (staged.unplacedCarries.length > 0) return false;
+    const staged = stageHeldCarryCandidate(artifactId, resident, captures);
+    if (staged === null) return false;
 
     const attemptId = crypto.randomUUID();
     const request = {
@@ -2583,8 +2601,10 @@ export function createOpenEpicStore(
           bodyDocs.applyRemote(artifactId, staged.update);
       });
     } finally {
-      if (heldBodyCarryAttempts.get(artifactId) === attemptId)
+      if (heldBodyCarryAttempts.get(artifactId) === attemptId) {
         heldBodyCarryAttempts.delete(artifactId);
+        namedBodies.carryWorkChanged(artifactId);
+      }
       if (!publication.started) {
         // The worker may have reserved this exact attempt before its reply failed.
         void callOrNullOnTeardown(() =>
@@ -2696,6 +2716,7 @@ export function createOpenEpicStore(
           seed,
           pending.placements,
         );
+        assertOwedBodyCandidateCanInstall(artifactId, seed);
         if (retryPlacement.update !== null) {
           bodyDocs.applyRemote(artifactId, retryPlacement.update);
         }
@@ -2703,6 +2724,29 @@ export function createOpenEpicStore(
       } finally {
         seed.destroy();
       }
+    }
+
+    function placementForAttempt(): StagedBodyCarries | null {
+      // Until it is acknowledged, an already staged operation is retried by
+      // its Yjs identity. After that, a later authority change can provide
+      // the anchor for a carry that was previously unplaceable.
+      if (
+        placement === null ||
+        (attemptedGeneration !== null && placement.update === null)
+      ) {
+        try {
+          placement = restage();
+        } catch (cause: unknown) {
+          appLogger.error(
+            "[open-epic] could not restage carried artifact edits",
+            { artifactId },
+            cause,
+          );
+          return null;
+        }
+        rememberPlacement(placement);
+      }
+      return placement;
     }
 
     function retry(authorityAdvanced: boolean): void {
@@ -2731,19 +2775,10 @@ export function createOpenEpicStore(
       }
       waitingForWritable = false;
 
-      // Until it is acknowledged, an already staged operation is retried by
-      // its Yjs identity. After that, a later authority change can provide
-      // the anchor for a carry that was previously unplaceable.
-      if (
-        placement === null ||
-        (attemptedGeneration !== null && placement.update === null)
-      ) {
-        placement = restage();
-        rememberPlacement(placement);
-      }
+      const submitted = placementForAttempt();
+      if (submitted === null) return;
       attemptedGeneration = generation;
       attemptedTarget = target;
-      const submitted = placement;
       if (submitted.placedCarries.length === 0) return;
       sending = true;
       const request = commitRequest ?? {
@@ -2773,6 +2808,7 @@ export function createOpenEpicStore(
           if (submitted.unplacedCarries.length === 0) {
             retryBodyCarryByArtifact.delete(artifactId);
             incomingBodyCarries.delete(artifactId);
+            namedBodies.carryWorkChanged(artifactId);
           } else {
             pending = {
               placements: submitted.unplacedCarries,
@@ -2929,6 +2965,10 @@ export function createOpenEpicStore(
   const bodyScheduler = createRendererRuntimeEnvironment().scheduler;
 
   const namedBodies = createNamedBodyObligations({
+    readCarryWork: (key) => ({
+      incomingCarry: incomingBodyCarries.has(key),
+      outgoingCarry: heldBodyCarryAttempts.has(key),
+    }),
     docs: bodyDocs,
     budget: bodyBudget,
     scheduler: bodyScheduler,
@@ -3035,7 +3075,7 @@ export function createOpenEpicStore(
       remoteUpdates,
       edits,
       previous,
-      owesRendererWork,
+      owesBodyWork,
     }) => {
       const staged: { current: StagedBodySettlement | null } = {
         current: null,
@@ -3048,11 +3088,8 @@ export function createOpenEpicStore(
         seedMode: seed.seedMode,
         hostStateVector: seed.hostStateVector,
         remoteUpdates,
-        ...(sources.length === 0 &&
-        !owesRendererWork &&
-        seed.workerOwesBodyWork !== true
-          ? {}
-          : {
+        ...(owesBodyWork
+          ? {
               stage: (fresh: Y.Doc) => {
                 staged.current = stageBodyObligation({
                   key,
@@ -3063,7 +3100,8 @@ export function createOpenEpicStore(
                   previous,
                 });
               },
-            }),
+            }
+          : {}),
       });
       retryBodyCarryByArtifact.get(key)?.(false);
       return staged.current;
