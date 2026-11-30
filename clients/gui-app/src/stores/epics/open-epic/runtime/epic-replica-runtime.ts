@@ -2341,14 +2341,12 @@ export function createEpicReplicaRuntime(
       localSequence,
       completion,
     }) => {
-      if (
-        disposed ||
-        installedArm !== "lanes" ||
-        docGuid === null
-      ) {
+      if (disposed || installedArm !== "lanes" || docGuid === null) {
         return "refused";
       }
-      if (roomsSink.read().artifactRooms.readOnlyByArtifactId?.[docKey] === true) {
+      if (
+        roomsSink.read().artifactRooms.readOnlyByArtifactId?.[docKey] === true
+      ) {
         if (completion === undefined && attachment !== undefined) {
           tier.noteRefusedReadOnlyEdit(docKey, attachment);
         }

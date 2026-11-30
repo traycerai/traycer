@@ -618,7 +618,10 @@ export interface ArtifactRoomTier {
    */
   statedAttachment(artifactRoomId: string): AttachmentId | null;
   noteOfferedAttachment(artifactRoomId: string, attachment: AttachmentId): void;
-  noteRefusedReadOnlyEdit(artifactRoomId: string, attachment: AttachmentId): void;
+  noteRefusedReadOnlyEdit(
+    artifactRoomId: string,
+    attachment: AttachmentId,
+  ): void;
   writeEpoch(): number;
   readOwedSources(artifactRoomId: string): readonly OwedSource[];
   admitLocalEdit(
@@ -1716,7 +1719,10 @@ export function createArtifactRoomTier(
     );
   }
 
-  function archiveReadOnlyEditBasis(artifactRoomId: string, docGuid: string): void {
+  function archiveReadOnlyEditBasis(
+    artifactRoomId: string,
+    docGuid: string,
+  ): void {
     const live = replicas.get(artifactRoomId);
     if (live === undefined || !live.needsReadOnlyEditBasis) return;
     live.needsReadOnlyEditBasis = false;

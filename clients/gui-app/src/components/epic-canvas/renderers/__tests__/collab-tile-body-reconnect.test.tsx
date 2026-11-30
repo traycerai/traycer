@@ -2184,7 +2184,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
     await mountTile(rig.handle, NODE_A);
     expect(rig.bodyAdapterOpenCount(NODE_A.id)).toBe(2);
-    expect(rig.handle.store.getState().getArtifactFragment(NODE_A.id)).toBeNull();
+    expect(
+      rig.handle.store.getState().getArtifactFragment(NODE_A.id),
+    ).toBeNull();
     await rig.seedDoc(NODE_A.id, "guid-reattach", false);
     const restoredBody = rig.handle.store
       .getState()
