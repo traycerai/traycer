@@ -15,9 +15,9 @@ import UIKit
 /// or waiting, so the web layer's own calls (a sign-out's remove among them)
 /// keep their order and a newer stage or a clear replaces it until the moment
 /// it starts. It is skipped when authn accepted that exact request last, and
-/// each staged value is tried at most once, so a failure never loops; a new
-/// stage (even of an earlier value) earns a new try, and the web layer
-/// retries on the next foreground.
+/// each staged value is tried at most once per background stay, so a failure
+/// never loops; a new stage (even of an earlier value) or a new stay earns a
+/// new try, and the web layer retries on the next foreground.
 ///
 /// A background task keeps iOS from suspending the app while a request is
 /// out or waiting, and while the app is inactive or in the background with a
@@ -152,6 +152,8 @@ public class PushRegistrationSenderPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func enterForeground() {
         backgrounded = false
+        // A fresh background stay earns the staged request a fresh try.
+        triedGeneration = -1
         updateTask()
     }
 

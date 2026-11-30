@@ -31,22 +31,27 @@ import java.util.concurrent.Executors;
  * calls (a sign-out's remove among them) keep their order and a newer stage or
  * a clear replaces it until the moment it starts. It is skipped when authn
  * accepted that exact request last, and each staged value is tried at most
- * once, so a failure never loops; a new stage (even of an earlier value) earns
- * a new try, and the web layer retries on the next resume.
+ * once per stay away, so a failure never loops; a new stage (even of an
+ * earlier value) or a new stay earns a new try, and the web layer retries on
+ * the next resume.
  *
  * Android may freeze a stopped app's process within seconds, threads and
- * all. So when the app leaves the foreground with work left, while it is
- * still visible and an expedited job is still guaranteed to start, the lane
- * schedules PushRegistrationJobService, which keeps the process running until
- * the lane is idle. A job the OS stops early is scheduled again while work is
- * left. The staged request, bearer included, is kept in memory and never
- * written to storage.
+ * all. So the lane asks for PushRegistrationJobService as soon as it has work
+ * or a staged request authn has not accepted, while the app is still in the
+ * foreground and an expedited job is guaranteed to start, and the job keeps
+ * the process running until that is resolved: in the foreground until the
+ * web layer's own send is accepted, once the app has left until the staged
+ * request has been tried. A job the OS stops while the app is away is
+ * scheduled again; jobs alternate between two ids, so a job that is finishing
+ * never hides the need for the next one. The staged request, bearer
+ * included, is kept in memory and never written to storage.
  */
 final class PushRegistrationLane {
 
     /** The web layer's own limit for these calls (PUSH_TOKEN_FETCH_TIMEOUT_MS). */
     private static final int TIMEOUT_MS = 10_000;
     private static final int KEEP_ALIVE_JOB_ID = 0x7052_5331;
+    private static final int OTHER_KEEP_ALIVE_JOB_ID = 0x7052_5332;
     private static final String TAG = "PushRegistrationLane";
 
     private static PushRegistrationLane instance;
@@ -79,8 +84,10 @@ final class PushRegistrationLane {
     private final ArrayDeque<Item> queue = new ArrayDeque<>();
     private Request inFlight;
     private boolean away;
-    /** Run once the lane is idle: the keep-alive job finishing. */
+    /** Run once the lane needs no hold: the running keep-alive job finishing. */
     private Runnable onIdle;
+    /** The id the next keep-alive job is scheduled under. */
+    private int keepAliveJobId = KEEP_ALIVE_JOB_ID;
 
     private PushRegistrationLane(Context context) {
         this.context = context;
@@ -110,7 +117,6 @@ final class PushRegistrationLane {
         synchronized (this) {
             away = true;
             pump();
-            if (busy()) keepAlive();
         }
         settleIdle();
     }
@@ -119,28 +125,48 @@ final class PushRegistrationLane {
     void appReturned() {
         synchronized (this) {
             away = false;
+            // A fresh stay away earns the staged request a fresh try.
+            triedGeneration = -1;
         }
         settleIdle();
     }
 
     /**
-     * The keep-alive job asks whether to keep running. True (and onIdle saved)
-     * while the lane has work; false when it is idle already.
+     * A keep-alive job asks whether to keep running. True (and onIdle saved)
+     * while the lane needs the hold; false when it does not. A job that takes
+     * over from one still holding finishes the older one.
      */
     synchronized boolean holdWhileBusy(Runnable whenIdle) {
-        if (!busy()) return false;
+        if (!holdNeeded()) return false;
+        Runnable previous = onIdle;
         onIdle = whenIdle;
+        if (previous != null) previous.run();
         return true;
     }
 
-    /** The OS stopped the job: true asks for it again while work is left. */
+    /**
+     * The OS stopped the job: true asks for it again while the app is away and
+     * the hold is still needed. In the foreground the web layer owns the send.
+     */
     synchronized boolean releaseHold() {
         onIdle = null;
-        return busy();
+        return away && holdNeeded();
     }
 
+    /** Whether a request is on the wire, waiting, or due to start now. */
     private boolean busy() {
         return inFlight != null || !queue.isEmpty() || stagedDue() != null;
+    }
+
+    /**
+     * Whether the process must be kept running: work in hand, or a staged
+     * request authn has not accepted that is still to be sent, by the web
+     * layer in the foreground or by the lane once the app is away.
+     */
+    private boolean holdNeeded() {
+        if (inFlight != null || !queue.isEmpty()) return true;
+        if (staged == null || staged.equals(delivered)) return false;
+        return !away || triedGeneration != stagedGeneration;
     }
 
     private Request stagedDue() {
@@ -168,7 +194,7 @@ final class PushRegistrationLane {
                 network.execute(() -> finish(started, perform(started.request)));
             }
         }
-        if (away && busy()) keepAlive();
+        if (holdNeeded()) keepAlive();
     }
 
     private void finish(Item item, Integer status) {
@@ -183,28 +209,36 @@ final class PushRegistrationLane {
         settleIdle();
     }
 
-    /** Runs the keep-alive job's finish once the lane has nothing left. */
+    /**
+     * Finishes the keep-alive job once the hold is no longer needed. The next
+     * job goes under the other id, so work that lands while this one is still
+     * finishing schedules a job of its own.
+     */
     private void settleIdle() {
         Runnable finish;
         synchronized (this) {
-            if (busy() || onIdle == null) return;
+            if (holdNeeded() || onIdle == null) return;
             finish = onIdle;
             onIdle = null;
+            keepAliveJobId = keepAliveJobId == KEEP_ALIVE_JOB_ID ? OTHER_KEEP_ALIVE_JOB_ID : KEEP_ALIVE_JOB_ID;
         }
         finish.run();
     }
 
-    /** Schedules the keep-alive job unless it is already scheduled or running. */
+    /** Schedules the keep-alive job unless it is already scheduled or running. Called holding this. */
     private void keepAlive() {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
-        if (scheduler == null || scheduler.getPendingJob(KEEP_ALIVE_JOB_ID) != null) return;
+        if (scheduler == null || scheduler.getPendingJob(keepAliveJobId) != null) return;
         ComponentName service = new ComponentName(context, PushRegistrationJobService.class);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                JobInfo expedited = new JobInfo.Builder(KEEP_ALIVE_JOB_ID, service).setExpedited(true).build();
+                JobInfo expedited = new JobInfo.Builder(keepAliveJobId, service).setExpedited(true).build();
                 if (scheduler.schedule(expedited) == JobScheduler.RESULT_SUCCESS) return;
             }
-            scheduler.schedule(new JobInfo.Builder(KEEP_ALIVE_JOB_ID, service).setOverrideDeadline(0).build());
+            JobInfo regular = new JobInfo.Builder(keepAliveJobId, service).setOverrideDeadline(0).build();
+            if (scheduler.schedule(regular) != JobScheduler.RESULT_SUCCESS) {
+                Log.w(TAG, "keep-alive job refused");
+            }
         } catch (RuntimeException error) {
             // A refused schedule: the lane still runs for as long as the OS
             // lets the process run, and the next start of work asks again.

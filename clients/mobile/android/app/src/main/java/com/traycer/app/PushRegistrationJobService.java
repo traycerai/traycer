@@ -4,10 +4,10 @@ import android.app.job.JobParameters;
 import android.app.job.JobService;
 
 /**
- * Keeps the process running while PushRegistrationLane has work and the app
- * has left the foreground, so Android does not freeze it with a push-token request still
- * out or the staged registration still due. It does no work itself: it holds
- * until the lane reports idle, then finishes.
+ * Keeps the process running while PushRegistrationLane needs it (see its
+ * class comment), so Android does not freeze it with a push-token request
+ * still out or the staged registration still due. It does no work itself: it
+ * holds until the lane no longer needs it, then finishes.
  */
 public class PushRegistrationJobService extends JobService {
 
