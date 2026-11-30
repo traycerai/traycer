@@ -62,6 +62,48 @@ function replay(
 
 const artifactSchema = artifactDocumentBundle.schema;
 
+const constrainedSchema = new Schema({
+  nodes: {
+    doc: { content: "heading? paragraph+" },
+    heading: {
+      group: "block",
+      content: "inline*",
+      attrs: { level: { default: 1 } },
+    },
+    paragraph: { group: "block", content: "inline*" },
+    text: { group: "inline" },
+  },
+  marks: {
+    strong: {},
+    link: { attrs: { href: {} } },
+    anchor: { attrs: { id: {} } },
+  },
+});
+
+function constrainedParagraph(text: string): ProseMirrorNode {
+  return constrainedSchema.nodes.paragraph.createChecked(
+    null,
+    constrainedSchema.text(text),
+  );
+}
+
+function constrainedHeading(): ProseMirrorNode {
+  return constrainedSchema.nodes.heading.createChecked(
+    { level: 2 },
+    constrainedSchema.text("word", [
+      constrainedSchema.marks.strong.create(),
+      constrainedSchema.marks.link.create({ href: "https://example.test" }),
+      constrainedSchema.marks.anchor.create({ id: "word-anchor" }),
+    ]),
+  );
+}
+
+function constrainedDoc(
+  ...blocks: readonly ProseMirrorNode[]
+): ProseMirrorNode {
+  return constrainedSchema.nodes.doc.createChecked(null, blocks);
+}
+
 function artifactParagraph(text: string): ProseMirrorNode {
   return artifactSchema.nodes.paragraph.create(
     null,
@@ -542,6 +584,42 @@ ${token("anchor-right")}`,
 }
 
 describe("placeUncoveredBodyChanges", () => {
+  it.each([
+    {
+      scenario: "when only a text fallback fits",
+      seed: constrainedDoc(
+        constrainedParagraph("word"),
+        constrainedParagraph("base"),
+      ),
+    },
+    {
+      scenario: "when remote content makes a text fallback lossy",
+      seed: constrainedDoc(
+        constrainedParagraph("word"),
+        constrainedParagraph("remote"),
+        constrainedParagraph("base"),
+      ),
+    },
+  ])("leaves rich heading edits unplaced $scenario", ({ seed }) => {
+    const base = constrainedDoc(constrainedParagraph("base"));
+    const local = constrainedDoc(
+      constrainedHeading(),
+      constrainedParagraph("base"),
+    );
+
+    const placement = placeUncoveredBodyChanges(base, local, seed);
+
+    expect(placement.steps).toEqual([]);
+    expect(placement.unplaced).toHaveLength(1);
+    expect(placement.unplaced[0].slice.content.eq(local.content)).toBe(true);
+    expect(placement.unplaced[0].slice.content.firstChild?.attrs.level).toBe(2);
+    expect(
+      placement.unplaced[0].slice.content.firstChild?.firstChild?.marks.map(
+        (mark) => mark.type.name,
+      ),
+    ).toEqual(["strong", "link", "anchor"]);
+  });
+
   it("keeps opaque split seed blocks before restoring the unmatched local block", () => {
     const base = artifactDoc(artifactParagraph("red cat"));
     const local = artifactDoc(artifactParagraph("red fox"));

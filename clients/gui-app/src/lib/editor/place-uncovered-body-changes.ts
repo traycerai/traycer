@@ -48,7 +48,7 @@ type BlockKey = (block: Block) => string;
  * Keep both writers' words when they changed the same block or its slot cannot
  * be identified. Preserve seeded blocks except to replace or delete a proven
  * unchanged counterpart. Keep the local structure where the schema allows it,
- * lifting or simplifying it when needed to keep the local text.
+ * lifting whole changed containers when needed to keep their content.
  *
  * A seed span equal to base receives the exact local span, including duplicates.
  * If a peer deleted the very block the window duplicated, the first replay
@@ -76,12 +76,7 @@ export function placeUncoveredBodyChanges(
     return encoded;
   };
   const run = childrenOf(base, local, seed);
-  const proposed = planSplices(run, key);
-  let plan = validateSplices(seed, run.seed, proposed);
-  if (plan === null) {
-    const simpler = plainParagraphSplices(run, seed, key);
-    if (simpler !== null) plan = validateSplices(seed, run.seed, simpler);
-  }
+  const plan = validateSplices(seed, run.seed, planSplices(run, key));
   if (plan === null) return { steps: [], unplaced };
 
   const offsets: number[] = [0];
@@ -240,28 +235,6 @@ function changedBlocks(
     changed.push(block);
   }
   return changed;
-}
-
-function plainParagraphSplices(
-  run: BodyRun,
-  seed: Block,
-  key: BlockKey,
-): Splice[] | null {
-  const paragraph = Object.values(seed.type.schema.nodes).find(
-    (type) => type.name === "paragraph",
-  );
-  if (paragraph === undefined) return null;
-  return visitGaps(run, key, (gap, bounds) => {
-    const blocks = changedBlocks(gap.base, gap.local, key).map((block) => {
-      const text = block.textBetween(0, block.content.size, "\n");
-      return paragraph.create(
-        null,
-        text.length === 0 ? null : paragraph.schema.text(text),
-      );
-    });
-    const covered = suffixCoverage(gap.seed, blocks);
-    return [{ from: bounds.to, to: bounds.to, blocks: blocks.slice(covered) }];
-  });
 }
 
 type VisitGap = (
