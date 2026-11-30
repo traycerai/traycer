@@ -140,7 +140,6 @@ import {
   __resetPrListSubscriptionsForTesting,
   usePrListSubscription,
 } from "@/hooks/pr/use-pr-list-subscription";
-import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 type MockWsStreamClient =
   SharedMockWsStreamClient<PrSubscribeDetailServerFrame>;
@@ -886,7 +885,7 @@ describe("PrDetailBody", () => {
     fireEvent.click(screen.getByTestId("pr-detail-queue-send"));
 
     const draft = JSON.stringify(
-      readComposerDraftSnapshot(epic1Chat("chat-9")).content,
+      readComposerDraftSnapshot({ epicId: "epic-9", chatId: "chat-9" }).content,
     );
     // The COMPOSED name, exactly as the Checks tab shows it. `pre-commit`
     // alone is the job name, which a reusable workflow reports identically
