@@ -588,6 +588,7 @@ import {
 import {
   runHostUpdate,
   verifyBudgetFor,
+  type HostUpdateRunOutcome,
   type HostUpdateRunArgs,
 } from "../update-run";
 import { LAUNCHD_THROTTLE_INTERVAL_SECONDS } from "../../service/spawn-edge-bounds";
@@ -1618,6 +1619,15 @@ describe("runHostUpdate - bound intents", () => {
     world.runningVersion = "1.0.0";
   }
 
+  function registryUnavailableDuringPlanning(): CliError {
+    return cliError({
+      code: CLI_ERROR_CODES.REGISTRY_UNAVAILABLE,
+      message: "host update: the registry is unavailable during planning",
+      details: { environment: ENVIRONMENT },
+      exitCode: 1,
+    });
+  }
+
   async function parkThenCompleteWinner(parkKind: "work" | "activation") {
     if (parkKind === "work") await seedInstalledWorkPark();
     const parkAttemptId =
@@ -1664,9 +1674,16 @@ describe("runHostUpdate - bound intents", () => {
   async function pickAfterParkWinnerChanges(input: {
     readonly parkKind: "work" | "activation";
     readonly versionRequest: string;
+    readonly failFirstResolution: boolean;
+    readonly failRebuildResolution: boolean;
   }) {
     const winner = await parkThenCompleteWinner(input.parkKind);
+    mocks.beforeAttemptMutation.mockClear();
+    mocks.createUpdateProgressMarkerIfAbsent.mockClear();
+    const lastAttemptPath = join(currentHome.value, "update-last-attempt.json");
+    const winnerLastAttemptBytes = await readFile(lastAttemptPath, "utf8");
     const registry = fakeRegistry();
+    const registryFailure = registryUnavailableDuringPlanning();
     const planStarted = Promise.withResolvers<void>();
     const releasePlan = Promise.withResolvers<void>();
     const lockWaitStarted = Promise.withResolvers<void>();
@@ -1676,12 +1693,19 @@ describe("runHostUpdate - bound intents", () => {
       ...registry,
       resolveAsset: async (versionRequest, platformKey) => {
         assetResolutions += 1;
+        const resolution = assetResolutions;
         planLockObservations.push(
           isUpdateAttemptLockHeldInProcess(currentHome.value),
         );
-        if (assetResolutions === 1) {
+        if (resolution === 1) {
           planStarted.resolve();
           await releasePlan.promise;
+        }
+        if (
+          (resolution === 1 && input.failFirstResolution) ||
+          (resolution === 2 && input.failRebuildResolution)
+        ) {
+          throw registryFailure;
         }
         return registry.resolveAsset(versionRequest, platformKey);
       },
@@ -1704,22 +1728,45 @@ describe("runHostUpdate - bound intents", () => {
       releasePlan.resolve();
       throw new Error("the winner lock was not free");
     }
-    try {
-      releasePlan.resolve();
-      await lockWaitStarted.promise;
+    const publishWinner = async (): Promise<void> => {
       await seedInstalled("2.0.0");
       world.runningVersion = "2.0.0";
       await writeFile(
         updateAttemptRecordPath(currentHome.value),
         winner.winnerBytes,
       );
+    };
+    try {
+      if (input.failFirstResolution) {
+        await publishWinner();
+        releasePlan.resolve();
+        await lockWaitStarted.promise;
+      } else {
+        releasePlan.resolve();
+        await lockWaitStarted.promise;
+        await publishWinner();
+      }
     } finally {
       releasePlan.resolve();
       await acquired.handle.release();
     }
 
-    const outcome = await run;
-    return { outcome, winner, assetResolutions, planLockObservations };
+    let outcome: HostUpdateRunOutcome | null = null;
+    let failure: unknown | null = null;
+    try {
+      outcome = await run;
+    } catch (error: unknown) {
+      failure = error;
+    }
+    return {
+      outcome,
+      failure,
+      registryFailure,
+      winner,
+      winnerLastAttemptBytes,
+      assetResolutions,
+      planLockObservations,
+    };
   }
 
   it.each([
@@ -1753,10 +1800,15 @@ describe("runHostUpdate - bound intents", () => {
       const result = await pickAfterParkWinnerChanges({
         parkKind,
         versionRequest,
+        failFirstResolution: false,
+        failRebuildResolution: false,
       });
 
       expect(result.assetResolutions).toBe(2);
       expect(result.planLockObservations).toEqual([false, true]);
+      expect(result.failure).toBeNull();
+      if (result.outcome === null)
+        throw new Error("expected a successful version-pick rebuild");
       expect(result.outcome.releasedReason).toBeNull();
       expect(result.outcome.legacy.version).toBe(versionRequest);
       const record = await requireRecord();
@@ -1770,10 +1822,15 @@ describe("runHostUpdate - bound intents", () => {
     const result = await pickAfterParkWinnerChanges({
       parkKind: "work",
       versionRequest: "2.0.0",
+      failFirstResolution: false,
+      failRebuildResolution: false,
     });
 
     expect(result.assetResolutions).toBe(1);
     expect(result.planLockObservations).toEqual([false]);
+    expect(result.failure).toBeNull();
+    if (result.outcome === null)
+      throw new Error("expected the winning target to become a no-op");
     expect(result.outcome.releasedReason).toBe("nothing-to-do");
     expect(
       await readFile(updateAttemptRecordPath(currentHome.value), "utf8"),
@@ -1788,9 +1845,140 @@ describe("runHostUpdate - bound intents", () => {
     expect(mocks.disk.current).toBeNull();
   });
 
+  it.each([
+    { attemptRecordMode: "unchanged", replacementBytes: null },
+    {
+      attemptRecordMode: "unreadable",
+      replacementBytes: "not a valid update attempt record\n",
+    },
+  ] as const)(
+    "returns the same typed advisory error without waiting when the fresh attempt read is $attemptRecordMode",
+    async ({ replacementBytes }) => {
+      await parkThenCompleteWinner("work");
+      mocks.beforeAttemptMutation.mockClear();
+      mocks.createUpdateProgressMarkerIfAbsent.mockClear();
+      mocks.writes.length = 0;
+      const attemptPath = updateAttemptRecordPath(currentHome.value);
+      const originalAttemptBytes = await readFile(attemptPath, "utf8");
+      const installBefore = await readHostInstallRecord(ENVIRONMENT);
+      const expectedAttemptBytes = replacementBytes ?? originalAttemptBytes;
+      const registryFailure = registryUnavailableDuringPlanning();
+      const registry = fakeRegistry();
+      const planStarted = Promise.withResolvers<void>();
+      const releasePlan = Promise.withResolvers<void>();
+      const planLockObservations: boolean[] = [];
+      let assetResolutions = 0;
+      const registryClient: RegistryClient = {
+        ...registry,
+        resolveAsset: async (versionRequest, platformKey) => {
+          assetResolutions += 1;
+          planLockObservations.push(
+            isUpdateAttemptLockHeldInProcess(currentHome.value),
+          );
+          planStarted.resolve();
+          await releasePlan.promise;
+          await registry.resolveAsset(versionRequest, platformKey);
+          throw registryFailure;
+        },
+      };
+      const notices: string[] = [];
+      const run = runUpdate({
+        versionRequest: "3.0.0",
+        registryClient,
+        onUpdateLockWait: (notice) => notices.push(notice),
+      });
+
+      await planStarted.promise;
+      const held = await acquireUpdateAttemptLock({
+        hostHomeDir: currentHome.value,
+        reason: "stage-maintenance",
+        waitMs: 0,
+        pollIntervalMs: 25,
+      });
+      if (held.kind !== "acquired") {
+        releasePlan.resolve();
+        throw new Error("the maintenance lock was not free");
+      }
+      try {
+        if (replacementBytes !== null) {
+          await writeFile(attemptPath, replacementBytes);
+        }
+        releasePlan.resolve();
+        await expect(run).rejects.toBe(registryFailure);
+        expect(isUpdateAttemptLockHeldInProcess(currentHome.value)).toBe(true);
+      } finally {
+        releasePlan.resolve();
+        await held.handle.release();
+      }
+
+      expect(assetResolutions).toBe(1);
+      expect(planLockObservations).toEqual([false]);
+      expect(notices).toEqual([]);
+      expect(mocks.beforeAttemptMutation).not.toHaveBeenCalled();
+      expect(mocks.createUpdateProgressMarkerIfAbsent).not.toHaveBeenCalled();
+      expect(mocks.writes).toEqual([]);
+      expect(await readFile(attemptPath, "utf8")).toBe(expectedAttemptBytes);
+      expect(await readHostInstallRecord(ENVIRONMENT)).toEqual(installBefore);
+    },
+  );
+
+  it("rebuilds once under the lock and proceeds after an advisory registry error and a moved park/install basis", async () => {
+    const result = await pickAfterParkWinnerChanges({
+      parkKind: "work",
+      versionRequest: "3.0.0",
+      failFirstResolution: true,
+      failRebuildResolution: false,
+    });
+
+    expect(result.assetResolutions).toBe(2);
+    expect(result.planLockObservations).toEqual([false, true]);
+    expect(result.failure).toBeNull();
+    if (result.outcome === null)
+      throw new Error("expected the rebuilt version pick to complete");
+    expect(result.outcome.releasedReason).toBeNull();
+    expect(result.outcome.legacy.version).toBe("3.0.0");
+    const record = await requireRecord();
+    expect(record.phase).toBe("complete");
+    expect(record.targetVersion).toBe("3.0.0");
+    expect(record.attemptId).not.toBe(result.winner.winner.attemptId);
+  });
+
+  it("preserves the winner's exact record and last-attempt bytes when its under-lock rebuild fails typed", async () => {
+    const result = await pickAfterParkWinnerChanges({
+      parkKind: "work",
+      versionRequest: "3.0.0",
+      failFirstResolution: true,
+      failRebuildResolution: true,
+    });
+
+    expect(result.assetResolutions).toBe(2);
+    expect(result.planLockObservations).toEqual([false, true]);
+    expect(result.outcome).toBeNull();
+    expect(result.failure).toBe(result.registryFailure);
+    expect(result.failure).toMatchObject({
+      code: CLI_ERROR_CODES.REGISTRY_UNAVAILABLE,
+      exitCode: 1,
+    });
+    expect(
+      await readFile(updateAttemptRecordPath(currentHome.value), "utf8"),
+    ).toBe(result.winner.winnerBytes);
+    expect(
+      await readFile(
+        join(currentHome.value, "update-last-attempt.json"),
+        "utf8",
+      ),
+    ).toBe(result.winnerLastAttemptBytes);
+    expect(mocks.beforeAttemptMutation).not.toHaveBeenCalled();
+    expect(mocks.writes).toEqual([]);
+    expect(mocks.disk.current).toBeNull();
+  });
+
   it("keeps the existing update-lock timeout and text for a version pick", async () => {
-    await seedInstalled("1.0.0");
-    world.runningVersion = "1.0.0";
+    await parkThenCompleteWinner("work");
+    const attemptPath = updateAttemptRecordPath(currentHome.value);
+    const priorAttemptBytes = await readFile(attemptPath, "utf8");
+    const lastAttemptPath = join(currentHome.value, "update-last-attempt.json");
+    const priorLastAttemptBytes = await readFile(lastAttemptPath, "utf8");
     const held = await acquireUpdateAttemptLock({
       hostHomeDir: currentHome.value,
       reason: "desktop:host-apply",
@@ -1817,9 +2005,8 @@ describe("runHostUpdate - bound intents", () => {
     }
     expect(notices).toHaveLength(1);
     expect(notices[0]).toContain("traycer host status");
-    expect(await readUpdateAttemptRecord(currentHome.value)).toMatchObject({
-      kind: "absent",
-    });
+    expect(await readFile(attemptPath, "utf8")).toBe(priorAttemptBytes);
+    expect(await readFile(lastAttemptPath, "utf8")).toBe(priorLastAttemptBytes);
     expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
     expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
   });

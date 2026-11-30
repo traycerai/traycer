@@ -649,8 +649,16 @@ export async function runHostUpdate(
     if (plan.kind === "resolved") {
       attempt.targetVersion =
         planTargetVersion(plan.value) ?? attempt.targetVersion;
-    } else if (origin === null && pickBasis === null) {
-      throw plan.error;
+    } else if (origin === null) {
+      // An unrelated lock holder must not replace the registry error.
+      if (
+        pickBasis === null ||
+        (!contendedVersionPick &&
+          !(await versionPickBasisMoved(home, environment, pickBasis)))
+      ) {
+        throw plan.error;
+      }
+      contendedVersionPick = true;
     }
     // A continuation that needs a transfer can wait on the registry. Check
     // its origin after that wait, and let ineligibility take priority over
@@ -679,12 +687,13 @@ export async function runHostUpdate(
           if (
             pickBasis !== null &&
             !rebuiltVersionPick &&
-            (await versionPickPlanIsStale(
-              environment,
-              pickBasis,
-              plan,
-              current,
-            ))
+            (plan.kind === "failed" ||
+              (await versionPickPlanIsStale(
+                environment,
+                pickBasis,
+                plan.value,
+                current,
+              )))
           ) {
             // The old plan may describe bytes from before the lock winner's
             // swap. Rebuild once while no other executor can change them.
@@ -1215,7 +1224,8 @@ type AdvisoryPlan =
   | { readonly kind: "failed"; readonly error: unknown };
 
 interface VersionPickBasis {
-  readonly park: HostUpdateAttemptIdentity | null;
+  /** Undefined means the attempt read could not establish whether a park exists. */
+  readonly park: HostUpdateAttemptIdentity | null | undefined;
   readonly installGeneration: string | null;
 }
 
@@ -1236,7 +1246,8 @@ async function readVersionPickBasis(
 
 function parkContinuationIdentity(
   attempt: HostUpdateAttemptRead,
-): HostUpdateAttemptIdentity | null {
+): HostUpdateAttemptIdentity | null | undefined {
+  if (attempt.kind !== "valid" && attempt.kind !== "absent") return undefined;
   return attempt.kind === "valid" &&
     attempt.value.execution !== "terminal" &&
     (attempt.value.execution === "parked" ||
@@ -1245,26 +1256,43 @@ function parkContinuationIdentity(
     : null;
 }
 
+function parkGenerationMoved(
+  left: VersionPickBasis["park"],
+  right: VersionPickBasis["park"],
+): boolean {
+  return (
+    left !== undefined &&
+    right !== undefined &&
+    (left?.attemptId !== right?.attemptId ||
+      left?.generation !== right?.generation)
+  );
+}
+
+async function versionPickBasisMoved(
+  home: string,
+  environment: Environment,
+  before: VersionPickBasis,
+): Promise<boolean> {
+  const after = await readVersionPickBasis(home, environment).catch(() => null);
+  return (
+    after !== null &&
+    (after.installGeneration !== before.installGeneration ||
+      parkGenerationMoved(after.park, before.park))
+  );
+}
+
 async function versionPickPlanIsStale(
   environment: Environment,
   basis: VersionPickBasis,
-  advisory: AdvisoryPlan,
+  plan: RunPlan,
   current: HostUpdateAttemptRead,
 ): Promise<boolean> {
-  const park = parkContinuationIdentity(current);
-  if (
-    park?.attemptId !== basis.park?.attemptId ||
-    park?.generation !== basis.park?.generation
-  ) {
+  if (parkGenerationMoved(parkContinuationIdentity(current), basis.park)) {
     return true;
   }
   const installed = await readHostInstallRecord(environment);
   const liveGeneration =
     installed === null ? null : installGenerationOf(installed);
-  if (advisory.kind === "failed") {
-    return liveGeneration !== basis.installGeneration;
-  }
-  const plan = advisory.value;
   const generation =
     plan.kind === "activation-debt"
       ? plan.identity.installGeneration
