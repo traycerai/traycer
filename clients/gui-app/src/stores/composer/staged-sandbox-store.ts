@@ -508,12 +508,15 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         })),
       begin: (surfaceKey, fresh, now, resume) => {
         const stage = get().bySurface[surfaceKey];
-        if (stage === undefined || stageCreates.get(stage)?.move !== undefined)
-          return null;
+        if (stage === undefined) return null;
+        const creates = stageCreates.get(stage);
+        if (creates?.move !== undefined) return null;
         const clientRequestId =
           fresh || stage.clientRequestId === null
             ? uuidv4()
             : stage.clientRequestId;
+        if (creates !== undefined && clientRequestId !== stage.clientRequestId)
+          delete creates.request;
         const resumed = resume && !fresh && stage.startedAt !== null;
         set((state) => ({
           bySurface: withStage(state.bySurface, surfaceKey, (current) => ({

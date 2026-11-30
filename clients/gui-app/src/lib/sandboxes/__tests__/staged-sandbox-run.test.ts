@@ -305,50 +305,84 @@ describe("replacing a composer sandbox choice", () => {
     expect(stageOf().target).toEqual(RESTING);
   });
 
-  it.each([false, true])(
-    "uses only the dispatched request's sandbox during a replay (fresh key: %s)",
-    async (fresh) => {
-      const replayDispatched = Promise.withResolvers<void>();
-      const replayAnswer = Promise.withResolvers<SandboxCreateFetchResult>();
-      const conflict: SandboxCreateFetchResult = {
-        ...refusal(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
-        createdSandbox: { sandboxId: SANDBOX_ID, hostId: NEW_HOST_ID },
-      };
-      const { auth, deps } = harness({ createSandbox: () => conflict }, true);
-      const stop = vi.spyOn(auth, "runSandboxVerb").mockResolvedValue({
-        kind: "ok",
-        settled: false,
-        state: "stopped",
-      });
-      const store = useStagedSandboxStore.getState();
-      store.stage(surfaceKey, PERSONAL_NEW);
-      await run(false, deps);
-      const requestId = stageOf().clientRequestId;
-      expect(stageOf().failure).toMatchObject({ freshCreateKey: false });
-      store.cancel(surfaceKey);
-      vi.spyOn(auth, "createSandbox").mockImplementationOnce(() => {
-        replayDispatched.resolve();
-        return replayAnswer.promise;
-      });
-      onTestFinished(() => replayAnswer.resolve(conflict));
-      const running = run(fresh, deps);
-      await replayDispatched.promise;
-      expect(stageOf().clientRequestId === requestId).toBe(!fresh);
+  it("stops the known sandbox while a same-key replay is in flight", async () => {
+    const replayDispatched = Promise.withResolvers<void>();
+    const replayAnswer = Promise.withResolvers<SandboxCreateFetchResult>();
+    const conflict: SandboxCreateFetchResult = {
+      ...refusal(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
+      createdSandbox: { sandboxId: SANDBOX_ID, hostId: NEW_HOST_ID },
+    };
+    const { auth, deps } = harness({ createSandbox: () => conflict }, true);
+    const stop = vi.spyOn(auth, "runSandboxVerb").mockResolvedValue({
+      kind: "ok",
+      settled: false,
+      state: "stopped",
+    });
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    await run(false, deps);
+    const requestId = stageOf().clientRequestId;
+    expect(stageOf().failure).toMatchObject({ freshCreateKey: false });
+    store.cancel(surfaceKey);
+    vi.spyOn(auth, "createSandbox").mockImplementationOnce(() => {
+      replayDispatched.resolve();
+      return replayAnswer.promise;
+    });
+    onTestFinished(() => replayAnswer.resolve(conflict));
+    const running = run(false, deps);
+    await replayDispatched.promise;
+    expect(stageOf().clientRequestId).toBe(requestId);
 
-      await store.pick(surfaceKey, RESTING, RESTING.hostId);
-      if (fresh) expect(stop).not.toHaveBeenCalled();
-      else {
-        expect(stop).toHaveBeenCalledExactlyOnceWith(
-          SANDBOX_ID,
-          "stop",
-          null,
-          expect.any(Number),
-        );
-      }
-      replayAnswer.resolve({ kind: "network-error", detail: "offline" });
-      await running;
-    },
-  );
+    await store.pick(surfaceKey, RESTING, RESTING.hostId);
+    expect(stop).toHaveBeenCalledExactlyOnceWith(
+      SANDBOX_ID,
+      "stop",
+      null,
+      expect.any(Number),
+    );
+    replayAnswer.resolve({ kind: "network-error", detail: "offline" });
+    await running;
+  });
+
+  it("does not stop the previous sandbox when a fresh create is replaced during preflight", async () => {
+    const { auth, deps } = harness(
+      { lists: [{ kind: "ok", response: { sandboxes: [] } }] },
+      true,
+    );
+    const stop = vi.spyOn(auth, "runSandboxVerb");
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, PERSONAL_NEW);
+    await run(false, deps);
+    const previousRequestId = stageOf().clientRequestId;
+    expect(stageOf()).toMatchObject({
+      createdSandboxId: SANDBOX_ID,
+      failure: { kind: "failed", code: "gone" },
+    });
+
+    const preflight = Promise.withResolvers<void>();
+    const catalogue = Promise.withResolvers<SandboxCatalogueFetchResult>();
+    const catalogueAnswer: SandboxCatalogueFetchResult = {
+      kind: "ok",
+      catalogue: { providers: [] },
+    };
+    onTestFinished(() => catalogue.resolve(catalogueAnswer));
+    vi.spyOn(auth, "getSandboxCatalogue").mockImplementationOnce(() => {
+      preflight.resolve();
+      return catalogue.promise;
+    });
+    const running = run(true, deps);
+    await preflight.promise;
+    expect(stageOf().clientRequestId).not.toBe(previousRequestId);
+
+    const discarded = store.pick(surfaceKey, RESTING, RESTING.hostId);
+    catalogue.resolve(catalogueAnswer);
+    await Promise.all([discarded, running]);
+
+    expect(auth.requests.map((request) => request.clientRequestId)).toEqual([
+      previousRequestId,
+    ]);
+    expect(stop).not.toHaveBeenCalled();
+  });
 
   it("stops a known create after Cancel alone and then a different pick", async () => {
     const settingsRequested = Promise.withResolvers<void>();
