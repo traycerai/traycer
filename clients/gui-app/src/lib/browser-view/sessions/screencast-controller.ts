@@ -21,6 +21,7 @@ import {
   buildScreencastPointerFrame,
   inputModifiers,
   screencastHistoryKey,
+  screencastKeyCode,
   isScreencastModChord,
   isScreencastPasteChord,
   nextPointerClickCount,
@@ -1312,11 +1313,12 @@ export function createScreencastController(options: {
     // A key still held from the keystroke before typed nothing that this
     // input saw; it is sent before the next one.
     flushPendingKey();
-    const held = forwardedKeyDowns.get(event.code);
+    const code = screencastKeyCode(event);
+    const held = forwardedKeyDowns.get(code);
     const rawKeyDown: ScreencastInputFrame = {
       kind: "keyboard",
       type: "rawKeyDown",
-      code: event.code,
+      code,
       ...screencastHistoryKey(
         event,
         isMac(),
@@ -1331,14 +1333,14 @@ export function createScreencastController(options: {
     }
     // Not cancelled: whether it types or composes is told by what follows.
     pendingKey = {
-      code: event.code,
+      code,
       text: key,
       frames: [
         rawKeyDown,
         {
           kind: "keyboard",
           type: "char",
-          code: event.code,
+          code,
           key,
           modifiers: inputModifiers(event),
           autoRepeat: event.repeat,
@@ -1355,14 +1357,15 @@ export function createScreencastController(options: {
       return;
     }
     if (activeArmEpoch === null) return;
-    if (pendingKey?.code === event.code) flushPendingKey();
-    const held = forwardedKeyDowns.get(event.code);
+    const code = screencastKeyCode(event);
+    if (pendingKey?.code === code) flushPendingKey();
+    const held = forwardedKeyDowns.get(code);
     if (held === undefined) return;
     event.preventDefault();
     sendInput({
       kind: "keyboard",
       type: "keyUp",
-      code: event.code,
+      code,
       // Metadata can arrive mid-press. Keep that press's platform while still
       // reflecting modifiers released before this key.
       ...screencastHistoryKey(event, isMac(), held.hostIsMac),

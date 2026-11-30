@@ -211,7 +211,11 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // whether it typed or began a composition, and is then sent as the typed
   // character. Typed text, not a registered chord.
   "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 1,
-  "gui-app/src/lib/browser-view/sessions/screencast-input-encoding.ts": 4,
+  // Four for the paste chord and history-key translation, plus
+  // screencastKeyCode: a key the browser reports with no code (every key from
+  // an Android soft keyboard) is sent under the US code that types it, so the
+  // page acts on it. Forwarded to the page, not a registered chord.
+  "gui-app/src/lib/browser-view/sessions/screencast-input-encoding.ts": 5,
   "gui-app/src/lib/keybindings/bare-key-owner.ts": 1,
   "gui-app/src/lib/keybindings/chord.ts": 4,
   // The macOS Ctrl+N/P/J/K list aliases are a platform text-editing
