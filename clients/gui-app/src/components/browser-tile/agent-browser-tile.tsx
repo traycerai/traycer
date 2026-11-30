@@ -498,11 +498,15 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     zoomPercent,
     onAttemptedUrl: latchAttemptedUrl,
     // Main records the hand-off as the person's before focus moves, so its
-    // agent-focus guard does not read the move as stray.
+    // agent-focus guard does not read the move as stray. Focus moves only if
+    // it is still where Enter was pressed: someone who went elsewhere while
+    // main answered keeps their choice.
     focusPage: () => {
       const control = props.binding.control;
+      const handedFrom = document.activeElement;
       void control({ kind: "personFocusesPage" })
         .then(() => {
+          if (document.activeElement !== handedFrom) return;
           focusBrowserGuest(registrationId);
         })
         .catch(ignoreError);
