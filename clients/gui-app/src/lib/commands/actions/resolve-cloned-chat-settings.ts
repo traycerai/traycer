@@ -201,12 +201,19 @@ async function readCloneSourceCatalog(input: {
     !providerSupportsManagedProfiles(input.providerId)
   )
     return null;
+  const sourceHostId = input.sourceClient.getActiveHostId();
+  const sourceVersion =
+    sourceHostId === null
+      ? null
+      : getNegotiatedHostMethodVersion(sourceHostId, "providers.list");
   if (
     input.sourceBinding !== undefined &&
     !(
       input.targetSupportsRecordProof &&
       (input.gatewayTarget ||
-        supportsRecordProof(input.sourceClient.getActiveHostId()))
+        (sourceHostId !== null &&
+          (sourceVersion === null ||
+            providersListSupportsCloneProvenance(sourceVersion))))
     )
   )
     return null;

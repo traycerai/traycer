@@ -59,6 +59,7 @@ import {
 import {
   providersListRequestSchema,
   providersListRequestSchemaBeforeV70,
+  providersListResponseSchema,
   providersListResponseSchemaV1013Preimage,
   providersListResponseSchemaV100Preimage,
   providersListResponseSchemaV101Preimage,
@@ -253,9 +254,10 @@ const FIXTURES = {
   "providers.list@10.11": dump(providersListResponseSchemaV1011Preimage),
   // 10.12 froze when the key-record environment fact opened 10.13.
   "providers.list@10.12": dump(providersListResponseSchemaV1012Preimage),
-  // The head line. It dumps LIVE, so the next attempt to grow the provider
-  // state goes red on this line.
+  // 10.13 froze when environment record provenance opened 10.14.
   "providers.list@10.13": dump(providersListResponseSchemaV1013Preimage),
+  // The live response is pinned here so schema growth requires a new minor.
+  "providers.list@10.14": dump(providersListResponseSchema),
   "providers.usePackVersion@1.0": dump(providersUsePackVersionResponseSchemaV10),
   "providers.usePackVersion@1.1": dump(providersUsePackVersionResponseSchema),
   // The REQUEST lines carry their own freeze history (`native` grew the
