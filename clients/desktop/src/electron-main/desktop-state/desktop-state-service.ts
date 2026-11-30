@@ -219,6 +219,11 @@ interface RecordUnit extends WriteStreak {
   dirty: boolean;
   /** Never written this launch: a newer build's file, a read error, or an undiscoverable bucket. */
   blocked: boolean;
+  /**
+   * A retirement deleted this blocked record's account: its file is still
+   * unlinked, retried like any delete, though the record stays unwritable.
+   */
+  unlinkOwed: boolean;
   /** Named while the folder could not be listed: memory only for the launch, whatever a clear does. */
   undiscovered: boolean;
   /** Owned by the files: a scan, a delete or a clear decided it, so Local Storage no longer serves it. */
@@ -716,7 +721,9 @@ export class DesktopStateService {
    * and retire the bucket, so no later scan imports it), then `accepted` ends
    * the write authority of every copy from before. Answers once that is
    * accepted; the unlinks are owed and written after it, retried as any
-   * delete is, and nothing waits on them.
+   * delete is, and nothing waits on them. A blocked record's file is
+   * unlinked too, or the next launch would read the account's picks back
+   * from it; the record stays unwritable for the launch.
    */
   async retireAccount(request: DesktopStateAccountRetirement): Promise<void> {
     await this.load();
@@ -725,14 +732,12 @@ export class DesktopStateService {
       const revision = this.nextRevision();
       for (const unit of units) {
         this.acceptDelete(unit, revision);
+        if (unit.blocked) unit.unlinkOwed = true;
         this.emitRecord(request.requestId, unit);
       }
       request.accepted();
       for (const unit of units) {
-        // A blocked record is not written, so its retirement is saved here.
-        this.runTurn(() =>
-          unit.blocked ? this.flushLedger() : this.writeRecord(unit),
-        );
+        this.runTurn(() => this.writeRecord(unit));
       }
     });
   }
@@ -773,7 +778,7 @@ export class DesktopStateService {
   /** The stores with changes not on disk yet; a quit that stops waiting logs these. */
   unsavedStores(): readonly string[] {
     const unsaved = [...this.records.values()]
-      .filter((unit) => unit.dirty && !unit.blocked)
+      .filter((unit) => (unit.blocked ? unit.unlinkOwed : unit.dirty))
       .map((unit) => unit.route.key);
     if (this.clearWork.owed) unsaved.push(CLEAR_STORE);
     if (this.ledgerOwed()) unsaved.push(IMPORT_FILE_NAME);
@@ -1098,7 +1103,11 @@ export class DesktopStateService {
    * arms a retry.
    */
   private async writeRecord(unit: RecordUnit): Promise<void> {
-    if (!unit.dirty || unit.blocked) return;
+    if (unit.blocked) {
+      await this.unlinkRetiredFile(unit);
+      return;
+    }
+    if (!unit.dirty) return;
     const write = unit.current;
     let outcome: WriteOutcome;
     if (write.value === null) {
@@ -1124,6 +1133,31 @@ export class DesktopStateService {
     unit.durable = write;
     unit.dirty = false;
     if (write.value !== null) await this.retireAfterCommit(unit);
+  }
+
+  /**
+   * A retirement's unlink of a blocked record's file, after the ledger once
+   * its key is retired: owed, logged and retried as any delete's is.
+   */
+  private async unlinkRetiredFile(unit: RecordUnit): Promise<void> {
+    if (!unit.unlinkOwed) return;
+    await this.flushLedger();
+    if (
+      this.isRetired(unit) &&
+      !this.ledger.retiredOnDisk.has(unit.retireKey)
+    ) {
+      // The ledger warned; this unlink retries on its own schedule.
+      this.scheduleRetry(unit, () => this.writeRecord(unit));
+      return;
+    }
+    const outcome = await this.unlinkStemFile(this.pathOf(unit.stem));
+    this.noteOutcome(unit, unit.route.key, outcome, "retry");
+    if (outcome.kind !== "committed") {
+      this.scheduleRetry(unit, () => this.writeRecord(unit));
+      return;
+    }
+    cancelRetry(unit);
+    unit.unlinkOwed = false;
   }
 
   /**
@@ -1625,6 +1659,7 @@ function newRecordUnit(
     durable: none,
     dirty: false,
     blocked: false,
+    unlinkOwed: false,
     batch: null,
     retry: null,
     retryAttempt: 0,

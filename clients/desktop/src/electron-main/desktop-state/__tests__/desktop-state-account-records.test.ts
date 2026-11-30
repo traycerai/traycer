@@ -9,6 +9,7 @@ import type {
   DesktopStateRoute,
   JsonValue,
 } from "../../../ipc-contracts/desktop-state-types";
+import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
 import {
   DesktopStateService,
   type DesktopStateAccountLoad,
@@ -50,23 +51,42 @@ const routes: readonly DesktopStateRoute[] = [
   },
 ];
 
+const accountRoutes = DESKTOP_STATE_ROUTES.filter(
+  (route) => route.scope === "account",
+);
+
 interface Harness {
   readonly clock: FakeClock;
   readonly fs: TrackedFs;
   readonly service: DesktopStateService;
 }
 
-function start(directory: string, control: FsControl): Harness {
+function startWithFs(
+  directory: string,
+  fs: TrackedFs,
+  serviceRoutes: readonly DesktopStateRoute[],
+): Harness {
   const clock = new FakeClock(START_MS);
-  const fs = createTrackedFs(control);
   const service = new DesktopStateService({
     directory,
-    routes,
+    routes: serviceRoutes,
     fs,
     clock,
     logger: new RecordingLogger(),
   });
   return { clock, fs, service };
+}
+
+function startWithRoutes(
+  directory: string,
+  control: FsControl,
+  serviceRoutes: readonly DesktopStateRoute[],
+): Harness {
+  return startWithFs(directory, createTrackedFs(control), serviceRoutes);
+}
+
+function start(directory: string, control: FsControl): Harness {
+  return startWithRoutes(directory, control, routes);
 }
 
 function accountHash(accountId: string): string {
@@ -195,6 +215,48 @@ function valueOf(
   return found.value;
 }
 
+function transientIoError(): NodeJS.ErrnoException {
+  return Object.assign(new Error("transient filesystem error"), {
+    code: "EIO",
+  });
+}
+
+async function seedAccountPicks(directory: string): Promise<void> {
+  const seed = startWithRoutes(
+    directory,
+    new FsControl(),
+    DESKTOP_STATE_ROUTES,
+  );
+  await seed.service.load();
+  for (const route of accountRoutes) {
+    await seed.service.setItem({
+      requestId: `seed-${route.key}`,
+      id: { key: route.key, accountId: ACCOUNT_A },
+      value: record(`on-disk-${route.key}`),
+    });
+  }
+  await seed.service.flush();
+}
+
+function expectAccountPicksAbsent(loaded: DesktopStateAccountRecords): void {
+  expect(accountRoutes).toHaveLength(5);
+  for (const route of accountRoutes) {
+    expect(valueOf(loaded, route.key)).toBeNull();
+  }
+}
+
+async function loadFreshAccount(
+  directory: string,
+): Promise<DesktopStateAccountRecords> {
+  const fresh = startWithRoutes(
+    directory,
+    new FsControl(),
+    DESKTOP_STATE_ROUTES,
+  );
+  await fresh.service.load();
+  return load(fresh.service, "fresh-account-a", ACCOUNT_A, scan({}));
+}
+
 let directory: string | null = null;
 
 beforeEach(async () => {
@@ -245,6 +307,98 @@ describe("account records", () => {
     );
     expect(valueOf(loaded, RUN_KEY)).toBeNull();
     expect(valueOf(loaded, PINS_KEY)).toBeNull();
+  });
+
+  it("unlinks a transient read-error account file but keeps writes blocked for the launch", async () => {
+    const dir = requireDirectory();
+    await seedAccountPicks(dir);
+    const blockedPath = accountPath(dir, RUN_FILE, ACCOUNT_A);
+    expect(await fileExists(blockedPath)).toBe(true);
+
+    const fs = createTrackedFs(new FsControl());
+    const readFile = fs.readFile;
+    const rename = fs.rename;
+    let failRead = true;
+    let writesToBlockedFile = 0;
+    fs.readFile = async (path) => {
+      if (failRead && path === blockedPath) {
+        failRead = false;
+        throw transientIoError();
+      }
+      return readFile(path);
+    };
+    fs.rename = async (from, to) => {
+      if (to === blockedPath) writesToBlockedFile += 1;
+      return rename(from, to);
+    };
+    const { service } = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
+    await service.load();
+    expect(failRead).toBe(false);
+
+    let accepted = false;
+    await service.retireAccount({
+      requestId: "retire-read-error-a",
+      accountId: ACCOUNT_A,
+      accepted: () => {
+        accepted = true;
+      },
+    });
+    expect(accepted).toBe(true);
+    const attemptedWrite = record("same-launch-write");
+    await service.setItem({
+      requestId: "write-after-retirement",
+      id: { key: RUN_KEY, accountId: ACCOUNT_A },
+      value: attemptedWrite,
+    });
+    await service.flush();
+    expect(writesToBlockedFile).toBe(0);
+
+    failRead = false;
+    const fresh = await loadFreshAccount(dir);
+    expectAccountPicksAbsent(fresh);
+    for (const route of accountRoutes) {
+      expect(await fileExists(accountPath(dir, route.file, ACCOUNT_A))).toBe(
+        false,
+      );
+    }
+  });
+
+  it("unlinks undiscovered account files after the folder becomes listable", async () => {
+    const dir = requireDirectory();
+    await seedAccountPicks(dir);
+
+    const fs = createTrackedFs(new FsControl());
+    const readdir = fs.readdir;
+    let failListing = true;
+    fs.readdir = async (path) => {
+      if (failListing) {
+        failListing = false;
+        throw transientIoError();
+      }
+      return readdir(path);
+    };
+    const { service } = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
+    await service.load();
+    expect(failListing).toBe(false);
+
+    let accepted = false;
+    await service.retireAccount({
+      requestId: "retire-undiscovered-a",
+      accountId: ACCOUNT_A,
+      accepted: () => {
+        accepted = true;
+      },
+    });
+    expect(accepted).toBe(true);
+    await service.flush();
+
+    const fresh = await loadFreshAccount(dir);
+    expectAccountPicksAbsent(fresh);
+    for (const route of accountRoutes) {
+      expect(await fileExists(accountPath(dir, route.file, ACCOUNT_A))).toBe(
+        false,
+      );
+    }
   });
 
   it("imports an account's own bucket into its file", async () => {
