@@ -497,13 +497,13 @@ export interface ApplyStagedOk {
   readonly applied: boolean;
 }
 
-// A launch apply with committed bytes and a failed activation ends at that
-// disposition. Generic recovery would bypass the update's activation authority.
-export const LAUNCH_APPLY_ACTIVATION_FAILED = Symbol(
-  "launch apply activation failed after commit",
+// Generic launch recovery could bypass the update's activation authority
+// after a post-commit failure or when the apply did not report its outcome.
+export const LAUNCH_APPLY_RECOVERY_BLOCKED = Symbol(
+  "launch apply recovery blocked",
 );
 export type ApplyStagedOutcome = MutationOutcome<ApplyStagedOk> & {
-  readonly [LAUNCH_APPLY_ACTIVATION_FAILED]?: true;
+  readonly [LAUNCH_APPLY_RECOVERY_BLOCKED]?: true;
 };
 
 export interface ActivateInstalledOk {

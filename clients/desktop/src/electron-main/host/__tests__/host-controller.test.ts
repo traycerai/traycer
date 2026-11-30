@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import electronLog from "electron-log";
 import { sandboxHome } from "../../__tests__/sandbox-home";
@@ -2006,13 +2006,20 @@ describe("desktop-held cli-lock: two-process test", () => {
   // that lock. This test asserts both lock participation (the real CLI has
   // not changed disk state while the worker lock is held) and the desktop
   // post-acquisition reread after the terminal mutation wins the lock.
-  it("V1: a packaged-macOS registerService call yields to a real terminal host uninstall, then detects its post-lock supersession", async () => {
+  it("V1: a packaged-macOS registerService call yields to a real terminal host uninstall, then detects its post-lock supersession", async ({
+    skip,
+  }) => {
+    if (process.platform !== "linux" && process.platform !== "darwin") {
+      skip("The real CLI fixture needs POSIX service-manager shims.");
+      return;
+    }
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     // Use a real multi-run slot, not dev's legacy path. The controller, the
     // worker, and the source CLI must all carry this exact value: if any
     // side drops slot resolution, they contend on different .lock files and
     // desktop registers before the terminal uninstall wins.
-    process.env[DEV_DESKTOP_SLOT_ENV] = "round4-v1-lock";
+    const slot = basename(workHome).toLowerCase();
+    process.env[DEV_DESKTOP_SLOT_ENV] = slot;
     // The checked-in real CLI source is a dev build, so exercise the dev
     // slot: that makes the terminal command and desktop controller address
     // the identical live lock and install record without a test-only CLI.
@@ -2033,11 +2040,34 @@ describe("desktop-held cli-lock: two-process test", () => {
     });
 
     const lockPath = cliLockPath("dev");
-    mkdirSync(join(workHome, ".traycer", "cli", "dev-runs", "round4-v1-lock"), {
+    mkdirSync(join(workHome, ".traycer", "cli", "dev-runs", slot), {
       recursive: true,
     });
     const barrierDir = join(workHome, "barrier");
     mkdirSync(barrierDir, { recursive: true });
+    const cliLockAcquiredPath = join(barrierDir, "cli-lock-acquired");
+    const cliExitPath = join(barrierDir, "cli-exit");
+
+    const serviceManagerPath = join(workHome, "service-manager");
+    const serviceManagerLog = join(barrierDir, "service-manager-argv");
+    mkdirSync(serviceManagerPath, { recursive: true });
+    writeFileSync(serviceManagerLog, "");
+    for (const name of ["systemctl", "launchctl"]) {
+      writeFileSync(
+        join(serviceManagerPath, name),
+        [
+          "#!/bin/sh",
+          'command="${0##*/} $*"',
+          'printf "%s\\n" "$command" >> "$WORKER_SERVICE_MANAGER_LOG" || exit 125',
+          'case "$command" in',
+          '  "launchctl print "*) exit 113 ;;',
+          "  *) exit 125 ;;",
+          "esac",
+          "",
+        ].join("\n"),
+        { mode: 0o700 },
+      );
+    }
 
     const workerScript = join(
       __dirname,
@@ -2057,8 +2087,10 @@ describe("desktop-held cli-lock: two-process test", () => {
           "index.ts",
         ),
         WORKER_ENVIRONMENT: "dev",
-        WORKER_DEV_DESKTOP_SLOT: process.env[DEV_DESKTOP_SLOT_ENV],
-        WORKER_CLI_LOCK_ACQUIRED_MARKER: join(barrierDir, "cli-lock-acquired"),
+        WORKER_DEV_DESKTOP_SLOT: slot,
+        WORKER_CLI_LOCK_ACQUIRED_MARKER: cliLockAcquiredPath,
+        WORKER_SERVICE_MANAGER_PATH: serviceManagerPath,
+        WORKER_SERVICE_MANAGER_LOG: serviceManagerLog,
       },
     });
     const workerExit = new Promise<number | null>((resolve) => {
@@ -2073,6 +2105,15 @@ describe("desktop-held cli-lock: two-process test", () => {
           .then(() => true)
           .catch(() => false);
         if (exists) return;
+        if (
+          path === cliLockAcquiredPath &&
+          existsSync(cliExitPath) &&
+          !existsSync(path)
+        ) {
+          throw new Error(
+            `terminal host uninstall exited before acquiring the lock: ${readFileSync(cliExitPath, "utf8")}`,
+          );
+        }
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
       throw new Error(`timed out waiting for ${path}`);
@@ -2088,12 +2129,16 @@ describe("desktop-held cli-lock: two-process test", () => {
     // enters its critical section. Waiting for it before submitting Desktop
     // avoids a scheduler race where a cold `bun run` has not reached its
     // first lock attempt before Desktop's own retry timer wakes.
-    await waitForFile(join(barrierDir, "cli-lock-acquired"));
-    const registerPromise = controller.registerService({ kind: "background" });
-    await waitForFile(join(barrierDir, "cli-exit"));
-    const cliExit = JSON.parse(
-      readFileSync(join(barrierDir, "cli-exit"), "utf8"),
-    ) as { exitCode: number | null; stdout: string; stderr: string };
+    await waitForFile(cliLockAcquiredPath);
+    const registerPromise = controller.registerService({
+      kind: "background",
+    });
+    await waitForFile(cliExitPath);
+    const cliExit = JSON.parse(readFileSync(cliExitPath, "utf8")) as {
+      exitCode: number | null;
+      stdout: string;
+      stderr: string;
+    };
     if (cliExit.exitCode !== 0) {
       throw new Error(
         `terminal host uninstall failed (${cliExit.exitCode}): ${cliExit.stdout}${cliExit.stderr}`,
@@ -2101,6 +2146,15 @@ describe("desktop-held cli-lock: two-process test", () => {
     }
     await waitForFile(join(barrierDir, "mutated"));
     expect(existsSync(installRecordFile)).toBe(false);
+    expect(
+      readFileSync(serviceManagerLog, "utf8")
+        .trimEnd()
+        .split("\n")
+        .filter(
+          (command) =>
+            command !== "" && !command.startsWith("launchctl print "),
+        ),
+    ).toEqual([]);
     const outcome = await registerPromise;
     // Proves the post-acquisition reread (fixup B12): if desktop had acted
     // on the pre-wait snapshot it could only have read before this point
@@ -4939,6 +4993,55 @@ describe("platform matrix", () => {
         message: "traycer-cli was killed by SIGKILL",
       });
     });
+
+    it.each([
+      ["packaged Mac", true],
+      ["CLI-owned", false],
+    ] as const)(
+      "ends a %s launch when the apply commits but exits without reporting",
+      async (_label, packagedMac) => {
+        vi.mocked(hostManagesHostLoginItem).mockResolvedValue(packagedMac);
+        const controller = stagedUpdate();
+        const failure = silentDeath();
+        vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+          async (opts) => {
+            if (opts.args[1] !== "apply") return { data: {} };
+            writeInstallRecord("production", {
+              version: "1.8.0",
+              runtimeVersion: "1.8.0",
+            });
+            await recordApply("applied");
+            removePidMetadata("production");
+            throw failure;
+          },
+        );
+        const applyStaged = vi.spyOn(controller, "applyStaged");
+        const convergeReady = vi.spyOn(controller, "convergeReady");
+
+        await runLaunchHostConvergeReconcile(controller, {
+          setHostUpdateAvailableVersion: vi.fn(),
+        });
+
+        await expect(applyStaged.mock.results[0]?.value).resolves.toMatchObject(
+          {
+            kind: "failed",
+            message: failure.message,
+          },
+        );
+        await expect(controller.getStatus()).resolves.toMatchObject({
+          installedVersion: "1.8.0",
+          activation: "unavailable",
+        });
+        expect(convergeReady).not.toHaveBeenCalled();
+        expect(await lastAttempt()).toMatchObject({
+          command: "host apply",
+          outcome: "applied",
+          targetVersion: "1.8.0",
+          code: null,
+          message: null,
+        });
+      },
+    );
 
     it("an apply that changed nothing stays a no-op over a host it can reach", async () => {
       const controller = stagedUpdate();

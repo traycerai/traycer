@@ -41,16 +41,19 @@ async function main(): Promise<void> {
   const environment = process.env.WORKER_ENVIRONMENT;
   const devDesktopSlot = process.env.WORKER_DEV_DESKTOP_SLOT;
   const cliLockAcquiredMarker = process.env.WORKER_CLI_LOCK_ACQUIRED_MARKER;
+  const serviceManagerPath = process.env.WORKER_SERVICE_MANAGER_PATH;
   if (
     lockPath === undefined ||
     barrierDir === undefined ||
     cliEntry === undefined ||
     environment === undefined ||
     devDesktopSlot === undefined ||
-    cliLockAcquiredMarker === undefined
+    cliLockAcquiredMarker === undefined ||
+    !serviceManagerPath ||
+    (process.platform !== "linux" && process.platform !== "darwin")
   ) {
     throw new Error(
-      "desktop-cli-lock-worker: lock path, barrier, CLI entry, environment, dev slot, and lock marker are required",
+      "desktop-cli-lock-worker: POSIX, lock path, barrier, CLI entry, environment, dev slot, lock marker, and fake manager PATH are required",
     );
   }
   // The checked-in CLI source has a baked dev environment. Keep the worker's
@@ -76,14 +79,20 @@ async function main(): Promise<void> {
   }
   await writeFile(join(barrierDir, "held"), "");
   await waitForFile(join(barrierDir, "mutate"));
-  const cli = spawn("bun", ["run", cliEntry, "host", "uninstall", "--json"], {
-    env: {
-      ...process.env,
-      DEV_DESKTOP_SLOT: devDesktopSlot,
-      TRAYCER_CLI_LOCK_ACQUIRED_MARKER: cliLockAcquiredMarker,
+  const cli = spawn(
+    process.execPath,
+    ["run", cliEntry, "host", "uninstall", "--json"],
+    {
+      env: {
+        ...process.env,
+        DEV_DESKTOP_SLOT: devDesktopSlot,
+        TRAYCER_CLI_LOCK_ACQUIRED_MARKER: cliLockAcquiredMarker,
+        // Use only fixture executables, so a missing shim cannot resolve the real manager.
+        PATH: serviceManagerPath,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
     },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  );
   let cliStdout = "";
   cli.stdout.on("data", (chunk: Buffer) => {
     cliStdout += chunk.toString();
