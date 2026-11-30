@@ -1151,14 +1151,20 @@ function courierRowEnding(input: {
  * boundary included, is the `gap-2` the turn has between items when it is
  * drawn whole. A run never ends mid-turn. Off a phone, a row ending on a
  * closed line keeps the line's height instead, for the line to open in: a
- * list item paints nothing outside its own box.
+ * list item paints nothing outside its own box. A phone's line opens in
+ * place, and its rows stand closer, a time's line already holding a little
+ * room under the time.
  */
 function courierRowBottomPaddingClassName(
   endsRun: boolean,
   ending: CourierRowEnding,
   phone: boolean,
 ): string {
-  if (ending === "closed-line" && !phone) return "pb-6.5";
+  if (phone) {
+    if (ending === "time") return "pb-3";
+    return endsRun ? "pb-3.75" : "pb-2";
+  }
+  if (ending === "closed-line") return "pb-6.5";
   return endsRun || ending === "time" ? "pb-4.5" : "pb-2";
 }
 
@@ -1174,9 +1180,9 @@ function CourierNewDivider() {
   );
 }
 
-/** The time under a run of cards with no bubble, which has no line of its own. */
+/** The time under a run that ends on a card, which has no line of its own. */
 const COURIER_CARD_RUN_TIME_CLASSNAME =
-  "self-start px-1 pt-1.5 text-ui-xs text-muted-foreground tabular-nums";
+  "self-start px-1 pt-2 text-ui-xs text-muted-foreground tabular-nums";
 
 /**
  * One row of a bot's conversation: the reading column, the day separator that

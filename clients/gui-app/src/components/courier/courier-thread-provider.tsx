@@ -15,6 +15,7 @@ import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open
 import { useOwnerPrItems } from "@/hooks/pr/use-owner-pr-references";
 import { useSampledNow } from "@/lib/relative-time";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+import { useChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
 type PullRequestsByAnchor = ReadonlyMap<string, ReadonlyArray<PrLightItem>>;
@@ -34,8 +35,9 @@ const NO_PULL_REQUEST_CARDS: PullRequestPlacement = {
  * A bot chat's groups and separators over the rows the list draws, and
  * the pull requests the chat opened, for the rows to read. Its own component
  * so the clock it reads re-renders only this provider: the marks change only
- * when the rows or the local day do, and `children` is the same element on a
- * tick, so nothing below re-renders for one.
+ * when the rows, the local day or the pull requests' places do, and
+ * `children` is the same element on a tick, so nothing below re-renders for
+ * one.
  */
 export function CourierThreadProvider(props: {
   /** What the list draws: the projected rows. */
@@ -52,10 +54,6 @@ export function CourierThreadProvider(props: {
   const now = useSampledNow();
   const today = new Date(now).setHours(0, 0, 0, 0);
   const unseen = useCourierUnseenOnShow(chatId);
-  const marks = useMemo(
-    () => courierThreadMarks(rows, today, unseen),
-    [rows, today, unseen],
-  );
   const pullRequests = useOwnerPrItems({
     hostId: hostId ?? "",
     epicId,
@@ -69,6 +67,17 @@ export function CourierThreadProvider(props: {
   const placement = useMemo(
     () => pullRequestAnchors(sourceRows, rows, pullRequests),
     [sourceRows, rows, pullRequests],
+  );
+  const greetedAt = useChatGreeting(chatId)?.at ?? null;
+  const marks = useMemo(
+    () =>
+      courierThreadMarks(rows, {
+        now: today,
+        unseen,
+        endCards: new Set(placement.byMessageId.keys()),
+        greetedAt,
+      }),
+    [rows, today, unseen, placement, greetedAt],
   );
   const cards = useMemo<CourierPullRequestCards>(
     () => ({ ...placement, open }),

@@ -14,10 +14,10 @@ import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
  * carrying them.
  *
  * A run is consecutive messages of one side on one local day. Each of the
- * bot's bubbles has a time; a run shows it under its last bubble, and under
- * any bubble the next one in the run follows by more than
- * {@link RUN_BREAK_MS}. The rest show it while hovered. The person's messages
- * show no time.
+ * bot's bubbles has a time; a run shows one at its end, under its last bubble
+ * when it ends on one, and under any bubble the next one in the run follows by
+ * more than {@link RUN_BREAK_MS}. The rest show it while hovered. The person's
+ * messages show no time.
  */
 export interface CourierThreadMarks {
   /** List key of each message's first item that opens a day, with its label. */
@@ -27,8 +27,9 @@ export interface CourierThreadMarks {
   /** List key of the item each run ends on. */
   readonly runEnd: ReadonlySet<string>;
   /**
-   * Of those, a run with no bubble in it, only cards, with its time under its
-   * last item. A run that ends on the running turn has none until it ends.
+   * Of those, a run that ends on a card rather than a bubble, with its time
+   * under that card. A run that ends on the running turn has none until it
+   * ends.
    */
   readonly cardRunTime: ReadonlyMap<string, string>;
   /**
@@ -36,6 +37,18 @@ export interface CourierThreadMarks {
    * seen, which the New divider stands above; `null` for none.
    */
   readonly unreadFrom: string | null;
+}
+
+/** What the marks read beside the rows. */
+export interface CourierMarksContext {
+  /** Today's midnight, which the day labels count from. */
+  readonly now: number;
+  /** The bubbles the person had not seen; `null` marks none. */
+  readonly unseen: CourierUnseen | null;
+  /** The bot turns whose pull request cards are drawn after the turn. */
+  readonly endCards: ReadonlySet<string>;
+  /** When the greeting drawn above the first message was sent; `null` for none. */
+  readonly greetedAt: number | null;
 }
 
 /** A bubble's clock time, and whether it shows without a hover. */
@@ -65,6 +78,8 @@ interface OpenRun {
   /** The message whose later items move the anchor. */
   messageId: string;
   lastBubble: PlacedBubble | null;
+  /** Whether nothing is drawn after its last bubble. */
+  endsOnBubble: boolean;
 }
 
 interface MutableMarks {
@@ -111,7 +126,7 @@ function closeRun(run: OpenRun | null, marks: MutableMarks): void {
   if (run === null) return;
   marks.runEnd.add(run.anchor);
   if (run.side === "you") return;
-  if (run.lastBubble !== null) {
+  if (run.lastBubble !== null && run.endsOnBubble) {
     showTime(run.lastBubble);
     return;
   }
@@ -138,6 +153,7 @@ function openRun(
     running: false,
     messageId,
     lastBubble: null,
+    endsOnBubble: false,
   };
 }
 
@@ -147,6 +163,8 @@ interface Walk {
   floor: number;
   /** The bubbles the person had not seen; `null` marks none. */
   readonly unseen: CourierUnseen | null;
+  /** The bot turns that end on pull request cards drawn after them. */
+  readonly endCards: ReadonlySet<string>;
 }
 
 function rowTime(message: ChatMessage): number {
@@ -197,6 +215,7 @@ function walkTurn(
     const at = segmentTime(segment, walk.floor);
     walk.floor = at;
     run.time = at;
+    run.endsOnBubble = isBubble(segment);
     if (isBubble(segment)) {
       placeBubble(run, {
         times: marks.botBubbleTime,
@@ -214,6 +233,7 @@ function walkTurn(
       }
     }
   }
+  if (walk.endCards.has(message.id)) run.endsOnBubble = false;
   run.messageId = message.id;
   run.running = message.runState !== null;
   run.anchor = rowKey;
@@ -224,12 +244,13 @@ function walkTurn(
  * order. A system row or a placeholder closes a run. A day separator compares
  * a message's day with the previous hydrated message's, so a placeholder does
  * not open a day. A long turn drawn as several items is one message: its
- * separator goes on its first item and its run's end on its last.
+ * separator goes on its first item and its run's end on its last. A greeting
+ * drawn above the first message already shows its day, so a first message on
+ * that day opens none.
  */
 export function courierThreadMarks(
   rows: ReadonlyArray<TranscriptListRow>,
-  now: number,
-  unseen: CourierUnseen | null,
+  context: CourierMarksContext,
 ): CourierThreadMarks {
   const marks: MutableMarks = {
     dayBefore: new Map(),
@@ -241,10 +262,13 @@ export function courierThreadMarks(
   const walk: Walk = {
     run: null,
     floor: Number.NEGATIVE_INFINITY,
-    unseen,
+    unseen: context.unseen,
+    endCards: context.endCards,
   };
+  const now = context.now;
   let previousMessageId: string | null = null;
-  let previousDay: number | null = null;
+  let previousDay: number | null =
+    context.greetedAt === null ? null : localDayOf(context.greetedAt);
 
   for (const row of rows) {
     if (row.kind === "placeholder") {

@@ -56,7 +56,13 @@ const OPEN_ON_TAP = cn(
 );
 
 const LINE =
-  "flex max-w-full min-w-0 shrink-0 items-center gap-1.5 px-1 text-ui-xs text-muted-foreground tabular-nums";
+  "flex max-w-full min-w-0 shrink-0 items-center gap-2 px-1 text-ui-xs text-muted-foreground tabular-nums";
+
+/**
+ * A line's room at rest: the time 8px under its bubble, and the actions,
+ * taller than the time, reaching into the gap around it.
+ */
+const AT_REST_ROOM = "mt-2 h-4.5";
 
 /**
  * The line under a bubble, inside the `group/courier-bubble` element that
@@ -113,9 +119,9 @@ export function CourierBubbleLine(props: {
         data-testid="courier-bubble-line"
         className={cn(
           LINE,
-          // Its controls take the in-flow line's place; the band reaches a
+          // Its time takes the in-flow line's place; the band reaches a
           // little lower, over the descenders of a line of text below it.
-          "absolute inset-x-0 top-0 z-10 h-7.5 bg-background pt-0.5 pb-1",
+          "absolute inset-x-0 top-0 z-10 h-7.5 bg-background py-1",
           person && "flex-row-reverse",
           OPEN_ON_POINT,
         )}
@@ -137,8 +143,8 @@ function inFlowLineRoom(input: {
   readonly actionsShown: boolean;
 }): string {
   if (!input.atRest) return OPEN_ON_TAP;
-  if (!input.fingerSized) return "mt-0.5 h-6";
-  return input.actionsShown ? "mt-0.5 h-8" : cn("mt-0.5 h-6", GROW_ON_TAP);
+  if (!input.fingerSized) return AT_REST_ROOM;
+  return input.actionsShown ? "mt-0.5 h-8" : cn(AT_REST_ROOM, GROW_ON_TAP);
 }
 
 function CourierBubbleLineContent(props: {
