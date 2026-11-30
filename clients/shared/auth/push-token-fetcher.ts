@@ -67,7 +67,11 @@ export type RemoveDevicePushTokenFn = (
   token: string,
 ) => Promise<PushTokenFetchResult>;
 
-function authnApiUrl(authnBaseUrl: string, path: string): string {
+export const REGISTER_DEVICE_PUSH_TOKEN_PATH = "api/v3/user/push-tokens";
+export const REMOVE_DEVICE_PUSH_TOKEN_PATH = "api/v3/user/push-tokens/remove";
+
+/** The authn URL of one of the two push-token paths above. */
+export function pushTokensApiUrl(authnBaseUrl: string, path: string): string {
   return new URL(
     path.replace(/^\/+/, ""),
     authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`,
@@ -86,7 +90,7 @@ async function postPushTokens(
   let response: Response;
   try {
     response = await untilAborted(
-      fetch(authnApiUrl(authnBaseUrl, path), {
+      fetch(pushTokensApiUrl(authnBaseUrl, path), {
         method: "POST",
         headers: {
           Authorization: `Bearer ${bearerToken}`,
@@ -104,11 +108,18 @@ async function postPushTokens(
   } finally {
     abort.clear();
   }
-  if (response.ok) return { kind: "ok" };
-  if (response.status === 401 || response.status === 403) {
-    return { kind: "unauthorized" };
-  }
-  if (response.status === 400) return { kind: "rejected" };
+  return pushTokenResultForStatus(response.status);
+}
+
+/**
+ * An authn answer's coarse result. Shared with the phone's native sender
+ * (`clients/mobile/src/push-registration-sender.ts`), which reports only the
+ * status. A redirect is not followed and counts as a failed call.
+ */
+export function pushTokenResultForStatus(status: number): PushTokenFetchResult {
+  if (status >= 200 && status < 300) return { kind: "ok" };
+  if (status === 401 || status === 403) return { kind: "unauthorized" };
+  if (status === 400) return { kind: "rejected" };
   return { kind: "network-error" };
 }
 
@@ -117,7 +128,7 @@ export const registerDevicePushTokenViaHttp: RegisterDevicePushTokenFn = (
   bearerToken,
   input,
 ) =>
-  postPushTokens(authnBaseUrl, "api/v3/user/push-tokens", bearerToken, {
+  postPushTokens(authnBaseUrl, REGISTER_DEVICE_PUSH_TOKEN_PATH, bearerToken, {
     token: input.token,
     platform: input.platform,
     environment: input.environment,
@@ -129,6 +140,6 @@ export const removeDevicePushTokenViaHttp: RemoveDevicePushTokenFn = (
   bearerToken,
   token,
 ) =>
-  postPushTokens(authnBaseUrl, "api/v3/user/push-tokens/remove", bearerToken, {
+  postPushTokens(authnBaseUrl, REMOVE_DEVICE_PUSH_TOKEN_PATH, bearerToken, {
     token,
   });

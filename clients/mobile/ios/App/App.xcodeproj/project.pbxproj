@@ -19,6 +19,7 @@
 		50A5E7C92E7100010016851F /* VoiceAudioPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7C82E7100010016851F /* VoiceAudioPlugin.swift */; };
 		50A5E7CB2E7100010016851F /* DeviceDictationPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7CA2E7100010016851F /* DeviceDictationPlugin.swift */; };
 		50A5E7CD2E7100010016851F /* AppBadgePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A5E7CC2E7100010016851F /* AppBadgePlugin.swift */; };
+		7C1A5E102F0B000100A1B2C3 /* PushRegistrationSenderPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C1A5E0F2F0B000100A1B2C3 /* PushRegistrationSenderPlugin.swift */; };
 		504EC30D1FED79650016851F /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30B1FED79650016851F /* Main.storyboard */; };
 		504EC30F1FED79650016851F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 504EC30E1FED79650016851F /* Assets.xcassets */; };
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
@@ -38,6 +39,7 @@
 		50A5E7C82E7100010016851F /* VoiceAudioPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceAudioPlugin.swift; sourceTree = "<group>"; };
 		50A5E7CA2E7100010016851F /* DeviceDictationPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceDictationPlugin.swift; sourceTree = "<group>"; };
 		50A5E7CC2E7100010016851F /* AppBadgePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppBadgePlugin.swift; sourceTree = "<group>"; };
+		7C1A5E0F2F0B000100A1B2C3 /* PushRegistrationSenderPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushRegistrationSenderPlugin.swift; sourceTree = "<group>"; };
 		504EC30C1FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/Main.storyboard; sourceTree = "<group>"; };
 		504EC30E1FED79650016851F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		504EC3111FED79650016851F /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
@@ -91,6 +93,7 @@
 				50A5E7C82E7100010016851F /* VoiceAudioPlugin.swift */,
 				50A5E7CA2E7100010016851F /* DeviceDictationPlugin.swift */,
 				50A5E7CC2E7100010016851F /* AppBadgePlugin.swift */,
+				7C1A5E0F2F0B000100A1B2C3 /* PushRegistrationSenderPlugin.swift */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
 				504EC3101FED79650016851F /* LaunchScreen.storyboard */,
@@ -192,6 +195,7 @@
 				50A5E7C92E7100010016851F /* VoiceAudioPlugin.swift in Sources */,
 				50A5E7CB2E7100010016851F /* DeviceDictationPlugin.swift in Sources */,
 				50A5E7CD2E7100010016851F /* AppBadgePlugin.swift in Sources */,
+				7C1A5E102F0B000100A1B2C3 /* PushRegistrationSenderPlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

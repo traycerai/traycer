@@ -33,6 +33,7 @@ import type {
   PushTokenFetchResult,
 } from "@traycer-clients/shared/auth/push-token-fetcher";
 import { isPlainRecord } from "@traycer/protocol/utils/text/sentry-scrub";
+import { nativePushTokenCalls } from "../src/push-registration-sender";
 import {
   MobilePushRegistration,
   activationPayloadFromPushData,
@@ -44,6 +45,8 @@ import {
   type PushRegistrationError,
   type PushRegistrationToken,
   type PushTokenSource,
+  type StagePushRegistrationFn,
+  type StagedPushRegistration,
   type SystemResumeSource,
 } from "../src/push-registration";
 
@@ -107,6 +110,14 @@ class FakeTokenSource implements PushTokenSource {
   }
 }
 
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 async function drain(): Promise<void> {
   for (let i = 0; i < 8; i++) {
     await Promise.resolve();
@@ -116,7 +127,6 @@ async function drain(): Promise<void> {
 /** A hand-driven stand-in for the shell's foreground-resume edge. */
 class FakeSystemResume implements SystemResumeSource {
   private readonly handlers = new Set<(event: SystemResumeEvent) => void>();
-
   onSystemResumed(handler: (event: SystemResumeEvent) => void): Disposable {
     this.handlers.add(handler);
     return { dispose: () => this.handlers.delete(handler) };
@@ -721,6 +731,7 @@ describe("MobilePushRegistration", () => {
   async function startedWith(
     stored: string,
     answer: (bearer: string) => PushTokenFetchResult,
+    resume: SystemResumeSource,
   ): Promise<{
     push: MobilePushRegistration;
     plugin: FakePlugin;
@@ -750,7 +761,7 @@ describe("MobilePushRegistration", () => {
     const { permissionChecks, pluginRegisters } = observePluginCalls(plugin);
     source.emitSignedIn(credentials("user-1", stored));
     const startup = pluginRegisters.count;
-    push.start(source, NO_RESUME);
+    push.start(source, resume);
     await completed(pluginRegisters, startup);
     return { push, plugin, source, sent, registrations, permissionChecks };
   }
@@ -761,6 +772,7 @@ describe("MobilePushRegistration", () => {
       EXPIRED_BEARER,
       (bearer) =>
         bearer === EXPIRED_BEARER ? { kind: "unauthorized" } : { kind: "ok" },
+      NO_RESUME,
     );
 
     // Startup runs before the auth service refreshes the stored pair. The
@@ -783,6 +795,7 @@ describe("MobilePushRegistration", () => {
     const { push, plugin, sent, registrations } = await startedWith(
       EXPIRED_BEARER,
       () => OK,
+      NO_RESUME,
     );
     plugin.emitRegistration("apns-token-1");
     expect(sent).toEqual([]);
@@ -797,7 +810,7 @@ describe("MobilePushRegistration", () => {
   it("keeps the grace to its end when a muted-set change re-arms the send", async () => {
     vi.useFakeTimers();
     const { push, plugin, sent, registrations, permissionChecks } =
-      await startedWith(EXPIRED_BEARER, () => OK);
+      await startedWith(EXPIRED_BEARER, () => OK, NO_RESUME);
     plugin.emitRegistration("apns-token-1");
     expect(sent).toEqual([]);
 
@@ -817,6 +830,7 @@ describe("MobilePushRegistration", () => {
     const { push, plugin, sent, registrations } = await startedWith(
       FRESH_BEARER,
       () => ({ kind: "unauthorized" }),
+      NO_RESUME,
     );
     plugin.emitRegistration("apns-token-1");
     await completed(registrations, 0);
@@ -1057,6 +1071,103 @@ describe("MobilePushRegistration permission surface", () => {
  * and sent again (once, after the person stops flipping switches) when it
  * changes. The register result is switchable so a failed send can be retried.
  */
+describe("MobilePushRegistration native sender wiring", () => {
+  it("sends the first registration, stages a later mute, and removes on sign-out", async () => {
+    const events: string[] = [];
+    const senderPlugin = {
+      send: vi.fn(async (request: { url: string }) => {
+        events.push("send:" + request.url);
+        return {
+          status: request.url.endsWith("/remove") ? 500 : 200,
+        };
+      }),
+      stage: vi.fn(async ({ request }: { request: { url: string } | null }) => {
+        events.push(request === null ? "stage:null" : "stage:request");
+        if (request === null) throw new Error("native stage clear failed");
+      }),
+    };
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const nativeCalls = nativePushTokenCalls(senderPlugin);
+    const plugin = fakePlugin({
+      permission: "granted",
+      afterRequest: "granted",
+    });
+    const push = new MobilePushRegistration({
+      plugin,
+      authnBaseUrl: AUTHN_URL,
+      platform: "ios",
+      environment: "sandbox",
+      ...nativeCalls,
+    });
+    const source = new FakeTokenSource();
+    const { pluginRegisters } = observePluginCalls(plugin);
+    source.emitSignedIn(credentials("user-1", "bearer-1"));
+    const startup = pluginRegisters.count;
+    push.start(source, NO_RESUME);
+    expect(senderPlugin.stage).toHaveBeenNthCalledWith(1, { request: null });
+    await completed(pluginRegisters, startup);
+
+    // A new token has no held row, so it is sent only by the normal authn path.
+    expect(senderPlugin.send).not.toHaveBeenCalled();
+    expect(senderPlugin.stage).not.toHaveBeenCalledWith({
+      request: expect.objectContaining({ bearer: "bearer-1" }),
+    });
+    plugin.emitRegistration("apns-token-1");
+    await drain();
+    expect(senderPlugin.send).toHaveBeenCalledTimes(1);
+    expect(senderPlugin.send.mock.calls[0][0]).toEqual({
+      url: AUTHN_URL + "/api/v3/user/push-tokens",
+      bearer: "bearer-1",
+      body: '{"token":"apns-token-1","platform":"ios","environment":"sandbox","mutedSeverities":[]}',
+    });
+
+    await push.setMutedSeverities("user-1", ["done"]);
+    expect(senderPlugin.stage).toHaveBeenLastCalledWith({
+      request: {
+        url: AUTHN_URL + "/api/v3/user/push-tokens",
+        bearer: "bearer-1",
+        body: '{"token":"apns-token-1","platform":"ios","environment":"sandbox","mutedSeverities":["done"]}',
+      },
+    });
+
+    const beforeRemove = events.length;
+    await expect(source.setSignedOut()).resolves.toBeUndefined();
+    expect(events.slice(beforeRemove)).toEqual([
+      "stage:null",
+      "stage:null",
+      "send:" + AUTHN_URL + "/api/v3/user/push-tokens/remove",
+    ]);
+    expect(senderPlugin.send).toHaveBeenCalledTimes(2);
+    expect(senderPlugin.send.mock.calls[1][0]).toEqual({
+      url: AUTHN_URL + "/api/v3/user/push-tokens/remove",
+      bearer: "bearer-1",
+      body: '{"token":"apns-token-1"}',
+    });
+    expect(senderPlugin.stage).toHaveBeenLastCalledWith({ request: null });
+    expect(warning).toHaveBeenCalled();
+  });
+
+  it.each([
+    { answer: { status: 400 }, expected: "rejected" },
+    { answer: new Error("offline"), expected: "network-error" },
+  ])(
+    "swallows remove failure to $expected at sign-out",
+    async ({ answer, expected }) => {
+      const senderPlugin = {
+        send: vi.fn(async () => {
+          if (answer instanceof Error) throw answer;
+          return answer;
+        }),
+        stage: vi.fn(async () => {}),
+      };
+      const calls = nativePushTokenCalls(senderPlugin);
+      await expect(
+        calls.removeToken(AUTHN_URL, "bearer-1", "token-1"),
+      ).resolves.toMatchObject({ kind: expected });
+    },
+  );
+});
+
 describe("MobilePushRegistration muted severities", () => {
   const MUTED_KEY_USER_1 = "traycer.push.mutedSeverities:user-1";
   const MUTED_KEY_USER_2 = "traycer.push.mutedSeverities:user-2";
@@ -1064,13 +1175,27 @@ describe("MobilePushRegistration muted severities", () => {
   function mutedPhone(input: {
     readonly plugin: FakePlugin;
     readonly result: { current: PushTokenFetchResult };
+    readonly stageRegistration?: StagePushRegistrationFn;
   }): {
     push: MobilePushRegistration;
     calls: FetchCalls;
     registrations: DependencyCalls<PushTokenFetchResult>;
+    stages: Array<{
+      authnBaseUrl: string;
+      staged: StagedPushRegistration | null;
+    }>;
   } {
     const calls: FetchCalls = { registered: [], removed: [] };
     const registrations = new DependencyCalls<PushTokenFetchResult>();
+    const stages: Array<{
+      authnBaseUrl: string;
+      staged: StagedPushRegistration | null;
+    }> = [];
+    const stageRegistration: StagePushRegistrationFn =
+      input.stageRegistration ??
+      (async (authnBaseUrl, staged) => {
+        stages.push({ authnBaseUrl, staged });
+      });
     const push = new MobilePushRegistration({
       plugin: input.plugin,
       authnBaseUrl: AUTHN_URL,
@@ -1080,13 +1205,20 @@ describe("MobilePushRegistration muted severities", () => {
         calls.registered.push({ bearer, ...body });
         return registrations.record(Promise.resolve(input.result.current));
       },
-      removeToken: async () => OK,
+      removeToken: async (_baseUrl, bearer, token) => {
+        calls.removed.push({ bearer, token });
+        return OK;
+      },
+      stageRegistration,
     });
-    return { push, calls, registrations };
+    return { push, calls, registrations, stages };
   }
 
   /** Signed in as user-1, granted, and the first (empty-set) registration sent. */
-  async function registeredPhone(resume: SystemResumeSource): Promise<{
+  async function registeredPhone(
+    resume: SystemResumeSource,
+    stageRegistration: StagePushRegistrationFn | undefined,
+  ): Promise<{
     push: MobilePushRegistration;
     calls: FetchCalls;
     plugin: FakePlugin;
@@ -1096,13 +1228,21 @@ describe("MobilePushRegistration muted severities", () => {
     tokenReads: DependencyCalls<StoredCredentials | null>;
     permissionChecks: DependencyCalls<PermissionResult>;
     pluginRegisters: DependencyCalls<void>;
+    stages: Array<{
+      authnBaseUrl: string;
+      staged: StagedPushRegistration | null;
+    }>;
   }> {
     const plugin = fakePlugin({
       permission: "granted",
       afterRequest: "granted",
     });
     const result: { current: PushTokenFetchResult } = { current: OK };
-    const { push, calls, registrations } = mutedPhone({ plugin, result });
+    const { push, calls, registrations, stages } = mutedPhone({
+      plugin,
+      result,
+      stageRegistration,
+    });
     const source = new FakeTokenSource();
     const tokenReads = observeTokenReads(source);
     const { permissionChecks, pluginRegisters } = observePluginCalls(plugin);
@@ -1128,13 +1268,367 @@ describe("MobilePushRegistration muted severities", () => {
       tokenReads,
       permissionChecks,
       pluginRegisters,
+      stages,
     };
   }
+
+  it("stages a held-row mute immediately and clears it after the send is accepted", async () => {
+    vi.useFakeTimers();
+    const { push, calls, registrations, stages } = await registeredPhone(
+      NO_RESUME,
+      undefined,
+    );
+
+    await push.setMutedSeverities("user-1", ["done"]);
+    expect(stages.at(-1)).toEqual({
+      authnBaseUrl: AUTHN_URL,
+      staged: {
+        bearer: "bearer-1",
+        input: {
+          token: "apns-token-1",
+          platform: "ios",
+          environment: "sandbox",
+          mutedSeverities: ["done"],
+        },
+      },
+    });
+    expect(calls.registered).toHaveLength(1);
+
+    const request = registrations.count;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await completed(registrations, request);
+    expect(calls.registered).toHaveLength(2);
+    expect(stages.at(-1)).toEqual({ authnBaseUrl: AUTHN_URL, staged: null });
+  });
+
+  it("sends a revert to the accepted set after a different set was staged", async () => {
+    vi.useFakeTimers();
+    const { push, calls, stages, registrations } = await registeredPhone(
+      NO_RESUME,
+      undefined,
+    );
+
+    await push.setMutedSeverities("user-1", ["done"]);
+    expect(stages.at(-1)?.staged?.input.mutedSeverities).toEqual(["done"]);
+    await push.setMutedSeverities("user-1", []);
+    expect(stages.at(-1)?.staged?.input.mutedSeverities).toEqual([]);
+    expect(push.registrationState()).toBe("pending");
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(calls.registered).toHaveLength(1);
+    const request = registrations.count;
+    await vi.advanceTimersByTimeAsync(1);
+    await completed(registrations, request);
+
+    expect(calls.registered[1].mutedSeverities).toEqual([]);
+    expect(stages.at(-1)?.staged).toBeNull();
+    expect(push.registrationState()).toBe("registered");
+  });
+
+  it("does not stage a mute before any registration is accepted", async () => {
+    const plugin = fakePlugin({
+      permission: "granted",
+      afterRequest: "granted",
+    });
+    const stages: Array<{
+      authnBaseUrl: string;
+      staged: StagedPushRegistration | null;
+    }> = [];
+    const registrations = new DependencyCalls<PushTokenFetchResult>();
+    let release!: (result: PushTokenFetchResult) => void;
+    const response = new Promise<PushTokenFetchResult>((resolve) => {
+      release = resolve;
+    });
+    const push = new MobilePushRegistration({
+      plugin,
+      authnBaseUrl: AUTHN_URL,
+      platform: "ios",
+      environment: "sandbox",
+      registerToken: () => registrations.record(response),
+      removeToken: async () => OK,
+      stageRegistration: async (authnBaseUrl, staged) => {
+        stages.push({ authnBaseUrl, staged });
+      },
+    });
+    const source = new FakeTokenSource();
+    const { pluginRegisters } = observePluginCalls(plugin);
+    source.emitSignedIn(credentials("user-1", "bearer-1"));
+    const startup = pluginRegisters.count;
+    push.start(source, NO_RESUME);
+    await completed(pluginRegisters, startup);
+    plugin.emitRegistration("apns-token-1");
+    await registrations.at(0);
+
+    await push.setMutedSeverities("user-1", ["done"]);
+    expect(stages.every(({ staged }) => staged === null)).toBe(true);
+
+    release(OK);
+    await completed(registrations, 0);
+    expect(stages.at(-1)?.staged).toMatchObject({
+      bearer: "bearer-1",
+      input: { mutedSeverities: ["done"] },
+    });
+  });
+
+  it("stages null on sign-out", async () => {
+    const { push, source, stages } = await registeredPhone(
+      NO_RESUME,
+      undefined,
+    );
+    await push.setMutedSeverities("user-1", ["info"]);
+    expect(stages.at(-1)?.staged).not.toBeNull();
+
+    await source.setSignedOut();
+    expect(stages.at(-1)).toEqual({ authnBaseUrl: AUTHN_URL, staged: null });
+  });
+
+  it("never stages account A's row for denied account B after sign-out", async () => {
+    const { push, source, plugin, stages } = await registeredPhone(
+      NO_RESUME,
+      undefined,
+    );
+    await push.setMutedSeverities("user-1", ["done"]);
+    await source.setSignedOut();
+    plugin.permission = "denied";
+    await source.setSignedIn(credentials("user-2", "bearer-2"));
+
+    expect(stages.at(-1)).toEqual({ authnBaseUrl: AUTHN_URL, staged: null });
+    expect(stages.filter(({ staged }) => staged !== null)).toEqual([
+      {
+        authnBaseUrl: AUTHN_URL,
+        staged: {
+          bearer: "bearer-1",
+          input: {
+            token: "apns-token-1",
+            platform: "ios",
+            environment: "sandbox",
+            mutedSeverities: ["done"],
+          },
+        },
+      },
+    ]);
+  });
+
+  it("restages a held-row request when its bearer rotates", async () => {
+    const { source, push, stages } = await registeredPhone(
+      NO_RESUME,
+      undefined,
+    );
+    await push.setMutedSeverities("user-1", ["failure"]);
+    await source.setSignedIn(credentials("user-1", "bearer-2"));
+
+    expect(stages).toContainEqual({
+      authnBaseUrl: AUTHN_URL,
+      staged: {
+        bearer: "bearer-2",
+        input: {
+          token: "apns-token-1",
+          platform: "ios",
+          environment: "sandbox",
+          mutedSeverities: ["failure"],
+        },
+      },
+    });
+  });
+
+  it("does not restore bearer A after a deferred permission read sees bearer B", async () => {
+    vi.useFakeTimers();
+    const plugin = fakePlugin({
+      permission: "granted",
+      afterRequest: "granted",
+    });
+    const stages: Array<{
+      authnBaseUrl: string;
+      staged: StagedPushRegistration | null;
+    }> = [];
+    const registrations = new DependencyCalls<PushTokenFetchResult>();
+    const sent: Array<{ bearer: string; muted: readonly string[] }> = [];
+    const bearerBResponse = deferred<PushTokenFetchResult>();
+    let sendCount = 0;
+    const push = new MobilePushRegistration({
+      plugin,
+      authnBaseUrl: AUTHN_URL,
+      platform: "ios",
+      environment: "sandbox",
+      registerToken: (_baseUrl, bearer, input) => {
+        sent.push({ bearer, muted: input.mutedSeverities });
+        const response =
+          sendCount++ === 0 ? Promise.resolve(OK) : bearerBResponse.promise;
+        return registrations.record(response);
+      },
+      removeToken: async () => OK,
+      stageRegistration: async (authnBaseUrl, staged) => {
+        stages.push({ authnBaseUrl, staged });
+      },
+    });
+    const source = new FakeTokenSource();
+    const tokenReads = observeTokenReads(source);
+    const { permissionChecks, pluginRegisters } = observePluginCalls(plugin);
+    source.emitSignedIn(credentials("user-1", "bearer-A"));
+    const startup = pluginRegisters.count;
+    push.start(source, NO_RESUME);
+    await completed(pluginRegisters, startup);
+    plugin.emitRegistration("apns-token-1");
+    await completed(registrations, 0);
+
+    await push.setMutedSeverities("user-1", ["done"]);
+    const readIndex = tokenReads.count;
+    const permissionIndex = permissionChecks.count;
+    let resolvePermission!: (value: PermissionResult) => void;
+    const deferredPermission = new Promise<PermissionResult>((resolve) => {
+      resolvePermission = resolve;
+    });
+    vi.mocked(source.get).mockImplementationOnce(() =>
+      tokenReads.record(Promise.resolve(credentials("user-1", "bearer-A"))),
+    );
+    plugin.checkPermissions.mockImplementationOnce(() =>
+      permissionChecks.record(deferredPermission),
+    );
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await tokenReads.at(readIndex);
+    await permissionChecks.at(permissionIndex);
+
+    const stagesBeforeRefresh = stages.length;
+    await source.setSignedIn(credentials("user-1", "bearer-B"));
+    await registrations.at(1);
+    expect(stages.at(-1)?.staged).toMatchObject({
+      bearer: "bearer-B",
+      input: { mutedSeverities: ["done"] },
+    });
+
+    resolvePermission({ receive: "granted" });
+    await completed(permissionChecks, permissionIndex);
+    await drain();
+
+    expect(sent.slice(1)).toEqual([{ bearer: "bearer-B", muted: ["done"] }]);
+    expect(
+      stages
+        .slice(stagesBeforeRefresh)
+        .some(({ staged }) => staged?.bearer === "bearer-A"),
+    ).toBe(false);
+    expect(stages.at(-1)?.staged?.bearer).toBe("bearer-B");
+
+    bearerBResponse.resolve(OK);
+    await completed(registrations, 1);
+  });
+
+  it("keeps a failed muted-set send staged", async () => {
+    vi.useFakeTimers();
+    const { push, calls, stages, registrations, result } =
+      await registeredPhone(NO_RESUME, undefined);
+    result.current = { kind: "network-error" };
+    await push.setMutedSeverities("user-1", ["info"]);
+    const staged = stages.at(-1);
+
+    const request = registrations.count;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await completed(registrations, request);
+    expect(calls.registered).toHaveLength(2);
+    expect(stages.at(-1)).toEqual(staged);
+  });
+
+  it("restages the same request after native rejects the stage call", async () => {
+    const stages: Array<StagedPushRegistration | null> = [];
+    let rejectNext = false;
+    const stageRegistration: StagePushRegistrationFn = async (
+      _baseUrl,
+      staged,
+    ) => {
+      stages.push(staged);
+      if (rejectNext) {
+        rejectNext = false;
+        throw new Error("native stage unavailable");
+      }
+    };
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { push } = await registeredPhone(NO_RESUME, stageRegistration);
+
+    rejectNext = true;
+    await push.setMutedSeverities("user-1", ["info"]);
+    await drain();
+    const beforeRetry = stages.length;
+    await push.setMutedSeverities("user-1", ["info"]);
+
+    expect(stages).toHaveLength(beforeRetry + 1);
+    expect(stages.at(-1)).toMatchObject({
+      bearer: "bearer-1",
+      input: { mutedSeverities: ["info"] },
+    });
+    warning.mockRestore();
+  });
+
+  it("stores and stages a mute without waiting for a later tokenStore.get", async () => {
+    const { push, source, stages } = await registeredPhone(
+      NO_RESUME,
+      undefined,
+    );
+    const read = new Promise<StoredCredentials | null>(() => {});
+    vi.mocked(source.get).mockImplementation(() => read);
+    const readsBefore = vi.mocked(source.get).mock.calls.length;
+
+    await push.setMutedSeverities("user-1", ["failure"]);
+
+    expect(vi.mocked(source.get)).toHaveBeenCalledTimes(readsBefore);
+    expect(window.localStorage.getItem(MUTED_KEY_USER_1)).toBe('["failure"]');
+    expect(stages.at(-1)?.staged?.input.mutedSeverities).toEqual(["failure"]);
+  });
+
+  it("does not register or restage A when sign-out wins a deferred permission read", async () => {
+    vi.useFakeTimers();
+    const {
+      push,
+      source,
+      plugin,
+      calls,
+      stages,
+      permissionChecks,
+      registrations,
+    } = await registeredPhone(NO_RESUME, undefined);
+    await push.setMutedSeverities("user-1", ["done"]);
+
+    const checkIndex = permissionChecks.count;
+    let resolveCheck!: (value: PermissionResult) => void;
+    const checkResponse = new Promise<PermissionResult>((resolve) => {
+      resolveCheck = resolve;
+    });
+    plugin.checkPermissions.mockImplementationOnce(() =>
+      permissionChecks.record(checkResponse),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    await permissionChecks.at(checkIndex);
+
+    await source.setSignedOut();
+    const sendsAtSignOut = calls.registered.length;
+    expect(calls.removed).toEqual([
+      { bearer: "bearer-1", token: "apns-token-1" },
+    ]);
+    expect(stages.at(-1)?.staged).toBeNull();
+
+    resolveCheck({ receive: "granted" });
+    await completed(permissionChecks, checkIndex);
+    await drain();
+
+    expect(registrations.count).toBe(sendsAtSignOut);
+    expect(calls.registered).toHaveLength(sendsAtSignOut);
+    expect(calls.removed).toEqual([
+      { bearer: "bearer-1", token: "apns-token-1" },
+    ]);
+    expect(stages.at(-1)?.staged).toBeNull();
+  });
+
+  it("does not restage an identical consecutive answer", async () => {
+    const { push, stages } = await registeredPhone(NO_RESUME, undefined);
+    await push.setMutedSeverities("user-1", ["done"]);
+    const callsAfterFirstSet = stages.length;
+    await push.setMutedSeverities("user-1", ["done"]);
+    expect(stages).toHaveLength(callsAfterFirstSet);
+  });
 
   it("keeps the set per account across a reload, and reads [] for a new account", async () => {
     vi.useFakeTimers();
     const { push, calls, source, plugin, registrations, pluginRegisters } =
-      await registeredPhone(NO_RESUME);
+      await registeredPhone(NO_RESUME, undefined);
     await expect(push.getMutedSeverities("user-1")).resolves.toEqual([]);
 
     await push.setMutedSeverities("user-1", ["done"]);
@@ -1170,7 +1664,10 @@ describe("MobilePushRegistration muted severities", () => {
 
   it("reads and writes the named account while the native session is another account", async () => {
     vi.useFakeTimers();
-    const { push, source, registrations } = await registeredPhone(NO_RESUME);
+    const { push, source, registrations } = await registeredPhone(
+      NO_RESUME,
+      undefined,
+    );
     window.localStorage.setItem(MUTED_KEY_USER_1, '["failure"]');
     window.localStorage.setItem(MUTED_KEY_USER_2, '["info"]');
 
@@ -1189,7 +1686,7 @@ describe("MobilePushRegistration muted severities", () => {
 
   it("reads [] for a malformed stored value and drops unknown entries", async () => {
     vi.useFakeTimers();
-    const { push } = await registeredPhone(NO_RESUME);
+    const { push } = await registeredPhone(NO_RESUME, undefined);
 
     window.localStorage.setItem(MUTED_KEY_USER_1, "not json");
     await expect(push.getMutedSeverities("user-1")).resolves.toEqual([]);
@@ -1201,8 +1698,10 @@ describe("MobilePushRegistration muted severities", () => {
 
   it("sends one registration with the last set after a second of quiet", async () => {
     vi.useFakeTimers();
-    const { push, calls, plugin, registrations } =
-      await registeredPhone(NO_RESUME);
+    const { push, calls, plugin, registrations } = await registeredPhone(
+      NO_RESUME,
+      undefined,
+    );
 
     await push.setMutedSeverities("user-1", ["done"]);
     await vi.advanceTimersByTimeAsync(600);
@@ -1221,6 +1720,22 @@ describe("MobilePushRegistration muted severities", () => {
     expect(plugin.register).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps foreground switch changes on the one second timer", async () => {
+    vi.useFakeTimers();
+    const { push, calls, registrations } = await registeredPhone(
+      NO_RESUME,
+      undefined,
+    );
+
+    await push.setMutedSeverities("user-1", ["done"]);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(calls.registered).toHaveLength(1);
+    const request = registrations.count;
+    await vi.advanceTimersByTimeAsync(1);
+    await completed(registrations, request);
+    expect(calls.registered[1].mutedSeverities).toEqual(["done"]);
+  });
+
   it("retries a failed send on the next resume, once", async () => {
     vi.useFakeTimers();
     const resume = new FakeSystemResume();
@@ -1233,7 +1748,7 @@ describe("MobilePushRegistration muted severities", () => {
       tokenReads,
       permissionChecks,
       pluginRegisters,
-    } = await registeredPhone(resume);
+    } = await registeredPhone(resume, undefined);
 
     result.current = { kind: "network-error" };
     await push.setMutedSeverities("user-1", ["done"]);
@@ -1310,7 +1825,7 @@ describe("MobilePushRegistration muted severities", () => {
       registrations,
       permissionChecks,
       pluginRegisters,
-    } = await registeredPhone(NO_RESUME);
+    } = await registeredPhone(NO_RESUME, undefined);
     await push.setMutedSeverities("user-1", ["done"]);
     const firstSend = registrations.count;
     await vi.advanceTimersByTimeAsync(1000);
@@ -1435,6 +1950,66 @@ describe("MobilePushRegistration with a registration in flight", () => {
       settle,
     };
   }
+
+  async function establishQuickResumeWindow(input: {
+    plugin: FakePlugin;
+    resume: FakeSystemResume;
+    requests: DependencyCalls<PushTokenFetchResult>;
+    settle: (index: number, result: PushTokenFetchResult) => Promise<void>;
+  }): Promise<void> {
+    const registerCount = input.plugin.register.mock.calls.length;
+    input.resume.emitResume();
+    await drain();
+    expect(input.plugin.register).toHaveBeenCalledTimes(registerCount + 1);
+    input.plugin.emitRegistration("apns-token-1");
+    await input.requests.at(1);
+    await input.settle(1, OK);
+  }
+
+  it("retries an in-flight failed request once after a quick resume", async () => {
+    vi.useFakeTimers();
+    const { push, plugin, resume, sent, requests, settle } = await heldPhone();
+    await establishQuickResumeWindow({ plugin, resume, requests, settle });
+
+    await push.setMutedSeverities("user-1", ["failure"]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await requests.at(2);
+    resume.emitResume();
+    await drain();
+
+    await settle(2, { kind: "network-error" });
+    expect(push.registrationState()).toBe("failed");
+    await vi.advanceTimersByTimeAsync(999);
+    expect(sent).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    await requests.at(3);
+    expect(sent[3]).toEqual(["failure"]);
+
+    await settle(3, { kind: "network-error" });
+    await drain();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(requests.count).toBe(4);
+  });
+
+  it("clears a quick-resume retry request when the in-flight send is accepted", async () => {
+    vi.useFakeTimers();
+    const { push, plugin, resume, sent, requests, settle } = await heldPhone();
+    await establishQuickResumeWindow({ plugin, resume, requests, settle });
+
+    await push.setMutedSeverities("user-1", ["failure"]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await requests.at(2);
+    resume.emitResume();
+    await drain();
+
+    await settle(2, OK);
+    await drain();
+    await resume.resume();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent).toEqual([[], [], ["failure"]]);
+    expect(requests.count).toBe(3);
+    expect(push.registrationState()).toBe("registered");
+  });
 
   it("holds a reverted set back while a send is out, then sends it once that send is accepted", async () => {
     vi.useFakeTimers();
