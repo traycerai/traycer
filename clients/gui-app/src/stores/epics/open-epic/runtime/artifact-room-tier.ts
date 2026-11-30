@@ -1690,6 +1690,21 @@ export function createArtifactRoomTier(
       : "refused";
   }
 
+  function validateReplayEvidence(completion: ReplayCompletion): void {
+    for (const tail of completion.rendererUpdates ?? []) {
+      Y.decodeUpdate(tail.update);
+      if (tail.basisUpdate !== undefined) Y.decodeUpdate(tail.basisUpdate);
+    }
+    const { placement } = completion;
+    if (
+      placement.kind === "write" &&
+      placement.carriedUpdate !== null &&
+      placement.carriedUpdate !== undefined
+    ) {
+      Y.decodeUpdate(placement.carriedUpdate);
+    }
+  }
+
   function replayCoverage(
     completion: ReplayCompletion,
     update: Uint8Array,
@@ -2290,10 +2305,7 @@ export function createArtifactRoomTier(
       ) {
         return "refused";
       }
-      for (const tail of completion.rendererUpdates ?? []) {
-        Y.decodeUpdate(tail.update);
-        if (tail.basisUpdate !== undefined) Y.decodeUpdate(tail.basisUpdate);
-      }
+      validateReplayEvidence(completion);
       const coverage = replayCoverage(completion, update);
       const result =
         coverage.kind === "update"

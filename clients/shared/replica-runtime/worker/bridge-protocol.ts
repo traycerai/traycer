@@ -1063,6 +1063,7 @@ export interface RuntimeWorkerCallMap {
       readonly sourceDocGuid: string | null;
       readonly binding?: WriteBinding;
       readonly previousHold?: HoldId;
+      readonly pendingCompletionIds?: readonly CompletionId[];
     };
     readonly response: {
       readonly docKey: string | null;
@@ -1107,6 +1108,7 @@ export interface RuntimeWorkerCallMap {
       readonly hold?: HoldId;
       readonly attachment?: AttachmentId;
       readonly sources?: readonly OwedSource[];
+      readonly settledCompletions?: readonly SettledBodyCompletion[];
     };
   };
   /**
@@ -1299,6 +1301,11 @@ export type Admission =
   | Readonly<{ kind: "refused" }>
   | Readonly<{ kind: "worker-owned"; dirtyRevision: number }>
   | Readonly<{ kind: "authority-covered" }>;
+
+export type SettledBodyCompletion = Readonly<{
+  id: CompletionId;
+  admission: Exclude<Admission, { kind: "refused" }>;
+}>;
 
 export interface ArtifactBodyCarryManifest {
   readonly bodies: readonly {
@@ -1972,6 +1979,7 @@ export const CALL_RESPONSE_PARSERS: {
       hold,
       attachment,
       sources,
+      settledCompletions,
     } = value;
     if (docKey !== null && typeof docKey !== "string") return null;
     if (update !== null && !isUint8Array(update)) return null;
@@ -2026,6 +2034,12 @@ export const CALL_RESPONSE_PARSERS: {
         });
       }
     }
+    const settled =
+      settledCompletions === undefined
+        ? undefined
+        : readSettledBodyCompletions(settledCompletions);
+    if (settled === null || (settled !== undefined && hold === undefined))
+      return null;
     const materialized: RuntimeWorkerCallResponse<"body/materialize"> = {
       docKey,
       update,
@@ -2036,6 +2050,7 @@ export const CALL_RESPONSE_PARSERS: {
       ...(hold === undefined ? {} : { hold }),
       ...(attachment === undefined ? {} : { attachment }),
       ...(owedSources === undefined ? {} : { sources: owedSources }),
+      ...(settled === undefined ? {} : { settledCompletions: settled }),
     };
     if (replay === undefined) return materialized;
     if (docGuid === null || update === null) return null;
@@ -2155,16 +2170,7 @@ export function hasValidBodyCallRequest(call: RuntimeWorkerCall): boolean {
   const request: unknown = call.request;
   switch (call.kind) {
     case "body/materialize":
-      return (
-        isRecord(request) &&
-        typeof request.artifactId === "string" &&
-        (request.sourceDocGuid === null ||
-          typeof request.sourceDocGuid === "string") &&
-        (request.binding === undefined || isBodyIdentity(request.binding)) &&
-        (request.previousHold === undefined ||
-          (isBodyIdentity(request.binding) &&
-            isBodyIdentity(request.previousHold)))
-      );
+      return isRecord(request) && hasValidBodyMaterializeRequest(request);
     case "body/release":
       return (
         isRecord(request) &&
@@ -2185,6 +2191,59 @@ export function hasValidBodyCallRequest(call: RuntimeWorkerCall): boolean {
     default:
       return true;
   }
+}
+
+function hasValidBodyMaterializeRequest(
+  request: Record<string, unknown>,
+): boolean {
+  const {
+    artifactId,
+    sourceDocGuid,
+    binding,
+    previousHold,
+    pendingCompletionIds,
+  } = request;
+  if (
+    typeof artifactId !== "string" ||
+    (sourceDocGuid !== null && typeof sourceDocGuid !== "string")
+  )
+    return false;
+  if (binding === undefined) {
+    return previousHold === undefined && pendingCompletionIds === undefined;
+  }
+  return (
+    isBodyIdentity(binding) &&
+    (previousHold === undefined || isBodyIdentity(previousHold)) &&
+    (pendingCompletionIds === undefined ||
+      hasDistinctCompletionIds(pendingCompletionIds))
+  );
+}
+
+function hasDistinctCompletionIds(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  const seen = new Set<CompletionId>();
+  for (const id of value) {
+    if (!isBodyIdentity(id) || seen.has(id)) return false;
+    seen.add(id);
+  }
+  return true;
+}
+
+function readSettledBodyCompletions(
+  value: unknown,
+): SettledBodyCompletion[] | null {
+  if (!Array.isArray(value)) return null;
+  const seen = new Set<CompletionId>();
+  const completions: SettledBodyCompletion[] = [];
+  for (const item of value) {
+    if (!isRecord(item) || !isBodyIdentity(item.id) || seen.has(item.id))
+      return null;
+    const admission = readBodyAdmission(item.admission);
+    if (admission === null || admission.kind === "refused") return null;
+    seen.add(item.id);
+    completions.push({ id: item.id, admission });
+  }
+  return completions;
 }
 
 function hasValidEndScope(request: Record<string, unknown>): boolean {

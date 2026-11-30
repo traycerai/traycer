@@ -38,10 +38,12 @@ import type {
   Admission,
   AttachmentId,
   BodyTarget,
+  CompletionId,
   HoldId,
   OwedSource,
   RuntimeWorkerCallRequest,
   RuntimeWorkerCallResponse,
+  SettledBodyCompletion,
   WriteBinding,
   ArtifactBodyCarryManifest,
   ArtifactBodyReplaySource,
@@ -282,17 +284,16 @@ export function buildEpicRuntimeCorePorts(
    */
   const heldLeases = new Map<string, () => void>();
 
+  interface ReplayReceipt {
+    readonly claim: string;
+    readonly admission: SettledBodyCompletion["admission"];
+  }
+
   interface NamedHold {
     readonly id: HoldId;
     readonly attachment: AttachmentId | null;
     readonly docGuid: string | null;
-    readonly receipts: Map<
-      string,
-      Readonly<{
-        claim: string;
-        admission: Exclude<Admission, { kind: "refused" }>;
-      }>
-    >;
+    readonly receipts: Map<CompletionId, ReplayReceipt>;
   }
 
   const namedHolds = new Map<string, NamedHold>();
@@ -350,13 +351,25 @@ export function buildEpicRuntimeCorePorts(
     docKey: string,
     docGuid: string | null,
     attachment: AttachmentId | null,
-  ): HoldId {
-    const id = crypto.randomUUID();
-    // Materialize is admitted synchronously in private-port order. The new
-    // grant supersedes the former one even if its reply is still in flight.
-    namedHolds.set(docKey, { id, docGuid, attachment, receipts: new Map() });
+    pendingCompletionIds: readonly CompletionId[] | undefined,
+  ): Pick<ArtifactBodyMaterialization, "hold" | "settledCompletions"> {
+    const hold = crypto.randomUUID();
+    const previous = namedHolds.get(docKey);
+    const receipts = new Map<CompletionId, ReplayReceipt>();
+    const settledCompletions: SettledBodyCompletion[] = [];
+    for (const id of pendingCompletionIds ?? []) {
+      const receipt = previous?.receipts.get(id);
+      if (receipt === undefined) continue;
+      receipts.set(id, receipt);
+      settledCompletions.push({ id, admission: receipt.admission });
+    }
+    // Materialize supersedes the old hold in worker order and retains only
+    // the same room's receipts that the caller says it still needs.
+    namedHolds.set(docKey, { id: hold, docGuid, attachment, receipts });
     if (attachment !== null) source.noteOfferedAttachment?.(docKey, attachment);
-    return id;
+    return settledCompletions.length === 0
+      ? { hold }
+      : { hold, settledCompletions };
   }
 
   function endHoldRefusal(
@@ -635,10 +648,9 @@ export function buildEpicRuntimeCorePorts(
   }
 
   function materializeBody(
-    artifactId: string,
-    sourceDocGuid: string | null,
-    expectedBinding: WriteBinding | undefined,
+    request: RuntimeWorkerCallRequest<"body/materialize">,
   ): ArtifactBodyMaterialization | null {
+    const { artifactId, binding: expectedBinding } = request;
     if (
       expectedBinding !== undefined &&
       (source.bodyDocKey(artifactId) === null ||
@@ -662,7 +674,7 @@ export function buildEpicRuntimeCorePorts(
         ? source.encodeColdState(docKey)
         : null;
     if (cold === null)
-      return materializeWithoutNamedSeed(docKey, release, expectedBinding);
+      return materializeWithoutNamedSeed(docKey, release, request);
 
     attachBodyObserver(docKey, cold.docGuid, attachment ?? undefined);
     holdResidentLease(docKey, release);
@@ -670,19 +682,14 @@ export function buildEpicRuntimeCorePorts(
       docKey,
       ...cold,
       awarenessFrames: source.encodeBodyPeerAwareness(docKey),
-      ...materializationEvidence(
-        docKey,
-        cold.docGuid,
-        sourceDocGuid,
-        attachment,
-      ),
+      ...materializationEvidence(docKey, cold.docGuid, request, attachment),
     };
   }
 
   function materializeWithoutNamedSeed(
     docKey: string,
     release: () => void,
-    expectedBinding: WriteBinding | undefined,
+    request: RuntimeWorkerCallRequest<"body/materialize">,
   ): ArtifactBodyMaterialization {
     const forwardOnly = source.encodeForwardOnly(docKey);
     if (forwardOnly !== null) {
@@ -699,14 +706,14 @@ export function buildEpicRuntimeCorePorts(
       };
     }
     holdAwaitingDemand(docKey, release);
-    if (expectedBinding !== undefined) detachBodyObserver(docKey);
-    const hold =
-      expectedBinding === undefined
-        ? undefined
-        : grantNamedHold(docKey, null, null);
+    if (request.binding !== undefined) detachBodyObserver(docKey);
+    const grant =
+      request.binding === undefined
+        ? {}
+        : grantNamedHold(docKey, null, null, request.pendingCompletionIds);
     return {
       docKey,
-      ...(hold === undefined ? {} : { hold }),
+      ...grant,
       update: null,
       docGuid: null,
       seedMode: "full",
@@ -718,16 +725,17 @@ export function buildEpicRuntimeCorePorts(
   function materializationEvidence(
     docKey: string,
     docGuid: string,
-    sourceDocGuid: string | null,
+    request: RuntimeWorkerCallRequest<"body/materialize">,
     attachment: AttachmentId | null,
   ): Pick<
     ArtifactBodyMaterialization,
-    "hold" | "attachment" | "sources" | "replay"
+    "hold" | "attachment" | "sources" | "replay" | "settledCompletions"
   > {
+    const { sourceDocGuid, pendingCompletionIds } = request;
     if (attachment !== null) {
       return {
         attachment,
-        hold: grantNamedHold(docKey, docGuid, attachment),
+        ...grantNamedHold(docKey, docGuid, attachment, pendingCompletionIds),
         sources: source.readOwedSources?.(docKey) ?? [],
       };
     }
@@ -805,10 +813,7 @@ export function buildEpicRuntimeCorePorts(
         source.acceptBodyCarry?.(input) ?? Promise.resolve(false),
       readCarryManifest: () =>
         source.readBodyCarryManifest?.() ?? { bodies: [], complete: false },
-      materialize: (artifactId, sourceDocGuid, expectedBinding) =>
-        Promise.resolve(
-          materializeBody(artifactId, sourceDocGuid, expectedBinding),
-        ),
+      materialize: (request) => Promise.resolve(materializeBody(request)),
       settle: (input) => {
         const { docKey, binding: expectedBinding, hold } = input;
         const reason = endHoldRefusal(docKey, expectedBinding, hold);
