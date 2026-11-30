@@ -20,12 +20,6 @@ import {
   type DesktopStateLogger,
   type DesktopStateTimer,
 } from "../desktop-state-service";
-import type { LocalStorageProbe } from "../local-storage-probe";
-
-/** No Local Storage database on disk, so every scan is believed. */
-function noLocalStorage(): Promise<LocalStorageProbe> {
-  return Promise.resolve({ kind: "trusted", store: "missing" });
-}
 
 const DIRECTORY = "/virtual/desktop-state";
 const KEPT_THEME = "kept-theme";
@@ -179,7 +173,6 @@ function createService(fs: MemoryFs, clock: FakeClock): DesktopStateService {
     fs,
     clock,
     logger: SILENT_LOGGER,
-    probeLocalStorage: noLocalStorage,
   });
 }
 

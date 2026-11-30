@@ -18,12 +18,6 @@ import {
   type DesktopStateLogger,
   type DesktopStateTimer,
 } from "../desktop-state-service";
-import type { LocalStorageProbe } from "../local-storage-probe";
-
-/** No Local Storage database on disk, so every scan is believed. */
-function noLocalStorage(): Promise<LocalStorageProbe> {
-  return Promise.resolve({ kind: "trusted", store: "missing" });
-}
 
 const START_MS = 1_735_689_600_000;
 const LAYOUT_KEY = "layout";
@@ -395,7 +389,6 @@ function startWithRoutes(
     fs,
     clock,
     logger,
-    probeLocalStorage: noLocalStorage,
   });
   return { clock, logger, fs, service };
 }
@@ -855,7 +848,6 @@ describe("DesktopStateService", () => {
       fs: nodeDesktopStateFs,
       clock: new FakeClock(START_MS),
       logger: new RecordingLogger(),
-      probeLocalStorage: noLocalStorage,
     });
     await restarted.load();
     expect(await fileExists(leftover)).toBe(false);

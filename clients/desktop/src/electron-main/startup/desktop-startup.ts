@@ -154,11 +154,6 @@ import {
   systemDesktopStateClock,
 } from "../desktop-state/desktop-state-service";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state/desktop-state-routes";
-import {
-  LOCAL_STORAGE_FOLDER_NAME,
-  nodeLocalStorageProbeFs,
-  probeLocalStorage,
-} from "../desktop-state/local-storage-probe";
 import { QUIT_STATE_FLUSH_TIMEOUT_MS, QuitGate } from "./quit-gate";
 import { UNBOUND_DESKTOP_STATE_ACCOUNTS } from "../ipc/desktop-state-ipc";
 import {
@@ -716,12 +711,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     fs: nodeDesktopStateFs,
     clock: systemDesktopStateClock,
     logger: log,
-    probeLocalStorage: () =>
-      probeLocalStorage(
-        join(app.getPath("sessionData"), LOCAL_STORAGE_FOLDER_NAME),
-        nodeLocalStorageProbeFs,
-        process.platform,
-      ),
   });
   await desktopStateService.load();
 

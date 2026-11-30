@@ -5,7 +5,6 @@ import type {
   DesktopStateChange,
   DesktopStateClearRequest,
   DesktopStateClearResult,
-  DesktopStateImportReport,
   DesktopStateMarkSeenRequest,
   DesktopStateOpenRequest,
   DesktopStateRecord,
@@ -25,7 +24,6 @@ import type {
 } from "../../ipc-contracts/desktop-state-types";
 import { parseJsonValue } from "../../ipc-contracts/window-state-parsers";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
-import type { LocalStorageProbe } from "./local-storage-probe";
 
 export const DESKTOP_STATE_DIRECTORY_NAME = "desktop-state";
 
@@ -100,8 +98,6 @@ export interface DesktopStateServiceOptions {
   readonly fs: DesktopStateFs;
   readonly clock: DesktopStateClock;
   readonly logger: DesktopStateLogger;
-  /** Whether Local Storage serves what is on disk this launch; run once, by `load`. */
-  readonly probeLocalStorage: () => Promise<LocalStorageProbe>;
 }
 
 /**
@@ -230,12 +226,6 @@ export class DesktopStateService {
    * windows would serve one key from two places. The next launch imports.
    */
   private importFrozen = false;
-  /**
-   * Chromium can serve an empty store in memory when it cannot open Local
-   * Storage, and a scan of it reads as complete and empty. Decided once, at
-   * load, for every open this launch; an untrusted scan is a failed one.
-   */
-  private scanTrusted = false;
   /** Turns queued or running. */
   private pendingTurns = 0;
   private revisionCounter = 0;
@@ -278,28 +268,10 @@ export class DesktopStateService {
   /** Read every file. Runs once, as the first turn, before any window exists. */
   load(): Promise<void> {
     this.loaded ??= this.turn(async () => {
-      this.scanTrusted = await this.probeLocalStorage();
       await this.loadFiles();
       this.loadDone = true;
     });
     return this.loaded;
-  }
-
-  /** A probe that throws trusts nothing. */
-  private async probeLocalStorage(): Promise<boolean> {
-    let detail: { readonly path: string | null; readonly error: unknown };
-    try {
-      const probe = await this.options.probeLocalStorage();
-      if (probe.kind === "trusted") return true;
-      detail = { path: probe.path, error: probe.error };
-    } catch (error) {
-      detail = { path: null, error };
-    }
-    this.options.logger.warn(
-      "[desktop-state] Local Storage could not be read; importing next launch",
-      detail,
-    );
-    return false;
   }
 
   /**
@@ -310,9 +282,8 @@ export class DesktopStateService {
    * another window's, to land until the deadline.
    *
    * The import freezes, synchronously, wherever a window will serve a key
-   * nothing has decided from Local Storage: at once for a failed report, at
-   * load's end for every report when the probe found Local Storage
-   * unreadable, and before any answer whose snapshot leaves a key there (a scan that had not
+   * nothing has decided from Local Storage: at once for a failed report, and
+   * before any answer whose snapshot leaves a key there (a scan that had not
    * started by the deadline, or one a blocked ledger stopped). What a
    * snapshot leaves in Local Storage then stays there for every window this
    * launch; a key a scan already took stays this process's and lands within
@@ -320,12 +291,9 @@ export class DesktopStateService {
    */
   async open(request: DesktopStateOpenRequest): Promise<DesktopStateSnapshot> {
     const arrivedAt = this.options.clock.now();
-    if (request.importReport.kind === "failed") this.importFrozen = true;
-    await this.load();
-    const report: DesktopStateImportReport = this.scanTrusted
-      ? request.importReport
-      : { kind: "failed" };
+    const report = request.importReport;
     if (report.kind === "failed") this.importFrozen = true;
+    await this.load();
     const remaining = (): number =>
       Math.max(0, arrivedAt + OPEN_IMPORT_WAIT_MS - this.options.clock.now());
     if (report.kind === "complete") {
