@@ -148,7 +148,7 @@ describe("SelectionEvidenceKernel - start choreography", () => {
       log: silentAuthorityLog,
     });
 
-    kernel.sessionEstablished("H", "s1", "local-ws");
+    kernel.sessionEstablished("H", "s1", "local-ws", undefined);
     await kernel.start();
 
     expect(client.attachCalls[0]?.liveSessions).toEqual([
@@ -168,7 +168,7 @@ describe("SelectionEvidenceKernel - session evidence", () => {
     });
     await kernel.start();
 
-    kernel.sessionEstablished("H", "s1", "local-ws");
+    kernel.sessionEstablished("H", "s1", "local-ws", undefined);
     expect(
       client.reportEvidenceCalls[client.reportEvidenceCalls.length - 1],
     ).toEqual({
@@ -208,7 +208,7 @@ describe("SelectionEvidenceKernel - dial evidence shapes", () => {
     await kernel.start();
     client.reportEvidenceCalls.length = 0;
 
-    kernel.reportDialSuccess("H", "a1", "local-ws");
+    kernel.reportDialSuccess("H", "a1", "local-ws", undefined);
     kernel.reportDialTimeout("H", "a2", "local-ws");
     kernel.reportDialIndeterminate("H", "a3", "local-ws");
     kernel.reportDialRefusal("H", "a4", "local-ws");
@@ -280,7 +280,7 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
 
   it("holds a loss seen while asleep until the wake, and no failure while asleep counts", async () => {
     const { client, kernel, clock } = await startedKernel();
-    kernel.sessionEstablished("H", "s1", "remote-relay");
+    kernel.sessionEstablished("H", "s1", "remote-relay", undefined);
     clock.now = 10;
     kernel.noteSuspended();
     client.reportEvidenceCalls.length = 0;
@@ -324,7 +324,7 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
 
   it("after the wake, the failure that follows losing a session from before the sleep is inert, and the next one counts", async () => {
     const { client, kernel, clock } = await startedKernel();
-    kernel.sessionEstablished("H", "s1", "remote-relay");
+    kernel.sessionEstablished("H", "s1", "remote-relay", undefined);
     clock.now = 10;
     kernel.noteSuspended();
     clock.now = 200;
@@ -345,13 +345,13 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
   it("orders sessions and sleeps by when they happened, whatever the clock reads", async () => {
     const { client, kernel, clock } = await startedKernel();
     clock.now = 1000;
-    kernel.sessionEstablished("H", "s1", "remote-relay");
+    kernel.sessionEstablished("H", "s1", "remote-relay", undefined);
     // The clock moves back before the sleep, then again after the wake.
     clock.now = 900;
     kernel.noteSuspended();
     kernel.noteResumed();
     clock.now = 500;
-    kernel.sessionEstablished("H", "s2", "remote-relay");
+    kernel.sessionEstablished("H", "s2", "remote-relay", undefined);
     client.reportEvidenceCalls.length = 0;
 
     kernel.sessionLost("H", "s1", "remote-relay");
@@ -371,7 +371,7 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
     kernel.noteSuspended();
     clock.now = 200;
     kernel.noteResumed();
-    kernel.sessionEstablished("H", "s2", "remote-relay");
+    kernel.sessionEstablished("H", "s2", "remote-relay", undefined);
     client.reportEvidenceCalls.length = 0;
 
     kernel.sessionLost("H", "s2", "remote-relay");
@@ -384,7 +384,7 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
 
   it("a session opening ends a sleep whose wake signal never came", async () => {
     const { client, kernel, clock } = await startedKernel();
-    kernel.sessionEstablished("H", "s1", "remote-relay");
+    kernel.sessionEstablished("H", "s1", "remote-relay", undefined);
     clock.now = 10;
     kernel.noteSuspended();
     clock.now = 100;
@@ -392,7 +392,7 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
     client.reportEvidenceCalls.length = 0;
 
     clock.now = 200;
-    kernel.sessionEstablished("H", "s2", "remote-relay");
+    kernel.sessionEstablished("H", "s2", "remote-relay", "host-run-after-wake");
     kernel.reportDialTimeout("G", "a1", "remote-relay");
 
     expect(client.reportEvidenceCalls).toEqual([
@@ -410,6 +410,7 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
         sessionId: "s2",
         transition: "established",
         transportKind: "remote-relay",
+        hostInstanceId: "host-run-after-wake",
         at: 200,
       },
       {
@@ -493,7 +494,7 @@ describe("SelectionEvidenceKernel - reattach", () => {
     });
     await kernel.start();
 
-    kernel.sessionEstablished("H", "s1", "local-ws");
+    kernel.sessionEstablished("H", "s1", "local-ws", undefined);
     const attachCallsBefore = client.attachCalls.length;
 
     client.emitReattach({ revision: 1 });

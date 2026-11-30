@@ -188,6 +188,7 @@ describe("renderer-scoped selection kernel under StrictMode", () => {
       REMOTE_HOST_ID,
       "session-1",
       "remote-relay",
+      undefined,
     );
     await settle();
     expect(findLease(kernel.snapshot().leases, REMOTE_HOST_ID)?.status).toBe(

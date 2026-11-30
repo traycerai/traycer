@@ -173,6 +173,7 @@ export class FakeRelayHost {
   readonly openDecisions: OpenDecision[] = [];
   /** Raw, as `openIdentities` is: each open's `capabilities` field. */
   readonly openCapabilities: unknown[] = [];
+  private readonly openCountWaiters = new Map<number, Array<() => void>>();
   readonly subscribeParams: unknown[] = [];
   readonly subscribeSchemaVersions: unknown[] = [];
   readonly subscribeStreamIds: number[] = [];
@@ -191,6 +192,7 @@ export class FakeRelayHost {
    */
   sendOptionalRpc = true;
   openAckCapabilities: string[] = [];
+  openAckHostInstanceId: string | null = null;
   readonly clientFrames: MuxFrame[] = [];
   readonly unaryRequests: {
     requestId: string;
@@ -368,6 +370,25 @@ export class FakeRelayHost {
       qos: QosClass.INTERACTIVE,
       json: { details: { ...details } },
       binary: null,
+    });
+  }
+
+  async sendSessionFatal(details: FatalErrorDetails): Promise<void> {
+    await this.sendMux(this.liveConnection(), {
+      type: MuxFrameType.FATAL,
+      streamId: SESSION_CONTROL_STREAM_ID,
+      qos: QosClass.INTERACTIVE,
+      json: { details: { ...details } },
+      binary: null,
+    });
+  }
+
+  waitForOpenCount(count: number): Promise<void> {
+    if (this.openBearers.length >= count) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const waiters = this.openCountWaiters.get(count) ?? [];
+      waiters.push(resolve);
+      this.openCountWaiters.set(count, waiters);
     });
   }
 
@@ -638,6 +659,11 @@ export class FakeRelayHost {
     this.openLineageIds.push(open.windowLineageId);
     this.openAuthz.push(open.authz);
     this.openCapabilities.push(message.json?.capabilities);
+    for (const [count, waiters] of this.openCountWaiters) {
+      if (this.openBearers.length < count) continue;
+      this.openCountWaiters.delete(count);
+      for (const resolve of waiters) resolve();
+    }
     if (this.stallOpens || this.stallOpenIndex === openIndex) {
       // The host decides on the token in `authz`.
       this.stalledOpens.push({ connection, open, openIndex });
@@ -683,6 +709,9 @@ export class FakeRelayHost {
               }
             : { rpc: this.floorRpcManifest, stream: this.streamManifest },
           capabilities: this.openAckCapabilities,
+          ...(this.openAckHostInstanceId === null
+            ? {}
+            : { hostInstanceId: this.openAckHostInstanceId }),
         },
         binary: null,
       });
