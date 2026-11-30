@@ -258,6 +258,13 @@ class FakeDebugger implements BrowserViewDebugger {
     if (method === "Runtime.evaluate") {
       return Promise.resolve(this.evaluateRuntime(commandParams));
     }
+    // A remote capture's own session on the guest.
+    if (method === "Target.getTargetInfo") {
+      return Promise.resolve({ targetInfo: { targetId: "guest" } });
+    }
+    if (method === "Target.attachToTarget") {
+      return Promise.resolve({ sessionId: "capture" });
+    }
     if (method === "Page.addScriptToEvaluateOnNewDocument") {
       return Promise.resolve({ identifier: "seed-script-1" });
     }

@@ -19,16 +19,26 @@ const SILENT_SINK = {
   failed: () => undefined,
 };
 
+/** The capture's own CDP session, as the fake guest attaches it. */
+const CAPTURE_SESSION = "capture";
+
 function setup() {
   const contents = new FakeWebContents();
+  contents.debugger.responses.set("Target.getTargetInfo", {
+    targetInfo: { targetId: "guest", type: "webview" },
+  });
+  contents.debugger.responses.set("Target.attachToTarget", {
+    sessionId: CAPTURE_SESSION,
+  });
   const entry = createNativeCaptureEntry(contents);
   /** Window-drawing holds, as main's background-rendering demand counts them. */
   const windowHolds: BrowserViewEntry[] = [];
+  const debugSessions = new BrowserViewDebugSessions({
+    onDetached: () => undefined,
+    isOnScreen: () => false,
+  });
   const capture = new BrowserViewNativeCapture({
-    debugSessions: new BrowserViewDebugSessions({
-      onDetached: () => undefined,
-      isOnScreen: () => false,
-    }),
+    debugSessions,
     drawHolds: new BrowserViewDrawHolds(() => false),
     throttling: new BrowserViewGuestThrottling(),
     drawSignal: { current: () => "drawing", subscribe: () => () => undefined },
@@ -51,7 +61,15 @@ function setup() {
   const interactions: BrowserViewEntry[] = [];
   capture.onTakeover(({ trigger }) => takeovers.push(trigger));
   capture.onInteraction((interacted) => interactions.push(interacted));
-  return { contents, entry, capture, takeovers, interactions, windowHolds };
+  return {
+    contents,
+    entry,
+    capture,
+    debugSessions,
+    takeovers,
+    interactions,
+    windowHolds,
+  };
 }
 
 afterEach(() => {
@@ -244,7 +262,7 @@ describe("BrowserViewNativeCapture navigations", () => {
             timestamp: Date.now() / 1_000,
           },
         },
-        undefined,
+        CAPTURE_SESSION,
       );
     };
     return { source, generations, frame };
@@ -293,6 +311,55 @@ describe("BrowserViewNativeCapture navigations", () => {
   });
 });
 
+describe("BrowserViewNativeCapture capture session", () => {
+  it("keeps its own session's end out of an agent's read of the guest", async () => {
+    const h = setup();
+    const frameTree = {
+      frameTree: { frame: { id: "root", url: "https://example.test/" } },
+    };
+    h.contents.debugger.responses.set("Page.getFrameTree", frameTree);
+    const agent = h.debugSessions.ensure(h.entry);
+    await agent.acquire().ready();
+    const source = h.capture.createSource(h.entry);
+    source.start(CAPTURE_PARAMS, SILENT_SINK);
+    await vi.waitFor(() =>
+      expect(h.contents.debugger.commands).toContainEqual({
+        method: "Page.startScreencast",
+        params: expect.anything(),
+        sessionId: CAPTURE_SESSION,
+      }),
+    );
+    h.contents.debugger.deferResponse("Page.getFrameTree", undefined);
+    const read = agent.dispatch({ kind: "root" }, { kind: "cdpGetFrameTree" });
+    await vi.waitFor(() =>
+      expect(
+        h.contents.debugger.commands.some(
+          (command) =>
+            command.method === "Page.getFrameTree" &&
+            command.sessionId === undefined,
+        ),
+      ).toBe(true),
+    );
+
+    h.contents.debugger.emitMessage(
+      "Target.detachedFromTarget",
+      { sessionId: CAPTURE_SESSION },
+      undefined,
+    );
+    h.contents.debugger.resolveResponse(
+      "Page.getFrameTree",
+      undefined,
+      frameTree,
+    );
+
+    await expect(read).resolves.toMatchObject({
+      kind: "cdpGetFrameTree",
+      ok: true,
+    });
+    source.stop();
+  });
+});
+
 describe("BrowserViewNativeCapture logical viewport", () => {
   it("uses the guest's page zoom when reporting a captured frame", async () => {
     const h = setup();
@@ -334,7 +401,7 @@ describe("BrowserViewNativeCapture logical viewport", () => {
           timestamp: Date.now() / 1_000,
         },
       },
-      undefined,
+      CAPTURE_SESSION,
     );
 
     expect(frames).toEqual([{ width: 640, height: 400 }]);
@@ -385,7 +452,7 @@ describe("BrowserViewNativeCapture logical viewport", () => {
           timestamp: Date.now() / 1_000,
         },
       },
-      undefined,
+      CAPTURE_SESSION,
     );
     expect(frames).toEqual([]);
     await vi.waitFor(() =>
@@ -411,7 +478,7 @@ describe("BrowserViewNativeCapture logical viewport", () => {
           timestamp: Date.now() / 1_000,
         },
       },
-      undefined,
+      CAPTURE_SESSION,
     );
 
     expect(frames).toEqual([{ width: 800, height: 500 }]);

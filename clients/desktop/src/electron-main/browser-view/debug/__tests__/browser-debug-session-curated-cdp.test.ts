@@ -151,6 +151,43 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     browserDebugger.resolveResponse("Page.enable", undefined, {});
   });
 
+  it("lets a remote capture's own session end without failing an agent's frame-tree read", async () => {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    await harness.session.acquire().ready();
+    await recordRootFrame(harness, ROOT_FRAME_ID);
+    const frameTree = browserDebugger.responses.get("Page.getFrameTree");
+    browserDebugger.deferResponse("Page.getFrameTree", undefined);
+    const read = harness.session.dispatch(ROOT_TARGET, {
+      kind: "cdpGetFrameTree",
+    });
+    await vi.waitFor(() =>
+      expect(
+        browserDebugger.commands.filter(
+          (command) => command.method === "Page.getFrameTree",
+        ),
+      ).toHaveLength(2),
+    );
+
+    harness.session.claimSession("capture-1");
+    browserDebugger.emitMessage(
+      "Page.frameNavigated",
+      { frame: { id: ROOT_FRAME_ID, url: "https://example.com/next" } },
+      "capture-1",
+    );
+    browserDebugger.emitMessage(
+      "Target.detachedFromTarget",
+      { sessionId: "capture-1" },
+      undefined,
+    );
+    browserDebugger.resolveResponse("Page.getFrameTree", undefined, frameTree);
+
+    await expect(read).resolves.toMatchObject({
+      kind: "cdpGetFrameTree",
+      ok: true,
+    });
+  });
+
   it("fails a command whose route changed while around waited, without sending it", async () => {
     const harness = createHarness();
     const browserDebugger = harness.webContents.debugger;

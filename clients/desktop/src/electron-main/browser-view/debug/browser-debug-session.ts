@@ -65,6 +65,8 @@ export class BrowserDebugSession {
   private leases = 0;
   /** Leases on the attachment alone: they keep it, and enable nothing. */
   private bareLeases = 0;
+  /** Child sessions a remote capture attached for itself, until each detaches. */
+  private readonly claimedSessionIds = new Set<string>();
   private enablePromise: Promise<void> | null = null;
   private attachedBySession = false;
   private listening = false;
@@ -418,6 +420,16 @@ export class BrowserDebugSession {
     };
   }
 
+  /**
+   * A child session a remote capture attached to the guest for its own
+   * screencast. Its detach is not an out-of-process iframe's, so it changes
+   * no frame route and fails no command in flight. Its frame events already
+   * route nowhere: no frame is reached through it.
+   */
+  claimSession(sessionId: string): void {
+    this.claimedSessionIds.add(sessionId);
+  }
+
   private attachWhileLeased(): Promise<void> {
     if (this.disposed) {
       return Promise.reject(new Error("Browser debug session is disposed"));
@@ -571,6 +583,13 @@ export class BrowserDebugSession {
     const event = readCdpEvent(args);
     if (event === null) return;
     if (event.method === "Target.detachedFromTarget") {
+      const detached = event.params.sessionId;
+      if (
+        typeof detached === "string" &&
+        this.claimedSessionIds.delete(detached)
+      ) {
+        return;
+      }
       this.frameRoutes.handleTargetDetached(event.params);
       return;
     }
@@ -659,6 +678,8 @@ export class BrowserDebugSession {
     this.attachedBySession = false;
     this.attachmentGeneration += 1;
     this.frameRoutes.resetForNewAttachment();
+    // The attachment took every child session with it.
+    this.claimedSessionIds.clear();
   }
 
   private raceWithDebugSessionEnd<T>(

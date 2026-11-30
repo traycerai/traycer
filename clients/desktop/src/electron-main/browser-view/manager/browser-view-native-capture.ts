@@ -178,6 +178,9 @@ export class BrowserViewNativeCapture {
         onRenewed: (listener) =>
           this.options.debugSessions.ensure(entry).onRenewed(listener),
       },
+      claimSession: (sessionId) => {
+        this.options.debugSessions.ensure(entry).claimSession(sessionId);
+      },
       navigations: {
         current: () => {
           const state = this.navigations.get(entry);
