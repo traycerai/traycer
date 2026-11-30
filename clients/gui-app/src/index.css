@@ -1191,10 +1191,12 @@ html[data-chips-as-twins]
 
 /*
  * In a bot's conversation bubble, inline code is a tint inside its sentence at
- * the code size, with no border. It stays inline, so a long path breaks inside
+ * the code size, with no border, light enough that its text keeps 4.5:1 on
+ * the chat's bare ground in every preset. It stays inline, so a long path breaks inside
  * the bubble instead of widening it or taking a line of its own.
  */
 [data-courier-bubble] .md-prose :where(:not(pre) > code) {
+  background: color-mix(in oklch, currentColor 6%, transparent);
   border: 0;
   border-radius: var(--radius-md);
   padding: calc(var(--spacing) * 0.25) calc(var(--spacing) * 1.25);

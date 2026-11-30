@@ -57,10 +57,10 @@ export function CourierReplyBar(props: {
     >
       <span
         style={{ "--qc": quoteColor } as CSSProperties}
-        className="flex min-w-0 flex-1 flex-col gap-px rounded-md border-l-3 border-(--qc) bg-foreground/6 px-2.5 py-1.5 text-ui-xs"
+        className="flex min-w-0 flex-1 flex-col gap-px rounded-md border-l-3 border-(--qc) bg-foreground/6 px-2.5 py-1.5 text-ui-sm"
       >
-        <b className="font-semibold text-(--qc)">{reply.author}</b>
-        <span className="truncate text-foreground/80">
+        <b className="font-semibold text-foreground">{reply.author}</b>
+        <span className="truncate text-foreground">
           {replyExcerpt(reply.text)}
         </span>
       </span>

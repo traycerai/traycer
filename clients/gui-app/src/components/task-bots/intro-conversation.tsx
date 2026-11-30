@@ -1,7 +1,6 @@
 import { use, useMemo, useRef, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
-import { CourierBubbleLine } from "@/components/courier/courier-bubble-actions";
-import { COURIER_BOT_FILL } from "@/components/courier/courier-cards";
+import { COURIER_BOT_OUTLINE } from "@/components/courier/courier-cards";
 import { OptionKey } from "@/components/courier/courier-pending-cards";
 import {
   courierClockLabel,
@@ -49,7 +48,7 @@ export function IntroDraftHero(props: {
       <span
         className={cn(
           "flex items-center gap-2 self-center rounded-full py-1.5 pr-3.5 pl-2.5 text-ui font-medium text-foreground",
-          COURIER_BOT_FILL,
+          COURIER_BOT_OUTLINE,
         )}
       >
         {factory ? (
@@ -144,32 +143,26 @@ export function ChatGreetingHeader(props: {
 }
 
 /**
- * The kept greeting, in the column the transcript's messages take, with its
- * day and time in the line under it as a message carries its time: the first
- * message's day separator below it starts the conversation proper.
+ * The kept greeting, in the column the transcript's messages take, under the
+ * day and time it was sent, as it stood before the first message. That line
+ * stands for the first message's day too, which opens no separator of its own
+ * when it falls on the same day.
  */
 function ChatGreetingIntro(props: {
   readonly script: IntroScript;
   readonly at: number;
 }): ReactNode {
   const readingWidth = useReadingWidthStyle();
-  const now = useSampledNow();
   return (
     <div
       data-testid="chat-greeting-intro"
       className={cn(
-        "mx-auto flex w-full flex-col items-start px-6 pt-6 pb-2",
+        "mx-auto flex w-full flex-col items-start gap-4.5 px-6 pt-6 pb-4.5",
         readingWidth.className,
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
-      <IntroBubble script={props.script} />
-      <CourierBubbleLine
-        side="bot"
-        time={{ label: greetedAtLabel(props.at, now), shown: true }}
-        actions={null}
-        actionsShown={false}
-      />
+      <IntroGreeting at={props.at} script={props.script} />
     </div>
   );
 }
@@ -181,7 +174,7 @@ function IntroThread(props: {
   readonly choose: (choice: IntroChoice) => void;
 }): ReactNode {
   return (
-    <div className="flex w-full flex-col items-start gap-3">
+    <div className="flex w-full flex-col items-start gap-4.5">
       <IntroGreeting at={props.at} script={props.script} />
       <IntroChoices
         composerKey={props.composerKey}
@@ -201,7 +194,7 @@ function IntroGreeting(props: {
   const now = useSampledNow();
   return (
     <>
-      <span className="self-center pb-2 text-ui-xs text-muted-foreground tabular-nums">
+      <span className="self-center text-ui-xs text-muted-foreground tabular-nums">
         {greetedAtLabel(props.at, now)}
       </span>
       <IntroBubble script={props.script} />
@@ -222,11 +215,11 @@ function IntroBubble(props: { readonly script: IntroScript }): ReactNode {
     // share rather than a reply's share of it.
     <div
       className={cn(
-        "w-fit min-w-0 max-w-full rounded-2xl px-3.75 py-2.5 [overflow-wrap:anywhere]",
-        COURIER_BOT_FILL,
+        "w-fit min-w-0 max-w-full rounded-4xl px-4 py-3 [overflow-wrap:anywhere]",
+        COURIER_BOT_OUTLINE,
       )}
     >
-      <p className="m-0 text-ui leading-7 text-foreground">
+      <p className="m-0 text-ui leading-normal text-foreground">
         {`${hello} ${props.script.greeting}`}
       </p>
     </div>
@@ -252,8 +245,8 @@ function IntroChoices(props: {
     <div
       data-testid="intro-choices"
       className={cn(
-        "flex w-full flex-col gap-0.5 rounded-2xl px-3 pt-4 pb-2.5",
-        COURIER_BOT_FILL,
+        "flex w-full flex-col gap-0.5 rounded-4xl px-3 pt-4 pb-2.5",
+        COURIER_BOT_OUTLINE,
       )}
     >
       <h3 className="m-0 px-1.5 pb-2 text-ui font-semibold text-foreground">

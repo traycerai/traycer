@@ -63,7 +63,7 @@ export function CourierWorkingLine(props: {
       <div className="flex flex-col pb-2" data-testid="courier-working-line">
         <span
           role="status"
-          className="flex w-fit items-center gap-1 px-1.5 py-0.5 text-ui-xs font-medium text-primary"
+          className="flex w-fit items-center gap-1 px-1.5 py-0.5 text-ui-sm font-medium text-info-foreground"
         >
           <AgentSpinningDots
             className={undefined}
@@ -89,8 +89,8 @@ export function CourierWorkingLine(props: {
         <Button
           ref={lineRef}
           type="button"
-          variant="link"
-          size="inline-xs"
+          variant="info-link"
+          size="inline"
           aria-expanded={open}
           onClick={() => {
             setWorkingAgentsOpen(chatId, !open);
@@ -113,7 +113,7 @@ export function CourierWorkingLine(props: {
           aria-label="Agents working"
           // Capped, so a long list leaves the conversation and the message
           // box in view and scrolls on its own.
-          className="flex max-h-[40vh] flex-col overflow-y-auto rounded-xl border border-border bg-card p-1"
+          className="flex max-h-[40vh] flex-col overflow-y-auto rounded-2xl border border-input bg-card p-1.25"
         >
           {agents.map((agent) => (
             <CourierAgentRow

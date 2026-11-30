@@ -552,8 +552,10 @@ function UserMessageDisplayView({
       <div
         // In a bot's conversation a click or tap focuses the bubble, which is
         // what shows its actions in the line under it where there is no hover.
-        // A reply's quote there is an inset card in the bot's colour: its
-        // author, then one line of the message it answers.
+        // A reply's quote there is an inset card on the chat's ground, with a
+        // bar in the bot's colour: its author, then one line of the message
+        // it answers. The ground, not a tint over the fill, keeps its text
+        // 4.5:1 in every preset.
         tabIndex={courierSkin ? -1 : undefined}
         style={{ "--qc": quoteColor } as CSSProperties}
         className={userBubbleFrameClass(courierSkin, sending)}
@@ -632,7 +634,7 @@ function UserMessageDisplayView({
 function userBubbleFrameClass(courierSkin: boolean, sending: boolean): string {
   if (!courierSkin) return "relative min-w-0 max-w-full";
   return cn(
-    "relative min-w-0 max-w-[86%] outline-none [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-3 [&_blockquote]:border-(--qc) [&_blockquote]:bg-foreground/6 [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote_strong]:text-(--qc) [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden",
+    "relative min-w-0 max-w-[86%] outline-none [&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-3 [&_blockquote]:border-(--qc) [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden",
     sending && "opacity-55",
   );
 }

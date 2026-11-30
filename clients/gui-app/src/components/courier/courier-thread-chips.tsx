@@ -78,14 +78,14 @@ export function CourierThreadChip(props: {
       <span
         aria-hidden
         className={cn(
-          "-mt-2 h-7 w-4.5 shrink-0 border-b-2 border-border",
+          "-mt-2 h-7 w-5.5 shrink-0 border-b-2 border-border",
           side.elbow,
         )}
       />
       <Button
         type="button"
         variant="card-row"
-        size="card-row"
+        size="thread-chip"
         className={cn("w-fit max-w-lg min-w-0 shrink", side.chip)}
         data-testid="courier-thread-chip"
         aria-current={inFront ? "true" : undefined}
@@ -98,7 +98,7 @@ export function CourierThreadChip(props: {
             <span className="min-w-0 truncate font-semibold text-foreground">
               {threadDisplayTitle(thread.title, props.anchorText)}
             </span>
-            <span className="flex shrink-0 items-center gap-0.5 text-ui-xs font-semibold text-primary">
+            <span className="flex shrink-0 items-center gap-0.5 text-ui-sm font-semibold text-info-foreground">
               {count === null || count === 0 ? null : messageCountLabel(count)}
               <ChevronRight className="size-3.5" aria-hidden />
             </span>

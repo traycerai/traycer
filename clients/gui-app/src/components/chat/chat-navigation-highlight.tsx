@@ -16,6 +16,7 @@ import {
   queryMountedChatBlock,
   queryMountedChatMessageRoots,
 } from "@/components/chat/chat-find-highlighter";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { cn } from "@/lib/utils";
 
 export { queryMountedChatBlock };
@@ -27,6 +28,15 @@ export { queryMountedChatBlock };
  */
 export const CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME =
   "bg-primary/15 ring-2 ring-inset ring-primary/80 motion-safe:animate-pulse";
+
+/**
+ * The same flash in a bot's conversation, in the info role: there the row's
+ * text stands on the chat's bare ground, and the info foreground holds 3:1 as a
+ * ring and 4.5:1 for the text under its tint in every preset, where
+ * `--primary` does not.
+ */
+export const COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME =
+  "bg-info/6 ring-2 ring-inset ring-info-foreground/80 motion-safe:animate-pulse";
 
 export const CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS = 3_000;
 
@@ -292,13 +302,17 @@ export function ChatBlockNavigationAnchor(props: {
   readonly children: ReactNode;
 }): ReactElement {
   const highlighted = useIsNavigationHighlightedBlock(props.blockId);
+  const courierSkin = useCourierSkin();
   return (
     <div
       data-block-id={props.blockId}
       data-navigation-highlighted={highlighted ? "true" : undefined}
       className={cn(
         "rounded-md transition-[background-color,box-shadow] duration-300",
-        highlighted && CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
+        highlighted &&
+          (courierSkin
+            ? COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME
+            : CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME),
       )}
     >
       {props.children}

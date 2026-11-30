@@ -31,7 +31,11 @@ export function CourierAnsweredQuestionCard(props: {
   });
   const skipped = model.outcome === "skipped";
   return (
-    <CourierCard tone="plain" testId="courier-answered-question">
+    <CourierCard
+      tone="plain"
+      shape="answered"
+      testId="courier-answered-question"
+    >
       {model.pages.map((page, index) => (
         <AnsweredQuestion
           key={page.question.questionId ?? index}
@@ -108,14 +112,14 @@ function QuestionLines(props: {
   readonly skipped: boolean;
 }): ReactNode {
   return (
-    <div className="flex min-w-0 flex-col gap-1.5 px-3 py-2.5 not-first:border-t not-first:border-border">
+    <div className="flex min-w-0 flex-col gap-2 px-3 py-2.5 not-first:border-t not-first:border-input">
       {props.question === null ? null : (
-        <span className="text-foreground [overflow-wrap:anywhere]">
+        <span className="text-ui-md font-semibold text-foreground [overflow-wrap:anywhere]">
           {props.question}
         </span>
       )}
       {props.choices.length === 0 && props.typed === null ? null : (
-        <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
+        <ul className="m-0 flex list-none flex-wrap gap-x-3.5 gap-y-1.5 p-0">
           {props.choices.map((choice) => (
             <QuestionChoiceItem
               key={choice.label}
@@ -142,10 +146,10 @@ function QuestionChoiceItem(props: {
   return (
     <li
       className={cn(
-        "inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border px-2 py-0.5 text-ui-xs [overflow-wrap:anywhere]",
+        "inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border py-0.75 text-ui-sm [overflow-wrap:anywhere]",
         props.chosen
-          ? "border-border bg-foreground/6 text-foreground"
-          : "border-transparent text-muted-foreground/70",
+          ? "border-border pr-2.5 pl-2 text-foreground"
+          : "border-transparent px-0 text-muted-foreground",
       )}
     >
       {props.chosen ? (

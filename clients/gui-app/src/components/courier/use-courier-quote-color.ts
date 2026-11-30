@@ -8,10 +8,11 @@ export function useCourierBubbleQuoteColor(): string {
 }
 
 /**
- * The colour of a quote's bar and author in `chatId`'s conversation, for its
- * `--qc`: its bot's colour, the thread's bot's for a thread, moved toward the
- * text so the author's name stays readable on either theme. The accent colour
- * outside a bot's conversation, or for a chat the task does not hold.
+ * The colour of a quote's bar in `chatId`'s conversation, for its `--qc`: its
+ * bot's colour, the thread's bot's for a thread, moved toward the text. The
+ * accent colour outside a bot's conversation, or for a chat the task does not
+ * hold. The author's name is in the text colour: no share of a mascot colour
+ * keeps a name 4.5:1 on its ground in every preset.
  */
 export function useCourierQuoteColor(chatId: string | null): string {
   const color = useMaybeEpicStore((s) => {
