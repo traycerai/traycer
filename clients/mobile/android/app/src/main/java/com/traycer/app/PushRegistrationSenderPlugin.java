@@ -9,8 +9,9 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 /**
  * The web layer's door to PushRegistrationLane (see
  * src/push-registration-sender.ts): sends a push-token call through the lane,
- * stages the registration the lane sends itself once the app is stopped, and
- * tells the lane when the app stops and starts.
+ * stages the registration the lane sends itself once the app leaves the
+ * foreground, and tells the lane when it leaves (onPause) and returns
+ * (onResume).
  */
 @CapacitorPlugin(name = "PushRegistrationSender")
 public class PushRegistrationSenderPlugin extends Plugin {
@@ -54,14 +55,14 @@ public class PushRegistrationSenderPlugin extends Plugin {
     }
 
     @Override
-    protected void handleOnStop() {
-        super.handleOnStop();
-        lane().appStopped();
+    protected void handleOnPause() {
+        super.handleOnPause();
+        lane().appLeft();
     }
 
     @Override
-    protected void handleOnStart() {
-        super.handleOnStart();
-        lane().appStarted();
+    protected void handleOnResume() {
+        super.handleOnResume();
+        lane().appReturned();
     }
 }

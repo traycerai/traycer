@@ -5,15 +5,14 @@ import android.app.job.JobScheduler;
 import android.content.ComponentName;
 import android.content.Context;
 import android.os.Build;
+import android.util.Log;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
-import java.util.HashSet;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -25,26 +24,30 @@ import java.util.concurrent.Executors;
  *
  * The web layer stages the registration the phone wants as soon as a Push
  * switch changes, and sends it itself after a short coalescing delay while
- * the app stays in the foreground. Once the app is stopped the WebView may not
- * run that send, so the lane does. The staged request is one replaceable
- * slot, not a queued request: while the app is stopped it is sent whenever
- * nothing else is on the wire or waiting, so the web layer's own calls (a
- * sign-out's remove among them) keep their order and a newer stage or a clear
- * replaces it until the moment it starts. It is skipped when authn accepted
- * that exact request last, and each request is tried at most once per stop,
- * so a failure never loops; the web layer retries on the next start.
+ * the app stays in the foreground. Once the app leaves it (onPause) the WebView
+ * may not run that send, so the lane does. The staged request is one
+ * replaceable slot, not a queued request: while the app is away it is sent
+ * whenever nothing else is on the wire or waiting, so the web layer's own
+ * calls (a sign-out's remove among them) keep their order and a newer stage or
+ * a clear replaces it until the moment it starts. It is skipped when authn
+ * accepted that exact request last, and each staged value is tried at most
+ * once, so a failure never loops; a new stage (even of an earlier value) earns
+ * a new try, and the web layer retries on the next resume.
  *
  * Android may freeze a stopped app's process within seconds, threads and
- * all. While the lane has work and the app is stopped, it schedules
- * PushRegistrationJobService, which keeps the process running until the lane
- * is idle; an expedited job where the OS allows one. The staged request,
- * bearer included, is kept in memory and never written to storage.
+ * all. So when the app leaves the foreground with work left, while it is
+ * still visible and an expedited job is still guaranteed to start, the lane
+ * schedules PushRegistrationJobService, which keeps the process running until
+ * the lane is idle. A job the OS stops early is scheduled again while work is
+ * left. The staged request, bearer included, is kept in memory and never
+ * written to storage.
  */
 final class PushRegistrationLane {
 
     /** The web layer's own limit for these calls (PUSH_TOKEN_FETCH_TIMEOUT_MS). */
     private static final int TIMEOUT_MS = 10_000;
     private static final int KEEP_ALIVE_JOB_ID = 0x7052_5331;
+    private static final String TAG = "PushRegistrationLane";
 
     private static PushRegistrationLane instance;
 
@@ -65,13 +68,17 @@ final class PushRegistrationLane {
 
     // Guarded by this.
     private Request staged;
-    /** Staged requests already tried during the current stop. */
-    private final Set<Request> triedThisStop = new HashSet<>();
+    /**
+     * Advanced by every stage that changes the slot; triedGeneration is the
+     * one whose value the background send last started.
+     */
+    private long stagedGeneration;
+    private long triedGeneration = -1;
     /** The last request authn accepted, until another one starts. */
     private Request delivered;
     private final ArrayDeque<Item> queue = new ArrayDeque<>();
     private Request inFlight;
-    private boolean stopped;
+    private boolean away;
     /** Run once the lane is idle: the keep-alive job finishing. */
     private Runnable onIdle;
 
@@ -89,25 +96,31 @@ final class PushRegistrationLane {
 
     void stage(Request request) {
         synchronized (this) {
-            staged = request;
+            if (!Objects.equals(staged, request)) {
+                staged = request;
+                stagedGeneration += 1;
+            }
             pump();
         }
         settleIdle();
     }
 
-    void appStopped() {
+    /** The app is leaving the foreground (onPause); it is still visible. */
+    void appLeft() {
         synchronized (this) {
-            stopped = true;
+            away = true;
             pump();
+            if (busy()) keepAlive();
         }
         settleIdle();
     }
 
-    void appStarted() {
+    /** The app is in the foreground again (onResume). */
+    void appReturned() {
         synchronized (this) {
-            stopped = false;
-            triedThisStop.clear();
+            away = false;
         }
+        settleIdle();
     }
 
     /**
@@ -120,8 +133,10 @@ final class PushRegistrationLane {
         return true;
     }
 
-    synchronized void releaseHold() {
+    /** The OS stopped the job: true asks for it again while work is left. */
+    synchronized boolean releaseHold() {
         onIdle = null;
+        return busy();
     }
 
     private boolean busy() {
@@ -129,8 +144,8 @@ final class PushRegistrationLane {
     }
 
     private Request stagedDue() {
-        if (!stopped || staged == null) return null;
-        if (staged.equals(delivered) || triedThisStop.contains(staged)) return null;
+        if (!away || staged == null) return null;
+        if (staged.equals(delivered) || triedGeneration == stagedGeneration) return null;
         return staged;
     }
 
@@ -141,7 +156,7 @@ final class PushRegistrationLane {
             if (next == null) {
                 Request due = stagedDue();
                 if (due != null) {
-                    triedThisStop.add(due);
+                    triedGeneration = stagedGeneration;
                     next = new Item(due, null);
                 }
             }
@@ -153,7 +168,7 @@ final class PushRegistrationLane {
                 network.execute(() -> finish(started, perform(started.request)));
             }
         }
-        if (stopped && busy()) keepAlive();
+        if (away && busy()) keepAlive();
     }
 
     private void finish(Item item, Integer status) {
@@ -191,8 +206,9 @@ final class PushRegistrationLane {
             }
             scheduler.schedule(new JobInfo.Builder(KEEP_ALIVE_JOB_ID, service).setOverrideDeadline(0).build());
         } catch (RuntimeException error) {
-            // Out of job quota or a refused schedule: the lane still runs for as
-            // long as the OS lets the process run.
+            // A refused schedule: the lane still runs for as long as the OS
+            // lets the process run, and the next start of work asks again.
+            Log.w(TAG, "keep-alive job not scheduled", error);
         }
     }
 

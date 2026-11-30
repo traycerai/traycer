@@ -15,8 +15,9 @@ import UIKit
 /// or waiting, so the web layer's own calls (a sign-out's remove among them)
 /// keep their order and a newer stage or a clear replaces it until the moment
 /// it starts. It is skipped when authn accepted that exact request last, and
-/// each request is tried at most once per background stay, so a failure never
-/// loops; the web layer retries on the next foreground.
+/// each staged value is tried at most once, so a failure never loops; a new
+/// stage (even of an earlier value) earns a new try, and the web layer
+/// retries on the next foreground.
 ///
 /// A background task keeps iOS from suspending the app while a request is
 /// out or waiting, and while the app is inactive or in the background with a
@@ -33,7 +34,7 @@ public class PushRegistrationSenderPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "stage", returnType: CAPPluginReturnPromise),
     ]
 
-    private struct Request: Hashable {
+    private struct Request: Equatable {
         let url: URL
         let bearer: String
         let body: String
@@ -73,8 +74,10 @@ public class PushRegistrationSenderPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // Everything below is read and written on the main queue only.
     private var staged: Request?
-    /// Staged requests already tried during the current background stay.
-    private var triedThisStay = Set<Request>()
+    /// Advanced by every stage that changes the slot; `triedGeneration` is the
+    /// one whose value the background send last started.
+    private var stagedGeneration = 0
+    private var triedGeneration = -1
     /// The last request authn accepted, until another one starts.
     private var delivered: Request?
     private var queue: [Item] = []
@@ -128,7 +131,10 @@ public class PushRegistrationSenderPlugin: CAPPlugin, CAPBridgedPlugin {
             request = parsed
         }
         DispatchQueue.main.async {
-            self.staged = request
+            if self.staged != request {
+                self.staged = request
+                self.stagedGeneration += 1
+            }
             self.pump()
             call.resolve()
         }
@@ -146,7 +152,6 @@ public class PushRegistrationSenderPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func enterForeground() {
         backgrounded = false
-        triedThisStay.removeAll()
         updateTask()
     }
 
@@ -157,7 +162,7 @@ public class PushRegistrationSenderPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// The staged request, if the background send should start it now.
     private func stagedDue() -> Request? {
-        guard backgrounded, let staged, staged != delivered, !triedThisStay.contains(staged) else {
+        guard backgrounded, let staged, staged != delivered, triedGeneration != stagedGeneration else {
             return nil
         }
         return staged
@@ -171,7 +176,7 @@ public class PushRegistrationSenderPlugin: CAPPlugin, CAPBridgedPlugin {
             if !queue.isEmpty {
                 next = queue.removeFirst()
             } else if let due = stagedDue() {
-                triedThisStay.insert(due)
+                triedGeneration = stagedGeneration
                 next = Item(request: due, call: nil)
             }
             if let next {
@@ -219,7 +224,7 @@ public class PushRegistrationSenderPlugin: CAPPlugin, CAPBridgedPlugin {
     private func updateTask() {
         var stagedWaiting = false
         if let staged, inactive || backgrounded, staged != delivered {
-            stagedWaiting = !(backgrounded && triedThisStay.contains(staged))
+            stagedWaiting = triedGeneration != stagedGeneration
         }
         let wanted = inFlight != nil || !queue.isEmpty || stagedWaiting
         if wanted, task == .invalid {

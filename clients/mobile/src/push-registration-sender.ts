@@ -103,12 +103,19 @@ export function nativePushTokenCalls(
   return {
     registerToken: (authnBaseUrl, bearer, input) =>
       send(registerRequest(authnBaseUrl, bearer, input)),
-    removeToken: (authnBaseUrl, bearer, token) =>
-      send({
+    removeToken: (authnBaseUrl, bearer, token) => {
+      // The remove ends this login on the phone: nothing staged may follow it,
+      // whatever the caller last staged. Posted first, so native has it
+      // before the remove reaches its queue.
+      plugin.stage({ request: null }).catch((error: unknown) => {
+        console.warn("[push] clearing the staged registration failed", error);
+      });
+      return send({
         url: pushTokensApiUrl(authnBaseUrl, REMOVE_DEVICE_PUSH_TOKEN_PATH),
         bearer,
         body: JSON.stringify({ token }),
-      }),
+      });
+    },
     stageRegistration: (
       authnBaseUrl: string,
       staged: StagedPushRegistration | null,

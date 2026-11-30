@@ -278,17 +278,20 @@ export class MobilePushRegistration {
     null;
   /**
    * What was last staged with the native sender (see `stageWanted`), or
-   * `STAGE_UNKNOWN` after a stage the native layer refused, so the next call
-   * stages again.
+   * `STAGE_UNKNOWN` when that is not known: at start, since the native slot
+   * outlives this object (a recreated Android activity, a reloaded page), and
+   * after a stage the native layer refused. The next call then stages
+   * whatever it computes, `null` included.
    */
-  private lastStagedKey: string | null = null;
+  private lastStagedKey: string | null = STAGE_UNKNOWN;
   /**
-   * Bumped by every sign-out. A path that read the login before an await
-   * checks it after, so a decision taken for a login that has since signed
-   * out is dropped instead of re-binding that login's bearer (and sending an
-   * upsert after the sign-out's remove).
+   * Bumped by every login-session change (sign-in, bearer refresh, sign-out)
+   * before it is handled. A path that read the login before an await checks
+   * it after, so a decision taken on an older credential is dropped instead
+   * of putting that bearer back (re-staging an expired one, or sending an
+   * upsert after a sign-out's remove). The change itself re-reads the login.
    */
-  private authEpoch = 0;
+  private credentialEpoch = 0;
   /**
    * A quick resume found a send still on the wire, so its retry of a set
    * authn is not known to hold had nothing to do. If that send then fails for
@@ -339,6 +342,7 @@ export class MobilePushRegistration {
       .catch(logPushFailure("attach action listener"));
 
     tokenStore.subscribe((change) => {
+      this.credentialEpoch += 1;
       if (change.present) {
         void this.ensureRegistered(tokenStore);
       } else {
@@ -350,6 +354,8 @@ export class MobilePushRegistration {
     systemResume.onSystemResumed(() => {
       void this.revalidateOnResume();
     });
+    // Clears whatever an earlier owner of the native sender left staged.
+    this.stageWanted();
   }
 
   /**
@@ -618,10 +624,10 @@ export class MobilePushRegistration {
   }
 
   private async ensureRegistered(tokenStore: PushTokenSource): Promise<void> {
-    const epoch = this.authEpoch;
+    const epoch = this.credentialEpoch;
     try {
       const credentials = await tokenStore.get();
-      if (credentials === null || epoch !== this.authEpoch) return;
+      if (credentials === null || epoch !== this.credentialEpoch) return;
       this.bearerToken = credentials.token;
       this.userId = credentials.user.id;
       this.stageWanted();
@@ -633,7 +639,7 @@ export class MobilePushRegistration {
       ) {
         permission = await this.options.plugin.requestPermissions();
       }
-      if (epoch !== this.authEpoch) return;
+      if (epoch !== this.credentialEpoch) return;
       if (permission.receive !== "granted") {
         // Denial is remembered by the OS; `requestPermissions` on a denied
         // state resolves without prompting, so this never nags. Android 13+
@@ -674,13 +680,13 @@ export class MobilePushRegistration {
       return;
     const tokenStore = this.tokenSource;
     if (tokenStore === null) return;
-    const epoch = this.authEpoch;
+    const epoch = this.credentialEpoch;
     try {
       const credentials = await tokenStore.get();
-      if (credentials === null || epoch !== this.authEpoch) return;
+      if (credentials === null || epoch !== this.credentialEpoch) return;
       if (!permissionKnownGranted) {
         const permission = await this.options.plugin.checkPermissions();
-        if (permission.receive !== "granted" || epoch !== this.authEpoch)
+        if (permission.receive !== "granted" || epoch !== this.credentialEpoch)
           return;
       }
       this.bearerToken = credentials.token;
@@ -876,7 +882,6 @@ export class MobilePushRegistration {
     const bearer = this.bearerToken;
     const token = this.cleanupToken;
     this.registrationRevision += 1;
-    this.authEpoch += 1;
     this.clearProviderRegistrationTimer();
     this.lastResumeRevalidationAt = null;
     this.setRegistrationState("pending");
