@@ -14,6 +14,10 @@
  * at the next focus change: focus landing on another element, or the recorded
  * element losing it. The browser blurs the focused element before the window
  * itself, so that blur comes before the record and does not end it.
+ *
+ * A hidden document is the same hand-off. Android's WebView fires no window
+ * blur or focus at all when the app is switched away or the phone locks, only
+ * `visibilitychange`, so the record is also taken when the document hides.
  */
 let focusedAtWindowBlur: EventTarget | null = null;
 
@@ -22,6 +26,11 @@ if (typeof window !== "undefined") {
     // A blur bubbling from an element is not the window losing focus.
     if (event.target !== event.currentTarget) return;
     focusedAtWindowBlur = document.activeElement;
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      focusedAtWindowBlur = document.activeElement;
+    }
   });
   const endRestoreWindow = (): void => {
     focusedAtWindowBlur = null;
