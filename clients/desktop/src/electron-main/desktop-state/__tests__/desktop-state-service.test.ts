@@ -631,6 +631,49 @@ async function advanceForWarn(
   await fs.settled();
 }
 
+/**
+ * Import `value`, lose the ledger write, then edit the marked file to `next`
+ * while that write is still failing. The folder is left with a marked file
+ * and no `import.json`.
+ */
+async function importEditedWhileLedgerUnwritten(
+  dir: string,
+  value: DesktopStateRecordValue,
+  next: DesktopStateRecordValue,
+): Promise<void> {
+  const control = new FsControl();
+  control.writeFileError = (path) =>
+    isStoreTemp(path, "import") ? errno("ENOSPC") : null;
+  const { clock, logger, fs, service } = start(dir, control);
+  const warned = logger.nextWarn();
+  const opened = service.open({
+    requestId: "import-while-ledger-unwritten",
+    importReport: {
+      kind: "complete",
+      values: { [LAYOUT_KEY]: JSON.stringify(value) },
+    },
+  });
+  await warned;
+  await fs.settled();
+  await advanceSettled(clock, fs, 1_000);
+  await advanceSettled(clock, fs, 1_000);
+  const imported = await opened;
+  expect(imported.retiredKeys).not.toContain(LAYOUT_KEY);
+  expect(await fileExists(join(dir, "import.json"))).toBe(false);
+  expect(await fileImported(join(dir, "layout.json"))).toBe(true);
+  expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(value);
+
+  await service.setItem({
+    requestId: "edit-while-ledger-unwritten",
+    id: layoutId,
+    value: next,
+  });
+  await service.flush();
+  expect(await fileExists(join(dir, "import.json"))).toBe(false);
+  expect(await fileImported(join(dir, "layout.json"))).toBe(true);
+  expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(next);
+}
+
 function holdFirstWrite(
   control: FsControl,
   matches: (path: string) => boolean,
@@ -1830,7 +1873,9 @@ describe("DesktopStateService", () => {
         record: { value: null, revision: 1 },
       },
     ]);
-    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(await readFile(join(dir, "layout.json"), "utf8")).toBe(
+      blockedLayout,
+    );
     const servedUnreadable = await unreadable.service.open({
       requestId: "served-unreadable-ledger",
       importReport: { kind: "failed" },
@@ -2929,5 +2974,216 @@ describe("DesktopStateService", () => {
     const landed = await readEnvelope(join(dir, "layout.json"));
     expect(landed.body).toEqual(stored);
     expect(await fileImported(join(dir, "layout.json"))).toBe(false);
+  });
+
+  it("keeps a marked file when removeItem cannot read the ledger, then deletes it once a retry can write the ledger", async () => {
+    const dir = requireDirectory();
+    const value = themeRecord("imported-v");
+    const next = themeRecord("edited-n");
+    await importEditedWhileLedgerUnwritten(dir, value, next);
+
+    const control = new FsControl();
+    let ledgerUnreadable = true;
+    control.readFileError = (path) =>
+      ledgerUnreadable && basename(path) === "import.json"
+        ? errno("EIO")
+        : null;
+    const blocked = start(dir, control);
+    await blocked.service.load();
+    const beforeDelete = await blocked.service.open({
+      requestId: "served-before-unreadable-delete",
+      importReport: { kind: "failed" },
+    });
+    expect(beforeDelete.records[LAYOUT_KEY].value).toEqual(next);
+    await expect(
+      blocked.service.removeItem({
+        requestId: "remove-while-ledger-unreadable",
+        id: layoutId,
+      }),
+    ).rejects.toThrow(/cannot save retired keys/);
+    const served = await blocked.service.open({
+      requestId: "served-while-ledger-unreadable",
+      importReport: { kind: "failed" },
+    });
+    expect(served.records[LAYOUT_KEY].value).toBeNull();
+    expect(served.localStorageKeys).not.toContain(LAYOUT_KEY);
+    expect(await fileImported(join(dir, "layout.json"))).toBe(true);
+    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(next);
+
+    ledgerUnreadable = false;
+    await advanceSettled(blocked.clock, blocked.fs, 1_000);
+    expect(await retiredKeys(dir)).toContain(LAYOUT_KEY);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(await directoryHasText(dir, "imported-v")).toBe(false);
+    expect(await directoryHasText(dir, "edited-n")).toBe(false);
+
+    const fresh = start(dir, new FsControl());
+    const reopened = await fresh.service.open({
+      requestId: "fresh-still-holds-v",
+      importReport: {
+        kind: "complete",
+        values: { [LAYOUT_KEY]: JSON.stringify(value) },
+      },
+    });
+    expect(reopened.records[LAYOUT_KEY].value).toBeNull();
+    expect(reopened.localStorageKeys).not.toContain(LAYOUT_KEY);
+    expect(reopened.retiredKeys).toContain(LAYOUT_KEY);
+  });
+
+  it("serves an edited marked file, never the Local Storage value, when the process quits before the ledger can be read", async () => {
+    const dir = requireDirectory();
+    const value = themeRecord("imported-v");
+    const next = themeRecord("edited-n");
+    await importEditedWhileLedgerUnwritten(dir, value, next);
+
+    const fresh = start(dir, new FsControl());
+    const snapshot = await fresh.service.open({
+      requestId: "quit-before-ledger-readable",
+      importReport: {
+        kind: "complete",
+        values: { [LAYOUT_KEY]: JSON.stringify(value) },
+      },
+    });
+    expect(snapshot.records[LAYOUT_KEY].value).toEqual(next);
+    expect(snapshot.records[LAYOUT_KEY].value).not.toEqual(value);
+    expect(snapshot.localStorageKeys).not.toContain(LAYOUT_KEY);
+    expect(await fileImported(join(dir, "layout.json"))).toBe(true);
+    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(next);
+  });
+
+  it("sets an unreadable account file aside and retires its bucket, and an account write carries no import mark", async () => {
+    const dir = requireDirectory();
+    const accountId = "acct-quarantine";
+    const hash = accountHash(accountId);
+    const stem = `surface-host-selection.${hash}`;
+    const corrupt = "<<not json>>";
+    await writeFile(join(dir, `${stem}.json`), corrupt);
+    const { service } = start(dir, new FsControl());
+    await service.load();
+
+    const aside = join(dir, `${stem}.unreadable-${START_MS}.json`);
+    expect(await readFile(aside, "utf8")).toBe(corrupt);
+    expect(await fileExists(join(dir, `${stem}.json`))).toBe(false);
+    expect(await retiredKeys(dir)).toEqual([`${PINS_KEY}@${hash}`]);
+
+    await service.clear({ requestId: "clear-before-account-write" });
+    await service.setPins({
+      requestId: "account-write-after-clear",
+      id: { key: PINS_KEY, accountId },
+      version: 3,
+      changes: [{ surfaceKey: "composer", hostId: "host-after-clear" }],
+    });
+    await service.flush();
+    const written = await readFile(join(dir, `${stem}.json`), "utf8");
+    expect(written).not.toContain('"imported"');
+    expect(await fileImported(join(dir, `${stem}.json`))).toBe(false);
+    expect((await readEnvelope(join(dir, `${stem}.json`))).body).toEqual(
+      pinRecord("host-after-clear"),
+    );
+  });
+
+  it("keeps a key on Local Storage after the ledger recovers, until a clear accepts it", async () => {
+    const dir = requireDirectory();
+    const stored = themeRecord("deleted-while-blocked");
+    await writeMarkedStore(dir, "layout", 1, stored);
+    await writeStore(dir, "import", 1, [SEEN_KEY]);
+    const control = new FsControl();
+    let ledgerUnreadable = true;
+    control.readFileError = (path) =>
+      ledgerUnreadable && basename(path) === "import.json"
+        ? errno("EIO")
+        : null;
+    const { clock, fs, service } = start(dir, control);
+
+    const first = await service.open({
+      requestId: "open-while-ledger-unreadable",
+      importReport: { kind: "failed" },
+    });
+    expect(first.localStorageKeys).toContain(SEEN_KEY);
+    expect(first.records[SEEN_KEY]).toBeUndefined();
+    expect(first.retiredKeys).not.toContain(SEEN_KEY);
+    expect(first.records[LAYOUT_KEY].value).toEqual(stored);
+
+    await expect(
+      service.removeItem({
+        requestId: "delete-marked-while-unreadable",
+        id: layoutId,
+      }),
+    ).rejects.toThrow(/cannot save retired keys/);
+    expect(await fileImported(join(dir, "layout.json"))).toBe(true);
+    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(stored);
+
+    ledgerUnreadable = false;
+    await advanceSettled(clock, fs, 1_000);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(await retiredKeys(dir)).toEqual([LAYOUT_KEY, SEEN_KEY].toSorted());
+
+    const second = await service.open({
+      requestId: "open-after-ledger-recovered",
+      importReport: { kind: "failed" },
+    });
+    expect(second.localStorageKeys).toContain(SEEN_KEY);
+    expect(second.records[SEEN_KEY]).toBeUndefined();
+    expect(second.retiredKeys).toContain(SEEN_KEY);
+    expect(second.records[LAYOUT_KEY].value).toBeNull();
+
+    await expect(
+      service.clear({ requestId: "clear-after-recovery" }),
+    ).resolves.toMatchObject({ requestId: "clear-after-recovery" });
+    const afterClear = await service.open({
+      requestId: "open-after-clear",
+      importReport: { kind: "failed" },
+    });
+    expect(afterClear.localStorageKeys).not.toContain(SEEN_KEY);
+    expect(afterClear.records[SEEN_KEY].value).toBeNull();
+  });
+
+  it("a clear folds a pending retirement into the ledger it recovers", async () => {
+    const dir = requireDirectory();
+    const stored = themeRecord("pending-until-clear");
+    await writeMarkedStore(dir, "layout", 1, stored);
+    await writeStore(dir, "import", 1, []);
+    const control = new FsControl();
+    let ledgerUnreadable = true;
+    control.readFileError = (path) =>
+      ledgerUnreadable && basename(path) === "import.json"
+        ? errno("EIO")
+        : null;
+    let importRenames = 0;
+    control.renameError = (_from, to) => {
+      if (basename(to) === "import.json") importRenames += 1;
+      return null;
+    };
+    const { service } = start(dir, control);
+    await service.load();
+    await expect(
+      service.removeItem({
+        requestId: "delete-while-unreadable",
+        id: layoutId,
+      }),
+    ).rejects.toThrow(/cannot save retired keys/);
+    expect(await fileImported(join(dir, "layout.json"))).toBe(true);
+    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(stored);
+
+    ledgerUnreadable = false;
+    await expect(
+      service.clear({ requestId: "clear-folds-pending" }),
+    ).resolves.toMatchObject({ requestId: "clear-folds-pending" });
+    expect(service.unsavedStores()).not.toContain("import.json");
+    const renamesAfterClear = importRenames;
+    expect(renamesAfterClear).toBeGreaterThan(0);
+    await service.flush();
+    expect(importRenames).toBe(renamesAfterClear);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(await retiredKeys(dir)).toContain(LAYOUT_KEY);
+
+    const fresh = start(dir, new FsControl());
+    const snapshot = await fresh.service.open({
+      requestId: "fresh-after-folded-clear",
+      importReport: { kind: "failed" },
+    });
+    expect(snapshot.retiredKeys).toContain(LAYOUT_KEY);
+    expect(snapshot.records[LAYOUT_KEY].value).toBeNull();
+    expect(snapshot.localStorageKeys).not.toContain(LAYOUT_KEY);
   });
 });

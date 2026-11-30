@@ -162,6 +162,12 @@ interface RecordUnit extends WriteStreak {
    * replaces it with any value Local Storage still holds for its key.
    */
   marked: boolean;
+  /**
+   * A snapshot this launch told a window to serve this key from Local
+   * Storage. It stays there for every window until a delete or clear this
+   * process accepts, even once a recovered ledger would decide it.
+   */
+  servedLocally: boolean;
   /** The import of a scanned value, until its key is retired on disk. */
   importPending: PendingImport | null;
 }
@@ -169,9 +175,23 @@ interface RecordUnit extends WriteStreak {
 interface ImportLedger extends WriteStreak {
   readonly retired: Set<string>;
   readonly retiredOnDisk: Set<string>;
-  /** Unreadable or unwritable this launch: nothing is imported or retired. */
+  /**
+   * Keys retired while a transient fault blocked the file: owed, and written
+   * with the file's own keys once it can be read again.
+   */
+  readonly pending: Set<string>;
+  /** Unreadable or unwritable: nothing is imported while it lasts. */
   blocked: boolean;
+  /**
+   * Why it is blocked. `newer`: a newer build's file, never written by this
+   * build, which therefore never imports, so a delete unlinks freely.
+   * `error`: a fault that may pass, so a delete's unlink waits for its
+   * retirement to be written over the file once it can be read.
+   */
+  blockedBy: LedgerBlock | null;
 }
+
+type LedgerBlock = "newer" | "error";
 
 /** An accepted clear's sweep: the keys it retires and the files it deletes, fixed at acceptance. */
 interface ClearWork extends WriteStreak {
@@ -184,7 +204,7 @@ interface ClearWork extends WriteStreak {
 type LedgerRead =
   | { readonly kind: "retired"; readonly keys: readonly string[] }
   | { readonly kind: "bad" }
-  | { readonly kind: "blocked" };
+  | { readonly kind: "blocked"; readonly by: LedgerBlock };
 
 type ReadResult =
   | { readonly kind: "missing" }
@@ -217,7 +237,9 @@ export class DesktopStateService {
   private readonly ledger: ImportLedger = {
     retired: new Set(),
     retiredOnDisk: new Set(),
+    pending: new Set(),
     blocked: false,
+    blockedBy: null,
     retry: null,
     retryAttempt: 0,
     failing: false,
@@ -328,8 +350,26 @@ export class DesktopStateService {
   /** The snapshot an open answers with, freezing the import if it leaves a key in Local Storage. */
   private openAnswer(requestId: string): DesktopStateSnapshot {
     const snapshot = this.snapshot(requestId);
-    if (snapshot.localStorageKeys.length > 0) this.importFrozen = true;
+    if (snapshot.localStorageKeys.length > 0 || this.servesUnscannedFile()) {
+      this.importFrozen = true;
+    }
     return snapshot;
+  }
+
+  /**
+   * A snapshot serves a file the app wrote without an import before a scan
+   * decided its key. A scan applied after that answer could replace what the
+   * window already shows, so the import freezes instead.
+   */
+  private servesUnscannedFile(): boolean {
+    return this.deviceRecords().some(
+      (unit) =>
+        !unit.scanned &&
+        !unit.blocked &&
+        !unit.marked &&
+        unit.durable.value !== null &&
+        !this.isRetired(unit),
+    );
   }
 
   setItem(
@@ -672,6 +712,7 @@ export class DesktopStateService {
       this.publishLedger(read);
     } else {
       this.ledger.blocked = true;
+      this.ledger.blockedBy = read.kind === "blocked" ? read.by : "error";
     }
   }
 
@@ -687,7 +728,7 @@ export class DesktopStateService {
     }
     if (result.kind === "unreadable") return { kind: "bad" };
     this.warnBlocked(IMPORT_FILE_NAME, result);
-    return { kind: "blocked" };
+    return { kind: "blocked", by: result.kind === "newer" ? "newer" : "error" };
   }
 
   /** Whether `read` gives a ledger to use; a bad file is set aside first. */
@@ -697,13 +738,18 @@ export class DesktopStateService {
     return this.setAside(IMPORT_STEM, IMPORT_FILE_NAME, "bad retired list");
   }
 
+  /** Use a ledger read; the retirements owed while it was blocked join it. */
   private publishLedger(read: LedgerRead): void {
     this.ledger.blocked = false;
-    if (read.kind !== "retired") return;
-    for (const key of read.keys) {
-      this.ledger.retired.add(key);
-      this.ledger.retiredOnDisk.add(key);
+    this.ledger.blockedBy = null;
+    if (read.kind === "retired") {
+      for (const key of read.keys) {
+        this.ledger.retired.add(key);
+        this.ledger.retiredOnDisk.add(key);
+      }
     }
+    for (const key of this.ledger.pending) this.ledger.retired.add(key);
+    this.ledger.pending.clear();
   }
 
   private async loadRecord(unit: RecordUnit): Promise<void> {
@@ -753,11 +799,13 @@ export class DesktopStateService {
     unit: RecordUnit,
     reason: string,
   ): Promise<void> {
-    // A set-aside file retires nothing: its mark cannot be read, so only the
-    // ledger can say the key was imported.
     if (!(await this.setAside(unit.stem, unit.route.key, reason))) {
       unit.blocked = true;
+      return;
     }
+    // A device file's mark cannot be read once it is set aside, so only the
+    // ledger can say its key was imported.
+    if (unit.route.scope === "account") this.retireInMemory([unit.retireKey]);
   }
 
   /** Rename an unreadable file aside. Answers whether it moved. */
@@ -885,11 +933,12 @@ export class DesktopStateService {
     let outcome: WriteOutcome;
     if (write.value === null) {
       await this.flushLedger();
+      // No delete's unlink before its retirement is on disk: the file may
+      // hold the key's only durable mark. The ledger warned.
       if (
         this.isRetired(unit) &&
         !this.ledger.retiredOnDisk.has(unit.retireKey)
       ) {
-        // The ledger warned; this unlink retries on its own schedule.
         this.scheduleRetry(unit, () => this.writeRecord(unit));
         return;
       }
@@ -1037,7 +1086,24 @@ export class DesktopStateService {
   }
 
   private async flushLedger(): Promise<void> {
-    if (this.ledger.blocked || !this.ledgerOwed()) return;
+    if (this.ledger.blocked) {
+      if (this.ledger.pending.size === 0) return;
+      // Written over the file's own keys, never in place of them: read it
+      // again, and keep owing the retirements until it can be read.
+      const read = await this.readLedger();
+      if (read.kind === "blocked" && read.by === "newer") {
+        // Never written now, and never imported from: the deletes unlink.
+        this.ledger.blockedBy = "newer";
+        this.ledger.pending.clear();
+        return;
+      }
+      if (!(await this.ledgerUsable(read))) {
+        this.scheduleRetry(this.ledger, () => this.flushLedger());
+        return;
+      }
+      this.publishLedger(read);
+    }
+    if (!this.ledgerOwed()) return;
     const written = [...this.ledger.retired].toSorted();
     const outcome = await this.writeStemFile(
       IMPORT_STEM,
@@ -1066,6 +1132,7 @@ export class DesktopStateService {
   }
 
   private ledgerOwed(): boolean {
+    if (this.ledger.pending.size > 0) return true;
     for (const key of this.ledger.retired) {
       if (!this.ledger.retiredOnDisk.has(key)) return true;
     }
@@ -1116,6 +1183,7 @@ export class DesktopStateService {
     unit.current = { value: null, revision };
     unit.dirty = !unit.blocked;
     unit.scanned = true;
+    unit.servedLocally = false;
     if (unit.importPending !== null) {
       settlePending(unit.importPending);
       unit.importPending = null;
@@ -1123,9 +1191,18 @@ export class DesktopStateService {
     this.retireInMemory([unit.retireKey]);
   }
 
+  /** While the ledger is blocked by a fault, a device key's retirement is owed in `pending`. */
   private retireInMemory(keys: readonly string[]): void {
-    if (this.ledger.blocked) return;
-    for (const key of keys) this.ledger.retired.add(key);
+    if (this.ledger.blockedBy === "newer") return;
+    if (!this.ledger.blocked) {
+      for (const key of keys) this.ledger.retired.add(key);
+      return;
+    }
+    for (const key of keys) {
+      if (this.routesByKey.get(key)?.scope === "device") {
+        this.ledger.pending.add(key);
+      }
+    }
   }
 
   /** Settle the imports whose key reached the ledger on disk. */
@@ -1182,6 +1259,7 @@ export class DesktopStateService {
     const retiredKeys: string[] = [];
     for (const unit of this.deviceRecords()) {
       if (this.servedFromLocalStorage(unit)) {
+        unit.servedLocally = true;
         localStorageKeys.push(unit.route.key);
       } else {
         records[unit.route.key] = unit.current;
@@ -1205,6 +1283,7 @@ export class DesktopStateService {
    * scan does not run still serves it.
    */
   private servedFromLocalStorage(unit: RecordUnit): boolean {
+    if (unit.servedLocally) return true;
     return (
       unit.route.scope === "device" &&
       unit.current.value === null &&
@@ -1214,9 +1293,14 @@ export class DesktopStateService {
     );
   }
 
-  /** Whether a write of this record carries the import mark: it holds an import, or its key is retired. */
+  /**
+   * Whether a write of this record carries the import mark: a device record
+   * that holds an import, or whose key is retired.
+   */
   private marks(unit: RecordUnit): boolean {
-    return unit.marked || this.isRetired(unit);
+    return (
+      unit.route.scope === "device" && (unit.marked || this.isRetired(unit))
+    );
   }
 
   /** A record a write may change; a key still served from Local Storage is refused. */
@@ -1294,8 +1378,12 @@ export class DesktopStateService {
     );
   }
 
+  /** Retired in memory, owed or not. */
   private isRetired(unit: RecordUnit): boolean {
-    return this.ledger.retired.has(unit.retireKey);
+    return (
+      this.ledger.retired.has(unit.retireKey) ||
+      this.ledger.pending.has(unit.retireKey)
+    );
   }
 
   private nextRevision(): number {
@@ -1388,6 +1476,7 @@ function newRecordUnit(
     failing: false,
     scanned: false,
     marked: false,
+    servedLocally: false,
     importPending: null,
   };
 }

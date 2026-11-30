@@ -1872,4 +1872,126 @@ describe("desktop preference import", () => {
     expect(fs.renameCount("layout")).toBe(layoutRenames);
     expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
   });
+
+  it("keeps a deadline-served unmarked file when every key is main's and Local Storage holds another value", async () => {
+    const fs = new MemoryFs();
+    const tombstones = DESKTOP_STATE_ROUTES.map((route) => route.key).filter(
+      (key) => key !== SETTINGS_KEY,
+    );
+    await plant(fs, "import.json", recordEnvelope(tombstones, false));
+    await plant(
+      fs,
+      "settings.json",
+      recordEnvelope(settingsRecord("dark"), false),
+    );
+    const light = JSON.stringify(settingsRecord("light"));
+    window.localStorage.setItem(SETTINGS_KEY, light);
+
+    const clock = new FakeClock();
+    const service = createService(fs, clock);
+    await service.load();
+    const held = fs.holdNextWrite();
+    const saving = service.saveConfirmed({
+      requestId: "preceding-turn",
+      id: { key: LAYOUT_KEY, accountId: null },
+      value: { version: 1, state: { pins: [] } },
+      baseRevision: 0,
+    });
+    await held.started;
+    const deadline = clock.whenScheduled(OPEN_IMPORT_WAIT_MS);
+    const opening = openWindow(service, new SaveGate());
+    await deadline;
+    clock.advance(OPEN_IMPORT_WAIT_MS);
+    await opening;
+
+    for (const key of DEVICE_PREFERENCE_KEYS) {
+      expect(await servesLocal(key)).toBe(false);
+    }
+    const opened = await import("@/stores/settings/settings-store");
+    await opened.useSettingsStore.persist.rehydrate();
+    expect(opened.useSettingsStore.getState().theme).toBe("dark");
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(await fileImported(fs, "settings")).toBe(false);
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(light);
+
+    const drained = service.flush();
+    held.release();
+    await saving;
+    await drained;
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(await fileImported(fs, "settings")).toBe(false);
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(light);
+
+    vi.resetModules();
+    await openWindow(service, new SaveGate());
+    expect(await rehydratedTheme()).toBe("dark");
+    expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(await fileImported(fs, "settings")).toBe(false);
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(light);
+
+    // A later launch's first complete scan still imports a present value over
+    // an unmarked file. The light this deadline refused is removed first, so
+    // the fresh service is serving the file the deadline kept.
+    window.localStorage.removeItem(SETTINGS_KEY);
+    vi.resetModules();
+    await openWindow(createService(fs, new FakeClock()), new SaveGate());
+    expect(await rehydratedTheme()).toBe("dark");
+    expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(await fileImported(fs, "settings")).toBe(false);
+  });
+
+  it("newer ledger: removeItem unlinks a marked settings file at once, and a fresh service imports nothing", async () => {
+    const fs = new MemoryFs();
+    await plant(
+      fs,
+      "settings.json",
+      recordEnvelope(settingsRecord("dark"), true),
+    );
+    await plant(
+      fs,
+      "import.json",
+      `${JSON.stringify({ formatVersion: 2, body: [] }, null, 2)}\n`,
+    );
+    const service = createService(fs, new FakeClock());
+    await service.load();
+    await expect(
+      service.removeItem({
+        requestId: "remove-newer-settings",
+        id: { key: SETTINGS_KEY, accountId: null },
+      }),
+    ).rejects.toThrow(/cannot save retired keys/);
+    expect(fs.hasFile("settings.json")).toBe(false);
+    const served = await service.open({
+      requestId: "served-newer-settings",
+      importReport: { kind: "failed" },
+    });
+    expect(served.records[SETTINGS_KEY]).toMatchObject({ value: null });
+    expect(served.localStorageKeys).not.toContain(SETTINGS_KEY);
+
+    const light = JSON.stringify(settingsRecord("light"));
+    window.localStorage.setItem(SETTINGS_KEY, light);
+    vi.resetModules();
+    const fresh = createService(fs, new FakeClock());
+    const snapshot = await fresh.open({
+      requestId: "fresh-newer-ledger",
+      importReport: {
+        kind: "complete",
+        values: { [SETTINGS_KEY]: light },
+      },
+    });
+    expect(fs.hasFile("settings.json")).toBe(false);
+    expect(await fileText(fs, "import.json")).toContain('"formatVersion": 2');
+    expect(snapshot.records[SETTINGS_KEY]).toBeUndefined();
+    expect(snapshot.localStorageKeys).toContain(SETTINGS_KEY);
+    expect(JSON.stringify(snapshot.records)).not.toContain("light");
+    expect(JSON.stringify(snapshot.records)).not.toContain("dark");
+
+    await openWindow(fresh, new SaveGate());
+    expect(fs.hasFile("settings.json")).toBe(false);
+    expect(await servesLocal(SETTINGS_KEY)).toBe(true);
+    expect(await rehydratedTheme()).toBe("light");
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(light);
+  });
 });
