@@ -562,12 +562,14 @@ export function bindAccountPreferences(
 }
 
 /**
- * This window retired `target`: an explicit sign-out or a dead credential,
- * never a failed attempt or a sign-out heard from another window. On the
- * desktop the main process deletes the account's records and ends its
- * admission, and the account's Local Storage buckets go, its old email-named
- * ones included, best effort. Nothing here can throw into the sign-out. On
- * the web and the phone the stores' own sign-out deletes their buckets.
+ * This window left `target` at a sign-out, its own or one heard from another
+ * window or the shared credentials, never a failed attempt, a demotion or a
+ * switch. On the desktop the main process deletes the account's records and
+ * starts them again under a new admission, and the account's Local Storage
+ * buckets go, its old email-named ones included, best effort; the request is
+ * sent whether or not they could be removed. Nothing here can throw into the
+ * sign-out. On the web and the phone the stores' own sign-out deletes their
+ * buckets.
  */
 export function retireAccountPreferences(
   target: AccountPreferenceTarget,
@@ -579,6 +581,12 @@ export function retireAccountPreferences(
       removeFromLocalStorage(accountNameOf(key, target.accountId).name);
     }
     removeLegacyAccountBuckets(target);
+  } catch (error) {
+    console.error("[preferences] could not remove the account's buckets", {
+      error,
+    });
+  }
+  try {
     bridge
       .retireAccount({ requestId: newRequestId(), accountId: target.accountId })
       .catch((error: unknown) => {
@@ -1078,9 +1086,7 @@ class DesktopPreferences implements PreferenceBackend {
   }
 
   getAccountItem(name: AccountName): string | null {
-    if (name.bucket === ANONYMOUS_BUCKET) {
-      return window.localStorage.getItem(name.name);
-    }
+    if (name.bucket === ANONYMOUS_BUCKET) return readAnonymousBucket(name);
     if (this.owner.accountId !== name.bucket) return null;
     return this.copies.get(name.name)?.value ?? null;
   }
@@ -1286,6 +1292,19 @@ function parseCopy(copy: PreferenceCopy): PreferenceJson | null {
   return copy.value === null ? null : (parsePreferenceJson(copy.value) ?? null);
 }
 
+/**
+ * The signed-out bucket, read from Local Storage on the desktop: unreachable
+ * storage reads as no record, so moving the stores there at a sign-out
+ * cannot throw into the auth update.
+ */
+function readAnonymousBucket(name: AccountName): string | null {
+  try {
+    return window.localStorage.getItem(name.name);
+  } catch {
+    return null;
+  }
+}
+
 function removeFromLocalStorage(key: string): void {
   try {
     window.localStorage.removeItem(key);
@@ -1440,9 +1459,7 @@ function memoryAccountPreferences(
     owner.accountId !== null && name.bucket === owner.accountId;
   const backend: AccountPreferenceBackend = {
     getItem: (name) => {
-      if (name.bucket === ANONYMOUS_BUCKET) {
-        return window.localStorage.getItem(name.name);
-      }
+      if (name.bucket === ANONYMOUS_BUCKET) return readAnonymousBucket(name);
       return ownsName(name) ? (values.get(name.name) ?? null) : null;
     },
     setItem: (name, value) => {

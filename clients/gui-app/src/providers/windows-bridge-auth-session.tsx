@@ -4,7 +4,6 @@ import { useAuthService } from "@/lib/host";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import { authSessionRefusedToast } from "@/lib/toast/channels";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
-import { retireAccountPreferences } from "@/lib/persist/preference-storage";
 import type { AuthSessionSnapshot } from "@/lib/auth/auth-service";
 import type {
   DesktopAuthSessionRefusalReason,
@@ -313,15 +312,6 @@ export function WindowsBridgeAuthSessionBridge(
     // default signed-out snapshot and undo the restore until verification ends.
     // Listen first so subsequent cross-window transitions remain observable.
     const sessionSubscription = auth.onSessionSnapshotChange(writeOutbound);
-    // Only the retiring window announces a retirement: a sibling ingesting the
-    // signed-out above never does, so main deletes the account's records once
-    // and never for a failed attempt, a demotion or a switch.
-    const retireSubscription = auth.onAccountRetired((profile) => {
-      retireAccountPreferences({
-        accountId: profile.userId,
-        legacyEmail: profile.email,
-      });
-    });
 
     const disposeWake = onWakeReconnect(resendWhileHeldLocally);
 
@@ -329,7 +319,6 @@ export function WindowsBridgeAuthSessionBridge(
       disposeWake();
       releaseLocalHold();
       sessionSubscription.dispose();
-      retireSubscription.dispose();
       inboundSubscription.dispose();
       revokeSubscription.dispose();
       verdictLossSubscription?.dispose();

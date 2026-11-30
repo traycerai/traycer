@@ -190,7 +190,6 @@ function renderWithFakes(
         },
       };
     },
-    onAccountRetired: () => ({ dispose: () => undefined }),
     getIdentityGeneration: () => 0,
     getCurrentSessionSnapshot: () => currentSession,
     revalidateCurrentContext: revalidate,

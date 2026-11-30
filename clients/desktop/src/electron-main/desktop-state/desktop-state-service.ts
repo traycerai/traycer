@@ -711,9 +711,10 @@ export class DesktopStateService {
   }
 
   /**
-   * An account's sign-out: in one turn, delete each of its records (serve
-   * and broadcast the defaults and retire the bucket, so no later scan imports
-   * it), then `accepted` ends its write authority. Answers once that is
+   * An account's sign-out, whether or not it was admitted this launch: in
+   * one turn, delete each of its records (serve and broadcast the defaults
+   * and retire the bucket, so no later scan imports it), then `accepted` ends
+   * the write authority of every copy from before. Answers once that is
    * accepted; the unlinks are owed and written after it, retried as any
    * delete is, and nothing waits on them.
    */

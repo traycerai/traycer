@@ -249,16 +249,14 @@ export function registerDesktopStateIpc(
     },
   );
 
-  // Only an account admitted this launch can be retired, and only its own
-  // records are deleted: a late retirement from a window that lagged behind a
-  // switch leaves the account now admitted alone.
+  // A window leaving an account retires it, as each window deletes the
+  // account it leaves. Only the named account's records are deleted: a late
+  // retirement from a window that lagged behind a switch leaves the account
+  // now admitted alone.
   bridge.handleInvoke(
     RunnerHostInvoke.desktopStateRetireAccount,
     async (_event, raw): Promise<void> => {
       const request = retireAccountSchema.parse(raw);
-      if (!accounts.wasAdmitted(request.accountId)) {
-        throw new Error("no such account was admitted this launch");
-      }
       await service.retireAccount({
         requestId: request.requestId,
         accountId: request.accountId,

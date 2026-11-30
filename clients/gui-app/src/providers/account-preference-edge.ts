@@ -13,6 +13,7 @@ import {
   installedAccountPreferences,
   removeLegacyAccountBuckets,
   resetAccountPreferenceStores,
+  retireAccountPreferences,
   type AccountPreferenceTarget,
   subscribeAccountPreferences,
   subscribeAccountPreferencesReset,
@@ -104,9 +105,8 @@ const ACCOUNT_STORES: readonly AccountStore[] = [
  * What one auth projection asks of the binding. `held`: keep it, because an
  * interactive attempt is in flight or has failed and the identity it would
  * replace is still on disk. Otherwise the account to bind (`null` for none),
- * and whether the identity left (`retired`), which on the web and the phone
- * deletes the account's records. An `unverified` identity is the same
- * account, still bound.
+ * and whether the identity left (`retired`), which deletes the account's
+ * records. An `unverified` identity is the same account, still bound.
  */
 type AccountProjection =
   | { readonly kind: "held" }
@@ -148,14 +148,16 @@ function projectAccount(state: AuthState): AccountProjection {
  * It compares against the account the preference backend holds, never a copy
  * of its own. Every rebinding is heard whole before the next projection: the
  * stores go back to their defaults at once and move to the new account's
- * bucket, or the signed-out one. On the desktop nothing here deletes: the
- * window that retires an account asks the main process to, through
- * `retireAccountPreferences`, and the stores run in memory until the main
- * process's admission and this window's account agree and that admission's
- * records install. An install replaces what the stores held in memory, and a
- * reset (the two stopped agreeing, or a clear's admission) puts them back to
- * their defaults; neither writes anything. On the web and the phone a
- * sign-out deletes the account's buckets, its old email-named ones included.
+ * bucket, or the signed-out one. A sign-out deletes the account this window
+ * is leaving, as every window always has, whoever signed out: on the desktop
+ * through `retireAccountPreferences`, which asks the main process and cannot
+ * throw into the auth update; on the web and the phone through the stores'
+ * own buckets, the old email-named ones included. On the desktop the stores
+ * run in memory until the main process's admission and this window's account
+ * agree and that admission's records install. An install replaces what the
+ * stores held in memory, and a reset (the two stopped agreeing, a clear, or a
+ * retirement of the account) puts them back to their defaults; neither
+ * writes anything.
  *
  * `onLaterEdge` hears every rebinding after the one at start. Answers the
  * stop.
@@ -175,12 +177,14 @@ export function startAccountPreferenceEdge(input: {
     const bound = boundAccountPreferences();
     const next = projection.target;
     if ((bound?.accountId ?? null) === (next?.accountId ?? null)) return;
+    const servedByMainProcess = accountPreferencesServedByMainProcess();
+    // Before the rebind, so a load this window starts next cannot adopt the
+    // departing account's Local Storage buckets.
+    if (projection.retired && bound !== null && servedByMainProcess) {
+      retireAccountPreferences(bound);
+    }
     bindAccountPreferences(next);
-    if (
-      projection.retired &&
-      bound !== null &&
-      !accountPreferencesServedByMainProcess()
-    ) {
+    if (projection.retired && bound !== null && !servedByMainProcess) {
       for (const store of ACCOUNT_STORES) store.leave();
       removeLegacyAccountBuckets(bound);
     } else {

@@ -20,6 +20,7 @@ import type { DesktopAuthSessionSnapshot } from "../../../ipc-contracts/window-t
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
 import { DesktopStateService } from "../../desktop-state/desktop-state-service";
+import { DESKTOP_STATE_ROUTES } from "../../desktop-state/desktop-state-routes";
 import {
   createTrackedFs,
   FakeClock,
@@ -177,6 +178,14 @@ async function withHarness(
   control: FsControl,
   run: (harness: Harness) => Promise<void>,
 ): Promise<void> {
+  await withHarnessUsingRoutes(control, routes, run);
+}
+
+async function withHarnessUsingRoutes(
+  control: FsControl,
+  serviceRoutes: readonly DesktopStateRoute[],
+  run: (harness: Harness) => Promise<void>,
+): Promise<void> {
   const directory = await mkdtemp(
     join(tmpdir(), "traycer-desktop-state-admissions-"),
   );
@@ -186,7 +195,7 @@ async function withHarness(
   const accounts = new DesktopStateAdmissions(session);
   const service = new DesktopStateService({
     directory,
-    routes,
+    routes: serviceRoutes,
     fs,
     clock,
     logger: new RecordingLogger(),
@@ -787,20 +796,62 @@ describe("desktop state account ipc", () => {
     });
   });
 
-  it("refuses a retirement for an account never admitted this launch", async () => {
-    await withHarness(new FsControl(), async (harness) => {
-      harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
-      const current = harness.accounts.current();
-      await expect(
-        invoke(
+  it("accepts a retirement for an account never admitted this launch and tombstones all five routes", async () => {
+    await withHarnessUsingRoutes(
+      new FsControl(),
+      DESKTOP_STATE_ROUTES,
+      async (harness) => {
+        harness.session.set(signedIn(ACCOUNT_A, EMAIL_A));
+        const current = harness.accounts.current();
+        for (const route of DESKTOP_STATE_ROUTES) {
+          if (route.scope !== "account") continue;
+          const value: DesktopStateRecordValue =
+            route.key === PINS_KEY
+              ? { version: 1, state: { selections: { surface: "host-a" } } }
+              : record("saved-b");
+          await harness.service.setItem({
+            requestId: `seed-${route.file}`,
+            id: { key: route.key, accountId: ACCOUNT_B },
+            value,
+          });
+        }
+        await harness.service.flush();
+
+        await invoke(
           harness.bridge,
           RunnerHostInvoke.desktopStateRetireAccount,
           CONTENTS_1,
           { requestId: "retire-never-admitted-b", accountId: ACCOUNT_B },
-        ),
-      ).rejects.toThrow(/no such account was admitted this launch/);
-      expect(harness.accounts.current()).toEqual(current);
-    });
+        );
+        await harness.service.flush();
+        expect(harness.accounts.current()).toEqual(current);
+
+        const fresh = new DesktopStateService({
+          directory: harness.directory,
+          routes: DESKTOP_STATE_ROUTES,
+          fs: harness.fs,
+          clock: harness.clock,
+          logger: new RecordingLogger(),
+        });
+        await fresh.load();
+        const reopened = await fresh.loadAccount({
+          requestId: "reopen-retired-b",
+          accountId: ACCOUNT_B,
+          importReport: EMPTY_SCAN,
+          admit: () => true,
+          stillAdmitted: () => true,
+        });
+        if (reopened === null)
+          throw new Error("fresh account load was refused");
+        const accountRoutes = DESKTOP_STATE_ROUTES.filter(
+          (route) => route.scope === "account",
+        );
+        expect(accountRoutes).toHaveLength(5);
+        for (const route of accountRoutes) {
+          expect(reopened.records[route.key]?.value ?? null).toBeNull();
+        }
+      },
+    );
   });
 
   it("accepts removeItem for the departed account after sign-out and refuses a write", async () => {

@@ -752,15 +752,6 @@ export class AuthService
   private readonly cloudAuthorizationRevokedListeners = new Set<
     (revoked: RevokedCloudAuthorization) => void
   >();
-  private readonly accountRetiredListeners = new Set<
-    (profile: AuthProfile) => void
-  >();
-  /**
-   * The identity this window would retire: the last one committed, kept
-   * through a failed attempt (which commits none) and let go of once any
-   * retirement, this window's or another's, lands.
-   */
-  private retirableProfile: AuthProfile | null = null;
   /**
    * Set only while {@link ingestCloudAuthorizationRevoked} is demoting.
    *
@@ -2467,7 +2458,6 @@ export class AuthService
       return false;
     }
     this.setLastError(null);
-    this.announceRetirement();
     this.applySignedOut("retired");
     // Published chat bytes do not survive leaving the account.
     //
@@ -2568,38 +2558,6 @@ export class AuthService
         this.cloudAuthorizationRevokedListeners.delete(handler);
       },
     };
-  }
-
-  /**
-   * Fires when THIS window retires an account: an explicit sign-out, or the
-   * UI-only sign-out of an automatic failure path, with the identity it
-   * retires. Never for a signed-out projected from another window, a failed
-   * attempt, a demotion or a switch. Edge only: no replay on subscribe, and a
-   * throwing handler is logged and cannot unwind the sign-out.
-   */
-  onAccountRetired(handler: (profile: AuthProfile) => void): Disposable {
-    this.accountRetiredListeners.add(handler);
-    return {
-      dispose: () => {
-        this.accountRetiredListeners.delete(handler);
-      },
-    };
-  }
-
-  /** Announce the retirement of the identity this window holds, before the signed-out projection. */
-  private announceRetirement(): void {
-    const profile = this.retirableProfile;
-    if (profile === null) return;
-    this.retirableProfile = null;
-    for (const handler of [...this.accountRetiredListeners]) {
-      try {
-        handler(profile);
-      } catch (error) {
-        appLogger.warn("[auth] an account retirement listener failed", {
-          error: describeLogError(error),
-        });
-      }
-    }
   }
 
   /**
@@ -4390,9 +4348,7 @@ export class AuthService
       case "deleted":
       case "tombstoned":
         // The shared file moved to another account or was signed out - UI-only.
-        // Another window did that, and it announced any retirement itself: a
-        // switch elsewhere must not delete this account's records.
-        this.applySignedOut("retired");
+        this.clearUiSession();
         return { status: "signed-out" };
       case "refresh-rejected-account":
       case "refresh-rejected-credential":
@@ -4481,7 +4437,6 @@ export class AuthService
    * re-adopts if a sibling rotation later lands.
    */
   private clearUiSession(): void {
-    this.announceRetirement();
     this.applySignedOut("retired");
   }
 
@@ -5843,7 +5798,6 @@ export class AuthService
         .getState()
         .forget(this.currentProfile.userId);
     }
-    if (cause === "retired") this.retirableProfile = null;
     // COMMIT BEFORE EMIT (see `applySignedIn`). `signOut()` announces the
     // null context synchronously and the runtime refreshes the directory
     // inside that announcement; a bearer still readable here would be sent on
@@ -5946,7 +5900,6 @@ export class AuthService
   ): void {
     this.currentBearer = bearer;
     this.currentProfile = profile;
-    if (profile !== null) this.retirableProfile = profile;
   }
 
   /**

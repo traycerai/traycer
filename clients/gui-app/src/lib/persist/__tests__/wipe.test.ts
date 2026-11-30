@@ -13,13 +13,11 @@ import {
   type DesktopStateLogger,
 } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import { DESKTOP_STATE_ROUTES } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-routes";
-import type {
-  DesktopStateChange,
-  DesktopStateRecord,
-  DesktopStateRecordValue,
-  DesktopStateSnapshot,
-  JsonValue,
-} from "../../../../../desktop/src/ipc-contracts/desktop-state-types";
+import { DesktopStateAdmissions } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions";
+import {
+  DesktopStateTestAuthSession,
+  DesktopStateTestBridge,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
 
 // Mock the projection-debounce module so `flushActiveDesktopPerWindowProjection`
 // is observable; the real implementation would no-op without an active bridge,
@@ -81,10 +79,6 @@ import { persistKey } from "@/lib/persist/keys";
 import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
 import type {
   DesktopPreferenceBridge,
-  PreferenceChange,
-  PreferenceJson,
-  PreferenceRecord,
-  PreferenceSnapshot,
   PreferenceStorage,
 } from "@/lib/persist/preference-storage";
 import { LEDGER_KEY_PREFIX } from "@/lib/rate-limits/rate-limit-read-ledger";
@@ -840,12 +834,6 @@ const quietLogger: DesktopStateLogger = {
 };
 
 /** The service's answer to one confirmed save, delivered onward unchanged. */
-interface ConfirmedSaveAnswer {
-  readonly requestId: string;
-  readonly saved: boolean;
-  readonly record: PreferenceRecord;
-}
-
 interface ScheduledTimer {
   readonly id: number;
   readonly at: number;
@@ -857,260 +845,39 @@ interface ScheduledTimer {
  * One window's view of the shared service. A reply or a cleared broadcast
  * can wait in transit; what arrives is the service's own result.
  */
-class WindowPreferenceBridge implements DesktopPreferenceBridge {
-  holdReplies = false;
-  holdCleared = false;
-  /**
-   * Answers already produced by the service, in call order. Delivery to the
-   * window may wait; the entry is the service's result, not a stand-in.
-   */
-  readonly confirmedSaves: ConfirmedSaveAnswer[] = [];
-  /** Newest cleared revision the service broadcast, or 0 before the first. */
-  clearedEventRevision = 0;
-  private admissionId = 1;
+type WindowPreferenceBridge = DesktopStateTestBridge;
 
-  private readonly listeners = new Set<(change: PreferenceChange) => void>();
-  private readonly parked: Array<() => void> = [];
-  private readonly parkedWaiters: Array<() => void> = [];
-  private readonly heldCleared: PreferenceChange[] = [];
-  private readonly service: DesktopStateService;
-  private readonly stop: () => void;
-
-  constructor(service: DesktopStateService) {
-    this.service = service;
-    this.stop = service.onChange((change) => {
-      const preferenceChange = toPreferenceChange(change);
-      if (preferenceChange.kind === "cleared") {
-        this.clearedEventRevision = preferenceChange.revision;
-        if (this.holdCleared) {
-          this.heldCleared.push(preferenceChange);
-          return;
-        }
-      }
-      this.emit(preferenceChange);
-    });
-  }
-
-  close(): void {
-    this.stop();
-  }
-
-  /**
-   * Resolves once a reply is parked. A confirmed save parks only after the
-   * service has answered, so the parked value is that answer.
-   */
-  replyParked(): Promise<void> {
-    return new Promise((resolve) => {
-      this.parkedWaiters.push(resolve);
-    });
-  }
-
-  releaseReplies(): void {
-    const parked = this.parked.splice(0);
-    for (const deliver of parked) deliver();
-  }
-
-  releaseCleared(): void {
-    const held = this.heldCleared.splice(0);
-    for (const change of held) this.emit(change);
-  }
-
-  open(request: {
-    readonly requestId: string;
-    readonly importReport:
-      | {
-          readonly kind: "complete";
-          readonly values: Readonly<Record<string, string>>;
-        }
-      | { readonly kind: "failed" };
-  }): Promise<PreferenceSnapshot> {
-    return this.deliver(
-      this.service
-        .open(request)
-        .then((snapshot) => toPreferenceSnapshot(snapshot)),
-    );
-  }
-
-  setItem(request: {
-    readonly requestId: string;
-    readonly id: { readonly key: string; readonly accountId: string | null };
-    readonly value: PreferenceJson;
-  }): Promise<{
-    readonly requestId: string;
-    readonly record: PreferenceRecord;
-  }> {
-    return this.answered(
-      this.service.setItem({
-        requestId: request.requestId,
-        id: request.id,
-        value: preferenceToRecord(request.value),
-      }),
-    );
-  }
-
-  removeItem(request: {
-    readonly requestId: string;
-    readonly id: { readonly key: string; readonly accountId: string | null };
-  }): Promise<{
-    readonly requestId: string;
-    readonly record: PreferenceRecord;
-    readonly removeLocalStorage: true;
-  }> {
-    return this.deliver(
-      this.service.removeItem(request).then((result) => ({
-        requestId: result.requestId,
-        record: toPreferenceRecord(result.record),
-        removeLocalStorage: result.removeLocalStorage,
-      })),
-    );
-  }
-
-  async saveConfirmed(request: {
-    readonly requestId: string;
-    readonly id: { readonly key: string; readonly accountId: string | null };
-    readonly value: PreferenceJson;
-    readonly baseRevision: number;
-  }): Promise<{
-    readonly requestId: string;
-    readonly record: PreferenceRecord;
-    readonly saved: boolean;
-  }> {
-    const result = await this.service.saveConfirmed({
-      requestId: request.requestId,
-      id: request.id,
-      value: preferenceToRecord(request.value),
-      baseRevision: request.baseRevision,
-    });
-    const answer: ConfirmedSaveAnswer = {
-      requestId: result.requestId,
-      saved: result.saved,
-      record: toPreferenceRecord(result.record),
-    };
-    this.confirmedSaves.push(answer);
-    return this.deliver(Promise.resolve(answer));
-  }
-
-  setClearTime(request: {
-    readonly requestId: string;
-    readonly id: { readonly key: string; readonly accountId: string | null };
-    readonly version: number;
-    readonly scopeKey: string;
-    readonly clearedAt: number;
-  }): Promise<{
-    readonly requestId: string;
-    readonly record: PreferenceRecord;
-  }> {
-    return this.answered(this.service.setClearTime(request));
-  }
-
-  markSeen(request: {
-    readonly requestId: string;
-    readonly id: { readonly key: string; readonly accountId: string | null };
-    readonly version: number;
-    readonly markKey: string;
-    readonly seenAt: number;
-  }): Promise<{
-    readonly requestId: string;
-    readonly record: PreferenceRecord;
-  }> {
-    return this.answered(this.service.markSeen(request));
-  }
-
-  clear: DesktopPreferenceBridge["clear"] = async (request) => {
-    const result = await this.deliver(this.service.clear(request));
-    this.admissionId += 1;
-    return {
-      ...result,
-      admission: { admissionId: this.admissionId, accountId: null },
-    };
-  };
-
-  setPins(request: {
-    readonly requestId: string;
-    readonly id: { readonly key: string; readonly accountId: string | null };
-    readonly version: number;
-    readonly changes: ReadonlyArray<{
-      readonly surfaceKey: string;
-      readonly hostId: string | null;
-    }>;
-  }): Promise<{
-    readonly requestId: string;
-    readonly record: PreferenceRecord;
-  }> {
-    return this.answered(this.service.setPins(request));
-  }
-
-  // These windows stay signed out: no account is ever admitted.
-  admission(): Promise<{
-    readonly admissionId: number;
-    readonly accountId: null;
-  }> {
-    return Promise.resolve({ admissionId: this.admissionId, accountId: null });
-  }
-
-  loadAccount(): Promise<never> {
-    return Promise.reject(new Error("no account is admitted in this test"));
-  }
-
-  retireAccount: DesktopPreferenceBridge["retireAccount"] = () =>
-    Promise.resolve();
-
-  onAdmission(): { dispose(): void } {
-    return { dispose: () => undefined };
-  }
-
-  onChange(handler: (change: PreferenceChange) => void): { dispose(): void } {
-    this.listeners.add(handler);
-    return {
-      dispose: () => {
-        this.listeners.delete(handler);
-      },
-    };
-  }
-
-  private answered(
-    pending: Promise<{
-      readonly requestId: string;
-      readonly record: DesktopStateRecord;
-    }>,
-  ): Promise<{
-    readonly requestId: string;
-    readonly record: PreferenceRecord;
-  }> {
-    return this.deliver(
-      pending.then((result) => ({
-        requestId: result.requestId,
-        record: toPreferenceRecord(result.record),
-      })),
-    );
-  }
-
-  private deliver<T>(pending: Promise<T>): Promise<T> {
-    if (!this.holdReplies) return pending;
-    return new Promise((resolve, reject) => {
-      this.parked.push(() => {
-        pending.then(resolve, reject);
-      });
-      const waiters = this.parkedWaiters.splice(0);
-      for (const waiter of waiters) waiter();
-    });
-  }
-
-  private emit(change: PreferenceChange): void {
-    for (const listener of this.listeners) listener(change);
-  }
+interface OpenBridge {
+  readonly bridge: WindowPreferenceBridge;
+  readonly stop: () => void;
+  readonly admissions: DesktopStateAdmissions;
 }
 
-const openBridges: WindowPreferenceBridge[] = [];
+const openBridges: OpenBridge[] = [];
 
 function connect(service: DesktopStateService): WindowPreferenceBridge {
-  const bridge = new WindowPreferenceBridge(service);
-  openBridges.push(bridge);
+  const session = new DesktopStateTestAuthSession();
+  const admissions = new DesktopStateAdmissions(session);
+  const bridge = new DesktopStateTestBridge(
+    service,
+    admissions,
+    `wipe-window-${openBridges.length + 1}`,
+    false,
+  );
+  const stop = service.onChange((change) => {
+    if (change.kind === "cleared") admissions.renew();
+    bridge.receive(change);
+  });
+  openBridges.push({ bridge, stop, admissions });
   return bridge;
 }
 
 function closeBridges(): void {
-  for (const bridge of openBridges) bridge.close();
+  for (const entry of openBridges) {
+    entry.stop();
+    entry.bridge.close();
+    entry.admissions.dispose();
+  }
   openBridges.length = 0;
 }
 
@@ -1325,107 +1092,6 @@ function ioError(code: string): NodeJS.ErrnoException {
   const error: NodeJS.ErrnoException = new Error(code);
   error.code = code;
   return error;
-}
-
-function toPreferenceChange(change: DesktopStateChange): PreferenceChange {
-  if (change.kind === "retired") {
-    return { kind: "retired", keys: change.keys };
-  }
-  if (change.kind === "cleared") {
-    return {
-      kind: "cleared",
-      requestId: change.requestId,
-      revision: change.revision,
-    };
-  }
-  return {
-    kind: "record",
-    requestId: change.requestId,
-    id: { key: change.id.key, accountId: change.id.accountId },
-    record: toPreferenceRecord(change.record),
-  };
-}
-
-function toPreferenceSnapshot(
-  snapshot: DesktopStateSnapshot,
-): PreferenceSnapshot {
-  const records: { [key: string]: PreferenceRecord } = {};
-  for (const [key, record] of Object.entries(snapshot.records)) {
-    records[key] = toPreferenceRecord(record);
-  }
-  return {
-    requestId: snapshot.requestId,
-    revision: snapshot.revision,
-    records,
-    localStorageKeys: snapshot.localStorageKeys,
-    retiredKeys: snapshot.retiredKeys,
-  };
-}
-
-function toPreferenceRecord(record: DesktopStateRecord): PreferenceRecord {
-  return {
-    value: record.value === null ? null : jsonToPreference(record.value),
-    revision: record.revision,
-  };
-}
-
-function isJsonList(value: JsonValue): value is readonly JsonValue[] {
-  return Array.isArray(value);
-}
-
-function isPreferenceList(
-  value: PreferenceJson,
-): value is readonly PreferenceJson[] {
-  return Array.isArray(value);
-}
-
-function jsonToPreference(value: JsonValue): PreferenceJson {
-  if (
-    value === null ||
-    typeof value === "string" ||
-    typeof value === "boolean" ||
-    typeof value === "number"
-  ) {
-    return value;
-  }
-  if (isJsonList(value)) {
-    return value.map((item) => jsonToPreference(item));
-  }
-  const record: { [key: string]: PreferenceJson } = {};
-  for (const [key, item] of Object.entries(value)) {
-    record[key] = jsonToPreference(item);
-  }
-  return record;
-}
-
-function preferenceToRecord(value: PreferenceJson): DesktopStateRecordValue {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("preference value is not a record");
-  }
-  const record: { [key: string]: JsonValue } = {};
-  for (const [key, item] of Object.entries(value)) {
-    record[key] = preferenceToJson(item);
-  }
-  return record;
-}
-
-function preferenceToJson(value: PreferenceJson): JsonValue {
-  if (
-    value === null ||
-    typeof value === "string" ||
-    typeof value === "boolean" ||
-    typeof value === "number"
-  ) {
-    return value;
-  }
-  if (isPreferenceList(value)) {
-    return value.map((item) => preferenceToJson(item));
-  }
-  const record: { [key: string]: JsonValue } = {};
-  for (const [key, item] of Object.entries(value)) {
-    record[key] = preferenceToJson(item);
-  }
-  return record;
 }
 
 function routedChoice(key: string): string {

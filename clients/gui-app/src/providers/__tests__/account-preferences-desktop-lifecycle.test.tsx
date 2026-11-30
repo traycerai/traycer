@@ -14,6 +14,7 @@ import {
   surfaceHostSelectionKey,
   worktreeIntentMemoryKey,
 } from "@/lib/persist/keys";
+import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import type {
   DesktopPreferenceBridge,
   PreferenceAdmission,
@@ -371,7 +372,7 @@ class FakeMain implements DesktopPreferenceBridge {
       this.retired.add(`${key}@${accountId}`);
       this.records.delete(slot(accountId, key));
     }
-    if (this.accountId === accountId) this.renewAdmission(null);
+    if (this.accountId === accountId) this.renewAdmission(accountId);
     return Promise.resolve();
   };
 
@@ -783,8 +784,7 @@ async function flush(): Promise<void> {
   });
 }
 
-interface Session {
-  readonly main: FakeMain;
+interface StoreSession {
   readonly storage: typeof import("@/lib/persist/preference-storage");
   readonly auth: typeof import("@/stores/auth/auth-store");
   readonly composer: typeof import("@/stores/composer/composer-run-settings-store");
@@ -794,8 +794,16 @@ interface Session {
   readonly github: typeof import("@/stores/composer/github-mention-filter-store");
 }
 
+interface Session extends StoreSession {
+  readonly main: FakeMain;
+}
+
+interface RealSession extends StoreSession {
+  readonly main: DesktopStateTestMain;
+}
+
 type AccountStores = Pick<
-  Session,
+  StoreSession,
   "auth" | "composer" | "harness" | "worktree" | "surface" | "github"
 >;
 
@@ -810,6 +818,7 @@ interface CommitView {
 
 /** Commits a child of the gate saw, recorded only while `recordCommits` is set. */
 const commitViews: CommitView[] = [];
+const durableMains: DesktopStateTestMain[] = [];
 let recordCommits = false;
 
 async function boot(
@@ -850,6 +859,42 @@ async function boot(
   if (signedIn !== null) signIn(session, signedIn.userId, signedIn.email);
   renderAccountApp(bridges, session);
   if (signedIn !== null) await flush();
+  return session;
+}
+
+async function bootReal(
+  main: DesktopStateTestMain,
+  signedIn: { readonly userId: string; readonly email: string },
+  holdAdmission: boolean,
+): Promise<RealSession> {
+  const storage = await import("@/lib/persist/preference-storage");
+  if (holdAdmission) main.bridge.holdNextAdmission = true;
+  const opening = storage.openDesktopPreferences(main.bridge);
+  if (holdAdmission) await main.bridge.waitForHeldAdmission();
+  await opening;
+  const [auth, composer, harness, worktree, surface, github, bridges] =
+    await Promise.all([
+      import("@/stores/auth/auth-store"),
+      import("@/stores/composer/composer-run-settings-store"),
+      import("@/stores/composer/composer-harness-memory-store"),
+      import("@/stores/worktree/worktree-intent-memory-store"),
+      import("@/stores/host/surface-host-selection-store"),
+      import("@/stores/composer/github-mention-filter-store"),
+      loadBridges(),
+    ]);
+  const session: RealSession = {
+    main,
+    storage,
+    auth,
+    composer,
+    harness,
+    worktree,
+    surface,
+    github,
+  };
+  signIn(session, signedIn.userId, signedIn.email);
+  renderAccountApp(bridges, session);
+  await flush();
   return session;
 }
 
@@ -963,7 +1008,7 @@ function persistName(
   return null;
 }
 
-function signIn(session: Session, userId: string, email: string): void {
+function signIn(session: StoreSession, userId: string, email: string): void {
   session.auth.useAuthStore.setState({
     status: "signed-in",
     profile: { userId, userName: email, email },
@@ -984,7 +1029,41 @@ async function admit(
   await flush();
 }
 
-function modelOf(session: Session): string | null {
+async function waitForInstalled(
+  session: StoreSession,
+  accountId: string,
+): Promise<void> {
+  if (session.storage.installedAccountPreferences() === accountId) return;
+  await new Promise<void>((resolve) => {
+    const stop = session.storage.subscribeAccountPreferences(() => {
+      if (session.storage.installedAccountPreferences() !== accountId) return;
+      stop();
+      resolve();
+    });
+  });
+}
+
+async function reopenedAccount(main: DesktopStateTestMain, accountId: string) {
+  const fresh = await main.reopen();
+  return fresh.loadAccount({
+    requestId: "fresh-service-account-load",
+    accountId,
+    importReport: { kind: "complete", values: {} },
+    admit: () => true,
+    stillAdmitted: () => true,
+  });
+}
+
+function expectFiveRecordsAbsent(
+  records: Readonly<Record<string, PreferenceRecord>> | null,
+): void {
+  if (records === null) throw new Error("the fresh service refused the load");
+  for (const key of ACCOUNT_PREFERENCE_KEYS) {
+    expect(records[key]?.value ?? null).toBeNull();
+  }
+}
+
+function modelOf(session: StoreSession): string | null {
   return (
     session.composer.useComposerRunSettingsStore
       .getState()
@@ -1018,7 +1097,7 @@ function accountRecordNames(accountId: string): readonly string[] {
   ];
 }
 
-function divergeStores(session: Session): void {
+function divergeStores(session: StoreSession): void {
   const at = 1;
   session.composer.useComposerRunSettingsStore
     .getState()
@@ -1043,7 +1122,7 @@ function divergeStores(session: Session): void {
   });
 }
 
-function expectStoresDiverged(session: Session): void {
+function expectStoresDiverged(session: StoreSession): void {
   expect(modelOf(session)).toBe("model-held");
   expect(
     session.harness.useComposerHarnessMemoryStore.getState().byHost[HOST_ID]
@@ -1073,7 +1152,7 @@ function expectStoreInitial(store: {
   expect(store.getState()).toEqual(store.getInitialState());
 }
 
-function expectStoresInitial(session: Session): void {
+function expectStoresInitial(session: StoreSession): void {
   expectStoreInitial(session.composer.useComposerRunSettingsStore);
   expectStoreInitial(session.harness.useComposerHarnessMemoryStore);
   expectStoreInitial(session.worktree.useWorktreeIntentMemoryStore);
@@ -1166,6 +1245,35 @@ function githubRecord(): PreferenceRecordValue {
   };
 }
 
+function durableAccountRecords(): readonly (readonly [
+  string,
+  PreferenceRecordValue,
+])[] {
+  const worktree = parseRecord(worktreeRecord());
+  if (worktree === null) throw new Error("the worktree fixture is invalid");
+  return [
+    [RUN_KEY, runRecord("model-alice")],
+    ["traycer-gui-app:composer-harness-memory", harnessRecord("model-alice")],
+    ["traycer-gui-app:worktree-intent-memory", worktree],
+    [PINS_KEY, pinRecord({ "surface-a": "host-a" })],
+    [GITHUB_KEY, githubRecord()],
+  ];
+}
+
+async function seedDurableAccount(
+  main: DesktopStateTestMain,
+  accountId: string,
+  model: string,
+): Promise<void> {
+  for (const [key, value] of durableAccountRecords()) {
+    await main.writeRecord(
+      accountId,
+      key,
+      key === RUN_KEY ? runRecord(model) : value,
+    );
+  }
+}
+
 /** One email-named copy of each email-bucketed store, as a pre-move window left it. */
 function seedEmailCopy(email: string): void {
   seedLocal(composerRunSettingsKey(email), runRecord("model-shared"));
@@ -1239,13 +1347,15 @@ describe("account preferences on the desktop", () => {
     window.localStorage.clear();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     cleanup();
     window.localStorage.clear();
     vi.unstubAllGlobals();
     vi.useRealTimers();
     recordCommits = false;
     commitViews.splice(0);
+    vi.restoreAllMocks();
+    for (const main of durableMains.splice(0)) await main.close();
   });
 
   it("the first account with an email takes its copy through the scan, and the second gets defaults", async () => {
@@ -1388,11 +1498,6 @@ describe("account preferences on the desktop", () => {
     );
     await admit(session, ALICE_ID, ALICE_EMAIL);
     expect(session.main.loads[0]?.ownByKey[RUN_KEY]).toContain("model-alice");
-
-    session.storage.retireAccountPreferences({
-      accountId: ALICE_ID,
-      legacyEmail: ALICE_EMAIL,
-    });
     await flush();
     act(() => {
       session.auth.useAuthStore.getState().setSignedOut();
@@ -1487,10 +1592,6 @@ describe("account preferences on the desktop", () => {
       );
     }
     await admit(session, ALICE_ID, ALICE_EMAIL);
-    session.storage.retireAccountPreferences({
-      accountId: ALICE_ID,
-      legacyEmail: ALICE_EMAIL,
-    });
     let emailBucketsGoneAtReadopt = false;
     act(() => {
       session.auth.useAuthStore.getState().setSignedOut();
@@ -1950,11 +2051,6 @@ describe("account preferences on the desktop", () => {
       session.main.releaseLoad(0);
       await microtasks();
     });
-
-    session.storage.retireAccountPreferences({
-      accountId: ALICE_ID,
-      legacyEmail: ALICE_EMAIL,
-    });
     act(() => session.auth.useAuthStore.getState().setSignedOut());
     expect(window.localStorage.getItem("traycer-unrelated")).toBe("keep");
 
@@ -2079,31 +2175,33 @@ describe("account preferences on the desktop", () => {
     expect(modelOf(reopened)).toBe("model-after-clear");
   });
 
-  it("continues main retirement when Local Storage removal throws", async () => {
+  it("continues sign-out when Local Storage reads and removals throw", async () => {
     const session = await start();
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
       session.main.seed(ALICE_ID, key, runRecord(`saved-${key}`));
     }
     await admit(session, ALICE_ID, ALICE_EMAIL);
     await releaseInstalledLoad(session);
+    const getItem = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(() => {
+        throw new Error("storage reads are unavailable");
+      });
     const removeItem = vi
       .spyOn(Storage.prototype, "removeItem")
       .mockImplementation(() => {
-        throw new Error("storage is unavailable");
+        throw new Error("storage removals are unavailable");
       });
     try {
-      session.storage.retireAccountPreferences({
-        accountId: ALICE_ID,
-        legacyEmail: ALICE_EMAIL,
-      });
+      act(() => session.auth.useAuthStore.getState().setSignedOut());
     } finally {
+      getItem.mockRestore();
       removeItem.mockRestore();
     }
     expect(session.main.retiredAccounts).toEqual([ALICE_ID]);
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
       expect(session.main.storedValue(ALICE_ID, key)).toBeNull();
     }
-    act(() => session.auth.useAuthStore.getState().setSignedOut());
     expect(session.auth.useAuthStore.getState().status).toBe("signed-out");
     session.main.admit(ALICE_ID);
     const reopened = await reopen(session.main, ALICE_ID, ALICE_EMAIL);
@@ -2352,11 +2450,6 @@ describe("account preferences on the desktop", () => {
     await admit(session, ALICE_ID, ALICE_EMAIL);
     expect(session.main.loads[0]?.released).toBe(false);
     expect(session.main.loads[0]?.ownByKey[RUN_KEY]).toContain("model-alice");
-
-    session.storage.retireAccountPreferences({
-      accountId: ALICE_ID,
-      legacyEmail: ALICE_EMAIL,
-    });
     act(() => session.auth.useAuthStore.getState().setSignedOut());
     expect(window.localStorage.getItem(composerRunSettingsKey(ALICE_ID))).toBe(
       null,
@@ -2535,5 +2628,265 @@ describe("account preferences on the desktop", () => {
 
     expect(modelOf(session)).toBe("model-after-admission");
     expect(callsFor(main.setItemCalls, ALICE_ID)).toEqual([]);
+  });
+  it("retires a cold-start account after the gate timeout and a fresh sign-in sees defaults", async () => {
+    vi.useFakeTimers();
+    const main = await DesktopStateTestMain.create();
+    durableMains.push(main);
+    await seedDurableAccount(main, ALICE_ID, "model-on-disk");
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    const session = await bootReal(
+      main,
+      { userId: ALICE_ID, email: ALICE_EMAIL },
+      true,
+    );
+
+    expect(markerShown()).toBe(false);
+    await advance(FALLBACK_WAIT_MS);
+    expect(markerShown()).toBe(true);
+    expect(session.storage.installedAccountPreferences()).toBeNull();
+
+    main.setSignedOut();
+    act(() => session.auth.useAuthStore.getState().setSignedOut());
+    await flush();
+    await main.flush();
+    expect(session.auth.useAuthStore.getState().status).toBe("signed-out");
+    expectStoresInitial(session);
+
+    const fresh = await reopenedAccount(main, ALICE_ID);
+    expectFiveRecordsAbsent(fresh?.records ?? null);
+    main.bridge.releaseAdmission();
+    await flush();
+
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    act(() => signIn(session, ALICE_ID, ALICE_EMAIL));
+    await waitForInstalled(session, ALICE_ID);
+    expect(modelOf(session)).toBeNull();
+    expectStoresInitial(session);
+  });
+
+  it("retires a re-admitted A while an A1 reply is held, then reloads empty and persists the next edit", async () => {
+    const main = await DesktopStateTestMain.create();
+    durableMains.push(main);
+    await seedDurableAccount(main, ALICE_ID, "model-a1-on-disk");
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    main.bridge.holdNextLoad = true;
+    const session = await bootReal(
+      main,
+      { userId: ALICE_ID, email: ALICE_EMAIL },
+      false,
+    );
+    await main.bridge.waitForHeldLoadCount(1);
+    const oldLoad = main.bridge.heldLoads.at(0);
+    if (oldLoad === undefined) throw new Error("A1 load was not held");
+    expect(oldLoad.result.kind).toBe("loaded");
+    if (oldLoad.result.kind !== "loaded") throw new Error("A1 was not loaded");
+    expect(oldLoad.result.records[RUN_KEY]?.value).toEqual(
+      runRecord("model-a1-on-disk"),
+    );
+
+    const admissionBeforeRetirement = main.admissions.current();
+    const lateWindow = main.openWindow("late-retirement");
+    await lateWindow.retireAccount({
+      requestId: "late-retirement-a",
+      accountId: ALICE_ID,
+    });
+    await main.flush();
+    expect(main.admissions.current()).toEqual({
+      admissionId: admissionBeforeRetirement.admissionId + 1,
+      accountId: ALICE_ID,
+    });
+    await waitForInstalled(session, ALICE_ID);
+    expectStoresInitial(session);
+
+    const tombstones = await reopenedAccount(main, ALICE_ID);
+    expectFiveRecordsAbsent(tombstones?.records ?? null);
+    main.bridge.releaseLoad(oldLoad.requestId);
+    await flush();
+    expectStoresInitial(session);
+    expect(session.storage.installedAccountPreferences()).toBe(ALICE_ID);
+
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(
+        HOST_ID,
+        { ...SETTINGS, model: "model-after-retirement" },
+        1,
+      );
+    await flush();
+    await main.flush();
+    expect(modelOf(session)).toBe("model-after-retirement");
+    const reopened = await reopenedAccount(main, ALICE_ID);
+    expect(reopened?.records[RUN_KEY]?.value).toEqual(
+      runRecord("model-after-retirement"),
+    );
+  });
+
+  it("deletes A on W1 sign-out when W2 edits before its own sign-out arrives", async () => {
+    const main = await DesktopStateTestMain.create();
+    durableMains.push(main);
+    await seedDurableAccount(main, ALICE_ID, "model-a-on-disk");
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    const session = await bootReal(
+      main,
+      { userId: ALICE_ID, email: ALICE_EMAIL },
+      false,
+    );
+    await waitForInstalled(session, ALICE_ID);
+    main.setSignedOut();
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(
+        HOST_ID,
+        { ...SETTINGS, model: "model-w2-before-sign-out" },
+        1,
+      );
+    expect(modelOf(session)).toBe("model-w2-before-sign-out");
+    expect(session.storage.installedAccountPreferences()).toBeNull();
+
+    act(() => session.auth.useAuthStore.getState().setSignedOut());
+    await flush();
+    await main.flush();
+    expect(session.auth.useAuthStore.getState().status).toBe("signed-out");
+    expectStoresInitial(session);
+    const fresh = await reopenedAccount(main, ALICE_ID);
+    expectFiveRecordsAbsent(fresh?.records ?? null);
+  });
+
+  it("does not retire on failed attempts, demotion, or A to B, and a late A retirement leaves B writable", async () => {
+    const main = await DesktopStateTestMain.create();
+    durableMains.push(main);
+    await seedDurableAccount(main, ALICE_ID, "model-alice");
+    await seedDurableAccount(main, BOB_ID, "model-bob");
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    const session = await bootReal(
+      main,
+      { userId: ALICE_ID, email: ALICE_EMAIL },
+      false,
+    );
+    await waitForInstalled(session, ALICE_ID);
+    expect(modelOf(session)).toBe("model-alice");
+
+    act(() => session.auth.useAuthStore.getState().setSigningIn("link"));
+    act(() =>
+      session.auth.useAuthStore.getState().setInteractiveAttemptFailed(),
+    );
+    expect(main.bridge.retireCalls).toEqual([]);
+    main.setUnverified(ALICE_ID, ALICE_EMAIL);
+    act(() => {
+      session.auth.useAuthStore
+        .getState()
+        .setUnverifiedSession(
+          { userId: ALICE_ID, userName: ALICE_EMAIL, email: ALICE_EMAIL },
+          { userId: ALICE_ID, username: ALICE_EMAIL },
+        );
+    });
+    expect(main.bridge.retireCalls).toEqual([]);
+
+    main.setSignedIn(BOB_ID, BOB_EMAIL);
+    act(() => signIn(session, BOB_ID, BOB_EMAIL));
+    await waitForInstalled(session, BOB_ID);
+    expect(modelOf(session)).toBe("model-bob");
+    expect(main.bridge.retireCalls).toEqual([]);
+    const beforeLateRetirement = main.admissions.current();
+    const oldAccount = await reopenedAccount(main, ALICE_ID);
+    expect(oldAccount?.records[RUN_KEY]?.value).toEqual(
+      runRecord("model-alice"),
+    );
+
+    const lateWindow = main.openWindow("late-a-retirement");
+    await lateWindow.retireAccount({
+      requestId: "late-retire-a-after-b",
+      accountId: ALICE_ID,
+    });
+    await main.flush();
+    expect(main.admissions.current()).toEqual(beforeLateRetirement);
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(
+        HOST_ID,
+        { ...SETTINGS, model: "model-bob-after-late-a-retirement" },
+        2,
+      );
+    await flush();
+    await main.flush();
+    expect(modelOf(session)).toBe("model-bob-after-late-a-retirement");
+    const reopenedA = await reopenedAccount(main, ALICE_ID);
+    expectFiveRecordsAbsent(reopenedA?.records ?? null);
+    const reopenedB = await reopenedAccount(main, BOB_ID);
+    expect(reopenedB?.records[RUN_KEY]?.value).toEqual(
+      runRecord("model-bob-after-late-a-retirement"),
+    );
+  });
+
+  it("sends retirement to main when the departing bucket name throws", async () => {
+    const main = await DesktopStateTestMain.create();
+    durableMains.push(main);
+    await seedDurableAccount(main, ALICE_ID, "model-alice");
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    const session = await bootReal(
+      main,
+      { userId: ALICE_ID, email: ALICE_EMAIL },
+      false,
+    );
+    await waitForInstalled(session, ALICE_ID);
+    main.setSignedOut();
+    const target = session.storage.boundAccountPreferences();
+    if (target === null) throw new Error("the account was not bound");
+    let reads = 0;
+    Object.defineProperty(target, "accountId", {
+      configurable: true,
+      get(): string {
+        reads += 1;
+        if (reads === 2) throw new Error("the bucket name is unavailable");
+        return ALICE_ID;
+      },
+    });
+
+    act(() => session.auth.useAuthStore.getState().setSignedOut());
+    await flush();
+    await main.flush();
+
+    expect(session.auth.useAuthStore.getState().status).toBe("signed-out");
+    expectStoresInitial(session);
+    const fresh = await reopenedAccount(main, ALICE_ID);
+    expectFiveRecordsAbsent(fresh?.records ?? null);
+  });
+
+  it("publishes signed-out and retires all records when Local Storage reads and removals throw", async () => {
+    const main = await DesktopStateTestMain.create();
+    durableMains.push(main);
+    await seedDurableAccount(main, ALICE_ID, "model-alice");
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    const session = await bootReal(
+      main,
+      { userId: ALICE_ID, email: ALICE_EMAIL },
+      false,
+    );
+    await waitForInstalled(session, ALICE_ID);
+    const getItem = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(() => {
+        throw new Error("storage reads are unavailable");
+      });
+    const removeItem = vi
+      .spyOn(Storage.prototype, "removeItem")
+      .mockImplementation(() => {
+        throw new Error("storage removals are unavailable");
+      });
+    try {
+      main.setSignedOut();
+      act(() => session.auth.useAuthStore.getState().setSignedOut());
+    } finally {
+      getItem.mockRestore();
+      removeItem.mockRestore();
+    }
+    await flush();
+    await main.flush();
+
+    expect(session.auth.useAuthStore.getState().status).toBe("signed-out");
+    expectStoresInitial(session);
+    const fresh = await reopenedAccount(main, ALICE_ID);
+    expectFiveRecordsAbsent(fresh?.records ?? null);
   });
 });
