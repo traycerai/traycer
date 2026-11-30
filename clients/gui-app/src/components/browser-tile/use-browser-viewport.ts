@@ -27,6 +27,7 @@ import {
   subscribeBrowserTabId,
 } from "@/lib/browser-tab-identity";
 import { useDesktopWindowId } from "@/lib/windows/desktop-window-id";
+import { isWindowBackWithoutInput } from "@/lib/browser-view/tiles/window-focus-restore";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import {
@@ -164,8 +165,12 @@ export function useBrowserViewport(input: {
   useEffect(() => {
     // Activation can precede the first nonzero measurement. Keep it pending
     // across geometry changes without treating those changes as new activity.
+    // A window coming back is not an activation: nobody opened the tile.
     activationPending.current =
-      input.visible && paneFocused && document.hasFocus();
+      input.visible &&
+      paneFocused &&
+      document.hasFocus() &&
+      !isWindowBackWithoutInput();
   }, [input.visible, paneFocused, viewerId]);
 
   useEffect(() => {
@@ -202,7 +207,10 @@ export function useBrowserViewport(input: {
           tabId: input.tabId,
           viewerId,
           geometry,
-          claim: activationPending.current && document.hasFocus(),
+          claim:
+            activationPending.current &&
+            document.hasFocus() &&
+            !isWindowBackWithoutInput(),
         });
         activationPending.current = false;
       }

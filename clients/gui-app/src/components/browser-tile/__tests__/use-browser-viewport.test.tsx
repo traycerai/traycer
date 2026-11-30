@@ -731,6 +731,67 @@ describe("useBrowserViewport", () => {
     });
   });
 
+  it("does not claim when the window comes back to a focused pane, until a person presses", async () => {
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
+      Promise.resolve(),
+    );
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(640);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(480);
+    const queryClient = new QueryClient();
+    const tree = (focused: boolean): ReactElement =>
+      measuredViewportTree(
+        queryClient,
+        sessionsState(setViewport, viewportState(), reportViewport),
+        {
+          activity: { visible: true, focused },
+          probe: {
+            instanceId: "instance-window-return",
+            pageZoom: 1,
+            registrationId: "registration-window-return",
+            visible: true,
+          },
+        },
+      );
+    const view = render(tree(false));
+    // The window goes behind another app, or the screen locks: the document
+    // hides, then shows again with OS focus back and nobody at the keyboard.
+    const visibility = vi.spyOn(Document.prototype, "visibilityState", "get");
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    reportViewport.mockClear();
+
+    view.rerender(tree(true));
+
+    await waitFor(() => {
+      expect(reportViewport).toHaveBeenCalledWith(
+        expect.objectContaining({
+          geometry: { width: 640, height: 480, dpr: 1 },
+        }),
+      );
+    });
+    expect(reportViewport.mock.calls.filter(([input]) => input.claim)).toEqual(
+      [],
+    );
+
+    // A press is a person using this window again; the next activation is
+    // theirs.
+    window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    view.rerender(tree(false));
+    reportViewport.mockClear();
+    view.rerender(tree(true));
+
+    await waitFor(() => {
+      expect(reportViewport).toHaveBeenCalledWith(
+        expect.objectContaining({ claim: true }),
+      );
+    });
+  });
+
   it("drops a latched activation claim when OS focus leaves before measurement", async () => {
     const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
       Promise.resolve(),

@@ -20,23 +20,35 @@
  * `visibilitychange`, so the record is also taken when the document hides.
  */
 let focusedAtWindowBlur: EventTarget | null = null;
+/**
+ * The window left (blurred, or its document hid) and nobody has pressed or
+ * typed in it since. Unlike the record above, a focus change does not end it:
+ * only a person's input does.
+ */
+let awayWithoutInput = false;
 
 if (typeof window !== "undefined") {
   window.addEventListener("blur", (event) => {
     // A blur bubbling from an element is not the window losing focus.
     if (event.target !== event.currentTarget) return;
     focusedAtWindowBlur = document.activeElement;
+    awayWithoutInput = true;
   });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
       focusedAtWindowBlur = document.activeElement;
+      awayWithoutInput = true;
     }
   });
   const endRestoreWindow = (): void => {
     focusedAtWindowBlur = null;
   };
-  window.addEventListener("pointerdown", endRestoreWindow, true);
-  window.addEventListener("keydown", endRestoreWindow, true);
+  const personInput = (): void => {
+    focusedAtWindowBlur = null;
+    awayWithoutInput = false;
+  };
+  window.addEventListener("pointerdown", personInput, true);
+  window.addEventListener("keydown", personInput, true);
   window.addEventListener("focusout", endRestoreWindow, true);
   window.addEventListener(
     "focusin",
@@ -54,4 +66,14 @@ if (typeof window !== "undefined") {
  */
 export function isWindowFocusRestore(target: EventTarget | null): boolean {
   return target !== null && target === focusedAtWindowBlur;
+}
+
+/**
+ * Whether the window has come back from behind another app, a lock or a
+ * hidden document with nobody pressing or typing in it since. A tile that
+ * becomes active then was not opened by anyone, so it does not take the
+ * page's width.
+ */
+export function isWindowBackWithoutInput(): boolean {
+  return awayWithoutInput;
 }
