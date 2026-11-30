@@ -2129,12 +2129,15 @@ class MobilePushPermissionHost implements IPushPermissionHost {
     return state;
   }
 
-  getMutedSeverities(): Promise<readonly PushSeverity[]> {
-    return this.registration.getMutedSeverities();
+  getMutedSeverities(userId: string): Promise<readonly PushSeverity[]> {
+    return this.registration.getMutedSeverities(userId);
   }
 
-  async setMutedSeverities(set: readonly PushSeverity[]): Promise<void> {
-    await this.registration.setMutedSeverities(set);
+  async setMutedSeverities(
+    userId: string,
+    set: readonly PushSeverity[],
+  ): Promise<void> {
+    await this.registration.setMutedSeverities(userId, set);
     this.notifyChange();
   }
 
