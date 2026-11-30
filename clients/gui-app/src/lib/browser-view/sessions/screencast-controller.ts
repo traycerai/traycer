@@ -13,6 +13,7 @@ import type {
   BrowserScreencastClientFrame,
   BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
+import { appLogger } from "@/lib/logger";
 import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-restore";
 import { createScreencastArmBuffer } from "@/components/epic-canvas/renderers/screencast-arm-buffer";
 import { deriveSpecDeadlineMs } from "@traycer/protocol/host-transport/rtt-deadlines";
@@ -464,6 +465,23 @@ export function createScreencastController(options: {
   const correlationToken = (): number | null =>
     captureMode === "video" ? viewportEpoch : presentedSequence;
 
+  /**
+   * What became of one touch tap, at debug level: a tap the page never
+   * receives is otherwise silent on both sides of the wire.
+   */
+  const logTap = (outcome: string, downSequence: number | null): void => {
+    appLogger.debug("screencast tap", {
+      outcome,
+      downSequence,
+      correlationToken: correlationToken(),
+      captureMode,
+      armEpoch: activeArmEpoch,
+      frameWidth: frameSize?.width ?? null,
+      frameHeight: frameSize?.height ?? null,
+      surface: paintSurface() !== null,
+    });
+  };
+
   const armBuffer = createScreencastArmBuffer<ScreencastPointerInput>(
     () => {
       pointerClickCount = null;
@@ -773,14 +791,14 @@ export function createScreencastController(options: {
           // Whichever plane stamped it: exactly one of the two tokens is set,
           // and it is the one `correlationToken` was reading when the finger
           // landed.
-          if (
-            (entry.down.castSequence ?? entry.down.viewportEpoch) !==
-            correlationToken()
-          ) {
+          const tapToken = entry.down.castSequence ?? entry.down.viewportEpoch;
+          if (tapToken !== correlationToken()) {
+            logTap("stale-on-arm", tapToken);
             chainBroken = true;
             textTargetLost = true;
             break;
           }
+          logTap("sent-on-arm", tapToken);
           sendDiscretePointer(
             chainBroken ? { ...entry.down, clickCount: 1 } : entry.down,
           );
@@ -1194,6 +1212,7 @@ export function createScreencastController(options: {
     const scrolled =
       touch.scrolling || travelExceedsSlop(touch, event.clientX, event.clientY);
     if (scrolled) {
+      logTap("scroll", touch.downSequence);
       // And the final segment is part of the scroll, whether it is what tipped
       // the gesture over the slop or the tail of one already under way.
       translateTouchScroll(
@@ -1216,6 +1235,7 @@ export function createScreencastController(options: {
     // while the queued path rejects the identical situation would make the
     // answer depend on how busy the host happened to be.
     if (downSequence === null || downSequence !== correlationToken()) {
+      logTap("stale-frame", downSequence);
       // The page receives no click, so the multi-click chain it would have
       // continued does not exist.
       pointerClickCount = null;
@@ -1237,6 +1257,7 @@ export function createScreencastController(options: {
       deltaY: 0,
     });
     if (pressed === null || released === null) {
+      logTap("unmapped", downSequence);
       // `buildPointerFrame` advances the multi-click counter for a `down`
       // before it can fail to normalize, so a tap that dies here has still
       // been counted. Same invariant as the stale-frame branch above: no
@@ -1255,10 +1276,12 @@ export function createScreencastController(options: {
     // input later costs the tile nothing.
     refs.imeInputRef.current?.focus();
     if (activeArmEpoch !== null) {
+      logTap("sent", downSequence);
       sendDiscretePointer(pressed);
       sendDiscretePointer(released);
       return;
     }
+    logTap("queued", downSequence);
     // Still waiting on the host's `armed`: queue the pair behind whatever the
     // finger did before it.
     pendingInput.push({ kind: "tap", down: pressed, up: released });
