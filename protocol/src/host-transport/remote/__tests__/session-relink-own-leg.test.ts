@@ -374,6 +374,15 @@ class FakeRelay {
     if (streamId === undefined) {
       throw new Error("no subscription on this session");
     }
+    await this.tickStream(streamId, n);
+  }
+
+  /** Sends the same host frame to a chosen subscription on the live session. */
+  async tickStream(streamId: number, n: number): Promise<void> {
+    const session = this.host();
+    if (!session.streamIds.includes(streamId)) {
+      throw new Error("the requested stream is not subscribed");
+    }
     await this.sendMux(session, {
       type: MuxFrameType.STREAM_FRAME,
       streamId,
@@ -1269,6 +1278,27 @@ describe("RemoteSession relink on an own-leg loss", () => {
 
       expect(fixture.statuses).toEqual([HELD, CONTINUED]);
       expect(fixture.ticks).toEqual([0]);
+
+      const streamId = relay.subscribedStreams[1];
+      if (streamId === undefined) {
+        throw new Error("the unopened stream was never subscribed");
+      }
+      const unopenedFrames: number[] = [];
+      unopened.onServerFrame((envelope) => {
+        unopenedFrames.push(typeof envelope.n === "number" ? envelope.n : -1);
+      });
+      await relay.tickStream(streamId, 7);
+      await until(() => unopenedFrames.length === 1);
+
+      expect(unopenedEvents.at(-1)).toMatchObject({
+        status: "open",
+        continuity: null,
+      });
+      expect(unopened.getNegotiatedSchemaVersion()).toEqual({
+        major: 1,
+        minor: 0,
+      });
+      expect(unopenedFrames).toEqual([7]);
     });
 
     it("resolves an in-flight unary and keeps a held-open stream's frame order, numbering attempts per session across legs", async () => {
@@ -1851,6 +1881,40 @@ describe("RemoteSession relink on an own-leg loss", () => {
       await step(0);
 
       expect(relay.resumes).toEqual([]);
+      await advanceUntil(() => relay.handshakes === 2, 30_000);
+      await until(() => fixture.ticks.length === 2);
+
+      expect(relay.subscribedStreams).toHaveLength(2);
+      expect(fixture.statuses).toEqual([HELD, REBUILDING, REBUILDING, OPENED]);
+      expect(fixture.ticks).toEqual([0, 0]);
+    });
+
+    it("keeps the reset latched when a cancelled resume exchange moves the clock back", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay } = fixture;
+
+      relay.hostDetach();
+      await step(RESUME_HOLD_MS - 2_500);
+      expect(fixture.statuses).toEqual([HELD]);
+      const heldDecrypt = holdNextDecrypt();
+      relay.hostAttach();
+      await until(() => heldDecrypt.spy.mock.calls.length === 1);
+      await step(3_500);
+
+      const resumesBeforeSecondDetach = relay.resumes.length;
+      relay.hostDetach();
+      await step(0);
+      expect(fixture.statuses).toEqual([HELD, REBUILDING]);
+      heldDecrypt.release();
+      await step(0);
+
+      vi.setSystemTime(Date.now() - RESUME_HOLD_MS - 1_000);
+      const resumesBeforeAttach = relay.resumes.length;
+      relay.hostAttach();
+      await step(0);
+
+      expect(resumesBeforeSecondDetach).toBeGreaterThan(0);
+      expect(relay.resumes).toHaveLength(resumesBeforeAttach);
       await advanceUntil(() => relay.handshakes === 2, 30_000);
       await until(() => fixture.ticks.length === 2);
 
