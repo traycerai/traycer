@@ -5327,8 +5327,43 @@ export class HostController {
     }
     // Bytes are committed unconditionally at this point - any busy/failure
     // from here on is POST-COMMIT (continuation: "activate").
-    if (respectHold && (await isHostRemovedByUser())) {
-      return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
+    if (respectHold) {
+      if (await isHostRemovedByUser()) {
+        return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
+      }
+      // An explicit handoff result has already settled this activation
+      // opportunity. A bytes-only result can try the strict CLI path once,
+      // bound to the generation that the apply actually committed.
+      const handoff =
+        result.version !== null &&
+        result.installGeneration !== null &&
+        !(isPlainObject(raw) && "desktopActivationHandoff" in raw)
+          ? await this.activatePackagedMacUnattended(
+              result.version,
+              result.installGeneration,
+            )
+          : null;
+      if (
+        handoff !== null &&
+        handoff.kind !== "ok" &&
+        handoff.kind !== "deferred"
+      ) {
+        return { kind: "handoff-failed", outcome: handoff };
+      }
+      if (
+        handoff?.kind === "deferred" &&
+        handoff.message === HOST_REMOVED_BY_USER_MESSAGE
+      ) {
+        return handoff;
+      }
+      return {
+        kind: "ok",
+        value: {
+          appliedVersion: result.version ?? "",
+          runningActivated: handoff?.kind === "ok" && handoff.value.activated,
+          applied: true,
+        },
+      };
     }
     const activation = await this.runLockedMacActivationCycle(
       false,
@@ -5496,15 +5531,41 @@ export class HostController {
           (await this.submitIdleActivation(
             installed.version,
             attestedInstallGenerationFromDisk(installed),
+            false,
           )) ?? unsupported
         );
       },
     ).then((result) => (result === unsupported ? null : result));
   }
 
+  private async activatePackagedMacUnattended(
+    version: string,
+    installGeneration: string,
+  ): Promise<IdleHandoffOutcome | null> {
+    const handoff = await this.submitIdleActivation(
+      version,
+      installGeneration,
+      true,
+    );
+    if (handoff?.activationTarget !== undefined) {
+      this.idleActivationHandoffListener?.(handoff.activationTarget);
+    }
+    if (
+      handoff?.kind === "ok" &&
+      handoff.value.activated &&
+      !(await this.publishReachableHostSnapshot())
+    ) {
+      return this.installedNotConverged(
+        "Traycer Host became unavailable while activation was being published - run `traycer host doctor` to recover.",
+      );
+    }
+    return handoff;
+  }
+
   private async submitIdleActivation(
     version: string,
     installGeneration: string,
+    requireCooperativeStop: boolean,
   ): Promise<IdleHandoffOutcome | null> {
     if (await isHostRemovedByUser()) {
       return { kind: "deferred", message: HOST_REMOVED_BY_USER_MESSAGE };
@@ -5517,6 +5578,7 @@ export class HostController {
         version,
         "--expected-install-generation",
         installGeneration,
+        ...(requireCooperativeStop ? ["--require-cooperative-stop"] : []),
       ]);
       if (!isPlainObject(result)) return null;
       switch (result.outcome) {
@@ -5526,10 +5588,13 @@ export class HostController {
           return null;
         case "armed": {
           const target = readHostActivationTarget(result.target);
-          return target !== null &&
+          if (
+            target !== null &&
             target.installGeneration === installGeneration
-            ? { ...IDLE_ACTIVATION_ARMED, activationTarget: target }
-            : IDLE_ACTIVATION_ARMED;
+          ) {
+            return { ...IDLE_ACTIVATION_ARMED, activationTarget: target };
+          }
+          return requireCooperativeStop ? null : IDLE_ACTIVATION_ARMED;
         }
         case "activated":
         case "nothing-to-do":
@@ -5543,7 +5608,10 @@ export class HostController {
       if (
         err instanceof TraycerCliError &&
         isPlainObject(err.details) &&
-        err.details.commanderCode === "commander.unknownCommand"
+        (err.details.commanderCode === "commander.unknownCommand" ||
+          (requireCooperativeStop &&
+            err.details.commanderCode === "commander.unknownOption" &&
+            err.message.includes("--require-cooperative-stop")))
       ) {
         return null;
       }
@@ -5801,6 +5869,16 @@ export class HostController {
                   : applied;
               }
               if (await this.isPackagedMacOwned()) {
+                if (!force && !promoteReadyStage) {
+                  const handoff =
+                    installed === null
+                      ? null
+                      : await this.activatePackagedMacUnattended(
+                          installed.version,
+                          attestedInstallGenerationFromDisk(installed),
+                        );
+                  return handoff ?? { kind: "ok", value: { activated: false } };
+                }
                 return this.runLockedMacActivationCycle(
                   force,
                   "activate",

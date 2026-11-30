@@ -4313,6 +4313,232 @@ describe("platform matrix", () => {
     });
   }
 
+  type RecordingLifecycle = HostControllerHostLifecycle & {
+    readonly notifyRespawningCalls: number[];
+  };
+
+  function stagePackagedMacBytesOnlyApply(
+    installGeneration: string | null,
+    handoffResponse: () => Promise<StreamTraycerCliResult<unknown>>,
+  ): {
+    readonly controller: HostController;
+    readonly lifecycle: RecordingLifecycle;
+  } {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("1.8.0", ["1.8.0"]),
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (opts.args[1] === "activation-handoff") return handoffResponse();
+      if (opts.args[1] !== "apply") return { data: {} };
+      writeInstallRecord("production", {
+        version: "1.8.0",
+        runtimeVersion: "1.8.0",
+      });
+      return {
+        data: {
+          outcome: "applied",
+          record: { version: "1.8.0", runtimeVersion: "1.8.0" },
+          runningActivated: false,
+          installGeneration,
+        },
+      };
+    });
+    const lifecycle = fakeHostLifecycle();
+    return {
+      controller: newControllerWithLifecycle(lifecycle, async () => true),
+      lifecycle,
+    };
+  }
+
+  function expectNoNativeActivation(lifecycle: RecordingLifecycle): void {
+    expect(registerHostLoginItem).not.toHaveBeenCalled();
+    expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+    expect(waitForHostReady).not.toHaveBeenCalled();
+    expect(lifecycle.notifyRespawningCalls).toEqual([]);
+  }
+
+  it("uses one strict activation handoff after an automatic apply with an attested generation", async () => {
+    const handoffResponse = vi.fn(async () => ({
+      data: { outcome: "activated" },
+    }));
+    const { controller, lifecycle } = stagePackagedMacBytesOnlyApply(
+      "installed-generation-1.8.0",
+      handoffResponse,
+    );
+
+    await expect(
+      controller.applyStaged("launch", false),
+    ).resolves.toMatchObject({
+      kind: "ok",
+      value: {
+        applied: true,
+        appliedVersion: "1.8.0",
+        runningActivated: true,
+      },
+    });
+
+    expect(handoffResponse).toHaveBeenCalledOnce();
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining([
+          "host",
+          "activation-handoff",
+          "--target-version",
+          "1.8.0",
+          "--expected-install-generation",
+          "installed-generation-1.8.0",
+          "--require-cooperative-stop",
+        ]),
+      }),
+    );
+    expectNoNativeActivation(lifecycle);
+  });
+
+  it("leaves an automatic apply inactive when its result lacks a committed install generation", async () => {
+    const handoffResponse = vi.fn(async () => ({
+      data: { outcome: "nothing-to-do" },
+    }));
+    const { controller, lifecycle } = stagePackagedMacBytesOnlyApply(
+      null,
+      handoffResponse,
+    );
+
+    await expect(
+      controller.applyStaged("launch", false),
+    ).resolves.toMatchObject({
+      kind: "ok",
+      value: {
+        applied: true,
+        appliedVersion: "1.8.0",
+        runningActivated: false,
+      },
+    });
+
+    expect(handoffResponse).not.toHaveBeenCalled();
+    expectNoNativeActivation(lifecycle);
+  });
+
+  it("keeps automatic apply safe when the strict handoff is unsupported by the CLI", async () => {
+    const handoffResponse = vi.fn(async () => ({
+      data: { outcome: "unsupported" },
+    }));
+    const { controller, lifecycle } = stagePackagedMacBytesOnlyApply(
+      "installed-generation-1.8.0",
+      handoffResponse,
+    );
+
+    await expect(
+      controller.applyStaged("launch", false),
+    ).resolves.toMatchObject({
+      kind: "ok",
+      value: { applied: true, runningActivated: false },
+    });
+    expect(handoffResponse).toHaveBeenCalledOnce();
+    expectNoNativeActivation(lifecycle);
+  });
+
+  it("treats an old CLI that rejects the strict flag as a safe decline", async () => {
+    const unsupportedFlag = Object.assign(
+      new TraycerCliError(
+        "E_INVALID_ARGUMENT",
+        "unknown option '--require-cooperative-stop'",
+      ),
+      { details: { commanderCode: "commander.unknownOption" } },
+    );
+    const handoffResponse = vi.fn(async () => {
+      throw unsupportedFlag;
+    });
+    const { controller, lifecycle } = stagePackagedMacBytesOnlyApply(
+      "installed-generation-1.8.0",
+      handoffResponse,
+    );
+
+    await expect(
+      controller.applyStaged("launch", false),
+    ).resolves.toMatchObject({
+      kind: "ok",
+      value: { applied: true, runningActivated: false },
+    });
+    expect(handoffResponse).toHaveBeenCalledOnce();
+    expectNoNativeActivation(lifecycle);
+  });
+
+  it("does not act while the strict CLI handoff is pending, then preserves the applied bytes when it declines", async () => {
+    const handoffStarted = Promise.withResolvers<void>();
+    const handoffResult = deferred<{ data: unknown }>();
+    const handoffResponse = vi.fn(() => {
+      handoffStarted.resolve();
+      return handoffResult.promise;
+    });
+    const { controller, lifecycle } = stagePackagedMacBytesOnlyApply(
+      "installed-generation-1.8.0",
+      handoffResponse,
+    );
+    let settled = false;
+    const apply = controller.applyStaged("launch", false).then((outcome) => {
+      settled = true;
+      return outcome;
+    });
+
+    await handoffStarted.promise;
+    expect(settled).toBe(false);
+    expectNoNativeActivation(lifecycle);
+    handoffResult.resolve({ data: { outcome: "unsupported" } });
+
+    await expect(apply).resolves.toMatchObject({
+      kind: "ok",
+      value: { applied: true, runningActivated: false },
+    });
+    expectNoNativeActivation(lifecycle);
+  });
+
+  it("routes implicit activateInstalled(false, false) through the strict handoff", async () => {
+    const handoffResponse = vi.fn(async () => ({
+      data: { outcome: "nothing-to-do" },
+    }));
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("1.7.0", ["1.7.0"]),
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) =>
+      opts.args[1] === "activation-handoff" ? handoffResponse() : { data: {} },
+    );
+    const lifecycle = fakeHostLifecycle();
+    const controller = newControllerWithLifecycle(lifecycle, async () => true);
+
+    await expect(controller.activateInstalled(false, false)).resolves.toEqual({
+      kind: "ok",
+      value: { activated: false },
+    });
+
+    expect(handoffResponse).toHaveBeenCalledOnce();
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining([
+          "host",
+          "activation-handoff",
+          "--target-version",
+          "1.7.0",
+          "--expected-install-generation",
+          activationInstallGeneration,
+          "--require-cooperative-stop",
+        ]),
+      }),
+    );
+    expectNoNativeActivation(lifecycle);
+  });
+
   it("does not start a second packaged-macOS cycle when launch apply reports the host armed its idle activation", async () => {
     stagePackagedMacLaunchApply({ desktopActivationHandoff: "armed" });
     const controller = newController("production");
@@ -4355,28 +4581,32 @@ describe("platform matrix", () => {
     ).toEqual(["download", "apply"]);
   });
 
-  it("uses the existing packaged-macOS activation cycle when the host lacks handoff support", async () => {
-    stagePackagedMacLaunchApply({ desktopActivationHandoff: "unsupported" });
-    const controller = newController("production");
+  it.each(["unsupported", "not-activated"] as const)(
+    "does not retry an explicit launch-apply handoff that settled as %s",
+    async (handoff) => {
+      stagePackagedMacLaunchApply({ desktopActivationHandoff: handoff });
+      const controller = newController("production");
 
-    const outcome = await controller.applyStaged("launch", false);
+      const outcome = await controller.applyStaged("launch", false);
 
-    expect(outcome).toMatchObject({
-      kind: "ok",
-      value: {
-        applied: true,
-        appliedVersion: "1.8.0",
-        runningActivated: true,
-      },
-    });
-    expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
-    expect(waitForHostReady).toHaveBeenCalledTimes(1);
-    expect(
-      vi
-        .mocked(streamBundledTraycerCliJson)
-        .mock.calls.map(([request]) => request.args[1]),
-    ).toEqual(["download", "apply"]);
-  });
+      expect(outcome).toMatchObject({
+        kind: "ok",
+        value: {
+          applied: true,
+          appliedVersion: "1.8.0",
+          runningActivated: false,
+        },
+      });
+      expect(registerHostLoginItem).not.toHaveBeenCalled();
+      expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
+      expect(waitForHostReady).not.toHaveBeenCalled();
+      expect(
+        vi
+          .mocked(streamBundledTraycerCliJson)
+          .mock.calls.map(([request]) => request.args[1]),
+      ).toEqual(["download", "apply"]);
+    },
+  );
 
   it("does not launch another activation cycle after the launch apply reports a handoff failure", async () => {
     stagePackagedMacLaunchApply({
@@ -4487,7 +4717,7 @@ describe("platform matrix", () => {
         startedAt: "2026-01-01T00:00:00.000Z",
         reason: "ready",
       });
-      const retried = await controller.activateInstalled(false, false);
+      const retried = await controller.activateInstalled(false, true);
 
       expect(retried.kind).toBe("ok");
       expect(await lastAttempt()).toMatchObject({
@@ -4517,6 +4747,10 @@ describe("platform matrix", () => {
     it("an activation with no apply waiting on it writes nothing", async () => {
       vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
       const controller = stagedUpdate();
+      rmSync(getHostFsLayout("production").stagedRecordFile);
+      vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+        availableSnapshotFixture("1.7.0", ["1.7.0"]),
+      );
       vi.mocked(waitForHostReady).mockResolvedValue({
         ready: true,
         version: "1.7.0",
@@ -4525,7 +4759,10 @@ describe("platform matrix", () => {
         reason: "ready",
       });
 
-      await controller.activateInstalled(false, false);
+      await expect(controller.activateInstalled(false, true)).resolves.toEqual({
+        kind: "ok",
+        value: { activated: true },
+      });
 
       expect(await lastAttempt()).toBeNull();
     });
@@ -4659,7 +4896,8 @@ describe("platform matrix", () => {
       expect(await lastAttempt()).toMatchObject({ outcome: "no-op" });
     });
 
-    it("an activation that restarted nothing leaves the waiting apply waiting", async () => {
+    it("a strict activation handoff with nothing to do leaves the waiting apply waiting", async () => {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
       const controller = stagedUpdate();
       await writeHostUpdateLastAttempt(
         getHostFsLayout("production").rootDir,
@@ -4675,11 +4913,17 @@ describe("platform matrix", () => {
         { info: vi.fn() },
       );
       vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
-        data: { restarted: false },
+        data: { outcome: "nothing-to-do" },
       });
 
       await expect(controller.activateInstalled(false, false)).resolves.toEqual(
         { kind: "ok", value: { activated: false } },
+      );
+
+      expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+        expect.objectContaining({
+          args: expect.arrayContaining(["--require-cooperative-stop"]),
+        }),
       );
 
       expect(await lastAttempt()).toMatchObject({ outcome: "parked" });
@@ -4748,7 +4992,7 @@ describe("platform matrix", () => {
           return { data: {} };
         },
       );
-      await controller.activateInstalled(false, false);
+      await controller.activateInstalled(false, true);
 
       expect(await lastAttempt()).toMatchObject({
         command: "host apply",
@@ -4796,7 +5040,7 @@ describe("platform matrix", () => {
             reason: "ready",
           });
         }
-        await controller.activateInstalled(false, false);
+        await controller.activateInstalled(false, true);
 
         expect(await lastAttempt()).toMatchObject({
           initiator: "manual",
@@ -4826,7 +5070,7 @@ describe("platform matrix", () => {
         { info: vi.fn() },
       );
 
-      await controller.activateInstalled(false, false);
+      await controller.activateInstalled(false, true);
       expect(await lastAttempt()).toMatchObject({
         initiator: "manual",
         outcome: "parked",
@@ -4840,7 +5084,7 @@ describe("platform matrix", () => {
         startedAt: "2026-01-01T00:00:00.000Z",
         reason: "ready",
       });
-      await controller.activateInstalled(false, false);
+      await controller.activateInstalled(false, true);
       expect(await lastAttempt()).toMatchObject({
         initiator: "manual",
         outcome: "complete",
@@ -4910,7 +5154,7 @@ describe("platform matrix", () => {
       vi.mocked(registerHostLoginItem).mockRejectedValue(
         new Error("login item refused"),
       );
-      const retried = await controller.activateInstalled(false, false);
+      const retried = await controller.activateInstalled(false, true);
 
       expect(retried.kind).toBe("failed");
       expect(await lastAttempt()).toMatchObject({
@@ -4953,7 +5197,7 @@ describe("platform matrix", () => {
         startedAt: "2026-01-01T00:00:00.000Z",
         reason: "ready",
       });
-      await controller.activateInstalled(false, false);
+      await controller.activateInstalled(false, true);
 
       expect(await lastAttempt()).toMatchObject(standing);
     });
