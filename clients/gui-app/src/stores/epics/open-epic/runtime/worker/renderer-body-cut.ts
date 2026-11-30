@@ -2,6 +2,7 @@ import type {
   ArtifactBodyCarryManifest,
   ArtifactBodyReplaySource,
   AttachmentId,
+  OwedSource,
   CutId,
   WriteBinding,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -33,6 +34,7 @@ export interface RendererBodyCutRef {
   readonly capture: () => CapturedRendererBodyCut | null;
   readonly isOwed: () => boolean;
   readonly state: () => RendererBodyCutState;
+  readonly workerAttachment: () => AttachmentId | null;
   readonly retire: () => void;
 }
 
@@ -120,6 +122,41 @@ function sourceSnapshots(source: ArtifactBodyReplaySource): SourceSnapshots {
   }
 }
 
+interface RendererUpdateForReplay {
+  readonly source: {
+    readonly docGuid: string;
+    readonly attachment: AttachmentId;
+  };
+  readonly sequence: number;
+  readonly update: Uint8Array;
+}
+
+export function readArchivedRendererSequences(
+  sources: readonly OwedSource[],
+  updates: readonly RendererUpdateForReplay[],
+): ReadonlySet<number> {
+  const sequences = new Set<number>();
+  for (const source of sources) {
+    const matching = updates.filter(
+      (edit) =>
+        edit.source.docGuid === source.sourceDocGuid &&
+        edit.sequence <= source.includedLocalSequence,
+    );
+    if (matching.length === 0) continue;
+    const proof = sourceSnapshots(source);
+    for (const edit of matching) {
+      if (
+        snapshotContainsBodyUpdate(proof.local, edit.update) &&
+        (edit.source.attachment === source.sourceAttachment ||
+          !snapshotContainsBodyUpdate(proof.base, edit.update))
+      ) {
+        sequences.add(edit.sequence);
+      }
+    }
+  }
+  return sequences;
+}
+
 interface RendererCapture {
   readonly cut: RendererBodyCutRef;
   readonly source: ArtifactBodyReplaySource;
@@ -191,8 +228,10 @@ export function combineBodyCutCaptures(
   const bodies: CapturedCarryBody[] = [];
   const rendererOnly: RendererCapture[] = [];
   const matches = new Map<WorkerCarryBody, RendererCapture[]>();
+  const owner = new Map<RendererBodyCutRef, WorkerCarryBody>();
   const snapshots = new Map<WorkerCarryBody, SourceSnapshots>();
-  for (const cut of rendererCuts) {
+  const ordered = [...rendererCuts].sort((a, b) => a.sequence - b.sequence);
+  for (const cut of ordered) {
     const captured = cut.capture();
     if (captured === null) continue;
     const { rawUpdate, ...source } = captured;
@@ -203,6 +242,7 @@ export function combineBodyCutCaptures(
     } else {
       const matching = matches.get(worker) ?? [];
       matching.push(renderer);
+      owner.set(cut, worker);
       matches.set(worker, matching);
     }
   }
@@ -220,9 +260,11 @@ export function combineBodyCutCaptures(
       body.source.includedLocalSequence,
       contributors.at(-1)?.cut.sequence ?? 0,
     );
-    const interleaved = rendererOnly.some(
-      ({ cut }) =>
+    const interleaved = ordered.some(
+      (cut) =>
         cut.artifactId === body.artifactId &&
+        cut.isOwed() &&
+        owner.get(cut) !== body &&
         cut.sequence > first.cut.sequence &&
         cut.sequence < lastSequence,
     );

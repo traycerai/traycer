@@ -2408,7 +2408,10 @@ export function createOpenEpicStore(
     };
     const sourceGone = () => bodyWorkerLost || isDisposed();
     const drained =
-      signal.aborted || sourceGone() || !writersPending()
+      signal.aborted ||
+      sourceGone() ||
+      scope?.cuts !== undefined ||
+      !writersPending()
         ? Promise.resolve()
         : new Promise<void>((resolve) => {
             const finish = () => {

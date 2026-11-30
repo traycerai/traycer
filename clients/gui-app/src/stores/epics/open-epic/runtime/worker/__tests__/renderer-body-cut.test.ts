@@ -41,6 +41,7 @@ function authoredCuts() {
             captureRendererBodyCut("guid", sequence, before, update),
           isOwed: () => true,
           state: () => "recoverable",
+          workerAttachment: () => null,
           retire: () => {},
         });
         Y.applyUpdate(edit, update);
@@ -141,4 +142,46 @@ it("compacts later bases while older immutable cuts keep their authored view", (
     current.destroy();
     previous.destroy();
   }
+});
+
+it("does not move an intervening edit already represented by another worker archive", () => {
+  const { baseUpdate, cuts, updates } = authoredCuts();
+  const manifest = combineBodyCutCaptures(
+    {
+      complete: true,
+      bodyComplete: true,
+      bodies: [
+        {
+          artifactId: "artifact",
+          cutId: "worker-A-and-C",
+          source: {
+            sourceDocGuid: "guid",
+            baseUpdate,
+            localUpdate: Y.mergeUpdates([baseUpdate, updates[0], updates[2]]),
+            includedLocalSequence: 3,
+          },
+        },
+        {
+          artifactId: "artifact",
+          cutId: "worker-B",
+          source: {
+            sourceDocGuid: "guid",
+            baseUpdate,
+            localUpdate: Y.mergeUpdates([baseUpdate, updates[1]]),
+            includedLocalSequence: 2,
+          },
+        },
+      ],
+    },
+    [cuts[2], cuts[0], cuts[1]],
+  );
+  expect(manifest.blocked).toBeUndefined();
+  expect(manifest.bodies.map((body) => body.cutId)).toEqual([
+    "A",
+    "worker-B",
+    "C",
+  ]);
+  expect(manifest.bodies.flatMap((body) => body.rendererCuts ?? [])).toEqual(
+    cuts.slice(0, 3),
+  );
 });
