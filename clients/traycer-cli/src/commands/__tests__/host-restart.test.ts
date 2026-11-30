@@ -1171,13 +1171,12 @@ describe("buildHostRestartCommand", () => {
   });
 
   type LateHelperFault =
+    | "taking arrived late"
     | "later Stop"
     | "newer Restart"
     | "successor during diagnostic";
 
   interface LateTakingSchedulerFixture {
-    readonly firstDemand: Promise<void>;
-    readonly allowParentToFinish: () => void;
     readonly counts: () => {
       demands: number;
       instances: number;
@@ -1191,6 +1190,7 @@ describe("buildHostRestartCommand", () => {
   ): Promise<LateTakingSchedulerFixture> {
     const windows = await import("../../service/platforms/windows");
     const { serviceLabelFor } = await import("../../service");
+    const { windowsTaskName } = await import("../../service/label");
     const { captureSpawnEvidenceBaseline } =
       await import("../../host/spawn-evidence");
     const { hostPidMetadataPath } = await import("../../store/paths");
@@ -1224,14 +1224,12 @@ describe("buildHostRestartCommand", () => {
           }),
         }),
         sleep: async () => undefined,
-        verifyTimeoutMs: 500,
+        verifyTimeoutMs: fault === "successor during diagnostic" ? 0 : 500,
         verifyPollMs: 1,
       };
     windows.setWindowsStartEvidenceDepsForTests(evidence);
     mocks.shortRecoveryReadinessWait = true;
 
-    const firstDemand = Promise.withResolvers<void>();
-    const finishFirstDemand = Promise.withResolvers<void>();
     const binding = createHttpServer((_request, response) => {
       response.writeHead(200, { "content-type": "application/json" });
       response.end('{"busy":false}');
@@ -1240,55 +1238,54 @@ describe("buildHostRestartCommand", () => {
     let instances = 0;
     let diagnostics = 0;
     const path = hostPidMetadataPath("production");
+    const task = windowsTaskName(label);
+    const publishSuccessor = () => {
+      const address = binding.address();
+      if (address === null || typeof address === "string")
+        throw new Error("The scheduled fixture runtime did not bind");
+      const pid = process.pid + 1;
+      mocks.schedulerFixturePid = pid;
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(
+        path,
+        JSON.stringify({
+          pid,
+          hostId: "scheduled-fixture",
+          version: "1.4.0",
+          websocketUrl: `ws://127.0.0.1:${address.port}/rpc`,
+          startedAt: new Date().toISOString(),
+          processStartIdentity: "win32:2026-01-01T00:00:00.0000000Z",
+        }),
+      );
+    };
     const controller = windows.createWindowsController(
       async (command, argv) => {
         expect(command).toBe("schtasks");
         if (argv[0] === "/Query") {
           expect(fault).toBe("successor during diagnostic");
-          expect(demands).toBe(2);
+          expect(argv).toEqual([
+            "/Query",
+            "/TN",
+            task,
+            "/V",
+            "/FO",
+            "CSV",
+            "/NH",
+          ]);
+          expect(demands).toBe(1);
           diagnostics += 1;
-          rmSync(path);
-          mocks.schedulerFixturePid = null;
+          publishSuccessor();
           return { stdout: "", stderr: "", exitCode: 0 };
         }
-        expect(argv[0]).toBe("/Run");
+        expect(argv).toEqual(["/Run", "/TN", task]);
         demands += 1;
-        if (instances === 0) {
+        if (!binding.listening) {
           instances += 1;
           await new Promise<void>((resolve) =>
             binding.listen(0, "127.0.0.1", resolve),
           );
-          // The task is already running, but the runtime has not published a PID.
-          firstDemand.resolve();
-          await finishFirstDemand.promise;
-        } else {
-          const address = binding.address();
-          if (address === null || typeof address === "string")
-            throw new Error("The scheduled fixture runtime did not bind");
-          // A transient PID record appears after this demand, before the
-          // no-spawn-evidence diagnostic. The diagnostic sees it disappear.
-          if (fault === "successor during diagnostic")
-            windows.setWindowsStartEvidenceDepsForTests({
-              ...evidence,
-              verifyTimeoutMs: 0,
-            });
-          mkdirSync(dirname(path), { recursive: true });
-          mocks.schedulerFixturePid = process.pid + 1;
-          writeFileSync(
-            path,
-            JSON.stringify({
-              pid: mocks.schedulerFixturePid,
-              hostId: "scheduled-fixture",
-              version: "1.4.0",
-              websocketUrl: `ws://127.0.0.1:${address.port}/rpc`,
-              startedAt: new Date().toISOString(),
-              processStartIdentity:
-                fault === "successor during diagnostic"
-                  ? null
-                  : "win32:2026-01-01T00:00:00.0000000Z",
-            }),
-          );
         }
+        if (fault === "taking arrived late") publishSuccessor();
         return { stdout: "", stderr: "", exitCode: 0 };
       },
       { now: () => Date.now() * 1000 },
@@ -1306,11 +1303,8 @@ describe("buildHostRestartCommand", () => {
       },
     };
     return {
-      firstDemand: firstDemand.promise,
-      allowParentToFinish: finishFirstDemand.resolve,
       counts: () => ({ demands, instances, diagnostics }),
       close: async () => {
-        finishFirstDemand.resolve();
         windows.setWindowsTaskUserSidReaderForTests(null);
         windows.setWindowsTaskHiddenProbeForTests(null);
         windows.setWindowsDefinitionDepsForTests(null);
@@ -1324,6 +1318,7 @@ describe("buildHostRestartCommand", () => {
   it.each([
     "destroyed",
     "read expired",
+    "taking arrived late",
     "later Stop",
     "newer Restart",
     "successor during diagnostic",
@@ -1343,7 +1338,10 @@ describe("buildHostRestartCommand", () => {
       rmSync(join(workHome, ".traycer", "cli", "post-finalize.json"));
       const pipe = `traycer-restart-test-${randomUUID()}`;
       setArmedWindowsHelper(pipe);
-      const frameReceived = Promise.withResolvers<string>();
+      const frameReceived = Promise.withResolvers<{
+        line: string;
+        replyTaking: () => Promise<void>;
+      }>();
       const readClosed = Promise.withResolvers<void>();
       const server = createServer((socket) => {
         const lines = createInterface({ input: socket });
@@ -1355,7 +1353,16 @@ describe("buildHostRestartCommand", () => {
             socket.write("owned\n");
             if (fault === "destroyed") socket.end();
           } else if (line.startsWith("stopped ")) {
-            frameReceived.resolve(line);
+            frameReceived.resolve({
+              line,
+              replyTaking: () =>
+                new Promise<void>((resolve, reject) => {
+                  socket.write("taking\n", (error) => {
+                    if (error) reject(error);
+                    else resolve();
+                  });
+                }),
+            });
           }
         });
       });
@@ -1384,15 +1391,29 @@ describe("buildHostRestartCommand", () => {
           lifecycleOrigin: "terminal",
         })(ctx);
         if (fault !== "destroyed") {
-          await Promise.race([
+          const stoppedFrame = await Promise.race([
             frameReceived.promise,
             restart.then(() => {
               throw new Error("Restart exited before sending the frame");
             }),
           ]);
-          await vi.advanceTimersByTimeAsync(HELPER_ARM_WAIT_MS);
+          const restartResult = restart.catch((cause: unknown) => cause);
+          if (fault === "taking arrived late") {
+            // Deliver the reply after the monotonic deadline while its timeout
+            // callback is still held, as it can be on a loaded event loop.
+            const late = performance.now() + HELPER_ARM_WAIT_MS + 1;
+            const clock = vi.spyOn(performance, "now").mockReturnValue(late);
+            try {
+              await stoppedFrame.replyTaking();
+              await restartResult;
+            } finally {
+              clock.mockRestore();
+            }
+          } else {
+            await vi.advanceTimersByTimeAsync(HELPER_ARM_WAIT_MS);
+          }
           vi.useRealTimers();
-          const refusal = await restart.catch((cause: unknown) => cause);
+          const refusal = await restartResult;
           expect(refusal).toMatchObject({
             code: "E_SERVICE_CONTROL_FAILED",
             message:
@@ -1408,12 +1429,118 @@ describe("buildHostRestartCommand", () => {
           expect(stages).not.toContain(
             "windows-restart-helper-parent-fallback",
           );
-          if (fixture !== null) {
-            expect(fixture.counts()).toEqual({
-              demands: 0,
-              instances: 0,
-              diagnostics: 0,
+          const { readCliManifest } =
+            await import("../../manifest/cli-manifest");
+          expect(
+            (await readCliManifest("production"))?.pendingUpgrade
+              ?.stagedBinaryPath,
+          ).toBe(stagedBinaryPath);
+          if (fault === "read expired") return;
+          if (fixture === null)
+            throw new Error("The scheduler fixture was not initialized");
+          expect(fixture.counts()).toEqual({
+            demands: 0,
+            instances: 0,
+            diagnostics: 0,
+          });
+          const requestedAt = stoppedFrame.line.split(" ")[2];
+          if (requestedAt === undefined)
+            throw new Error(
+              "The stopped frame did not include its request time",
+            );
+
+          if (fault === "later Stop") {
+            const { buildHostStopCommand } = await import("../host-stop");
+            const stop = await buildHostStopCommand({
+              force: true,
+              ifIdle: false,
+              lifecycleOrigin: "terminal",
+            })(fakeCtx());
+            expect(stop.data).toMatchObject({ stopped: true });
+          }
+          if (fault === "newer Restart") {
+            const { readStopIntent } = await import("../../host/stop-intent");
+            const { hostStopIntentPath } = await import("../../store/paths");
+            const intent = await readStopIntent("production");
+            if (intent === null)
+              throw new Error("The parent did not write its stop intent");
+            expect(intent).toMatchObject({
+              reason: "restart",
+              requestedAt,
+              requestedByPid: process.pid,
             });
+            writeFileSync(
+              hostStopIntentPath("production"),
+              JSON.stringify({
+                ...intent,
+                requestedAt: new Date(
+                  Date.parse(requestedAt) + 1,
+                ).toISOString(),
+              }),
+            );
+          }
+
+          const stdin = Object.getOwnPropertyDescriptor(process, "stdin");
+          const platform = Object.getOwnPropertyDescriptor(process, "platform");
+          if (stdin === undefined || platform === undefined)
+            throw new Error("Missing CLI stream or platform descriptor");
+          const { buildCliFinalizeUpgradeCommand } =
+            await import("../cli-finalize-upgrade");
+          const { uptime } = await import("node:os");
+          const bootMs = Math.floor(uptime() * 1000);
+          const recordedIncumbent = mocks.scheduleCalls[0]?.incumbent;
+          if (recordedIncumbent === undefined)
+            throw new Error(
+              "The helper did not receive the pre-stop incumbent",
+            );
+          const incumbent = Buffer.from(
+            JSON.stringify(recordedIncumbent),
+          ).toString("base64url");
+          Object.defineProperty(process, "platform", {
+            ...platform,
+            value: "win32",
+          });
+          Object.defineProperty(process, "stdin", {
+            value: Readable.from([
+              `restart start-only ${bootMs + 10_000} ${bootMs + 10_000} ${incumbent} ${requestedAt} ${process.pid}\n`,
+            ]),
+          });
+          try {
+            const workerResult = await buildCliFinalizeUpgradeCommand({
+              expectedStagedPath: stagedBinaryPath,
+              windowsWorkerReceiptId: "c3349888-373c-47cd-ab5a-0b415dc54dbd",
+            })(fakeCtx());
+            const superseded =
+              fault === "later Stop" || fault === "newer Restart";
+            expect(fixture.counts()).toEqual({
+              demands: superseded ? 0 : 1,
+              instances: superseded ? 0 : 1,
+              diagnostics: fault === "successor during diagnostic" ? 1 : 0,
+            });
+            const status = superseded
+              ? "superseded-by-later-stop"
+              : "endpoint-ready";
+            expect(workerResult.data).toEqual({
+              swapStatus: "deferred",
+              pendingStagedAtBase64: null,
+              serviceObservation:
+                status === "endpoint-ready"
+                  ? {
+                      status,
+                      metadataRuntimeVersion: "1.4.0",
+                      pidRecordCurrentBeforeAndAfter: true,
+                    }
+                  : { status },
+            });
+            expect(mocks.controllerCalls).toEqual(["stopForRestart"]);
+            expect(mocks.helperEvents).not.toContain("commit");
+            expect(
+              (await readCliManifest("production"))?.pendingUpgrade
+                ?.stagedBinaryPath,
+            ).toBe(stagedBinaryPath);
+          } finally {
+            Object.defineProperty(process, "stdin", stdin);
+            Object.defineProperty(process, "platform", platform);
           }
           return;
         }
@@ -1434,11 +1561,10 @@ describe("buildHostRestartCommand", () => {
         );
         expect(result.human).not.toContain(workHome);
         expect(JSON.stringify(result)).not.toContain(workHome);
-        expect(mocks.controllerCalls).toEqual(
-          fixture === null
-            ? ["stopForRestart", "relaunchAfterRestart"]
-            : ["stopForRestart"],
-        );
+        expect(mocks.controllerCalls).toEqual([
+          "stopForRestart",
+          "relaunchAfterRestart",
+        ]);
         expect(mocks.helperEvents).not.toContain("commit");
         expectWindowsParentFallback(progress);
         const { readCliManifest } = await import("../../manifest/cli-manifest");
