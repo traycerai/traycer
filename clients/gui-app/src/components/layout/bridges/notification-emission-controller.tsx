@@ -6,9 +6,10 @@ import {
 } from "@/lib/notifications/notification-display";
 import { useNotificationActivation } from "@/hooks/notifications/use-notification-activation";
 import { useNotificationNotifies } from "@/hooks/notifications/use-notification-notifies";
-import { usePushMutedSeveritiesQuery } from "@/hooks/runner/use-push-muted-severities-query";
-import { usePushPermissionQuery } from "@/hooks/runner/use-push-permission-query";
+import { usePushSeveritySwitches } from "@/hooks/runner/use-push-severity-switches";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import { usePushCountedSeveritiesStore } from "@/stores/notifications/counted-notification-severities-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   APP_LOCAL_NOTIFICATION_SEVERITY,
   useMergedNotificationsActions,
@@ -184,10 +185,39 @@ export function NotificationEmissionController(): ReactNode {
  * Keeps the phone's push permission and muted set read for the whole session,
  * not only while Settings → Alerts is open, because the toast gate
  * (`useNotificationNotifies`) reads them at every arrival. Each read re-runs
- * when the phone says it may have changed. Mounted only on a shell with push.
+ * when the phone says it may have changed. Also publishes the Push switches'
+ * positions for the bell (`useCountedNotificationSeverities`). Mounted only on
+ * a shell with push.
  */
 function PushMuteReads(): null {
-  usePushPermissionQuery();
-  usePushMutedSeveritiesQuery();
+  const push = usePushSeveritySwitches();
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const known = push.known;
+  const needsAction = push.delivers("needs_action");
+  const failure = push.delivers("failure");
+  const done = push.delivers("done");
+  const info = push.delivers("info");
+  useEffect(() => {
+    if (known) {
+      usePushCountedSeveritiesStore.setState({
+        delivers: { needs_action: needsAction, failure, done, info },
+        userId,
+      });
+      return;
+    }
+    // Not read yet for this account: a set cached before this read (this
+    // account's from an earlier session, or another account's) is not its
+    // answer, so every kind counts. A failed re-read keeps the account's
+    // last read set.
+    if (usePushCountedSeveritiesStore.getState().userId !== userId) {
+      usePushCountedSeveritiesStore.setState({ delivers: null, userId: null });
+    }
+  }, [known, userId, needsAction, failure, done, info]);
+  useEffect(
+    () => () => {
+      usePushCountedSeveritiesStore.setState({ delivers: null, userId: null });
+    },
+    [],
+  );
   return null;
 }

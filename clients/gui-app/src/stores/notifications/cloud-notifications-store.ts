@@ -15,6 +15,7 @@ import {
   isDroppedNotification,
   notificationSummaryContribution,
 } from "@/lib/notifications/dropped-notification-kinds";
+import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-gate";
 import { countsTowardEntityUnread } from "@/lib/notifications/unread-count";
 import {
   isReopenableHostStreamClose,
@@ -250,7 +251,10 @@ function rowKey(
 
 /** The relay summary's `attentionCount` predicate (the seam's `needsAttention`). */
 function isUnreadAttention(row: HostNotificationsCloudFeedRowV18): boolean {
-  return notificationSummaryContribution(row.entry).attention === 1;
+  return (
+    notificationSummaryContribution(row.entry, EVERY_SEVERITY_COUNTED)
+      .attention === 1
+  );
 }
 
 function isDroppedCloudRow(row: HostNotificationsCloudFeedRowV18): boolean {
@@ -273,7 +277,10 @@ function keptCloudFeed(input: {
       rows.push(row);
       continue;
     }
-    const counted = notificationSummaryContribution(row.entry);
+    const counted = notificationSummaryContribution(
+      row.entry,
+      EVERY_SEVERITY_COUNTED,
+    );
     totalCount -= 1;
     unreadCount -= counted.unread;
     attentionCount -= counted.attention;
