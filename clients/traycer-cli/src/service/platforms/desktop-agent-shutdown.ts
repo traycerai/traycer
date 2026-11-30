@@ -30,7 +30,7 @@ import {
 import { createCliLogger, type ILogger } from "../../logger";
 import { reportBoundedWait } from "../../runner/bounded-wait-progress";
 import type { Environment } from "../../runner/environment";
-import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
+import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import type { HostTeardownProcess } from "@traycer-clients/shared/host-lifecycle";
 import { waitForPublishedProcessExit } from "../../host/published-process-exit";
 import { noteStopTargetProgress } from "../stop-target";
@@ -485,6 +485,13 @@ async function beginShutdownClaim(
             // A proved exit can still use the same start-only recovery.
             reportBoundedWait("waiting for the host to exit");
             if (await waitForExactExit()) return { kind: "stopped" };
+          }
+          if (
+            !commitSent &&
+            error instanceof CliError &&
+            error.code === CLI_ERROR_CODES.HOST_STOP_INTENT_UNWRITABLE
+          ) {
+            throw error;
           }
           return failedRpc(error);
         }

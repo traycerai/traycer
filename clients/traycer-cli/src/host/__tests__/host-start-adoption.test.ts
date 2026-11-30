@@ -11,7 +11,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   updateAttemptLockPath,
   withUpdateContender,
@@ -20,11 +21,17 @@ import {
   readLockHolder,
   type LockHolderProbe,
 } from "@traycer-clients/shared/host-lock/cross-process-lock";
+import { ownProcessStartIdentity } from "@traycer-clients/shared/host-lock/process-identity";
 
 const homeRef = vi.hoisted(() => ({ current: "" }));
-vi.mock("../../store/paths", () => ({
-  hostHomeDir: () => homeRef.current,
-}));
+vi.mock("../../store/paths", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../store/paths")>();
+  return {
+    ...actual,
+    hostHomeDir: () => homeRef.current,
+    hostStopIntentPath: () => join(homeRef.current, "stop-intent.json"),
+  };
+});
 
 import { defaultRunHostStartDeps } from "../../commands/host-start";
 import {
@@ -35,6 +42,7 @@ import {
   readHostStartAdoptionNonce,
   type HostStartAdoptionConsumeResult,
 } from "../host-start-adoption";
+import { writeStopIntent } from "../stop-intent";
 import { HOST_START_ADOPTION_MAX_AGE_MS } from "../../service/spawn-edge-bounds";
 
 const roots: string[] = [];
@@ -938,6 +946,245 @@ describe("readHostStartAdoptionNonce — production change B: the symmetric age 
       },
     );
   });
+});
+
+describe("launcher adoption-nonce racing a live restart writer", () => {
+  it.each([
+    { label: "matching restart intent", restartIntent: true },
+    { label: "stale pid identity", restartIntent: false },
+  ] as const)(
+    "returns the restart writer's exact grant after an empty first read with $label",
+    async ({ restartIntent }) => {
+      const root = await mkdtemp(
+        join(tmpdir(), "host-start-adoption-live-writer-"),
+      );
+      roots.push(root);
+      const userHome = join(root, "user");
+      const environment = "dev" as const;
+      const hostHomeDir = join(userHome, ".traycer", "host", environment);
+      homeRef.current = hostHomeDir;
+      await mkdir(hostHomeDir, { recursive: true });
+      if (restartIntent) {
+        const intent = await writeStopIntent(environment, "restart");
+        expect(intent).toMatchObject({
+          requestedByPid: process.pid,
+          reason: "restart",
+        });
+      } else {
+        await expect(
+          readFile(join(hostHomeDir, "stop-intent.json"), "utf8"),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+        const ownIdentity = ownProcessStartIdentity();
+        if (ownIdentity === null) {
+          throw new Error(
+            "the fixture process needs a readable start identity",
+          );
+        }
+        await writeFile(
+          join(hostHomeDir, "pid.json"),
+          JSON.stringify({
+            pid: process.pid,
+            hostId: "fixture-host",
+            version: "1.0.0",
+            websocketUrl: "ws://127.0.0.1:1/rpc",
+            startedAt: new Date().toISOString(),
+            processStartIdentity: `${ownIdentity} stale-fixture-stamp`,
+          }),
+          "utf8",
+        );
+      }
+      await expect(
+        readFile(join(hostHomeDir, ".host-start-adoption.json"), "utf8"),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+
+      const cliEntryPath = fileURLToPath(
+        new URL("../../index.ts", import.meta.url),
+      );
+      const adoptionModulePath = fileURLToPath(
+        new URL("../host-start-adoption.ts", import.meta.url),
+      );
+      const preloadPath = join(root, "adoption-read-gate.ts");
+      const firstReadMarker = "adoption-nonce-initial-read\n";
+      const waitingMarker = "adoption-nonce-successor-read\n";
+      const preloadSource = [
+        'import { existsSync, watch } from "node:fs";',
+        'import { join } from "node:path";',
+        `import { __setBeforeHostStartAdoptionReadHookForTest } from ${JSON.stringify(adoptionModulePath)};`,
+        `const gateDirectory = ${JSON.stringify(root)};`,
+        "function waitForRelease(name: string): Promise<void> {",
+        "  return new Promise<void>((resolve, reject) => {",
+        "    const releasePath = join(gateDirectory, name);",
+        "    if (existsSync(releasePath)) { resolve(); return; }",
+        "    const watcher = watch(gateDirectory, (_event, filename) => {",
+        "      if (filename?.toString() === name && existsSync(releasePath)) {",
+        "        watcher.close();",
+        "        resolve();",
+        "      }",
+        "    });",
+        '    watcher.on("error", reject);',
+        "    if (existsSync(releasePath)) { watcher.close(); resolve(); }",
+        "  });",
+        "}",
+        "let readNumber = 0;",
+        "__setBeforeHostStartAdoptionReadHookForTest(async () => {",
+        "  readNumber += 1;",
+        "  if (readNumber === 1) {",
+        '    const released = waitForRelease("release-initial-read");',
+        `    process.stderr.write(${JSON.stringify(firstReadMarker)});`,
+        "    await released;",
+        "    return;",
+        "  }",
+        "  if (readNumber === 2) {",
+        '    const released = waitForRelease("release-successor-read");',
+        `    process.stderr.write(${JSON.stringify(waitingMarker)});`,
+        "    await released;",
+        "  }",
+        "});",
+      ].join("\n");
+      await writeFile(preloadPath, preloadSource, "utf8");
+      const childEnvironment: NodeJS.ProcessEnv = {
+        HOME: userHome,
+        USERPROFILE: userHome,
+        PATH: process.env.PATH,
+      };
+      if (process.platform === "win32") {
+        const systemRoot = process.env.SystemRoot;
+        if (systemRoot === undefined) {
+          throw new Error("the Bun source child needs SystemRoot on Windows");
+        }
+        childEnvironment.SystemRoot = systemRoot;
+      }
+
+      await withUpdateContender(
+        {
+          hostHomeDir,
+          reason: "host-update",
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: "recovery-maintenance",
+        },
+        async (capability) => {
+          const child = spawn(
+            "bun",
+            [
+              "run",
+              `--preload=${preloadPath}`,
+              cliEntryPath,
+              "host",
+              "adoption-nonce",
+              "--service-label",
+              "ai.traycer.host.dev",
+            ],
+            {
+              cwd: userHome,
+              env: childEnvironment,
+              stdio: ["ignore", "pipe", "pipe"],
+            },
+          );
+          const stopChild = (): void => {
+            if (
+              child.exitCode === null &&
+              child.signalCode === null &&
+              !child.killed
+            ) {
+              child.kill("SIGKILL");
+            }
+          };
+          onTestFinished(stopChild);
+          let stdout = "";
+          let stderr = "";
+          let firstReadSeen = false;
+          let successorReadSeen = false;
+          const firstReadStarted = Promise.withResolvers<void>();
+          const successorReadStarted = Promise.withResolvers<void>();
+          const completed = Promise.withResolvers<{
+            readonly code: number | null;
+            readonly signal: NodeJS.Signals | null;
+          }>();
+          const childError = Promise.withResolvers<Error>();
+          child.stdout.setEncoding("utf8");
+          child.stderr.setEncoding("utf8");
+          child.stdout.on("data", (chunk: string) => {
+            stdout += chunk;
+          });
+          child.stderr.on("data", (chunk: string) => {
+            stderr += chunk;
+            if (!firstReadSeen && stderr.includes(firstReadMarker)) {
+              firstReadSeen = true;
+              firstReadStarted.resolve();
+            }
+            if (!successorReadSeen && stderr.includes(waitingMarker)) {
+              successorReadSeen = true;
+              successorReadStarted.resolve();
+            }
+          });
+          child.once("error", (error: Error) => {
+            childError.resolve(error);
+            completed.resolve({ code: null, signal: null });
+          });
+          child.once("close", (code, signal) => {
+            completed.resolve({ code, signal });
+          });
+
+          try {
+            const waitForGate = async (gate: Promise<void>): Promise<void> => {
+              await Promise.race([
+                gate,
+                childError.promise.then((error) => {
+                  throw error;
+                }),
+                completed.promise.then(() => {
+                  throw new Error("adoption-nonce exited before its read gate");
+                }),
+              ]);
+            };
+            await waitForGate(firstReadStarted.promise);
+            await writeFile(join(root, "release-initial-read"), "", "utf8");
+            await waitForGate(successorReadStarted.promise);
+            await expect(
+              readFile(join(hostHomeDir, ".host-start-adoption.json"), "utf8"),
+            ).rejects.toMatchObject({ code: "ENOENT" });
+            const lease = await publishHostStartAdoption(
+              capability,
+              {
+                environment,
+                hostHomeDir,
+                reason: "parent-service-restart",
+                waitMs: 0,
+                pollIntervalMs: 10,
+                admission: "recovery-maintenance",
+              },
+              "ai.traycer.host.dev",
+              "terminal",
+            );
+            try {
+              const expectedNonce = await readAdoptionNonce(hostHomeDir);
+              await writeFile(join(root, "release-successor-read"), "", "utf8");
+              const exit = await completed.promise;
+
+              expect(exit).toEqual({ code: 0, signal: null });
+              expect(stdout).toBe(`${expectedNonce}\n`);
+              const holder = await readLockHolder(
+                updateAttemptLockPath(hostHomeDir),
+              );
+              if (holder.kind !== "held") {
+                throw new Error(
+                  "restart writer lost the canonical attempt lock",
+                );
+              }
+              expect(holder.holder.pid).toBe(process.pid);
+              expect(holder.holder.reason).toBe("host-update");
+            } finally {
+              await lease.cancel();
+            }
+          } finally {
+            stopChild();
+          }
+        },
+      );
+    },
+    15_000,
+  );
 });
 
 describe("consumeHostStartAdoption — the LABELLED path applies the age bound too", () => {

@@ -105,6 +105,7 @@ export interface AcquireUpdateAttemptLockOptions {
    */
   readonly waitMs: number;
   readonly pollIntervalMs: number;
+  readonly stopWaiting?: (holder: LockMetadata | null) => Promise<boolean>;
 }
 
 export type AcquireUpdateAttemptLockOutcome =
@@ -142,6 +143,9 @@ export async function acquireUpdateAttemptLock(
     reason: options.reason,
     waitMs: options.waitMs,
     pollIntervalMs: options.pollIntervalMs,
+    ...(options.stopWaiting === undefined
+      ? {}
+      : { stopWaiting: options.stopWaiting }),
   };
   const outcome = await acquireLock(request);
   if (outcome.kind === "busy") {

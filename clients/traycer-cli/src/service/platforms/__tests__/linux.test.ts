@@ -680,14 +680,18 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     expect(commands.flat()).not.toContain("stop");
   });
 
-  it("strict update carries an acknowledged exit to relaunch and waits before start", async () => {
+  it("strict update starts directly when systemd already runs the successor", async () => {
     strictCooperativeShutdown.mockResolvedValueOnce({ kind: "stopped" });
-    const unitStates = ["active", "inactive"];
     const commands: string[][] = [];
     const controller = createLinuxController(async (command, args) => {
       commands.push([command, ...args]);
+      if (args.includes("is-active")) {
+        throw new ServiceMutationAuthorityError(
+          new Error("the replacement supervisor already owns the active unit"),
+        );
+      }
       return {
-        stdout: args.includes("is-active") ? (unitStates.shift() ?? "") : "",
+        stdout: "",
         stderr: "",
         exitCode: 0,
       };
@@ -708,14 +712,46 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
 
     await controller.relaunchAfterRestart(label, stopped);
 
-    expect(commands.map((call) => call[2])).toEqual([
-      "show",
-      "is-active",
-      "is-active",
-      "start",
+    expect(commands).toEqual([
+      ["systemctl", "--user", "show", "--property=Version", "--value"],
+      ["systemctl", "--user", "start", "ai.traycer.host.dev.service"],
     ]);
     expect(commands.flat()).not.toContain("kill");
     expect(commands.flat()).not.toContain("restart");
+  });
+
+  it("keeps a real systemd start failure as SERVICE_CONTROL_FAILED after strict stop", async () => {
+    strictCooperativeShutdown.mockResolvedValueOnce({ kind: "stopped" });
+    const commands: string[][] = [];
+    const controller = createLinuxController(async (command, args) => {
+      commands.push([command, ...args]);
+      if (args[1] === "start") {
+        throw new ProcessRunError(
+          "systemctl --user start failed: manager unavailable",
+          command,
+          args,
+          1,
+          "",
+          "manager unavailable",
+        );
+      }
+      return { stdout: "", stderr: "", exitCode: 0 };
+    });
+    const label = labelFor("ai.traycer.host.dev");
+
+    const stopped = await controller.stopForRestart(label, {
+      force: false,
+      shutdownMode: "require-cooperative",
+    });
+    await expect(
+      controller.relaunchAfterRestart(label, stopped),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    });
+
+    expect(commands.map((call) => call[2])).toEqual(["show", "start"]);
+    expect(commands.flat()).not.toContain("restart");
+    expect(commands.flat()).not.toContain("kill");
   });
 
   it("waits for the supervisor after a cooperative stop, then starts without recycling", async () => {

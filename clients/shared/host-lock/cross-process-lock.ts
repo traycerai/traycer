@@ -104,6 +104,9 @@ export interface AcquireLockOptions {
   readonly waitMs: number;
   // Poll interval while waiting. The runtime clamps below to a sane min.
   readonly pollIntervalMs: number;
+  // A contending service wrapper can take a grant from the current holder.
+  // A positive answer returns busy without acquiring or breaking its lock.
+  readonly stopWaiting?: (holder: LockMetadata | null) => Promise<boolean>;
 }
 
 export type AcquireLockOutcome =
@@ -1044,6 +1047,7 @@ async function acquireLockAtPath(
   meta: LockMetadata,
   waitMs: number,
   pollIntervalMs: number,
+  stopWaiting: ((holder: LockMetadata | null) => Promise<boolean>) | undefined,
 ): Promise<AcquireLockOutcome> {
   const pollMs = Math.max(MIN_POLL_MS, pollIntervalMs);
   const deadline = Date.now() + Math.max(0, waitMs);
@@ -1112,7 +1116,10 @@ async function acquireLockAtPath(
       // poll sleep rather than spinning; the busy-wait contract must hold
       // even when a break attempt doesn't pan out.
     }
-    if (Date.now() >= deadline) {
+    if (
+      (stopWaiting !== undefined && (await stopWaiting(holder))) ||
+      Date.now() >= deadline
+    ) {
       return { kind: "busy", holder };
     }
     await sleep(pollMs);
@@ -1145,6 +1152,7 @@ export async function acquireLock(
     await newAcquisitionMetadata(opts.reason),
     opts.waitMs,
     opts.pollIntervalMs,
+    opts.stopWaiting,
   );
 }
 

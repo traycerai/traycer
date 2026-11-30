@@ -3264,17 +3264,11 @@ async function relaunchServiceAfterRestart(
       throw updateShutdownDeferred();
     }
     const startLabelId = desktopAgent?.agentLabelId ?? label.id;
-    if (stop.cooperativeExit === true) {
-      try {
-        await waitForLaunchAgentToExit(startLabelId, run);
-      } catch (error) {
-        if (isServiceMutationAuthorityError(error)) throw error;
-        throw updateShutdownDeferred();
-      }
-    }
     if (desktopAgent === null) {
       await refuseWhenNeitherLabelIsLoaded(label, "restart", run);
     }
+    // A loaded job may already be the successor. Plain kickstart can start
+    // an exited job but cannot recycle one that launchd already launched.
     await kickstartJob(startLabelId, run);
     return;
   }

@@ -258,7 +258,7 @@ async function runStarter(controller: FakeController) {
 
 const STOPPED: RestartStop = { forcedRecycle: false };
 
-async function runRelauncher(controller: FakeRelauncher) {
+async function runRelauncher(controller: FakeRelauncher, stopped: RestartStop) {
   const admitted = await withUpdateContender(
     {
       hostHomeDir: hostHomeDir(ENVIRONMENT),
@@ -274,7 +274,7 @@ async function runRelauncher(controller: FakeRelauncher) {
         "maintenance",
         controller,
         LABEL,
-        STOPPED,
+        stopped,
       ),
   );
   if (admitted.kind !== "ran") {
@@ -571,7 +571,7 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
       fakeManagedRelauncher();
     incumbent.hostServing = false;
 
-    const outcome = runRelauncher(controller);
+    const outcome = runRelauncher(controller, STOPPED);
     await noOpDecided;
     service.active = false;
     await writeLiveServiceSupervisorRecord();
@@ -595,7 +595,7 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
       fakeManagedRelauncher();
     incumbent.hostServing = false;
 
-    const outcome = runRelauncher(controller);
+    const outcome = runRelauncher(controller, STOPPED);
     await noOpDecided;
     service.active = false;
     await writeLiveServiceSupervisorRecord();
@@ -655,6 +655,26 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     expect(waitCalls.count).toBe(0);
   });
 
+  it("preserves the start failure when an unacknowledged strict relaunch finds a live supervisor", async () => {
+    waitCalls.count = 0;
+    const { controller, calls, noOpDecided } = fakeManagedRelauncher();
+    incumbent.hostServing = false;
+
+    const outcome = runRelauncher(controller, {
+      forcedRecycle: false,
+      shutdownMode: "require-cooperative",
+      cooperativeExit: true,
+    });
+    await noOpDecided;
+    await writeLiveServiceSupervisorRecord();
+
+    await expect(outcome).rejects.toMatchObject({
+      message: expect.stringContaining(ACK_TIMEOUT_MESSAGE),
+    });
+    expect(calls.relaunch).toBe(1);
+    expect(waitCalls.count).toBe(0);
+  });
+
   // (e5) cap: downloading, and the live supervisor NEVER leaves. The wait
   // must give up after `MAX_SUPERVISOR_RELAUNCH_WAITS` (2) waits and
   // surface the ORIGINAL ack-timeout - never invent a new error, and never
@@ -666,7 +686,7 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     const { controller, calls, service, noOpDecided } = fakeManagedRelauncher();
     incumbent.hostServing = false;
 
-    const outcome = runRelauncher(controller);
+    const outcome = runRelauncher(controller, STOPPED);
     await noOpDecided;
     service.active = false;
     await writeLiveServiceSupervisorRecord();

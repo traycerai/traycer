@@ -492,15 +492,34 @@ export async function consumeHostStartAdoption(
  * The caller must still present the returned nonce to the atomic consumer,
  * which repeats the parent-holder check after the actual child spawn.
  */
-export async function readHostStartAdoptionNonce(
+export function readHostStartAdoptionNonce(
   home: string,
   serviceLabel: string,
+): Promise<string | null> {
+  return readAdoptionNonce(home, serviceLabel, null);
+}
+
+/** An already-launched successor can only adopt the update it waited on. */
+export function readHostRestartSuccessorNonce(
+  home: string,
+  serviceLabel: string,
+  restartOwnerToken: string,
+): Promise<string | null> {
+  return readAdoptionNonce(home, serviceLabel, restartOwnerToken);
+}
+
+async function readAdoptionNonce(
+  home: string,
+  serviceLabel: string,
+  restartOwnerToken: string | null,
 ): Promise<string | null> {
   if (serviceLabel.length === 0) return null;
   const pending = await readPendingAdoption(adoptionPath(home));
   if (pending.kind !== "valid") return null;
   if (
     pending.file.serviceLabel !== serviceLabel ||
+    (restartOwnerToken !== null &&
+      pending.file.adoption.holder.token !== restartOwnerToken) ||
     adoptionGrantExpired(pending.file.issuedAtMs) ||
     !isNonce(pending.file.nonce)
   ) {

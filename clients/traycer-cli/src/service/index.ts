@@ -428,14 +428,26 @@ async function announceStop(
   // only thing telling it the death was asked for. Proceeding without it
   // means the kill lands, the supervisor reads a crash, and the host comes
   // back while `--force` reports success - the win32 failure mode, imported.
-  force: boolean,
+  mode: "ordinary" | "force" | "cooperative-restart",
 ): Promise<StopIntent | null> {
   const persisted = await writeStopIntent(environment, reason);
   if (persisted) return persisted;
-  if (!force && osPlatform() !== "win32") return null;
-  const why = force
-    ? "a forced stop kills only the host process, so that record is the only thing that stops the supervisor bringing it back"
-    : "on Windows that record is the only thing that stops the supervisor bringing the host back";
+  if (mode === "ordinary" && osPlatform() !== "win32") return null;
+  if (mode === "cooperative-restart") {
+    // The manager may start the successor before the grant is published.
+    // Its launcher needs this intent to find the update that owns the grant.
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_STOP_INTENT_UNWRITABLE,
+      message:
+        "Could not record the host restart request. Check that the Traycer host directory is writable, then try again.",
+      details: { environment, reason },
+      exitCode: 1,
+    });
+  }
+  const why =
+    mode === "force"
+      ? "a forced stop kills only the host process, so that record is the only thing that stops the supervisor bringing it back"
+      : "on Windows that record is the only thing that stops the supervisor bringing the host back";
   throw cliError({
     code: CLI_ERROR_CODES.HOST_STOP_INTENT_UNWRITABLE,
     message: `could not record the stop request, and ${why}. ${FAILED_STOP_CONSEQUENCE[reason]} Check that the Traycer host directory is writable, then try again.`,
@@ -631,14 +643,18 @@ export function withStopIntent(
           onBeforeCooperativeCommit: async () =>
             undoUncommittedStop(
               label.environment,
-              await announceStop(label.environment, "stop", false),
+              await announceStop(label.environment, "stop", "ordinary"),
             ),
         });
       }
       const gate = guardedHostStop();
       let announced = false;
       const announce = async (): Promise<void> => {
-        await announceStop(label.environment, "stop", options.force);
+        await announceStop(
+          label.environment,
+          "stop",
+          options.force ? "force" : "ordinary",
+        );
         announced = true;
       };
       if (gate !== undefined && !gate.authorized) {
@@ -665,7 +681,7 @@ export function withStopIntent(
             strictIntent = await announceStop(
               label.environment,
               "restart",
-              false,
+              "cooperative-restart",
             );
             return undoUncommittedStop(label.environment, strictIntent);
           },
@@ -677,7 +693,7 @@ export function withStopIntent(
       const intent = await announceStop(
         label.environment,
         "restart",
-        options.force,
+        options.force ? "force" : "ordinary",
       );
       try {
         const stopped = await controller.stopForRestart(label, options);
@@ -698,7 +714,7 @@ export function withStopIntent(
       if (options.leaveForegroundRun !== null) {
         return controller.uninstall(options);
       }
-      await announceStop(options.label.environment, "uninstall", false);
+      await announceStop(options.label.environment, "uninstall", "ordinary");
       try {
         return await controller.uninstall(options);
       } catch (error) {
@@ -708,7 +724,7 @@ export function withStopIntent(
     },
     restart: async (label) => {
       await assertNotInsideHostUnit();
-      await announceStop(label.environment, "restart", false);
+      await announceStop(label.environment, "restart", "ordinary");
       try {
         return await controller.restart(label);
       } catch (error) {

@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import {
   afterAll,
   afterEach,
@@ -18,7 +18,7 @@ import {
   requestStrictCooperativeShutdown,
 } from "../desktop-agent-shutdown";
 import { ownProcessStartIdentity } from "../../../store/process-identity";
-import { hostHomeDir } from "../../../store/paths";
+import { hostHomeDir, hostStopIntentPath } from "../../../store/paths";
 import {
   isServiceMutationAuthorityError,
   verifyServiceStopTarget,
@@ -31,6 +31,7 @@ import type { HostPidMetadata } from "../../../host/pid-metadata";
 import { tryCooperativeServiceStop } from "../posix-cooperative-stop";
 import { createLinuxController } from "../linux";
 import { serviceLabelFor } from "../../label";
+import { withStopIntent } from "../../index";
 
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `store/paths` binds `homedir()` at module load, so without this the suite
@@ -117,6 +118,12 @@ vi.mock("../../../store/cli-lock", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../../store/cli-lock")>();
   return { ...actual, isProcessAlive: MOCKS.isProcessAlive };
+});
+
+vi.mock("../../../host/cgroup-relocation", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../../host/cgroup-relocation")>();
+  return { ...actual, assertNotInsideHostUnit: async () => undefined };
 });
 
 vi.mock("../../../internal/host-rpc", () => ({
@@ -620,6 +627,53 @@ describe("requestCooperativeShutdown", () => {
       "lifecycle.commitShutdown",
       "lifecycle.releaseShutdown",
     ]);
+  });
+
+  it("releases the strict restart claim without committing when the restart intent cannot be written", async () => {
+    const exactHost = {
+      ...LIVE_METADATA,
+      processStartIdentity: "linux:fixture-boot 44",
+      processStartIdentityRead: "present" as const,
+    };
+    MOCKS.readHostPidMetadata.mockResolvedValue(exactHost);
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: exactHost,
+    });
+    MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("current");
+    MOCKS.callHostRpcAtEndpoint
+      .mockResolvedValueOnce({ granted: { token: "update-token" } })
+      .mockResolvedValueOnce({ released: true });
+
+    const intentPath = hostStopIntentPath("production");
+    mkdirSync(intentPath, { recursive: true });
+    const manager = vi.fn(async (command: string, args: readonly string[]) => {
+      expect([command, ...args]).toEqual([
+        "systemctl",
+        "--user",
+        "show",
+        "--property=Version",
+        "--value",
+      ]);
+      return { stdout: "255", stderr: "", exitCode: 0 };
+    });
+    try {
+      await expect(
+        withStopIntent(createLinuxController(manager)).stopForRestart(
+          serviceLabelFor("production"),
+          { force: false, shutdownMode: "require-cooperative" },
+        ),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_STOP_INTENT_UNWRITABLE,
+        exitCode: 1,
+      });
+      expect(
+        MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
+      ).toEqual(["lifecycle.claimShutdown", "lifecycle.releaseShutdown"]);
+      expect(manager).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(intentPath, { recursive: true, force: true });
+    }
   });
 
   it("accepts a lost commit response only after the exact claimed host is proven gone", async () => {

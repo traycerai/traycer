@@ -114,6 +114,7 @@ import {
 import type { HostStartOrigin } from "./lifecycle-origin";
 import type {
   DesktopRegistrationTakeover,
+  HostShutdownMode,
   InstallServiceOptions,
   RestartStop,
   ServiceController,
@@ -690,6 +691,7 @@ export async function startHostServiceWithAttempt(
       controller,
       label,
       startOnce,
+      undefined,
     );
   }
   await startOnce();
@@ -714,6 +716,7 @@ async function startRetryingUnacknowledged(
   controller: Pick<ServiceController, "status">,
   label: ServiceLabel,
   startOnce: () => Promise<void>,
+  shutdownMode: HostShutdownMode | undefined,
 ): Promise<ServiceStartOutcome> {
   try {
     reportBoundedWait("starting the host service");
@@ -722,7 +725,12 @@ async function startRetryingUnacknowledged(
     if (!isUnacknowledgedSpawn(error)) throw error;
     reportBoundedWait("checking whether the host service started");
     return confirmStartOrRetry(
-      await afterUnacknowledgedStart(capability, controller, label),
+      await afterUnacknowledgedStart(
+        capability,
+        controller,
+        label,
+        shutdownMode,
+      ),
       async () => {
         reportBoundedWait("starting the host service again");
         // Retried on a positive read that nothing runs, so a host published
@@ -767,6 +775,7 @@ async function afterUnacknowledgedStart(
   capability: UpdateMutationCapability,
   controller: Pick<ServiceController, "status">,
   label: ServiceLabel,
+  shutdownMode: HostShutdownMode | undefined,
 ): Promise<StartConfirmation> {
   try {
     const { state } = await controller.status(label);
@@ -776,6 +785,10 @@ async function afterUnacknowledgedStart(
     }
     const supervisor = await findLiveServiceSupervisor(label.environment);
     if (supervisor !== null) {
+      // The unacknowledged grant is gone. An update must release its attempt
+      // lock before this supervisor can use ordinary admission. Carry the
+      // start error out rather than waiting for readiness under that lock.
+      if (shutdownMode === "require-cooperative") return { kind: "unknown" };
       const admitted = await supervisorRelaunchAdmitsStandingRecord(
         capability,
         () => readSupervisorRelaunchInstalledIdentity(label.environment),
@@ -889,7 +902,9 @@ export async function stopHostForRestartWithAttempt(
  * exactly as a start is (`startRetryingUnacknowledged`): a plain
  * `systemctl start` or `kickstart` issued while a parking supervisor is still
  * exiting starts nothing. A live supervisor or an answering host found
- * instead is the relaunch this leg asked for.
+ * instead is the ordinary relaunch this leg asked for. A strict update holds
+ * its lock through runtime verification, so it can accept a host that already
+ * answers but cannot wait for a supervisor after the spawn grant was lost.
  */
 export async function relaunchHostAfterRestartWithAttempt(
   capability: UpdateMutationCapability,
@@ -927,6 +942,7 @@ export async function relaunchHostAfterRestartWithAttempt(
     controller,
     label,
     relaunchOnce,
+    stopped.shutdownMode,
   );
 }
 

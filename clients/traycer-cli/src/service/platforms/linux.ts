@@ -62,10 +62,7 @@ import {
 } from "../spawn-edge-bounds";
 import { SYSTEMD_UNIT_SERVICE_DIRECTIVES } from "../systemd-unit-directives";
 import { tryCooperativeServiceStop } from "./posix-cooperative-stop";
-import {
-  requireCooperativeShutdown,
-  updateShutdownDeferred,
-} from "./required-cooperative-stop";
+import { requireCooperativeShutdown } from "./required-cooperative-stop";
 
 // Linux service controller - systemd-user. The unit's ExecStart points
 // at the per-user CLI binary with `host start` (the slot is baked into
@@ -133,14 +130,8 @@ export function createLinuxController(
     // restart job never ends there.
     relaunchAfterRestart: async (label, stop) => {
       if (stop.shutdownMode === "require-cooperative") {
-        if (stop.cooperativeExit === true) {
-          try {
-            await waitForCooperativeUnitExit(label, run);
-          } catch (error) {
-            if (isServiceMutationAuthorityError(error)) throw error;
-            throw updateShutdownDeferred();
-          }
-        }
+        // The addressed host is gone. The unit may already belong to its
+        // successor, and waiting for inactivity would block that successor.
         return startService(label, run);
       }
       return stop.forcedRecycle
@@ -514,18 +505,7 @@ async function stopForRestartService(
   // Before the evidence read and before any signal, `--force` included: its
   // escalation reaches the host process directly, and a restart that has no
   // user manager to relaunch it would only leave that host down.
-  await assertSystemdUserReachable(label, run, "restart").catch(
-    (error: unknown) => {
-      if (
-        !force &&
-        options.shutdownMode === "require-cooperative" &&
-        !isServiceMutationAuthorityError(error)
-      ) {
-        throw updateShutdownDeferred();
-      }
-      throw error;
-    },
-  );
+  await assertSystemdUserReachable(label, run, "restart");
   if (!force && options.shutdownMode === "require-cooperative") {
     const stopped = await requireCooperativeShutdown(
       label.environment,

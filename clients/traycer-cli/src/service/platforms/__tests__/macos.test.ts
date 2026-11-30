@@ -3320,6 +3320,133 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       expect(calls.map((call) => call.args[0])).toEqual(["print"]);
     });
 
+    it.each(["desktop-managed", "cli-owned"] as const)(
+      "strict update plain-kickstarts an already-running %s successor without waiting",
+      async (owner) => {
+        const uid = process.getuid?.() ?? 0;
+        const agentTarget = `gui/${uid}/${label.id}.agent`;
+        const cliTarget = `gui/${uid}/${label.id}`;
+        const cliOwned = owner === "cli-owned";
+        const calls: RecordedCall[] = [];
+        const runner: ProcessRunner = async (command, args, options) => {
+          calls.push({ command, args });
+          if (command === "launchctl" && args[0] === "print") {
+            if (options.timeoutMs > LAUNCHCTL_CALL_TIMEOUT_MS) {
+              throw new Error(
+                "unexpected launchd settlement wait while the successor is running",
+              );
+            }
+            if (args[1] === agentTarget) {
+              return cliOwned
+                ? {
+                    stdout: `path = /Users/me/Library/LaunchAgents/${label.id}.agent.plist\ntype = LaunchAgent\nstate = running\npid = 4242\nlast exit code = 0\n`,
+                    stderr: "",
+                    exitCode: 0,
+                  }
+                : {
+                    stdout: `path = ${smAgentPath}\nmanaged_by = com.apple.xpc.ServiceManagement\ntype = Submitted\nstate = running\npid = 4242\nlast exit code = 0\n`,
+                    stderr: "",
+                    exitCode: 0,
+                  };
+            }
+            return {
+              stdout: `path = /Users/me/Library/LaunchAgents/${label.id}.plist\ntype = LaunchAgent\nstate = running\npid = 4343\nlast exit code = 0\n`,
+              stderr: "",
+              exitCode: 0,
+            };
+          }
+          return buildSuccessResult();
+        };
+        const controller = createMacosController(runner);
+        MOCKS.requestStrictCooperativeShutdown.mockResolvedValue({
+          kind: "stopped",
+        });
+
+        const stopped = await controller.stopForRestart(label, {
+          force: false,
+          shutdownMode: "require-cooperative",
+        });
+        await controller.relaunchAfterRestart(label, stopped);
+
+        expect(stopped).toEqual(
+          cliOwned
+            ? {
+                forcedRecycle: false,
+                shutdownMode: "require-cooperative",
+                cooperativeExit: true,
+                macosRawCooperativeStop: true,
+              }
+            : {
+                forcedRecycle: false,
+                shutdownMode: "require-cooperative",
+                cooperativeExit: true,
+              },
+        );
+        expect(calls.map((call) => call.args)).toEqual(
+          cliOwned
+            ? [
+                ["print", agentTarget],
+                ["print", agentTarget],
+                ["print", cliTarget],
+                ["kickstart", cliTarget],
+              ]
+            : [
+                ["print", agentTarget],
+                ["print", agentTarget],
+                ["kickstart", agentTarget],
+              ],
+        );
+        expect(
+          calls.some(
+            (call) =>
+              call.args[0] === "kill" ||
+              (call.args[0] === "kickstart" && call.args[1] === "-k"),
+          ),
+        ).toBe(false);
+      },
+    );
+
+    it("preserves a launchd kickstart failure as SERVICE_CONTROL_FAILED after strict stop", async () => {
+      const calls: RecordedCall[] = [];
+      const runner: ProcessRunner = async (command, args) => {
+        calls.push({ command, args });
+        if (args[0] === "print" && args[1]?.endsWith(".agent") === true) {
+          return { stdout: `path = ${smAgentPath}\n`, stderr: "", exitCode: 0 };
+        }
+        if (args[0] === "kickstart") {
+          throw buildLaunchctlError({
+            stderr: "manager unavailable",
+            stdout: "",
+            exitCode: 1,
+            command,
+            cmdArgs: args,
+          });
+        }
+        return buildSuccessResult();
+      };
+      const controller = createMacosController(runner);
+      MOCKS.requestStrictCooperativeShutdown.mockResolvedValue({
+        kind: "stopped",
+      });
+
+      const stopped = await controller.stopForRestart(label, {
+        force: false,
+        shutdownMode: "require-cooperative",
+      });
+      await expect(
+        controller.relaunchAfterRestart(label, stopped),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      });
+
+      expect(calls.map((call) => call.args[0])).toEqual([
+        "print",
+        "print",
+        "kickstart",
+      ]);
+      expect(calls.some((call) => call.args[1] === "-k")).toBe(false);
+    });
+
     // Both jobs as launchd printed them on a machine with Desktop's agent
     // running the host and the CLI label loaded and idle (`launchctl list`:
     // `89066 0 ai.traycer.host.agent`, `- 0 ai.traycer.host`), the state a

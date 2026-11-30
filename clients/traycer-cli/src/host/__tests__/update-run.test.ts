@@ -2301,6 +2301,37 @@ describe("runHostUpdate - bound intents", () => {
     expect((await requireRecord()).phase).toBe("complete");
   });
 
+  it("fails an activation when start is refused after an exact cooperative exit", async () => {
+    await seedInstalled("2.0.0");
+    world.runningVersion = "1.0.0";
+    mocks.assertHostNotBusy.mockRejectedValueOnce(busyError());
+    await expect(runUpdate({})).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+    });
+    const parked = await requireRecord();
+
+    const failure = cliError({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+      message: "The service manager could not start the host.",
+      details: null,
+      exitCode: 1,
+    });
+    mocks.relaunchHostAfterRestartWithAttempt.mockRejectedValueOnce(failure);
+
+    await expect(
+      runUpdate({
+        intent: "activate",
+        expectAttempt: parked.attemptId,
+        registryClient: unreachableRegistry(),
+      }),
+    ).rejects.toBe(failure);
+    expect(await requireRecord()).toMatchObject({
+      attemptId: parked.attemptId,
+      phase: "failed",
+      execution: "terminal",
+    });
+  });
+
   it("Q3: a bound activate on a park whose target is ALREADY RUNNING settles without restarting", async () => {
     // The reconciler dispatches exactly this when an out-of-band restart
     // brought the host up on the placed bytes. Its whole close depends on
@@ -2310,6 +2341,8 @@ describe("runHostUpdate - bound intents", () => {
     // survives untouched, and the level-triggered reconciler re-dispatches
     // every tick forever. Routed here rather than through the dispatch side
     // because this file is where the transition table is exercised.
+    const targetRuntime = "2.0.0-staging.7.local.3";
+    world.runtimeVersion = targetRuntime;
     await seedInstalled("2.0.0");
     world.runningVersion = "1.0.0";
     mocks.assertHostNotBusy.mockRejectedValueOnce(busyError());
@@ -2324,13 +2357,33 @@ describe("runHostUpdate - bound intents", () => {
     mocks.relaunchHostAfterRestartWithAttempt.mockClear();
 
     // The out-of-band restart: the host came back up on the placed bytes.
-    world.runningVersion = "2.0.0";
+    world.runningVersion = targetRuntime;
+    const originStartIdentity = "linux:fixture-boot 22";
+    const successor = {
+      ...pidMetadata(targetRuntime),
+      processStartIdentity: originStartIdentity,
+      processStartIdentityRead: "present" as const,
+    };
+    mocks.readHostPidMetadata.mockResolvedValue(successor);
 
-    await runUpdate({
-      intent: "activate",
-      expectAttempt: parked.attemptId,
-      registryClient: unreachableRegistry(),
-    });
+    await runHostUpdate(
+      {
+        ...runArgs({
+          intent: "activate",
+          expectAttempt: parked.attemptId,
+          expectGeneration: String(parked.generation),
+          expectSequence: String(parked.sequence),
+          originBindingArgs: {
+            pid: String(successor.pid),
+            startIdentity: originStartIdentity,
+          },
+          versionRequest: parked.targetVersion,
+          registryClient: unreachableRegistry(),
+        }),
+        requireCooperativeStop: true,
+      },
+      { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" },
+    );
 
     // The dispatch is EVIDENCE, not a disruption: `activationArm`'s under-lock
     // reading is `activated`, so it returns before the gate, the stop and the
@@ -2340,6 +2393,7 @@ describe("runHostUpdate - bound intents", () => {
     expect(mocks.relaunchHostAfterRestartWithAttempt).not.toHaveBeenCalled();
 
     const record = await requireRecord();
+    expect(record.attemptId).toBe(parked.attemptId);
     expect(record.execution).toBe("terminal");
     // `superseded`, NOT `complete`: `canReachVerifying` admits an `activate`
     // continuation only from `restarting`/`verifying`, and this route wrote
