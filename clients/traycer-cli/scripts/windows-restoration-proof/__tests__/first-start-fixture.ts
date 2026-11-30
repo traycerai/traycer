@@ -113,6 +113,7 @@ export function proofLauncher(opts: {
   readonly fixtureVariables: readonly (readonly [string, string])[];
   readonly supervisorStderr: string;
   readonly powerShellPath: string;
+  readonly holdFirstSupervisorExit: boolean;
 }): Buffer {
   const production = buildWindowsHiddenHostLauncherBytes(opts.cli, opts.label);
   const source = production.toString("utf16le");
@@ -151,11 +152,30 @@ function Write-ProcessIdentity([string] $role, [Diagnostics.Process] $process) {
 }
 $wrapper = [Diagnostics.Process]::GetCurrentProcess()
 try { Write-ProcessIdentity 'supervisor-wrapper' $wrapper } finally { $wrapper.Dispose() }
+$root = [IO.Path]::GetDirectoryName($env:TRAYCER_PROOF_SUPERVISOR_STDERR)
+$firstRun = $false
+if ($env:TRAYCER_PROOF_HOLD_FIRST_SUPERVISOR_EXIT -eq '1') {
+  try {
+    $firstRunStream = [IO.File]::Open((Join-Path $root 'first-wrapper-started'), [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+    $firstRunStream.Dispose()
+    $firstRun = $true
+  } catch [IO.IOException] { }
+}
 $process = Start-Process -FilePath $executable -ArgumentList $arguments -RedirectStandardError $env:TRAYCER_PROOF_SUPERVISOR_STDERR -NoNewWindow -PassThru
 try {
   $null = $process.Handle
   Write-ProcessIdentity 'supervisor' $process
   $process.WaitForExit()
+  if ($firstRun) {
+    [IO.File]::WriteAllText((Join-Path $root 'first-supervisor-exited'), [DateTime]::UtcNow.ToString('o'))
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not [IO.File]::Exists((Join-Path $root 'release-first-wrapper')) -and $clock.Elapsed.TotalSeconds -lt 90) {
+      Start-Sleep -Milliseconds 50
+    }
+    if (-not [IO.File]::Exists((Join-Path $root 'release-first-wrapper'))) {
+      throw 'The disposable first-wrapper barrier was not released.'
+    }
+  }
   exit $process.ExitCode
 } catch {
   if (-not $process.HasExited) {
@@ -172,6 +192,7 @@ try {
   const instrumentedRun = [
     '  shell.Environment("Process").Item("TRAYCER_PROOF_SUPERVISOR_COMMAND") = commandLine',
     `  shell.Environment("Process").Item("TRAYCER_PROOF_SUPERVISOR_STDERR") = ${vbsString(opts.supervisorStderr)}`,
+    `  shell.Environment("Process").Item("TRAYCER_PROOF_HOLD_FIRST_SUPERVISOR_EXIT") = ${vbsString(opts.holdFirstSupervisorExit ? "1" : "0")}`,
     `  exitCode = shell.Run(${command}, 0, True)`,
   ].join("\r\n");
   const bytes = Buffer.from(

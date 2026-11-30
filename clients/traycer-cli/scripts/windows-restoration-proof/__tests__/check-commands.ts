@@ -81,6 +81,7 @@ try {
     supervisorStderr: join(fixture, "supervisor-$&.stderr"),
     powerShellPath:
       "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    holdFirstSupervisorExit: false,
   });
   console.log(
     "Proof install record round-trips and launcher matches production bytes outside fixture instrumentation",

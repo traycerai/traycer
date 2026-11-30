@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)] [ValidateSet('cold', 'legacy', 'in-job', 'busy-release', 'busy-deadline', 'disabled', 'receipt')] [string] $Case,
+    [Parameter(Mandatory)] [ValidateSet('cold', 'legacy', 'in-job', 'busy-release', 'busy-deadline', 'disabled', 'receipt', 'instance-guid', 'ordinary-running')] [string] $Case,
     [Parameter(Mandatory)] [ValidateSet('Logon', 'Boot')] [string] $Mode,
     [Parameter(Mandatory)] [string] $Kit
 )

@@ -33,12 +33,22 @@ END disabled Logon driver exit=0
 CLI decision: windows-restart-helper-armed
 PASS receipt Logon replacement answered ready in <ms> ms
 END receipt Logon driver exit=0
+PASS exact task-instance stop (<observed or unavailable; natural drain>); Limited token=<bool>; task RUNNING=<bool>; exact GUID visible=<bool>; Stop attempted=<bool>; Stop allowed=<bool>; one /Run; distinct ready runtime; exact launcher on host-to-EnginePID path=<bool>; production pin eligible=<bool>; raw unquoted executable=<bool>; raw quoted executable=<bool>; EnginePID relation=<relation>; equals wrapper=<bool>; equals wrapper parent=<bool>; equals wscript parent=<bool>; normal READY drain <ms> ms
+END instance-guid Logon driver exit=0
+PASS ordinary recovery observed Running, then made one acknowledged demand and proved its successor ready
+PASS ordinary recovery held-instance retirement and one ready successor; normal READY drain <ms> ms
+END ordinary-running Logon driver exit=0
 CLI decision: windows-restart-helper-armed
 PASS cold Boot replacement answered ready in <ms> ms
 END cold Boot driver exit=0
+PASS exact task-instance stop (<observed or unavailable; natural drain>); Limited token=<bool>; task RUNNING=<bool>; exact GUID visible=<bool>; Stop attempted=<bool>; Stop allowed=<bool>; one /Run; distinct ready runtime; exact launcher on host-to-EnginePID path=<bool>; production pin eligible=<bool>; raw unquoted executable=<bool>; raw quoted executable=<bool>; EnginePID relation=<relation>; equals wrapper=<bool>; equals wrapper parent=<bool>; equals wscript parent=<bool>; normal READY drain <ms> ms
+END instance-guid Boot driver exit=0
+PASS ordinary recovery observed Running, then made one acknowledged demand and proved its successor ready
+PASS ordinary recovery held-instance retirement and one ready successor; normal READY drain <ms> ms
+END ordinary-running Boot driver exit=0
 ```
 
-Each `windows-restart-helper-armed` decision follows the helper acknowledging the completed stop. Busy-release holds the update lock past 30 seconds, then checks the swap and replacement. Busy-deadline holds the lock through the recovery deadline and checks that the CLI remains unswapped and no replacement starts. Disabled checks the refusal to start a disabled task and the separate swap outcome. Receipt Logon forces receipt publication to fail and checks that a different runtime still answers ready. The Boot case demand-starts a task with a Boot trigger. Keep the machine running throughout the proof.
+Each `windows-restart-helper-armed` decision follows the helper acknowledging the completed stop. Busy-release holds the update lock past 30 seconds, then checks the swap and replacement. Busy-deadline holds the lock through the recovery deadline and checks that the CLI remains unswapped and no replacement starts. Disabled checks the refusal to start a disabled task and the separate swap outcome. Receipt Logon forces receipt publication to fail and checks that a different runtime still answers ready. The exact-instance cases hold the first wrapper after its supervisor exits, record the registered task GUID and EnginePID relationship to the generated wscript action, and exercise only the captured instance's Stop before one demand starts a distinct ready runtime. The ordinary-recovery cases hold the task in RUNNING after the predecessor host exits and require the recovery worker to wait for READY before its single acknowledged demand. The Boot cases use a task with a Boot trigger. Keep the machine running throughout the proof.
 
 A helper refusal or unconfirmed handoff, missing Logon marker, timed-out driver, nonzero exit, or cleanup error fails the proof. Send the complete `windows-restoration-armed.txt`, the run and commit SHA, and the exit code. Save any console error that appeared after the last transcript line.
 
