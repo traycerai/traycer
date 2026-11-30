@@ -228,7 +228,7 @@ export function createNamedBodyObligations(options: Options) {
 
   function endGrant(room: Room): void {
     const hold = room.hold;
-    if (!attached || !canEnd(room) || hold === null) return;
+    if (!active || !attached || !canEnd(room) || hold === null) return;
     cancelLinger(room);
     const display = canEvict(room) ? room.displayed : null;
     room.ending = hold;
@@ -420,22 +420,16 @@ export function createNamedBodyObligations(options: Options) {
     else options.docs.applyRemoteAwareness(room.key, frame.bytes);
   }
 
-  function releaseOrphan(
-    hold: HoldId | undefined,
-    attempt: Attempt,
-    room: Room,
-  ): void {
-    if (
-      hold === undefined ||
-      !active ||
-      attempt.binding !== binding ||
-      rooms.get(room.key)?.hold === hold
-    )
+  function releaseOrphan(hold: HoldId | undefined, room: Room): void {
+    if (hold === undefined || !active || rooms.get(room.key)?.hold === hold)
       return;
+    // A continuing discard can carry an old grant for release only. The
+    // current binding and exact hold cannot release a newer worker grant.
+    const expected = binding;
     void options
-      .endGrant(room.key, attempt.binding, hold, null)
+      .endGrant(room.key, expected, hold, null)
       .catch((error: unknown) => {
-        if (roomIsCurrent(room, attempt.binding))
+        if (roomIsCurrent(room, expected))
           options.reportFailure(room.key, error);
       });
   }
@@ -525,7 +519,7 @@ export function createNamedBodyObligations(options: Options) {
     seed: Materialize | null,
   ): void {
     if (!roomIsCurrent(room, attempt.binding) || room.attempt !== attempt) {
-      releaseOrphan(seed?.hold, attempt, room);
+      releaseOrphan(seed?.hold, room);
       return;
     }
     room.attempt = null;
@@ -611,8 +605,12 @@ export function createNamedBodyObligations(options: Options) {
     const pendingProof = room.attempt?.proof ?? previous;
     if (pendingProof !== null && !sameProof(pendingProof, proof))
       room.attempt = null;
-    if (proof !== null) drive(room);
-    else if (room.holders.size === 0) afterLastHolder(room, "immediate");
+    if (proof !== null) {
+      drive(room);
+      return;
+    }
+    if (!hasOwedWork(room)) dropDisplay(room);
+    if (room.holders.size === 0) afterLastHolder(room, "immediate");
   }
 
   async function acquire(
@@ -838,23 +836,32 @@ export function createNamedBodyObligations(options: Options) {
     ): void {
       const previousBinding = binding;
       binding = crypto.randomUUID();
-      active = reason === "replace";
+      active = false;
+      const continuing = reason === "replace";
       const terminal = reason === "dispose";
-      fence?.({ previousBinding, nextBinding: binding });
       for (const room of rooms.values()) {
         cancelLinger(room);
         room.edits.clear();
         room.submissions.clear();
         room.pending = null;
         room.transferRevision = null;
-        room.hold = null;
+        if (!continuing) room.hold = null;
         room.ending = null;
         room.attempt = null;
         room.desired = null;
         room.cursor += 1;
         settleAcquires(room, terminal ? "unavailable" : "awaiting-seed");
         dropDisplay(room);
-        if (terminal || room.holders.size === 0) rooms.delete(room.key);
+        if (terminal || (!continuing && room.holders.size === 0))
+          rooms.delete(room.key);
+      }
+      fence?.({ previousBinding, nextBinding: binding });
+      if (continuing) {
+        active = true;
+        for (const room of rooms.values()) {
+          if (room.holders.size === 0) afterLastHolder(room, "immediate");
+          else drive(room);
+        }
       }
       options.onDirtyChange();
     },
