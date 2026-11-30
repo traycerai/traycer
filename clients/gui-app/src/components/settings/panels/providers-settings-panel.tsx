@@ -908,6 +908,7 @@ function ProvidersPanelBody({
   const rail = (
     <ProvidersRailLayout
       providers={providers}
+      profileRecordsEnvironmentId={query.data.profileRecordsEnvironmentId}
       hostId={hostId}
       isSelectedHostLocal={isSelectedHostLocal}
     />
@@ -1033,10 +1034,12 @@ function UnreadableProviderRows({
 
 function ProvidersRailLayout({
   providers,
+  profileRecordsEnvironmentId,
   hostId,
   isSelectedHostLocal,
 }: {
   readonly providers: readonly ProviderCliState[];
+  readonly profileRecordsEnvironmentId: string | undefined;
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
 }) {
@@ -1230,6 +1233,7 @@ function ProvidersRailLayout({
         key={`${hostId}:${active.providerId}`}
         state={active}
         providers={orderedProviders}
+        profileRecordsEnvironmentId={profileRecordsEnvironmentId}
         activeTab={resolvedTab}
         onActiveTabChange={setActiveTab}
         hostId={hostId}
@@ -1437,6 +1441,7 @@ function ProviderEnablementControl(props: {
 function ProviderDetail({
   state,
   providers,
+  profileRecordsEnvironmentId,
   activeTab,
   onActiveTabChange,
   hostId,
@@ -1447,6 +1452,7 @@ function ProviderDetail({
 }: {
   readonly state: ProviderCliState;
   readonly providers: readonly ProviderCliState[];
+  readonly profileRecordsEnvironmentId: string | undefined;
   readonly activeTab: ProviderTabKey;
   readonly onActiveTabChange: (tab: ProviderTabKey) => void;
   readonly hostId: string | null;
@@ -1503,6 +1509,7 @@ function ProviderDetail({
   const setProfileEnabled = useAccountProfileSetEnabledForClient(
     hostClient,
     providerId,
+    { profiles: state.profiles, environmentId: profileRecordsEnvironmentId },
   );
   const profileEnablementPending = useProviderProfileEnablementPending(
     hostClient,
@@ -1577,6 +1584,7 @@ function ProviderDetail({
   // only the "usage" ("Profiles & Limits") tab body needs the profile-
   // management surface - the other tabs never see it.
   const profileTab: ProviderProfileTabProps = {
+    profileRecordsEnvironmentId,
     hostId,
     isSelectedHostLocal,
     canAddProfile,
@@ -1807,6 +1815,7 @@ function ProviderDetail({
 // (general/account/env/mcp/plugins/skills) are provider-level and never touch
 // it.
 interface ProviderProfileTabProps {
+  readonly profileRecordsEnvironmentId: string | undefined;
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
   readonly canAddProfile: boolean;

@@ -130,6 +130,7 @@ export type ProviderProfileLoginFlowState =
       readonly kind: "identity";
       readonly profileId: string;
       readonly recordProfileId: string | null;
+      readonly recordEnvironmentId?: string;
       readonly profile: ProviderProfile;
       readonly profiles: readonly ProviderProfile[];
       readonly existingProfileId: string | null;
@@ -161,11 +162,13 @@ export type ProviderProfileLoginFlowState =
 interface ListedOutcome {
   readonly kind: "signed-in" | "already-signed-in";
   readonly profileId: string;
+  readonly recordedEnvironmentId: string | undefined;
 }
 
 type ProfileOutcomeResolution =
   | {
       readonly kind: "signed-in";
+      readonly recordEnvironmentId?: string;
       readonly profile: ProviderProfile;
       readonly profiles: readonly ProviderProfile[];
     }
@@ -194,19 +197,28 @@ function resolveListedOutcome(
   echoedProfiles: () => readonly ProviderProfile[],
   listedProfiles: () => CachedProviderProfilesRead,
 ): ProfileOutcomeResolution {
+  const { recordedEnvironmentId } = pending;
   const named = (
     profile: ProviderProfile,
     profiles: readonly ProviderProfile[],
+    recordEnvironmentId: string | undefined,
   ): ProfileOutcomeResolution =>
     pending.kind === "signed-in"
-      ? { kind: "signed-in", profile, profiles }
+      ? { kind: "signed-in", profile, profiles, recordEnvironmentId }
       : { kind: "already-signed-in", profile };
   const echoes = echoedProfiles();
   const echoed = profileRowIn(echoes, pending.profileId);
-  if (echoed !== null) return named(echoed, echoes);
+  if (echoed !== null && recordedEnvironmentId !== undefined)
+    return named(echoed, echoes, recordedEnvironmentId);
   const read = listedProfiles();
   const listed = profileRowIn(read.profiles, pending.profileId);
-  if (listed !== null) return named(listed, read.profiles);
+  if (listed !== null)
+    return named(
+      listed,
+      read.profiles,
+      recordedEnvironmentId ?? read.profileRecordsEnvironmentId,
+    );
+  if (echoed !== null) return named(echoed, echoes, undefined);
   if (read.readFailed) return { kind: "list-unread", pending };
   // A duplicate names a record that already holds the account, so it is listed.
   return pending.kind === "signed-in"
@@ -230,21 +242,32 @@ function resolveProfileOutcome(
   outcome: SettledProfileOutcome | null,
   mode: ProviderProfileLoginFlowMode,
   echoedProfiles: () => readonly ProviderProfile[],
-  listedProfiles: () => CachedProviderProfilesRead,
+  source: {
+    readonly listedProfiles: () => CachedProviderProfilesRead;
+    readonly recordedEnvironmentId: string | undefined;
+  },
 ): ProfileOutcomeResolution | null {
   if (outcome === null) return null;
   switch (outcome.kind) {
     case "signed-in":
       return resolveListedOutcome(
-        { kind: "signed-in", profileId: outcome.profileId },
+        {
+          kind: "signed-in",
+          profileId: outcome.profileId,
+          recordedEnvironmentId: source.recordedEnvironmentId,
+        },
         echoedProfiles,
-        listedProfiles,
+        source.listedProfiles,
       );
     case "already-signed-in":
       return resolveListedOutcome(
-        { kind: "already-signed-in", profileId: outcome.profileId },
+        {
+          kind: "already-signed-in",
+          profileId: outcome.profileId,
+          recordedEnvironmentId: source.recordedEnvironmentId,
+        },
         echoedProfiles,
-        listedProfiles,
+        source.listedProfiles,
       );
     case "account-mismatch":
     case "account-unproven":
@@ -735,6 +758,7 @@ export function useProviderDestinationLoginFlow(
   // copy of `result` in scope.
   const successPayloadRef = useRef<{
     readonly recordProfileId: string | null;
+    readonly recordEnvironmentId?: string;
     readonly profile: ProviderProfile;
     readonly profiles: readonly ProviderProfile[];
     readonly existingProfileId: string | null;
@@ -1066,6 +1090,7 @@ export function useProviderDestinationLoginFlow(
           kind: "identity",
           profileId: payload.profile.profileId,
           recordProfileId: payload.recordProfileId,
+          recordEnvironmentId: payload.recordEnvironmentId,
           profile: payload.profile,
           profiles: payload.profiles,
           existingProfileId: payload.existingProfileId,
@@ -1106,6 +1131,7 @@ export function useProviderDestinationLoginFlow(
         awaitOutcomeRef.current = "authenticated";
         successPayloadRef.current = {
           recordProfileId: outcome.profile.profileId,
+          recordEnvironmentId: outcome.recordEnvironmentId,
           profile: outcome.profile,
           profiles: outcome.profiles,
           existingProfileId: null,
@@ -1321,6 +1347,7 @@ export function useProviderDestinationLoginFlow(
           let profileLessRepolls = 0;
           let lastSeenReaderCount: number | null = null;
           let awaitProfileId = nextProfileId;
+          let recordedEnvironmentId: string | undefined;
           // A resolution this attempt must no longer act on: a later attempt
           // (auto-restart, or the child finishing while a restart was
           // already triggered) superseded this long-poll, the flow was
@@ -1352,6 +1379,8 @@ export function useProviderDestinationLoginFlow(
             result: AwaitLoginAnswer,
             profileOutcome: SettledProfileOutcome | null,
           ): void => {
+            recordedEnvironmentId =
+              result.recordedEnvironmentId ?? recordedEnvironmentId;
             if (target !== null && profileOutcome !== null) {
               setState({
                 ...result,
@@ -1371,7 +1400,10 @@ export function useProviderDestinationLoginFlow(
                       (result.state?.profiles ?? []).map((profile) =>
                         providerProfileSchema.parse(profile),
                       ),
-                    profileOutcomes.listedProfiles,
+                    {
+                      listedProfiles: profileOutcomes.listedProfiles,
+                      recordedEnvironmentId,
+                    },
                   );
             if (outcome !== null) {
               settleProfileOutcome(thisAttemptId, outcome);

@@ -29,6 +29,7 @@ export interface ConfiguredRateLimitProvider {
 export interface MappedVisibleRateLimitProvider extends ConfiguredRateLimitProvider {
   readonly authStatus: ProviderAuthStatus;
   readonly usageReportingConfirmed: boolean;
+  readonly profileRecordsEnvironmentId?: string;
 }
 
 /** An adapter may report usage before this client has a fetch arm for it. */
@@ -39,6 +40,7 @@ export type VisibleRateLimitProvider =
       readonly lane: null;
       readonly authStatus: ProviderAuthStatus;
       readonly usageReportingConfirmed: boolean;
+      readonly profileRecordsEnvironmentId?: string;
       readonly profiles: ReadonlyArray<ProviderProfile>;
       readonly fetchEligibility: RateLimitFetchEligibility;
     };
@@ -75,11 +77,15 @@ function hasEligibleFetchTarget(
 
 function rateLimitProviderCandidate(
   state: ProvidersListResponse["providers"][number],
+  profileRecordsEnvironmentId: string | undefined,
 ): VisibleRateLimitProvider {
   const common = {
     authStatus: state.auth.status,
     usageReportingConfirmed: state.usageReporting !== undefined,
     profiles: state.profiles,
+    ...(profileRecordsEnvironmentId === undefined
+      ? {}
+      : { profileRecordsEnvironmentId }),
     fetchEligibility: resolveRateLimitFetchEligibility(state),
   };
   const providerId = state.providerId;
@@ -91,6 +97,7 @@ function rateLimitProviderCandidate(
 
 function rateLimitProviderCandidates(
   providers: ProvidersListResponse["providers"],
+  profileRecordsEnvironmentId: string | undefined,
 ): ReadonlyArray<VisibleRateLimitProvider> {
   return providers
     .filter(
@@ -98,7 +105,9 @@ function rateLimitProviderCandidates(
         state.enabled &&
         (state.usageReporting ?? isRateLimitCapableProvider(state.providerId)),
     )
-    .map(rateLimitProviderCandidate);
+    .map((state) =>
+      rateLimitProviderCandidate(state, profileRecordsEnvironmentId),
+    );
 }
 
 /** Fetch consumers carry account identity and eligibility, not display metadata. */
@@ -119,10 +128,11 @@ export function useConfiguredRateLimitProviders(): ReadonlyArray<ConfiguredRateL
   const providers = providersQuery.data?.providers;
   return useMemo(() => {
     if (providers === undefined) return [];
-    return rateLimitProviderCandidates(providers).flatMap((provider) =>
-      provider.lane !== null && hasEligibleFetchTarget(provider)
-        ? [configuredRateLimitProvider(provider)]
-        : [],
+    return rateLimitProviderCandidates(providers, undefined).flatMap(
+      (provider) =>
+        provider.lane !== null && hasEligibleFetchTarget(provider)
+          ? [configuredRateLimitProvider(provider)]
+          : [],
     );
   }, [providers]);
 }
@@ -162,7 +172,7 @@ export function useRateLimitAccountInventory(): RateLimitAccountInventory {
           ? []
           : providers
               .filter((state) => state.enabled)
-              .map(rateLimitProviderCandidate)
+              .map((state) => rateLimitProviderCandidate(state, undefined))
               .filter(
                 (provider): provider is MappedVisibleRateLimitProvider =>
                   provider.lane !== null,
@@ -182,10 +192,15 @@ export function useRateLimitAccountInventory(): RateLimitAccountInventory {
  */
 export function useVisibleRateLimitProviders(): ReadonlyArray<VisibleRateLimitProvider> {
   const providersQuery = useProvidersList({ enabled: true, subscribed: true });
-  const providers = providersQuery.data?.providers;
+  const list = providersQuery.data;
   return useMemo(
     () =>
-      providers === undefined ? [] : rateLimitProviderCandidates(providers),
-    [providers],
+      list === undefined
+        ? []
+        : rateLimitProviderCandidates(
+            list.providers,
+            list.profileRecordsEnvironmentId,
+          ),
+    [list],
   );
 }

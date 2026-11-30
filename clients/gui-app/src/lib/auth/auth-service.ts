@@ -4090,7 +4090,9 @@ export class AuthService
       change.enabled,
       callerSignal,
     );
-    return result.kind === "unauthorized" ? { kind: "failed" } : result;
+    return result.kind === "unauthorized" || result.kind === "not-found"
+      ? { kind: "failed" }
+      : result;
   }
 
   /** A 401 hands the session to the shared revalidator: it rotates, or signs out. */

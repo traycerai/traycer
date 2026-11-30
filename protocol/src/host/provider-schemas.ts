@@ -2824,7 +2824,7 @@ export const providersListResponseSchemaV1012Preimage = lazySchema(() =>
  * Canonical `providers.list` response. Classic callers receive `native: null`;
  * a native query carries its list/discover result or typed error there.
  */
-export const providersListResponseSchema = lazySchema(() =>
+export const providersListResponseSchemaV1013Preimage = lazySchema(() =>
   providersListResponseSchemaV1012Preimage.extend({
     providers: z.array(
       providerCliStateSchema.extend({
@@ -2832,6 +2832,12 @@ export const providersListResponseSchema = lazySchema(() =>
         profiles: z.array(providerProfileProjectionSchema).catch([]),
       }),
     ),
+  }),
+);
+/** The environment that supplied the synced rows in this response. */
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1013Preimage.extend({
+    profileRecordsEnvironmentId: z.string().min(1).optional(),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;

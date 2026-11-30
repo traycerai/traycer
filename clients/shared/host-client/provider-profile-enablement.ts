@@ -15,6 +15,7 @@ export type ProfileRecordEnablementResult =
 type ProfileRecordItemWriteResult =
   | { readonly kind: "ok"; readonly enabled: boolean | null }
   | { readonly kind: "unauthorized" }
+  | { readonly kind: "not-found" }
   | ProfileRecordEnablementFailure;
 
 export interface ProfileRecordEnablementClient {
@@ -100,7 +101,8 @@ export async function setProfileRecordColorViaHttp(
     patch: { color: change.color },
     callerSignal,
   });
-  if (result.kind === "unauthorized") return { kind: "failed" };
+  if (result.kind === "unauthorized" || result.kind === "not-found")
+    return { kind: "failed" };
   return result.kind === "ok" ? { kind: "ok" } : result;
 }
 
@@ -150,6 +152,7 @@ async function writeProfileRecordItem(input: {
     );
     if (listed.status === 401) return { kind: "unauthorized" };
     if (listed.status === 403) return { kind: "forbidden" };
+    if (listed.status === 404) return { kind: "not-found" };
     if (!listed.ok) return { kind: "failed" };
     const body: unknown = JSON.parse(
       await untilAborted(listed.text(), abort.signal),
@@ -183,6 +186,7 @@ async function writeProfileRecordItem(input: {
     );
     if (written.status === 401) return { kind: "unauthorized" };
     if (written.status === 403) return { kind: "forbidden" };
+    if (written.status === 404) return { kind: "not-found" };
     if (written.status === 409) return { kind: "conflict" };
     if (!written.ok) return { kind: "failed" };
     if ("color" in patch || written.status === 204)

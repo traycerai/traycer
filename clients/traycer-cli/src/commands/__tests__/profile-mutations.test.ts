@@ -14,9 +14,11 @@ import {
 import { HostRpcError } from "../../../../shared/host-transport/host-messenger";
 import {
   callHostRpcWithDispatch,
+  callHostRpcWithDispatchAndAuth,
   type HostRpcDispatch,
 } from "../../internal/host-rpc";
 import { resolveHostAuth } from "../../internal/host-auth";
+import { readSignInEnvironmentLabel } from "../../internal/sign-in-environments";
 import { noopLogger } from "../../logger";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import type { CommandContext, CommandResult } from "../../runner/runner";
@@ -56,10 +58,24 @@ vi.mock("../../internal/host-rpc", async () => {
   return {
     ...actual,
     callHostRpcWithDispatch: vi.fn(),
+    callHostRpcWithDispatchAndAuth: vi.fn(),
   };
 });
 
 vi.mock("../../internal/host-auth", () => ({ resolveHostAuth: vi.fn() }));
+
+vi.mock("../../internal/sign-in-environments", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../internal/sign-in-environments")
+  >()),
+  readSignInEnvironmentLabel: vi.fn(),
+}));
+
+const LISTED_AUTH = {
+  authnBaseUrl: "https://authn.example.test",
+  token: "fixture-session",
+  userId: "fixture-person",
+};
 
 const dispatchMock = vi.mocked(callHostRpcWithDispatch);
 
@@ -177,6 +193,13 @@ beforeEach(() => {
   mutationAnswer = { state: mutationState() };
   nameAnswer = null;
   nameRefusal = null;
+  vi.mocked(callHostRpcWithDispatchAndAuth).mockImplementation(
+    async (method, params, dispatch) => ({
+      response: await dispatchMock(method, params, dispatch),
+      auth: LISTED_AUTH,
+    }),
+  );
+  vi.mocked(readSignInEnvironmentLabel).mockResolvedValue("Personal");
   installHost();
 });
 
@@ -514,6 +537,25 @@ describe("traycer profile remove", () => {
       }
     });
 
+    it("reports a failed list read before asking for confirmation", async () => {
+      const listFailure = new HostRpcError({
+        code: "RPC_ERROR",
+        message: "Provider list unavailable.",
+        method: "providers.list",
+        requestId: "fixture-request",
+        fatalDetails: null,
+      });
+      dispatchMock.mockRejectedValueOnce(listFailure);
+
+      const error = await failureOf(removeAtPrompt());
+
+      expect(error.message).toBe("Provider list unavailable.");
+      expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
+        "providers.list",
+      ]);
+      expect(promptMock.question).not.toHaveBeenCalled();
+    });
+
     it("treats a rejected question (Ctrl+C or a closed stdin) as no, and removes nothing", async () => {
       promptMock.question.mockRejectedValue(new Error("readline was closed"));
 
@@ -556,9 +598,36 @@ describe("traycer profile remove", () => {
       );
       expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
         "providers.list",
-        "environment.host.read",
       ]);
       expect(resolveHostAuth).not.toHaveBeenCalled();
+    });
+
+    it("refuses a confirmed synced removal if the stored sign-in changed", async () => {
+      installRecord(null);
+      const fetchMock = vi.fn<typeof fetch>(async () => Response.error());
+      vi.stubGlobal("fetch", fetchMock);
+      try {
+        promptMock.question.mockImplementationOnce(async () => {
+          vi.mocked(resolveHostAuth).mockResolvedValue({
+            ...LISTED_AUTH,
+            userId: "different-fixture-person",
+          });
+          return "y";
+        });
+
+        const error = await failureOf(
+          buildProfileRemoveCommand({
+            provider: "claude",
+            profile: "old-id",
+            yes: false,
+          })(makeCtx(false, false)),
+        );
+
+        expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+        expect(fetchMock).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
 
     it("removes the profile on a yes", async () => {
@@ -705,19 +774,13 @@ function installRecord(otherNames: readonly string[] | null): void {
     [{ ...ALIAS_ROW, environmentProfileId: ALIAS_ROW.profileId, otherNames }],
     [],
   );
-  vi.mocked(resolveHostAuth).mockResolvedValue({
-    authnBaseUrl: "https://authn.example.test",
-    token: "fixture-session",
-    userId: "fixture-person",
-  });
+  listed = { ...listed, profileRecordsEnvironmentId: "fixture-environment" };
+  vi.mocked(resolveHostAuth).mockResolvedValue(LISTED_AUTH);
   dispatchMock.mockImplementation(async (method) => {
     if (method === "providers.list") return listed;
     if (method === "environment.host.read")
       return {
-        environment: {
-          environmentId: "fixture-environment",
-          label: "Personal",
-        },
+        environment: { environmentId: "different-environment", label: "Team" },
       };
     throw new HostRpcError({
       code: "binding-changed",
@@ -742,6 +805,57 @@ const ITEMS_PATH = "/api/v3/environments/fixture-environment/items";
 
 describe("synced profile mutations", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("requests a host update when the listed record has no environment witness", async () => {
+    installRecord(null);
+    listed = { ...listed, profileRecordsEnvironmentId: undefined };
+
+    const error = await failureOf(renameProfile("old-id", "Chosen"));
+
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_INCOMPATIBLE);
+    expect(error.message).toBe(
+      "The host is out of date. Reinstall the latest host with 'traycer host update'.",
+    );
+    expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
+      "providers.list",
+    ]);
+    expect(resolveHostAuth).not.toHaveBeenCalled();
+  });
+
+  it.each(["GET", "PUT"] as const)(
+    "reports a missing synced environment when authn returns 404 to %s",
+    async (method) => {
+      installRecord(null);
+      const fetchMock = vi.fn<typeof fetch>(async (_url, init) =>
+        init?.method === method
+          ? new Response(null, { status: 404 })
+          : Response.json({
+              items: [
+                {
+                  kind: "managed_profile",
+                  key: "claude:row-own",
+                  value: { enabled: true },
+                  revision: 5,
+                },
+              ],
+            }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const error = await failureOf(
+        buildProfileSetEnabledCommand({
+          provider: "claude",
+          profile: "old-id",
+          enabled: false,
+        })(makeCtx(false, false)),
+      );
+
+      expect(error.code).toBe(CLI_ERROR_CODES.NOT_FOUND);
+      expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(
+        method === "GET" ? ["GET"] : ["GET", "PUT"],
+      );
+    },
+  );
 
   it("reports a cloud refusal without trying a local mutation", async () => {
     installRecord(null);
@@ -769,33 +883,30 @@ describe("synced profile mutations", () => {
     expect(error.details).toEqual({ reason: "environment_action_forbidden" });
     expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
       "providers.list",
-      "environment.host.read",
     ]);
   });
 
-  it("does not attempt a mutation when reading the list failed", async () => {
-    const listFailure = new HostRpcError({
-      code: "RPC_ERROR",
-      message: "Provider list unavailable.",
-      method: "providers.list",
-      requestId: "fixture-request",
-      fatalDetails: null,
-    });
-    dispatchMock.mockRejectedValueOnce(listFailure);
-
-    const error = await failureOf(renameProfile("old-id", "Chosen"));
-
-    expect(error.message).toBe("Provider list unavailable.");
-    expect(dispatchMock.mock.calls.map(([method]) => method)).toEqual([
-      "providers.list",
-    ]);
-    expect(resolveHostAuth).not.toHaveBeenCalled();
-  });
-
-  it("renames the record identified by the alias and prints the name authn returns", async () => {
+  it("renames a synced account even when its local backing row is unreadable", async () => {
     installRecord(["Previous"]);
+    listed = {
+      ...listed,
+      providers: listed.providers.map((provider) => ({
+        ...provider,
+        profiles: provider.profiles.map((profile) => ({
+          ...profile,
+          readability: {
+            kind: "unreadable",
+            reason: "Local profile record could not be read",
+          },
+        })),
+      })),
+    };
     const fetchMock = vi.fn<typeof fetch>(async () =>
-      Response.json({ ...recordActionResponse(), name: "Settled" }),
+      Response.json({
+        ...recordActionResponse(),
+        profileId: "merged-row",
+        name: "Settled",
+      }),
     );
     vi.stubGlobal("fetch", fetchMock);
 
@@ -810,18 +921,18 @@ describe("synced profile mutations", () => {
     );
     expect(result.data).toEqual({
       providerId: "claude-code",
-      profileId: "row-own",
+      profileId: "merged-row",
       label: "Settled",
     });
     expect(result.human).toBe(
-      'Renamed claude (Claude Code) profile row-own to "Settled".',
+      'Renamed claude (Claude Code) profile merged-row to "Settled".',
     );
   });
 
-  it("removes the record identified by the alias after authn accepts the marker", async () => {
+  it("removes the record in the listed environment and reports the id authn confirms", async () => {
     installRecord(null);
     const fetchMock = vi.fn<typeof fetch>(async () =>
-      Response.json(recordActionResponse()),
+      Response.json({ ...recordActionResponse(), profileId: "merged-row" }),
     );
     vi.stubGlobal("fetch", fetchMock);
 
@@ -840,9 +951,12 @@ describe("synced profile mutations", () => {
     );
     expect(result.data).toEqual({
       providerId: "claude-code",
-      profileId: "row-own",
+      profileId: "merged-row",
       removed: true,
     });
+    expect(result.human).toBe(
+      "Removed claude (Claude Code) profile merged-row.",
+    );
   });
 
   it.each([

@@ -1,11 +1,10 @@
 import { createInterface } from "node:readline/promises";
 import type {
   ProviderId,
-  ProviderProfile,
   ProviderProfileActionV22,
 } from "@traycer/protocol/host/provider-schemas";
-import type { EnvironmentDescriptor } from "@traycer/protocol/host/environment/contracts";
 import {
+  isSyncedProviderProfile,
   nameProfileRecordViaHttp,
   PROFILE_RECORD_FAILURE_COPY,
   removeProfileRecordViaHttp,
@@ -14,8 +13,9 @@ import {
 import { setProfileRecordEnabledViaHttp } from "@traycer-clients/shared/host-client/provider-profile-enablement";
 import { GUI_HARNESS_BY_PROVIDER_ID } from "@traycer-clients/shared/providers/provider-harness-ids";
 import { profilePersonActionCopy } from "@traycer-clients/shared/providers/profile-person-action-copy";
-import { resolveHostAuth } from "../internal/host-auth";
+import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
 import {
+  olderHostCliError,
   signedOutCliError,
   storedCredentialRejectedCliError,
 } from "../internal/host-door-words";
@@ -33,7 +33,10 @@ import {
   printable,
   readListedProfile,
 } from "../internal/profile-target";
-import { askWithStoredSignIn } from "../internal/sign-in-environments";
+import {
+  askWithStoredSignIn,
+  readSignInEnvironmentLabel,
+} from "../internal/sign-in-environments";
 import { CLI_ERROR_CODES, cliError, type CliError } from "../runner/errors";
 import type { CommandFn } from "../runner/runner";
 
@@ -70,33 +73,24 @@ async function applyProfileAction(
   );
 }
 
-function isSyncedProfile(
-  row: ProviderProfile | null,
-): row is ProviderProfile & { readonly environmentProfileId: string } {
-  // Older list responses are upgraded with synthetic empty aliases. A folded
-  // record's row id is also its canonical environment profile id.
-  return (
-    row !== null &&
-    row.kind === "managed" &&
-    row.aliases !== undefined &&
-    row.environmentProfileId === row.profileId
-  );
-}
-
-async function readRecordEnvironment(): Promise<EnvironmentDescriptor> {
-  const binding = await toAgentCliError(
-    callHostRpcWithDispatch("environment.host.read", {}, PLAIN_DISPATCH),
-  );
-  return binding.environment;
+function requireRecordEnvironment(environmentId: string | undefined): string {
+  if (environmentId === undefined) throw olderHostCliError();
+  return environmentId;
 }
 
 async function withRecordSignIn<Answer extends { readonly kind: string }>(
+  listedAuth: HostAuth,
   send: (authnBaseUrl: string, token: string) => Promise<Answer>,
 ): Promise<Exclude<Answer, { readonly kind: "unauthorized" }>> {
   const auth = await resolveHostAuth();
   if (auth === null) throw signedOutCliError();
+  if (
+    auth.userId !== listedAuth.userId ||
+    auth.authnBaseUrl !== listedAuth.authnBaseUrl
+  )
+    throw storedCredentialRejectedCliError();
   return await askWithStoredSignIn(
-    auth.userId,
+    listedAuth.userId,
     auth,
     (token) => send(auth.authnBaseUrl, token),
     {
@@ -138,16 +132,19 @@ export function buildProfileRenameCommand(opts: {
     const providerId = parseProviderArgument(opts.provider);
     const typed = parseProfileArgument(opts.profile);
     const label = parseProfileLabel(opts.label);
-    const row = await readListedProfile(providerId, typed);
-    const profileId = row?.profileId ?? typed;
+    const { row, environmentId, auth } = await readListedProfile(
+      providerId,
+      typed,
+    );
+    let profileId = row?.profileId ?? typed;
     let savedLabel = label;
-    if (isSyncedProfile(row)) {
-      const { environmentId } = await readRecordEnvironment();
-      const named = await withRecordSignIn((baseUrl, token) =>
+    if (isSyncedProviderProfile(row)) {
+      const recordEnvironmentId = requireRecordEnvironment(environmentId);
+      const named = await withRecordSignIn(auth, (baseUrl, token) =>
         nameProfileRecordViaHttp(
           baseUrl,
           token,
-          environmentId,
+          recordEnvironmentId,
           providerId,
           profileId,
           label,
@@ -156,6 +153,7 @@ export function buildProfileRenameCommand(opts: {
       );
       if (named.kind !== "ok") throw recordActionError(named);
       savedLabel = named.name;
+      profileId = named.profileId;
     } else if ((row?.otherNames?.length ?? 0) > 0) {
       const named = await toAgentCliError(
         callHostRpcWithDispatch(
@@ -214,10 +212,19 @@ export function buildProfileSetEnabledCommand(opts: {
   return async () => {
     const providerId = parseProviderArgument(opts.provider);
     const typed = parseProfileArgument(opts.profile);
-    const row = await readListedProfile(providerId, typed);
+    const { row, environmentId, auth } = await readListedProfile(
+      providerId,
+      typed,
+    );
     const profileId = row?.profileId ?? typed;
-    const response = isSyncedProfile(row)
-      ? await setRecordEnabled(providerId, profileId, opts.enabled)
+    const response = isSyncedProviderProfile(row)
+      ? await setRecordEnabled(
+          auth,
+          requireRecordEnvironment(environmentId),
+          providerId,
+          profileId,
+          opts.enabled,
+        )
       : await toAgentCliError(
           callHostRpcWithDispatch(
             "providers.setProfileEnabled",
@@ -234,12 +241,13 @@ export function buildProfileSetEnabledCommand(opts: {
 }
 
 async function setRecordEnabled(
+  auth: HostAuth,
+  environmentId: string,
   providerId: ProviderId,
   profileId: string,
   enabled: boolean,
 ): Promise<{ readonly enabled: boolean }> {
-  const { environmentId } = await readRecordEnvironment();
-  const result = await withRecordSignIn((baseUrl, token) =>
+  const result = await withRecordSignIn(auth, (baseUrl, token) =>
     setProfileRecordEnabledViaHttp(
       baseUrl,
       token,
@@ -255,7 +263,11 @@ async function setRecordEnabled(
   const forbidden = result.kind === "forbidden";
   const conflict = result.kind === "conflict";
   throw cliError({
-    code: forbidden ? CLI_ERROR_CODES.FORBIDDEN : CLI_ERROR_CODES.UNEXPECTED,
+    code: forbidden
+      ? CLI_ERROR_CODES.FORBIDDEN
+      : result.kind === "not-found"
+        ? CLI_ERROR_CODES.NOT_FOUND
+        : CLI_ERROR_CODES.UNEXPECTED,
     message: forbidden
       ? PROFILE_RECORD_FAILURE_COPY.forbidden
       : conflict
@@ -280,10 +292,18 @@ export function buildProfileRemoveCommand(opts: {
     const providerId = parseProviderArgument(opts.provider);
     const typed = parseProfileArgument(opts.profile);
     if (isAmbientProfileId(typed)) throw ambientNotRemovable();
-    const row = await readListedProfile(providerId, typed);
-    const profileId = row?.profileId ?? typed;
+    const { row, environmentId, auth } = await readListedProfile(
+      providerId,
+      typed,
+    );
+    let profileId = row?.profileId ?? typed;
     if (isAmbientProfileId(profileId)) throw ambientNotRemovable();
-    const record = isSyncedProfile(row) ? row : null;
+    const target = isSyncedProviderProfile(row)
+      ? {
+          label: row.label,
+          environmentId: requireRecordEnvironment(environmentId),
+        }
+      : null;
     if (
       !opts.yes &&
       (ctx.runtime.json ||
@@ -293,46 +313,49 @@ export function buildProfileRemoveCommand(opts: {
       throw cliError({
         code: CLI_ERROR_CODES.INVALID_ARGUMENT,
         message:
-          record !== null
+          target !== null
             ? "traycer: removing this profile removes it from every list in the environment - pass --yes to confirm."
             : "traycer: removing a profile deletes its stored sign-in - pass --yes to confirm.",
         details: null,
         exitCode: 1,
       });
     }
-    const target =
-      record === null
-        ? null
-        : { label: record.label, environment: await readRecordEnvironment() };
     // Resolving the target and its environment is read-only. No mutation
     // is sent until the person confirms or passes --yes.
     if (!opts.yes) {
+      const environmentLabel =
+        target === null
+          ? null
+          : await readSignInEnvironmentLabel(auth, target.environmentId).catch(
+              () => null,
+            );
       const question =
         target === null
           ? `Remove ${describeProvider(providerId)} profile ${printable(typed)} and its stored sign-in?`
           : profilePersonActionCopy(
               "remove",
               printable(target.label),
-              target.environment.label.trim().length === 0
+              environmentLabel === null || environmentLabel.trim().length === 0
                 ? null
-                : printable(target.environment.label),
+                : printable(environmentLabel),
             ).description;
       await confirmRemoval(question);
     }
     if (target === null) {
       await applyProfileAction(providerId, { type: "remove", profileId });
     } else {
-      const removed = await withRecordSignIn((baseUrl, token) =>
+      const removed = await withRecordSignIn(auth, (baseUrl, token) =>
         removeProfileRecordViaHttp(
           baseUrl,
           token,
-          target.environment.environmentId,
+          target.environmentId,
           providerId,
           profileId,
           null,
         ),
       );
       if (removed.kind !== "ok") throw recordActionError(removed);
+      profileId = removed.profileId;
     }
     return {
       data: { providerId, profileId, removed: true },

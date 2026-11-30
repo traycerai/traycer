@@ -48,6 +48,7 @@ export type SignInRecordingEnd = Extract<
 /** Never on the wire. `signInRecordingEnded` is null when nothing was recorded or the recording went through. */
 export type AwaitLoginAnswer = AwaitLoginResponse & {
   readonly signInRecordingEnded: SignInRecordingEnd | null;
+  readonly recordedEnvironmentId?: string;
 };
 
 /**
@@ -165,6 +166,7 @@ async function awaitWithRecording(
   return {
     ...next,
     signInRecordingEnded: askedAgain ? "already-recorded" : null,
+    recordedEnvironmentId: signInRequest.environmentId,
   };
 }
 
@@ -332,6 +334,9 @@ export function useProvidersDestinationAwaitLoginForClient(
                     {
                       ...p,
                       ...withoutLoginCapability(next, p.profiles),
+                      ...(prev.profileRecordsEnvironmentId === undefined
+                        ? {}
+                        : { profiles: p.profiles }),
                     }
                   : p,
               ),

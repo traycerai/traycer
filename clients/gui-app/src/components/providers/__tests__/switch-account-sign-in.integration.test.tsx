@@ -396,7 +396,12 @@ function renderSwitchHarnessWithOptions(
     handlers: {
       "providers.list": () => {
         calls.push("providers.list");
-        return listBody(input.offers, awaited ? input.after : input.before);
+        return {
+          ...listBody(input.offers, awaited ? input.after : input.before),
+          profileRecordsEnvironmentId: recordEnvironment
+            ? "environment-profile-fixture"
+            : undefined,
+        };
       },
       "providers.startLogin": (params) => {
         calls.push("providers.startLogin");
@@ -437,7 +442,7 @@ function renderSwitchHarnessWithOptions(
               return {
                 hostId: HOST_ID,
                 environment: {
-                  environmentId: "environment-profile-fixture",
+                  environmentId: "separate-host-binding",
                   ownerKind: "user",
                   ownerId: "test-owner",
                   roomId: "test-room",
