@@ -231,13 +231,21 @@ jobs:
                 > "$out"
             fi
             echo "${label}=${out}" >> /tmp/baseline-args.txt
-            # The epoch this baseline's clients declare, from its own tree at
-            # its commit: below this tree's RELEASED_FLOOR_MINIMUM_EPOCH a
-            # host built from here serves it host.status only, and the checks
-            # below hold it to exactly that surface.
-            git fetch --no-tags --depth=1 origin "$sha"
-            epoch="$(bun run protocol/scripts/compat/baseline-client-epoch.ts "$sha")"
-            echo "client epoch ${epoch}"
+            # The epoch this baseline's clients declare: below this tree's
+            # RELEASED_FLOOR_MINIMUM_EPOCH a host built from here serves it
+            # host.status only, and the checks below hold it to exactly that
+            # surface. Taken from the surface itself, which records the epoch
+            # of the tree it was dumped from, so it describes the same build.
+            # A surface dumped before surfaces carried it comes from a tree
+            # below epoch 4, and the tag commit's own declaration names it.
+            epoch="$(jq -r '.clientCompatibilityEpoch // empty' "$out")"
+            if [ -n "$epoch" ]; then
+              echo "client epoch ${epoch} (recorded in the surface)"
+            else
+              git fetch --no-tags --depth=1 origin "$sha"
+              epoch="$(bun run protocol/scripts/compat/baseline-client-epoch.ts "$sha")"
+              echo "client epoch ${epoch} (read at the tag commit)"
+            fi
             echo "${label}=${epoch}" >> /tmp/baseline-epoch-args.txt
             jq --arg label "$label" --argjson epoch "$epoch" '. + {($label): $epoch}' \
               /tmp/baseline-epochs.json > /tmp/baseline-epochs.next.json
@@ -266,7 +274,7 @@ jobs:
         # the explicit argument list, not from this directory.
         run: |
           cp /tmp/working-tree.json /tmp/surfaces/working-tree.json
-          epoch="$(bun run protocol/scripts/compat/baseline-client-epoch.ts HEAD)"
+          epoch="$(jq -r '.clientCompatibilityEpoch' /tmp/working-tree.json)"
           jq --argjson epoch "$epoch" '. + {"working-tree": $epoch}' \
             /tmp/baseline-epochs.json > /tmp/baseline-epochs.next.json
           mv /tmp/baseline-epochs.next.json /tmp/baseline-epochs.json

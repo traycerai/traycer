@@ -2,12 +2,12 @@
  * The client compatibility epoch a released baseline's clients declare, read
  * from that baseline's own `client-identity.ts` at its commit.
  *
- * Read from git rather than from the baseline's protocol surface, because a
- * surface may come from a release asset published before surfaces carried an
- * epoch. A commit whose tree has no such file, or no epoch constant in it,
- * predates the field: its clients declare nothing, which a host reads as the
- * legacy epoch 1. A commit that cannot be read at all is an error, never
- * epoch 1.
+ * The fallback for a surface that does not carry the epoch of the build it
+ * was dumped from (`clientCompatibilityEpoch`, which surfaces dumped before
+ * epoch 4 lack). A commit whose tree has no such file, or never names the
+ * constant, predates the field: its clients declare nothing, which a host
+ * reads as the legacy epoch 1. A commit that cannot be read, or a declaration
+ * in an unrecognized shape, is an error, never epoch 1.
  *
  *   bun run protocol/scripts/compat/baseline-client-epoch.ts <sha>
  *
@@ -18,14 +18,30 @@ import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../../../scripts/git-output-limit.c
 
 const CLIENT_IDENTITY_PATH = "protocol/src/framework/client-identity.ts";
 const LEGACY_EPOCH = 1;
+const EPOCH_NAME = "CURRENT_CLIENT_COMPATIBILITY_EPOCH";
+/** The release preflight's grammar (`client-identity-policy.cjs`), so the two agree. */
 const EPOCH_DECLARATION =
-  /^export const CURRENT_CLIENT_COMPATIBILITY_EPOCH = (\d+);$/m;
+  /export const CURRENT_CLIENT_COMPATIBILITY_EPOCH\s*=\s*(\d+)\s*;/gu;
 
-/** The declared epoch in a `client-identity.ts` source, or `null` for a file without one. */
+/**
+ * The declared epoch in a `client-identity.ts` source, or the legacy epoch for
+ * a file that never names it. A file that names it in any shape other than
+ * exactly one declaration throws: reading it as epoch 1 would hold a current
+ * baseline to the status-only surface.
+ */
 export function clientEpochFromIdentitySource(source: string | null): number {
-  if (source === null) return LEGACY_EPOCH;
-  const match = EPOCH_DECLARATION.exec(source);
-  return match === null ? LEGACY_EPOCH : Number(match[1]);
+  if (source === null || !source.includes(EPOCH_NAME)) return LEGACY_EPOCH;
+  const matches = [...source.matchAll(EPOCH_DECLARATION)];
+  if (matches.length !== 1) {
+    throw new Error(
+      `expected exactly one 'export const ${EPOCH_NAME} = <integer>;', found ${String(matches.length)}`,
+    );
+  }
+  const epoch = Number(matches[0][1]);
+  if (!Number.isSafeInteger(epoch) || epoch < 1) {
+    throw new Error(`${EPOCH_NAME} must be a positive safe integer`);
+  }
+  return epoch;
 }
 
 function git(
@@ -44,23 +60,37 @@ function git(
   };
 }
 
+function gitOrThrow(repoDir: string, args: readonly string[]): string {
+  const result = git(repoDir, args);
+  if (result.status !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim()}`);
+  }
+  return result.stdout;
+}
+
 export function readBaselineClientEpoch(repoDir: string, sha: string): number {
   if (git(repoDir, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0) {
     throw new Error(`baseline commit ${sha} is not in this repository`);
   }
-  if (
-    git(repoDir, ["cat-file", "-e", `${sha}:${CLIENT_IDENTITY_PATH}`])
-      .status !== 0
-  ) {
-    return clientEpochFromIdentitySource(null);
-  }
-  const shown = git(repoDir, ["show", `${sha}:${CLIENT_IDENTITY_PATH}`]);
-  if (shown.status !== 0) {
+  // Listed rather than probed: an absent path lists nothing, and only that
+  // reads as the legacy epoch. Any git failure throws.
+  const listed = gitOrThrow(repoDir, [
+    "ls-tree",
+    "--name-only",
+    sha,
+    "--",
+    CLIENT_IDENTITY_PATH,
+  ]).trim();
+  if (listed.length === 0) return clientEpochFromIdentitySource(null);
+  try {
+    return clientEpochFromIdentitySource(
+      gitOrThrow(repoDir, ["show", `${sha}:${CLIENT_IDENTITY_PATH}`]),
+    );
+  } catch (error) {
     throw new Error(
-      `could not read ${CLIENT_IDENTITY_PATH} at ${sha}: ${shown.stderr.trim()}`,
+      `cannot read the client epoch of baseline ${sha}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  return clientEpochFromIdentitySource(shown.stdout);
 }
 
 if (import.meta.main) {

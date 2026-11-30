@@ -104,7 +104,21 @@ export const protocolSurfaceSchema = z.object({
   unary: z.record(z.string(), surfaceMethodSchema),
   optionalUnary: z.record(z.string(), surfaceOptionalMethodSchema).default({}),
   stream: z.record(z.string(), surfaceMethodSchema),
+  /**
+   * The client epoch the dumped tree declared; `null` for a surface dumped
+   * before surfaces carried it. Every such surface comes from a tree below
+   * epoch 4, the first epoch whose released floor differs.
+   */
+  clientCompatibilityEpoch: z
+    .number()
+    .int()
+    .positive()
+    .nullable()
+    .default(null),
 });
+
+/** A surface file as read back, with the epoch of the tree it was dumped from. */
+export type ParsedProtocolSurface = z.infer<typeof protocolSurfaceSchema>;
 
 export type SurfaceFamily = "unary" | "stream";
 

@@ -461,6 +461,7 @@ describe("optional unary channel and degrade-story policy", () => {
     });
 
     expect(parsed.optionalUnary).toEqual({});
+    expect(parsed.clientCompatibilityEpoch).toBeNull();
   });
 
   it("blocks an optional unary method that is absent from the baseline and has no story", () => {

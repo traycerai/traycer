@@ -20,7 +20,9 @@ import {
   parseCompatExceptionsFile,
   protocolSurfaceSchema,
   type CompatFinding,
+  type ParsedProtocolSurface,
   type SurfaceAdmission,
+  type SurfaceCompatibilityResult,
 } from "../../src/framework/surface-compat";
 
 type BaselineArg = {
@@ -105,7 +107,7 @@ function parseArgs(argv: readonly string[]): {
   return { minePath, baselines, json };
 }
 
-function readSurface(path: string) {
+function readSurface(path: string): ParsedProtocolSurface {
   try {
     return protocolSurfaceSchema.parse(JSON.parse(readFileSync(path, "utf8")));
   } catch (error) {
@@ -128,7 +130,21 @@ function formatFinding(finding: CompatFinding): string {
   return `  [${finding.severity.toUpperCase()}] ${location}${suffix}\n      ${finding.detail}`;
 }
 
-function admissionOf(baseline: BaselineArg): SurfaceAdmission {
+/**
+ * A surface that records the epoch of the build it was dumped from must agree
+ * with the epoch given for it: a disagreement means the two name different
+ * builds, and either guess could hold a baseline to the wrong surface.
+ */
+function admissionOf(
+  baseline: BaselineArg,
+  surface: ParsedProtocolSurface,
+): SurfaceAdmission {
+  const built = surface.clientCompatibilityEpoch;
+  if (built !== null && built !== baseline.clientEpoch) {
+    throw new Error(
+      `${baseline.label}: its surface records client epoch ${String(built)}, but --baseline-epoch gives ${String(baseline.clientEpoch)}`,
+    );
+  }
   return {
     theirsClientEpoch: baseline.clientEpoch,
     releasedFloorMinimumEpoch: RELEASED_FLOOR_MINIMUM_EPOCH,
@@ -142,16 +158,21 @@ const { exceptions } = parseCompatExceptionsFile(
   JSON.parse(readFileSync(exceptionsPath, "utf8")),
 );
 
+function checkBaseline(baseline: BaselineArg): SurfaceCompatibilityResult {
+  const theirs = readSurface(baseline.path);
+  return checkBaselineSurfaceCompatibility({
+    mine,
+    theirs,
+    theirsLabel: baseline.label,
+    exceptions,
+    admission: admissionOf(baseline, theirs),
+  });
+}
+
 if (json) {
   const perBaseline = baselines.map((baseline) => ({
     baseline: baseline.label,
-    ...checkBaselineSurfaceCompatibility({
-      mine,
-      theirs: readSurface(baseline.path),
-      theirsLabel: baseline.label,
-      exceptions,
-      admission: admissionOf(baseline),
-    }),
+    ...checkBaseline(baseline),
   }));
   process.stdout.write(
     `${JSON.stringify({ results: perBaseline }, null, 2)}\n`,
@@ -165,13 +186,7 @@ if (json) {
 } else {
   let blockingTotal = 0;
   for (const baseline of baselines) {
-    const result = checkBaselineSurfaceCompatibility({
-      mine,
-      theirs: readSurface(baseline.path),
-      theirsLabel: baseline.label,
-      exceptions,
-      admission: admissionOf(baseline),
-    });
+    const result = checkBaseline(baseline);
     const advisory = result.findings.filter(
       (finding) => finding.severity === "advisory",
     ).length;

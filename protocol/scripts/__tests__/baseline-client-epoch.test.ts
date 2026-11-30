@@ -64,4 +64,14 @@ describe("readBaselineClientEpoch", () => {
       /not in this repository/u,
     );
   });
+
+  it.each([
+    "export const CURRENT_CLIENT_COMPATIBILITY_EPOCH = 4 as const;\n",
+    "export const CURRENT_CLIENT_COMPATIBILITY_EPOCH = 4;\nexport const CURRENT_CLIENT_COMPATIBILITY_EPOCH = 5;\n",
+  ])("rejects an unrecognized epoch declaration", (source) => {
+    const sha = commitIdentity(source);
+    expect(() => readBaselineClientEpoch(repoDir(), sha)).toThrow(
+      /cannot read the client epoch/u,
+    );
+  });
 });
