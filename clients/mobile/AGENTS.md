@@ -105,7 +105,9 @@ device. Android sets no `android:screenOrientation`.
 - `src/web/main.tsx` — mounts the shared GUI.
 - `capacitor.config.ts` — read by `cap sync`, which the release lanes run with
   `TRAYCER_MOBILE_ENV` set. A staging build marks its page inspectable there;
-  a production build must not.
+  a production build must not. No build writes plugin calls to the system log
+  (`loggingBehavior: "none"`): Capacitor's default logs their results in a
+  debug build, values read from secure storage included.
 - `src/sentry.ts` — crash-reporting options; `main.tsx` inits `@sentry/browser`
   with them first thing. The DSN is `TRAYCER_MOBILE_SENTRY_DSN` at build time
   (`""` = off, the local default); sourcemaps are emitted only when
