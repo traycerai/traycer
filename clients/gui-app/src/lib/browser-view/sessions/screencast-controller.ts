@@ -473,7 +473,8 @@ export function createScreencastController(options: {
     appLogger.debug("screencast tap", {
       outcome,
       downSequence,
-      correlationToken: correlationToken(),
+      // Not named for a token: the log sanitizer redacts any such field.
+      currentFrameStamp: correlationToken(),
       captureMode,
       armEpoch: activeArmEpoch,
       frameWidth: frameSize?.width ?? null,

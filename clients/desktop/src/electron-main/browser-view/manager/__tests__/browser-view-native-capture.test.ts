@@ -264,6 +264,22 @@ describe("BrowserViewNativeCapture navigations", () => {
     capture.source.stop();
   });
 
+  it("counts a commit against one started navigation, not all of them", async () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    const h = setup();
+    h.capture.observeNavigation(h.entry, "start");
+    h.capture.observeNavigation(h.entry, "start");
+    h.capture.observeNavigation(h.entry, "commit");
+    // Past the paint-holding limit, so only the outstanding start counts.
+    now.mockReturnValue(60_000);
+    const capture = await captureFrames(h);
+    capture.frame();
+    capture.frame();
+
+    expect(capture.generations).toEqual([1, 2]);
+    capture.source.stop();
+  });
+
   it("starts a capture outside any navigation once the last one stopped", async () => {
     const h = setup();
     h.capture.observeNavigation(h.entry, "start");

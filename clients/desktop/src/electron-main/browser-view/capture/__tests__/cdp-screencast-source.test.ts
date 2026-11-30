@@ -163,7 +163,7 @@ function setup(options: {
   pageZoom?: number | (() => number);
   deviceWidth?: number;
   deviceHeight?: number;
-  navigation?: { inFlight: boolean; committedAtMs: number | null };
+  navigation?: { outstanding: number; committedAtMs: number | null };
 }) {
   const debuggerPort = new FakeDebugger();
   const navigationListeners = new Set<
@@ -223,7 +223,7 @@ function setup(options: {
     },
     navigations: {
       current: () =>
-        options.navigation ?? { inFlight: false, committedAtMs: null },
+        options.navigation ?? { outstanding: 0, committedAtMs: null },
       subscribe: (listener) => {
         navigationListeners.add(listener);
         return () => {
@@ -1352,7 +1352,7 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
-  it("drops what an earlier navigation waited for when another starts", async () => {
+  it("keeps a committed document's fence through a later navigation that is cancelled", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(10_000));
     const h = setup({});
@@ -1361,18 +1361,96 @@ describe("CdpScreencastSource", () => {
     h.debuggerPort.frameTrees.push(frameTree("first"));
     h.navigate("commit");
     await vi.advanceTimersByTimeAsync(0);
+    // A second navigation starts and is cancelled while the first
+    // document's picture is still held back.
     h.navigate("start");
+    h.navigate("stop");
+    h.frame(9.99);
+    h.frame(9.995);
+    expect(h.generations).toEqual([1, 2]);
+
+    vi.setSystemTime(new Date(10_100));
     h.painted("first", "firstPaint");
-    await vi.advanceTimersByTimeAsync(PAINT_HOLDING_LIMIT_MS);
-    h.frame(14.99);
-    h.frame(14.995);
+    await h.debuggerPort.waitForStarts(2);
+    vi.setSystemTime(new Date(10_200));
+    h.frame(10.15);
+    h.frame(10.16);
+    expect(h.generations).toEqual([1, 2, 3, 3]);
+    h.source.stop();
+  });
+
+  it("stays unstable after an earlier navigation's commit and paint while a later one is outstanding", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.navigate("start");
+    h.navigate("start");
+    h.debuggerPort.frameTrees.push(frameTree("first"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    vi.setSystemTime(new Date(10_100));
+    h.painted("first", "firstPaint");
+    await h.debuggerPort.waitForStarts(2);
+    vi.setSystemTime(new Date(10_200));
+    h.frame(10.15);
+    h.frame(10.16);
+    expect(h.generations).toEqual([1, 2]);
+
+    h.debuggerPort.frameTrees.push(frameTree("second"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    h.frame(10.17);
+    vi.setSystemTime(new Date(10_300));
+    h.painted("second", "firstContentfulPaint");
+    await h.debuggerPort.waitForStarts(3);
+    vi.setSystemTime(new Date(10_400));
+    h.frame(10.35);
+    h.frame(10.36);
+    expect(h.generations).toEqual([1, 2, 3, 4, 4]);
+    h.source.stop();
+  });
+
+  it("keeps a recent commit's fence for a capture that starts during a later navigation", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({
+      navigation: { outstanding: 1, committedAtMs: performance.now() },
+    });
+    await h.debuggerPort.waitForStarts(1);
+    h.navigate("stop");
+    h.frame(9.99);
+    h.frame(9.995);
 
     expect(h.generations).toEqual([1, 2]);
-    expect(
-      h.debuggerPort.commands.filter(
-        (command) => command.method === "Page.startScreencast",
-      ),
-    ).toHaveLength(1);
+    h.source.stop();
+  });
+
+  it("lifts a fence only past every stamp an earlier encode can carry, even after the clock stepped back", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.navigate("start");
+    h.debuggerPort.frameTrees.push(frameTree("next"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    h.frame(9.99);
+    // The clock reads 10.004 (a frame under the floor still reads it), then
+    // steps back before the restart's start.
+    vi.setSystemTime(new Date(10_004));
+    h.frame(9.9);
+    vi.setSystemTime(new Date(10_000));
+    h.painted("next", "firstPaint");
+    await h.debuggerPort.waitForStarts(2);
+    // An encode stamped before the step arrives after the start.
+    vi.setSystemTime(new Date(10_002));
+    h.frame(10.004);
+    vi.setSystemTime(new Date(10_100));
+    h.frame(10.05);
+    h.frame(10.06);
+
+    expect(h.generations).toEqual([1, 2, 3, 3]);
     h.source.stop();
   });
 
@@ -1408,7 +1486,7 @@ describe("CdpScreencastSource", () => {
   it("takes up a navigation in flight when the capture starts", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(10_000));
-    const h = setup({ navigation: { inFlight: true, committedAtMs: null } });
+    const h = setup({ navigation: { outstanding: 1, committedAtMs: null } });
     await h.debuggerPort.waitForStarts(1);
     h.frame(9.99);
     h.frame(9.995);
@@ -1422,7 +1500,7 @@ describe("CdpScreencastSource", () => {
     vi.setSystemTime(new Date(10_000));
     const h = setup({
       navigation: {
-        inFlight: false,
+        outstanding: 0,
         committedAtMs: performance.now() - (PAINT_HOLDING_LIMIT_MS - 1_000),
       },
     });

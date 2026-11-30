@@ -79,8 +79,8 @@ export interface BrowserViewNativeCaptureOptions {
 }
 
 interface NavigationState {
-  /** A cross-document navigation started and neither committed nor stopped. */
-  inFlight: boolean;
+  /** Cross-document navigations started and neither committed nor stopped. */
+  outstanding: number;
   /** When (monotonic) the latest document committed. */
   committedAtMs: number | null;
   readonly listeners: Set<(event: NativeCaptureNavigationEvent) => void>;
@@ -182,7 +182,7 @@ export class BrowserViewNativeCapture {
         current: () => {
           const state = this.navigations.get(entry);
           return {
-            inFlight: state?.inFlight ?? false,
+            outstanding: state?.outstanding ?? 0,
             committedAtMs: state?.committedAtMs ?? null,
           };
         },
@@ -289,8 +289,12 @@ export class BrowserViewNativeCapture {
     event: NativeCaptureNavigationEvent,
   ): void {
     const state = this.navigationFor(entry);
-    state.inFlight = event === "start";
-    if (event === "commit") state.committedAtMs = performance.now();
+    if (event === "start") state.outstanding += 1;
+    if (event === "commit") {
+      state.outstanding = Math.max(0, state.outstanding - 1);
+      state.committedAtMs = performance.now();
+    }
+    if (event === "stop") state.outstanding = 0;
     for (const listener of Array.from(state.listeners)) listener(event);
   }
 
@@ -307,7 +311,7 @@ export class BrowserViewNativeCapture {
     const existing = this.navigations.get(entry);
     if (existing !== undefined) return existing;
     const state: NavigationState = {
-      inFlight: false,
+      outstanding: 0,
       committedAtMs: null,
       listeners: new Set(),
     };
