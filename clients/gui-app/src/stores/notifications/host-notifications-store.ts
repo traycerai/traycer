@@ -895,7 +895,7 @@ export function openHostNotificationsStream(
   let currentSessionClosed = false;
   // Another origin's report as its current session was opened with it,
   // whether the report is withdrawn, and whether its host closed the stream
-  // as one it does not serve (`followOriginReport`).
+  // as one it does not serve (`followOriginReport`, `subscribeFeed`).
   let openedOriginReport: HostNotificationsCloudLanePresenceV19 | null = null;
   let originWithdrawn = false;
   let originNotServed = false;
@@ -1111,14 +1111,15 @@ export function openHostNotificationsStream(
   // unmount it:
   // - a withdrawn report (no copy shown, or the lane serving again) ends
   //   the session and its slice at once, and a due reopen with it;
-  // - a report that returns while this stream stands opens a session again;
+  // - a report that returns while this stream stands, or the first report
+  //   of a stream that started without one, opens a session;
   // - a changed report re-opens a session that is attaching or attached.
   // A closed session is left to its reopen, which reads the report as it
   // stands, and a host that does not serve the stream is not asked again.
   // `true` when the report is handled here and no frame follows.
   const followOriginReport = (): boolean => {
     const lane = options.cloudLane;
-    if (origin === null || lane === null || originNotServed) return false;
+    if (origin === null || lane === null) return false;
     const report = lanePresenceV19(lane);
     if (report === null) {
       if (!originWithdrawn) {
@@ -1176,7 +1177,16 @@ export function openHostNotificationsStream(
       );
     }
     if (wsStreamClient.subscribeAtVersion === undefined) return null;
+    // Every subscribe of another origin's stream, the first and each reopen:
+    // none to a host that does not serve it, and none without a report,
+    // which its host would attach as a silent view. A report that arrives
+    // then opens one (`followOriginReport`).
+    if (originNotServed) return null;
     const request = openRequest();
+    if (request.cloudLanePresence === null) {
+      originWithdrawn = true;
+      return null;
+    }
     openedOriginReport = request.cloudLanePresence;
     return wsStreamClient.subscribeAtVersion(
       "host.notifications.feed.subscribe",

@@ -317,6 +317,14 @@ class MockWsStreamClient extends WsStreamClient<HostStreamRpcRegistry> {
   }
 }
 
+/** Another origin's lane through an outage: not serving, the copy at 4. An
+ * origin stream subscribes only with a report. */
+const ORIGIN_OUTAGE_LANE: HostNotificationsCloudLane = {
+  serving: () => false,
+  copyVersion: () => 4,
+  subscribe: () => () => undefined,
+};
+
 describe("host notifications store", () => {
   beforeEach(() => {
     __resetHostNotificationsStoreForTests();
@@ -1039,7 +1047,7 @@ describe("host notifications store", () => {
       onFeedFrame: () => undefined,
       onPresenceChanged: () => undefined,
       onStreamOpened: () => undefined,
-      cloudLane: null,
+      cloudLane: ORIGIN_OUTAGE_LANE,
       role: {
         kind: "otherOrigin",
         hostId: "host-b",
@@ -2275,7 +2283,7 @@ describe("host notifications store", () => {
             onFeedFrame: () => undefined,
             onPresenceChanged: () => undefined,
             onStreamOpened: () => undefined,
-            cloudLane: null,
+            cloudLane: ORIGIN_OUTAGE_LANE,
             role: {
               kind: "otherOrigin",
               hostId: "host-b",
@@ -2286,6 +2294,7 @@ describe("host notifications store", () => {
           },
         );
         expect(client.subscribeCount).toBe(1);
+        client.session.sendClientFrame = () => undefined;
         client.session.emitOpen();
 
         client.session.emitClosed({
@@ -2748,6 +2757,23 @@ describe("openHostNotificationsStream cloud lane presence", () => {
     });
   }
 
+  /** A host's fatal close: `INTERNAL` is reopened, `STREAM_METHOD_NOT_FOUND`
+   * is a host that does not serve the stream. */
+  function closedBy(
+    code: "INTERNAL" | "STREAM_METHOD_NOT_FOUND",
+  ): StreamCloseReason {
+    return {
+      kind: "fatalError",
+      signInVerdict: null,
+      details: {
+        code,
+        reason: "host closed the stream",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    };
+  }
+
   // A pinned subscribe re-sends its session's request on every attach, so
   // a session opened at 7 would attach at 7 after the copy moved to 8.
   it.each([
@@ -2789,16 +2815,7 @@ describe("openHostNotificationsStream cloud lane presence", () => {
     expect(client.subscribeCount).toBe(1);
     expect(first.closed).toBe(false);
 
-    first.emitClosed({
-      kind: "fatalError",
-      signInVerdict: null,
-      details: {
-        code: "STREAM_METHOD_NOT_FOUND",
-        reason: "host closed the stream",
-        incompatibleMethods: null,
-        upgradeGuidance: null,
-      },
-    });
+    first.emitClosed(closedBy("STREAM_METHOD_NOT_FOUND"));
     lane.setCopyVersion(8);
     lane.setCopyVersion(null);
     lane.setCopyVersion(9);
@@ -2846,18 +2863,8 @@ describe("openHostNotificationsStream cloud lane presence", () => {
       client.negotiatedVersion = { major: 1, minor: 9 };
       const lane = laneOf(false, 7);
       const close = openOrigin(client, lane.lane);
-      const reopenableClose: StreamCloseReason = {
-        kind: "fatalError",
-        signInVerdict: null,
-        details: {
-          code: "INTERNAL",
-          reason: "host closed the stream",
-          incompatibleMethods: null,
-          upgradeGuidance: null,
-        },
-      };
 
-      client.sessions[0].emitClosed(reopenableClose);
+      client.sessions[0].emitClosed(closedBy("INTERNAL"));
       lane.setCopyVersion(null);
       vi.advanceTimersByTime(2 * HOST_STREAM_REOPEN_MAX_BACKOFF_MS);
       expect(client.subscribeCount).toBe(1);
@@ -2866,7 +2873,7 @@ describe("openHostNotificationsStream cloud lane presence", () => {
       expect(client.subscribeCount).toBe(2);
 
       // A report that returns before the due reopen fires.
-      client.sessions[1].emitClosed(reopenableClose);
+      client.sessions[1].emitClosed(closedBy("INTERNAL"));
       lane.setCopyVersion(null);
       lane.setCopyVersion(9);
       expect(client.subscribeCount).toBe(3);
@@ -2887,16 +2894,7 @@ describe("openHostNotificationsStream cloud lane presence", () => {
       client.negotiatedVersion = { major: 1, minor: 9 };
       const lane = laneOf(false, 7);
       const close = openOrigin(client, lane.lane);
-      client.sessions[0].emitClosed({
-        kind: "fatalError",
-        signInVerdict: null,
-        details: {
-          code: "INTERNAL",
-          reason: "host closed the stream",
-          incompatibleMethods: null,
-          upgradeGuidance: null,
-        },
-      });
+      client.sessions[0].emitClosed(closedBy("INTERNAL"));
 
       lane.setCopyVersion(8);
       expect(client.subscribeCount).toBe(1);
@@ -2906,6 +2904,44 @@ describe("openHostNotificationsStream cloud lane presence", () => {
       expect(client.lastSubscribeParams).toMatchObject({
         cloudLanePresence: { serving: false, copyVersion: 8 },
       });
+      close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("subscribes another origin's stream only once it has a report to attach with", () => {
+    const client = new MockWsStreamClient();
+    client.negotiatedVersion = { major: 1, minor: 9 };
+    const lane = laneOf(false, null);
+    const close = openOrigin(client, lane.lane);
+    expect(client.subscribeCount).toBe(0);
+
+    lane.setCopyVersion(7);
+
+    expect(client.subscribeCount).toBe(1);
+    expect(client.lastSubscribeParams).toMatchObject({
+      cloudLanePresence: { serving: false, copyVersion: 7 },
+    });
+    close();
+  });
+
+  it("never lets an older due reopen ask a host that refused the session opened since", () => {
+    vi.useFakeTimers();
+    try {
+      const client = new MockWsStreamClient();
+      client.negotiatedVersion = { major: 1, minor: 9 };
+      const lane = laneOf(false, 7);
+      const close = openOrigin(client, lane.lane);
+      client.sessions[0].emitClosed(closedBy("INTERNAL"));
+      lane.setCopyVersion(null);
+      lane.setCopyVersion(8);
+      expect(client.subscribeCount).toBe(2);
+
+      client.sessions[1].emitClosed(closedBy("STREAM_METHOD_NOT_FOUND"));
+      vi.advanceTimersByTime(2 * HOST_STREAM_REOPEN_MAX_BACKOFF_MS);
+
+      expect(client.subscribeCount).toBe(2);
       close();
     } finally {
       vi.useRealTimers();
