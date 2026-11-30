@@ -1124,9 +1124,8 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
       act(() => {
         deliverOriginDelta("b-done");
       });
-      await act(async () => {
+      act(() => {
         answer({ ok: true });
-        await Promise.resolve();
       });
 
       await waitFor(() => {

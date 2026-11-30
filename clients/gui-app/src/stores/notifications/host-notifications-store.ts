@@ -1,4 +1,3 @@
-import { useMemo } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type {
@@ -1454,23 +1453,11 @@ export function selectHostNotificationSummary(
   return state.summary;
 }
 
-export function makeSelectHostNotificationById(id: string) {
-  return (state: HostNotificationsState): HostNotificationFeedEntry | null =>
-    state.byId[id] ?? null;
-}
-
 export function useHostNotificationIds(): ReadonlyArray<string> {
   // `selectHostNotificationIds` always allocates a fresh array; shallow-
   // compare the contents so subscribers don't re-render in a loop when
   // `byId` is stable.
   return useHostNotificationsStore(useShallow(selectHostNotificationIds));
-}
-
-export function useHostNotificationById(
-  id: string,
-): HostNotificationFeedEntry | null {
-  const selector = useMemo(() => makeSelectHostNotificationById(id), [id]);
-  return useHostNotificationsStore(selector);
 }
 
 // Bypasses the production `reset()` action deliberately: production reset
