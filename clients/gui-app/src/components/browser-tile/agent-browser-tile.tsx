@@ -532,7 +532,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     setRetryNonce((nonce) => nonce + 1);
     // Re-drive the intended navigation rather than reloading the wedged
     // about:blank the initial navigation never left.
-    navigateToUrl(props.node.url);
+    void navigateToUrl(props.node.url);
   }, [navigateToUrl, props.node.url]);
   useEffect(() => {
     if (browserView === null) return;
@@ -671,7 +671,9 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
           visible={visible}
           scope={browserTileScope(placement)}
           hostId={hostId}
-          onNavigate={navigateToUrl}
+          onNavigate={(url) => {
+            void navigateToUrl(url);
+          }}
         />
         <div
           hidden={showStartPage}

@@ -50,7 +50,8 @@ interface UseElectronTabChromeArgs {
 
 interface ElectronTabChrome {
   readonly controller: TileController;
-  readonly navigateToUrl: (url: string) => void;
+  /** Settles true once the tab has accepted the address, false if refused. */
+  readonly navigateToUrl: (url: string) => Promise<boolean>;
   readonly certificateError: BrowserViewCertificateErrorChange | null;
   readonly certificateProceeding: boolean;
   readonly proceedCertificate: () => void;
@@ -169,7 +170,8 @@ export function useElectronTabChrome(
     void control({ kind: "reload" }).catch(ignoreError);
   };
 
-  const navigateToUrl = (nextUrl: string): void => {
+  /** Settles true once the tab has accepted the address, false if refused. */
+  const navigateToUrl = (nextUrl: string): Promise<boolean> => {
     const currentUrl = normalizeBrowserAddressInput(
       liveUrl,
       useSettingsStore.getState().browserSearchEngine,
@@ -179,33 +181,40 @@ export function useElectronTabChrome(
       (parseHttpUrl(currentUrl)?.href ?? currentUrl)
     ) {
       reload();
-      return;
+      return Promise.resolve(true);
     }
     draft.onAddressSubmitted(nextUrl);
     onAttemptedUrl(nextUrl);
     setCertificateError(null);
     setCertificateProceeding(false);
-    void control({ kind: "navigate", url: nextUrl }).catch((error: unknown) => {
-      // Main refuses a malformed address before the navigation starts, so
-      // no status ever reports its end.
-      draft.onAddressSubmitFailed(nextUrl);
-      ignoreError(error);
-    });
+    return control({ kind: "navigate", url: nextUrl }).then(
+      () => true,
+      (error: unknown) => {
+        // Main refused the address before loading anything, so no status
+        // will end it: it stays in the field as typed, to be corrected.
+        draft.onAddressRefused(nextUrl);
+        ignoreError(error);
+        return false;
+      },
+    );
   };
 
   const navigateToAddress = (
     event: SyntheticEvent<HTMLFormElement, SubmitEvent>,
   ): void => {
     event.preventDefault();
-    navigateToUrl(
-      normalizeBrowserAddressInput(
-        addressValue,
-        useSettingsStore.getState().browserSearchEngine,
-      ),
+    const url = normalizeBrowserAddressInput(
+      addressValue,
+      useSettingsStore.getState().browserSearchEngine,
     );
-    // Enter hands the keyboard to the page, as in Chrome: the next key
-    // scrolls or types there instead of replacing the address.
-    focusPage();
+    // Enter hands the keyboard to the page once the tab has taken the
+    // address, as in Chrome: the next key scrolls or types there. A refused
+    // address keeps the caret, and so does a person who has clicked
+    // elsewhere since Enter.
+    const handedFrom = document.activeElement;
+    void navigateToUrl(url).then((accepted) => {
+      if (accepted && document.activeElement === handedFrom) focusPage();
+    });
   };
 
   const stop = (): void => {

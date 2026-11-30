@@ -196,6 +196,71 @@ describe("address bar submit routes through the real chrome hook", () => {
       focusPage.mock.invocationCallOrder[0],
     );
   });
+
+  it("focuses the page only after the tab accepts the address", async () => {
+    const held = holdNavigations();
+    const focusPage = vi.fn();
+    render(
+      <AddressBarHarness
+        liveUrl="https://example.com/"
+        control={held.control}
+        navigationsEnded={0}
+        focusPage={focusPage}
+      />,
+    );
+    addressField().focus();
+    submitFormValue("https://other.example/page");
+
+    // The navigate is in flight. Enter has not handed the keyboard over yet,
+    // so the caret is still in the field.
+    expect(held.control.mock.calls).toEqual([
+      [{ kind: "navigate", url: "https://other.example/page" }],
+    ]);
+    expect(focusPage).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(addressField());
+
+    await held.acceptNavigate(0);
+
+    expect(focusPage).toHaveBeenCalledOnce();
+    expect(held.control.mock.invocationCallOrder[0]).toBeLessThan(
+      focusPage.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("does not focus the page when the person has left the address field before the tab accepts", async () => {
+    const held = holdNavigations();
+    const focusPage = vi.fn();
+    render(
+      <>
+        <AddressBarHarness
+          liveUrl="https://example.com/"
+          control={held.control}
+          navigationsEnded={0}
+          focusPage={focusPage}
+        />
+        <input aria-label="Notes" />
+      </>,
+    );
+    const address = addressField();
+    address.focus();
+    submitFormValue("https://other.example/page");
+
+    // Enter recorded the address field. The navigate is still in flight.
+    expect(focusPage).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(address);
+
+    const notes = screen.getByRole("textbox", { name: "Notes" });
+    if (!(notes instanceof HTMLInputElement)) {
+      throw new Error("expected Notes to be an <input>");
+    }
+    notes.focus();
+    expect(document.activeElement).toBe(notes);
+
+    await held.acceptNavigate(0);
+
+    expect(focusPage).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(notes);
+  });
 });
 
 const PAGE_A = "https://example.com/a";
@@ -220,29 +285,50 @@ function submitFormValue(value: string): void {
 }
 
 /**
- * Navigations stay in flight until the test rejects one. Main's refusal
- * arrives on this promise, after the bar has already shown the submission.
+ * Navigations stay in flight until the test accepts or refuses one.
+ * Accepting flushes the two microtasks between the control settling and
+ * the bar calling focusPage, which runs only after navigateToUrl resolves.
  */
 function holdNavigations() {
-  const rejectors: Array<(error: Error) => void> = [];
+  const settlers: Array<{
+    readonly resolve: () => void;
+    readonly reject: (error: Error) => void;
+  }> = [];
   const control = vi.fn(
     (action: BrowserViewElectronTabControlAction): Promise<void> => {
       if (action.kind !== "navigate") return Promise.resolve();
-      return new Promise<void>((_resolve, reject) => {
-        rejectors.push(reject);
+      return new Promise<void>((resolve, reject) => {
+        settlers.push({ resolve, reject });
       });
     },
   );
+  const settlerAt = (index: number) => {
+    if (index < 0 || index >= settlers.length) {
+      throw new Error(`expected navigate ${index} to be in flight`);
+    }
+    return settlers[index];
+  };
+  const flushSettled = async (settle: () => void): Promise<void> => {
+    await act(async () => {
+      settle();
+      // The refusal (or the true result) is one microtask; the bar's
+      // focusPage decision is the microtask after that.
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  };
   return {
     control,
-    rejectNavigate: async (index: number): Promise<void> => {
-      if (index < 0 || index >= rejectors.length) {
-        throw new Error(`expected navigate ${index} to be in flight`);
-      }
-      const reject = rejectors[index];
-      await act(async () => {
+    rejectNavigate: (index: number): Promise<void> => {
+      const reject = settlerAt(index).reject;
+      return flushSettled(() => {
         reject(new Error("navigation failed"));
-        await Promise.resolve();
+      });
+    },
+    acceptNavigate: (index: number): Promise<void> => {
+      const resolve = settlerAt(index).resolve;
+      return flushSettled(() => {
+        resolve();
       });
     },
   };
@@ -488,7 +574,7 @@ describe("address field draft", () => {
     );
 
     act(() => {
-      result.current.navigateToUrl(TYPED);
+      void result.current.navigateToUrl(TYPED);
     });
 
     expect(control.mock.calls).toEqual([[{ kind: "navigate", url: TYPED }]]);
@@ -528,7 +614,6 @@ const MALFORMED = "https://[";
 const KEPT = "https://kept.example/notes";
 const OLDER = "https://older.example/x";
 const NEWER = "https://newer.example/y";
-const STAYED = "https://stayed.example/page";
 
 describe("a navigation main refuses", () => {
   afterEach(() => {
@@ -536,37 +621,58 @@ describe("a navigation main refuses", () => {
     useSettingsStore.setState({ browserSearchEngine: "google" });
   });
 
-  it("shows the page address once a malformed address is refused, and leaves the next Escape alone", async () => {
+  it("keeps a refused address as typed text, with the caret in the field, until Escape", async () => {
     const held = holdNavigations();
+    const focusPage = vi.fn();
     const documentKeyDown = vi.fn();
-    render(
+    const { rerender } = render(
       <AddressBarHarness
         liveUrl={PAGE_A}
         control={held.control}
         navigationsEnded={0}
-        focusPage={() => undefined}
+        focusPage={focusPage}
       />,
     );
+    const input = addressField();
+    input.focus();
     submitFormValue(MALFORMED);
 
-    // Refused before a navigation starts, so nothing ever counts an end.
-    // Until the refusal arrives the submission stays, which is the stuck bar.
     expect(addressField().value).toBe(MALFORMED);
     expect(held.control.mock.calls).toEqual([
       [{ kind: "navigate", url: MALFORMED }],
     ]);
 
     await held.rejectNavigate(0);
-    expect(addressField().value).toBe(PAGE_A);
+
+    // Main refused it before loading anything, so it stays as typed and the
+    // caret is not handed to the page.
+    const refused = addressField();
+    expect(refused.value).toBe(MALFORMED);
+    expect(document.activeElement).toBe(refused);
+    expect(focusPage).not.toHaveBeenCalled();
+
+    rerender(
+      <AddressBarHarness
+        liveUrl={PAGE_B}
+        control={held.control}
+        navigationsEnded={0}
+        focusPage={focusPage}
+      />,
+    );
+    const duringChange = addressField();
+    expect(duringChange.value).toBe(MALFORMED);
+    expect(document.activeElement).toBe(duringChange);
 
     document.addEventListener("keydown", documentKeyDown);
     try {
       const field = addressField();
       const escape = createEvent.keyDown(field, { key: "Escape" });
       fireEvent(field, escape);
-      expect(field.value).toBe(PAGE_A);
-      expect(escape.defaultPrevented).toBe(false);
-      expect(documentKeyDown).toHaveBeenCalledOnce();
+      expect(field.value).toBe(PAGE_B);
+      expect(field.selectionStart).toBe(0);
+      expect(field.selectionEnd).toBe(PAGE_B.length);
+      expect(escape.defaultPrevented).toBe(true);
+      expect(documentKeyDown).not.toHaveBeenCalled();
     } finally {
       document.removeEventListener("keydown", documentKeyDown);
     }
@@ -609,61 +715,5 @@ describe("a navigation main refuses", () => {
 
     await held.rejectNavigate(0);
     expect(addressField().value).toBe(NEWER);
-  });
-
-  it("shows the page address when the navigation ends and the navigate is then refused", async () => {
-    const held = holdNavigations();
-    const { rerender } = render(
-      <AddressBarHarness
-        liveUrl={PAGE_A}
-        control={held.control}
-        navigationsEnded={0}
-        focusPage={() => undefined}
-      />,
-    );
-    submitFormValue(STAYED);
-    expect(addressField().value).toBe(STAYED);
-
-    // A 204, a download, or a refused connection: the load's ready is counted,
-    // and main rejects the navigate after that.
-    rerender(
-      <AddressBarHarness
-        liveUrl={PAGE_A}
-        control={held.control}
-        navigationsEnded={1}
-        focusPage={() => undefined}
-      />,
-    );
-    expect(addressField().value).toBe(PAGE_A);
-
-    await held.rejectNavigate(0);
-    expect(addressField().value).toBe(PAGE_A);
-  });
-
-  it("shows the page address when the navigate is refused and the navigation then ends", async () => {
-    const held = holdNavigations();
-    const { rerender } = render(
-      <AddressBarHarness
-        liveUrl={PAGE_A}
-        control={held.control}
-        navigationsEnded={0}
-        focusPage={() => undefined}
-      />,
-    );
-    submitFormValue(STAYED);
-    expect(addressField().value).toBe(STAYED);
-
-    await held.rejectNavigate(0);
-    expect(addressField().value).toBe(PAGE_A);
-
-    rerender(
-      <AddressBarHarness
-        liveUrl={PAGE_A}
-        control={held.control}
-        navigationsEnded={1}
-        focusPage={() => undefined}
-      />,
-    );
-    expect(addressField().value).toBe(PAGE_A);
   });
 });

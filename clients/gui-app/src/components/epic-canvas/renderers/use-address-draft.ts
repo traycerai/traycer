@@ -65,11 +65,11 @@ export interface AddressDraftController {
   /** Holds `url` in the field until the navigation it started ends. */
   readonly onAddressSubmitted: (url: string) => void;
   /**
-   * The navigation to `url` failed where no end may be reported, as when it
-   * was refused before it started: the field lets go of that submission.
-   * Anything the person has typed or submitted since stays.
+   * The tab refused `url` before loading anything (a malformed address, a
+   * scheme it may not open): that submission becomes typed text again, to
+   * be corrected. Anything typed or submitted since stays.
    */
-  readonly onAddressSubmitFailed: (url: string) => void;
+  readonly onAddressRefused: (url: string) => void;
   /** Discards the draft (Escape, Reload); `null` while there is none. */
   readonly onAddressRevert: (() => void) | null;
 }
@@ -128,10 +128,10 @@ export function useAddressDraft(
         submittedAtEndCount: navigationsEnded,
       });
     },
-    onAddressSubmitFailed: (url: string) => {
+    onAddressRefused: (url: string) => {
       setDraft((current) =>
         current?.origin === "submitted" && current.value === url
-          ? null
+          ? { origin: "typed", value: current.value }
           : current,
       );
     },
