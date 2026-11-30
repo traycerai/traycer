@@ -197,10 +197,21 @@ describe("retired terminal-agent command compatibility", () => {
     expect(result).toEqual(QUIET_EXIT);
   });
 
+  it("a leading --version prints the version instead of starting the monitor", async () => {
+    const home = await createHome();
+    const result = await runCli(home, ["--version", "monitor"], {
+      stdin: null,
+      terminate: null,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.stdout.trim()).not.toBe("");
+  });
+
   // A launcher that dies leaves the monitor's stdin open (the test holds it)
   // and nobody to signal it: only the parent check ends it.
   it.runIf(process.platform === "linux")(
-    "monitor exits quietly when the process that started it dies",
+    "monitor exits when the process that started it dies",
     async () => {
       const home = await createHome();
       const launcherScript = [
@@ -218,36 +229,53 @@ describe("retired terminal-agent command compatibility", () => {
         env: cliEnv(home),
         stdio: ["pipe", "pipe", "pipe"],
       });
-      const monitorPid = await new Promise<number>((resolve, reject) => {
-        launcher.stdout.once("data", (chunk: Buffer) =>
-          resolve(Number(chunk.toString("utf8"))),
-        );
-        launcher.once("error", reject);
-      });
       const stop = new AbortController();
-      await sigtermHandled(monitorPid, stop.signal);
-      const launcherClosed = new Promise<void>((resolve) =>
-        launcher.once("close", () => resolve()),
-      );
-      launcher.kill("SIGKILL");
-      await launcherClosed;
+      const deadline = setTimeout(() => stop.abort(), RUN_DEADLINE_MS);
+      let monitorPid: number | null = null;
+      try {
+        monitorPid = await new Promise<number>((resolve, reject) => {
+          launcher.stdout.once("data", (chunk: Buffer) =>
+            resolve(Number(chunk.toString("utf8"))),
+          );
+          launcher.once("error", reject);
+          stop.signal.addEventListener("abort", () =>
+            reject(new Error("the launcher never started the monitor")),
+          );
+        });
+        await sigtermHandled(monitorPid, stop.signal);
+        // `exit`, not `close`: the monitor still holds the launcher's stdio.
+        const launcherExited = new Promise<void>((resolve) =>
+          launcher.once("exit", () => resolve()),
+        );
+        launcher.kill("SIGKILL");
+        await launcherExited;
 
-      // The monitor is no longer a child of the test, so its exit is read
-      // from `/proc`: the entry disappears once it has exited and been reaped.
-      const started = Date.now();
-      for (;;) {
-        const status = await readFile(
-          `/proc/${String(monitorPid)}/status`,
-          "utf8",
-        ).catch(() => null);
-        if (status === null || /^State:\s*Z/m.test(status)) break;
-        if (Date.now() - started > RUN_DEADLINE_MS) {
-          process.kill(monitorPid, "SIGKILL");
-          throw new Error("the monitor outlived its launcher");
+        // The monitor is no longer a child of the test, so its exit is read
+        // from `/proc`: the entry disappears once it has exited and been reaped.
+        for (;;) {
+          const status = await readFile(
+            `/proc/${String(monitorPid)}/status`,
+            "utf8",
+          ).catch(() => null);
+          if (status === null || /^State:\s*Z/m.test(status)) break;
+          if (stop.signal.aborted) {
+            throw new Error("the monitor outlived its launcher");
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
         }
-        await new Promise((resolve) => setTimeout(resolve, 100));
+      } finally {
+        clearTimeout(deadline);
+        stop.abort();
+        launcher.kill("SIGKILL");
+        launcher.stdin.end();
+        if (monitorPid !== null) {
+          try {
+            process.kill(monitorPid, "SIGKILL");
+          } catch {
+            // Already gone, which is the expected outcome.
+          }
+        }
       }
-      launcher.stdin.end();
     },
     RUN_DEADLINE_MS + 5_000,
   );

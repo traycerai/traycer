@@ -26,14 +26,37 @@ const RETIRED_HOOK_COMMANDS: ReadonlySet<string> = new Set([
 
 export type RetiredTerminalAgentCommand = "hook" | "monitor";
 
-/** Which retired command a Node-style argv (offset 2) names, if any. */
+/**
+ * The runner's global boolean flags (`addRunnerFlags`), the only options that
+ * may come before a retired command. Any other leading option, `--version`
+ * and `--help` included, leaves the argv to the ordinary program.
+ */
+const GLOBAL_RUNNER_FLAGS: ReadonlySet<string> = new Set([
+  "--json",
+  "--quiet",
+  "--no-progress",
+  "--no-bootstrap",
+]);
+
+/**
+ * Which retired command a Node-style argv (offset 2) names, if any. Arguments
+ * after the retired command are not read.
+ */
 export function selectsRetiredTerminalAgentCommand(
   argv: readonly string[],
 ): RetiredTerminalAgentCommand | null {
-  const commandPath = argv.slice(2).filter((token) => !token.startsWith("-"));
-  if (commandPath[0] === "monitor") return "monitor";
-  if (commandPath[0] === "agent" && RETIRED_HOOK_COMMANDS.has(commandPath[1]))
-    return "hook";
+  const commandPath: string[] = [];
+  for (const token of argv.slice(2)) {
+    if (GLOBAL_RUNNER_FLAGS.has(token)) continue;
+    if (token.startsWith("-")) return null;
+    commandPath.push(token);
+    if (commandPath[0] === "monitor") return "monitor";
+    if (commandPath.length === 2) {
+      return commandPath[0] === "agent" && RETIRED_HOOK_COMMANDS.has(token)
+        ? "hook"
+        : null;
+    }
+  }
   return null;
 }
 
