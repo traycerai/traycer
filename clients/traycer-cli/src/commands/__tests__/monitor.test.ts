@@ -465,6 +465,40 @@ describe("runMonitor recovery", () => {
     });
   }, 15_000);
 
+  it("keeps the shared stream client's console diagnostics off stdout", async () => {
+    const originalConsole = {
+      log: console.log,
+      info: console.info,
+      debug: console.debug,
+    };
+    const stdoutSpy = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation(() => true);
+    const stderrSpy = vi
+      .spyOn(process.stderr, "write")
+      .mockImplementation(() => true);
+    const result = runMonitor({ agentId: "a1", epicId: "e1" }).catch((e) => e);
+    try {
+      await waitForSessions(1);
+
+      console.debug(
+        "[stream] pong gap of 31872ms was the client's own late ping (host answered in 9ms) - no recovery",
+      );
+
+      const stdout = stdoutSpy.mock.calls.map((call) => String(call[0]));
+      const stderr = stderrSpy.mock.calls.map((call) => String(call[0]));
+      expect(stdout.join("")).not.toContain("late ping");
+      expect(stderr.join("")).toContain("late ping");
+    } finally {
+      console.log = originalConsole.log;
+      console.info = originalConsole.info;
+      console.debug = originalConsole.debug;
+      stdoutSpy.mockRestore();
+      stderrSpy.mockRestore();
+    }
+    void result;
+  });
+
   it("refuses an agent session without a capability before auth or stream creation", async () => {
     agentEnvironment.agentId = "agent-from-fake-environment";
 
