@@ -1,7 +1,22 @@
 import { z } from "zod";
 import { lazySchema } from "../framework/lazy-schema";
+import type { SchemaVersion } from "../framework/versioned-rpc-types";
 import { spendScopeKeySchema } from "./provider-credential-home-schemas";
 import type { SpendScopeKey } from "./provider-credential-home-schemas";
+import type {
+  EnvironmentRecordProvenance,
+  ProviderId,
+  ProviderProfile,
+} from "./provider-schemas";
+
+export function providersListSupportsCloneProvenance(
+  version: SchemaVersion | null,
+): boolean {
+  return (
+    version !== null &&
+    (version.major > 10 || (version.major === 10 && version.minor >= 14))
+  );
+}
 
 /** Compare provider-stated spend scope, never display identity. */
 export function spendScopeKeysEqual(
@@ -40,6 +55,68 @@ export function resolveInheritedProfile(
   return match === undefined
     ? { kind: "not-on-destination" }
     : { kind: "match", profileId: match.profileId };
+}
+
+/** Only the selected managed row from the dialed host can attest its record. */
+function environmentRecordProvenanceOf(
+  profile: ProviderProfile,
+  hostId: string | null,
+  providerId: ProviderId,
+): EnvironmentRecordProvenance | null {
+  const provenance = profile.environmentRecordProvenance;
+  return profile.kind === "managed" &&
+    provenance !== undefined &&
+    provenance.hostId === hostId &&
+    provenance.providerId === providerId &&
+    provenance.profileId === profile.environmentProfileId
+    ? provenance
+    : null;
+}
+
+export function selectedEnvironmentRecordProof(input: {
+  readonly profiles: readonly ProviderProfile[];
+  readonly sourceHostId: string | null;
+  readonly providerId: ProviderId;
+  readonly selectedProfileId: string | null;
+}): EnvironmentRecordProvenance | "invalid" | null {
+  const selected = input.profiles.filter(
+    (profile) =>
+      profile.kind === "managed" &&
+      (profile.profileId === input.selectedProfileId ||
+        profile.aliases?.some((id) => id === input.selectedProfileId)),
+  );
+  if (selected.length === 1) {
+    const proof = environmentRecordProvenanceOf(
+      selected[0],
+      input.sourceHostId,
+      input.providerId,
+    );
+    if (proof !== null) return proof;
+  }
+  return selected.some((row) => row.environmentRecordProvenance !== undefined)
+    ? "invalid"
+    : null;
+}
+
+/** The destination proves the record through its own current provider list. */
+export function resolveInheritedEnvironmentProfile(
+  source: EnvironmentRecordProvenance,
+  targetHostId: string | null,
+  targetProfiles: readonly ProviderProfile[],
+): ProviderProfile | null {
+  const matches = targetProfiles.filter((profile) => {
+    const target = environmentRecordProvenanceOf(
+      profile,
+      targetHostId,
+      source.providerId,
+    );
+    return (
+      target !== null &&
+      target.environmentId === source.environmentId &&
+      target.profileId === source.profileId
+    );
+  });
+  return matches.length === 1 ? matches[0] : null;
 }
 
 /** A known selection carries its key; an unresolved cross-host source is explicit. */

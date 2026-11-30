@@ -59,7 +59,7 @@ import {
 import {
   providersListRequestSchema,
   providersListRequestSchemaBeforeV70,
-  providersListResponseSchema,
+  providersListResponseSchemaV1013Preimage,
   providersListResponseSchemaV100Preimage,
   providersListResponseSchemaV101Preimage,
   providersListResponseSchemaV102Preimage,
@@ -255,7 +255,7 @@ const FIXTURES = {
   "providers.list@10.12": dump(providersListResponseSchemaV1012Preimage),
   // The head line. It dumps LIVE, so the next attempt to grow the provider
   // state goes red on this line.
-  "providers.list@10.13": dump(providersListResponseSchema),
+  "providers.list@10.13": dump(providersListResponseSchemaV1013Preimage),
   "providers.usePackVersion@1.0": dump(providersUsePackVersionResponseSchemaV10),
   "providers.usePackVersion@1.1": dump(providersUsePackVersionResponseSchema),
   // The REQUEST lines carry their own freeze history (`native` grew the

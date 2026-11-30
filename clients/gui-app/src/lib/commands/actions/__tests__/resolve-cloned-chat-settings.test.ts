@@ -103,6 +103,27 @@ function profile(
   };
 }
 
+function provenProfile(
+  hostId: string,
+  profileId: string,
+  registrationGen: number | null,
+  overrides: Partial<ProviderProfile> | undefined,
+): ProviderProfile {
+  return {
+    ...profile(profileId, "managed", "Work", null),
+    environmentProfileId: "canonical-profile",
+    environmentRecordProvenance: {
+      hostId,
+      environmentId: "environment-shared",
+      providerId: "claude-code",
+      profileId: "canonical-profile",
+      joiningFence: 9,
+      registrationGen,
+    },
+    ...overrides,
+  };
+}
+
 function claudeState(profiles: ProviderProfile[]): ProviderCliState {
   return {
     providerId: "claude-code",
@@ -153,6 +174,12 @@ function targetHostKnowsAutoMode(): void {
   });
 }
 
+function currentProviderListPeer(hostId: string): void {
+  recordNegotiatedHostManifest(hostId, {
+    "providers.list": { major: 10, minor: 14 },
+  });
+}
+
 function harnessOption(overrides: Partial<GuiHarnessOption>): GuiHarnessOption {
   return guiHarnessOptionSchema.parse({
     id: "claude",
@@ -178,18 +205,36 @@ function buildClient(
   return buildClientWithProviderState(
     profiles === null ? null : claudeState(profiles),
     harnesses,
+    undefined,
   );
+}
+
+function buildCloneClient(
+  profiles: ProviderProfile[],
+  hostId: string,
+  gatewayCustody: boolean,
+): HostClient<HostRpcRegistry> {
+  return buildClientWithProviderState(claudeState(profiles), [], {
+    hostId,
+    gatewayCustody,
+  });
 }
 
 function buildClientWithProviderState(
   providerState: ProviderCliState | null,
   harnesses: ReadonlyArray<GuiHarnessOption> | null,
+  binding:
+    | { readonly hostId: string; readonly gatewayCustody: boolean }
+    | undefined,
 ): HostClient<HostRpcRegistry> {
+  const hostId = binding?.hostId ?? mockLocalHostEntry.hostId;
+  const gatewayCustody = binding?.gatewayCustody === true;
+  const hostEntry = { ...mockLocalHostEntry, hostId };
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: { invalidateHostScope: () => {} },
-    findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+    findHostById: (requestedHostId) =>
+      requestedHostId === hostId ? hostEntry : null,
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "req-1",
@@ -200,6 +245,9 @@ function buildClientWithProviderState(
               "providers.list": () => ({
                 providers: [providerState],
                 native: null,
+                ...(gatewayCustody
+                  ? { credentialsManagedInAccount: true }
+                  : {}),
               }),
             }),
         ...(harnesses === null
@@ -215,7 +263,7 @@ function buildClientWithProviderState(
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
-  return spine.createRequester(mockLocalHostEntry);
+  return spine.createRequester(hostEntry);
 }
 
 describe("resolveClonedChatSettings", () => {
@@ -259,6 +307,7 @@ describe("resolveClonedChatSettings", () => {
         providerId: "opencode",
       },
       [],
+      undefined,
     );
     const result = await resolveClonedChatSettings({
       sourceSettings,
@@ -323,6 +372,147 @@ describe("resolveClonedChatSettings", () => {
       fallenBackToAmbient: false,
     });
   });
+
+  it.each([
+    {
+      direction: "computer to sandbox",
+      sourceCustody: false,
+      targetCustody: true,
+    },
+    {
+      direction: "sandbox to computer",
+      sourceCustody: true,
+      targetCustody: false,
+    },
+    {
+      direction: "sandbox to sandbox",
+      sourceCustody: true,
+      targetCustody: true,
+    },
+  ])(
+    "inherits the exact environment record for current peers: $direction",
+    async ({ sourceCustody, targetCustody }) => {
+      const sourceHostId = "00000000-0000-4000-8000-000000000101";
+      const targetHostId = "00000000-0000-4000-8000-000000000102";
+      currentProviderListPeer(sourceHostId);
+      currentProviderListPeer(targetHostId);
+      const sourceSettings = { ...BASE_SETTINGS, profileId: "source-profile" };
+      const result = await resolveClonedChatSettings({
+        sourceSettings,
+        sourceClient: buildCloneClient(
+          [
+            provenProfile(
+              sourceHostId,
+              "source-profile",
+              sourceCustody ? 2 : null,
+              undefined,
+            ),
+          ],
+          sourceHostId,
+          sourceCustody,
+        ),
+        targetClient: buildCloneClient(
+          [
+            provenProfile(
+              targetHostId,
+              "target-profile",
+              targetCustody ? 2 : null,
+              undefined,
+            ),
+          ],
+          targetHostId,
+          targetCustody,
+        ),
+        explicitTargetProfileId: null,
+      });
+
+      expect(result).toEqual({
+        status: "ready",
+        settings: {
+          ...sourceSettings,
+          profileId: targetCustody ? "canonical-profile" : "target-profile",
+          profileBinding: undefined,
+        },
+        fallenBackToAmbient: false,
+      });
+    },
+  );
+
+  it.each([
+    {
+      reason: "a stale source profile proof",
+      sourceProfile: (hostId: string) =>
+        provenProfile(hostId, "source-profile", 2, {
+          environmentProfileId: "replaced-profile",
+        }),
+      destinationProfiles: (hostId: string) => [
+        provenProfile(hostId, "target-profile", 2, undefined),
+      ],
+      expectedReason: "source-unidentified",
+    },
+    {
+      reason: "a proof naming the wrong source host",
+      sourceProfile: () =>
+        provenProfile(
+          "00000000-0000-4000-8000-000000000199",
+          "source-profile",
+          2,
+          undefined,
+        ),
+      destinationProfiles: (hostId: string) => [
+        provenProfile(hostId, "target-profile", 2, undefined),
+      ],
+      expectedReason: "source-unidentified",
+    },
+    {
+      reason: "an absent destination record",
+      sourceProfile: (hostId: string) =>
+        provenProfile(hostId, "source-profile", 2, undefined),
+      destinationProfiles: () => [],
+      expectedReason: "not-on-destination",
+    },
+    {
+      reason: "a signed-out destination record",
+      sourceProfile: (hostId: string) =>
+        provenProfile(hostId, "source-profile", 2, undefined),
+      destinationProfiles: (hostId: string) => [
+        provenProfile(hostId, "target-profile", 2, {
+          personNotice: "needs-sign-in",
+        }),
+      ],
+      expectedReason: "matching-profile-disabled",
+    },
+  ])(
+    "requires profile selection for $reason",
+    async ({ sourceProfile, destinationProfiles, expectedReason }) => {
+      const sourceHostId = "00000000-0000-4000-8000-000000000111";
+      const targetHostId = "00000000-0000-4000-8000-000000000112";
+      currentProviderListPeer(sourceHostId);
+      currentProviderListPeer(targetHostId);
+      const targetProfiles = destinationProfiles(targetHostId);
+      const result = await resolveClonedChatSettings({
+        sourceSettings: { ...BASE_SETTINGS, profileId: "source-profile" },
+        sourceClient: buildCloneClient(
+          [sourceProfile(sourceHostId)],
+          sourceHostId,
+          true,
+        ),
+        targetClient: buildCloneClient(targetProfiles, targetHostId, true),
+        explicitTargetProfileId: null,
+      });
+
+      expect(result).toEqual({
+        status: "profile-selection-required",
+        providerId: "claude-code",
+        reason: expectedReason,
+        matchedProfileId:
+          expectedReason === "matching-profile-disabled"
+            ? (targetProfiles[0]?.profileId ?? null)
+            : null,
+        targetProfiles,
+      });
+    },
+  );
 
   it("keeps a named clone on Terminal when its exact key matches the enabled destination Terminal account", async () => {
     const sourceSettings = { ...BASE_SETTINGS, profileId: "source-work-uuid" };

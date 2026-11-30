@@ -3,6 +3,7 @@ import { downgradeResponseAcrossMajors } from "@traycer/protocol/framework/index
 import { decodeResponsePayload } from "@traycer/protocol/host-transport/remote/rpc-codec";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
+  environmentRecordProvenanceSchema,
   providerMutationCliStateSchemaV21,
   providersListResponseSchema,
 } from "@traycer/protocol/host/provider-schemas";
@@ -12,10 +13,20 @@ const PROVIDERS_LIST = hostRpcRegistry["providers.list"];
 const PROVIDERS_LIST_MAJOR_10 = PROVIDERS_LIST[10];
 const PROVIDERS_LIST_V12 = PROVIDERS_LIST_MAJOR_10.versions[12].contract;
 const PROVIDERS_LIST_V13 = PROVIDERS_LIST_MAJOR_10.versions[13].contract;
+const PROVIDERS_LIST_V14 = PROVIDERS_LIST_MAJOR_10.versions[14].contract;
 const V12 = { major: 10, minor: 12 } as const;
 const V13 = { major: 10, minor: 13 } as const;
+const V14 = { major: 10, minor: 14 } as const;
 const MUTATION_V21 = { major: 2, minor: 1 } as const;
 const ENVIRONMENT_ID = "environment-synthetic";
+const PROVENANCE = {
+  hostId: "00000000-0000-4000-8000-000000000014",
+  environmentId: "environment-synthetic",
+  providerId: "claude-code",
+  profileId: "profile-synthetic",
+  joiningFence: 7,
+  registrationGen: 3,
+} as const;
 
 function keysAtAnyDepth(value: unknown): string[] {
   if (Array.isArray(value)) return value.flatMap(keysAtAnyDepth);
@@ -164,4 +175,96 @@ describe("providers.list@10.13 key-record environment", () => {
       expectRecordEnvironmentIdAbsent(received);
     },
   );
+});
+
+describe("providers.list@10.14 environment record provenance", () => {
+  function responseWithProvenance() {
+    const fixture =
+      hostV115MutationV20Fixtures.minimalStatesByProviderId.cursor;
+    return providersListResponseSchema.parse({
+      providers: [
+        {
+          ...fixture,
+          profiles: [
+            {
+              profileId: PROVENANCE.profileId,
+              enabled: true,
+              kind: "managed",
+              authType: "oauth",
+              label: "Synthetic profile",
+              auth: {
+                status: "authenticated",
+                badgeText: null,
+                label: null,
+                detail: null,
+              },
+              identity: null,
+              usageUpdatedAt: null,
+              rateLimitStatus: "unknown",
+              rateLimitLimitedScopes: null,
+              duplicateOfProfileId: null,
+              accentColor: null,
+              ambientDriftNotice: null,
+              environmentProfileId: PROVENANCE.profileId,
+              environmentRecordProvenance: PROVENANCE,
+            },
+          ],
+        },
+      ],
+      native: null,
+      offersSignIns: true,
+    });
+  }
+
+  it("roundtrips the strict named proof through the current codec", () => {
+    expect(() =>
+      environmentRecordProvenanceSchema.parse({
+        ...PROVENANCE,
+        unrecognized: "must be rejected",
+      }),
+    ).toThrow();
+    const live = responseWithProvenance();
+    const wire = PROVIDERS_LIST_V14.responseSchema.parse(live);
+    const decoded = decodeResponsePayload<unknown>(
+      PROVIDERS_LIST,
+      V14,
+      V14,
+      wire,
+      "request-provider-list",
+      "providers.list",
+    );
+    const received = PROVIDERS_LIST_V14.responseSchema.parse(decoded);
+
+    expect(
+      received.providers[0]?.profiles[0]?.environmentRecordProvenance,
+    ).toEqual(PROVENANCE);
+  });
+
+  it("strips the proof for a 10.13 peer", () => {
+    const received = PROVIDERS_LIST_V13.responseSchema.parse(
+      responseWithProvenance(),
+    );
+    expect(received.providers[0]?.profiles[0]).not.toHaveProperty(
+      "environmentRecordProvenance",
+    );
+  });
+
+  it("upgrades a 10.13 answer without inventing a proof", () => {
+    const v13Wire = PROVIDERS_LIST_V13.responseSchema.parse(
+      latestListResponse(ENVIRONMENT_ID),
+    );
+    const decoded = decodeResponsePayload<unknown>(
+      PROVIDERS_LIST,
+      V14,
+      V13,
+      v13Wire,
+      "request-provider-list",
+      "providers.list",
+    );
+    const received = PROVIDERS_LIST_V14.responseSchema.parse(decoded);
+
+    expect(
+      received.providers[0]?.profiles[0]?.environmentRecordProvenance,
+    ).toBeUndefined();
+  });
 });

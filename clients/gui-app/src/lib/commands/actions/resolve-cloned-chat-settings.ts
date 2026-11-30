@@ -1,7 +1,10 @@
 import {
   providerSupportsManagedProfiles,
+  providersListSupportsCloneProvenance,
   profileBindingsEqual,
   type ProfileBinding,
+  resolveInheritedEnvironmentProfile,
+  selectedEnvironmentRecordProof,
   resolveInheritedProfile,
 } from "@traycer/protocol/host/provider-profile-inheritance";
 import type { SpendScopeKey } from "@traycer/protocol/host/provider-credential-home-schemas";
@@ -127,40 +130,154 @@ export async function resolveClonedChatSettings(input: {
     };
   }
 
-  const targetProfiles = await readProviderProfiles(
+  const targetCatalog = await readProviderProfiles(
     input.targetClient,
     providerId,
   );
-  if (targetProfiles === null) {
+  if (targetCatalog === null) {
     return { status: "catalog-unavailable", providerId };
   }
-  let sourceKey =
-    sourceSettings.profileBinding?.kind === "key"
-      ? sourceSettings.profileBinding.key
-      : null;
+  const targetHostId = input.targetClient.getActiveHostId();
+  const targetSupportsRecordProof = supportsRecordProof(targetHostId);
+  const sourceCatalog = await readCloneSourceCatalog({
+    sourceClient: input.sourceClient,
+    sourceBinding: sourceSettings.profileBinding,
+    providerId,
+    explicitTarget: input.explicitTargetProfileId !== null,
+    targetSupportsRecordProof,
+    gatewayTarget: targetCatalog.gatewayCustody,
+  });
   if (
-    providerSupportsManagedProfiles(providerId) &&
-    sourceSettings.profileBinding === undefined &&
-    input.explicitTargetProfileId === null &&
+    targetSupportsRecordProof &&
+    sourceCatalog !== null &&
     input.sourceClient !== null
   ) {
-    const sourceProfiles = await readProviderProfiles(
-      input.sourceClient,
+    const recordMatch = await resolveEnvironmentProfileForClone({
+      sourceCatalog,
+      sourceHostId: input.sourceClient.getActiveHostId(),
+      sourceSettings,
       providerId,
-    );
-    const identity = sourceProfiles?.find(
-      (profile) => normalizedProfileId(profile) === sourceSettings.profileId,
-    )?.credentialIdentity;
-    if (identity?.kind === "spend-scoped") sourceKey = identity.spendScopeKey;
+      targetCatalog,
+      targetClient: input.targetClient,
+      targetHostId,
+    });
+    if (recordMatch !== null) return recordMatch;
   }
-
   return resolveTargetProfile({
     sourceSettings,
     providerId,
-    targetProfiles,
-    sourceKey,
+    targetProfiles: targetCatalog.profiles,
+    sourceKey: cloneSourceSpendScopeKey(sourceSettings, sourceCatalog),
     explicitTargetProfileId: input.explicitTargetProfileId,
   });
+}
+
+function cloneSourceSpendScopeKey(
+  settings: ChatRunSettings,
+  catalog: CloneProfileCatalog | null,
+): SpendScopeKey | null {
+  if (settings.profileBinding !== undefined) {
+    return settings.profileBinding.kind === "key"
+      ? settings.profileBinding.key
+      : null;
+  }
+  const identity = catalog?.profiles.find(
+    (profile) => normalizedProfileId(profile) === settings.profileId,
+  )?.credentialIdentity;
+  return identity?.kind === "spend-scoped" ? identity.spendScopeKey : null;
+}
+
+async function readCloneSourceCatalog(input: {
+  readonly sourceClient: HostClient<HostRpcRegistry> | null;
+  readonly sourceBinding: ProfileBinding | undefined;
+  readonly providerId: ProviderId;
+  readonly explicitTarget: boolean;
+  readonly targetSupportsRecordProof: boolean;
+  readonly gatewayTarget: boolean;
+}): Promise<CloneProfileCatalog | null> {
+  if (
+    input.sourceClient === null ||
+    input.explicitTarget ||
+    !providerSupportsManagedProfiles(input.providerId)
+  )
+    return null;
+  if (
+    input.sourceBinding !== undefined &&
+    !(
+      input.targetSupportsRecordProof &&
+      (input.gatewayTarget ||
+        supportsRecordProof(input.sourceClient.getActiveHostId()))
+    )
+  )
+    return null;
+  return readProviderProfiles(input.sourceClient, input.providerId);
+}
+
+async function resolveEnvironmentProfileForClone(input: {
+  readonly sourceCatalog: CloneProfileCatalog;
+  readonly sourceHostId: string | null;
+  readonly sourceSettings: ChatRunSettings;
+  readonly providerId: ProviderId;
+  readonly targetCatalog: CloneProfileCatalog;
+  readonly targetClient: HostClient<HostRpcRegistry>;
+  readonly targetHostId: string | null;
+}): Promise<ClonedChatSettingsResolution | null> {
+  if (
+    !input.sourceCatalog.gatewayCustody &&
+    !input.targetCatalog.gatewayCustody
+  )
+    return null;
+  const proof = selectedEnvironmentRecordProof({
+    profiles: input.sourceCatalog.profiles,
+    sourceHostId: input.sourceHostId,
+    providerId: input.providerId,
+    selectedProfileId: input.sourceSettings.profileId,
+  });
+  if (proof === null) return null;
+  if (proof === "invalid") {
+    return profileSelectionRequired({
+      providerId: input.providerId,
+      reason: "source-unidentified",
+      matchedProfileId: null,
+      targetProfiles: input.targetCatalog.profiles,
+    });
+  }
+  // The source read can wake a sandbox. Resolve against a fresh target list
+  // after that await instead of reusing the earlier selection catalog.
+  const currentTarget = await readProviderProfiles(
+    input.targetClient,
+    input.providerId,
+  );
+  if (currentTarget === null) {
+    return { status: "catalog-unavailable", providerId: input.providerId };
+  }
+  const target = resolveInheritedEnvironmentProfile(
+    proof,
+    input.targetHostId,
+    currentTarget.profiles,
+  );
+  if (
+    target === null ||
+    !target.enabled ||
+    target.personNotice === "needs-sign-in"
+  ) {
+    return profileSelectionRequired({
+      providerId: input.providerId,
+      reason:
+        target === null ? "not-on-destination" : "matching-profile-disabled",
+      matchedProfileId: target?.profileId ?? null,
+      targetProfiles: currentTarget.profiles,
+    });
+  }
+  return {
+    status: "ready",
+    settings: settingsForProfile(
+      input.sourceSettings,
+      currentTarget.gatewayCustody ? proof.profileId : target.profileId,
+      undefined,
+    ),
+    fallenBackToAmbient: false,
+  };
 }
 
 /**
@@ -290,15 +407,32 @@ function demotionChain(value: PermissionMode): ReadonlyArray<PermissionMode> {
   }
 }
 
+interface CloneProfileCatalog {
+  readonly profiles: readonly ProviderProfile[];
+  readonly gatewayCustody: boolean;
+}
+
 async function readProviderProfiles(
   client: HostClient<HostRpcRegistry>,
   providerId: ProviderId,
-): Promise<ReadonlyArray<ProviderProfile> | null> {
+): Promise<CloneProfileCatalog | null> {
   return client.request("providers.list", { native: null }).then(
-    (response) =>
-      response.providers.find((provider) => provider.providerId === providerId)
-        ?.profiles ?? [],
+    (response) => ({
+      profiles:
+        response.providers.find(
+          (provider) => provider.providerId === providerId,
+        )?.profiles ?? [],
+      gatewayCustody: response.credentialsManagedInAccount === true,
+    }),
     () => null,
+  );
+}
+
+function supportsRecordProof(hostId: string | null): boolean {
+  return providersListSupportsCloneProvenance(
+    hostId === null
+      ? null
+      : getNegotiatedHostMethodVersion(hostId, "providers.list"),
   );
 }
 
