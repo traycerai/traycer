@@ -147,11 +147,13 @@ export interface EpicRuntimeBodyReturnTarget {
     docKey: string,
     update: Uint8Array,
     docGuid: string | null,
+    attachment: string | undefined,
   ): void;
   applyAwareness(
     docKey: string,
     frame: Uint8Array,
     docGuid: string | null,
+    attachment: string | undefined,
   ): void;
 }
 
@@ -528,10 +530,20 @@ export function spawnEpicRuntimeWorker<TProjection>(
       case "body/doc-in":
         // The return leg. Main stamps these with its own private origin on
         // apply, which is what stops its observer sending them straight back.
-        options.body.applyDocUpdate(event.docKey, event.update, event.docGuid);
+        options.body.applyDocUpdate(
+          event.docKey,
+          event.update,
+          event.docGuid,
+          event.attachment,
+        );
         return;
       case "body/awareness-in":
-        options.body.applyAwareness(event.docKey, event.frame, event.docGuid);
+        options.body.applyAwareness(
+          event.docKey,
+          event.frame,
+          event.docGuid,
+          event.attachment,
+        );
         return;
       case "accounting/books":
       case "accounting/settle":

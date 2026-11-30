@@ -1268,7 +1268,11 @@ export type BodyTarget = Readonly<{
   hold: HoldId;
 }>;
 
-export type OwedSource = ArtifactBodyReplaySource & Readonly<{ cutId: CutId }>;
+export type OwedSource = ArtifactBodyReplaySource &
+  Readonly<{
+    cutId: CutId;
+    sourceAttachment?: AttachmentId;
+  }>;
 
 export type CutUse = Readonly<{
   cutId: CutId;
@@ -1280,8 +1284,14 @@ export type ReplayCompletion = Readonly<{
   target: BodyTarget;
   sources: readonly CutUse[];
   rendererSequences: readonly number[];
+  rendererUpdates?: readonly Readonly<{
+    cutId: CutId;
+    sequences: readonly number[];
+    update: Uint8Array;
+    basisUpdate?: Uint8Array;
+  }>[];
   placement:
-    | Readonly<{ kind: "write" }>
+    | Readonly<{ kind: "write"; carriedUpdate?: Uint8Array | null }>
     | Readonly<{ kind: "equal"; comparedViewSnapshot: Uint8Array }>;
 }>;
 
@@ -1293,6 +1303,7 @@ export type Admission =
 export interface ArtifactBodyCarryManifest {
   readonly bodies: readonly {
     readonly artifactId: string;
+    readonly cutId?: CutId;
     readonly source: ArtifactBodyReplaySource;
   }[];
   readonly complete: boolean;
@@ -2005,7 +2016,14 @@ export const CALL_RESPONSE_PARSERS: {
         const source = readBodyReplaySource(item);
         if (source === null) return null;
         seen.add(item.cutId);
-        owedSources.push({ ...source, cutId: item.cutId });
+        const { sourceAttachment } = item;
+        if (sourceAttachment !== undefined && !isBodyIdentity(sourceAttachment))
+          return null;
+        owedSources.push({
+          ...source,
+          cutId: item.cutId,
+          ...(sourceAttachment === undefined ? {} : { sourceAttachment }),
+        });
       }
     }
     const materialized: RuntimeWorkerCallResponse<"body/materialize"> = {
@@ -2072,7 +2090,12 @@ export const CALL_RESPONSE_PARSERS: {
       if (!isRecord(body) || typeof body.artifactId !== "string") return null;
       const source = readBodyReplaySource(body.source);
       if (source === null) return null;
-      bodies.push({ artifactId: body.artifactId, source });
+      if (body.cutId !== undefined && !isBodyIdentity(body.cutId)) return null;
+      bodies.push({
+        artifactId: body.artifactId,
+        source,
+        ...(body.cutId === undefined ? {} : { cutId: body.cutId }),
+      });
     }
     return { bodies, complete: value.complete };
   },
@@ -2245,12 +2268,51 @@ function hasValidReplayCompletion(
   ) {
     return false;
   }
-  if (placement.kind === "write") return updateLength > 0;
+  if (!hasValidRendererUpdates(value.rendererUpdates, seen, rendererSequences))
+    return false;
+  if (placement.kind === "write") {
+    const { carriedUpdate } = placement;
+    return (
+      updateLength > 0 &&
+      (carriedUpdate === undefined ||
+        carriedUpdate === null ||
+        (isUint8Array(carriedUpdate) && carriedUpdate.byteLength > 0))
+    );
+  }
   return (
     placement.kind === "equal" &&
     updateLength === 0 &&
     isUint8Array(placement.comparedViewSnapshot)
   );
+}
+
+function hasValidRendererUpdates(
+  value: unknown,
+  cutIds: ReadonlySet<CutId>,
+  rendererSequences: readonly number[],
+): boolean {
+  if (value === undefined) return true;
+  if (!Array.isArray(value)) return false;
+  const remainingCuts = new Set(cutIds);
+  const remainingSequences = new Set(rendererSequences);
+  for (const tail of value) {
+    if (
+      !isRecord(tail) ||
+      !isBodyIdentity(tail.cutId) ||
+      !remainingCuts.delete(tail.cutId) ||
+      !Array.isArray(tail.sequences) ||
+      tail.sequences.length === 0 ||
+      !isUint8Array(tail.update) ||
+      tail.update.byteLength === 0 ||
+      (tail.basisUpdate !== undefined && !isUint8Array(tail.basisUpdate))
+    ) {
+      return false;
+    }
+    for (const seq of tail.sequences) {
+      if (!isBodySequence(seq) || !remainingSequences.delete(seq)) return false;
+    }
+  }
+  return true;
 }
 
 function readBodySendOutcome(value: unknown): SendOutcome | null {
