@@ -24,7 +24,11 @@ $common = @('--root', $root, '--task', $task, '--mode', $Mode, '--cli', $cli)
 $caseFailure = $null
 try {
     if ($Mode -eq 'Boot') {
-        Invoke-ProofProcess -File $proof -Arguments ($common + @('--case', 'prepare')) -Case 'prepare boot' -TimeoutMilliseconds $proofBootPrepareTimeoutMilliseconds
+        $prepareArguments = $common + @('--case', 'prepare')
+        if ($Case -in @('instance-guid', 'ordinary-running')) {
+            $prepareArguments += @('--hold-first-supervisor-exit', 'true')
+        }
+        Invoke-ProofProcess -File $proof -Arguments $prepareArguments -Case 'prepare boot' -TimeoutMilliseconds $proofBootPrepareTimeoutMilliseconds
         & (Join-Path $kitPath 'Set-ProofTask.ps1') -Action register -Root $root
     }
     $arguments = $common + @('--case', $Case)
