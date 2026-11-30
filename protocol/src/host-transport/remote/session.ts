@@ -2788,7 +2788,13 @@ export class RemoteSession<
     // prevent. A host that really is down still produces its refusal at the
     // `handleConnectionLost` funnel, which observes the host's own plane.
     this.reportEvidenceOutcome(this.dialAttemptId(generation), "indeterminate");
-    this.markStreamsReconnecting(provision.retryCause ?? null);
+    // A claim's mint leaves the streams as they are: the session is still
+    // held, and the claim that follows either continues them or rebuilds,
+    // which turns them itself. Turning them here would tell each consumer to
+    // reset for a snapshot that a resume never sends.
+    if (this.connection?.relinking !== true) {
+      this.markStreamsReconnecting(provision.retryCause ?? null);
+    }
     const retryInMs = this.scheduleReconnectForFailedGeneration(
       generation,
       "backoff",
@@ -5517,18 +5523,25 @@ export class RemoteSession<
     }
   }
 
+  /**
+   * Past the host-leg hold the way back is a rebuild, as {@link onHostAttached}
+   * takes: past it the streams are told to reset ({@link armHoldTimer},
+   * {@link cancelResumeExchange}), and a claim that found the session would
+   * continue subscriptions whose consumers are waiting on a snapshot.
+   */
   private canRelink(connection: ActiveConnection): boolean {
     return (
       this.phase === "ready" &&
       connection.resumeNegotiated &&
-      connection.relayClaim !== null
+      connection.relayClaim !== null &&
+      !this.holdHasPassed(connection)
     );
   }
 
   /**
    * Keeps the session and leaves the leg: the mask starts or continues, and
-   * the next dial claims the session back. No hold applies, because only the
-   * claim can tell whether the session is still there. Nothing is retracted
+   * the next dial claims the session back. No hold starts here, because only
+   * the claim can tell whether the session is still there. Nothing is retracted
    * here: inside the mask the session has not gone down, and past it the down
    * edge has already run.
    */

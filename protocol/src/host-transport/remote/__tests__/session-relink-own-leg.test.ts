@@ -72,6 +72,7 @@ import type {
   RemoteSessionAuth,
   RemoteSessionAuthRecoveryOutcome,
 } from "../auth";
+import type { FatalErrorDetails } from "../../../framework/ws-protocol";
 import {
   ATTACH_ACK_TIMEOUT_MS,
   CLIENT_REAUTH_INTERVAL_MS,
@@ -720,6 +721,7 @@ interface Fixture {
   readonly ticks: number[];
   /** Every status transition the subscription saw once the session was ready. */
   readonly statuses: StatusEvent[];
+  readonly retryCauses: (FatalErrorDetails | null)[];
   readonly readinessLost: Mock<() => void>;
   readonly recovered: Mock<() => void>;
   readonly setOpenBearer: (bearer: string) => void;
@@ -800,14 +802,16 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
   opened.push(session);
   const ticks: number[] = [];
   const statuses: StatusEvent[] = [];
+  const retryCauses: (FatalErrorDetails | null)[] = [];
   const stream = session.subscribe(STREAM_METHOD, { cursor: null });
   stream.onServerFrame((envelope) => {
     ticks.push(typeof envelope.n === "number" ? envelope.n : -1);
   });
   await until(() => session.isReady());
   await until(() => ticks.length === 1);
-  stream.onStatusChange((status, _reason, _retryCause, continuity) => {
+  stream.onStatusChange((status, _reason, retryCause, continuity) => {
     statuses.push({ status, continuity });
+    retryCauses.push(retryCause);
   });
   const readinessLost = vi.fn<() => void>();
   const recovered = vi.fn<() => void>();
@@ -821,6 +825,7 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
     stream,
     ticks,
     statuses,
+    retryCauses,
     readinessLost,
     recovered,
     setOpenBearer: (bearer) => {
@@ -1124,7 +1129,98 @@ describe("RemoteSession relink on an own-leg loss", () => {
     });
   });
 
+  it("publishes a fresh dial's unavailable grant retry cause to streams", async () => {
+    // No key, so the loss rebuilds: the next mint is a fresh dial's, not a claim's.
+    const fixture = await readyFixture({ ...LIVE, issueKeys: false });
+    const { grants, session } = fixture;
+    const retryCause: FatalErrorDetails = {
+      code: "TEAM_MEMBERSHIP_UNAVAILABLE",
+      reason: "Team membership could not be checked",
+      retryable: true,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    };
+    grants.mockImplementationOnce(() =>
+      Promise.resolve({
+        kind: "unavailable",
+        detail: "team membership lookup temporarily unavailable",
+        context: "",
+        retryCause,
+      }),
+    );
+
+    session.forceReconnect("fresh-dial-retry-cause");
+    await step(0);
+
+    expect(grants).toHaveBeenCalledTimes(2);
+    expect(fixture.statuses).toEqual([REBUILDING, REBUILDING]);
+    expect(fixture.retryCauses).toEqual([null, retryCause]);
+  });
+
   describe("the claim is answered with the same session id", () => {
+    it("keeps streams held when a claim grant is unavailable inside the resume mask", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, grants } = fixture;
+      const held = relay.host();
+      const retryGrant = deferred<AttachGrantProvision>();
+      grants.mockImplementationOnce(() =>
+        Promise.resolve({
+          kind: "unavailable",
+          detail: "authn temporarily unavailable",
+          context: "",
+        }),
+      );
+      grants.mockImplementationOnce(() => retryGrant.promise);
+
+      relay.dropLeg(1006, "net");
+      await advanceUntil(() => grants.mock.calls.length >= 3, 5_000);
+      await step(RESUME_MASK_MS);
+      expect(fixture.statuses.at(-1)).toEqual(HELD);
+      retryGrant.resolve(OK_GRANT);
+      await untilResumed(fixture, 1);
+
+      expect(relay.legs[1]?.claim).toBe(claimOf(held));
+      expect(relay.handshakes).toBe(1);
+      expect(fixture.statuses).toEqual([HELD, CONTINUED]);
+      expect(fixture.ticks).toEqual([0]);
+      expect(fixture.session.isReady()).toBe(true);
+    });
+
+    it("keeps streams held when a claim grant with a retry cause fails after the resume mask", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, grants } = fixture;
+      const held = relay.host();
+      const pendingGrant = deferred<AttachGrantProvision>();
+      const retryCause: FatalErrorDetails = {
+        code: "TEAM_MEMBERSHIP_UNAVAILABLE",
+        reason: "Team membership could not be checked",
+        retryable: true,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      };
+      grants.mockImplementationOnce(() => pendingGrant.promise);
+
+      relay.dropLeg(1006, "net");
+      await step(0);
+      expect(grants).toHaveBeenCalledTimes(2);
+      await step(RESUME_MASK_MS);
+      expect(fixture.statuses).toEqual([HELD]);
+
+      pendingGrant.resolve({
+        kind: "unavailable",
+        detail: "team membership lookup temporarily unavailable",
+        context: "",
+        retryCause,
+      });
+      await untilResumed(fixture, 1);
+
+      expect(relay.legs[1]?.claim).toBe(claimOf(held));
+      expect(relay.handshakes).toBe(1);
+      expect(fixture.statuses).toEqual([HELD, CONTINUED]);
+      expect(fixture.ticks).toEqual([0]);
+      expect(fixture.session.isReady()).toBe(true);
+    });
+
     it("resolves an in-flight unary and keeps a held-open stream's frame order, numbering attempts per session across legs", async () => {
       const fixture = await readyFixture(LIVE);
       const { relay, session } = fixture;
@@ -1647,26 +1743,26 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(fixture.statuses).toEqual([HELD, REBUILDING, OPENED]);
     });
 
-    it("claims an own-leg loss that comes after the host-leg hold has passed", async () => {
+    it("rebuilds after an own-leg loss once the host-leg hold has passed", async () => {
       const fixture = await readyFixture(LIVE);
       const { relay } = fixture;
-      const held = relay.host();
 
       relay.hostDetach();
       await step(RESUME_HOLD_MS + 1_000);
       expect(fixture.statuses).toEqual([HELD, REBUILDING]);
       // The host is back on the relay without this client hearing of it, then
-      // its own leg drops: a claim, whatever the hold says.
+      // its own leg drops after the hold has already forced a rebuild.
       relay.host().hostAway = false;
       relay.dropLeg(1006, "net");
       await advanceUntil(() => relay.legs.length === 2, 30_000);
-      await untilResumed(fixture, 1);
 
-      expect(relay.legs[1]?.claim).toBe(claimOf(held));
-      expect(relay.handshakes).toBe(1);
-      await relay.tick(1);
+      expect(relay.legs[1]?.claim).toBeNull();
+      await advanceUntil(() => relay.handshakes === 2, 30_000);
       await until(() => fixture.ticks.length === 2);
-      expect(fixture.statuses.at(-1)).toEqual(OPENED);
+      expect(relay.handshakes).toBe(2);
+      expect(relay.subscribedStreams).toHaveLength(2);
+      expect(fixture.statuses).toEqual([HELD, REBUILDING, REBUILDING, OPENED]);
+      expect(fixture.ticks).toEqual([0, 0]);
     });
 
     it("still retracts at the mask expiry for a relay that never answers, and keeps reporting distinct refusals", async () => {
