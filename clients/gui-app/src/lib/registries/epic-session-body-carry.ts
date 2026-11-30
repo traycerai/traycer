@@ -390,10 +390,11 @@ export function reserveEpicSessionBodyCarry(
       readonly place: NonNullable<OpenEpicStoreHandle["placeHeldBodyCarry"]>;
       readonly seal: NonNullable<OpenEpicStoreHandle["sealBodyWriter"]>;
       readonly isCurrent: () => boolean;
+      readonly ownsEpoch: () => boolean;
       readonly signal: AbortSignal;
     },
   ): Promise<"joined" | "retry" | "stop"> {
-    const { place, seal, isCurrent, signal } = operations;
+    const { place, seal, isCurrent, ownsEpoch, signal } = operations;
     const { artifactId } = body;
     let releaseWriter: (() => void) | undefined = seal(artifactId);
     const installation = { done: false };
@@ -447,13 +448,19 @@ export function reserveEpicSessionBodyCarry(
             artifactId,
             source: capture.source,
             covered: () => {
-              if (!ownsSource(source) || !cut.isBindingCurrent()) return;
+              // The seed probe ends at adoption. Coverage still belongs to
+              // this reservation and the exact captured source binding.
+              if (
+                !installation.done ||
+                !ownsSource(source) ||
+                !ownsEpoch() ||
+                source.getBodyWriteBinding?.() !== cut.binding
+              )
+                return;
               markCovered(source, cut.binding, capture);
               remaining -= 1;
-              if (installation.done) {
-                markArtifactPlacementCovered(artifactId);
-                if (remaining === 0) retireSources();
-              }
+              markArtifactPlacementCovered(artifactId);
+              if (remaining === 0) retireSources();
             },
           }));
       });
@@ -499,9 +506,10 @@ export function reserveEpicSessionBodyCarry(
       return;
 
     const epoch = legacyEpoch(artifactId);
+    const ownsEpoch = () => ownsLegacyEpoch(artifactId, epoch);
     const isCurrent = () =>
       !stopped &&
-      ownsLegacyEpoch(artifactId, epoch) &&
+      ownsEpoch() &&
       registry.heldArtifactBody(epicId, artifactId) === body;
     const readNext = (generation: number | null) =>
       readSeed(artifactId, generation).catch((cause: unknown) => {
@@ -552,6 +560,7 @@ export function reserveEpicSessionBodyCarry(
               place,
               seal,
               isCurrent,
+              ownsEpoch,
               signal: probe.signal,
             })) !== "retry"
           )
