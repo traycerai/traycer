@@ -1,6 +1,12 @@
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
@@ -590,7 +596,18 @@ describe("chat-tile composer folders while a queued message is edited", () => {
     await renderEditingLocalMessage();
     const lookupsBeforeInlineEdit = tileSlashLookups.length;
 
-    fireEvent.click(screen.getByRole("button", { name: "Edit message" }));
+    // A bot's conversation edits the person's message from its More menu.
+    // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
+    const row = document.querySelector<HTMLElement>(
+      '[data-message-id="message-1"]',
+    );
+    if (row === null) throw new Error("Expected the row of message-1");
+    fireEvent.pointerDown(within(row).getByRole("button", { name: "More" }), {
+      button: 0,
+    });
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Edit" }), {
+      key: "Enter",
+    });
     await waitFor(() => {
       expect(screen.getAllByRole("textbox")).toHaveLength(2);
     });
