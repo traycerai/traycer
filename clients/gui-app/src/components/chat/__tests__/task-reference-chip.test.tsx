@@ -76,6 +76,7 @@ import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import {
   __resetChatOpenExpectationsForTests,
   readChatOpenExpectation,
+  setChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import type {
   ChatProjection,
@@ -1813,6 +1814,39 @@ describe("a bare agent public id in a message", () => {
 
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
+
+    it("leaves an expectation already held for an open tile exactly as it was: the same entry, the same token", async () => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
+      useEpicCanvasStore.getState().openTileInTab(
+        "tab-open",
+        makeOpenableNodeRef({
+          id: STORAGE_CHAT_ID,
+          instanceId: "inst-open",
+          type: "chat",
+          name: "Fix the build",
+          hostId: HOST_ID,
+        }),
+      );
+      setChatOpenExpectation(
+        ADDRESS,
+        { ownerUserId: OWNER_KEY, publicId: STORED_PUBLIC_ID },
+        AGENT_ID,
+      );
+      const held = readChatOpenExpectation(ADDRESS);
+      answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
+      renderInEpic(openEpicListing({ chats: [LISTED_CHAT], tuiAgents: [] }));
+
+      await clickChip();
+
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      expect(held).not.toBeNull();
+      expect(readChatOpenExpectation(ADDRESS)?.token).toBe(held?.token);
+      expect(readChatOpenExpectation(ADDRESS)).toEqual(held);
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     });
 
