@@ -1817,7 +1817,7 @@ describe("DesktopStateService", () => {
         record: { value: null, revision: 1 },
       },
     ]);
-    expect(await fileExists(join(dir, "layout.json"))).toBe(false);
+    expect(await fileExists(join(dir, "layout.json"))).toBe(true);
     const servedUnreadable = await unreadable.service.open({
       requestId: "served-unreadable-ledger",
       importReport: { kind: "failed" },

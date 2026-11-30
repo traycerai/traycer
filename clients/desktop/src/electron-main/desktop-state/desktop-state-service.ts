@@ -235,9 +235,23 @@ interface RecordUnit extends WriteStreak {
 interface ImportLedger extends WriteStreak {
   readonly retired: Set<string>;
   readonly retiredOnDisk: Set<string>;
-  /** Unreadable or unwritable this launch: nothing is imported or retired. */
+  /**
+   * Keys retired while a transient fault blocked the file: owed, and written
+   * with the file's own keys once it can be read again.
+   */
+  readonly pending: Set<string>;
+  /** Unreadable or unwritable: nothing is imported while it lasts. */
   blocked: boolean;
+  /**
+   * Why it is blocked. `newer`: a newer build's file, never written by this
+   * build, which therefore never imports, so a delete unlinks freely.
+   * `error`: a fault that may pass, so a delete's unlink waits for its
+   * retirement to be written over the file once it can be read.
+   */
+  blockedBy: LedgerBlock | null;
 }
+
+type LedgerBlock = "newer" | "error";
 
 /** An accepted clear's sweep: the keys it retires and the files it deletes, fixed at acceptance. */
 interface ClearWork extends WriteStreak {
@@ -250,7 +264,7 @@ interface ClearWork extends WriteStreak {
 type LedgerRead =
   | { readonly kind: "retired"; readonly keys: readonly string[] }
   | { readonly kind: "bad" }
-  | { readonly kind: "blocked" };
+  | { readonly kind: "blocked"; readonly by: LedgerBlock };
 
 type ReadResult =
   | { readonly kind: "missing" }
@@ -278,7 +292,9 @@ export class DesktopStateService {
   private readonly ledger: ImportLedger = {
     retired: new Set(),
     retiredOnDisk: new Set(),
+    pending: new Set(),
     blocked: false,
+    blockedBy: null,
     retry: null,
     retryAttempt: 0,
     failing: false,
@@ -863,6 +879,7 @@ export class DesktopStateService {
       this.publishLedger(read);
     } else {
       this.ledger.blocked = true;
+      this.ledger.blockedBy = read.kind === "blocked" ? read.by : "error";
     }
   }
 
@@ -878,7 +895,7 @@ export class DesktopStateService {
     }
     if (result.kind === "unreadable") return { kind: "bad" };
     this.warnBlocked(IMPORT_FILE_NAME, result);
-    return { kind: "blocked" };
+    return { kind: "blocked", by: result.kind === "newer" ? "newer" : "error" };
   }
 
   /** Whether `read` gives a ledger to use; a bad file is set aside first. */
@@ -890,6 +907,7 @@ export class DesktopStateService {
 
   private publishLedger(read: LedgerRead): void {
     this.ledger.blocked = false;
+    this.ledger.blockedBy = null;
     if (read.kind !== "retired") return;
     for (const key of read.keys) {
       this.ledger.retired.add(key);
@@ -1112,11 +1130,12 @@ export class DesktopStateService {
     let outcome: WriteOutcome;
     if (write.value === null) {
       await this.flushLedger();
+      // No delete's unlink before its retirement is on disk: a surviving
+      // Local Storage copy would be imported again. The ledger warned.
       if (
         this.isRetired(unit) &&
-        !this.ledger.retiredOnDisk.has(unit.retireKey)
+        !this.isRetiredOnDisk(unit.route, unit.retireKey)
       ) {
-        // The ledger warned; this unlink retries on its own schedule.
         this.scheduleRetry(unit, () => this.writeRecord(unit));
         return;
       }
@@ -1142,11 +1161,11 @@ export class DesktopStateService {
   private async unlinkRetiredFile(unit: RecordUnit): Promise<void> {
     if (!unit.unlinkOwed) return;
     await this.flushLedger();
+    // As for any delete: the retirement is on disk first. The ledger warned.
     if (
       this.isRetired(unit) &&
-      !this.ledger.retiredOnDisk.has(unit.retireKey)
+      !this.isRetiredOnDisk(unit.route, unit.retireKey)
     ) {
-      // The ledger warned; this unlink retries on its own schedule.
       this.scheduleRetry(unit, () => this.writeRecord(unit));
       return;
     }
@@ -1284,7 +1303,26 @@ export class DesktopStateService {
   }
 
   private async flushLedger(): Promise<void> {
-    if (this.ledger.blocked || !this.ledgerOwed()) return;
+    if (this.ledger.blocked) {
+      if (this.ledger.pending.size === 0) return;
+      // Written over the file's own keys, never in place of them: read it
+      // again, and keep owing the retirements until it can be read.
+      const read = await this.readLedger();
+      if (read.kind === "blocked" && read.by === "newer") {
+        // Never written now, and never imported from: the deletes unlink.
+        this.ledger.blockedBy = "newer";
+        this.ledger.pending.clear();
+        return;
+      }
+      if (!(await this.ledgerUsable(read))) {
+        this.scheduleRetry(this.ledger, () => this.flushLedger());
+        return;
+      }
+      this.publishLedger(read);
+      for (const key of this.ledger.pending) this.ledger.retired.add(key);
+      this.ledger.pending.clear();
+    }
+    if (!this.ledgerOwed()) return;
     const written = [...this.ledger.retired].toSorted();
     const outcome = await this.writeStemFile(
       IMPORT_STEM,
@@ -1313,6 +1351,7 @@ export class DesktopStateService {
   }
 
   private ledgerOwed(): boolean {
+    if (this.ledger.pending.size > 0) return true;
     for (const key of this.ledger.retired) {
       if (!this.ledger.retiredOnDisk.has(key)) return true;
     }
@@ -1371,8 +1410,11 @@ export class DesktopStateService {
   }
 
   private retireInMemory(keys: readonly string[]): void {
-    if (this.ledger.blocked) return;
-    for (const key of keys) this.ledger.retired.add(key);
+    if (this.ledger.blockedBy === "newer") return;
+    const into = this.ledger.blocked
+      ? this.ledger.pending
+      : this.ledger.retired;
+    for (const key of keys) into.add(key);
   }
 
   /** Settle the imports whose key reached the ledger on disk. */
@@ -1555,10 +1597,11 @@ export class DesktopStateService {
     return this.isKeyRetired(unit.route, unit.retireKey);
   }
 
-  /** Retired in memory; a clear retires every account's bucket of a key at once. */
+  /** Retired in memory, owed or not; a clear retires every account's bucket of a key at once. */
   private isKeyRetired(route: DesktopStateRoute, retireKey: string): boolean {
     return (
       this.ledger.retired.has(retireKey) ||
+      this.ledger.pending.has(retireKey) ||
       (route.scope === "account" &&
         this.ledger.retired.has(everyAccountRetireKey(route)))
     );

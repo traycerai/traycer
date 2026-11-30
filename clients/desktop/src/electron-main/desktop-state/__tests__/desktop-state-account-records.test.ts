@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type {
   DesktopStateImportReport,
@@ -399,6 +399,80 @@ describe("account records", () => {
         false,
       );
     }
+  });
+
+  it("keeps surviving legacy values retired after a blocked ledger recovers", async () => {
+    const dir = requireDirectory();
+    for (const route of accountRoutes) {
+      await writeFile(
+        accountPath(dir, route.file, ACCOUNT_A),
+        `${JSON.stringify(
+          { formatVersion: 1, body: record(`on-disk-${route.key}`) },
+          null,
+          2,
+        )}\n`,
+        "utf8",
+      );
+    }
+    const legacyValues: Record<string, string> = {};
+    for (const route of accountRoutes) {
+      legacyValues[route.key] = JSON.stringify(record(`legacy-${route.key}`));
+    }
+    const legacyReport = scan(legacyValues);
+
+    const fs = createTrackedFs(new FsControl());
+    const readdir = fs.readdir;
+    const readFile = fs.readFile;
+    let folderUnavailable = true;
+    let ledgerUnavailable = true;
+    fs.readdir = async (path) => {
+      if (folderUnavailable) throw transientIoError();
+      return readdir(path);
+    };
+    fs.readFile = async (path) => {
+      if (ledgerUnavailable && basename(path) === "import.json") {
+        throw transientIoError();
+      }
+      return readFile(path);
+    };
+    const { service } = startWithFs(dir, fs, DESKTOP_STATE_ROUTES);
+    await service.load();
+
+    let accepted = false;
+    await service.retireAccount({
+      requestId: "retire-a-with-blocked-ledger",
+      accountId: ACCOUNT_A,
+      accepted: () => {
+        accepted = true;
+      },
+    });
+    expect(accepted).toBe(true);
+    await service.flush();
+    expect(await fileExists(accountPath(dir, RUN_FILE, ACCOUNT_A))).toBe(true);
+
+    folderUnavailable = false;
+    ledgerUnavailable = false;
+    await service.flush();
+    expect(await retiredList(dir)).toEqual(
+      expect.arrayContaining(
+        accountRoutes.map((route) => `${route.key}@${accountHash(ACCOUNT_A)}`),
+      ),
+    );
+    for (const route of accountRoutes) {
+      expect(await fileExists(accountPath(dir, route.file, ACCOUNT_A))).toBe(
+        false,
+      );
+    }
+
+    const fresh = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
+    await fresh.service.load();
+    const loaded = await load(
+      fresh.service,
+      "fresh-a-with-surviving-legacy-bucket",
+      ACCOUNT_A,
+      legacyReport,
+    );
+    expectAccountPicksAbsent(loaded);
   });
 
   it("imports an account's own bucket into its file", async () => {
