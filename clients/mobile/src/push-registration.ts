@@ -56,9 +56,8 @@ import type {
 /**
  * How long a scheduled re-registration waits for the next reason to send
  * before it goes: a muted-set change, or a want that moved while a request
- * was on the wire. The register route allows 20 calls per user per hour, and
- * a person flipping switches back and forth must not spend them on the
- * states in between.
+ * was on the wire. A person flipping switches back and forth sends only the
+ * state they land on, not the ones in between.
  */
 const SCHEDULED_REGISTRATION_DELAY_MS = 1_000;
 const PROVIDER_REGISTRATION_TIMEOUT_MS = 20_000;
@@ -67,8 +66,10 @@ const PROVIDER_REGISTRATION_TIMEOUT_MS = 20_000;
  * about to replace it before it is sent anyway and authn decides.
  */
 const EXPIRED_BEARER_GRACE_MS = 15_000;
-// Four routine refreshes/hour per device leave room in the account's 20/hour
-// budget for sign-ins and preference changes. The first resume always refreshes.
+// At most four routine refreshes an hour per device. A refresh that brings back
+// an address this account already holds costs no registration budget; a
+// rotated address is charged like any new one. The first resume always
+// refreshes.
 const RESUME_REVALIDATION_INTERVAL_MS = 15 * 60_000;
 
 /** Capacitor's PermissionState, spelled out (no type dep on the plugin). */
