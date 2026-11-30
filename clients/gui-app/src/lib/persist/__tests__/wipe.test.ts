@@ -80,6 +80,7 @@ import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
 import type {
   DesktopPreferenceBridge,
   PreferenceStorage,
+  PreferenceSnapshot,
 } from "@/lib/persist/preference-storage";
 import { LEDGER_KEY_PREFIX } from "@/lib/rate-limits/rate-limit-read-ledger";
 import { STASH_DB_NAME } from "@/lib/drafts/stash-migration";
@@ -1039,19 +1040,23 @@ class SettingsUnlinkFs implements DesktopStateFs {
  */
 class RefusingFs implements DesktopStateFs {
   private readonly ledgerSuffix = `${sep}import.json`;
-  private readonly failure: "ledger" | "folder" | "after-load";
   private listingsRefused: boolean;
+  private ledgerReadsRefused: boolean;
 
   constructor(failure: "ledger" | "folder" | "after-load") {
-    this.failure = failure;
     // `folder` refuses load's listing too. `after-load` stays listable until
     // `refuseListings`, so load sees the folder.
     this.listingsRefused = failure === "folder";
+    this.ledgerReadsRefused = failure === "ledger";
   }
 
   /** Fail later listings with EIO. Load's listing already returned. */
   refuseListings(): void {
     this.listingsRefused = true;
+  }
+
+  recoverLedgerReads(): void {
+    this.ledgerReadsRefused = false;
   }
 
   mkdir(path: string): Promise<void> {
@@ -1064,7 +1069,7 @@ class RefusingFs implements DesktopStateFs {
   }
 
   readFile(path: string): Promise<string> {
-    if (this.failure === "ledger" && path.endsWith(this.ledgerSuffix)) {
+    if (this.ledgerReadsRefused && path.endsWith(this.ledgerSuffix)) {
       return Promise.reject(ioError("EIO"));
     }
     return nodeDesktopStateFs.readFile(path);
@@ -1401,6 +1406,57 @@ describe("clearAllPersistedStores — preference files", () => {
     expect(answer.record.revision).toBeLessThan(bridgeB.clearedEventRevision);
     expect(windowB.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
     expect(await routedFileNames(directory)).toEqual([]);
+  });
+
+  it("keeps a copy-served device preference in Local Storage across a ledger recovery", async () => {
+    await writeFile(
+      join(directory, "import.json"),
+      `${JSON.stringify({ formatVersion: 1, body: [SETTINGS_KEY] }, null, 2)}\n`,
+    );
+    const fs = new RefusingFs("ledger");
+    const service = await loadedService(directory, fs, systemDesktopStateClock);
+    const windowA = await loadPreferenceWindow();
+    const bridgeA = connect(service);
+    await windowA.openDesktopPreferences(bridgeA);
+
+    expect(windowA.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY)).toBe(
+      true,
+    );
+    const edit = routedChoice(SETTINGS_KEY);
+    windowA.preferenceStorage.setItem(SETTINGS_KEY, edit);
+    expect(localStorageMock.getItem(SETTINGS_KEY)).toBe(edit);
+
+    await bridgeA.retireAccount({
+      requestId: "retire-account-while-ledger-blocked",
+      accountId: "account-a",
+    });
+    fs.recoverLedgerReads();
+    await service.flush();
+    expect(await readFile(join(directory, "import.json"), "utf8")).toContain(
+      SETTINGS_KEY,
+    );
+
+    const windowB = await loadPreferenceWindow();
+    const bridgeB = connect(service);
+    const snapshots: PreferenceSnapshot[] = [];
+    const open = bridgeB.open.bind(bridgeB);
+    vi.spyOn(bridgeB, "open").mockImplementation(async (request) => {
+      const snapshot = await open(request);
+      snapshots.push(snapshot);
+      return snapshot;
+    });
+    await windowB.openDesktopPreferences(bridgeB);
+
+    expect(localStorageMock.getItem(SETTINGS_KEY)).toBe(edit);
+    expect(windowB.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY)).toBe(
+      true,
+    );
+    const secondSnapshot = snapshots.at(0);
+    if (secondSnapshot === undefined) {
+      throw new Error("window B did not receive a preference snapshot");
+    }
+    expect(secondSnapshot.localStorageKeys).toContain(SETTINGS_KEY);
+    expect(secondSnapshot.retiredKeys).not.toContain(SETTINGS_KEY);
   });
 
   it("rejects and does not sweep when deleting a preference file fails", async () => {
