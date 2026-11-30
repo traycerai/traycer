@@ -35,8 +35,9 @@ export const taskKindFactsSchema = lazySchema(() =>
 export type TaskKindFacts = z.infer<typeof taskKindFactsSchema>;
 
 /**
- * `epic.setTaskKind@1.0`: sets a cloud task's kind and its look together;
- * `appearance: null` clears the look.
+ * `epic.setTaskKind@1.0`: sets a cloud task's kind. A task that becomes a
+ * factory takes the look sent with it; asking a factory to be a factory again
+ * changes nothing, so this method never changes a factory's look afterwards.
  */
 export const setTaskKindRequestSchema = lazySchema(() =>
   z.object({
