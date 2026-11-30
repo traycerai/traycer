@@ -57,9 +57,9 @@ const WAKE_KICKS = ["window-repaint", "redraw-hold"] as const;
 type WakeKick = (typeof WAKE_KICKS)[number];
 
 /**
- * The first kick waits out the return's own screencast restart at
- * {@link RECOVERY_FENCE_MS}, so frames that come back after a kick came back
- * after that kick and not after the restart.
+ * The first kick waits a fence longer than the return's own screencast
+ * restart at {@link RECOVERY_FENCE_MS}. That gives the restart a head start;
+ * it does not rule the restart out as what brought frames back.
  */
 export const WAKE_FIRST_KICK_MS = 2 * RECOVERY_FENCE_MS;
 
