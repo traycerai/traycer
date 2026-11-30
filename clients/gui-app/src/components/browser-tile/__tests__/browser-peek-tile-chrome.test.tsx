@@ -600,6 +600,35 @@ describe("BrowserPeekTile toolbar chrome", () => {
     expect(document.activeElement).not.toBe(imeInput());
   });
 
+  it("drops Enter's focus request when the address field blurs before the page arrives", () => {
+    const stream = renderStartPage();
+    const address = addressInput();
+    address.focus();
+    submitAddress(URL_A);
+    expect(imeInput().disabled).toBe(true);
+    expect(document.activeElement).toBe(address);
+
+    // A real control, so the assertion is that focus stayed put, not merely
+    // that the key input failed to become active.
+    const elsewhere = document.createElement("input");
+    elsewhere.ariaLabel = "Notes";
+    document.body.appendChild(elsewhere);
+    try {
+      elsewhere.focus();
+      expect(document.activeElement).toBe(elsewhere);
+
+      emitNavLoading(stream, URL_A, true);
+      expect(imeInput().disabled).toBe(false);
+      expect(document.activeElement).toBe(elsewhere);
+
+      emitNavLoading(stream, URL_A, false);
+      expect(imeInput().disabled).toBe(false);
+      expect(document.activeElement).toBe(elsewhere);
+    } finally {
+      elsewhere.remove();
+    }
+  });
+
   it("keeps control after leaving the tile from the address bar", async () => {
     renderPeekTile(
       <BrowserPeekTile

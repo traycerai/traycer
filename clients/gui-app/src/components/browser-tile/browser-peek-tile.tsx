@@ -284,6 +284,9 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
     viewport: viewport.controller,
     onAddressFocusChange: (focused: boolean) => {
       if (focused) session.releaseForwardedPageKeys();
+      // Leaving the bar is the person moving focus themselves, which cancels
+      // a hand-off that Enter on the start page still owes.
+      else pageFocusOwedAtEndCountRef.current = null;
       chrome.onAddressFocusChange(focused);
     },
   };
@@ -293,8 +296,8 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
   // Enter on the start page owes the page the keyboard: the key input is
   // disabled there, and the stream briefly reports the start page again as a
   // load begins. The debt is paid once the navigation it started ends on a
-  // page, and dropped if it ends back on the start page, so a later
-  // navigation the person did not ask for never takes their keys.
+  // page. It is dropped if that navigation ends back on the start page, or if
+  // the person leaves the bar first, so focus never moves under them.
   const navigationsEnded = session.navigationsEnded;
   useEffect(() => {
     const owedAt = pageFocusOwedAtEndCountRef.current;
