@@ -9,10 +9,12 @@ import { useEffect } from "react";
  * - a chip the live selection covers is marked `data-chip-selected`, which
  *   `index.css` tints with the colour selected text gets, and the mark follows
  *   the selection the way the text highlight does;
- * - while a copy runs, chips are laid out inline. A chip is a flex row, and the
- *   browser's copy turns every flex item into a line of its own, which left a
- *   line break wherever a chip was. The flex layout returns in the next frame,
- *   before anything is painted.
+ * - while a copy runs, each chip is drawn as its clipboard twin alone. The
+ *   browser's copy turns every item of a chip's flex row into a line of its
+ *   own, which left a line break wherever a chip was, and a phone's selection
+ *   handles take in the chip's label despite `select-none`, which copied it
+ *   beside the twin. The chip returns in the next frame, before anything is
+ *   painted.
  *
  * What a sent message's chip copies as comes from its clipboard twin
  * (`ComposerChipClipboardTwin`); a prompt box writes its own clipboard.
@@ -21,7 +23,7 @@ import { useEffect } from "react";
 export const COMPOSER_CHIP_SELECTOR = "[data-composer-chip]";
 export const CHIP_CLIPBOARD_TWIN_SELECTOR = "[data-composer-chip-twin]";
 const CHIP_SELECTED_ATTRIBUTE = "data-chip-selected";
-const CHIPS_INLINE_ATTRIBUTE = "data-chips-inline";
+const CHIPS_AS_TWINS_ATTRIBUTE = "data-chips-as-twins";
 
 let retainCount = 0;
 let markedChips = new Set<Element>();
@@ -35,13 +37,13 @@ function retainComposerChipSelection(): () => void {
   retainCount += 1;
   if (retainCount === 1) {
     document.addEventListener("selectionchange", markChipsInSelection);
-    document.addEventListener("copy", layOutChipsInlineForCopy);
+    document.addEventListener("copy", drawChipsAsTwinsForCopy);
   }
   return () => {
     retainCount -= 1;
     if (retainCount > 0) return;
     document.removeEventListener("selectionchange", markChipsInSelection);
-    document.removeEventListener("copy", layOutChipsInlineForCopy);
+    document.removeEventListener("copy", drawChipsAsTwinsForCopy);
     markChips(new Set());
   };
 }
@@ -130,24 +132,24 @@ function markChips(next: Set<Element>): void {
   markedChips = next;
 }
 
-function layOutChipsInlineForCopy(event: ClipboardEvent): void {
+function drawChipsAsTwinsForCopy(event: ClipboardEvent): void {
   // Whoever prevented the default writes the clipboard itself (the prompt
-  // box's editor, a sent message copying a selection of its own) and lays out
+  // box's editor, a sent message copying a selection of its own) and draws
   // what it needs on its own.
   if (event.defaultPrevented) return;
-  layOutChipsInlineUntilNextFrame();
+  drawChipsAsTwinsUntilNextFrame();
 }
 
 /**
- * Lays every chip out inline until the next frame, so that text the browser
- * reads off the selection now (its own copy, `Selection.toString()`) keeps
- * each chip on its line.
+ * Draws every chip as its clipboard twin alone until the next frame, so that
+ * text read off the selection now (the browser's own copy,
+ * `Selection.toString()`) has each chip as its twin's text, on its line.
  */
-export function layOutChipsInlineUntilNextFrame(): void {
+export function drawChipsAsTwinsUntilNextFrame(): void {
   const root = document.documentElement;
-  if (root.hasAttribute(CHIPS_INLINE_ATTRIBUTE)) return;
-  root.setAttribute(CHIPS_INLINE_ATTRIBUTE, "");
-  requestAnimationFrame(() => root.removeAttribute(CHIPS_INLINE_ATTRIBUTE));
+  if (root.hasAttribute(CHIPS_AS_TWINS_ATTRIBUTE)) return;
+  root.setAttribute(CHIPS_AS_TWINS_ATTRIBUTE, "");
+  requestAnimationFrame(() => root.removeAttribute(CHIPS_AS_TWINS_ATTRIBUTE));
 }
 
 function elementOf(node: Node): Element | null {

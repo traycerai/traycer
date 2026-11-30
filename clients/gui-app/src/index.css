@@ -1103,14 +1103,16 @@
 }
 
 /*
- * Set only for the length of a copy, and gone before the next paint: a flex
- * item is copied as a line of its own, so chips are laid out inline while the
- * browser reads the selection. Unlayered so it outranks the `inline-flex`
- * utilities.
+ * Set only for the length of a copy, and gone before the next paint: each chip
+ * is drawn as its twin alone while the selection is read, so that a flex item
+ * leaves no line break and a phone's selection takes in no label
+ * (`lib/composer/composer-chip-selection.ts`). Unlayered so it outranks the
+ * chips' display utilities.
  */
-html[data-chips-inline] [data-composer-chip],
-html[data-chips-inline] [data-composer-chip] * {
-  display: inline;
+html[data-chips-as-twins]
+  [data-composer-chip]
+  > :not([data-composer-chip-twin]) {
+  display: none;
 }
 
 /*

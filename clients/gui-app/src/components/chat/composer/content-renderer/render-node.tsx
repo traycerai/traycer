@@ -3,7 +3,10 @@ import { ImageIcon } from "lucide-react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { SlashCommandChip } from "@/components/chat/composer/nodes/slash-command-chip";
-import { ComposerChipClipboardTwin } from "@/components/chat/composer/nodes/composer-chip-clipboard-twin";
+import {
+  ComposerChipClipboardTwin,
+  SentImageClipboardTwin,
+} from "@/components/chat/composer/nodes/composer-chip-clipboard-twin";
 import { ComposerMentionDecorator } from "@/components/chat/composer/nodes/composer-mention-decorator";
 import {
   stringValue,
@@ -136,7 +139,7 @@ function renderImageAttachment(
       >
         <ImageIcon className={classNames.mutedIcon} aria-hidden />
         <span className={classNames.text}>{label.inlineLabel}</span>
-        <ComposerChipClipboardTwin node={node} text={label.inlineLabel} />
+        <SentImageClipboardTwin node={node} text={label.inlineLabel} />
       </span>
     </TooltipWrapper>
   );

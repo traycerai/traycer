@@ -2,6 +2,8 @@ import type { ReactElement } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { composerChipHtmlAttributes } from "@/lib/composer/composer-chip-html";
+import { useSentImageBytes } from "@/lib/composer/sent-image-bytes";
+import { stringValue } from "@/lib/composer/tiptap-json-content";
 
 /**
  * What a chip in a sent message copies as. The chip is `select-none`, so the
@@ -24,4 +26,24 @@ export function ComposerChipClipboardTwin(props: {
       {props.text}
     </span>
   );
+}
+
+/**
+ * A sent image's twin. Once the image's bytes have been fetched it carries
+ * them in place of its hash, so that a paste anywhere attaches the real image;
+ * a node carries exactly one payload, bytes or a hash.
+ */
+export function SentImageClipboardTwin(props: {
+  readonly node: JsonContent;
+  readonly text: string;
+}): ReactElement {
+  const bytes = useSentImageBytes(stringValue(props.node.attrs?.hash));
+  const node =
+    bytes === null
+      ? props.node
+      : {
+          ...props.node,
+          attrs: { ...props.node.attrs, hash: null, b64content: bytes },
+        };
+  return <ComposerChipClipboardTwin node={node} text={props.text} />;
 }
