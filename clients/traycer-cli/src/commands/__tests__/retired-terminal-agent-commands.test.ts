@@ -231,6 +231,14 @@ describe("retired terminal-agent command compatibility", () => {
       });
       const stop = new AbortController();
       const deadline = setTimeout(() => stop.abort(), RUN_DEADLINE_MS);
+      const launcherExited = new Promise<void>((resolve, reject) => {
+        launcher.once("exit", () => resolve());
+        stop.signal.addEventListener("abort", () =>
+          reject(new Error("the launcher did not exit")),
+        );
+      });
+      // A scenario that fails before awaiting it leaves no unhandled rejection.
+      launcherExited.catch(() => undefined);
       let monitorPid: number | null = null;
       try {
         monitorPid = await new Promise<number>((resolve, reject) => {
@@ -244,9 +252,6 @@ describe("retired terminal-agent command compatibility", () => {
         });
         await sigtermHandled(monitorPid, stop.signal);
         // `exit`, not `close`: the monitor still holds the launcher's stdio.
-        const launcherExited = new Promise<void>((resolve) =>
-          launcher.once("exit", () => resolve()),
-        );
         launcher.kill("SIGKILL");
         await launcherExited;
 
