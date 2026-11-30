@@ -604,6 +604,114 @@ describe("bodies.materialize — the lease it stands on", () => {
     return { source, leases, releases };
   }
 
+  it.each(["reacquire", "release"])(
+    "keeps discard demand available for the new binding to %s",
+    async (next) => {
+      const scope = { epoch: 0 };
+      const rig = leasedSource({
+        bodyAttachment: () => `attachment-${scope.epoch}`,
+        bodyWriteEpoch: () => scope.epoch,
+        discardUnsyncedEdits: () => {
+          scope.epoch += 1;
+        },
+        admitBodyUpdate: () => "worker-owned",
+        dirtyProjectionRevision: () => 5,
+      });
+      const ports = buildPorts(rig.source);
+      const request = {
+        artifactId: "art-1",
+        sourceDocGuid: null,
+        binding: "old",
+      };
+      const first = await ports.bodies.materialize(request);
+      if (
+        first?.hold === undefined ||
+        first.attachment === undefined ||
+        first.docGuid === null
+      ) {
+        throw new Error("expected a named body grant");
+      }
+      const update = {
+        docKey: first.docKey,
+        binding: "old",
+        docGuid: first.docGuid,
+        localSequence: 1,
+        update: Uint8Array.of(1),
+      };
+      const replay = {
+        ...update,
+        completion: {
+          id: "discarded-completion",
+          target: {
+            attachment: first.attachment,
+            docGuid: first.docGuid,
+            hold: first.hold,
+          },
+          rendererSequences: [1],
+          sources: [],
+          placement: { kind: "write" as const },
+        },
+      };
+      expect(ports.bodies.admitUpdate?.(replay)).toMatchObject({
+        admission: { kind: "worker-owned" },
+      });
+
+      ports.commands.apply({
+        kind: "discard-unsynced-edits",
+        payload: { previousBinding: "old", nextBinding: "new" },
+      });
+
+      expect(rig.releases).toEqual([]);
+      expect(
+        ports.bodies.release(first.docKey, "old", first.hold).released,
+      ).toBe(false);
+      expect(ports.bodies.admitUpdate?.(replay)).toMatchObject({
+        admission: { kind: "refused" },
+      });
+      expect(
+        ports.bodies.admitUpdate?.({
+          ...update,
+          binding: "new",
+          attachment: `attachment-${scope.epoch}`,
+        }),
+      ).toMatchObject({ admission: { kind: "refused" } });
+      const settle = await ports.bodies.settle({
+        ...update,
+        binding: "new",
+        hold: first.hold,
+        generation: 1,
+      });
+      expect(settle.accepted).toBe(false);
+
+      if (next === "release") {
+        expect(
+          ports.bodies.release(first.docKey, "new", first.hold).released,
+        ).toBe(true);
+        expect(rig.releases).toEqual(["art-1"]);
+        return;
+      }
+      const fresh = await ports.bodies.materialize({
+        ...request,
+        binding: "new",
+        previousHold: first.hold,
+        pendingCompletionIds: ["discarded-completion"],
+      });
+      if (fresh?.hold === undefined)
+        throw new Error("expected a successor grant");
+      expect(fresh.hold).not.toBe(first.hold);
+      expect(fresh.attachment).toBe("attachment-1");
+      expect(fresh.settledCompletions).toBeUndefined();
+      expect(rig.releases).toEqual(["art-1"]);
+      expect(
+        ports.bodies.release(first.docKey, "new", first.hold).released,
+      ).toBe(false);
+      expect(
+        ports.bodies.release(first.docKey, "new", fresh.hold).released,
+      ).toBe(true);
+      expect(rig.releases).toEqual(["art-1", "art-1"]);
+    },
+  );
+
   it("takes the runtime lease before encoding, so the body is held at all", async () => {
     const rig = leasedSource({});
     const ports = buildPorts(rig.source);
