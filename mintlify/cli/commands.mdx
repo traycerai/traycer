@@ -264,7 +264,7 @@ Provider credentials are not set here. Configure them in [Settings › Providers
 
 ## Provider Profile Commands
 
-A profile is an account a provider runs under. The provider's own CLI login is the Terminal account, which these commands call `ambient`. [Managed profiles](/settings/providers#managed-profiles) are extra accounts next to it, available for Claude Code, Codex, Grok, and Antigravity. These commands change the same profiles as **Profiles & Limits** in [Settings › Providers](/settings/providers), on the host running on this machine.
+A profile is an account a provider runs under. The provider's own CLI login is the Terminal account, which these commands call `ambient`. [Managed profiles](/settings/providers#managed-profiles) are extra accounts next to it, available for Claude Code, Codex, Grok, and Antigravity. These commands change the same profiles as [Settings › Providers](/settings/providers), on the host running on this machine.
 
 | Command | Purpose |
 | --- | --- |
@@ -374,7 +374,7 @@ Agent commands are for agents that Traycer launches. They read the Task and the 
 | `traycer agent list-harnesses` | List the coding agents enabled on this host, with the ids `--harness` accepts. |
 | `traycer agent list-harness-models <harness>` | List a coding agent's models and their options. |
 | `traycer agent list-profiles <harness>` | List the accounts available for a coding agent, with their cached usage status. |
-| `traycer agent profile-rate-limits <harness> --profile <profile>` | Read current usage limits for one account. |
+| `traycer agent profile-rate-limits <harness> --profile <profile>` | Read current usage limits for an account on a supported provider. |
 
 `agent stop` and `agent archive` need the full agent id. `agent fork` accepts an unambiguous id prefix.
 

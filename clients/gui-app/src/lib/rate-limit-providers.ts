@@ -10,20 +10,25 @@ import {
 } from "@traycer/protocol/host/rate-limit";
 import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
 
-/**
- * Providers whose `host.getRateLimitUsage` arm carries native account detail.
- * Re-exported from the protocol enum so host dispatch and GUI eligibility
- * cannot silently drift apart.
- */
-export type RateLimitProviderId = RateLimitCapableProviderId;
+// Keep the wire enum compatible while Google's ACP server lacks quota reporting.
+const EXCLUDED_USAGE_PROVIDER = "antigravity";
+
+export type RateLimitProviderId = Exclude<
+  RateLimitCapableProviderId,
+  typeof EXCLUDED_USAGE_PROVIDER
+>;
+
+/** Whether the GUI may show usage for this provider, even when an older host reports it. */
+export function isProviderUsageAllowed(providerId: ProviderId): boolean {
+  return providerId !== EXCLUDED_USAGE_PROVIDER;
+}
 
 /**
  * Fetch cost class for a rate-limit-capable provider - the load-bearing split
  * the polling scheduler branches on:
  *
  * - `"httpFetch"`: the host resolves a credential it already has and issues a
- *   plain HTTP call (openrouter, kilocode, huggingface, opencode, cursor,
- *   antigravity, kimi).
+ *   plain HTTP call (openrouter, kilocode, huggingface, opencode, cursor, kimi).
  *   Cheap, so their observers opt into the table-owned fixed cadence and fetch
  *   for themselves.
  * - `"ephemeralProcess"`: the host spawns a real CLI subprocess to read usage
@@ -60,9 +65,10 @@ export interface RateLimitFetchEligibility {
 export const PROVIDER_RATE_LIMITS_STALE_TIME_MS = 5 * 60 * 1000;
 
 export function isRateLimitCapableProvider(
-  providerId: ProviderId,
+  providerId: unknown,
 ): providerId is RateLimitProviderId {
-  return rateLimitCapableProviderIdSchema.safeParse(providerId).success;
+  const parsed = rateLimitCapableProviderIdSchema.safeParse(providerId);
+  return parsed.success && isProviderUsageAllowed(parsed.data);
 }
 
 /**
@@ -76,16 +82,11 @@ export function rateLimitFetchLane(
   providerId: RateLimitProviderId,
 ): RateLimitFetchLane {
   switch (providerId) {
-    // Cursor takes two round trips (the API key mints a dashboard session
-    // before the usage read) and Antigravity three (a token exchange, then two
-    // Cloud Code POSTs), but both are still credential-and-fetch - no
-    // subprocess - so they keep the table-owned fixed cadence.
     case "openrouter":
     case "kilocode":
     case "huggingface":
     case "opencode":
     case "cursor":
-    case "antigravity":
     case "kimi":
       return "httpFetch";
     case "codex":
@@ -122,7 +123,7 @@ function isRateLimitProviderAvailableForUsage(
 ): boolean {
   if (!state.enabled) return false;
   if (state.availabilityPending) return false;
-  return true;
+  return isProviderUsageAllowed(state.providerId);
 }
 
 function hasUsableCredential(status: ProviderAuthStatus): boolean {

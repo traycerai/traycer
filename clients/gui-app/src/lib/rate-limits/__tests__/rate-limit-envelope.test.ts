@@ -101,7 +101,9 @@ function response(
   return { totalTokens: 0, remainingTokens: 0, providerRateLimits };
 }
 
-function unavailable(reason: RateLimitUnavailableReason): ProviderRateLimits {
+function unavailable(
+  reason: RateLimitUnavailableReason,
+): Extract<ProviderRateLimits, { available: false }> {
   return { provider: "claude-code", available: false, reason };
 }
 

@@ -860,8 +860,8 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
       resourceHost: "header",
       hiddenProviders: ["codex"],
       providerLimits: {
+        // The seeded Antigravity limit is not a GUI usage provider; cursor stays.
         cursor: { limitKeys: ["5h"] },
-        antigravity: { limitKeys: ["weekly"] },
       },
       shownProfiles: { "host-1": { codex: ["profile-a", null] } },
       minimapSide: "left",
