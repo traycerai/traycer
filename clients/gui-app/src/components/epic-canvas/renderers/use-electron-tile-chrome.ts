@@ -185,7 +185,12 @@ export function useElectronTabChrome(
     onAttemptedUrl(nextUrl);
     setCertificateError(null);
     setCertificateProceeding(false);
-    void control({ kind: "navigate", url: nextUrl }).catch(ignoreError);
+    void control({ kind: "navigate", url: nextUrl }).catch((error: unknown) => {
+      // Main refuses a malformed address before the navigation starts, so
+      // no status ever reports its end.
+      draft.onAddressSubmitFailed(nextUrl);
+      ignoreError(error);
+    });
   };
 
   const navigateToAddress = (

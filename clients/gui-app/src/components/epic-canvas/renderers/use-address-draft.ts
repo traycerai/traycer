@@ -64,6 +64,12 @@ export interface AddressDraftController {
   readonly onAddressFocusChange: (focused: boolean) => void;
   /** Holds `url` in the field until the navigation it started ends. */
   readonly onAddressSubmitted: (url: string) => void;
+  /**
+   * The navigation to `url` failed where no end may be reported, as when it
+   * was refused before it started: the field lets go of that submission.
+   * Anything the person has typed or submitted since stays.
+   */
+  readonly onAddressSubmitFailed: (url: string) => void;
   /** Discards the draft (Escape, Reload); `null` while there is none. */
   readonly onAddressRevert: (() => void) | null;
 }
@@ -121,6 +127,13 @@ export function useAddressDraft(
         value: url,
         submittedAtEndCount: navigationsEnded,
       });
+    },
+    onAddressSubmitFailed: (url: string) => {
+      setDraft((current) =>
+        current?.origin === "submitted" && current.value === url
+          ? null
+          : current,
+      );
     },
     onAddressRevert:
       draft === null
