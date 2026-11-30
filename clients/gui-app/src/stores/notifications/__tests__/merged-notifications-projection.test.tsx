@@ -1190,6 +1190,125 @@ describe("cloud feed projection authority", () => {
     expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
   });
 
+  it("keeps a switched-off Failure from host B listed and unread without lighting the bell", () => {
+    deliverCloud([], { unreadCount: 0, attentionCount: 0 });
+    cloudLaneReconnects();
+    useHostNotificationsStore.getState().setOriginReport("host-b", 7);
+    useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+      rows: [hostFailure("failure-b-muted", 20, null)],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 7,
+    });
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, failure: false },
+    });
+
+    const { result } = renderCenter();
+
+    expect(result.current.ids).toContain(
+      otherOriginFeedId("host-b", "failure-b-muted"),
+    );
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.bell).toEqual({ kind: "clear" });
+
+    act(() => {
+      useSettingsStore.setState({
+        notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+      });
+    });
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("subtracts only switched-off joined copy rows from the cloud summary", () => {
+    const failure = cloudFailure("joined-failure", 30, null);
+    const done = cloudDone("joined-done", 20, null);
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [failure, done],
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 1 },
+      version: 7,
+    });
+    cloudLaneReconnects();
+    reportCopyVersion(7);
+    act(() => {
+      useHostNotificationsStore.getState().applyCopyDelta({
+        rows: [],
+        patches: [],
+        hiddenIds: ["joined-done"],
+        copyVersion: 7,
+      });
+      useHostNotificationsStore.getState().setOriginReport("host-b", 7);
+      useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+        rows: [],
+        patches: [
+          { entryId: "joined-failure", readAt: null, resolvedAt: null },
+        ],
+        hiddenIds: [],
+        copyVersion: 7,
+      });
+    });
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, failure: false },
+    });
+
+    const { result } = renderCenter();
+
+    expect(result.current.ids).toContain(
+      cloudNotificationFeedId("joined-failure"),
+    );
+    expect(result.current.ids).not.toContain(
+      cloudNotificationFeedId("joined-done"),
+    );
+    expect(result.current.bell).toEqual({ kind: "clear" });
+
+    act(() => {
+      useSettingsStore.setState({
+        notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+      });
+    });
+    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
+  });
+
+  it("filters the notification host summary and host B delta once each", () => {
+    deliverCloud([], { unreadCount: 0, attentionCount: 0 });
+    cloudLaneReconnects();
+    applyHostSnapshot(
+      [hostFailure("local-failure", 30, null)],
+      v110Summary({
+        info: { unread: 0, attention: 0 },
+        needs_action: { unread: 0, attention: 0 },
+        failure: { unread: 1, attention: 1 },
+        done: { unread: 0, attention: 0 },
+      }),
+    );
+    useHostNotificationsStore.getState().setOriginReport("host-b", 7);
+    useHostNotificationsStore.getState().applyOriginCopyDelta("host-b", {
+      rows: [hostFailure("remote-failure", 20, null)],
+      patches: [],
+      hiddenIds: [],
+      copyVersion: 7,
+    });
+    useSettingsStore.setState({
+      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, failure: false },
+    });
+
+    const { result } = renderCenter();
+
+    expect(result.current.ids).toContain(hostFeedId("local-failure"));
+    expect(result.current.ids).toContain(
+      otherOriginFeedId("host-b", "remote-failure"),
+    );
+    expect(result.current.unreadCount).toBe(2);
+    expect(result.current.bell).toEqual({ kind: "clear" });
+
+    act(() => {
+      useSettingsStore.setState({
+        notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+      });
+    });
+    expect(result.current.bell).toEqual({ kind: "attention", count: 2 });
+  });
+
   it("returns the notification host to the copy when its delta stream closes", () => {
     const copiedPrompt = {
       ...cloudPrompt("copy-approval-a", 10),
