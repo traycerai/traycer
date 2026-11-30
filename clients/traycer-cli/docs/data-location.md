@@ -53,7 +53,7 @@ installation already exists; use `data migrate` to move that one.
 2. Quit Traycer Desktop, let any other `traycer` commands finish, and close
    shells or editors open in managed worktrees.
 3. Run `traycer data migrate --to <folder>`. Traycer shows what moves and
-   what stays, then how each chat and terminal agent will continue (below),
+   what stays, then how each chat will continue (below),
    and asks before it starts. It stops Traycer hosts and their agents itself,
    then waits for every other Traycer process to exit; if one is still
    running after about two minutes, the move stops and tells you which.
@@ -70,7 +70,7 @@ stopped and `traycer data status` says where it stopped:
   longer be undone, even if nothing has been written there yet.
   `traycer data recover` finishes it. Moving back is a new move.
 
-## Chats and terminal agents after a move
+## Chats after a move
 
 Traycer predicts, per session, how it continues in the new folder and shows
 it before the move starts:
@@ -82,9 +82,8 @@ it before the move starts:
 - **Held**: the session cannot resume yet; start a new agent to keep
   working. The original stays as it was.
 
-Provider files are copied unchanged. Terminal agents keep their native
-transcript, but Traycer cannot show it as chat history. Links in old chat
-history can still show old paths.
+Provider files are copied unchanged. Links in old chat history can still
+show old paths.
 
 If any session would continue in a new provider session or is uncertain, the
 move needs your acceptance. Without a prompt (`--yes`, scripts), Traycer

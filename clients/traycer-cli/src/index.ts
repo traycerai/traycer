@@ -47,7 +47,6 @@ import { buildAgentForkCommand } from "./commands/agent-fork";
 import { buildAgentStopCommand } from "./commands/agent-stop";
 import { buildAgentListProfilesCommand } from "./commands/agent-list-profiles";
 import { buildAgentProfileRateLimitsCommand } from "./commands/agent-profile-rate-limits";
-import { buildAgentActivityFromHookCommand } from "./commands/agent-activity-from-hook";
 import { buildAgentListHarnessesCommand } from "./commands/agent-list-harnesses";
 import { buildAgentListHarnessModelsCommand } from "./commands/agent-list-harness-models";
 import { buildAgentListCommand } from "./commands/agent-list";
@@ -62,11 +61,7 @@ import { buildBotCheckinsCommand } from "./commands/bot-checkins";
 import { buildBotListCommand } from "./commands/bot-list";
 import { buildBotThreadsCommand } from "./commands/bot-threads";
 import { buildBotPostCommand, buildBotReplyCommand } from "./commands/bot-post";
-import { buildAgentTitleFromHookCommand } from "./commands/agent-title-from-hook";
-import { buildAgentTurnEndedFromHookCommand } from "./commands/agent-turn-ended-from-hook";
-import { buildAgentSessionObservedFromHookCommand } from "./commands/agent-session-observed-from-hook";
 import { buildAgentTranscriptCommand } from "./commands/agent-transcript";
-import { buildAgentInboxCommand } from "./commands/agent-inbox";
 import { buildTerminalListCommand } from "./commands/terminal-list";
 import { buildTerminalOutputCommand } from "./commands/terminal-output";
 import { buildProfileListCommand } from "./commands/profile-list";
@@ -88,7 +83,10 @@ import {
   buildCommentsListCommand,
   buildCommentsSetStatusCommand,
 } from "./commands/comments";
-import { runMonitor } from "./commands/monitor";
+import {
+  registerRetiredHookCommands,
+  registerRetiredMonitorCommand,
+} from "./commands/retired-terminal-agent-commands";
 import { buildConfigEnvDeleteCommand } from "./commands/config-env-delete";
 import { buildConfigEnvGetCommand } from "./commands/config-env-get";
 import { buildConfigEnvListCommand } from "./commands/config-env-list";
@@ -929,7 +927,7 @@ function registerCommands(program: Command, agentRolesEnabled: boolean): void {
   registerTaskCommands(program);
   registerAgentCommands(program, agentRolesEnabled);
   registerBotCommands(program);
-  registerMonitorCommand(program);
+  registerRetiredMonitorCommand(program);
 }
 
 function registerAuthCommands(program: Command): void {
@@ -3337,7 +3335,6 @@ function registerAgentCommands(
       .description(
         "Create a child agent. When some params are omitted, they are inherited from the sender or default values used.",
       )
-      .option("--surface <surface>", "Child surface: 'gui' or 'tui'")
       .option("--name <name>", "Display name for the child agent")
       .option("--harness <id>", harnessHelp)
       .option("--model <id>", "Model id for the child agent")
@@ -3347,7 +3344,7 @@ function registerAgentCommands(
       )
       .option(
         "--fast",
-        "Request fast mode for supported models. Only available for gui surface. May consume additional credits - set it only when the user asks for it or the agent selection guide recommends it.",
+        "Request fast mode for supported models. May consume additional credits - set it only when the user asks for it or the agent selection guide recommends it.",
       )
       .option(
         "--service-tier <id>",
@@ -3372,7 +3369,7 @@ function registerAgentCommands(
       )
       .option(
         "--permission-mode <mode>",
-        `GUI permission mode. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
+        `Permission mode. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
       ),
     (opts) =>
       buildAgentCreateCommand({
@@ -3381,7 +3378,6 @@ function registerAgentCommands(
           typeof opts.permissionMode === "string" ? opts.permissionMode : null,
         senderAgentId: null,
         name: typeof opts.name === "string" ? opts.name : null,
-        surface: typeof opts.surface === "string" ? opts.surface : null,
         harness: typeof opts.harness === "string" ? opts.harness : null,
         model: typeof opts.model === "string" ? opts.model : null,
         reasoningEffort:
@@ -3410,7 +3406,7 @@ function registerAgentCommands(
     agent
       .command("fork", readonlyHidden)
       .description(
-        "Clone an existing local agent (GUI chat or Claude Code terminal session) into a new agent seeded from its latest available checkpoint.",
+        "Clone an existing local agent into a new agent seeded from its latest available checkpoint.",
       )
       .requiredOption(
         "--agent-id <id>",
@@ -3419,7 +3415,7 @@ function registerAgentCommands(
       .option("--name <name>", "Display name for the forked agent")
       .option(
         "--permission-mode <mode>",
-        `GUI permission mode for the forked agent. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
+        `Permission mode for the forked agent. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
       )
       .option("--profile <ambient|id>", forkProfileHelp)
       .option(
@@ -3550,9 +3546,9 @@ function registerAgentCommands(
     agent
       .command("configure", readonlyHidden)
       .description(
-        "Switch the harness, model, and provider profile an existing GUI agent uses for future turns.",
+        "Switch the harness, model, and provider profile an existing agent uses for future turns.",
       )
-      .requiredOption("--agent-id <id>", "GUI agent to configure")
+      .requiredOption("--agent-id <id>", "Agent to configure")
       .requiredOption("--harness <id>", harnessHelp)
       .requiredOption("--model <id>", "Model id for future turns")
       .requiredOption("--profile <ambient|id>", profileRequiredHelp)
@@ -3618,11 +3614,11 @@ function registerAgentCommands(
     agent
       .command("archive", readonlyHidden)
       .description(
-        "Archive or unarchive a GUI chat or terminal agent. Archived agents stay addressable - any later message to them auto-unarchives the record. Archiving a still-working agent is refused; stop it first with 'traycer agent stop', or wait for it to settle. That busy check never blocks unarchiving.",
+        "Archive or unarchive an agent. Archived agents stay addressable - any later message to them auto-unarchives the record. Archiving a still-working agent is refused; stop it first with 'traycer agent stop', or wait for it to settle. That busy check never blocks unarchiving.",
       )
       .requiredOption(
         "--agent-id <id>",
-        "Full id of the chat or terminal agent to archive/unarchive. No prefix resolution - the id must be exact.",
+        "Full id of the agent to archive/unarchive. No prefix resolution - the id must be exact.",
       )
       .option(
         "--unarchive",
@@ -3640,11 +3636,11 @@ function registerAgentCommands(
     agent
       .command("rename", readonlyHidden)
       .description(
-        "Set the display name of a GUI chat or terminal agent on this host. The name is marked as user-set, so automatic titles never replace it.",
+        "Set the display name of an agent on this host. The name is marked as user-set, so automatic titles never replace it.",
       )
       .argument(
         "<id>",
-        "Full id of the chat or terminal agent to rename. No prefix resolution - the id must be exact.",
+        "Full id of the agent to rename. No prefix resolution - the id must be exact.",
       )
       .argument(
         "<name>",
@@ -3769,146 +3765,7 @@ function registerAgentCommands(
     );
   }
 
-  withRunner(
-    agent
-      .command("inbox", readonlyHidden)
-      .description(
-        "Print your recently-delivered inbox messages in full (recovery for a truncated monitor notification).",
-      )
-      .option(
-        "--agent-id <id>",
-        "Agent whose inbox to read (defaults to $TRAYCER_AGENT_ID)",
-      )
-      .option(
-        "--after <createdAt:eventId>",
-        "Resume after the cursor from the prior inbox page",
-      ),
-    (opts) =>
-      buildAgentInboxCommand({
-        epicId: null,
-        agentId: typeof opts.agentId === "string" ? opts.agentId : null,
-        after: typeof opts.after === "string" ? opts.after : null,
-      }),
-  );
-
-  withRunner(
-    agent
-      .command("title-from-hook", { hidden: true })
-      .description(
-        "Submit a TUI agent's first user prompt (read as hook JSON on stdin) to the host title flow.",
-      )
-      .requiredOption(
-        "--provider <provider>",
-        "Provider hook firing this call: 'claude', 'codex', or 'opencode'",
-      )
-      .option(
-        "--agent-id <id>",
-        "TUI agent id whose title to generate (defaults to $TRAYCER_AGENT_ID)",
-      )
-      .option(
-        "--harness-session-id <id>",
-        "Provider session id for hooks that run outside per-agent env",
-      ),
-    (opts) =>
-      buildAgentTitleFromHookCommand({
-        provider: typeof opts.provider === "string" ? opts.provider : "",
-        epicId: null,
-        agentId: typeof opts.agentId === "string" ? opts.agentId : null,
-        harnessSessionId:
-          typeof opts.harnessSessionId === "string"
-            ? opts.harnessSessionId
-            : null,
-      }),
-  );
-
-  withRunner(
-    agent
-      .command("activity-from-hook", { hidden: true })
-      .description(
-        "Submit a TUI agent turn lifecycle event from a provider hook.",
-      )
-      // Codex's `notify` (the only turn-end edge it exposes) invokes this as the
-      // `stop` program and appends its `agent-turn-complete` JSON as a trailing
-      // argv. The stop reads its `turn-id` from it; anything past it is
-      // tolerated rather than an error.
-      .argument(
-        "[notify-payload]",
-        "Codex notify payload (JSON) appended to the stop program",
-      )
-      .allowExcessArguments(true)
-      .requiredOption(
-        "--provider <provider>",
-        "Provider hook firing this call: 'claude', 'codex', or 'opencode'",
-      )
-      .requiredOption(
-        "--event <event>",
-        "Lifecycle event: 'start', 'stop', 'idle' or 'started'",
-      )
-      .option(
-        "--agent-id <id>",
-        "TUI agent id whose activity changed (defaults to $TRAYCER_AGENT_ID)",
-      )
-      .option(
-        "--harness-session-id <id>",
-        "Provider session id for hooks that run outside per-agent env",
-      ),
-    (opts, args) =>
-      buildAgentActivityFromHookCommand({
-        provider: typeof opts.provider === "string" ? opts.provider : "",
-        event: typeof opts.event === "string" ? opts.event : "",
-        epicId: null,
-        agentId: typeof opts.agentId === "string" ? opts.agentId : null,
-        harnessSessionId:
-          typeof opts.harnessSessionId === "string"
-            ? opts.harnessSessionId
-            : null,
-        notifyPayload: args[0] ?? null,
-      }),
-  );
-
-  withRunner(
-    agent
-      .command("turn-ended-from-hook", { hidden: true })
-      .description(
-        "Signal the host that a TUI agent's turn ended (provider Stop hook) so inter-agent inactivity notices fire accurately.",
-      )
-      .requiredOption(
-        "--provider <provider>",
-        "Provider hook firing this call: 'claude', 'codex', or 'opencode'",
-      )
-      .option(
-        "--agent-id <id>",
-        "TUI agent id whose turn ended (defaults to $TRAYCER_AGENT_ID)",
-      ),
-    (opts) =>
-      buildAgentTurnEndedFromHookCommand({
-        provider: typeof opts.provider === "string" ? opts.provider : "",
-        epicId: null,
-        agentId: typeof opts.agentId === "string" ? opts.agentId : null,
-      }),
-  );
-
-  withRunner(
-    agent
-      .command("session-observed-from-hook", { hidden: true })
-      .description(
-        "Report the live provider session id (read as hook JSON on stdin) so the host resyncs the stored harness session id (Claude SessionStart hook).",
-      )
-      .requiredOption(
-        "--provider <provider>",
-        "Provider hook firing this call: 'claude', 'codex', or 'opencode'",
-      )
-      .option(
-        "--agent-id <id>",
-        "TUI agent id whose session id to resync (defaults to $TRAYCER_AGENT_ID)",
-      ),
-    (opts) =>
-      buildAgentSessionObservedFromHookCommand({
-        provider: typeof opts.provider === "string" ? opts.provider : "",
-        epicId: null,
-        agentId: typeof opts.agentId === "string" ? opts.agentId : null,
-      }),
-  );
+  registerRetiredHookCommands(agent);
 }
 
 function registerBotCommands(program: Command): void {
@@ -4016,71 +3873,6 @@ function registerBotCommands(program: Command): void {
         taskId: typeof opts.task === "string" ? opts.task : null,
       }),
   );
-}
-
-// `monitor` is the long-running inbox subscriber the Claude Code plugin
-// spawns. Like `host start` it owns its own lifecycle and does NOT go
-// through the shared NDJSON runner - `addRunnerFlags` is applied only so
-// the shared globals still parse if present.
-//
-// Because it bypasses the runner, it also bypasses the readonly capability
-// check `withRunner` applies - and it is absent from
-// `READONLY_REFUSED_COMMANDS` as an EXPLICIT EXCEPTION, for the reason
-// recorded in `MONITOR_SURFACE_NOTE` (CLI-021). Not because it is out of
-// reach: this is a registered command an agent can type, with its own
-// `--agent-id`, so leaving it open does leave a mutation reachable. It is
-// granted because refusing it would break inbox delivery for any session the
-// host spawns a monitor for, and would buy little against a caller who can
-// clear the surface variable anyway. It stays hidden on the readonly surface,
-// as before.
-//
-// It is not read-only, and the description now says so: printing a message
-// durably acknowledges it, and the process maintains this machine's stored
-// credentials for as long as it runs.
-function registerMonitorCommand(program: Command): void {
-  addRunnerFlags(
-    program
-      .command("monitor", {
-        hidden: resolveAgentCliSurface(readonlyEnv()) === "readonly",
-      })
-      .description(
-        "Stream this agent's inter-agent inbox messages to stdout. Long-running: each message it prints is acknowledged as delivered on the host, and it refreshes this machine's stored Traycer credentials (and provisions a host credential if one is missing) while it runs.",
-      )
-      .option(
-        "--agent-id <id>",
-        "Agent to monitor (defaults to $TRAYCER_AGENT_ID)",
-      ),
-  ).action(async (opts: Record<string, unknown>) => {
-    const logger = createCliLogger(config.environment);
-    logger.info("Monitor command invoked", {
-      environment: config.environment,
-      hasAgentIdArg: typeof opts.agentId === "string",
-      hasAgentIdEnv: typeof process.env.TRAYCER_AGENT_ID === "string",
-      hasEpicIdEnv: typeof process.env.TRAYCER_EPIC_ID === "string",
-    });
-    try {
-      await runMonitor({
-        agentId: typeof opts.agentId === "string" ? opts.agentId : null,
-        epicId: null,
-      });
-    } catch (err) {
-      logger.error(
-        "Monitor command failed",
-        { exitCode: 1 },
-        errorFromUnknown(err),
-      );
-      writeStderr(
-        `[traycer monitor] fatal: ${
-          err instanceof Error ? err.message : String(err)
-        }\n`,
-      );
-      await finishAndExit(1);
-      return;
-    }
-    // `runMonitor` returns only once stdout's reader has closed the pipe (an
-    // orphaned monitor): that is a normal end, not a failure.
-    await finishAndExit(0);
-  });
 }
 
 // Script entry. Skipped when this module is imported (e.g. by the

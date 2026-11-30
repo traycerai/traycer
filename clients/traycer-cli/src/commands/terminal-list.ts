@@ -13,9 +13,9 @@ import type { CommandFn } from "../runner/runner";
  * read, including ones whose process has exited but the host still remembers
  * (so a finished command's output stays reachable for as long as the tab is).
  *
- * `terminal-agent` sessions are filtered out: those back another Traycer
- * agent, whose conversation is `traycer agent transcript`'s job. Their PTY
- * grid is a rendering of a TUI, not a transcript.
+ * Only `terminal` sessions are listed. An older host also reports sessions
+ * that run an agent; that agent's conversation is `traycer agent
+ * transcript`'s job.
  */
 export function buildTerminalListCommand(opts: {
   readonly epicId: string | null;

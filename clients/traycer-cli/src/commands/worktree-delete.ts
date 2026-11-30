@@ -54,11 +54,10 @@ import { worktreeDeleteDeclineMessage } from "@traycer-clients/shared/worktree/w
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
 import { clientCompatibilityRecoveryHint } from "../host/compat-recovery";
 
-// Stream timing knobs, mirroring `traycer monitor`. A worktree delete is a
-// one-shot: it runs a teardown script (which can be slow) then removes the
+// Stream timing knobs. A worktree delete is a one-shot: it runs a teardown script (which can be slow) then removes the
 // worktree, so the ping/pong keepalive must outlast a quiet teardown. A fatal
-// close ends the command - unlike the monitor there is no forever-reconnect
-// loop and no auth-refresh recovery (`auth: null`); a short-lived delete runs
+// close ends the command - there is no forever-reconnect loop and no
+// auth-refresh recovery (`auth: null`); a short-lived delete runs
 // on the host-only token it holds, minted first when none usable is held
 // (`runLocalStream`), or the probe with none. The exceptions come before any
 // open is admitted: a sign-in verdict the gate withdraws

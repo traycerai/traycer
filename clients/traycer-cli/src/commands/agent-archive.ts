@@ -22,9 +22,7 @@ const TARGET_NOT_LOCAL_PREFIX = "TARGET_NOT_LOCAL:";
 
 /**
  * `traycer agent archive --agent-id <id> [--unarchive]` - toggle the durable
- * archive flag on a GUI chat or terminal agent (`epic.setChatArchived`). One
- * RPC covers both record kinds; the host resolves the id against chats first,
- * then terminal agents.
+ * archive flag on an agent (`epic.setChatArchived`).
  *
  * Archived agents stay addressable: any later message to them auto-unarchives
  * the record. Archiving a still-working agent is refused (`AGENT_BUSY:`) -

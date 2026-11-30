@@ -13,9 +13,8 @@ import { cliError, CLI_ERROR_CODES, type CliError } from "./runner/errors";
  * runs inside an agent session, and is untouched when a person types it.
  *
  * `ask` is refused as well as `never`: the question is put to the user through
- * the agent's chat, which a CLI process has no handle on. That is the same
- * outcome a terminal agent gets from the tool, and the refusal names the tool
- * for a session that does have it.
+ * the agent's chat, which a CLI process has no handle on. The refusal names
+ * the tool, which can ask.
  *
  * WHAT THIS IS, AND IS NOT. Like `AgentCliSurface`, the signal is a variable in
  * the session's own environment (`TRAYCER_AGENT_ID`, set by the host on every

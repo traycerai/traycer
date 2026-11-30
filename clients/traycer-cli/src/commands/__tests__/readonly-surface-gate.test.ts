@@ -122,8 +122,6 @@ vi.mock("../../runner/runner", async (importOriginal) => {
 
 import { buildProgramWithAgentRoles, commanderCommandPath } from "../../index";
 import {
-  assertCommandAllowedOnSurface,
-  MONITOR_SURFACE_NOTE,
   READONLY_REFUSED_COMMANDS,
   resolveAgentCliSurface,
 } from "../../agent-surface";
@@ -297,7 +295,6 @@ const UNGATED_READS: ReadonlyArray<{
 }> = [
   { path: ["agent", "list"], args: [] },
   { path: ["agent", "transcript"], args: ["--agent-id", "agent-1"] },
-  { path: ["agent", "inbox"], args: [] },
   { path: ["agent", "role", "list"], args: [] },
   { path: ["worktree", "list"], args: [] },
   { path: ["bot", "list"], args: [] },
@@ -548,33 +545,6 @@ describe("Agent worktrees setting: gates 'worktree create' for an agent session"
   });
 });
 
-describe("readonly-surface gate: traycer monitor is deliberately not gated", () => {
-  it("is absent from READONLY_REFUSED_COMMANDS", () => {
-    expect(Object.keys(READONLY_REFUSED_COMMANDS)).not.toContain("monitor");
-  });
-
-  it("assertCommandAllowedOnSurface does not refuse 'monitor' on the readonly surface", () => {
-    // Pins the decision in MONITOR_SURFACE_NOTE (CLI-021): monitor bypasses
-    // `withRunner` entirely (so this gate never runs for it in practice), but
-    // this asserts the same outcome directly against the policy function so a
-    // future flip - adding "monitor" to the table without also routing it
-    // through the runner - is caught here rather than only in production.
-    expect(() =>
-      assertCommandAllowedOnSurface("monitor", "readonly"),
-    ).not.toThrow();
-    expect(MONITOR_SURFACE_NOTE.length).toBeGreaterThan(0);
-  });
-
-  it("monitor's registered description discloses delivery acknowledgement and credential maintenance", () => {
-    const program = buildProgramWithAgentRoles(true);
-    const monitor = resolveCommand(program, ["monitor"]);
-    expect(monitor).not.toBeNull();
-    const description = monitor?.description() ?? "";
-    expect(description).toContain("acknowledged as delivered");
-    expect(description).toContain("stored Traycer credentials");
-  });
-});
-
 describe("resolveAgentCliSurface: fails closed on any unrecognised value", () => {
   // Fail-closed, not fail-open. The prior implementation was
   // `declared === "readonly" ? "readonly" : "full"` - so a host spelling
@@ -632,13 +602,5 @@ describe("commanderCommandPath", () => {
     expect(claim).not.toBeNull();
     if (claim === null) throw new Error("unreachable");
     expect(commanderCommandPath(claim)).toBe("agent role claim");
-  });
-
-  it("returns the single segment for a top-level command", () => {
-    const program = buildProgramWithAgentRoles(true);
-    const monitor = resolveCommand(program, ["monitor"]);
-    expect(monitor).not.toBeNull();
-    if (monitor === null) throw new Error("unreachable");
-    expect(commanderCommandPath(monitor)).toBe("monitor");
   });
 });

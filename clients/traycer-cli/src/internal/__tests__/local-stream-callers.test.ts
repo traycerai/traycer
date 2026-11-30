@@ -29,11 +29,7 @@ const GUARDS: readonly Guard[] = [
   },
   {
     name: "streamBearerForOwnRecovery",
-    allowed: [
-      "commands/monitor.ts",
-      "host/credential-provisioning.ts",
-      "internal/cli-host-tokens.ts",
-    ],
+    allowed: ["host/credential-provisioning.ts", "internal/cli-host-tokens.ts"],
   },
 ];
 

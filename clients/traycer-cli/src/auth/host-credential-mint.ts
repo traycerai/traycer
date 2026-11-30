@@ -13,8 +13,8 @@ export interface CliHostCredentialMintOptions {
   /** Diagnostic sink; the CLI routes these to stderr, never stdout. */
   readonly diag: (message: string) => void;
   /**
-   * Cancels the mint HTTP request. A long-lived caller (monitor) passes null;
-   * a deadline-bounded one (the host install probe) passes its controller's
+   * Cancels the mint HTTP request. A long-lived caller passes null; a
+   * deadline-bounded one (the host install probe) passes its controller's
    * signal so an abandoned mint cannot keep the drain-to-exit CLI alive.
    */
   readonly signal: AbortSignal | null;
@@ -39,14 +39,9 @@ export interface CliHostCredentialMintOptions {
 /**
  * Terminal implementation of the delegated host-credential mint.
  *
- * A single request on the CLI's ordinary bearer. This used to be an email-OTP
- * round trip gated on the terminal being interactive, which meant a host
- * provisioned from a background `traycer monitor` - the normal case, since it
- * runs as a background command whose stdout is the agent-facing stream - could
- * never acquire a credential at all and stayed on the connection lease forever.
- * The mint is no longer step-up gated (see the mint route's doc comment), so
- * there is nothing to prompt for and no headless case to special-case: every
- * surface provisions the same way.
+ * A single request on the CLI's ordinary bearer. The mint is not step-up
+ * gated (see the mint route's doc comment), so there is nothing to prompt for
+ * and no headless case to special-case: every surface provisions the same way.
  */
 export function createCliHostCredentialMintFlow(
   options: CliHostCredentialMintOptions,

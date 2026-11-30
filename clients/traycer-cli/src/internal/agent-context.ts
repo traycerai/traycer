@@ -4,8 +4,7 @@
  * `TRAYCER_AGENT_ID` and `TRAYCER_EPIC_ID` in its environment.
  *
  * `read*` variants return `null` when neither flag nor env supplies a
- * value - used by hook-driven commands where missing context is a
- * benign no-op. `resolve*` variants throw `INVALID_ARGUMENT` instead.
+ * value. `resolve*` variants throw `INVALID_ARGUMENT` instead.
  */
 
 import { cliError, CLI_ERROR_CODES } from "../runner/errors";
@@ -32,19 +31,8 @@ export function readEpicId(flag: string | null): string | null {
   return readEnvOrFlag(flag, "TRAYCER_EPIC_ID");
 }
 
-export function readTuiAgentId(flag: string | null): string | null {
+export function readAgentId(flag: string | null): string | null {
   return readEnvOrFlag(flag, "TRAYCER_AGENT_ID");
-}
-
-/**
- * The `TRAYCER_TERMINAL_SPAWN_TOKEN` the host put in this terminal agent's
- * environment when it started the process (for Codex, its app-server's), or
- * `null` when there is none. Hook reports carry it so the host can tell this
- * process's reports from a late one of a process it already replaced.
- */
-export function readTerminalSpawnToken(): string | null {
-  const value = process.env.TRAYCER_TERMINAL_SPAWN_TOKEN?.trim() ?? "";
-  return value.length === 0 ? null : value;
 }
 
 export function resolveEpicId(flag: string | null): string {
@@ -56,7 +44,7 @@ export function resolveEpicId(flag: string | null): string {
 
 export function resolveSenderAgentId(flag: string | null): string {
   return requireValue(
-    readTuiAgentId(flag),
+    readAgentId(flag),
     "traycer: sender agent id required - set TRAYCER_AGENT_ID.",
   );
 }

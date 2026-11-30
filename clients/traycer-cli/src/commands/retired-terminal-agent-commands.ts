@@ -1,0 +1,103 @@
+import type { Command } from "commander";
+import { finishAndExit } from "../runner/exit";
+
+/**
+ * Commands kept only so a 1.5.x host's terminal agents stay quiet next to
+ * this CLI.
+ *
+ * A 1.5.x host installs Claude Code, Codex and OpenCode plugins into its
+ * terminal agents. Their hooks run `traycer agent <name>` below on every turn,
+ * and the Claude Code plugin's `monitors.json` runs `traycer monitor` for every
+ * session. This CLI can be installed beside such a host for a while: a
+ * package-manager update, or the host not yet idle enough to update itself.
+ * Were the commands gone, every one of those turns and sessions would show an
+ * unknown-command error. The 2.0 host installs none of these plugins, so
+ * nothing else calls them.
+ *
+ * Each accepts any arguments and options, prints nothing and exits 0. They
+ * report nothing to the host: terminal agents are chats from 2.0.
+ */
+const RETIRED_HOOK_COMMANDS = [
+  "activity-from-hook",
+  "turn-ended-from-hook",
+  "session-observed-from-hook",
+  "title-from-hook",
+] as const;
+
+export function registerRetiredHookCommands(agent: Command): void {
+  for (const name of RETIRED_HOOK_COMMANDS) {
+    agent
+      .command(name, { hidden: true })
+      .allowUnknownOption(true)
+      .allowExcessArguments(true)
+      .action(async () => {
+        await finishAndExit(0);
+      });
+  }
+}
+
+/**
+ * How often the retired `monitor` checks that the process that started it is
+ * still running. The interval is also what keeps the process alive when
+ * stdin is not a pipe: signal listeners do not hold the event loop open.
+ */
+const PARENT_CHECK_INTERVAL_MS = 5_000;
+
+export function registerRetiredMonitorCommand(program: Command): void {
+  program
+    .command("monitor", { hidden: true })
+    .allowUnknownOption(true)
+    .allowExcessArguments(true)
+    .action(async () => {
+      await waitForSessionEnd(process.stdin, process.ppid);
+      await finishAndExit(0);
+    });
+}
+
+const SESSION_END_SIGNALS = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+
+/**
+ * Resolves when the session that started the retired `monitor` is over: a
+ * terminating signal, stdin closing, or the parent process going away. The
+ * plugin keeps the monitor for the whole session, so this must not end
+ * earlier, and must never outlive it.
+ */
+function waitForSessionEnd(
+  stdin: NodeJS.ReadableStream,
+  parentPid: number,
+): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let parentCheck: NodeJS.Timeout | null = null;
+    const end = (): void => {
+      for (const signal of SESSION_END_SIGNALS) process.off(signal, end);
+      stdin.off("end", end);
+      stdin.off("close", end);
+      stdin.off("error", end);
+      if (parentCheck !== null) clearInterval(parentCheck);
+      stdin.pause();
+      resolve();
+    };
+    for (const signal of SESSION_END_SIGNALS) process.once(signal, end);
+    stdin.once("end", end);
+    stdin.once("close", end);
+    stdin.once("error", end);
+    // Nothing reads what arrives; flowing mode only lets `end` fire.
+    stdin.resume();
+    parentCheck = setInterval(() => {
+      if (!isRunning(parentPid) || process.ppid !== parentPid) end();
+    }, PARENT_CHECK_INTERVAL_MS);
+  });
+}
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return !(
+      error instanceof Error &&
+      "code" in error &&
+      Reflect.get(error, "code") === "ESRCH"
+    );
+  }
+}

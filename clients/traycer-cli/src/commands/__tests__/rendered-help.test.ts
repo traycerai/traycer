@@ -975,7 +975,6 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
       { flags: "--quiet", mandatory: false },
       { flags: "--reasoning-effort <effort>", mandatory: false },
       { flags: "--service-tier <id>", mandatory: false },
-      { flags: "--surface <surface>", mandatory: false },
       { flags: "--workspace-entry <workspace=path>", mandatory: false },
       { flags: "--workspace-path <path>", mandatory: false },
     ],
@@ -1155,17 +1154,6 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
     ],
     args: [],
   },
-  {
-    path: "agent inbox",
-    options: [
-      { flags: "--after <createdAt:eventId>", mandatory: false },
-      { flags: "--agent-id <id>", mandatory: false },
-      { flags: "--json", mandatory: false },
-      { flags: "--no-progress", mandatory: false },
-      { flags: "--quiet", mandatory: false },
-    ],
-    args: [],
-  },
   { path: "bot", options: [], args: [] },
   {
     path: "bot list",
@@ -1223,16 +1211,6 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
       { flags: "--task <id>", mandatory: false },
     ],
     args: [{ name: "bot", required: true, variadic: false }],
-  },
-  {
-    path: "monitor",
-    options: [
-      { flags: "--agent-id <id>", mandatory: false },
-      { flags: "--json", mandatory: false },
-      { flags: "--no-progress", mandatory: false },
-      { flags: "--quiet", mandatory: false },
-    ],
-    args: [],
   },
 ];
 
@@ -1582,11 +1560,13 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         // see commands/host-store-formats.ts.
         "host store-formats",
         "cli mark-source",
+        "cli identity",
         "cli finalize-upgrade",
         "agent title-from-hook",
         "agent activity-from-hook",
         "agent turn-ended-from-hook",
         "agent session-observed-from-hook",
+        "monitor",
       ].sort(),
     );
   });

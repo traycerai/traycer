@@ -18,7 +18,7 @@ import {
 import { RetryEpisodeOutcomeUnknownError } from "../../../shared/host-transport/retrying-messenger";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "../../../shared/host-transport/transport-config";
 import { config } from "../config";
-import { readEpicId, readTuiAgentId } from "../internal/agent-context";
+import { readEpicId, readAgentId } from "../internal/agent-context";
 import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
 import {
   callHostRpcAtResolvedEndpoint,
@@ -276,7 +276,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
 // stored sign-in. It points an agent at the tool, which carries the per-agent
 // rate cap, rather than at a shell loop.
 function refuseInAgentSession(): void {
-  if (readTuiAgentId(null) === null && readEpicId(null) === null) return;
+  if (readAgentId(null) === null && readEpicId(null) === null) return;
   throw cliError({
     code: CLI_ERROR_CODES.INVALID_ARGUMENT,
     message:

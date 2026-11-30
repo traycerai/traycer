@@ -328,7 +328,7 @@ describe("agent fork", () => {
     expect(result.human).toContain("Profile override applied: yes");
   });
 
-  it("reports a null forkedFromMessageId for a terminal fork without failing", async () => {
+  it("prints (none) when the host returns a null forkedFromMessageId", async () => {
     rpcMock.mockResolvedValue({
       ...forkResponse,
       forkedFromMessageId: null,
@@ -339,7 +339,7 @@ describe("agent fork", () => {
     expect(result.data).toEqual(
       expect.objectContaining({ forkedFromMessageId: null }),
     );
-    expect(result.human).toContain("terminal fork");
+    expect(result.human).toContain("Forked from message: (none)");
   });
 
   // `null` is the ambient provider login, not the absence of a profile

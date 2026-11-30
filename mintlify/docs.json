@@ -36,7 +36,6 @@
               "concepts/tasks-and-workspace-folders",
               "concepts/artifact-workflow",
               "concepts/agent-to-agent",
-              "concepts/terminal-agents-vs-terminals",
               {
                 "group": "Worktrees",
                 "pages": [
@@ -219,6 +218,10 @@
   },
   "redirects": [
     {
+      "source": "/concepts/terminal-agents-vs-terminals",
+      "destination": "/panels/terminals"
+    },
+    {
       "source": "/settings/notifications",
       "destination": "/settings/alerts"
     },
@@ -291,8 +294,8 @@
   "seo": {
     "indexing": "all",
     "metatags": {
-      "description": "Traycer docs for Tasks, agents, Chat and Terminal interfaces, artifacts, coding agents, models, storage, sync, and IDE extension workflows.",
-      "keywords": "Traycer AI, Traycer, agents, Chat interface, Terminal interface, coding agents, chats, terminal agents, Codex, Claude Code, OpenCode, Cursor, artifacts, specs, tickets, stories, reviews",
+      "description": "Traycer docs for Tasks, agents, artifacts, coding agents, models, storage, sync, and IDE extension workflows.",
+      "keywords": "Traycer AI, Traycer, agents, coding agents, chats, Codex, Claude Code, OpenCode, Cursor, artifacts, specs, tickets, stories, reviews",
       "author": "Traycer AI",
       "og:site_name": "Traycer AI Documentation",
       "og:url": "https://docs.traycer.ai",

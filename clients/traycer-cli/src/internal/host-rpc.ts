@@ -131,7 +131,7 @@ export async function callHostRpc<
   // Resolve the endpoint once (throws when the host isn't running). Endpoint
   // discovery belongs to the endpoint provider, not the auth revalidator; a
   // unary call is short-lived, so a same-call host-restart simply fails and
-  // the caller re-runs. (The long-running monitor owns its own endpoint poller.)
+  // the caller re-runs.
   const endpoint = await resolveEndpoint();
   return requestAtEndpoint(
     method,
@@ -279,11 +279,6 @@ export async function callHostRpcWithDispatch<
   );
 }
 
-const FAIL_FAST_DISPATCH: HostRpcDispatch = {
-  ...PLAIN_DISPATCH,
-  failFast: true,
-};
-
 /**
  * With a capability in the agent's environment the call presents it, reads neither
  * the stored sign-in nor a host-only token, and recovers nothing; in a host session
@@ -304,7 +299,7 @@ export async function callAgentHostRpcWithDispatch<
   );
 }
 
-/** Uses the credential captured by a monitor for all of its acknowledgements. */
+/** Calls the host with an agent command credential the caller already read. */
 export async function callHostRpcWithAgentCredential<
   Method extends keyof HostRpcRegistry & string,
 >(
@@ -359,15 +354,6 @@ export function callAgentHostRpc<Method extends keyof HostRpcRegistry & string>(
   params: RequestOfMethod<HostRpcRegistry, Method>,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
   return callAgentHostRpcWithDispatch(method, params, PLAIN_DISPATCH);
-}
-
-export function callAgentHostRpcFastFail<
-  Method extends keyof HostRpcRegistry & string,
->(
-  method: Method,
-  params: RequestOfMethod<HostRpcRegistry, Method>,
-): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
-  return callAgentHostRpcWithDispatch(method, params, FAIL_FAST_DISPATCH);
 }
 
 /**
@@ -1095,9 +1081,8 @@ export function parseHostResponse<T>(schema: ZodType<T>, value: unknown): T {
  * means here, which is the loud, reviewable moment the old signature never had.
  * `assertCanonicalResponseSchema` covers the residue the types cannot see.
  *
- * {@link parseHostResponse} stays for the callers that genuinely mean a
- * specific historical version - the streaming frame bridge in `monitor.ts`
- * decodes v1.0/v1.1/v1.2 envelopes on purpose.
+ * {@link parseHostResponse} stays for a caller that genuinely means a
+ * specific historical version.
  */
 export function parseCanonicalHostResponse<
   Method extends keyof HostRpcRegistry & string,

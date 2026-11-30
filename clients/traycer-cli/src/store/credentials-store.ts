@@ -109,8 +109,8 @@ export type SignInRotationResult = {
  *
  * Satisfies both transport consumers with one shape (`Promise<RevalidateOutcome>`,
  * assignable to the unary `AuthRevalidator`'s `Promise<unknown>`): the unary
- * auth-aware messenger observes the rotated lease; the stream monitor + proactive
- * scheduler key on the outcome kind.
+ * auth-aware messenger observes the rotated lease; stream consumers key on the
+ * outcome kind.
  *
  * The injected refresh closes over this process's configured authn origin and
  * the store reads the file's `refreshToken`, so — unlike the old revalidator —

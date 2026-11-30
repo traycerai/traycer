@@ -388,8 +388,7 @@ export type JudgedSignInRecovery = SignInRecovery & {
 };
 
 /**
- * The CLI's one mapping of the lease's two internal values for every caller
- * but the monitor: a recovery lost to a host process replacement answers as
+ * The CLI's one mapping of the lease's two internal values: a recovery lost to a host process replacement answers as
  * an unreachable authn does, and a sign-in verdict as any rejection does.
  */
 export const replacedAsNetworkError = (
@@ -505,8 +504,8 @@ export interface CliHostTokens {
    */
   localStreamCredential(hostId: string): LocalStreamCredential;
   /**
-   * For a stream that recovers a refused token itself (`traycer monitor`,
-   * credential provisioning; a source scan keeps it to those two): a usable
+   * For a stream that recovers a refused token itself (credential
+   * provisioning; a source scan keeps it to that one): a usable
    * token the host has not refused, or a held one of any age while authn has
    * not answered and the host has not refused it; else `null`, and the
    * transport probes. Every other ask starts a mint in the background.
