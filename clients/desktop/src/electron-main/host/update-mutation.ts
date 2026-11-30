@@ -259,7 +259,11 @@ export async function unregisterHostLoginItemWithAttempt(
       }
       intentPublished = true;
     }
-    return true;
+    const finalVerdict = await verifyUpdateMutationCapability(
+      capability,
+      hostHomeDir,
+    );
+    return finalVerdict.kind === "live";
   });
   await verify();
   if (exitEvidenceUnavailable) return "exit-evidence-unavailable";
