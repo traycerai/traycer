@@ -10,6 +10,7 @@
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
+import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
 import { useSyncExternalStore } from "react";
 import { installLegendListTestClock } from "@/components/chat/__tests__/legend-list-test-environment";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -19,6 +20,11 @@ import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import type { ReactNode } from "react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type {
+  SandboxSetupBuildLogPage,
+  SandboxSetupServerResult,
+} from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import type { PutFileBlobVariables } from "@/lib/composer/file-attachment-upload";
 import type { ExternalToast } from "sonner";
 import {
   recordNegotiatedHostManifest,
@@ -405,6 +411,19 @@ const mocks = vi.hoisted(() => ({
   >(),
   /** What reached the sandbox's client, in order: puts, then the create. */
   wire: [] as string[],
+  filePuts: [] as Array<{
+    hostId: string;
+    request: PutFileBlobVariables["request"];
+  }>,
+  rejectFilePut: false,
+  readSetupLog:
+    vi.fn<
+      (
+        environmentId: string,
+        buildId: string,
+        before: string | null,
+      ) => Promise<SandboxSetupServerResult<SandboxSetupBuildLogPage>>
+    >(),
   /** Hosts whose client is not available here, as a host not dialled yet. */
   nullClientHosts: new Set<string>(),
   /**
@@ -480,7 +499,7 @@ const clients = vi.hoisted(
         readonly requestWithOptions: (
           method: string,
           params: { readonly sha256: string },
-        ) => Promise<{ readonly ok: true }>;
+        ) => Promise<DraftsPutBlobResponseV12>;
       }
     >(),
 );
@@ -497,9 +516,17 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
       hostId,
       requestWithOptions: (
         method: string,
-        params: { readonly sha256: string },
+        params: { readonly sha256: string } | PutFileBlobVariables["request"],
       ) => {
         mocks.wire.push(`${method}:${params.sha256}`);
+        if ("kind" in params) {
+          mocks.filePuts.push({ hostId, request: params });
+          if (mocks.rejectFilePut)
+            return Promise.resolve({
+              ok: false,
+              reason: "digest-mismatch",
+            } as const);
+        }
         return Promise.resolve({ ok: true as const });
       },
     };
@@ -713,6 +740,12 @@ vi.mock("@/lib/commands/actions/new-chat", () => ({
 // keeps its identity between renders.
 const hostBinding = vi.hoisted(() => ({
   auth: {
+    environmentCloud: () => ({ onOriginSignIn: () => true }),
+    readSandboxSetupBuildLog: (
+      environmentId: string,
+      buildId: string,
+      before: string | null,
+    ) => mocks.readSetupLog(environmentId, buildId, before),
     createSandbox: (request: SandboxCreateRequest) =>
       mocks.createSandbox(request),
     listSandboxes: () => mocks.listSandboxes(),
@@ -1533,6 +1566,9 @@ beforeEach(() => {
   mocks.refetchSandboxes.mockReset();
   mocks.refetchSandboxes.mockResolvedValue(undefined);
   mocks.wire.length = 0;
+  mocks.filePuts.length = 0;
+  mocks.rejectFilePut = false;
+  mocks.readSetupLog.mockReset();
   mocks.nullClientHosts.clear();
   mocks.modelsByHost.clear();
   mocks.modelReadErrorHosts.clear();

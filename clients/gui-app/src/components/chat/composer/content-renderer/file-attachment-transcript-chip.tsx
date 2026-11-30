@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, type ReactNode } from "react";
 import { FileWarning } from "lucide-react";
 import type { FileAttachmentAttrs } from "@traycer/protocol/common/file-attachment";
 
@@ -19,6 +19,8 @@ interface FileAttachmentTranscriptChipProps {
   readonly attrs: FileAttachmentAttrs | null;
   readonly fallbackName: string;
   readonly classNames: ComposerInlineChipClassNames;
+  /** The `ComposerChipClipboardTwin` each form of the chip ends with. */
+  readonly clipboardTwin: ReactNode;
 }
 
 /**
@@ -37,6 +39,7 @@ export function FileAttachmentTranscriptChip(
         mediaType={props.attrs?.mediaType ?? ""}
         size={props.attrs?.size ?? null}
         classNames={props.classNames}
+        clipboardTwin={props.clipboardTwin}
       />
     );
   }
@@ -47,6 +50,7 @@ export function FileAttachmentTranscriptChip(
       chatId={scope.chatId}
       hostId={scope.hostId}
       classNames={props.classNames}
+      clipboardTwin={props.clipboardTwin}
     />
   );
 }
@@ -78,6 +82,7 @@ function StaticFileChip(props: {
   readonly mediaType: string;
   readonly size: number | null;
   readonly classNames: ComposerInlineChipClassNames;
+  readonly clipboardTwin: ReactNode;
 }) {
   return (
     <span
@@ -85,7 +90,13 @@ function StaticFileChip(props: {
       className={props.classNames.root}
       data-composer-chip="file-attachment"
     >
-      <ChipContents {...props} />
+      <ChipContents
+        fileName={props.fileName}
+        mediaType={props.mediaType}
+        size={props.size}
+        classNames={props.classNames}
+      />
+      {props.clipboardTwin}
     </span>
   );
 }
@@ -96,8 +107,9 @@ function DownloadableFileChip(props: {
   readonly chatId: string;
   readonly hostId: string;
   readonly classNames: ComposerInlineChipClassNames;
+  readonly clipboardTwin: ReactNode;
 }) {
-  const { attrs, epicId, chatId, hostId, classNames } = props;
+  const { attrs, epicId, chatId, hostId, classNames, clipboardTwin } = props;
   const client = useHostClientForHostId(hostId);
   const version = useHostNegotiatedMethodVersion(client, "epic.readChatFile");
   const download = useEpicDownloadChatFile({
@@ -144,6 +156,7 @@ function DownloadableFileChip(props: {
         mediaType={attrs.mediaType}
         size={attrs.size}
         classNames={classNames}
+        clipboardTwin={clipboardTwin}
       />
     );
   }
@@ -167,6 +180,7 @@ function DownloadableFileChip(props: {
             {attrs.fileName}
           </span>
           <span className="shrink-0">File unavailable</span>
+          {clipboardTwin}
         </span>
       </TooltipWrapper>
     );
@@ -204,6 +218,7 @@ function DownloadableFileChip(props: {
             tone="muted"
           />
         ) : null}
+        {clipboardTwin}
       </button>
     </TooltipWrapper>
   );

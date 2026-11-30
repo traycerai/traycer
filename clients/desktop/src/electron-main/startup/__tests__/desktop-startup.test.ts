@@ -27,6 +27,7 @@ import {
   type StubStreamWebSocket,
 } from "@traycer-clients/shared/host-transport/__testing__/stub-stream-socket";
 import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import { appIconBadgeWindows } from "../../windows/app-icon-badge-windows";
 import {
   WindowRegistry,
   type RegistryManagedWindow,
@@ -623,6 +624,36 @@ describe("createMruWindowProxy (decision 10) - real production proxy", () => {
 
     await registry.closeById(windowId);
     expect(proxy.isDestroyed()).toBe(true);
+  });
+
+  it("counts the window on the app icon again when the tray or the summon shortcut shows it after a close to the tray", async () => {
+    let nextWebContentsId = 200;
+    const registry = new WindowRegistry<FakeRegistryWindow>({
+      createWindow: () => {
+        const window = new FakeRegistryWindow(nextWebContentsId);
+        nextWebContentsId += 1;
+        return window;
+      },
+      loadWindow: async () => undefined,
+    });
+    const windowId = await registry.create({
+      initialRoute: "/",
+      beforeLoad: null,
+    });
+    // No window events wired: a macOS window shown while covered or with the
+    // screen locked gets neither `show` nor `focus`.
+    appIconBadgeWindows.track(windowId);
+    appIconBadgeWindows.setCount(windowId, 4);
+    const proxy = createMruWindowProxy(registry);
+    proxy.show();
+    expect(appIconBadgeWindows.snapshot().count).toBe(4);
+    appIconBadgeWindows.hidden(windowId);
+    expect(appIconBadgeWindows.snapshot().count).toBe(0);
+
+    proxy.show();
+
+    expect(appIconBadgeWindows.snapshot().count).toBe(4);
+    appIconBadgeWindows.forget(windowId);
   });
 });
 

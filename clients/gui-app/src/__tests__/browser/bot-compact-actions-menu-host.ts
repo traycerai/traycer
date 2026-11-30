@@ -490,6 +490,7 @@ export const messengerFactory: MessengerFactory<HostRpcRegistry> = ({
         epics: {},
         chats: {},
         complete: true,
+        copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
       "bot.list": () =>

@@ -52,7 +52,10 @@ const streamLiveMock = vi.hoisted(() => ({ value: true }));
 const scanSupportMock = vi.hoisted(() => ({
   value: "supported" as "unknown" | "supported" | "unsupported",
 }));
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => (streamLiveMock.value ? {} : null),
   useStreamMethodSupport: () => scanSupportMock.value,
 }));

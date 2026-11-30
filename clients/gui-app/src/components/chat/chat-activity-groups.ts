@@ -475,6 +475,7 @@ function shouldPromoteToolSegment(
   if (isMcpAppToolCall(segment)) return true;
   // A feedback draft waits on the reader: its card stands on its own.
   if (segment.feedbackDraft !== null) return true;
+  if (segment.sandboxSetupProposal !== undefined) return true;
   if (segment.agentMessageSend !== null) return true;
   // A bot's reply, question or announcement is what its
   // session said to people: a send, drawn as its own card. Keyed on the name,

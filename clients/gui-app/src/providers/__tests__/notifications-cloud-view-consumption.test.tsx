@@ -290,6 +290,7 @@ function createHostClient(): HostClient<HostRpcRegistry> {
           epics: {},
           chats: {},
           complete: true,
+          copyDelta: null,
         }),
       },
     }),

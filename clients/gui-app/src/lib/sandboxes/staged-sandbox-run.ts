@@ -5,10 +5,12 @@ import {
   MutationObserver as QueryMutationObserver,
   type QueryClient,
 } from "@tanstack/react-query";
-import type {
-  SandboxControlFailure,
-  SandboxWakeOutcome,
-  SandboxCreateFetchResult,
+import {
+  SANDBOX_VERB_FETCH_TIMEOUT_MS,
+  type SandboxControlFailure,
+  type SandboxLifecycleVerbFetchResult,
+  type SandboxWakeOutcome,
+  type SandboxCreateFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
@@ -36,6 +38,7 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environment-query";
 import { sandboxCatalogueQueryOptions } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
+import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryService } from "@/lib/host";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
@@ -54,10 +57,20 @@ import {
   sandboxSettingsSteps,
 } from "@traycer/protocol/host/sandbox-settings";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
-import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import {
+  landingDraftIdOfOwnSurfaceKey,
+  stagedSandboxPinSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
+  landingDraftOpen,
+  watchLandingDraftOpen,
+} from "@/stores/home/landing-draft-owner-watch";
+import {
   handoffOwnerLive,
+  holdHandoffOwner,
+  onHandoffOwnerGone,
   readStagedSandbox,
   useStagedSandboxStore,
   type StagedSandbox,
@@ -84,6 +97,8 @@ export interface StagedSandboxRunDeps {
   ) => Promise<EnvironmentStatusResponseV11 | "unsupported" | null>;
   readonly auth: AuthService;
   readonly directory: HostDirectoryService;
+  /** Tells the shell this account's host fleet changed (`requestFleetRefresh`). */
+  readonly refreshFleet: () => void;
   /**
    * The run's requests go through it: the list and the team's environment as
    * the queries every surface reads, the create as a keyed mutation, so the
@@ -100,6 +115,11 @@ export interface StagedSandboxRunDeps {
     hostId: string,
     gesture: SandboxVerbGesture,
   ) => Promise<boolean | SandboxWakeOutcome | null>;
+  /**
+   * This window's composer surface key, read at the handoff: a setup draft's
+   * own stage pins it (`stagedSandboxPinSurfaceKey`).
+   */
+  readonly windowSurfaceKey: () => string;
   readonly now: () => number;
   readonly sleep: (ms: number) => Promise<void>;
 }
@@ -165,6 +185,8 @@ export async function runStagedSandbox(
     .begin(surfaceKey, freshCreate, deps.now(), request.resume);
   if (clientRequestId === null) return;
   running.set(surfaceKey, clientRequestId);
+  if (landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null)
+    ownStageDeps.set(surfaceKey, deps);
   try {
     await drivePreparedRun(
       { surfaceKey, clientRequestId, ...request },
@@ -174,6 +196,7 @@ export async function runStagedSandbox(
     );
   } finally {
     if (running.get(surfaceKey) === clientRequestId) running.delete(surfaceKey);
+    releaseOrphanedOwnStage(surfaceKey);
   }
 }
 
@@ -516,7 +539,10 @@ async function startTarget(
   };
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
   const result = await createSandbox(request, deps);
-  if (!stillCurrent(surfaceKey, clientRequestId)) return null;
+  if (!stillCurrent(surfaceKey, clientRequestId)) {
+    if (result.kind === "ok") keepCancelledCreate(run, result.accepted);
+    return null;
+  }
   if (result.kind !== "ok") {
     fail(
       surfaceKey,
@@ -694,6 +720,29 @@ interface SandboxSettlement {
 }
 
 /**
+ * A Cancel pressed while the create was on its way leaves the stage `staged`
+ * under the same key: it keeps the sandbox the server accepted, as a Cancel
+ * after the answer does, so the next send names it again and a release
+ * stops it.
+ */
+function keepCancelledCreate(
+  run: StagedRun,
+  accepted: { readonly sandboxId: string; readonly hostId: string },
+): void {
+  const stage = readStagedSandbox(run.surfaceKey);
+  if (
+    stage === null ||
+    stage.phase !== "staged" ||
+    stage.clientRequestId !== run.clientRequestId
+  )
+    return;
+  useStagedSandboxStore.getState().report(run.surfaceKey, {
+    createdSandboxId: accepted.sandboxId,
+    createdHostId: accepted.hostId,
+  });
+}
+
+/**
  * Waits for the sandbox to be ready for the handoff, reporting each step.
  * Cancellation ends the wait, and its budget ends with a failure on the line.
  */
@@ -787,7 +836,7 @@ async function settleSettings(
   )
     return "waiting";
   report(surfaceKey, "delivering", deps.now());
-  handOff(surfaceKey, started.hostId);
+  handOff(surfaceKey, started.hostId, deps.windowSurfaceKey());
   return "finished";
 }
 
@@ -893,20 +942,154 @@ export function settleVerdict(
  * stage with no send to resubmit ends here, its terminal asked of the landing
  * panel if one was: one only an explicit terminal ask started, or one whose
  * sending draft is gone (its modal's tab or its start page closed meanwhile)
- * with no other send claiming it since.
+ * with no other send claiming it since. A setup draft's own stage pins the
+ * window instead, which places that draft (`stagedSandboxPinSurfaceKey`).
  */
-function handOff(surfaceKey: string, hostId: string): void {
-  useSurfaceHostSelectionStore.getState().setSelection(surfaceKey, hostId);
+function handOff(
+  surfaceKey: string,
+  hostId: string,
+  windowSurfaceKey: string,
+): void {
+  const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
+  useSurfaceHostSelectionStore.getState().setSelection(pinKey, hostId);
   const stage = readStagedSandbox(surfaceKey);
   if (
     stage !== null &&
     (!stage.sendTaken || !handoffOwnerLive(surfaceKey, stage.ownerId))
   ) {
     if (stage.openTerminal) {
-      useLandingPanelStore.getState().requestTerminal(surfaceKey, hostId);
+      useLandingPanelStore.getState().requestTerminal(pinKey, hostId);
     }
     useStagedSandboxStore.getState().clear(surfaceKey);
     return;
   }
-  useStagedSandboxStore.getState().report(surfaceKey, { phase: "handoff" });
+  if (stage === null) return;
+  useStagedSandboxStore.getState().report(surfaceKey, {
+    phase: "handoff",
+    handedOffSandboxId: stage.createdSandboxId,
+  });
 }
+
+/**
+ * The deps of the last run on each landing draft's own stage, kept while the
+ * key holds a stage: only a stage some run started can fail or name a
+ * sandbox, and its release stops that sandbox with them.
+ */
+const ownStageDeps = new Map<string, StagedSandboxRunDeps>();
+
+/**
+ * A setup draft's own stage is drawn, with its Stop, only by that draft's
+ * composer. Once the draft is gone (closed, or moved to another window) a
+ * stage it leaves behind is released here, from whichever comes last, the
+ * draft leaving or its run ending. While a run is on its way for the key
+ * nothing is decided: a create it sent may still answer with a sandbox, even
+ * after a Cancel, and every way the run ends calls this again. The entry is
+ * removed, and a sandbox this stage created, which failed, stopped short or
+ * was cancelled, is sent one stop, whatever it answers. One still starting
+ * refuses it and rests on its own idle period, as any unused sandbox does. An
+ * existing sandbox the stage only picked or woke is never stopped: it may
+ * carry the person's other tasks. Nor is the one the stage handed to the
+ * window (`handedOffSandboxId`), whatever its resubmit met, whatever phase a
+ * Cancel or a rest left it in and wherever the window's pin points since:
+ * once the window was given the sandbox, it can carry tasks the app cannot
+ * see from here. A sandbox a later fresh create made under the same key was
+ * never handed off, and is stopped.
+ */
+function releaseOrphanedOwnStage(surfaceKey: string): void {
+  const draftId = landingDraftIdOfOwnSurfaceKey(surfaceKey);
+  if (draftId === null) return;
+  const stage = readStagedSandbox(surfaceKey);
+  if (stage === null) {
+    ownStageDeps.delete(surfaceKey);
+    return;
+  }
+  if (
+    ownStageDraftOpen(surfaceKey, draftId) ||
+    stagedRunActive(surfaceKey) ||
+    !ownStageReleasable(stage)
+  )
+    return;
+  const createdSandboxId =
+    stage.target.kind === "new" &&
+    stage.createdSandboxId !== stage.handedOffSandboxId
+      ? stage.createdSandboxId
+      : null;
+  const deps = ownStageDeps.get(surfaceKey);
+  useStagedSandboxStore.getState().clear(surfaceKey);
+  ownStageDeps.delete(surfaceKey);
+  if (createdSandboxId !== null && deps !== undefined)
+    stopOrphan(createdSandboxId, deps);
+}
+
+/**
+ * Whether the release stands down: the draft's tab is open in this window,
+ * its composer mounted or not. An open draft no composer holds is held here
+ * with no mount, so its later close still reaches the release, and a later
+ * mount draws the same entry.
+ */
+function ownStageDraftOpen(surfaceKey: string, draftId: string): boolean {
+  if (!landingDraftOpen(draftId)) return false;
+  if (!handoffOwnerLive(surfaceKey, draftId))
+    holdHandoffOwner(surfaceKey, draftId, watchLandingDraftOpen(draftId))();
+  return true;
+}
+
+/**
+ * Whether a stage left this way is the release's to end: it is staged, or it
+ * failed. Whether a run is still on its way is `stagedRunActive`'s to say.
+ */
+function ownStageReleasable(stage: StagedSandbox): boolean {
+  return stage.phase === "staged" || stage.failure !== null;
+}
+
+/**
+ * The stop, as the run's create goes (`createSandbox`): a mutation, under its
+ * own key rather than `verb`, whose pending records the pending-send line
+ * counts as its own Stop in flight. Once it settles, whatever the answer, it
+ * refreshes what the line's Stop refreshes, for the account that sent it.
+ */
+function stopOrphan(sandboxId: string, deps: StagedSandboxRunDeps): void {
+  const context = { userId: signedInUserId() };
+  const observer = new QueryMutationObserver<SandboxLifecycleVerbFetchResult>(
+    deps.queryClient,
+    {
+      mutationKey: sandboxMutationKeys.releaseStop(sandboxId),
+      mutationFn: () =>
+        deps.auth.runSandboxVerb(
+          sandboxId,
+          "stop",
+          null,
+          SANDBOX_VERB_FETCH_TIMEOUT_MS,
+        ),
+      onSettled: () => {
+        if (settledForStartingAccount(context)) refreshAfterStopSettled(deps);
+      },
+    },
+  );
+  // Subscribed for the mutation's life, so the cache can collect it once it
+  // settles.
+  const unsubscribe = observer.subscribe(() => undefined);
+  void observer
+    .mutate()
+    .catch(() => undefined)
+    .finally(unsubscribe);
+}
+
+/**
+ * What the line's Stop refreshes once its verb settles (`useSandboxVerb`):
+ * the directory, the fleet, the host and sandbox lists, and the cost view,
+ * since the burn moved. Settled, not success: a busy refusal puts a row a
+ * list read may have cached as `stopping` back to `awake`.
+ */
+function refreshAfterStopSettled(deps: StagedSandboxRunDeps): void {
+  void deps.directory.refresh();
+  deps.refreshFleet();
+  void deps.queryClient.invalidateQueries({
+    queryKey: authQueryKeys.registeredHostsAll(),
+  });
+  refreshSandboxCostQueries(deps.queryClient, sandboxQueryKeys.costsAll());
+}
+
+onHandoffOwnerGone((surfaceKey) => {
+  releaseOrphanedOwnStage(surfaceKey);
+});

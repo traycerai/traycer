@@ -6,6 +6,7 @@ import { ReactNodeViewRenderer } from "@tiptap/react";
 import Suggestion from "@tiptap/suggestion";
 
 import { slashCommandPlainTextFromAttrs } from "@/lib/composer/tiptap-json-content";
+import { COMPOSER_CHIP_HTML_MARKERS } from "@/lib/composer/composer-chip-html";
 import type { SlashCommand } from "@/lib/composer/types";
 
 import { SlashCommandNodeView } from "../nodes/slash-command-node-view";
@@ -34,7 +35,7 @@ export const ChatSlashCommandNode = TiptapNode.create({
   },
 
   parseHTML() {
-    return [{ tag: "span[data-composer-slash-command]" }];
+    return [{ tag: `span[${COMPOSER_CHIP_HTML_MARKERS.slashCommand}]` }];
   },
 
   renderText({ node }) {
@@ -45,7 +46,7 @@ export const ChatSlashCommandNode = TiptapNode.create({
     return [
       "span",
       mergeAttributes(HTMLAttributes, {
-        "data-composer-slash-command": "",
+        [COMPOSER_CHIP_HTML_MARKERS.slashCommand]: "",
       }),
       slashCommandPlainTextFromAttrs(node.attrs),
     ];
