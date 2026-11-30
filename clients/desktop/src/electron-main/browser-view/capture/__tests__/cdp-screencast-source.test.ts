@@ -1426,7 +1426,7 @@ describe("CdpScreencastSource", () => {
     h.source.stop();
   });
 
-  it("lifts a fence only past every stamp an earlier encode can carry, even after the clock stepped back", async () => {
+  it("keeps frames unique until one is stamped past every stamp an earlier encode can carry, even after the clock stepped back", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(10_000));
     const h = setup({});
@@ -1449,6 +1449,69 @@ describe("CdpScreencastSource", () => {
     vi.setSystemTime(new Date(10_100));
     h.frame(10.05);
     h.frame(10.06);
+
+    expect(h.generations).toEqual([1, 2, 3, 3]);
+    h.source.stop();
+  });
+
+  it("keeps frames unique through a clock step's recovery after a fence has lifted", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.navigate("start");
+    h.debuggerPort.frameTrees.push(frameTree("next"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    vi.setSystemTime(new Date(10_100));
+    h.painted("next", "firstPaint");
+    await h.debuggerPort.waitForStarts(2);
+    vi.setSystemTime(new Date(10_200));
+    h.frame(10.15);
+    h.frame(10.16);
+    expect(h.generations).toEqual([1, 1]);
+
+    // The clock steps back: a current frame shows it against the floor, which
+    // resets, and the screencast restarts.
+    vi.setSystemTime(new Date(9_982));
+    h.frame(9.981);
+    await h.debuggerPort.waitForStarts(3);
+    // An encode of the previous document, queued before the settling restart.
+    vi.setSystemTime(new Date(10_001));
+    h.frame(10);
+    vi.setSystemTime(new Date(10_300));
+    h.frame(10.25);
+    h.frame(10.26);
+
+    expect(h.generations).toEqual([1, 1, 2, 3, 3]);
+    h.source.stop();
+  });
+
+  it("restarts once the clock passes a pre-step mark ahead of it, so an idle page still stabilizes", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    h.navigate("start");
+    h.debuggerPort.frameTrees.push(frameTree("next"));
+    h.navigate("commit");
+    await vi.advanceTimersByTimeAsync(0);
+    h.frame(9.99);
+    // The clock reads 10.25 (a frame under the floor still reads it), then
+    // steps back by 250 ms before the settling restart.
+    vi.setSystemTime(new Date(10_250));
+    h.frame(9.9);
+    vi.setSystemTime(new Date(10_000));
+    h.painted("next", "firstPaint");
+    await h.debuggerPort.waitForStarts(2);
+    // The idle page's one fresh frame, under the pre-step mark.
+    vi.setSystemTime(new Date(10_001));
+    h.frame(10.001);
+
+    await vi.advanceTimersByTimeAsync(300);
+    await h.debuggerPort.waitForStarts(3);
+    h.frame(10.3);
+    h.frame(10.301);
 
     expect(h.generations).toEqual([1, 2, 3, 3]);
     h.source.stop();

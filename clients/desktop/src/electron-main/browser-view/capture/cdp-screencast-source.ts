@@ -119,12 +119,10 @@ interface DocumentFence {
   document: string | null;
   /**
    * The document is on screen: its first paint was presented, or the
-   * paint-holding limit has passed. The fence lifts at a frame captured after
-   * the next screencast start.
+   * paint-holding limit has passed. The fence lifts at the next screencast
+   * start.
    */
   settled: boolean;
-  /** Seconds since the epoch: a frame stamped later lifts the fence. */
-  endAfterSeconds: number | null;
   fallback: NodeJS.Timeout | null;
 }
 
@@ -193,18 +191,24 @@ interface DocumentFence {
  *   (`Page.lifecycleEvent` `firstPaint` or `firstContentfulPaint`, which
  *   Blink sends on presentation), or once the paint-holding limit has passed
  *   since the commit. Nothing older is on screen after either.
- * - Settling restarts the screencast, and a frame stamped later than any
- *   stamp the old capturer can carry lifts the fence. Chromium stamps a frame
- *   on its way to the encoder and may still deliver encodes queued before the
- *   stop, so the bound is the furthest the wall clock has read, not just
- *   `Date.now()`: a clock that stepped back would put an old encode past the
- *   current reading. The new capturer captures only what is on screen from
- *   its start.
- * - Frames go back to sharing one value once no navigation is outstanding
- *   and no fence stands, so a navigation that never replaced the document
- *   (cancelled, a download, a 204) ends at its `stop`. A `commit` with no
- *   `start` seen, and a capture starting in the middle of a navigation or
- *   within the paint-holding limit after a commit, take part all the same.
+ * - Settling restarts the screencast, and its start lifts the fence and
+ *   marks the pre-step, as a clock step does: no frame from before the start
+ *   is stamped past the mark, which is the furthest the wall clock has read.
+ *   Chromium stamps a frame on its way to the encoder and may still deliver
+ *   encodes queued before the stop, so frames stay unique until one stamped
+ *   past the mark goes out, or until the restart once the clock passes it,
+ *   which raises the floor to the mark. The new capturer captures only what
+ *   is on screen from its start, so an idle page's fresh picture comes either
+ *   way.
+ * - A clock step resets the floor and marks the pre-step too, so an encode
+ *   from before the step that gets past the reset floor also goes out with a
+ *   value of its own.
+ * - Frames go back to sharing one value once no navigation is outstanding,
+ *   no fence stands and no pre-step mark is pending, so a navigation that
+ *   never replaced the document (cancelled, a download, a 204) ends at its
+ *   `stop`. A `commit` with no `start` seen, and a capture starting in the
+ *   middle of a navigation or within the paint-holding limit after a commit,
+ *   take part all the same.
  */
 export class CdpScreencastSource implements NativeCaptureSource {
   private readonly deps: CdpScreencastSourceDeps;
@@ -417,7 +421,6 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const fence: DocumentFence = {
       document: null,
       settled: false,
-      endAfterSeconds: null,
       fallback: null,
     };
     fence.fallback = setTimeout(() => {
@@ -480,30 +483,17 @@ export class CdpScreencastSource implements NativeCaptureSource {
   /** The value a frame stamped `stamp` goes out with. */
   private stampNavigation(stamp: number | null): number {
     if (!this.unstable) return this.navigationGeneration;
-    const fence = this.fence;
-    if (
-      fence !== null &&
-      stamp !== null &&
-      fence.endAfterSeconds !== null &&
-      stamp > fence.endAfterSeconds
-    ) {
-      this.liftFence();
-    }
     this.navigationGeneration += 1;
-    if (this.outstanding === 0 && this.fence === null) {
+    if (
+      this.outstanding === 0 &&
+      this.fence === null &&
+      this.preStepSeconds === null
+    ) {
       // This frame and the ones after it share the value.
       this.unstable = false;
       this.painted.clear();
     }
     return this.navigationGeneration;
-  }
-
-  /** The latest wall time, in ms, that any stamp taken before now can carry. */
-  private wallCeilingMs(): number {
-    const nowMs = this.readWallSeconds() * 1_000;
-    return this.wallAheadMs === null
-      ? nowMs
-      : Math.max(nowMs, this.wallAheadMs + this.deps.monotonicMs());
   }
 
   private currentDrawState(): NativeCaptureDrawState {
@@ -579,6 +569,9 @@ export class CdpScreencastSource implements NativeCaptureSource {
 
   /** Restarts once the clock passes every stamp taken before now. */
   private markPreStep(seenSeconds: number): void {
+    // Until then a frame from before the mark can still get past the floor,
+    // whatever document it shows.
+    this.unstable = true;
     const clockBeforeStep =
       this.wallAheadMs === null
         ? seenSeconds
@@ -659,10 +652,13 @@ export class CdpScreencastSource implements NativeCaptureSource {
     // The zoom the first frame is checked against: one that changes before
     // that frame arrives is a layout change like any other.
     this.lastZoom ??= this.currentZoom();
-    const fence = this.fence;
-    if (fence?.settled === true) {
-      // `Date.now()` drops the part of the millisecond already gone.
-      fence.endAfterSeconds = (this.wallCeilingMs() + 1) / 1_000;
+    if (this.fence?.settled === true) {
+      // Every frame of the old capturer, encodes still queued included, is
+      // stamped before now (`Date.now()` drops the part of the millisecond
+      // already gone), so frames stay unique until one stamped past the
+      // pre-step mark, or the restart once the clock passes it.
+      this.liftFence();
+      this.markPreStep((Date.now() + 1) / 1_000);
     }
     const attachment = this.retiredAttachments;
     void browserDebugger
