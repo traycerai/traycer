@@ -6,6 +6,10 @@ import {
   notificationSummaryContribution,
 } from "@/lib/notifications/dropped-notification-kinds";
 import {
+  EVERY_SEVERITY_COUNTED,
+  type CountedNotificationSeverities,
+} from "@/lib/notifications/notification-count-gate";
+import {
   useCloudNotificationsStore,
   type CloudNotificationsState,
 } from "@/stores/notifications/cloud-notifications-store";
@@ -68,19 +72,19 @@ export interface NotificationContribution {
 }
 
 /**
- * What the entries `keep` admits add to a count, one entry at a time. Every
- * row-derived count goes through here, so a filter on the entry (its
- * `severity`, its kind) is one predicate.
+ * What the entries `keep` admits add to a count, one entry at a time, among
+ * the kinds `severities` admits. Every row-derived count goes through here.
  */
 export function entriesContribution(
   entries: Iterable<HostNotificationFeedEntry>,
   keep: (entry: HostNotificationFeedEntry) => boolean,
+  severities: CountedNotificationSeverities,
 ): NotificationContribution {
   let unread = 0;
   let attention = 0;
   for (const entry of entries) {
     if (!keep(entry)) continue;
-    const counted = notificationSummaryContribution(entry);
+    const counted = notificationSummaryContribution(entry, severities);
     unread += counted.unread;
     attention += counted.attention;
   }
@@ -143,13 +147,15 @@ export function copyRowsUnderDelta(
 }
 
 /**
- * What the merged set counts: the copy under `delta`, plus `deltaEntries`
- * (the delta's rows, filtered by the caller as it lists them).
+ * What the merged set counts, among the kinds `counted` admits: the copy
+ * under `delta`, plus `deltaEntries` (the delta's rows, filtered by the
+ * caller as it lists them).
  *
  * With `copyBase` (the copy's own summary) the copy part is that summary
  * moved by each row the delta hides or patches, so unread rows the summary
  * holds and the rows leave out (kinds this client cannot render) still
- * count; `keep` then applies only to the rows the delta changes. Without it
+ * count; `keep` then applies only to the rows the delta changes, and the
+ * copy rows of a kind `counted` leaves out come off the summary. Without it
  * the copy part is counted from `copyRows` through `keep`.
  */
 export function mergedCopyDeltaContribution(input: {
@@ -158,11 +164,20 @@ export function mergedCopyDeltaContribution(input: {
   readonly delta: CopyDeltaJoin | null;
   readonly deltaEntries: Iterable<HostNotificationFeedEntry>;
   readonly keep: (entry: HostNotificationFeedEntry) => boolean;
+  readonly counted: CountedNotificationSeverities;
 }): NotificationContribution {
-  const added = entriesContribution(input.deltaEntries, input.keep);
+  const added = entriesContribution(
+    input.deltaEntries,
+    input.keep,
+    input.counted,
+  );
   if (input.copyBase === null) {
     const merged = copyRowsUnderDelta(input.copyRows, input.delta);
-    const copy = entriesContribution(copyEntries(merged), input.keep);
+    const copy = entriesContribution(
+      copyEntries(merged),
+      input.keep,
+      input.counted,
+    );
     return {
       unread: copy.unread + added.unread,
       attention: copy.attention + added.attention,
@@ -177,18 +192,37 @@ export function mergedCopyDeltaContribution(input: {
     replaced.push(row.entry);
     if (kept !== null) patched.push(kept.entry);
   }
-  const before = entriesContribution(replaced, input.keep);
-  const after = entriesContribution(patched, input.keep);
+  const before = entriesContribution(
+    replaced,
+    input.keep,
+    EVERY_SEVERITY_COUNTED,
+  );
+  const after = entriesContribution(
+    patched,
+    input.keep,
+    EVERY_SEVERITY_COUNTED,
+  );
+  const { counted } = input;
+  const switchedOff = entriesContribution(
+    copyEntries(copyRowsUnderDelta(input.copyRows, input.delta)),
+    (entry) => input.keep(entry) && !counted[entry.severity],
+    EVERY_SEVERITY_COUNTED,
+  );
   return {
     unread: Math.max(
       0,
-      input.copyBase.unread - before.unread + after.unread + added.unread,
+      input.copyBase.unread -
+        before.unread +
+        after.unread -
+        switchedOff.unread +
+        added.unread,
     ),
     attention: Math.max(
       0,
       input.copyBase.attention -
         before.attention +
-        after.attention +
+        after.attention -
+        switchedOff.attention +
         added.attention,
     ),
   };

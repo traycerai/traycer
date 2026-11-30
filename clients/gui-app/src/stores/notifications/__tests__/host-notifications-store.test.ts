@@ -13,7 +13,7 @@ import {
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
   type HostNotificationsSubscribeClientFrame,
-  type HostNotificationsSummary,
+  type HostNotificationsSummaryV110,
 } from "@traycer/protocol/host/notifications/contracts";
 import type {
   IStreamSession,
@@ -50,7 +50,7 @@ import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/clie
 const reconnectEngine = createHostReconnectEngine();
 type CopyDeltaRow = HostNotificationsCopyDeltaFrameV19["rows"][number];
 
-const EMPTY_SUMMARY: HostNotificationsSummary = {
+const EMPTY_SUMMARY: HostNotificationsSummaryV110 = {
   unreadCount: 0,
   attentionCount: 0,
 };
@@ -114,7 +114,7 @@ function attentionCursor(
 
 function defaultSummaryFor(
   entries: ReadonlyArray<HostNotificationCloudEntryV28>,
-): HostNotificationsSummary {
+): HostNotificationsSummaryV110 {
   return {
     unreadCount: entries.filter((item) => item.readAt === null).length,
     attentionCount: entries.filter(
@@ -127,7 +127,7 @@ function defaultSummaryFor(
 
 function applySimpleSnapshot(input: {
   readonly entries: ReadonlyArray<HostNotificationCloudEntryV28>;
-  readonly summary: HostNotificationsSummary;
+  readonly summary: HostNotificationsSummaryV110;
   readonly recentCursor: HostNotificationsChronologicalCursor | null;
   readonly attentionNext: HostNotificationsAttentionCursor | null;
 }): void {
@@ -1273,6 +1273,42 @@ describe("host notifications store", () => {
     expect(client.sessions).toHaveLength(1);
     expect(client.sessions[0]?.closed).toBe(false);
     expect(client.sessions[0]?.requestReconnectCount).toBe(1);
+    close();
+  });
+
+  it("preserves bySeverity from a V110 snapshot frame", () => {
+    const client = new MockWsStreamClient();
+    const close = openHostNotificationsStream(reconnectEngine, client, null, {
+      windowId: "window-v19",
+      now: () => 123,
+      displayChannelEmission: () => undefined,
+      onFeedFrame: () => undefined,
+      onPresenceChanged: () => undefined,
+      onStreamOpened: () => undefined,
+      cloudLane: null,
+      role: { kind: "notificationHost", hostId: "host-a" },
+    });
+    client.session.emitServerFrame({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      attention: { entries: [], nextCursor: null },
+      recent: { entries: [], nextCursor: null },
+      summary: {
+        unreadCount: 1,
+        attentionCount: 1,
+        bySeverity: {
+          info: { unread: 0, attention: 0 },
+          needs_action: { unread: 0, attention: 0 },
+          failure: { unread: 1, attention: 1 },
+          done: { unread: 0, attention: 0 },
+        },
+      },
+    });
+    expect(useHostNotificationsStore.getState().summary).toMatchObject({
+      unreadCount: 1,
+      attentionCount: 1,
+      bySeverity: { failure: { unread: 1, attention: 1 } },
+    });
     close();
   });
 
