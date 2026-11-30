@@ -357,6 +357,10 @@ export const RPC_ERROR_CODES = [
   // The cloud copy is no longer the one the host dropped: the chat was
   // continued on another host, whose copy is the latest.
   "CHAT_EVICTED_HEAD_MOVED",
+  // The task's chat store on the host cannot hold what the write carries (a
+  // thread origin, an appearance, a memory) until it steps up to the format
+  // that has room for it. Nothing was written. Additive, as above.
+  "CHAT_STORE_FEATURE_UNAVAILABLE",
 ] as const;
 
 export type RpcErrorCode = (typeof RPC_ERROR_CODES)[number];
