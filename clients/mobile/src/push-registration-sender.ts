@@ -19,8 +19,11 @@
  *     the request itself rather than a JS deadline it may outlive.
  *
  * Results map exactly as the browser fetcher's (`pushTokenResultForStatus`);
- * a request that never got an answer is a `network-error`. The bearer is kept
- * in native memory only, for the staged request, and never written down.
+ * a request that never got an answer is a `network-error`. Native keeps the
+ * staged request, bearer included, in memory and writes none of it to
+ * storage. Like every authenticated CapacitorHttp call, the bridge message
+ * carries the bearer, which Capacitor's bridge logging prints in debug
+ * builds only.
  */
 import { registerPlugin } from "@capacitor/core";
 import {
@@ -109,17 +112,12 @@ export function nativePushTokenCalls(
     stageRegistration: (
       authnBaseUrl: string,
       staged: StagedPushRegistration | null,
-    ) => {
-      const request =
-        staged === null
-          ? null
-          : registerRequest(authnBaseUrl, staged.bearer, staged.input);
-      plugin.stage({ request }).catch((error: unknown) => {
-        console.warn(
-          "[push] staging the background registration failed",
-          error,
-        );
-      });
-    },
+    ) =>
+      plugin.stage({
+        request:
+          staged === null
+            ? null
+            : registerRequest(authnBaseUrl, staged.bearer, staged.input),
+      }),
   };
 }

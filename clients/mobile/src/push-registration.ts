@@ -72,6 +72,8 @@ const EXPIRED_BEARER_GRACE_MS = 15_000;
 // rotated address is charged like any new one. The first resume always
 // refreshes.
 const RESUME_REVALIDATION_INTERVAL_MS = 15 * 60_000;
+/** `lastStagedKey` after a refused stage: matches no answer, so it re-stages. */
+const STAGE_UNKNOWN = "\u0000unknown";
 
 /** Capacitor's PermissionState, spelled out (no type dep on the plugin). */
 export type CapacitorPushPermissionState =
@@ -163,13 +165,14 @@ export interface StagedPushRegistration {
  * (`null`: nothing). It keeps only the latest, in memory, sends nothing while
  * the app is in the foreground, and sends it itself when the app goes to the
  * background, after any request already on the wire: the native layer, unlike
- * this WebView, keeps running there (`push-registration-sender.ts`).
- * Fire-and-forget: it must not wait on anything before reaching native.
+ * this WebView, keeps running there (`push-registration-sender.ts`). It must
+ * not wait on anything before reaching native; the promise only reports
+ * whether native took it.
  */
 export type StagePushRegistrationFn = (
   authnBaseUrl: string,
   staged: StagedPushRegistration | null,
-) => void;
+) => Promise<void>;
 
 export interface PushRegistrationTarget {
   readonly platform: DevicePushPlatform;
@@ -273,8 +276,19 @@ export class MobilePushRegistration {
    */
   private heldRow: { readonly userId: string; readonly token: string } | null =
     null;
-  /** What was last staged with the native sender (see `stageWanted`). */
+  /**
+   * What was last staged with the native sender (see `stageWanted`), or
+   * `STAGE_UNKNOWN` after a stage the native layer refused, so the next call
+   * stages again.
+   */
   private lastStagedKey: string | null = null;
+  /**
+   * Bumped by every sign-out. A path that read the login before an await
+   * checks it after, so a decision taken for a login that has since signed
+   * out is dropped instead of re-binding that login's bearer (and sending an
+   * upsert after the sign-out's remove).
+   */
+  private authEpoch = 0;
   /**
    * A quick resume found a send still on the wire, so its retry of a set
    * authn is not known to hold had nothing to do. If that send then fails for
@@ -355,7 +369,9 @@ export class MobilePushRegistration {
    * pruned since would be recreated, as a resume repair would recreate it.)
    * Updating the muted set of that pair is harmless even if permission was
    * revoked since, as the OS shows nothing it delivers. Called on every
-   * change to what is wanted or known; an unchanged answer is not re-sent.
+   * change to what is wanted or known; an unchanged answer is not re-sent,
+   * unless the native layer refused it. The handoff is the bridge message,
+   * which Capacitor posts within the call, so nothing waits for its answer.
    */
   private stageWanted(): void {
     const stage = this.options.stageRegistration;
@@ -388,7 +404,15 @@ export class MobilePushRegistration {
     }
     if (stagedKey === this.lastStagedKey) return;
     this.lastStagedKey = stagedKey;
-    stage(this.options.authnBaseUrl, staged);
+    // Once a set is staged, native may send it on its own (in the background,
+    // with no answer to this file), so what authn holds is no longer known
+    // here: the key is cleared, and a later change back to the accepted set
+    // is sent rather than skipped as already held.
+    if (staged !== null) this.lastRegisteredKey = null;
+    stage(this.options.authnBaseUrl, staged).catch((error: unknown) => {
+      if (this.lastStagedKey === stagedKey) this.lastStagedKey = STAGE_UNKNOWN;
+      logPushFailure("stage the background registration")(error);
+    });
   }
 
   /** Whether authn holds a row for the current login and provider token. */
@@ -549,7 +573,12 @@ export class MobilePushRegistration {
     userId: string,
     set: readonly PushSeverity[],
   ): Promise<void> {
-    if ((await this.signedInUserId()) === null) {
+    // The login cached from the session (set at sign-in, cleared at sign-out)
+    // answers at once, so the tap reaches the store and the native stage in
+    // the same task, before the OS can freeze this WebView. Only before that
+    // cache is filled does it wait for the session itself.
+    const signedIn = this.userId ?? (await this.signedInUserId());
+    if (signedIn === null) {
       throw new Error("Sign in to choose what reaches this phone.");
     }
     window.localStorage.setItem(
@@ -589,9 +618,10 @@ export class MobilePushRegistration {
   }
 
   private async ensureRegistered(tokenStore: PushTokenSource): Promise<void> {
+    const epoch = this.authEpoch;
     try {
       const credentials = await tokenStore.get();
-      if (credentials === null) return;
+      if (credentials === null || epoch !== this.authEpoch) return;
       this.bearerToken = credentials.token;
       this.userId = credentials.user.id;
       this.stageWanted();
@@ -603,6 +633,7 @@ export class MobilePushRegistration {
       ) {
         permission = await this.options.plugin.requestPermissions();
       }
+      if (epoch !== this.authEpoch) return;
       if (permission.receive !== "granted") {
         // Denial is remembered by the OS; `requestPermissions` on a denied
         // state resolves without prompting, so this never nags. Android 13+
@@ -643,12 +674,14 @@ export class MobilePushRegistration {
       return;
     const tokenStore = this.tokenSource;
     if (tokenStore === null) return;
+    const epoch = this.authEpoch;
     try {
       const credentials = await tokenStore.get();
-      if (credentials === null) return;
+      if (credentials === null || epoch !== this.authEpoch) return;
       if (!permissionKnownGranted) {
         const permission = await this.options.plugin.checkPermissions();
-        if (permission.receive !== "granted") return;
+        if (permission.receive !== "granted" || epoch !== this.authEpoch)
+          return;
       }
       this.bearerToken = credentials.token;
       this.userId = credentials.user.id;
@@ -843,6 +876,7 @@ export class MobilePushRegistration {
     const bearer = this.bearerToken;
     const token = this.cleanupToken;
     this.registrationRevision += 1;
+    this.authEpoch += 1;
     this.clearProviderRegistrationTimer();
     this.lastResumeRevalidationAt = null;
     this.setRegistrationState("pending");

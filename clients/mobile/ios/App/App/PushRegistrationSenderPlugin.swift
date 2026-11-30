@@ -4,20 +4,26 @@ import UIKit
 
 /// Sends the phone's push-token calls to authn (see
 /// `src/push-registration-sender.ts`), one request at a time, and sends the
-/// registration the web layer staged when the app goes to the background.
+/// registration the web layer staged when the app is in the background.
 ///
 /// The web layer stages the registration the phone wants as soon as a Push
 /// switch changes, and sends it itself after a short coalescing delay while
 /// the app stays in the foreground. If the app leaves the foreground first,
-/// the WebView may be frozen before that send runs; this plugin is not, so it
-/// sends what is staged here, after any request already on the wire, and only
-/// if it is not that request or one authn has just accepted. A staged request
-/// is tried once per background stay, so a failure never loops; the web layer
-/// retries on the next foreground.
+/// the WebView may be frozen before that send runs; this plugin is not. The
+/// staged request is one replaceable slot, not a queued request: while the
+/// app is in the background it is sent whenever nothing else is on the wire
+/// or waiting, so the web layer's own calls (a sign-out's remove among them)
+/// keep their order and a newer stage or a clear replaces it until the moment
+/// it starts. It is skipped when authn accepted that exact request last, and
+/// each request is tried at most once per background stay, so a failure never
+/// loops; the web layer retries on the next foreground.
 ///
-/// While a request is out or waiting, a background task keeps iOS from
-/// suspending the app under it, and it ends once the queue is idle or iOS asks
-/// for the time back. The bearer lives in memory only.
+/// A background task keeps iOS from suspending the app while a request is
+/// out or waiting, and while the app is inactive or in the background with a
+/// staged request still due. It is taken before the work starts or the app
+/// backgrounds, never after, and ends once nothing is left or iOS asks for
+/// the time back. The staged request, bearer included, is kept in memory and
+/// never written to storage.
 @objc(PushRegistrationSenderPlugin)
 public class PushRegistrationSenderPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "PushRegistrationSenderPlugin"
@@ -27,7 +33,7 @@ public class PushRegistrationSenderPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "stage", returnType: CAPPluginReturnPromise),
     ]
 
-    private struct Request: Equatable {
+    private struct Request: Hashable {
         let url: URL
         let bearer: String
         let body: String
@@ -67,11 +73,13 @@ public class PushRegistrationSenderPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // Everything below is read and written on the main queue only.
     private var staged: Request?
-    private var stagedSentInBackground = false
+    /// Staged requests already tried during the current background stay.
+    private var triedThisStay = Set<Request>()
     /// The last request authn accepted, until another one starts.
     private var delivered: Request?
     private var queue: [Item] = []
     private var inFlight: Request?
+    private var inactive = false
     private var backgrounded = false
     private var task: UIBackgroundTaskIdentifier = .invalid
     private var observers: [NSObjectProtocol] = []
@@ -85,12 +93,18 @@ public class PushRegistrationSenderPlugin: CAPPlugin, CAPBridgedPlugin {
 
     override public func load() {
         let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.enterBackground()
-        })
-        observers.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.enterForeground()
-        })
+        let edges: [(Notification.Name, (PushRegistrationSenderPlugin) -> Void)] = [
+            (UIApplication.willResignActiveNotification, { $0.resignActive() }),
+            (UIApplication.didEnterBackgroundNotification, { $0.enterBackground() }),
+            (UIApplication.willEnterForegroundNotification, { $0.enterForeground() }),
+            (UIApplication.didBecomeActiveNotification, { $0.becomeActive() }),
+        ]
+        for (name, edge) in edges {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                edge(self)
+            })
+        }
     }
 
     @objc func send(_ call: CAPPluginCall) {
@@ -114,46 +128,60 @@ public class PushRegistrationSenderPlugin: CAPPlugin, CAPBridgedPlugin {
             request = parsed
         }
         DispatchQueue.main.async {
-            if self.staged != request {
-                self.staged = request
-                self.stagedSentInBackground = false
-            }
-            self.enqueueStagedIfDue()
+            self.staged = request
             self.pump()
             call.resolve()
         }
     }
 
+    private func resignActive() {
+        inactive = true
+        updateTask()
+    }
+
     private func enterBackground() {
         backgrounded = true
-        enqueueStagedIfDue()
         pump()
     }
 
     private func enterForeground() {
         backgrounded = false
-        stagedSentInBackground = false
+        triedThisStay.removeAll()
+        updateTask()
     }
 
-    /// In the background, queues the staged request unless it is already on
-    /// the wire or waiting, authn accepted it, or it was tried this stay.
-    private func enqueueStagedIfDue() {
-        guard backgrounded, !stagedSentInBackground, let staged,
-              staged != delivered, staged != inFlight,
-              !queue.contains(where: { $0.request == staged }) else {
-            return
+    private func becomeActive() {
+        inactive = false
+        updateTask()
+    }
+
+    /// The staged request, if the background send should start it now.
+    private func stagedDue() -> Request? {
+        guard backgrounded, let staged, staged != delivered, !triedThisStay.contains(staged) else {
+            return nil
         }
-        stagedSentInBackground = true
-        queue.append(Item(request: staged, call: nil))
+        return staged
     }
 
+    /// Starts the next request when nothing is on the wire: the web layer's
+    /// calls in order, then, in the background, the staged request.
     private func pump() {
-        if inFlight == nil, !queue.isEmpty {
-            let item = queue.removeFirst()
-            inFlight = item.request
-            // What authn holds is unknown until this one answers.
-            delivered = nil
-            perform(item)
+        if inFlight == nil {
+            var next: Item?
+            if !queue.isEmpty {
+                next = queue.removeFirst()
+            } else if let due = stagedDue() {
+                triedThisStay.insert(due)
+                next = Item(request: due, call: nil)
+            }
+            if let next {
+                inFlight = next.request
+                // What authn holds is unknown until this one answers.
+                delivered = nil
+                updateTask()
+                perform(next)
+                return
+            }
         }
         updateTask()
     }
@@ -183,19 +211,22 @@ public class PushRegistrationSenderPlugin: CAPPlugin, CAPBridgedPlugin {
         } else {
             item.call?.reject("The request got no answer.")
         }
-        enqueueStagedIfDue()
         pump()
     }
 
-    /// Holds a background task while a request is out or waiting, taken when
-    /// the work starts rather than when the app leaves, and ends it once idle.
+    /// Holds a background task while there is work, or while the app is
+    /// leaving or gone with a staged request still due, and ends it otherwise.
     private func updateTask() {
-        let busy = inFlight != nil || !queue.isEmpty
-        if busy, task == .invalid {
+        var stagedWaiting = false
+        if let staged, inactive || backgrounded, staged != delivered {
+            stagedWaiting = !(backgrounded && triedThisStay.contains(staged))
+        }
+        let wanted = inFlight != nil || !queue.isEmpty || stagedWaiting
+        if wanted, task == .invalid {
             task = UIApplication.shared.beginBackgroundTask(withName: "traycer.push-registration") { [weak self] in
                 self?.endTask()
             }
-        } else if !busy {
+        } else if !wanted {
             endTask()
         }
     }

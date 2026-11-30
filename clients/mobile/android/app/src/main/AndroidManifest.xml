@@ -61,6 +61,17 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
+
+        <!--
+            Keeps the process running while a push-token request is out or the
+            staged Push switch set is still due after the app is stopped
+            (PushRegistrationLane.java); without it Android may freeze the
+            process within seconds of onStop.
+        -->
+        <service
+            android:name=".PushRegistrationJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
     </application>
 
     <!-- Permissions -->
