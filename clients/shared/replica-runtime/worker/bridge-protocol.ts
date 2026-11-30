@@ -1,3 +1,7 @@
+import {
+  artifactSeedCoverageSchema,
+  type ArtifactSeedCoverage,
+} from "@traycer/protocol/host/epic/artifact-subscribe";
 /**
  * The main-thread <-> runtime-worker message contract.
  *
@@ -156,7 +160,7 @@ import type {
  * that does not move with its contract is not a check; it is a comment that
  * looks like one.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 17;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 18;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -1179,11 +1183,27 @@ export interface RuntimeWorkerCallMap {
       readonly generation: number;
       readonly update: Uint8Array | null;
       readonly seedSnapshot: Uint8Array;
+      readonly admission?: "prepare" | "commit" | "cancel";
     };
-    readonly response: { readonly covered: boolean };
+    readonly response: {
+      readonly covered: boolean;
+      /** The worker reserved the named replica for the renderer's handoff. */
+      readonly admitted?: true;
+    };
+  };
+  /** Observe only an artifact whose outgoing body is held across takeover. */
+  readonly "body/takeover-seed": {
+    readonly request: {
+      readonly artifactId: string;
+      readonly cursor: number | null | "release";
+    };
+    readonly response: { readonly seed: ArtifactBodyTakeoverSeed | null };
   };
   readonly "body/read-carry": {
-    readonly request: Record<string, never>;
+    readonly request: {
+      readonly includeSeedRequirements?: true;
+      readonly artifactId?: string;
+    };
     readonly response: ArtifactBodyCarryManifest;
   };
   /**
@@ -1233,12 +1253,26 @@ export interface ArtifactBodyReplaySource {
   readonly includedLocalSequence: number;
 }
 
+export interface ArtifactBodyTakeoverSeed {
+  readonly generation: number;
+  readonly docGuid: string;
+  readonly update: Uint8Array;
+  readonly receipt: ArtifactSeedCoverage | undefined;
+}
+
 export interface ArtifactBodyCarryManifest {
   readonly bodies: readonly {
     readonly artifactId: string;
     readonly source: ArtifactBodyReplaySource;
   }[];
   readonly complete: boolean;
+  readonly bodyComplete?: boolean;
+  readonly seedRequirements?: readonly {
+    readonly artifactId: string;
+    readonly sourceDocGuid: string | null;
+    readonly receipt: ArtifactSeedCoverage | null;
+    readonly coveredUpdate: Uint8Array | null;
+  }[];
 }
 
 export interface ArtifactBodyReplayCompletion {
@@ -1586,6 +1620,7 @@ const RUNTIME_WORKER_CALL_COVERAGE: {
   "body/release": true,
   "body/demote": true,
   "body/accept-carry": true,
+  "body/takeover-seed": true,
   "body/read-carry": true,
   "body/update": true,
   "mutation/apply": true,
@@ -1659,6 +1694,7 @@ const CALL_BUILDERS: {
   "body/release": (request) => ({ kind: "body/release", request }),
   "body/demote": (request) => ({ kind: "body/demote", request }),
   "body/accept-carry": (request) => ({ kind: "body/accept-carry", request }),
+  "body/takeover-seed": (request) => ({ kind: "body/takeover-seed", request }),
   "body/read-carry": (request) => ({ kind: "body/read-carry", request }),
   "body/update": (request) => ({ kind: "body/update", request }),
   "mutation/apply": (request) => ({ kind: "mutation/apply", request }),
@@ -1957,9 +1993,37 @@ export const CALL_RESPONSE_PARSERS: {
     return { accepted, settledBytes, reason };
   },
   "body/accept-carry": (value) =>
-    isRecord(value) && typeof value.covered === "boolean"
-      ? { covered: value.covered }
+    isRecord(value) &&
+    typeof value.covered === "boolean" &&
+    (value.admitted === undefined || value.admitted === true)
+      ? {
+          covered: value.covered,
+          ...(value.admitted === true ? { admitted: true } : {}),
+        }
       : null,
+  "body/takeover-seed": (value) => {
+    if (!isRecord(value)) return null;
+    if (value.seed === null) return { seed: null };
+    if (!isRecord(value.seed)) return null;
+    const { generation, docGuid, update } = value.seed;
+    if (
+      typeof generation !== "number" ||
+      !Number.isSafeInteger(generation) ||
+      typeof docGuid !== "string" ||
+      !isUint8Array(update)
+    ) {
+      return null;
+    }
+    const receipt = artifactSeedCoverageSchema.safeParse(value.seed.receipt);
+    return {
+      seed: {
+        generation,
+        docGuid,
+        update,
+        receipt: receipt.success ? receipt.data : undefined,
+      },
+    };
+  },
   "body/read-carry": (value) => {
     if (!isRecord(value) || typeof value.complete !== "boolean") return null;
     if (!Array.isArray(value.bodies)) return null;
@@ -1970,7 +2034,33 @@ export const CALL_RESPONSE_PARSERS: {
       if (source === null) return null;
       bodies.push({ artifactId: body.artifactId, source });
     }
-    return { bodies, complete: value.complete };
+    const manifest = {
+      bodies,
+      complete: value.complete,
+      ...(typeof value.bodyComplete === "boolean"
+        ? { bodyComplete: value.bodyComplete }
+        : {}),
+    };
+    if (value.seedRequirements === undefined) return manifest;
+    if (!Array.isArray(value.seedRequirements)) return null;
+    const seedRequirements: NonNullable<
+      ArtifactBodyCarryManifest["seedRequirements"]
+    >[number][] = [];
+    for (const cut of value.seedRequirements) {
+      if (!isRecord(cut) || typeof cut.artifactId !== "string") return null;
+      const { artifactId, sourceDocGuid, coveredUpdate } = cut;
+      if (sourceDocGuid !== null && typeof sourceDocGuid !== "string")
+        return null;
+      if (coveredUpdate !== null && !isUint8Array(coveredUpdate)) return null;
+      const receipt = artifactSeedCoverageSchema.safeParse(cut.receipt);
+      seedRequirements.push({
+        artifactId,
+        sourceDocGuid,
+        coveredUpdate,
+        receipt: receipt.success ? receipt.data : null,
+      });
+    }
+    return { ...manifest, seedRequirements };
   },
   "body/update": (value) => {
     if (!isRecord(value)) return null;

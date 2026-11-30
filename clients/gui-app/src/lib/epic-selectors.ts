@@ -110,7 +110,10 @@ import type {
   OpenEpicStoreHandle,
   SnapshotFetchError,
 } from "@/stores/epics/open-epic/store";
-import type { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
+import type {
+  HeldArtifactBody,
+  OpenEpicSessionRegistry,
+} from "@/stores/epics/open-epic/session-registry";
 import type {
   ArtifactProjection,
   ArtifactsSlice,
@@ -2286,6 +2289,21 @@ export function useEpicLiveArtifactTitleGenerating(
   });
 }
 
+export function useHeldEpicArtifactBody(
+  artifactId: string,
+): HeldArtifactBody | null {
+  const { epicId, userId } = useOpenEpicHandle();
+  const registry = getOpenEpicRegistry();
+  return useSyncExternalStore(
+    (listener) => registry.subscribe(listener),
+    () => {
+      const held = registry.heldArtifactBody(epicId, artifactId);
+      return held?.source.userId === userId ? held : null;
+    },
+    () => null,
+  );
+}
+
 /**
  * Returns the live `Y.XmlFragment` backing an artifact's body. The fragment
  * resolves through the artifact's assigned artifact-room doc (`artifact-body:{id}`),
@@ -2297,15 +2315,17 @@ export function useEpicLiveArtifactTitleGenerating(
  */
 export function useEpicArtifactFragment(
   artifactId: string | null,
+  heldSource: OpenEpicStoreHandle | undefined,
 ): Y.XmlFragment | null {
-  const handle = useOpenEpicHandle();
+  const active = useOpenEpicHandle();
+  const handle = heldSource ?? active;
   // Takes the lease itself. The store's accessor is a pure read - it cannot
   // materialize a cold room, because it runs inside a selector - so a caller
   // that read without pinning would sit in a loading state forever. Bundling
   // the two makes the hook correct by construction; `getArtifactFragment` on
   // the store stays the escape hatch for non-React callers, which must lease
   // explicitly (see `useEpicExportArtifacts`).
-  useEpicArtifactBodyLease(artifactId);
+  useEpicArtifactBodyLease(heldSource === undefined ? artifactId : null);
   return useStore(handle.store, (s) => {
     if (artifactId === null) return null;
     return s.getArtifactFragment(artifactId);
@@ -2325,11 +2345,13 @@ export function useEpicArtifactFragment(
  */
 export function useEpicArtifactBodyAwareness(
   artifactId: string | null,
+  heldSource: OpenEpicStoreHandle | undefined,
 ): Awareness | null {
-  const handle = useOpenEpicHandle();
+  const active = useOpenEpicHandle();
+  const handle = heldSource ?? active;
   // Same reasoning as `useEpicArtifactFragment`; lease counts are refcounted,
   // so a component using both hooks simply holds two.
-  useEpicArtifactBodyLease(artifactId);
+  useEpicArtifactBodyLease(heldSource === undefined ? artifactId : null);
   return useStore(handle.store, (s) => {
     if (artifactId === null) return null;
     return s.getArtifactBodyAwareness(artifactId);
@@ -2344,8 +2366,10 @@ export function useEpicArtifactBodyAwareness(
  */
 export function useEpicArtifactBodyAvailability(
   artifactId: string | null,
+  heldSource: OpenEpicStoreHandle | undefined,
 ): EpicArtifactRoomAvailability {
-  const handle = useOpenEpicHandle();
+  const active = useOpenEpicHandle();
+  const handle = heldSource ?? active;
   return useStore(handle.store, (s) => {
     if (artifactId === null) return "unavailable";
     return s.getArtifactBodyAvailability(artifactId);
@@ -2400,8 +2424,10 @@ export function useEpicArtifactBodySyncing(artifactId: string | null): boolean {
  */
 export function useEpicArtifactBodySubscribeAnswered(
   artifactId: string | null,
+  heldSource: OpenEpicStoreHandle | undefined,
 ): boolean {
-  const handle = useOpenEpicHandle();
+  const active = useOpenEpicHandle();
+  const handle = heldSource ?? active;
   return useStore(handle.store, (s) => {
     if (artifactId === null) return false;
     return Object.hasOwn(s.artifactRooms.stateByArtifactId, artifactId);

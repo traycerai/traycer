@@ -37,6 +37,7 @@ import type {
 import type {
   RuntimeWorkerCallRequest,
   ArtifactBodyCarryManifest,
+  ArtifactBodyTakeoverSeed,
   ArtifactBodyReplaySource,
   RuntimeCommand,
   RuntimeWriteAdoptionRequest,
@@ -67,10 +68,15 @@ export interface EpicRuntimeCorePortSource {
   acquireBodyLease(artifactId: string): () => void;
   bodyDocKey(artifactId: string): string | null;
   encodeColdState(docKey: string): ArtifactRoomColdState | null;
+  readBodyTakeoverSeed?(
+    input: RuntimeWorkerCallRequest<"body/takeover-seed">,
+  ): Promise<ArtifactBodyTakeoverSeed | null>;
   acceptBodyCarry?(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
   ): Promise<boolean>;
-  readBodyCarryManifest?(): ArtifactBodyCarryManifest;
+  readBodyCarryManifest?(
+    input: RuntimeWorkerCallRequest<"body/read-carry">,
+  ): ArtifactBodyCarryManifest;
   readBodyReplaySource(
     docKey: string,
     sourceDocGuid: string | null,
@@ -477,10 +483,15 @@ export function buildEpicRuntimeCorePorts(
           : Promise.resolve(null),
     },
     bodies: {
+      readTakeoverSeed: (input) =>
+        source.readBodyTakeoverSeed?.(input) ?? Promise.resolve(null),
       acceptCarry: (input) =>
         source.acceptBodyCarry?.(input) ?? Promise.resolve(false),
-      readCarryManifest: () =>
-        source.readBodyCarryManifest?.() ?? { bodies: [], complete: false },
+      readCarryManifest: (input) =>
+        source.readBodyCarryManifest?.(input) ?? {
+          bodies: [],
+          complete: false,
+        },
       materialize: (artifactId, sourceDocGuid) => {
         // LEASE FIRST. Everything below reads state that only exists because
         // of it - see `acquireBodyLease`.

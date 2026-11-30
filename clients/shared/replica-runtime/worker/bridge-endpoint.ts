@@ -567,6 +567,13 @@ async function serve(
           transfer: reply.transfer,
         };
       }
+      case "body/takeover-seed": {
+        const reply = await handlers["body/takeover-seed"](call.request);
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
       case "body/read-carry": {
         const reply = await handlers["body/read-carry"](call.request);
         return {

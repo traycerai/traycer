@@ -162,7 +162,7 @@ describe("useEpicArtifactBodySubscribeAnswered", () => {
     handles.push(handle);
 
     const { result } = renderHook(
-      () => useEpicArtifactBodySubscribeAnswered("art-1"),
+      () => useEpicArtifactBodySubscribeAnswered("art-1", undefined),
       { wrapper: openEpicWrapper(handle) },
     );
 

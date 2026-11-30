@@ -32,6 +32,7 @@ import {
   inertMutationResult,
   RUNTIME_BRIDGE_PROTOCOL_VERSION,
   type ArtifactBodyCarryManifest,
+  type ArtifactBodyTakeoverSeed,
   type RuntimeWorkerCallRequest,
   type ArtifactBodyReplaySource,
   type ArtifactBodySeedMode,
@@ -114,10 +115,15 @@ export interface EpicRuntimeWorkerCore {
    * Answers the lane's own `SendOutcome` unchanged - `queued` is not a failure
    * and must not be retried; only `dropped` is loss.
    */
+  readBodyTakeoverSeed?(
+    input: RuntimeWorkerCallRequest<"body/takeover-seed">,
+  ): Promise<ArtifactBodyTakeoverSeed | null>;
   acceptBodyCarry?(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
   ): Promise<boolean>;
-  readBodyCarryManifest?(): ArtifactBodyCarryManifest;
+  readBodyCarryManifest?(
+    input: RuntimeWorkerCallRequest<"body/read-carry">,
+  ): ArtifactBodyCarryManifest;
   updateBody(
     input: RuntimeWorkerCallRequest<"body/update">,
   ): Promise<{ readonly outcome: SendOutcome }>;
@@ -437,13 +443,23 @@ export function startEpicRuntimeWorkerHost(
         transfer: prepared.transfer,
       };
     },
-    "body/accept-carry": async (request) => ({
-      value: { covered: (await core?.acceptBodyCarry?.(request)) ?? false },
+    "body/accept-carry": async (request) => {
+      const accepted = (await core?.acceptBodyCarry?.(request)) ?? false;
+      return {
+        value:
+          request.admission === "prepare"
+            ? { covered: false, ...(accepted ? { admitted: true } : {}) }
+            : { covered: accepted },
+        transfer: NO_TRANSFER,
+      };
+    },
+    "body/takeover-seed": async (request) => ({
+      value: { seed: (await core?.readBodyTakeoverSeed?.(request)) ?? null },
       transfer: NO_TRANSFER,
     }),
-    "body/read-carry": () =>
+    "body/read-carry": (request) =>
       Promise.resolve({
-        value: core?.readBodyCarryManifest?.() ?? {
+        value: core?.readBodyCarryManifest?.(request) ?? {
           bodies: [],
           complete: false,
         },

@@ -185,7 +185,8 @@ describe("the bridge vocabulary and its version", () => {
     // an older worker would leave that managed data invisible to main.
     // 16 since replacement write custody and GUID-scoped body traffic.
     // 17 sends a pinned body cut and settles carried edits on the target.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(17);
+    // 18 carries artifact-scoped seed requirements and body completeness.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(18);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -231,6 +232,7 @@ describe("the bridge vocabulary and its version", () => {
       "body/release",
       "body/demote",
       "body/accept-carry",
+      "body/takeover-seed",
       "body/read-carry",
       "body/update",
       "mutation/apply",
