@@ -859,6 +859,14 @@ async function rehydratedTheme(): Promise<string> {
   return settings.useSettingsStore.getState().theme;
 }
 
+/**
+ * macOS stands in for every POSIX host. Opening `LOCK` there would drop
+ * Chromium's fcntl lock, so the probe only checks that the file is writable.
+ */
+const POSIX_PLATFORM: NodeJS.Platform = "darwin";
+/** Windows shares `LOCK`, so the probe opens it instead of checking access. */
+const WINDOWS_PLATFORM: NodeJS.Platform = "win32";
+
 /** Chromium's Local Storage directory, the path `probeLocalStorage` lists. */
 const LOCAL_STORAGE_DIR = join("/virtual/session", "Local Storage");
 const LEVELDB_DIR = join(LOCAL_STORAGE_DIR, "leveldb");
@@ -871,6 +879,7 @@ type ProbeOp =
   | "readdir"
   | "openForReading"
   | "requireReadWrite"
+  | "openForReadWrite"
   | "createFile"
   | "unlink";
 
@@ -889,6 +898,7 @@ class FakeLocalStorage implements LocalStorageProbeFs {
   private readonly readdirFaults = new Map<string, Error>();
   private readonly openFaults = new Map<string, Error>();
   private readonly readWriteFaults = new Map<string, Error>();
+  private readonly readWriteOpenFaults = new Map<string, Error>();
   private createFault: Error | null = null;
   private readonly names = new Set<string>(["CURRENT", "000001.ldb", "LOCK"]);
 
@@ -918,6 +928,14 @@ class FakeLocalStorage implements LocalStorageProbeFs {
 
   failReadWrite(name: string, error: Error): void {
     this.readWriteFaults.set(name, error);
+  }
+
+  /**
+   * On Windows `access()` only notices the read-only attribute, so an access
+   * list can reject the open while `requireReadWrite` still passes.
+   */
+  failOpenForReadWrite(name: string, error: Error): void {
+    this.readWriteOpenFaults.set(name, error);
   }
 
   /**
@@ -953,6 +971,14 @@ class FakeLocalStorage implements LocalStorageProbeFs {
     if (!this.names.has(name)) throw enoent(path);
   }
 
+  async openForReadWrite(path: string): Promise<void> {
+    this.record("openForReadWrite", path);
+    const name = basename(path);
+    const fault = this.readWriteOpenFaults.get(name);
+    if (fault !== undefined) throw fault;
+    if (!this.names.has(name)) throw enoent(path);
+  }
+
   async createFile(path: string): Promise<void> {
     this.record("createFile", path);
     const name = basename(path);
@@ -976,12 +1002,15 @@ function fsError(code: string, path: string): Error {
   return Object.assign(new Error(`${code}: ${path}`), { code });
 }
 
-function boundProbe(files: FakeLocalStorage): () => Promise<LocalStorageProbe> {
-  return () => probeLocalStorage(LOCAL_STORAGE_DIR, files);
+function boundProbe(
+  files: FakeLocalStorage,
+  platform: NodeJS.Platform,
+): () => Promise<LocalStorageProbe> {
+  return () => probeLocalStorage(LOCAL_STORAGE_DIR, files, platform);
 }
 
 function readableProbe(): () => Promise<LocalStorageProbe> {
-  return boundProbe(new FakeLocalStorage());
+  return boundProbe(new FakeLocalStorage(), POSIX_PLATFORM);
 }
 
 /** The onboarding page's mount calls `restart`, which persists the default. */
@@ -1043,7 +1072,7 @@ async function expectMissingStoreServesItsFile(
 ): Promise<void> {
   const files = new FakeLocalStorage();
   arm(files);
-  const probe = boundProbe(files);
+  const probe = boundProbe(files, POSIX_PLATFORM);
   const fs = new MemoryFs();
   const first = createProbingService(fs, new FakeClock(), probe);
   await openWindow(first, new SaveGate());
@@ -1060,11 +1089,12 @@ async function expectMissingStoreServesItsFile(
 }
 
 function unreadableProbe(
+  platform: NodeJS.Platform,
   arm: (files: FakeLocalStorage) => void,
 ): () => Promise<LocalStorageProbe> {
   const files = new FakeLocalStorage();
   arm(files);
-  return boundProbe(files);
+  return boundProbe(files, platform);
 }
 
 const UNTRUSTED_LOCAL_STORAGE: ReadonlyArray<
@@ -1072,7 +1102,7 @@ const UNTRUSTED_LOCAL_STORAGE: ReadonlyArray<
 > = [
   [
     "Local Storage cannot be listed",
-    unreadableProbe((files) => {
+    unreadableProbe(POSIX_PLATFORM, (files) => {
       files.failReaddir(
         LOCAL_STORAGE_DIR,
         fsError("EACCES", LOCAL_STORAGE_DIR),
@@ -1081,13 +1111,13 @@ const UNTRUSTED_LOCAL_STORAGE: ReadonlyArray<
   ],
   [
     "leveldb cannot be listed",
-    unreadableProbe((files) => {
+    unreadableProbe(POSIX_PLATFORM, (files) => {
       files.failReaddir(LEVELDB_DIR, fsError("EPERM", LEVELDB_DIR));
     }),
   ],
   [
     "a leveldb table cannot be opened",
-    unreadableProbe((files) => {
+    unreadableProbe(POSIX_PLATFORM, (files) => {
       files.failOpenForReading(
         "000001.ldb",
         fsError("EIO", join(LEVELDB_DIR, "000001.ldb")),
@@ -1096,14 +1126,23 @@ const UNTRUSTED_LOCAL_STORAGE: ReadonlyArray<
   ],
   [
     "the leveldb lock cannot be opened for writing",
-    unreadableProbe((files) => {
+    unreadableProbe(POSIX_PLATFORM, (files) => {
       files.failReadWrite("LOCK", fsError("EACCES", join(LEVELDB_DIR, "LOCK")));
     }),
   ],
   [
     "creating a file in leveldb is refused",
-    unreadableProbe((files) => {
+    unreadableProbe(POSIX_PLATFORM, (files) => {
       files.failCreate(fsError("EPERM", LEVELDB_DIR));
+    }),
+  ],
+  [
+    "Windows denies writing the leveldb lock",
+    unreadableProbe(WINDOWS_PLATFORM, (files) => {
+      files.failOpenForReadWrite(
+        "LOCK",
+        fsError("EPERM", join(LEVELDB_DIR, "LOCK")),
+      );
     }),
   ],
   ["the probe rejects", () => Promise.reject(new Error("probe exploded"))],
@@ -1134,7 +1173,11 @@ async function expectProbeLatchedForTheLaunch(): Promise<void> {
   const files = new FakeLocalStorage();
   files.failReaddir(LOCAL_STORAGE_DIR, fsError("EACCES", LOCAL_STORAGE_DIR));
   const fs = new MemoryFs();
-  const service = createProbingService(fs, new FakeClock(), boundProbe(files));
+  const service = createProbingService(
+    fs,
+    new FakeClock(),
+    boundProbe(files, POSIX_PLATFORM),
+  );
   await openWindow(service, new SaveGate());
   expect(files.readdirCalls).toEqual([LOCAL_STORAGE_DIR]);
 
@@ -1779,7 +1822,9 @@ describe("desktop preference import", () => {
         fsError("EACCES", join(LEVELDB_DIR, name)),
       );
     }
-    const fs = await importFinishedOnboarding(boundProbe(files));
+    const fs = await importFinishedOnboarding(
+      boundProbe(files, POSIX_PLATFORM),
+    );
     const opened = files.calls.flatMap((call) =>
       call.op === "openForReading" ? [basename(call.path)] : [],
     );
@@ -1790,7 +1835,9 @@ describe("desktop preference import", () => {
 
   it("never opens the leveldb lock, and serves the imported onboarding after local storage is empty", async () => {
     const files = new FakeLocalStorage();
-    const fs = await importFinishedOnboarding(boundProbe(files));
+    const fs = await importFinishedOnboarding(
+      boundProbe(files, POSIX_PLATFORM),
+    );
     const lockPath = join(LEVELDB_DIR, "LOCK");
     expect(
       files.calls
@@ -1800,11 +1847,27 @@ describe("desktop preference import", () => {
     await expectFileServesAfterLocalStorageCleared(fs);
   });
 
+  it("opens the leveldb lock on Windows, and serves the imported onboarding after local storage is empty", async () => {
+    const files = new FakeLocalStorage();
+    const fs = await importFinishedOnboarding(
+      boundProbe(files, WINDOWS_PLATFORM),
+    );
+    const lockPath = join(LEVELDB_DIR, "LOCK");
+    expect(
+      files.calls
+        .filter((call) => call.path === lockPath)
+        .map((call) => call.op),
+    ).toEqual(["openForReadWrite"]);
+    await expectFileServesAfterLocalStorageCleared(fs);
+  });
+
   it("removes a leftover write probe and then serves the imported onboarding", async () => {
     const files = new FakeLocalStorage();
     const leftover = "traycer-write-probe-old";
     files.add(leftover);
-    const fs = await importFinishedOnboarding(boundProbe(files));
+    const fs = await importFinishedOnboarding(
+      boundProbe(files, POSIX_PLATFORM),
+    );
     expect(files.calls).toContainEqual({
       op: "unlink",
       path: join(LEVELDB_DIR, leftover),

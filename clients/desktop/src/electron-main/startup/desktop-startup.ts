@@ -720,6 +720,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       probeLocalStorage(
         join(app.getPath("sessionData"), LOCAL_STORAGE_FOLDER_NAME),
         nodeLocalStorageProbeFs,
+        process.platform,
       ),
   });
   await desktopStateService.load();

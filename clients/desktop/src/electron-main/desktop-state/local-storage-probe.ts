@@ -29,10 +29,16 @@ export interface LocalStorageProbeFs {
   openForReading(path: string): Promise<void>;
   /**
    * Throw unless the file's permissions allow reading and writing. Opens
-   * nothing: closing any descriptor on leveldb's lock file drops the OS lock
-   * Chromium holds on it.
+   * nothing: on POSIX, closing any descriptor on leveldb's lock file drops
+   * the fcntl lock Chromium holds on it.
    */
   requireReadWrite(path: string): Promise<void>;
+  /**
+   * Open an existing file for reading and writing, with no data I/O, and
+   * close it. Safe on leveldb's lock file only on Windows, where Chromium
+   * shares the file and its `LockFileEx` lock belongs to its own handle.
+   */
+  openForReadWrite(path: string): Promise<void>;
   /** Create a file that must not exist yet, and close it. */
   createFile(path: string): Promise<void>;
   unlink(path: string): Promise<void>;
@@ -45,6 +51,10 @@ export const nodeLocalStorageProbeFs: LocalStorageProbeFs = {
     await handle.close();
   },
   requireReadWrite: (path) => access(path, constants.R_OK | constants.W_OK),
+  openForReadWrite: async (path) => {
+    const handle = await open(path, "r+");
+    await handle.close();
+  },
   createFile: async (path) => {
     const handle = await open(path, "wx");
     await handle.close();
@@ -78,12 +88,15 @@ export type LocalStorageProbe =
  * read fails the open that way. A failure that lets the destroy through (a
  * corrupt file, a full disk) leaves no data, so the empty scan is true then.
  *
- * The write test makes a real file, since a permission check on a folder
- * misses what Windows access lists deny.
+ * The write test makes a real file, since a permission check misses what
+ * Windows access lists deny. For the same reason the lock file is opened on
+ * Windows (`platform` "win32"); elsewhere opening it would release Chromium's
+ * lock, so only its permissions are checked.
  */
 export async function probeLocalStorage(
   directory: string,
   fs: LocalStorageProbeFs,
+  platform: NodeJS.Platform,
 ): Promise<LocalStorageProbe> {
   const database = join(directory, LEVELDB_FOLDER_NAME);
   let names: readonly string[] = [];
@@ -120,7 +133,11 @@ export async function probeLocalStorage(
     const path = join(database, name);
     try {
       if (name === LEVELDB_LOCK_FILE_NAME) {
-        await fs.requireReadWrite(path);
+        if (platform === "win32") {
+          await fs.openForReadWrite(path);
+        } else {
+          await fs.requireReadWrite(path);
+        }
       } else if (LEVELDB_INPUT_PATTERN.test(name)) {
         await fs.openForReading(path);
       }
