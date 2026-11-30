@@ -699,7 +699,7 @@ export function createEpicReplicaRuntime(
       clearLocalWritePathsAndCoverage: () => {
         // Rooms first, then the root: the root's publish recomputes divergence,
         // and it has to see rooms that are already clear.
-        tier.clearAllPending();
+        tier.clearAllPending("permission-loss");
         records.clearLocalWritePaths();
       },
       drainWritePathsAfterReconnect: () => drainWritePathsAfterReconnect(),
@@ -764,6 +764,10 @@ export function createEpicReplicaRuntime(
     // The GATED form: these fire on every keystroke-level room edit and every
     // inbound room frame, and the closure gated them for that reason.
     onDivergenceChanged: () => records.refreshDivergence(),
+    onSentBatchRevoked: (artifactId) => {
+      if (installedArm === "lanes")
+        laneArm?.bodies.retireAfterPermissionLoss(artifactId);
+    },
     isDisposed,
     budget: budgetSink,
   });
@@ -855,6 +859,14 @@ export function createEpicReplicaRuntime(
 
   function applyControlEvent(event: EpicControlEvent): void {
     control.apply(event);
+    if (
+      installedArm === "lanes" &&
+      (event.kind === "control-snapshot" ||
+        event.kind === "permission-changed") &&
+      control.facts.isWritableRole()
+    ) {
+      laneArm?.bodies.reopenAfterPermissionGrant();
+    }
     if (!control.facts.hasFreshRootSnapshotForOpenCycle()) {
       records.overlay.interruptWriteSend();
     }
@@ -2112,7 +2124,13 @@ export function createEpicReplicaRuntime(
 
     discardUnsyncedEdits(): void {
       delivery.batch(() => {
-        records.discardUnsyncedEdits(() => tier.clearAllPending());
+        records.discardUnsyncedEdits(() => {
+          const discardedSentRooms = tier.clearAllPending("discard");
+          if (installedArm !== "lanes") return;
+          for (const artifactId of discardedSentRooms) {
+            laneArm?.bodies.restartAfterDiscard(artifactId);
+          }
+        });
         rooms.republishAvailability();
       });
     },

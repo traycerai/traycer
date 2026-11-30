@@ -98,6 +98,10 @@ export interface EpicArtifactBodyLanes {
    */
   ensureAttached(artifactId: string): void;
   retry(artifactId: string): void;
+  /** Fence the stock ACK stream after discard abandoned its sent batch. */
+  restartAfterDiscard(artifactId: string): void;
+  retireAfterPermissionLoss(artifactId: string): void;
+  reopenAfterPermissionGrant(): void;
   /**
    * Drop ONE demand for a body, closing its lane when the last one goes.
    *
@@ -249,6 +253,8 @@ export function createEpicArtifactBodyLanes(
    */
   let lastTransportStatus: StreamConnectionStatus | null = null;
 
+  const permissionBlocked = new Set<string>();
+
   function closeLane(artifactId: string, reason: AdapterDetachReason): void {
     const lane = open.get(artifactId);
     if (lane === undefined) return;
@@ -283,6 +289,7 @@ export function createEpicArtifactBodyLanes(
   }
 
   function openLane(artifactId: string, authorityEpoch: string): void {
+    if (permissionBlocked.has(artifactId)) return;
     const adapter = createArtifactLaneAdapter({
       epicId,
       artifactId,
@@ -438,6 +445,39 @@ export function createEpicArtifactBodyLanes(
       refused.delete(artifactId);
       closeLane(artifactId, "superseded");
       openLane(artifactId, authorityEpoch);
+    },
+
+    restartAfterDiscard(artifactId): void {
+      if (!open.has(artifactId)) return;
+      // The stock ACK has no batch identifier. Retire the old callbacks
+      // before serving another named batch while preserving holder counts.
+      closeLane(artifactId, "superseded");
+      const authorityEpoch = readAuthorityEpoch();
+      if (!isDisposed() && authorityEpoch !== null && demand.has(artifactId)) {
+        openLane(artifactId, authorityEpoch);
+      }
+    },
+
+    retireAfterPermissionLoss(artifactId): void {
+      // This fence also protects reentrant demand before the control plane
+      // finishes publishing the revoked role.
+      permissionBlocked.add(artifactId);
+      closeLane(artifactId, "superseded");
+    },
+
+    reopenAfterPermissionGrant(): void {
+      const authorityEpoch = readAuthorityEpoch();
+      for (const artifactId of [...permissionBlocked]) {
+        permissionBlocked.delete(artifactId);
+        refused.delete(artifactId);
+        if (
+          !isDisposed() &&
+          authorityEpoch !== null &&
+          demand.has(artifactId)
+        ) {
+          openLane(artifactId, authorityEpoch);
+        }
+      }
     },
 
     release(artifactId, reason): void {

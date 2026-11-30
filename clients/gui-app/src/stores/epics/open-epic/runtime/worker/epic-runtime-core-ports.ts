@@ -407,9 +407,11 @@ export function buildEpicRuntimeCorePorts(
     }
     retiredBindings.add(previousBinding);
     binding = nextBinding;
+    // A sole old hold closes its lane here. The runtime only needs to fence
+    // discarded batches on lanes that still have demand from other holders.
+    for (const docKey of namedHolds.keys()) releaseBodyDemand(docKey);
     source.discardUnsyncedEdits();
     writeEpoch = source.bodyWriteEpoch?.() ?? 0;
-    for (const docKey of namedHolds.keys()) releaseBodyDemand(docKey);
   }
 
   function refuseUpdate(
