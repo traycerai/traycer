@@ -26,11 +26,20 @@ export const recordMapStorageKey = (name: string, id: string): string =>
 export const scopedPersistKey = (name: string, ...segments: string[]): string =>
   [persistKey(name), ...segments].join(":");
 
+// A window's canvas annotations, keyed inside by task and chat. The record
+// before that, keyed by chat id alone, is the retired prefix below: the draft
+// migration moves a window's entries off it once and removes it.
 export const composerCanvasAnnotationsKeyPrefix = (): string =>
-  `${persistKey("composer-canvas-annotations")}:`;
+  `${persistKey("composer-canvas-annotations-by-task")}:`;
 
 export const composerCanvasAnnotationsKey = (windowId: string): string =>
   `${composerCanvasAnnotationsKeyPrefix()}${encodeURIComponent(windowId)}`;
+
+export const retiredComposerCanvasAnnotationsKeyPrefix = (): string =>
+  `${persistKey("composer-canvas-annotations")}:`;
+
+export const retiredComposerCanvasAnnotationsKey = (windowId: string): string =>
+  `${retiredComposerCanvasAnnotationsKeyPrefix()}${encodeURIComponent(windowId)}`;
 
 // ── Scoped builders (reproduce today's exact strings) ──────────────────────
 // Each scoped store namespaces its key by the signed-in identity; the bridges
@@ -169,28 +178,49 @@ export const appLocalNotificationCompletionReceiptKey = (input: {
     encodeURIComponent(input.occurrenceKey),
   );
 
-// Interview answer drafts persist ONE localStorage key per (chatId, blockId)
+// Interview answer drafts persist ONE localStorage key per (task, chat, block)
 // instead of a single full-snapshot Zustand blob. Separate keys prevent a
 // full-map write from one window (or a stale store context) from erasing an
 // unrelated chat's draft persisted by another window — the same isolation the
-// app-local display receipts above rely on. Both segments are percent-encoded so
-// a `:` inside an id can never split the key.
+// app-local display receipts above rely on. Every segment is percent-encoded so
+// a `:` inside an id can never split the key. The task is a segment because
+// hosts mint chat ids and two tasks can each hold a chat with the same one.
 export const interviewDraftKeyPrefix = (): string =>
-  `${persistKey("interview-drafts")}:`;
+  `${persistKey("interview-drafts-by-task")}:`;
 
-export const interviewDraftKey = (chatId: string, blockId: string): string =>
+export const interviewDraftKey = (
+  epicId: string,
+  chatId: string,
+  blockId: string,
+): string =>
   scopedPersistKey(
-    "interview-drafts",
+    "interview-drafts-by-task",
+    encodeURIComponent(epicId),
     encodeURIComponent(chatId),
     encodeURIComponent(blockId),
   );
 
+// The retired per-(chat, block) keys. The interview store moves each one onto
+// its task's key once, or deletes it when its row names no task.
+export const retiredInterviewDraftKeyPrefix = (): string =>
+  `${persistKey("interview-drafts")}:`;
+
 // A withdrawn opening prompt this device already put back in the chat's
 // composer, while the host has not yet confirmed the acknowledgement. One key
-// per chat, for the same cross-window isolation as the interview drafts above,
-// and on the same device-local tier as the composer draft the prompt went into.
-export const deliveryRestoreAckKey = (chatId: string): string =>
-  scopedPersistKey("delivery-restore-ack", encodeURIComponent(chatId));
+// per chat in its task, for the same cross-window isolation as the interview
+// drafts above, and on the same device-local tier as the composer draft the
+// prompt went into.
+export const deliveryRestoreAckKey = (epicId: string, chatId: string): string =>
+  scopedPersistKey(
+    "delivery-restore-ack-by-task",
+    encodeURIComponent(epicId),
+    encodeURIComponent(chatId),
+  );
+
+// The retired per-chat records. They name no task, so none can be placed: the
+// acknowledgement store deletes every one once.
+export const retiredDeliveryRestoreAckKeyPrefix = (): string =>
+  `${persistKey("delivery-restore-ack")}:`;
 
 export const readingPositionKeyPrefix = (accountId: string): string =>
   `${scopedPersistKey(
@@ -283,6 +313,13 @@ export const PERSIST_STORES = [
   // ── Scoped non-zustand key families ──────────────────────────────────────
   {
     camelName: "composerCanvasAnnotations",
+    leaf: "composer-canvas-annotations-by-task",
+    kind: "scoped",
+  },
+  // Retired: a window's canvas annotations keyed by chat id alone. Read once
+  // by the draft migration, then removed.
+  {
+    camelName: "retiredComposerCanvasAnnotations",
     leaf: "composer-canvas-annotations",
     kind: "scoped",
   },
@@ -297,9 +334,19 @@ export const PERSIST_STORES = [
     kind: "scoped",
   },
 
-  // ── Static zustand stores (33) ───────────────────────────────────────────
+  // ── Static zustand stores (34) ───────────────────────────────────────────
   { camelName: "onboarding", leaf: "onboarding", kind: "static" },
   { camelName: "commandPalette", leaf: "command-palette", kind: "static" },
+  // Chat drafts keyed by task and chat (`chatDraftKey`).
+  {
+    camelName: "composerDraftByTask",
+    leaf: "composer-drafts-by-task",
+    kind: "static",
+  },
+  // Retired: chat drafts keyed by chat id alone. The composer store moves each
+  // row onto `composerDraftByTask` where no row is saved at its task and chat,
+  // deletes a row that names no task, and removes this record
+  // (`adoptLegacyComposerDrafts`).
   { camelName: "composerDraft", leaf: "composer-drafts", kind: "static" },
   // The new-agent modal's per-epic draft patch. Persisted so a modal
   // draft survives a reload and lists before host sync, exactly as a chat
@@ -309,20 +356,36 @@ export const PERSIST_STORES = [
     leaf: "new-conversation-drafts",
     kind: "static",
   },
-  // Enumerated under the `interview-drafts` leaf, but persisted as one key per
-  // (chatId, blockId) — `interview-drafts:{encChatId}:{encBlockId}` — for
+  // Enumerated under the `interview-drafts-by-task` leaf, but persisted as one
+  // key per (task, chat, block) —
+  // `interview-drafts-by-task:{encEpicId}:{encChatId}:{encBlockId}` — for
   // cross-window isolation (see `interviewDraftKey`). The `traycer-gui-app:`
   // prefix sweep in `wipe.ts` still clears every per-draft key.
   {
     camelName: "interviewDraft",
+    leaf: "interview-drafts-by-task",
+    kind: "static",
+  },
+  // Retired: one key per (chat, block). Moved onto the task's key, or deleted
+  // when it names no task, by the interview store.
+  {
+    camelName: "retiredInterviewDraft",
     leaf: "interview-drafts",
     kind: "static",
   },
-  // Enumerated under the `delivery-restore-ack` leaf, but persisted as one key
-  // per chat (`delivery-restore-ack:{encChatId}`, see `deliveryRestoreAckKey`).
-  // The `traycer-gui-app:` prefix sweep in `wipe.ts` clears every one of them.
+  // Enumerated under the `delivery-restore-ack-by-task` leaf, but persisted as
+  // one key per chat in its task
+  // (`delivery-restore-ack-by-task:{encEpicId}:{encChatId}`, see
+  // `deliveryRestoreAckKey`). The `traycer-gui-app:` prefix sweep in `wipe.ts`
+  // clears every one of them.
   {
     camelName: "deliveryRestoreAck",
+    leaf: "delivery-restore-ack-by-task",
+    kind: "static",
+  },
+  // Retired: one key per chat, naming no task. Deleted once.
+  {
+    camelName: "retiredDeliveryRestoreAck",
     leaf: "delivery-restore-ack",
     kind: "static",
   },

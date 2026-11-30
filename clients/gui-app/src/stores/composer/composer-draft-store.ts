@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { PendingHostDelete } from "@/lib/drafts/draft-mirror-session";
 import type { DraftDocument, DraftPublication } from "@traycer/protocol/host";
@@ -11,6 +11,11 @@ import {
   mintDraftId,
 } from "@/lib/drafts/draft-ids";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
+import {
+  chatDraftAddressFromKey,
+  chatDraftKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
 import {
   collectDraftAnnotationImageHashes,
   mergeBrowserAnnotationRecords,
@@ -27,6 +32,7 @@ import {
   readWindowCanvasAnnotations,
   persistedCanvasAnnotationImageHashes,
 } from "./composer-canvas-persistence";
+import { composerDraftStorage } from "./composer-draft-legacy-migration";
 
 export interface DraftSelection {
   readonly from: number;
@@ -54,7 +60,7 @@ export interface DraftState {
    * Bumped on every real content change - typed/pasted edits via
    * `setSnapshot` AND external replacements via `replaceDraft` (queue-edit
    * restore, failed-send handoff, `clearDraft`). A compare-and-swap token for
-   * an asynchronous reader that captures it alongside the chatId and only
+   * an asynchronous reader that captures it alongside the address and only
    * acts on this draft while the revision it captured still matches, so an
    * edit made while that read was in flight is kept.
    *
@@ -68,11 +74,6 @@ export interface DraftState {
   readonly draftId: string | null;
   /** Last host revision we applied or upserted; 0 if never synced. */
   readonly hostRevision: number;
-  /**
-   * Required by the host whenever `targetChatId` is set. Bound from the
-   * composer (the chat's epic); upserts are skipped until this is known.
-   */
-  readonly targetEpicId: string | null;
   readonly lastTouchedAt: number;
   readonly generation: number;
   readonly syncedGeneration: number;
@@ -111,6 +112,10 @@ export interface PendingSubmittedDraftDelete {
 }
 
 interface ComposerDraftStore {
+  /**
+   * Keyed by `chatDraftKey`: a row belongs to one chat in one task, and its
+   * key is the only place its task is recorded.
+   */
   readonly drafts: Partial<Record<string, DraftState>>;
   readonly pendingSubmittedDraftDeletes: Partial<
     Record<string, PendingSubmittedDraftDelete>
@@ -121,7 +126,7 @@ interface ComposerDraftStore {
    * so every call unconditionally bumps `revision` without comparing content.
    */
   readonly setSnapshot: (
-    chatId: string,
+    address: ChatDraftAddress,
     content: JsonContent,
     selection: DraftSelection | null,
   ) => void;
@@ -134,21 +139,21 @@ interface ComposerDraftStore {
    * queue an upsert through the old identity.
    */
   readonly setSelection: (
-    chatId: string,
+    address: ChatDraftAddress,
     selection: DraftSelection | null,
     tabHostId: string,
   ) => void;
   readonly replaceDraft: (
-    chatId: string,
+    address: ChatDraftAddress,
     content: JsonContent,
     selection: DraftSelection | null,
   ) => void;
   readonly addBrowserAnnotation: (
-    chatId: string,
+    address: ChatDraftAddress,
     record: BrowserAnnotationRecord,
   ) => void;
   readonly removeBrowserAnnotation: (
-    chatId: string,
+    address: ChatDraftAddress,
     annotationId: string,
   ) => void;
   /**
@@ -157,25 +162,25 @@ interface ComposerDraftStore {
    * was in flight).
    */
   readonly restoreBrowserAnnotations: (
-    chatId: string,
+    address: ChatDraftAddress,
     records: ReadonlyArray<BrowserAnnotationRecord>,
   ) => void;
   /**
    * Resets a chat's draft to empty in place - empty annotations, then the
    * same `replaceDraft` broadcast used by queue-edit restore / failed-send
    * handoff - instead of deleting the map entry. A delete can't reliably
-   * notify every mounted composer for this `chatId` (split panes, keep-alive
+   * notify every mounted composer for this address (split panes, keep-alive
    * tabs): a sibling's `resetEpoch` selector falls back to the same `?? 0`
    * whether the entry never existed or was just removed, so a delete after
    * routine (non-bumping) keystrokes produces no observable change and the
    * sibling's stale Tiptap document never clears. Bumping `resetEpoch` in
    * place is the only way every mounted `useChatComposerDraft` for this
-   * `chatId` reliably observes the clear. The explicit empty-document caret
+   * address reliably observes the clear. The explicit empty-document caret
    * applies the reset without invoking `setContent(..., null)`'s focus-at-end
    * behavior in sibling composers. Going through `replaceDraft` is also what
    * routes the clear to the host mirror.
    */
-  readonly clearDraft: (chatId: string) => void;
+  readonly clearDraft: (address: ChatDraftAddress) => void;
   /**
    * The fork rule for a chat draft another host owns (its row here is a
    * replica): re-mint the draft id and drop ownership while KEEPING the
@@ -185,7 +190,7 @@ interface ComposerDraftStore {
    * the ancestor's cloud row, and the ancestor's owner tombstones (or
    * re-mints) its local row from there.
    */
-  readonly detachDraftIdentity: (chatId: string) => void;
+  readonly detachDraftIdentity: (address: ChatDraftAddress) => void;
   /**
    * Retire the submitted draft's host identity. `clearDraft` empties the
    * document but KEEPS `draftId`, so a keystroke landing while the submit
@@ -203,7 +208,7 @@ interface ComposerDraftStore {
    * to retract, never the next identity's.
    */
   readonly fenceAndDetachSubmittedDraft: (
-    chatId: string,
+    address: ChatDraftAddress,
     draftId: string,
     hostId: string | null,
   ) => void;
@@ -217,7 +222,6 @@ interface ComposerDraftStore {
     hostId: string,
   ) => void;
   readonly completeSubmittedDraftDelete: (draftId: string) => void;
-  readonly bindTarget: (chatId: string, epicId: string) => void;
   /**
    * Record the drafts-list display snapshots for an EXISTING row. Non-
    * dirtying by construction: it compares first, writes only those two
@@ -234,7 +238,7 @@ interface ComposerDraftStore {
    * A recorded label is only ever replaced by a better one.
    */
   readonly setComposerDraftTitles: (
-    chatId: string,
+    address: ChatDraftAddress,
     chatTitle: string | null,
     epicTitle: string | null,
   ) => void;
@@ -253,7 +257,6 @@ export const EMPTY_COMPOSER_DRAFT: DraftState = {
   revision: 0,
   draftId: null,
   hostRevision: 0,
-  targetEpicId: null,
   lastTouchedAt: 0,
   generation: 0,
   syncedGeneration: 0,
@@ -267,9 +270,17 @@ export const EMPTY_COMPOSER_DRAFT: DraftState = {
 
 function ensureDraft(
   drafts: Partial<Record<string, DraftState>>,
-  chatId: string,
+  key: string,
 ): DraftState {
-  return drafts[chatId] ?? EMPTY_COMPOSER_DRAFT;
+  return drafts[key] ?? EMPTY_COMPOSER_DRAFT;
+}
+
+/** The row saved for `address`, or `undefined` when it has none. */
+export function selectComposerDraft(
+  drafts: Partial<Record<string, DraftState>>,
+  address: ChatDraftAddress,
+): DraftState | undefined {
+  return drafts[chatDraftKey(address)];
 }
 
 /**
@@ -313,8 +324,9 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
     (set, get) => ({
       drafts: {},
       pendingSubmittedDraftDeletes: {},
-      setSnapshot: (chatId, content, selection) => {
-        const draftId = touchLocalComposerDraft(chatId, {
+      setSnapshot: (address, content, selection) => {
+        const key = chatDraftKey(address);
+        const draftId = touchLocalComposerDraft(key, {
           content,
           selection,
           bumpRevision: true,
@@ -322,8 +334,9 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         });
         notifyDraftLocalEdit(draftId);
       },
-      setSelection: (chatId, selection, tabHostId) => {
-        const current = ensureDraft(get().drafts, chatId);
+      setSelection: (address, selection, tabHostId) => {
+        const key = chatDraftKey(address);
+        const current = ensureDraft(get().drafts, key);
         if (
           current.selection?.from === selection?.from &&
           current.selection?.to === selection?.to
@@ -337,11 +350,11 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         // under its old id before any edit forks it.
         if (composerDraftRowIsForeign(current, tabHostId)) {
           set((state) => ({
-            drafts: { ...state.drafts, [chatId]: { ...current, selection } },
+            drafts: { ...state.drafts, [key]: { ...current, selection } },
           }));
           return;
         }
-        const draftId = touchLocalComposerDraft(chatId, {
+        const draftId = touchLocalComposerDraft(key, {
           content: current.content,
           selection,
           bumpRevision: false,
@@ -349,8 +362,9 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         });
         notifyDraftLocalEdit(draftId);
       },
-      replaceDraft: (chatId, content, selection) => {
-        const draftId = touchLocalComposerDraft(chatId, {
+      replaceDraft: (address, content, selection) => {
+        const key = chatDraftKey(address);
+        const draftId = touchLocalComposerDraft(key, {
           content,
           selection,
           bumpRevision: true,
@@ -358,9 +372,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         });
         notifyDraftLocalEdit(draftId);
       },
-      addBrowserAnnotation: (chatId, record) => {
+      addBrowserAnnotation: (address, record) => {
+        const key = chatDraftKey(address);
         set((state) => {
-          const current = ensureDraft(state.drafts, chatId);
+          const current = ensureDraft(state.drafts, key);
           const next = mergeBrowserAnnotationRecords(
             current.browserAnnotations,
             [record],
@@ -369,7 +384,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           return {
             drafts: {
               ...state.drafts,
-              [chatId]: {
+              [key]: {
                 ...current,
                 browserAnnotations: next,
                 revision: current.revision + 1,
@@ -378,9 +393,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           };
         });
       },
-      removeBrowserAnnotation: (chatId, annotationId) => {
+      removeBrowserAnnotation: (address, annotationId) => {
+        const key = chatDraftKey(address);
         set((state) => {
-          const current = ensureDraft(state.drafts, chatId);
+          const current = ensureDraft(state.drafts, key);
           const next = current.browserAnnotations.filter(
             (record) => record.annotationId !== annotationId,
           );
@@ -388,7 +404,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           return {
             drafts: {
               ...state.drafts,
-              [chatId]: {
+              [key]: {
                 ...current,
                 browserAnnotations: next,
                 revision: current.revision + 1,
@@ -397,9 +413,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           };
         });
       },
-      restoreBrowserAnnotations: (chatId, records) => {
+      restoreBrowserAnnotations: (address, records) => {
+        const key = chatDraftKey(address);
         set((state) => {
-          const current = ensureDraft(state.drafts, chatId);
+          const current = ensureDraft(state.drafts, key);
           const next = mergeBrowserAnnotationRecords(
             current.browserAnnotations,
             records,
@@ -408,7 +425,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           return {
             drafts: {
               ...state.drafts,
-              [chatId]: {
+              [key]: {
                 ...current,
                 browserAnnotations: next,
                 revision: current.revision + 1,
@@ -417,41 +434,43 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           };
         });
       },
-      clearDraft: (chatId) => {
+      clearDraft: (address) => {
+        const key = chatDraftKey(address);
         // Sidecar first, document second: `replaceDraft` is the broadcast
         // (resetEpoch bump + host notify), and the sidecar wipe must already
         // be in the state that broadcast is observed against.
         set((state) => {
-          const current = ensureDraft(state.drafts, chatId);
+          const current = ensureDraft(state.drafts, key);
           if (current.browserAnnotations.length === 0) return state;
           return {
             drafts: {
               ...state.drafts,
-              [chatId]: { ...current, browserAnnotations: [] },
+              [key]: { ...current, browserAnnotations: [] },
             },
           };
         });
         get().replaceDraft(
-          chatId,
+          address,
           EMPTY_COMPOSER_CONTENT,
           EMPTY_COMPOSER_SELECTION,
         );
         scheduleLandingImageReconcile();
       },
-      detachDraftIdentity: (chatId) => {
+      detachDraftIdentity: (address) => {
+        const key = chatDraftKey(address);
         // The replacement id is minted here, not on the next edit: the dirty
         // sweep skips a row with no id and the edit listener routes by id, so
         // a detach that left `draftId` null would keep the content local
         // until the user typed again.
-        const previousId = ensureDraft(get().drafts, chatId).draftId;
+        const previousId = ensureDraft(get().drafts, key).draftId;
         if (previousId === null) return;
         const draftId = mintDraftId();
         set((state) => {
-          const current = ensureDraft(state.drafts, chatId);
+          const current = ensureDraft(state.drafts, key);
           return {
             drafts: {
               ...state.drafts,
-              [chatId]: {
+              [key]: {
                 ...current,
                 draftId,
                 hostRevision: 0,
@@ -466,9 +485,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         });
         notifyDraftLocalEdit(draftId);
       },
-      fenceAndDetachSubmittedDraft: (chatId, draftId, hostId) => {
+      fenceAndDetachSubmittedDraft: (address, draftId, hostId) => {
+        const key = chatDraftKey(address);
         set((state) => {
-          const current = ensureDraft(state.drafts, chatId);
+          const current = ensureDraft(state.drafts, key);
           if (current.draftId !== draftId) return state;
           return {
             pendingSubmittedDraftDeletes:
@@ -480,7 +500,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
                   },
             drafts: {
               ...state.drafts,
-              [chatId]: {
+              [key]: {
                 ...current,
                 draftId: null,
                 hostRevision: 0,
@@ -520,28 +540,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         delete pendingSubmittedDraftDeletes[draftId];
         set({ pendingSubmittedDraftDeletes });
       },
-      bindTarget: (chatId, epicId) => {
-        const current = ensureDraft(get().drafts, chatId);
-        if (current.targetEpicId === epicId) return;
-        const notifyId = current.draftId;
-        const shouldNotify = current.generation > current.syncedGeneration;
+      setComposerDraftTitles: (address, chatTitle, epicTitle) => {
+        const key = chatDraftKey(address);
         set((state) => {
-          const existing = ensureDraft(state.drafts, chatId);
-          if (existing.targetEpicId === epicId) return state;
-          return {
-            drafts: {
-              ...state.drafts,
-              [chatId]: { ...existing, targetEpicId: epicId },
-            },
-          };
-        });
-        if (shouldNotify && notifyId !== null) {
-          notifyDraftLocalEdit(notifyId);
-        }
-      },
-      setComposerDraftTitles: (chatId, chatTitle, epicTitle) => {
-        set((state) => {
-          const current = state.drafts[chatId];
+          const current = state.drafts[key];
           if (current === undefined) return state;
           // An unanswered projector must not blank a label the list already
           // has - see the interface doc. Each title is kept independently:
@@ -558,7 +560,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           return {
             drafts: {
               ...state.drafts,
-              [chatId]: {
+              [key]: {
                 ...current,
                 chatTitle: nextChatTitle,
                 epicTitle: nextEpicTitle,
@@ -569,7 +571,14 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       },
     }),
     {
-      ...basePersistOptions(persistKey(STORE_KEYS.composerDraft)),
+      ...basePersistOptions(persistKey(STORE_KEYS.composerDraftByTask)),
+      // Every read of the saved drafts first moves this device's drafts from
+      // the retired chat-id-keyed record, row by row
+      // (`adoptLegacyComposerDrafts`). On the read, not at module load, so a
+      // rehydrate meets the same rule as the first launch.
+      storage: createJSONStorage<
+        Pick<ComposerDraftStore, "drafts" | "pendingSubmittedDraftDeletes">
+      >(() => composerDraftStorage(window.localStorage)),
       // Serialization boundary: a persisted chat draft NEVER carries base64.
       // The in-memory `drafts` map is canonical and DOES hold a paste's
       // still-pending b64 node - that node is the work token its background
@@ -595,8 +604,8 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         return {
           pendingSubmittedDraftDeletes: state.pendingSubmittedDraftDeletes,
           drafts: Object.fromEntries(
-            Object.entries(state.drafts).map(([chatId, draft]) => [
-              chatId,
+            Object.entries(state.drafts).map(([key, draft]) => [
+              key,
               draft === undefined
                 ? draft
                 : {
@@ -627,10 +636,11 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           ? persistedState.drafts
           : {};
         const drafts = parsePersistedComposerDrafts(savedDrafts);
-        for (const [chatId, annotations] of Object.entries(windowAnnotations)) {
+        for (const [key, annotations] of Object.entries(windowAnnotations)) {
           if (annotations === undefined || annotations.length === 0) continue;
-          const draft = drafts[chatId] ?? EMPTY_COMPOSER_DRAFT;
-          drafts[chatId] = {
+          if (chatDraftAddressFromKey(key) === null) continue;
+          const draft = drafts[key] ?? EMPTY_COMPOSER_DRAFT;
+          drafts[key] = {
             ...draft,
             browserAnnotations: [...draft.browserAnnotations, ...annotations],
           };
@@ -668,13 +678,15 @@ function parsePersistedComposerDrafts(
   savedDrafts: Record<string, unknown>,
 ): Partial<Record<string, DraftState>> {
   const drafts: Partial<Record<string, DraftState>> = {};
-  for (const [taskId, value] of Object.entries(savedDrafts)) {
+  for (const [key, value] of Object.entries(savedDrafts)) {
+    const address = chatDraftAddressFromKey(key);
+    if (address === null) continue;
     if (!isRecord(value)) continue;
     if (!isJsonContent(value.content, 0)) continue;
     if (value.selection !== null && !isDraftSelection(value.selection)) {
       continue;
     }
-    drafts[taskId] = {
+    drafts[key] = {
       content: value.content,
       selection: value.selection,
       browserAnnotations: parseBrowserAnnotationRecords(
@@ -696,9 +708,8 @@ function parsePersistedComposerDrafts(
       draftId:
         "draftId" in value
           ? migratedNullableId(normalizedDraftId(value))
-          : legacyComposerDraftId(taskId),
+          : legacyComposerDraftId(address.chatId),
       hostRevision: normalizedNonNegative(value.hostRevision),
-      targetEpicId: normalizedNullableId(value.targetEpicId),
       lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
       generation: 1,
       syncedGeneration: 0,
@@ -741,14 +752,17 @@ function normalizedLegacyRevision(rawDraft: unknown): number {
 }
 
 export function readComposerDraftSnapshot(
-  chatId: string | undefined,
+  address: ChatDraftAddress | undefined,
 ): DraftState {
-  if (chatId === undefined) return EMPTY_COMPOSER_DRAFT;
-  return ensureDraft(useComposerDraftStore.getState().drafts, chatId);
+  if (address === undefined) return EMPTY_COMPOSER_DRAFT;
+  return ensureDraft(
+    useComposerDraftStore.getState().drafts,
+    chatDraftKey(address),
+  );
 }
 
 function touchLocalComposerDraft(
-  chatId: string,
+  key: string,
   patch: {
     readonly content: JsonContent;
     readonly selection: DraftSelection | null;
@@ -758,12 +772,12 @@ function touchLocalComposerDraft(
 ): string {
   let draftId = "";
   useComposerDraftStore.setState((state) => {
-    const current = ensureDraft(state.drafts, chatId);
+    const current = ensureDraft(state.drafts, key);
     draftId = current.draftId ?? mintDraftId();
     return {
       drafts: {
         ...state.drafts,
-        [chatId]: {
+        [key]: {
           ...current,
           content: patch.content,
           selection: patch.selection,
@@ -833,7 +847,7 @@ export function composerDraftRememberSynced(
   collectedGeneration: number,
   ownerHostId: string | null,
 ): void {
-  const found = findComposerChatIdByDraftId(draftId);
+  const found = findComposerDraftKeyByDraftId(draftId);
   if (found === null) return;
   useComposerDraftStore.setState((state) => {
     const current = state.drafts[found];
@@ -893,14 +907,17 @@ export function composerDraftRememberSynced(
  */
 export function applyComposerHostDocument(document: DraftDocument): boolean {
   if (document.kind !== "chat-composer") return false;
-  const chatId = document.target.chatId;
-  if (chatId === null) return false;
+  const { epicId, chatId } = document.target;
+  // A row is its chat in its task: a document that names no task has no row
+  // to land on. Hosts take a chat composer write only with both.
+  if (epicId === null || chatId === null) return false;
+  const key = chatDraftKey({ epicId, chatId });
   // A row re-keyed by the fork rule (or fenced after a submit) must not be
   // pulled back to a retired identity by an echo for the old id that was
   // already in flight; the host only ever echoes ids this client minted.
   // The one echo allowed to move the row's id is a host re-mint that names
   // the id it replaces.
-  const before = ensureDraft(useComposerDraftStore.getState().drafts, chatId);
+  const before = ensureDraft(useComposerDraftStore.getState().drafts, key);
   if (
     before.draftId !== null &&
     before.draftId !== document.draftId &&
@@ -931,16 +948,15 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
     return false;
   }
   useComposerDraftStore.setState((state) => {
-    const current = ensureDraft(state.drafts, chatId);
+    const current = ensureDraft(state.drafts, key);
     if (current.generation > current.syncedGeneration) {
       return {
         drafts: {
           ...state.drafts,
-          [chatId]: {
+          [key]: {
             ...current,
             draftId: document.draftId,
             hostRevision: document.revision,
-            targetEpicId: document.target.epicId ?? current.targetEpicId,
             ownerHostId: document.ownerHostId,
             origin: document.origin,
             publication: document.publication,
@@ -951,13 +967,12 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
     return {
       drafts: {
         ...state.drafts,
-        [chatId]: {
+        [key]: {
           ...current,
           content: document.portable.content,
           selection: document.portable.selection,
           draftId: document.draftId,
           hostRevision: document.revision,
-          targetEpicId: document.target.epicId ?? current.targetEpicId,
           lastTouchedAt: document.lastTouchedAt,
           resetEpoch: current.resetEpoch + 1,
           revision: current.revision + 1,
@@ -974,14 +989,14 @@ export function applyComposerHostDocument(document: DraftDocument): boolean {
 }
 
 export function applyComposerHostDelete(draftId: string): void {
-  const chatId = findComposerChatIdByDraftId(draftId);
-  if (chatId === null) return;
+  const key = findComposerDraftKeyByDraftId(draftId);
+  if (key === null) return;
   useComposerDraftStore.setState((state) => {
-    const current = ensureDraft(state.drafts, chatId);
+    const current = ensureDraft(state.drafts, key);
     return {
       drafts: {
         ...state.drafts,
-        [chatId]: {
+        [key]: {
           ...current,
           content: EMPTY_COMPOSER_CONTENT,
           selection: EMPTY_COMPOSER_SELECTION,
@@ -997,14 +1012,18 @@ export function applyComposerHostDelete(draftId: string): void {
 }
 
 export function collectComposerDirtyWrites(): ReadonlyArray<{
-  readonly chatId: string;
+  readonly address: ChatDraftAddress;
   readonly draft: DraftState;
 }> {
-  const out: Array<{ readonly chatId: string; readonly draft: DraftState }> =
-    [];
+  const out: Array<{
+    readonly address: ChatDraftAddress;
+    readonly draft: DraftState;
+  }> = [];
   const drafts = useComposerDraftStore.getState().drafts;
-  for (const [chatId, draft] of Object.entries(drafts)) {
+  for (const [key, draft] of Object.entries(drafts)) {
     if (draft === undefined) continue;
+    const address = chatDraftAddressFromKey(key);
+    if (address === null) continue;
     if (draft.generation <= draft.syncedGeneration) continue;
     if (draft.draftId === null) continue;
     // A replica is never upserted under the owner's identity: an edit
@@ -1020,7 +1039,7 @@ export function collectComposerDirtyWrites(): ReadonlyArray<{
     // later; a failed ingest removes the node and does the same. Either way
     // this draft is collectable on the next pass.
     if (containsPendingInlineImageNode(draft.content)) continue;
-    out.push({ chatId, draft });
+    out.push({ address, draft });
   }
   return out;
 }
@@ -1051,7 +1070,7 @@ export function collectComposerDirtyWrites(): ReadonlyArray<{
  * preserves it, so a fresh id minted after a send starts at `revision > 0` and
  * an empty row for it is still published. Closing that needs per-draft
  * bookkeeping (a "revision when this id was minted" stamp), NOT resetting
- * `revision` on detach: a compare-and-swap on `{chatId, revision}` compares
+ * `revision` on detach: a compare-and-swap on `{address, revision}` compares
  * nothing else, so making revisions repeat across sends would let an
  * in-flight write match a LATER draft and erase it. Monotonic is what makes
  * that token safe.
@@ -1060,15 +1079,16 @@ function isNeverTypedEmptyComposerDraft(draft: DraftState): boolean {
   return draft.revision === 0 && isEmptyLandingDraftContent(draft.content);
 }
 
+/** `boundHostByKey` is keyed by `chatDraftKey`, like the rows. */
 export function dropComposerAbsentFromList(
   hostId: string,
   listedIds: ReadonlySet<string>,
-  boundHostByChatId: ReadonlyMap<string, string>,
+  boundHostByKey: ReadonlyMap<string, string>,
 ): void {
   const drafts = useComposerDraftStore.getState().drafts;
-  for (const [chatId, draft] of Object.entries(drafts)) {
+  for (const [key, draft] of Object.entries(drafts)) {
     if (draft === undefined || draft.draftId === null) continue;
-    const boundHostId = boundHostByChatId.get(chatId);
+    const boundHostId = boundHostByKey.get(key);
     // Unbound or bound to another host: KEEP. Absence from *this* host's
     // list is not a delete.
     if (boundHostId === undefined || boundHostId !== hostId) continue;
@@ -1084,15 +1104,15 @@ export function dropComposerAbsentFromList(
  * `applyComposerHostDelete` (subscribe delete / `drafts.delete`).
  */
 function dropComposerLocalMirror(draftId: string): void {
-  const chatId = findComposerChatIdByDraftId(draftId);
-  if (chatId === null) return;
+  const key = findComposerDraftKeyByDraftId(draftId);
+  if (key === null) return;
   useComposerDraftStore.setState((state) => {
-    const current = ensureDraft(state.drafts, chatId);
+    const current = ensureDraft(state.drafts, key);
     if (current.hostRevision === 0) return state;
     return {
       drafts: {
         ...state.drafts,
-        [chatId]: {
+        [key]: {
           ...current,
           hostRevision: 0,
         },
@@ -1102,17 +1122,25 @@ function dropComposerLocalMirror(draftId: string): void {
 }
 
 function findComposerDraftById(draftId: string): DraftState | null {
-  const chatId = findComposerChatIdByDraftId(draftId);
-  if (chatId === null) return null;
-  return useComposerDraftStore.getState().drafts[chatId] ?? null;
+  const key = findComposerDraftKeyByDraftId(draftId);
+  if (key === null) return null;
+  return useComposerDraftStore.getState().drafts[key] ?? null;
 }
 
-export function findComposerChatIdByDraftId(draftId: string): string | null {
+function findComposerDraftKeyByDraftId(draftId: string): string | null {
   const drafts = useComposerDraftStore.getState().drafts;
-  for (const [chatId, draft] of Object.entries(drafts)) {
-    if (draft?.draftId === draftId) return chatId;
+  for (const [key, draft] of Object.entries(drafts)) {
+    if (draft?.draftId === draftId) return key;
   }
   return null;
+}
+
+/** The address of the row carrying `draftId`, or `null` when none does. */
+export function findComposerDraftAddressByDraftId(
+  draftId: string,
+): ChatDraftAddress | null {
+  const key = findComposerDraftKeyByDraftId(draftId);
+  return key === null ? null : chatDraftAddressFromKey(key);
 }
 
 function normalizedDraftId(raw: Record<string, unknown>): string | null {

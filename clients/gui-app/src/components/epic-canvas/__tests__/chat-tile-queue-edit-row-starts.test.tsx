@@ -35,6 +35,9 @@ import {
   toastTitles,
   waitForChatTileLoaded,
 } from "./chat-tile-queue-edit-harness";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+
+const CHAT_ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
 
 beforeEach(resetQueueEditTileTest);
 afterEach(cleanUpQueueEditTileTest);
@@ -44,7 +47,8 @@ function composerText(): string {
 }
 
 function draftText(): string {
-  const draft = useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id];
+  const draft =
+    useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];
   return draft === undefined
     ? ""
     : extractPlainTextFromComposerJSONContent(draft.content);
@@ -117,7 +121,7 @@ async function editEnded(): Promise<void> {
 
 function seedEarlierDraft(): void {
   useComposerDraftStore.getState().replaceDraft(
-    CHAT_ARTIFACT.id,
+    CHAT_ADDRESS,
     {
       type: "doc",
       content: [
@@ -157,7 +161,8 @@ describe("chat-tile: a queued message leaves the queue while its edit is open", 
     await editEnded();
 
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
     ).toEqual({
       type: "doc",
       content: [
@@ -231,7 +236,8 @@ describe("chat-tile: a queued message leaves the queue while its edit is open", 
     await renderRow(LOCAL_FOLDER, null, []);
     await beginEdit();
     const selectionWhenOpened =
-      useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.selection;
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.selection;
     const paragraphNow = () =>
       screen
         .getByTestId("composer-editor")
@@ -259,7 +265,8 @@ describe("chat-tile: a queued message leaves the queue while its edit is open", 
     });
     await waitFor(() => {
       expect(
-        useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.selection,
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.selection,
       ).not.toEqual(selectionWhenOpened);
     });
 

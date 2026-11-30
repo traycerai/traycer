@@ -137,6 +137,7 @@ function toastFallbackOutcome(response: {
 
 export function useFallbackCancel(
   client: HostClient<HostRpcRegistry> | null,
+  epicId: string,
   chatId: string,
   /**
    * The host's answer, delivered even if the card has gone.
@@ -154,7 +155,7 @@ export function useFallbackCancel(
 ): FallbackActionResult<"chat.fallback.cancel"> {
   return useHostScopedMutationForClient(client, {
     method: "chat.fallback.cancel",
-    mutationKey: chatFallbackMutationKeys.cancel(chatId),
+    mutationKey: chatFallbackMutationKeys.cancel(epicId, chatId),
     // Neutral on purpose: this one mutation backs BOTH "Don't switch" and
     // "Stop waiting", so naming either action here would be wrong half the
     // time.
@@ -259,6 +260,7 @@ function useFallbackOutcomeReporting(
 
 export function useFallbackChooseTarget(
   client: HostClient<HostRpcRegistry> | null,
+  epicId: string,
   chatId: string,
   /**
    * Required rather than optional so every pick site states which channel
@@ -269,7 +271,7 @@ export function useFallbackChooseTarget(
   const reportingRef = useFallbackOutcomeReporting(reporting);
   return useHostScopedMutationForClient(client, {
     method: "chat.fallback.chooseTarget",
-    mutationKey: chatFallbackMutationKeys.chooseTarget(chatId),
+    mutationKey: chatFallbackMutationKeys.chooseTarget(epicId, chatId),
     errorMessage: "Couldn't switch this chat.",
     invalidateMethods: [],
     // NOT a toast, and not nothing either - the third channel (MF11).
@@ -304,6 +306,12 @@ export function useFallbackChooseTarget(
  * (`failed-turn-actions.ts`), answering whether a card still on screen took
  * it. `false` means none is left, and the announcer speaks it instead.
  */
+/** The chat a manual rung acts on, in its task. */
+interface FallbackChat {
+  readonly epicId: string;
+  readonly chatId: string;
+}
+
 export type ManualRungRefusalRecorder = (
   response: ResponseOfMethod<HostRpcRegistry, "chat.fallback.runManualRung">,
   variables: RequestOfMethod<HostRpcRegistry, "chat.fallback.runManualRung">,
@@ -311,7 +319,7 @@ export type ManualRungRefusalRecorder = (
 
 export function useFallbackRunManualRung(
   client: HostClient<HostRpcRegistry> | null,
-  chatId: string,
+  chat: FallbackChat,
   /**
    * Where a CONFIRMED action is recorded for the transcript announcer.
    *
@@ -330,7 +338,7 @@ export function useFallbackRunManualRung(
    */
   reporting: FallbackOutcomeReporting,
 ): FallbackActionResult<"chat.fallback.runManualRung"> {
-  return useManualRungMutation(client, chatId, onConfirmed, {
+  return useManualRungMutation(client, chat, onConfirmed, {
     ...reporting,
     recordRefusal: null,
   });
@@ -357,16 +365,16 @@ export interface FailedTurnRungReporting extends FallbackOutcomeReporting {
  */
 export function useFailedTurnRunManualRung(
   client: HostClient<HostRpcRegistry> | null,
-  chatId: string,
+  chat: FallbackChat,
   onConfirmed: ConfirmedManualActionPublisher,
   reporting: FailedTurnRungReporting,
 ): FallbackActionResult<"chat.fallback.runManualRung"> {
-  return useManualRungMutation(client, chatId, onConfirmed, reporting);
+  return useManualRungMutation(client, chat, onConfirmed, reporting);
 }
 
 function useManualRungMutation(
   client: HostClient<HostRpcRegistry> | null,
-  chatId: string,
+  chat: FallbackChat,
   onConfirmed: ConfirmedManualActionPublisher,
   reporting: FallbackOutcomeReporting & {
     readonly recordRefusal: ManualRungRefusalRecorder | null;
@@ -386,7 +394,10 @@ function useManualRungMutation(
   });
   return useHostScopedMutationForClient(client, {
     method: "chat.fallback.runManualRung",
-    mutationKey: chatFallbackMutationKeys.runManualRung(chatId),
+    mutationKey: chatFallbackMutationKeys.runManualRung(
+      chat.epicId,
+      chat.chatId,
+    ),
     errorMessage: "Couldn't retry this message.",
     invalidateMethods: [],
     // RECORD and REPORT both live here, and both for the same reason: this
@@ -452,11 +463,12 @@ function useManualRungMutation(
  */
 export function useFallbackProceed(
   client: HostClient<HostRpcRegistry> | null,
+  epicId: string,
   chatId: string,
 ): FallbackActionResult<"chat.fallback.proceed"> {
   return useHostScopedMutationForClient(client, {
     method: "chat.fallback.proceed",
-    mutationKey: chatFallbackMutationKeys.proceed(chatId),
+    mutationKey: chatFallbackMutationKeys.proceed(epicId, chatId),
     errorMessage: "Couldn't reach this chat's host just now.",
     invalidateMethods: [],
     onSuccess: toastFallbackOutcome,
@@ -466,11 +478,12 @@ export function useFallbackProceed(
 
 export function useFallbackReturnToPreferred(
   client: HostClient<HostRpcRegistry> | null,
+  epicId: string,
   chatId: string,
 ): FallbackActionResult<"chat.fallback.returnToPreferred"> {
   return useHostScopedMutationForClient(client, {
     method: "chat.fallback.returnToPreferred",
-    mutationKey: chatFallbackMutationKeys.returnToPreferred(chatId),
+    mutationKey: chatFallbackMutationKeys.returnToPreferred(epicId, chatId),
     errorMessage: "Couldn't switch back.",
     invalidateMethods: [],
     // `return_unavailable` MUST reach the user: the banner closes either way,

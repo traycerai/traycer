@@ -1,3 +1,4 @@
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import type { BrowserAnnotationAttachPayload } from "@traycer-clients/shared/platform/browser-annotation";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
@@ -26,7 +27,7 @@ type AttachBrowserAnnotationResult =
  * this is not a theoretical pass-through — it is where the crop is made to fit.
  */
 export async function attachBrowserAnnotation(input: {
-  readonly chatId: string;
+  readonly address: ChatDraftAddress;
   readonly payload: BrowserAnnotationAttachPayload;
   readonly png: ImageBytes;
 }): Promise<AttachBrowserAnnotationResult> {
@@ -61,6 +62,6 @@ export async function attachBrowserAnnotation(input: {
     imageFileName: prepared.image.fileName,
     imageHash,
   };
-  useComposerDraftStore.getState().addBrowserAnnotation(input.chatId, record);
+  useComposerDraftStore.getState().addBrowserAnnotation(input.address, record);
   return { status: "attached" };
 }

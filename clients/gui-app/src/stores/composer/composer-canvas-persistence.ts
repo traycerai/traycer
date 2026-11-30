@@ -5,11 +5,18 @@ import {
   type BrowserAnnotationRecord,
 } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
+  chatDraftKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
+import {
   composerCanvasAnnotationsKey,
   composerCanvasAnnotationsKeyPrefix,
+  retiredComposerCanvasAnnotationsKey,
+  retiredComposerCanvasAnnotationsKeyPrefix,
 } from "@/lib/persist";
 
-type CanvasAnnotationsByChat = Partial<
+/** Keyed by `chatDraftKey`, like the drafts they belong to. */
+type CanvasAnnotationsByDraft = Partial<
   Record<string, ReadonlyArray<CanvasAnnotationRecord>>
 >;
 
@@ -29,6 +36,7 @@ function canvasAnnotations(
 function windowStorage(): {
   readonly storage: Storage;
   readonly key: string;
+  readonly retiredKey: string;
 } | null {
   if (typeof window === "undefined") return null;
   try {
@@ -42,6 +50,7 @@ function windowStorage(): {
       return {
         storage: window.localStorage,
         key: composerCanvasAnnotationsKey(windows.windowId),
+        retiredKey: retiredComposerCanvasAnnotationsKey(windows.windowId),
       };
     }
     // A web tab has no shell window identity. Its session storage survives a
@@ -49,20 +58,21 @@ function windowStorage(): {
     return {
       storage: window.sessionStorage,
       key: composerCanvasAnnotationsKey("session"),
+      retiredKey: retiredComposerCanvasAnnotationsKey("session"),
     };
   } catch {
     return null;
   }
 }
 
-function parseCanvasAnnotations(raw: string | null): CanvasAnnotationsByChat {
+function parseCanvasAnnotations(raw: string | null): CanvasAnnotationsByDraft {
   if (raw === null) return {};
   try {
     const value: unknown = JSON.parse(raw);
     if (!isRecord(value)) return {};
     return Object.fromEntries(
-      Object.entries(value).map(([chatId, records]) => [
-        chatId,
+      Object.entries(value).map(([key, records]) => [
+        key,
         canvasAnnotations(parseBrowserAnnotationRecords(records)),
       ]),
     );
@@ -82,10 +92,10 @@ export function persistWindowCanvasAnnotations(
 ): void {
   const target = windowStorage();
   if (target === null) return;
-  const entries = Object.entries(drafts).flatMap(([chatId, draft]) => {
+  const entries = Object.entries(drafts).flatMap(([key, draft]) => {
     const records =
       draft === undefined ? [] : canvasAnnotations(draft.browserAnnotations);
-    return records.length === 0 ? [] : [[chatId, records]];
+    return records.length === 0 ? [] : [[key, records]];
   });
   try {
     if (entries.length === 0) target.storage.removeItem(target.key);
@@ -99,13 +109,58 @@ export function persistWindowCanvasAnnotations(
   }
 }
 
-export function readWindowCanvasAnnotations(): CanvasAnnotationsByChat {
+export function readWindowCanvasAnnotations(): CanvasAnnotationsByDraft {
   const target = windowStorage();
   if (target === null) return {};
   try {
     return parseCanvasAnnotations(target.storage.getItem(target.key));
   } catch {
     return {};
+  }
+}
+
+/**
+ * Moves this window's canvas annotations off the retired record keyed by chat
+ * id alone, entry by entry, and removes it. Each entry goes to the one saved
+ * draft of its chat (`addressesByChatId`, read from the moved drafts), unless
+ * this window already holds annotations for that draft: those stay. An entry
+ * whose chat has no saved draft - its draft named no task and was deleted - or
+ * has more than one, is deleted with the record.
+ */
+export function adoptRetiredWindowCanvasAnnotations(
+  addressesByChatId: ReadonlyMap<string, ReadonlyArray<ChatDraftAddress>>,
+): void {
+  const target = windowStorage();
+  if (target === null) return;
+  try {
+    const retired = target.storage.getItem(target.retiredKey);
+    if (retired === null) return;
+    const moved: CanvasAnnotationsByDraft = {};
+    for (const [key, records] of Object.entries(
+      parseCanvasAnnotations(target.storage.getItem(target.key)),
+    )) {
+      if (records !== undefined && records.length > 0) moved[key] = records;
+    }
+    let changed = false;
+    for (const [chatId, records] of Object.entries(
+      parseCanvasAnnotations(retired),
+    )) {
+      if (records === undefined || records.length === 0) continue;
+      const addresses = addressesByChatId.get(chatId);
+      const address =
+        addresses !== undefined && addresses.length === 1
+          ? addresses[0]
+          : undefined;
+      if (address === undefined) continue;
+      const key = chatDraftKey(address);
+      if (moved[key] !== undefined) continue;
+      moved[key] = records;
+      changed = true;
+    }
+    if (changed) target.storage.setItem(target.key, JSON.stringify(moved));
+    target.storage.removeItem(target.retiredKey);
+  } catch {
+    // Storage blocked or full: the retired record stays for the next read.
   }
 }
 
@@ -117,9 +172,12 @@ export function persistedCanvasAnnotationImageHashes(): ReadonlyArray<string> {
     for (const storage of [window.localStorage, window.sessionStorage]) {
       for (let index = 0; index < storage.length; index += 1) {
         const key = storage.key(index);
+        // The retired record too: a window that has not opened since the
+        // move still holds its crops there.
         if (
           key === null ||
-          !key.startsWith(composerCanvasAnnotationsKeyPrefix())
+          (!key.startsWith(composerCanvasAnnotationsKeyPrefix()) &&
+            !key.startsWith(retiredComposerCanvasAnnotationsKeyPrefix()))
         )
           continue;
         records.push(

@@ -352,7 +352,7 @@ function mountComposer() {
         mentionRoots={["/repo"]}
         runWorkingDirectory={null}
         fallbackToGlobalMentionRoots={false}
-        currentEpicId={null}
+        currentEpicId="epic-1"
         viewTabId={null}
         settingsSeed={null}
         fallbackSettingsSeed={null}

@@ -5,8 +5,17 @@ import {
   describeLogError,
   describeLogErrorSummary,
 } from "@/lib/logger";
-import { interviewDraftKey, interviewDraftKeyPrefix } from "@/lib/persist";
+import {
+  interviewDraftKey,
+  interviewDraftKeyPrefix,
+  retiredInterviewDraftKeyPrefix,
+} from "@/lib/persist";
 import { interviewDraftBindingKey, mintDraftId } from "@/lib/drafts/draft-ids";
+import {
+  chatDraftAddressFromKey,
+  chatDraftKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
 
 export interface StoredInterviewDraftAnswer {
@@ -33,7 +42,6 @@ export interface InterviewDraftPayload {
 export interface StoredInterviewDraft extends InterviewDraftPayload {
   readonly draftId: string;
   readonly hostRevision: number;
-  readonly targetEpicId: string | null;
   readonly lastTouchedAt: number;
   readonly generation: number;
   readonly syncedGeneration: number;
@@ -42,41 +50,26 @@ export interface StoredInterviewDraft extends InterviewDraftPayload {
 type StoredInterviewDrafts = Readonly<
   Partial<Record<string, StoredInterviewDraft>>
 >;
-type StoredInterviewDraftsByChat = Readonly<
+/** Keyed by `chatDraftKey`: a chat's interviews in one task. */
+type StoredInterviewDraftsByAddress = Readonly<
   Partial<Record<string, StoredInterviewDrafts>>
 >;
 
 interface InterviewDraftStore {
-  readonly draftsByChat: StoredInterviewDraftsByChat;
+  readonly draftsByAddress: StoredInterviewDraftsByAddress;
   readonly saveDraft: (
-    chatId: string,
+    address: ChatDraftAddress,
     blockId: string,
     draft: InterviewDraftPayload,
   ) => void;
-  readonly bindTarget: (
-    chatId: string,
-    blockId: string,
-    epicId: string,
-  ) => void;
-  readonly clearDraft: (chatId: string, blockId: string) => void;
+  readonly clearDraft: (address: ChatDraftAddress, blockId: string) => void;
   // Drop this chat's stored drafts whose block IDs are absent from
   // `keepBlockIds` (an authoritative snapshot's still-pending interviews).
   readonly pruneChatDrafts: (
-    chatId: string,
+    address: ChatDraftAddress,
     keepBlockIds: ReadonlySet<string>,
   ) => void;
 }
-
-/**
- * Targets bound by a card whose row does not exist yet. `bindTarget` runs on
- * mount, before the first keystroke creates a row, so without this the first
- * `saveDraft` writes `targetEpicId: null` and the coordinator withholds every
- * upsert for that draft until something re-binds - which nothing does, since
- * the bind effect does not re-run when the row appears. Keyed by
- * `interviewDraftBindingKey`; an entry is the epic the chat belongs to, so a
- * stale one can only ever re-state the same fact.
- */
-const pendingInterviewTargets = new Map<string, string>();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -143,10 +136,6 @@ function parseStoredDraft(value: unknown): ParsedStoredDraft | null {
       ),
       draftId: storedId ?? mintDraftId(),
       hostRevision: nonNegative(value.hostRevision),
-      targetEpicId:
-        typeof value.targetEpicId === "string" && value.targetEpicId.length > 0
-          ? value.targetEpicId
-          : null,
       lastTouchedAt: nonNegative(value.lastTouchedAt),
       // The mirror bookkeeping is PERSISTED (`writeStoredDraft` serializes
       // the whole row), so read it back. Resetting to 1/0 here made every
@@ -172,7 +161,7 @@ function countOrDefault(value: unknown, fallback: number): number {
 }
 
 // ── Prototype-safe map access ──────────────────────────────────────────────
-// chatId/blockId are arbitrary strings (a malicious or accidental
+// Address keys and blockIds are arbitrary strings (a malicious or accidental
 // `"__proto__"`, `"constructor"`, …). All READS go through own-property checks
 // so a special key can never resolve to an inherited value, and all WRITES
 // rebuild via object-literal computed keys / `Object.fromEntries`, which create
@@ -187,19 +176,20 @@ function ownValue<T>(
 }
 
 export function selectInterviewDraft(
-  draftsByChat: StoredInterviewDraftsByChat,
-  chatId: string,
+  draftsByAddress: StoredInterviewDraftsByAddress,
+  address: ChatDraftAddress,
   blockId: string,
 ): StoredInterviewDraft | null {
-  const chatDrafts = ownValue(draftsByChat, chatId);
+  const chatDrafts = ownValue(draftsByAddress, chatDraftKey(address));
   if (chatDrafts === undefined) return null;
   return ownValue(chatDrafts, blockId) ?? null;
 }
 
-// ── Per-(chat, block) localStorage persistence ─────────────────────────────
+// ── Per-(task, chat, block) localStorage persistence ───────────────────────
 // Each draft is its own key so a write from one window never rewrites the whole
-// map and erases another window's unrelated draft. The reactive `draftsByChat`
-// map below mirrors these keys for in-memory reads and cross-pane subscription.
+// map and erases another window's unrelated draft. The reactive
+// `draftsByAddress` map below mirrors these keys for in-memory reads and
+// cross-pane subscription.
 
 function parseStoredDraftJson(raw: string): ParsedStoredDraft | null {
   // Boundary: raw storage bytes are untrusted and can be malformed JSON. A
@@ -234,7 +224,7 @@ function storageKeys(): ReadonlyArray<string> {
   return keys;
 }
 
-function readAllStoredDrafts(): StoredInterviewDraftsByChat {
+function readAllStoredDrafts(): StoredInterviewDraftsByAddress {
   if (typeof window === "undefined") return {};
   // Boundary: a disabled or inaccessible store (hardened embed, revoked
   // storage permission, private-mode quirks, ...) can throw on enumeration.
@@ -252,14 +242,16 @@ function readAllStoredDrafts(): StoredInterviewDraftsByChat {
   }
 }
 
-// The block IDs actually persisted for `chatId`, read directly from
+// The block IDs actually persisted for `address`, read directly from
 // localStorage rather than the in-memory mirror: a cross-window write can
 // land in storage before its `storage` event reaches this window's map, so a
 // prune driven only by the mirror can miss it (see `pruneChatDrafts`).
-function persistedBlockIdsForChat(chatId: string): ReadonlyArray<string> {
+function persistedBlockIdsForChat(
+  address: ChatDraftAddress,
+): ReadonlyArray<string> {
   if (typeof window === "undefined") return [];
   try {
-    const chatPrefix = `${interviewDraftKeyPrefix()}${encodeURIComponent(chatId)}:`;
+    const chatPrefix = `${interviewDraftKeyPrefix()}${chatDraftKey(address)}:`;
     const blockIds: string[] = [];
     for (const key of storageKeys()) {
       if (!key.startsWith(chatPrefix)) continue;
@@ -276,19 +268,81 @@ function persistedBlockIdsForChat(chatId: string): ReadonlyArray<string> {
   }
 }
 
-function readAllStoredDraftsUnguarded(): StoredInterviewDraftsByChat {
-  const prefix = interviewDraftKeyPrefix();
-  // Build in Maps (arbitrary string keys, no prototype chain), then materialize
-  // via Object.fromEntries so even a `"__proto__"` id lands as an OWN property.
-  const byChat = new Map<string, Map<string, StoredInterviewDraft>>();
+/**
+ * Moves each retired per-(chat, block) key onto its task's key and removes
+ * it. A row moves under the task it names (`targetEpicId`, dropped from the
+ * value: the key holds it). A row that names no task, or does not parse, is
+ * deleted: the mirror never published it and nothing listed it (Tanveer's
+ * ruling, 30 Nov 2026). A row already saved under its task, chat and block
+ * stays and the retired row is dropped, so a second run, or a second window
+ * doing the same at once, changes nothing that moved, and a row an older build
+ * wrote after a downgrade moves on the next upgrade. Retired keys are what an
+ * older build reads, so it never sees, and never overwrites, the moved rows.
+ */
+function adoptRetiredInterviewDrafts(): void {
+  const prefix = retiredInterviewDraftKeyPrefix();
   for (const key of storageKeys()) {
     if (!key.startsWith(prefix)) continue;
     const suffix = key.slice(prefix.length);
     const separatorIndex = suffix.indexOf(":");
-    if (separatorIndex <= 0) continue;
-    const chatId = safeDecode(suffix.slice(0, separatorIndex));
-    const blockId = safeDecode(suffix.slice(separatorIndex + 1));
-    if (chatId === null || blockId === null) continue;
+    const chatId =
+      separatorIndex <= 0 ? null : safeDecode(suffix.slice(0, separatorIndex));
+    const blockId =
+      separatorIndex <= 0 ? null : safeDecode(suffix.slice(separatorIndex + 1));
+    const epicId = retiredRowTask(window.localStorage.getItem(key));
+    if (chatId !== null && blockId !== null && epicId !== null) {
+      const raw = window.localStorage.getItem(key);
+      const target = interviewDraftKey(epicId, chatId, blockId);
+      if (raw !== null && window.localStorage.getItem(target) === null) {
+        window.localStorage.setItem(target, withoutTask(raw));
+      }
+    }
+    window.localStorage.removeItem(key);
+  }
+}
+
+function retiredRowTask(raw: string | null): string | null {
+  if (raw === null) return null;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!isRecord(value)) return null;
+    return typeof value.targetEpicId === "string" &&
+      value.targetEpicId.length > 0
+      ? value.targetEpicId
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function withoutTask(raw: string): string {
+  const value: unknown = JSON.parse(raw);
+  return isRecord(value)
+    ? JSON.stringify(
+        Object.fromEntries(
+          Object.entries(value).filter(([field]) => field !== "targetEpicId"),
+        ),
+      )
+    : raw;
+}
+
+function readAllStoredDraftsUnguarded(): StoredInterviewDraftsByAddress {
+  adoptRetiredInterviewDrafts();
+  const prefix = interviewDraftKeyPrefix();
+  // Build in Maps (arbitrary string keys, no prototype chain), then materialize
+  // via Object.fromEntries so even a `"__proto__"` id lands as an OWN property.
+  const byAddress = new Map<string, Map<string, StoredInterviewDraft>>();
+  for (const key of storageKeys()) {
+    if (!key.startsWith(prefix)) continue;
+    const segments = key.slice(prefix.length).split(":");
+    if (segments.length !== 3) continue;
+    const [epicSegment, chatSegment, blockSegment] = segments;
+    const epicId = safeDecode(epicSegment);
+    const chatId = safeDecode(chatSegment);
+    const blockId = safeDecode(blockSegment);
+    if (epicId === null || chatId === null || blockId === null) continue;
+    if (epicId.length === 0 || chatId.length === 0) continue;
+    const address = { epicId, chatId };
     const raw = window.localStorage.getItem(key);
     if (raw === null) continue;
     const parsed = parseStoredDraftJson(raw);
@@ -297,22 +351,23 @@ function readAllStoredDraftsUnguarded(): StoredInterviewDraftsByChat {
     // let a second window mint a DIFFERENT id for the same row and publish
     // two host rows for one interview; the first window to read it fixes
     // the id in storage, and every later rehydration reads that one.
-    if (parsed.mintedDraftId) writeStoredDraft(chatId, blockId, parsed.draft);
+    if (parsed.mintedDraftId) writeStoredDraft(address, blockId, parsed.draft);
+    const addressKey = chatDraftKey(address);
     const chatMap =
-      byChat.get(chatId) ?? new Map<string, StoredInterviewDraft>();
+      byAddress.get(addressKey) ?? new Map<string, StoredInterviewDraft>();
     chatMap.set(blockId, parsed.draft);
-    byChat.set(chatId, chatMap);
+    byAddress.set(addressKey, chatMap);
   }
   return Object.fromEntries(
-    [...byChat].map(([chatId, chatMap]) => [
-      chatId,
+    [...byAddress].map(([addressKey, chatMap]) => [
+      addressKey,
       Object.fromEntries(chatMap),
     ]),
   );
 }
 
 function writeStoredDraft(
-  chatId: string,
+  address: ChatDraftAddress,
   blockId: string,
   draft: StoredInterviewDraft,
 ): void {
@@ -320,7 +375,7 @@ function writeStoredDraft(
   // Boundary: localStorage can throw when full or disabled in a hardened shell.
   try {
     window.localStorage.setItem(
-      interviewDraftKey(chatId, blockId),
+      interviewDraftKey(address.epicId, address.chatId, blockId),
       JSON.stringify(draft),
     );
   } catch (error) {
@@ -330,10 +385,12 @@ function writeStoredDraft(
   }
 }
 
-function removeStoredDraft(chatId: string, blockId: string): void {
+function removeStoredDraft(address: ChatDraftAddress, blockId: string): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.removeItem(interviewDraftKey(chatId, blockId));
+    window.localStorage.removeItem(
+      interviewDraftKey(address.epicId, address.chatId, blockId),
+    );
   } catch (error) {
     appLogger.warn("[interview-draft] persist clear failed", {
       error: describeLogError(error),
@@ -341,143 +398,100 @@ function removeStoredDraft(chatId: string, blockId: string): void {
   }
 }
 
-export const useInterviewDraftStore = create<InterviewDraftStore>()(
-  (set, get) => ({
-    draftsByChat: readAllStoredDrafts(),
-    saveDraft: (chatId, blockId, draft) => {
-      let draftId = "";
-      set((state) => {
-        const existingChat = ownValue(state.draftsByChat, chatId);
-        const current =
-          existingChat === undefined
-            ? undefined
-            : ownValue(existingChat, blockId);
-        draftId = current?.draftId ?? mintDraftId();
-        const next: StoredInterviewDraft = {
-          pageIndex: draft.pageIndex,
-          answers: draft.answers,
-          draftId,
-          hostRevision: current?.hostRevision ?? 0,
-          targetEpicId:
-            current?.targetEpicId ??
-            pendingInterviewTargets.get(
-              interviewDraftBindingKey(chatId, blockId),
-            ) ??
-            null,
-          lastTouchedAt: Date.now(),
-          generation: (current?.generation ?? 0) + 1,
-          syncedGeneration: current?.syncedGeneration ?? 0,
-        };
-        writeStoredDraft(chatId, blockId, next);
-        return {
-          draftsByChat: {
-            ...state.draftsByChat,
-            [chatId]: { ...existingChat, [blockId]: next },
-          },
-        };
-      });
-      notifyDraftLocalEdit(draftId);
-    },
-    bindTarget: (chatId, blockId, epicId) => {
-      // Record it even when there is no row yet: `saveDraft` seeds the first
-      // one from here.
-      pendingInterviewTargets.set(
-        interviewDraftBindingKey(chatId, blockId),
-        epicId,
-      );
-      const existingChat = ownValue(get().draftsByChat, chatId);
+export const useInterviewDraftStore = create<InterviewDraftStore>()((set) => ({
+  draftsByAddress: readAllStoredDrafts(),
+  saveDraft: (address, blockId, draft) => {
+    const addressKey = chatDraftKey(address);
+    let draftId = "";
+    set((state) => {
+      const existingChat = ownValue(state.draftsByAddress, addressKey);
       const current =
         existingChat === undefined
           ? undefined
           : ownValue(existingChat, blockId);
-      if (current === undefined || current.targetEpicId === epicId) {
-        return;
+      draftId = current?.draftId ?? mintDraftId();
+      const next: StoredInterviewDraft = {
+        pageIndex: draft.pageIndex,
+        answers: draft.answers,
+        draftId,
+        hostRevision: current?.hostRevision ?? 0,
+        lastTouchedAt: Date.now(),
+        generation: (current?.generation ?? 0) + 1,
+        syncedGeneration: current?.syncedGeneration ?? 0,
+      };
+      writeStoredDraft(address, blockId, next);
+      return {
+        draftsByAddress: {
+          ...state.draftsByAddress,
+          [addressKey]: { ...existingChat, [blockId]: next },
+        },
+      };
+    });
+    notifyDraftLocalEdit(draftId);
+  },
+  clearDraft: (address, blockId) => {
+    const addressKey = chatDraftKey(address);
+    removeStoredDraft(address, blockId);
+    set((state) => {
+      const chatDrafts = ownValue(state.draftsByAddress, addressKey);
+      if (chatDrafts === undefined || !Object.hasOwn(chatDrafts, blockId)) {
+        return state;
       }
-      const notifyId = current.draftId;
-      const shouldNotify = current.generation > current.syncedGeneration;
-      set((state) => {
-        const chatDrafts = ownValue(state.draftsByChat, chatId);
-        const existing =
-          chatDrafts === undefined ? undefined : ownValue(chatDrafts, blockId);
-        if (existing === undefined || existing.targetEpicId === epicId) {
-          return state;
-        }
-        const next: StoredInterviewDraft = {
-          ...existing,
-          targetEpicId: epicId,
-        };
-        writeStoredDraft(chatId, blockId, next);
-        return {
-          draftsByChat: {
-            ...state.draftsByChat,
-            [chatId]: { ...chatDrafts, [blockId]: next },
-          },
-        };
-      });
-      if (shouldNotify) notifyDraftLocalEdit(notifyId);
-    },
-    clearDraft: (chatId, blockId) => {
-      removeStoredDraft(chatId, blockId);
-      set((state) => {
-        const chatDrafts = ownValue(state.draftsByChat, chatId);
-        if (chatDrafts === undefined || !Object.hasOwn(chatDrafts, blockId)) {
-          return state;
-        }
-        const nextChatEntries = Object.entries(chatDrafts).filter(
-          ([candidateBlockId]) => candidateBlockId !== blockId,
-        );
-        const otherChatEntries = Object.entries(state.draftsByChat).filter(
-          ([candidateChatId]) => candidateChatId !== chatId,
-        );
-        if (nextChatEntries.length === 0) {
-          return { draftsByChat: Object.fromEntries(otherChatEntries) };
-        }
-        return {
-          draftsByChat: Object.fromEntries([
-            ...otherChatEntries,
-            [chatId, Object.fromEntries(nextChatEntries)],
-          ]),
-        };
-      });
-    },
-    pruneChatDrafts: (chatId, keepBlockIds) => {
-      // Prune every PERSISTED key for this chat, not just the in-memory
-      // mirror: a cross-window write can exist in localStorage before its
-      // storage event updates `draftsByChat`, and this authoritative snapshot
-      // must still be able to remove it - otherwise the delayed event later
-      // rehydrates a draft for an interview that already resolved. This runs
-      // even when the chat has no in-memory entry yet.
-      persistedBlockIdsForChat(chatId)
-        .filter((blockId) => !keepBlockIds.has(blockId))
-        .forEach((blockId) => removeStoredDraft(chatId, blockId));
-      set((state) => {
-        const chatDrafts = ownValue(state.draftsByChat, chatId);
-        if (chatDrafts === undefined) return state;
-        const keptEntries = Object.entries(chatDrafts).filter(([blockId]) =>
-          keepBlockIds.has(blockId),
-        );
-        if (keptEntries.length === Object.keys(chatDrafts).length) return state;
-        const otherChatEntries = Object.entries(state.draftsByChat).filter(
-          ([candidateChatId]) => candidateChatId !== chatId,
-        );
-        if (keptEntries.length === 0) {
-          return { draftsByChat: Object.fromEntries(otherChatEntries) };
-        }
-        return {
-          draftsByChat: Object.fromEntries([
-            ...otherChatEntries,
-            [chatId, Object.fromEntries(keptEntries)],
-          ]),
-        };
-      });
-    },
-  }),
-);
+      const nextChatEntries = Object.entries(chatDrafts).filter(
+        ([candidateBlockId]) => candidateBlockId !== blockId,
+      );
+      const otherChatEntries = Object.entries(state.draftsByAddress).filter(
+        ([candidateKey]) => candidateKey !== addressKey,
+      );
+      if (nextChatEntries.length === 0) {
+        return { draftsByAddress: Object.fromEntries(otherChatEntries) };
+      }
+      return {
+        draftsByAddress: Object.fromEntries([
+          ...otherChatEntries,
+          [addressKey, Object.fromEntries(nextChatEntries)],
+        ]),
+      };
+    });
+  },
+  pruneChatDrafts: (address, keepBlockIds) => {
+    const addressKey = chatDraftKey(address);
+    // Prune every PERSISTED key for this chat, not just the in-memory
+    // mirror: a cross-window write can exist in localStorage before its
+    // storage event updates `draftsByAddress`, and this authoritative
+    // snapshot must still be able to remove it - otherwise the delayed event
+    // later rehydrates a draft for an interview that already resolved. This
+    // runs even when the chat has no in-memory entry yet.
+    persistedBlockIdsForChat(address)
+      .filter((blockId) => !keepBlockIds.has(blockId))
+      .forEach((blockId) => removeStoredDraft(address, blockId));
+    set((state) => {
+      const chatDrafts = ownValue(state.draftsByAddress, addressKey);
+      if (chatDrafts === undefined) return state;
+      const keptEntries = Object.entries(chatDrafts).filter(([blockId]) =>
+        keepBlockIds.has(blockId),
+      );
+      if (keptEntries.length === Object.keys(chatDrafts).length) return state;
+      const otherChatEntries = Object.entries(state.draftsByAddress).filter(
+        ([candidateKey]) => candidateKey !== addressKey,
+      );
+      if (keptEntries.length === 0) {
+        return { draftsByAddress: Object.fromEntries(otherChatEntries) };
+      }
+      return {
+        draftsByAddress: Object.fromEntries([
+          ...otherChatEntries,
+          [addressKey, Object.fromEntries(keptEntries)],
+        ]),
+      };
+    });
+  },
+}));
 
 // Rebuild the in-memory map from the per-draft keys. Runs at construction (cold
 // start) and again whenever another window mutates the shared storage.
 export function rehydrateInterviewDraftsFromStorage(): void {
-  useInterviewDraftStore.setState({ draftsByChat: readAllStoredDrafts() });
+  useInterviewDraftStore.setState({ draftsByAddress: readAllStoredDrafts() });
 }
 
 // Cross-window synchronized authority: another window's write/clear (or a
@@ -497,12 +511,12 @@ if (typeof window !== "undefined") {
 }
 
 export function readInterviewDraftSnapshot(
-  chatId: string,
+  address: ChatDraftAddress,
   blockId: string,
 ): StoredInterviewDraft | null {
   return selectInterviewDraft(
-    useInterviewDraftStore.getState().draftsByChat,
-    chatId,
+    useInterviewDraftStore.getState().draftsByAddress,
+    address,
     blockId,
   );
 }
@@ -513,6 +527,22 @@ export function interviewDraftIsDirty(draftId: string): boolean {
   return found.draft.generation > found.draft.syncedGeneration;
 }
 
+function withStoredDraft(
+  draftsByAddress: StoredInterviewDraftsByAddress,
+  address: ChatDraftAddress,
+  blockId: string,
+  draft: StoredInterviewDraft,
+): StoredInterviewDraftsByAddress {
+  const addressKey = chatDraftKey(address);
+  return {
+    ...draftsByAddress,
+    [addressKey]: {
+      ...ownValue(draftsByAddress, addressKey),
+      [blockId]: draft,
+    },
+  };
+}
+
 export function interviewDraftRememberSynced(
   draftId: string,
   hostRevision: number,
@@ -521,12 +551,12 @@ export function interviewDraftRememberSynced(
   const found = findInterviewByDraftId(draftId);
   if (found === null) return;
   useInterviewDraftStore.setState((state) => {
-    const chatDrafts = ownValue(state.draftsByChat, found.chatId);
-    const current =
-      chatDrafts === undefined
-        ? undefined
-        : ownValue(chatDrafts, found.blockId);
-    if (current === undefined) return state;
+    const current = selectInterviewDraft(
+      state.draftsByAddress,
+      found.address,
+      found.blockId,
+    );
+    if (current === null) return state;
     const next: StoredInterviewDraft = {
       ...current,
       hostRevision,
@@ -535,25 +565,47 @@ export function interviewDraftRememberSynced(
           ? current.generation
           : current.syncedGeneration,
     };
-    writeStoredDraft(found.chatId, found.blockId, next);
+    writeStoredDraft(found.address, found.blockId, next);
     return {
-      draftsByChat: {
-        ...state.draftsByChat,
-        [found.chatId]: { ...chatDrafts, [found.blockId]: next },
-      },
+      draftsByAddress: withStoredDraft(
+        state.draftsByAddress,
+        found.address,
+        found.blockId,
+        next,
+      ),
     };
   });
 }
 
 export function applyInterviewHostDocument(document: DraftDocument): void {
   if (document.kind !== "interview") return;
-  const chatId = document.target.chatId;
-  const blockId = document.target.blockId;
-  if (chatId === null || blockId === null) return;
+  const { epicId, chatId, blockId } = document.target;
+  // A row is its interview in its chat in its task: a document that names no
+  // task has no row to land on.
+  if (epicId === null || chatId === null || blockId === null) return;
+  const address = { epicId, chatId };
   useInterviewDraftStore.setState((state) => {
-    const chatDrafts = ownValue(state.draftsByChat, chatId);
-    const current =
-      chatDrafts === undefined ? undefined : ownValue(chatDrafts, blockId);
+    const current = selectInterviewDraft(
+      state.draftsByAddress,
+      address,
+      blockId,
+    );
+    if (current !== null && current.generation > current.syncedGeneration) {
+      const keep: StoredInterviewDraft = {
+        ...current,
+        draftId: document.draftId,
+        hostRevision: document.revision,
+      };
+      writeStoredDraft(address, blockId, keep);
+      return {
+        draftsByAddress: withStoredDraft(
+          state.draftsByAddress,
+          address,
+          blockId,
+          keep,
+        ),
+      };
+    }
     const next: StoredInterviewDraft = {
       pageIndex: document.portable.pageIndex,
       // Restore the interaction-time evidence, not just the labels: an
@@ -571,38 +623,18 @@ export function applyInterviewHostDocument(document: DraftDocument): void {
       })),
       draftId: document.draftId,
       hostRevision: document.revision,
-      // Same rule as the dirty branch below: the store withholds every
-      // upsert until the target is known, so a document with no epic must
-      // never clear one this window already bound.
-      targetEpicId: document.target.epicId ?? current?.targetEpicId ?? null,
       lastTouchedAt: document.lastTouchedAt,
       generation: current?.generation ?? 0,
       syncedGeneration: current?.generation ?? 0,
     };
-    if (
-      current !== undefined &&
-      current.generation > current.syncedGeneration
-    ) {
-      const keep: StoredInterviewDraft = {
-        ...current,
-        draftId: document.draftId,
-        hostRevision: document.revision,
-        targetEpicId: document.target.epicId ?? current.targetEpicId,
-      };
-      writeStoredDraft(chatId, blockId, keep);
-      return {
-        draftsByChat: {
-          ...state.draftsByChat,
-          [chatId]: { ...chatDrafts, [blockId]: keep },
-        },
-      };
-    }
-    writeStoredDraft(chatId, blockId, next);
+    writeStoredDraft(address, blockId, next);
     return {
-      draftsByChat: {
-        ...state.draftsByChat,
-        [chatId]: { ...chatDrafts, [blockId]: next },
-      },
+      draftsByAddress: withStoredDraft(
+        state.draftsByAddress,
+        address,
+        blockId,
+        next,
+      ),
     };
   });
 }
@@ -610,29 +642,34 @@ export function applyInterviewHostDocument(document: DraftDocument): void {
 export function applyInterviewHostDelete(draftId: string): void {
   const found = findInterviewByDraftId(draftId);
   if (found === null) return;
-  useInterviewDraftStore.getState().clearDraft(found.chatId, found.blockId);
+  useInterviewDraftStore.getState().clearDraft(found.address, found.blockId);
 }
 
-export function collectInterviewDirtyWrites(): ReadonlyArray<{
-  readonly chatId: string;
+interface FoundInterviewDraft {
+  readonly address: ChatDraftAddress;
   readonly blockId: string;
   readonly draft: StoredInterviewDraft;
-}> {
-  const out: Array<{
-    readonly chatId: string;
-    readonly blockId: string;
-    readonly draft: StoredInterviewDraft;
-  }> = [];
-  const draftsByChat = useInterviewDraftStore.getState().draftsByChat;
-  for (const [chatId, chatDrafts] of Object.entries(draftsByChat)) {
+}
+
+function storedInterviewDrafts(): ReadonlyArray<FoundInterviewDraft> {
+  const out: FoundInterviewDraft[] = [];
+  const draftsByAddress = useInterviewDraftStore.getState().draftsByAddress;
+  for (const [addressKey, chatDrafts] of Object.entries(draftsByAddress)) {
     if (chatDrafts === undefined) continue;
+    const address = chatDraftAddressFromKey(addressKey);
+    if (address === null) continue;
     for (const [blockId, draft] of Object.entries(chatDrafts)) {
       if (draft === undefined) continue;
-      if (draft.generation <= draft.syncedGeneration) continue;
-      out.push({ chatId, blockId, draft });
+      out.push({ address, blockId, draft });
     }
   }
   return out;
+}
+
+export function collectInterviewDirtyWrites(): ReadonlyArray<FoundInterviewDraft> {
+  return storedInterviewDrafts().filter(
+    (found) => found.draft.generation > found.draft.syncedGeneration,
+  );
 }
 
 export function dropInterviewAbsentFromList(
@@ -640,19 +677,14 @@ export function dropInterviewAbsentFromList(
   listedIds: ReadonlySet<string>,
   boundHostByKey: ReadonlyMap<string, string>,
 ): void {
-  const draftsByChat = useInterviewDraftStore.getState().draftsByChat;
-  for (const [chatId, chatDrafts] of Object.entries(draftsByChat)) {
-    if (chatDrafts === undefined) continue;
-    for (const [blockId, draft] of Object.entries(chatDrafts)) {
-      if (draft === undefined) continue;
-      const boundHostId = boundHostByKey.get(
-        interviewDraftBindingKey(chatId, blockId),
-      );
-      if (boundHostId === undefined || boundHostId !== hostId) continue;
-      if (draft.generation > draft.syncedGeneration) continue;
-      if (listedIds.has(draft.draftId)) continue;
-      dropInterviewLocalMirror(draft.draftId);
-    }
+  for (const { address, blockId, draft } of storedInterviewDrafts()) {
+    const boundHostId = boundHostByKey.get(
+      interviewDraftBindingKey(address, blockId),
+    );
+    if (boundHostId === undefined || boundHostId !== hostId) continue;
+    if (draft.generation > draft.syncedGeneration) continue;
+    if (listedIds.has(draft.draftId)) continue;
+    dropInterviewLocalMirror(draft.draftId);
   }
 }
 
@@ -668,31 +700,22 @@ function dropInterviewLocalMirror(draftId: string): void {
     ...found.draft,
     hostRevision: 0,
   };
-  writeStoredDraft(found.chatId, found.blockId, next);
-  useInterviewDraftStore.setState((state) => {
-    const chatDrafts = ownValue(state.draftsByChat, found.chatId);
-    return {
-      draftsByChat: {
-        ...state.draftsByChat,
-        [found.chatId]: { ...chatDrafts, [found.blockId]: next },
-      },
-    };
-  });
+  writeStoredDraft(found.address, found.blockId, next);
+  useInterviewDraftStore.setState((state) => ({
+    draftsByAddress: withStoredDraft(
+      state.draftsByAddress,
+      found.address,
+      found.blockId,
+      next,
+    ),
+  }));
 }
 
-export function findInterviewByDraftId(draftId: string): {
-  readonly chatId: string;
-  readonly blockId: string;
-  readonly draft: StoredInterviewDraft;
-} | null {
-  const draftsByChat = useInterviewDraftStore.getState().draftsByChat;
-  for (const [chatId, chatDrafts] of Object.entries(draftsByChat)) {
-    if (chatDrafts === undefined) continue;
-    for (const [blockId, draft] of Object.entries(chatDrafts)) {
-      if (draft?.draftId === draftId) {
-        return { chatId, blockId, draft };
-      }
-    }
+export function findInterviewByDraftId(
+  draftId: string,
+): FoundInterviewDraft | null {
+  for (const found of storedInterviewDrafts()) {
+    if (found.draft.draftId === draftId) return found;
   }
   return null;
 }
