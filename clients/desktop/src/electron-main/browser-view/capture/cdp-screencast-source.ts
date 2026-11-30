@@ -78,6 +78,9 @@ interface WakeRecovery {
   kicks: number;
   waitMs: number;
   lastKick: WakeKick | null;
+  lastKickAtMs: number | null;
+  /** The last `Page.startScreencast` sent since, from any path. */
+  lastStartAtMs: number | null;
   timer: NodeJS.Timeout;
 }
 
@@ -362,6 +365,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
       kicks: 0,
       waitMs: WAKE_FIRST_KICK_MS,
       lastKick: null,
+      lastKickAtMs: null,
+      lastStartAtMs: null,
       timer: setTimeout(() => this.kick(wake), WAKE_FIRST_KICK_MS),
     };
     this.wake = wake;
@@ -374,6 +379,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const kick = WAKE_KICKS[wake.kicks % WAKE_KICKS.length];
     wake.kicks += 1;
     wake.lastKick = kick;
+    wake.lastKickAtMs = this.deps.monotonicMs();
     log.info("[native-capture] no frame while drawing; kicking", {
       kick,
       kicks: wake.kicks,
@@ -404,15 +410,24 @@ export class CdpScreencastSource implements NativeCaptureSource {
     });
   }
 
-  /** A frame went out: says which kick, if any, the window answered. */
+  /**
+   * A frame went out. The log is a chronology, not a cause: a screencast
+   * start sent before or after the last kick may have brought it, so both
+   * are timed.
+   */
   private wakeAnswered(): void {
     const wake = this.wake;
     if (wake === null) return;
     if (wake.lastKick !== null) {
+      const now = this.deps.monotonicMs();
+      const ago = (at: number | null): number | null =>
+        at === null ? null : Math.round(now - at);
       log.info("[native-capture] frames back after kicking", {
         lastKick: wake.lastKick,
         kicks: wake.kicks,
-        afterMs: Math.round(this.deps.monotonicMs() - wake.sinceMs),
+        afterMs: Math.round(now - wake.sinceMs),
+        lastKickAgoMs: ago(wake.lastKickAtMs),
+        lastStartAgoMs: ago(wake.lastStartAtMs),
       });
     }
     this.endWake();
@@ -547,6 +562,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
       return;
     }
     this.screencasting = true;
+    if (this.wake !== null) this.wake.lastStartAtMs = this.deps.monotonicMs();
     // The zoom the first frame is checked against: one that changes before
     // that frame arrives is a layout change like any other.
     this.lastZoom ??= this.currentZoom();

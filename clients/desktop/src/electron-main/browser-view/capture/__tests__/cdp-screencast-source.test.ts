@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { log } from "../../../app/logger";
 import type { BrowserViewDebugger } from "../../browser-view-port";
 import type { BrowserDebugLease } from "../../debug/browser-debug-session";
 import {
@@ -62,7 +63,19 @@ class FakeDebugger implements BrowserViewDebugger {
         return deferred.promise;
       }
     }
+    if (method === "Page.stopScreencast" && this.deferredStop !== null) {
+      const deferred = this.deferredStop;
+      this.deferredStop = null;
+      return deferred;
+    }
     return {};
+  }
+  private deferredStop: Promise<unknown> | null = null;
+  /** The next stop answers only when the returned function is called. */
+  deferNextStop(): () => void {
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    this.deferredStop = promise;
+    return () => resolve({});
   }
   deferNextStart(): {
     readonly promise: Promise<unknown>;
@@ -143,6 +156,7 @@ function setup(options: {
   deviceWidth?: number;
   deviceHeight?: number;
   deferHoldReady?: boolean;
+  monotonicMs?: () => number;
 }) {
   const debuggerPort = new FakeDebugger();
   debuggerPort.attach();
@@ -199,7 +213,7 @@ function setup(options: {
         ? options.pageZoom()
         : (options.pageZoom ?? 1),
     dialogsUnrelayed: options.dialogsUnrelayed ?? (() => false),
-    monotonicMs: () => performance.now(),
+    monotonicMs: options.monotonicMs ?? (() => performance.now()),
     renewals: {
       isRenewing: () => renewing,
       onRenewed: (listener) => {
@@ -1000,6 +1014,46 @@ describe("CdpScreencastSource", () => {
     await vi.advanceTimersByTimeAsync(120_000);
     expect(h.kicks).toEqual(["hold", "window", "release", "hold"]);
     h.source.stop();
+  });
+
+  it("times the last screencast start against the last kick when frames come back", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const info = vi.spyOn(log, "info").mockImplementation(() => undefined);
+    const h = setup({ monotonicMs: () => Date.now() });
+    await h.debuggerPort.waitForStarts(1);
+    h.frame(10);
+    h.draw("blocked");
+    h.draw("drawing");
+    await h.debuggerPort.waitForStarts(2);
+    // The return's restart at the fence waits on a stop Chromium answers only
+    // after the first kick, so its start follows that kick.
+    const answerFenceStop = h.debuggerPort.deferNextStop();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.kicks.at(-1)).toBe("window");
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Page.startScreencast",
+      ),
+    ).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(100);
+    answerFenceStop();
+    await h.debuggerPort.waitForStarts(3);
+    await vi.advanceTimersByTimeAsync(100);
+    h.frame(Date.now() / 1_000);
+
+    expect(info).toHaveBeenCalledWith(
+      "[native-capture] frames back after kicking",
+      {
+        lastKick: "window-repaint",
+        kicks: 1,
+        afterMs: 2_200,
+        lastKickAgoMs: 200,
+        lastStartAgoMs: 100,
+      },
+    );
+    h.source.stop();
+    info.mockRestore();
   });
 
   it("starts no screencast until a retaken draw hold is drawn", async () => {
