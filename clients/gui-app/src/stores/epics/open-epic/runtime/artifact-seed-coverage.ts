@@ -1,4 +1,5 @@
 import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
+import { yXmlFragmentToProseMirrorRootNode } from "@tiptap/y-tiptap";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import type { ArtifactBodyCarryManifest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
@@ -74,20 +75,40 @@ export function seedCoversOutgoingBody(
   if (verdict !== "unknown") return verdict === "covered";
   if (requirement.coveredUpdate === null) return false;
 
-  // Unknown receipts have no bearing on the old peer's history. Compare the
-  // rendered base and seed once for this takeover, across their different
-  // Yjs identities, before accepting any local replay.
+  // Compare persisted nodes and marks across Yjs identities. Rendering as
+  // Markdown would discard information such as anchored comment ranges.
   const covered = new Y.Doc();
   const seed = new Y.Doc();
   try {
     Y.applyUpdate(covered, requirement.coveredUpdate);
     Y.applyUpdate(seed, seedUpdate);
+    if (
+      covered.store.pendingStructs !== null ||
+      covered.store.pendingDs !== null ||
+      seed.store.pendingStructs !== null ||
+      seed.store.pendingDs !== null
+    ) {
+      return false;
+    }
+    // The schema reader can repair unreadable content by deleting it from
+    // the scratch replica. A repaired view cannot prove the seed covers it.
+    const decoding = { repaired: false };
+    const noteRepair = () => {
+      decoding.repaired = true;
+    };
+    covered.on("update", noteRepair);
+    seed.on("update", noteRepair);
     const name = artifactBodyFragmentName(requirement.artifactId);
-    const markdown = artifactDocumentBundle.markdown;
-    return (
-      markdown.serialize(covered.getXmlFragment(name)) ===
-      markdown.serialize(seed.getXmlFragment(name))
+    const { schema } = artifactDocumentBundle;
+    const coveredBody = yXmlFragmentToProseMirrorRootNode(
+      covered.getXmlFragment(name),
+      schema,
     );
+    const seedBody = yXmlFragmentToProseMirrorRootNode(
+      seed.getXmlFragment(name),
+      schema,
+    );
+    return !decoding.repaired && coveredBody.eq(seedBody);
   } catch {
     return false;
   } finally {
