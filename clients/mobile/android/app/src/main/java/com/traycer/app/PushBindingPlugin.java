@@ -135,13 +135,14 @@ public class PushBindingPlugin extends Plugin {
     @PluginMethod
     public void edit(PluginCall call) {
         Double incarnation = call.getDouble("incarnation");
+        String userId = call.getString("userId");
         JSONArray set = severities(call.getArray("set"));
-        if (incarnation == null || set == null) {
-            call.reject("incarnation and set are required");
+        if (incarnation == null || userId == null || set == null) {
+            call.reject("incarnation, userId and set are required");
             return;
         }
         try {
-            store().edit(incarnation.longValue(), set);
+            store().edit(incarnation.longValue(), userId, set);
             call.resolve();
         } catch (PushBindingStore.BindingException error) {
             call.reject(error.getMessage());
@@ -158,18 +159,6 @@ public class PushBindingPlugin extends Plugin {
         }
         try {
             JSONObject request = store().stampRegister(incarnation.longValue(), generation.longValue());
-            JSObject result = new JSObject();
-            result.put("request", request == null ? JSONObject.NULL : request);
-            call.resolve(result);
-        } catch (PushBindingStore.BindingException error) {
-            call.reject(error.getMessage());
-        }
-    }
-
-    @PluginMethod
-    public void pendingRemove(PluginCall call) {
-        try {
-            JSONObject request = store().pendingRemove();
             JSObject result = new JSObject();
             result.put("request", request == null ? JSONObject.NULL : request);
             call.resolve(result);

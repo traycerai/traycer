@@ -15,7 +15,8 @@
  * process dying: the switch set at the background edge, and the sign-out
  * remove, which it journals atomically with closing the incarnation and
  * retries with bounded backoff (an iOS force quit or Android force-stop can
- * still cancel a handed-off send, owner ruling D1).
+ * still cancel a handed-off send, owner ruling D1). The sign-out remove of a
+ * login native bound is native's alone: the web layer sends no copy of it.
  *
  * Nothing reusable crosses this bridge: a stamp is signed bytes that can only
  * be replayed as themselves.
@@ -42,14 +43,6 @@ export interface StampedRegister {
   readonly requestId: string;
   readonly token: string;
   readonly mutedSeverities: readonly string[];
-  readonly binding: BindingEnvelope;
-}
-
-/** The journaled sign-out remove, for the web layer's own bearer copy. */
-export interface StampedRemove {
-  readonly requestId: string;
-  /** The provider address it removes, for an authn that predates stamps; `null` when the phone had none. */
-  readonly token: string | null;
   readonly binding: BindingEnvelope;
 }
 
@@ -103,9 +96,13 @@ export interface PushBindingPluginSlice {
     readonly userId: string;
     readonly set: readonly string[];
   }): Promise<void>;
-  /** A switch edit for the active incarnation's account; refused for any other. */
+  /**
+   * A switch edit for `userId`, refused unless that account holds the active
+   * incarnation `incarnation`: a delayed edit never retargets another login.
+   */
   edit(options: {
     readonly incarnation: number;
+    readonly userId: string;
     readonly set: readonly string[];
   }): Promise<void>;
   /** A signed register, or `null` when `incarnation` or `generation` is no longer current. */
@@ -113,8 +110,6 @@ export interface PushBindingPluginSlice {
     readonly incarnation: number;
     readonly generation: number;
   }): Promise<{ readonly request: StampedRegister | null }>;
-  /** The newest journaled sign-out remove, or `null`. */
-  pendingRemove(): Promise<{ readonly request: StampedRemove | null }>;
   /**
    * authn's answer to a request native stamped. A `closed: legacy` answer to
    * the active incarnation's register (an app downgraded then upgraded again)

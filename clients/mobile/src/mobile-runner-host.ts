@@ -1929,7 +1929,7 @@ class MobileTokenStore implements ITokenStore {
             : "refresh-rejected-credential",
         pair: null,
         diskPressure: null,
-        rejection: null,
+        rejection: refreshed.rejection,
       };
     }
     const next: StoredCredentials = {
@@ -2051,8 +2051,13 @@ class MobileTokenStore implements ITokenStore {
   ): Promise<CredentialsMigrationOutcome> {
     // Same branches as the shared mock: an existing credential wins, an
     // absent one adopts the spent legacy pair after a real probe + refresh.
-    const existing = await this.get();
-    if (existing !== null) {
+    // The empty state is read on the chain with its commit number, so any
+    // commit meanwhile (a sign-in, and a sign-out after it) wins below.
+    const start = await this.serialize(async () => ({
+      existing: await this.get(),
+      seq: this.commitSeq,
+    }));
+    if (start.existing !== null) {
       return "file-wins";
     }
     const probe = await validateAuthTokenIdentityAccessOnceAbortable({
@@ -2072,8 +2077,8 @@ class MobileTokenStore implements ITokenStore {
     });
     if (refreshed.kind === "network-error") return "retryable";
     if (refreshed.kind === "rejected") return "terminal-dead";
-    // Two network round trips: a sign-in may have committed meanwhile, and it
-    // wins exactly as an existing credential does above.
+    // Two network round trips: any commit meanwhile wins exactly as an
+    // existing credential does above, even one that left the store empty.
     const written = await this.write(
       {
         token: refreshed.token,
@@ -2081,7 +2086,7 @@ class MobileTokenStore implements ITokenStore {
         savedAt: new Date().toISOString(),
         user: credentialsIdentityFromAuthenticatedUser(probe.user),
       },
-      (current) => current === null,
+      (current) => current === null && this.commitSeq === start.seq,
     );
     return written ? "committed" : "file-wins";
   }

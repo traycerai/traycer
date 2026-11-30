@@ -278,6 +278,21 @@ export class MobilePushRegistration {
   private commitsApplied: Promise<void> = Promise.resolve();
   /** The active incarnation native reported for the latest applied commit. */
   private incarnation: number | null = null;
+  /** Startup reconciliation: the stored state announced as the first commit. */
+  private bindingReady: Promise<void> = Promise.resolve();
+  /**
+   * Session families native opened an incarnation for in this process. Their
+   * sign-out cleanup is native's alone (the journaled signed remove).
+   */
+  private readonly boundFamilies = new Set<string>();
+  /**
+   * A commit native could not record (a transient store failure). Until it
+   * applies, or a newer commit does, nothing is sent for the login: neither a
+   * stamp native cannot issue nor an unstamped write that could undo a close.
+   */
+  private failedCommit: CredentialCommit | null = null;
+  private commitRetryTimer: number | null = null;
+  private commitRetryAttempt = 0;
   /** The provider address generation native gave the latest `registration` event. */
   private tokenGeneration: Promise<number | null> | null = null;
 
@@ -337,6 +352,10 @@ export class MobilePushRegistration {
     // App start while already signed in: same path as a sign-in event.
     void this.ensureRegistered(tokenStore);
     systemResume.onSystemResumed(() => {
+      if (binding !== null && this.failedCommit !== null) {
+        this.commitRetryAttempt = 0;
+        this.retryFailedCommit(binding, true);
+      }
       void this.revalidateOnResume();
     });
   }
@@ -377,7 +396,17 @@ export class MobilePushRegistration {
         this.applyCommit(binding, commit),
       );
     });
-    void tokenStore.announceCurrent?.();
+    if (tokenStore.announceCurrent !== undefined) {
+      this.bindingReady = tokenStore
+        .announceCurrent()
+        .catch(logPushFailure("announce the stored credential"));
+    }
+  }
+
+  /** Resolves once every commit so far, the startup one included, is applied natively. */
+  private async bindingSettled(): Promise<void> {
+    await this.bindingReady;
+    await this.commitsApplied;
   }
 
   private async applyCommit(
@@ -407,14 +436,69 @@ export class MobilePushRegistration {
       });
     } catch (error) {
       logPushFailure("record the credential change")(error);
+      this.incarnation = null;
+      if (this.failedCommit === null || this.failedCommit.seq <= commit.seq) {
+        this.failedCommit = commit;
+      }
+      this.retryFailedCommit(binding, false);
       return;
     }
-    if (!result.applied) return;
-    this.incarnation = result.incarnation;
-    if (bound !== null) {
-      await this.adoptMutedSet(binding, bound.user.id);
-      void this.registerCurrentToken();
+    // This commit, or a newer one, is recorded: an older failure is moot.
+    if (this.failedCommit !== null && this.failedCommit.seq <= commit.seq) {
+      this.failedCommit = null;
+      this.commitRetryAttempt = 0;
     }
+    if (!result.applied) return;
+    const previous = this.incarnation;
+    this.incarnation = result.incarnation;
+    if (bound !== null && familyId !== null) {
+      this.boundFamilies.add(familyId);
+      // Before the change feed's registration, which awaits this commit.
+      await this.adoptMutedSet(binding, bound.user.id);
+    }
+    // A new incarnation (another login, or the same user in a new session
+    // family) is not registered, whatever key the last login had accepted.
+    if (result.incarnation !== previous) {
+      this.lastRegisteredKey = null;
+      if (bound !== null) this.scheduleRegistration(0);
+    }
+  }
+
+  /**
+   * Applies the failed commit again: now (`immediate`, e.g. a registration
+   * that found it), or after a backoff from 30 s, doubling, at most eight
+   * times per failure.
+   */
+  private retryFailedCommit(
+    binding: PushBindingPluginSlice,
+    immediate: boolean,
+  ): void {
+    if (this.failedCommit === null) return;
+    if (immediate) {
+      if (this.commitRetryTimer !== null) {
+        window.clearTimeout(this.commitRetryTimer);
+        this.commitRetryTimer = null;
+      }
+    } else if (
+      this.commitRetryTimer !== null ||
+      this.commitRetryAttempt >= COMMIT_RETRY_ATTEMPTS
+    ) {
+      return;
+    }
+    const delayMs = immediate
+      ? 0
+      : COMMIT_RETRY_FIRST_DELAY_MS * 2 ** this.commitRetryAttempt;
+    if (!immediate) this.commitRetryAttempt += 1;
+    this.commitRetryTimer = window.setTimeout(() => {
+      this.commitRetryTimer = null;
+      if (this.failedCommit === null) return;
+      this.commitsApplied = this.commitsApplied.then(() => {
+        // Read when its turn comes, not when queued: a newer commit may have
+        // applied (nothing to retry) or failed (that one is retried) meanwhile.
+        const failed = this.failedCommit;
+        return failed === null ? undefined : this.applyCommit(binding, failed);
+      });
+    }, delayMs);
   }
 
   /**
@@ -585,10 +669,19 @@ export class MobilePushRegistration {
     if (binding !== null && this.bindingBoot !== null) {
       // Native first: the edit is the phone's record, and native delivers it
       // at the background edge if the app leaves before the send below.
-      await this.commitsApplied;
+      await this.bindingSettled();
+      // The edit is this account's: if another login committed while it
+      // waited, it is refused rather than applied to that login.
+      if ((await this.signedInUserId()) !== userId) {
+        throw new Error("Sign in to choose what reaches this phone.");
+      }
+      if (this.failedCommit !== null) {
+        this.retryFailedCommit(binding, true);
+        throw new Error("This phone couldn't save the setting. Try again.");
+      }
       const incarnation = this.incarnation;
       if (incarnation !== null) {
-        await binding.edit({ incarnation, set: normalized });
+        await binding.edit({ incarnation, userId, set: normalized });
       }
     }
     window.localStorage.setItem(
@@ -761,10 +854,16 @@ export class MobilePushRegistration {
     let result: PushTokenFetchResult;
     try {
       if (binding !== null && this.bindingBoot !== null) {
-        await this.commitsApplied;
+        await this.bindingSettled();
         // The login this request began for moved meanwhile; its change
         // registers again with its own bearer.
         if (this.bearerToken !== bearer) return;
+        // Native has not recorded this login yet: nothing goes out for it
+        // until it has, and the applied commit registers again.
+        if (this.failedCommit !== null) {
+          this.retryFailedCommit(binding, true);
+          return;
+        }
         const incarnation = this.incarnation;
         const generation =
           this.tokenGeneration === null ? null : await this.tokenGeneration;
@@ -932,13 +1031,14 @@ export class MobilePushRegistration {
     this.lastRegisteredKey = null;
     // The stored set stays for this account's next sign-in, which sends it.
     this.cancelScheduledRegistration();
-    const binding = this.options.binding ?? null;
-    if (binding !== null && this.bindingBoot !== null && bearer !== null) {
-      // The sign-out commit closed the incarnation and journaled its signed
-      // remove; native delivers it durably. This bearer copy of the same
-      // stamp is the released remove, sent while the bearer is in memory.
-      await this.commitsApplied;
-      if (await this.sendJournaledRemove(binding, bearer)) return;
+    if (this.bindingBoot !== null && bearer !== null) {
+      // A login native bound is cleaned up by native alone: the sign-out
+      // commit closed its incarnation and journaled the signed remove, which
+      // native sends with the staged bearer and bearerless. An unstamped
+      // remove here could close a newer binding of the same user and address.
+      await this.bindingSettled();
+      const familyId = readAccessTokenFamilyId(bearer);
+      if (familyId !== null && this.boundFamilies.has(familyId)) return;
     }
     if (bearer === null || token === null) return;
     try {
@@ -965,40 +1065,11 @@ export class MobilePushRegistration {
       logPushFailure("unregister token")(error);
     }
   }
-
-  /**
-   * Sends the journaled sign-out remove with the in-memory bearer and hands
-   * the answer back. False when there is none to send, so the released
-   * remove runs instead.
-   */
-  private async sendJournaledRemove(
-    binding: PushBindingPluginSlice,
-    bearer: string,
-  ): Promise<boolean> {
-    let request;
-    try {
-      request = (await binding.pendingRemove()).request;
-    } catch (error) {
-      logPushFailure("read the journaled sign-out remove")(error);
-      return false;
-    }
-    if (request === null) return false;
-    let result: PushTokenFetchResult;
-    try {
-      result = await this.options.removeToken(
-        this.options.authnBaseUrl,
-        bearer,
-        request.token ?? "",
-        request.binding,
-      );
-    } catch (error) {
-      logPushFailure("unregister token")(error);
-      return true;
-    }
-    await this.acknowledge(binding, request.requestId, result);
-    return true;
-  }
 }
+
+/** Retries of a credential commit native could not record. */
+const COMMIT_RETRY_ATTEMPTS = 8;
+const COMMIT_RETRY_FIRST_DELAY_MS = 30_000;
 
 /**
  * The status a fetch result stands for, for the native store's ack (it acts on

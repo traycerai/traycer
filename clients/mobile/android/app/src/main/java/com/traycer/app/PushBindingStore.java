@@ -5,6 +5,7 @@ import android.app.job.JobScheduler;
 import android.content.ComponentName;
 import android.content.Context;
 import android.os.Build;
+import android.os.PersistableBundle;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.AtomicFile;
@@ -32,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -185,7 +187,7 @@ final class PushBindingStore {
         bootId = UUID.randomUUID().toString();
         lastCommitSeq = 0;
         // Removes journaled by an earlier process go now.
-        if (removes(s).length() > 0) schedule(REMOVE_JOB_ID, 0);
+        if (removes(s).length() > 0) schedule(REMOVE_JOB_ID, 0, null);
         return bootId;
     }
 
@@ -199,6 +201,10 @@ final class PushBindingStore {
         put(staged, "userId", userId);
         put(staged, "familyId", familyId);
         put(staged, "bearer", encrypt(bearer));
+        // The provider address this login held, fixed now: a callback before
+        // the close may move the current one.
+        String token = s.optString("token", null);
+        put(staged, "cleanupToken", token == null ? JSONObject.NULL : token);
         put(s, "staged", staged);
         save(s);
     }
@@ -210,10 +216,72 @@ final class PushBindingStore {
      */
     synchronized Long[] transition(String bootId, long commitSeq, boolean present, String userId, String familyId)
         throws BindingException {
-        if (this.bootId == null || !this.bootId.equals(bootId) || commitSeq <= lastCommitSeq) {
+        try {
+            Long[] result = applyTransition(bootId, commitSeq, present, userId, familyId);
+            if (pendingTransition != null && pendingTransition.commitSeq <= lastCommitSeq) pendingTransition = null;
+            return result;
+        } catch (BindingException error) {
+            // Only the newest unrecorded commit is kept: an older retry that
+            // fails again never replaces a newer failure.
+            if (
+                bootId.equals(this.bootId) &&
+                commitSeq > lastCommitSeq &&
+                (pendingTransition == null || commitSeq > pendingTransition.commitSeq)
+            ) {
+                pendingTransition = new PendingTransition(bootId, commitSeq, present, userId, familyId);
+            }
+            throw error;
+        }
+    }
+
+    /**
+     * A committed credential state native could not record (a store or
+     * signing failure). Native retries it itself when the app is stopped and
+     * resumed, so a sign-out still journals its remove while the WebView is
+     * not running; a newer commit supersedes it.
+     */
+    private static final class PendingTransition {
+
+        final String bootId;
+        final long commitSeq;
+        final boolean present;
+        final String userId;
+        final String familyId;
+
+        PendingTransition(String bootId, long commitSeq, boolean present, String userId, String familyId) {
+            this.bootId = bootId;
+            this.commitSeq = commitSeq;
+            this.present = present;
+            this.userId = userId;
+            this.familyId = familyId;
+        }
+    }
+
+    private PendingTransition pendingTransition;
+
+    /** Called holding this. */
+    private void retryPendingTransition() {
+        PendingTransition pending = pendingTransition;
+        if (pending == null) return;
+        try {
+            transition(pending.bootId, pending.commitSeq, pending.present, pending.userId, pending.familyId);
+        } catch (BindingException error) {
+            Log.w(TAG, "push binding credential change still not recorded", error);
+        }
+    }
+
+    private Long[] applyTransition(String bootId, long commitSeq, boolean present, String userId, String familyId)
+        throws BindingException {
+        if (this.bootId == null || !this.bootId.equals(bootId) || commitSeq < lastCommitSeq || commitSeq <= 0) {
             return null;
         }
         JSONObject s = state();
+        // The same commit again (the web layer retrying one native already
+        // recorded on its own): applied, with the incarnation it left.
+        if (commitSeq == lastCommitSeq) {
+            JSONObject current = s.optJSONObject("active");
+            return new Long[] { current == null ? null : current.optLong("incarnation") };
+        }
         JSONObject active = s.optJSONObject("active");
         JSONObject opening = null;
         if (present) {
@@ -238,7 +306,7 @@ final class PushBindingStore {
         put(s, "active", opening == null ? JSONObject.NULL : opening);
         save(s);
         lastCommitSeq = commitSeq;
-        if (journaled) schedule(REMOVE_JOB_ID, 0);
+        if (journaled) schedule(REMOVE_JOB_ID, 0, null);
         return new Long[] { opening == null ? null : opening.optLong("incarnation") };
     }
 
@@ -265,10 +333,10 @@ final class PushBindingStore {
         save(s);
     }
 
-    synchronized void edit(long incarnation, JSONArray set) throws BindingException {
+    synchronized void edit(long incarnation, String userId, JSONArray set) throws BindingException {
         JSONObject s = state();
         JSONObject active = s.optJSONObject("active");
-        if (active == null || active.optLong("incarnation") != incarnation) {
+        if (active == null || active.optLong("incarnation") != incarnation || !userId.equals(active.optString("userId"))) {
             throw new BindingException("the edit is for an incarnation that is no longer active");
         }
         long seq = nextSeq(s);
@@ -319,23 +387,12 @@ final class PushBindingStore {
         return request;
     }
 
-    synchronized JSONObject pendingRemove() throws BindingException {
-        JSONObject s = state();
-        JSONArray removes = removes(s);
-        JSONObject newest = null;
-        for (int i = 0; i < removes.length(); i++) {
-            JSONObject remove = removes.optJSONObject(i);
-            if (newest == null || remove.optLong("revision") > newest.optLong("revision")) newest = remove;
-        }
-        if (newest == null) return null;
-        JSONObject request = new JSONObject();
-        put(request, "requestId", newest.optString("requestId"));
-        put(request, "token", newest.isNull("cleanupToken") ? JSONObject.NULL : newest.optString("cleanupToken"));
-        put(request, "binding", envelope(newest.optString("stamp"), newest.optString("signature"), s, true));
-        return request;
-    }
-
-    /** {reopen, incarnation}: whether the active login opened a fresh incarnation, and the active one. */
+    /**
+     * authn's answer to a register this store stamped (the web layer sends only
+     * registers; native sends every remove and preference write itself).
+     * {reopen, incarnation}: whether the active login opened a fresh
+     * incarnation, and the active one.
+     */
     synchronized Object[] ack(String requestId, int status, Answer answer) throws BindingException {
         PendingRegister pending = null;
         for (Iterator<PendingRegister> it = pendingRegisters.iterator(); it.hasNext();) {
@@ -346,14 +403,7 @@ final class PushBindingStore {
                 break;
             }
         }
-        boolean reopen = false;
-        if (pending != null) {
-            reopen = ackRegister(pending, status, answer);
-        } else {
-            // The web layer sends its copy of a journaled remove with its bearer.
-            Verdict verdict = settle("remove:" + requestId, status, answer, true);
-            if (verdict == Verdict.RETRY) scheduleRetry(REMOVE_JOB_ID);
-        }
+        boolean reopen = pending != null && ackRegister(pending, status, answer);
         JSONObject active = state().optJSONObject("active");
         return new Object[] { reopen, active == null ? null : active.optLong("incarnation") };
     }
@@ -362,10 +412,12 @@ final class PushBindingStore {
 
     /** The app was stopped: hand what must still reach authn to the job scheduler. */
     synchronized void appStopped() {
+        retryPendingTransition();
         try {
             JSONObject s = state();
-            if (removes(s).length() > 0) schedule(REMOVE_JOB_ID, 0);
-            if (prefsDue(s) != null) schedule(PREFS_JOB_ID, 0);
+            if (removes(s).length() > 0) schedule(REMOVE_JOB_ID, 0, null);
+            JSONObject[] due = prefsDue(s);
+            if (due != null) schedule(PREFS_JOB_ID, 0, prefsSnapshot(due[0], due[1]));
         } catch (BindingException error) {
             Log.w(TAG, "push binding state unavailable at stop", error);
         }
@@ -373,6 +425,7 @@ final class PushBindingStore {
 
     /** The app is in the foreground again: a fresh stay away earns fresh attempts. */
     synchronized void appResumed() {
+        retryPendingTransition();
         try {
             JSONObject s = state();
             resetAttempts(s);
@@ -386,13 +439,18 @@ final class PushBindingStore {
 
     /**
      * Sends what job `jobId` covers, off the lock, and settles each answer.
-     * True when a retry is wanted (scheduled by the caller once the job finished).
+     * True when a retry is wanted and `generation` is still the kind's newest
+     * schedule (the caller schedules it once the job finished). A worker that a
+     * newer schedule replaced, or that the OS stopped, never replaces that
+     * newer job: its generation is no longer current.
      */
-    boolean runJob(int jobId) {
+    boolean runJob(int jobId, long generation, PersistableBundle snapshot, AtomicBoolean stop) {
         List<Outgoing> outgoing = new ArrayList<>();
         synchronized (this) {
             try {
-                collect(jobId, outgoing);
+                // A newer schedule of this kind covers what this job was for.
+                if (jobGeneration(state(), jobId) != generation) return false;
+                collect(jobId, snapshot, outgoing);
             } catch (BindingException error) {
                 Log.w(TAG, "push binding job could not read its state", error);
                 return false;
@@ -400,6 +458,9 @@ final class PushBindingStore {
         }
         boolean retry = false;
         for (Outgoing request : outgoing) {
+            // Stopped by the OS: no new request starts (the OS runs the job
+            // again, or a newer one covers it).
+            if (stop.get()) return false;
             JSONObject[] body = new JSONObject[1];
             int status = perform(request, body);
             synchronized (this) {
@@ -412,13 +473,24 @@ final class PushBindingStore {
                 }
             }
         }
-        return retry;
+        synchronized (this) {
+            try {
+                return retry && jobGeneration(state(), jobId) == generation;
+            } catch (BindingException error) {
+                return false;
+            }
+        }
     }
 
-    /** Schedules job `jobId` again after its backoff, unless its attempts are spent. */
-    synchronized void scheduleRetry(int jobId) {
+    /**
+     * Schedules job `jobId` again after its backoff, unless its attempts are
+     * spent or a newer schedule of the kind superseded `generation`.
+     */
+    synchronized void scheduleRetry(int jobId, long generation, PersistableBundle snapshot) {
         try {
             JSONObject s = state();
+            if (jobGeneration(s, jobId) != generation) return;
+            if (jobId == PREFS_JOB_ID && !snapshotDue(s, snapshot)) return;
             int attempt;
             if (jobId == REMOVE_JOB_ID) {
                 JSONArray removes = removes(s);
@@ -437,13 +509,36 @@ final class PushBindingStore {
                 put(s, "prefsAttempts", attempt + 1);
             }
             save(s);
-            schedule(jobId, FIRST_RETRY_DELAY_MS << attempt);
+            schedule(jobId, FIRST_RETRY_DELAY_MS << attempt, jobId == PREFS_JOB_ID ? snapshot : null);
         } catch (BindingException error) {
             Log.w(TAG, "push binding retry not scheduled", error);
         }
     }
 
-    private void collect(int jobId, List<Outgoing> outgoing) throws BindingException {
+    /** The exact edit a preference job is for: the incarnation and the edit's prefSeq. */
+    private static PersistableBundle prefsSnapshot(JSONObject active, JSONObject prefs) {
+        PersistableBundle snapshot = new PersistableBundle();
+        snapshot.putLong("incarnation", active.optLong("incarnation"));
+        snapshot.putLong("prefSeq", prefs.optLong("prefSeq"));
+        return snapshot;
+    }
+
+    /**
+     * True while the edit `snapshot` names is still the active account's
+     * unacknowledged one. A later edit gets its own edge; a job never sends an
+     * edit made after the edge that scheduled it.
+     */
+    private boolean snapshotDue(JSONObject s, PersistableBundle snapshot) {
+        JSONObject[] due = prefsDue(s);
+        return (
+            due != null &&
+            snapshot != null &&
+            due[0].optLong("incarnation") == snapshot.getLong("incarnation", -1) &&
+            due[1].optLong("prefSeq") == snapshot.getLong("prefSeq", -1)
+        );
+    }
+
+    private void collect(int jobId, PersistableBundle snapshot, List<Outgoing> outgoing) throws BindingException {
         JSONObject s = state();
         String origin = s.optString("origin", null);
         if (origin == null) return;
@@ -474,8 +569,8 @@ final class PushBindingStore {
             }
             return;
         }
+        if (!snapshotDue(s, snapshot)) return;
         JSONObject[] due = prefsDue(s);
-        if (due == null) return;
         JSONObject cached = prefsStamp(due[0], due[1], s);
         JSONObject body = new JSONObject();
         put(body, "binding", envelope(cached.optString("stamp"), cached.optString("signature"), s, false));
@@ -489,19 +584,61 @@ final class PushBindingStore {
         );
     }
 
-    private void schedule(int jobId, long delayMs) {
+    /** Whether `generation` is still the newest schedule of job `jobId`'s kind. */
+    synchronized boolean isCurrentJob(int jobId, long generation) {
+        try {
+            return jobGeneration(state(), jobId) == generation;
+        } catch (BindingException error) {
+            return false;
+        }
+    }
+
+    private static String jobKind(int jobId) {
+        return jobId == REMOVE_JOB_ID ? "remove" : "prefs";
+    }
+
+    private static long jobGeneration(JSONObject s, int jobId) {
+        JSONObject generations = s.optJSONObject("jobGenerations");
+        return generations == null ? 0 : generations.optLong(jobKind(jobId));
+    }
+
+    /**
+     * Schedules job `jobId` under a new generation of its kind, carrying the
+     * edit `snapshot` a preference job is for. Called holding this.
+     */
+    private void schedule(int jobId, long delayMs, PersistableBundle snapshot) {
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
         if (scheduler == null) return;
+        long generation;
+        try {
+            JSONObject s = state();
+            JSONObject generations = s.optJSONObject("jobGenerations");
+            if (generations == null) {
+                generations = new JSONObject();
+                put(s, "jobGenerations", generations);
+            }
+            generation = generations.optLong(jobKind(jobId)) + 1;
+            put(generations, jobKind(jobId), generation);
+            save(s);
+        } catch (BindingException error) {
+            Log.w(TAG, "push binding job not scheduled", error);
+            return;
+        }
+        PersistableBundle extras = snapshot == null ? new PersistableBundle() : new PersistableBundle(snapshot);
+        extras.putLong(PushBindingJobService.GENERATION, generation);
         ComponentName service = new ComponentName(context, PushBindingJobService.class);
         try {
             if (delayMs == 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 JobInfo expedited = new JobInfo.Builder(jobId, service)
                     .setExpedited(true)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setExtras(extras)
                     .build();
                 if (scheduler.schedule(expedited) == JobScheduler.RESULT_SUCCESS) return;
             }
-            JobInfo.Builder regular = new JobInfo.Builder(jobId, service).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY);
+            JobInfo.Builder regular = new JobInfo.Builder(jobId, service)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setExtras(extras);
             if (delayMs > 0) regular.setMinimumLatency(delayMs);
             if (scheduler.schedule(regular.build()) != JobScheduler.RESULT_SUCCESS) {
                 Log.w(TAG, "push binding job refused");
@@ -647,6 +784,9 @@ final class PushBindingStore {
             } else {
                 verdict = Verdict.DONE;
             }
+            // The binding may be closed, but only an authenticated answer
+            // settles the legacy cleanup the kept bearer is for.
+            if (verdict == Verdict.DONE && hasBearer && !sentWithBearer) verdict = Verdict.KEEP;
             if (verdict == Verdict.DONE) removes.remove(index);
             save(s);
             return verdict;
@@ -692,8 +832,19 @@ final class PushBindingStore {
      * it belongs to this login, in the same state write as the close.
      */
     private void close(JSONObject active, JSONObject s) throws BindingException {
-        long revision = nextSeq(s);
+        JSONObject staged = s.optJSONObject("staged");
+        if (
+            staged != null &&
+            !(active.optString("userId").equals(staged.optString("userId")) &&
+                active.optString("familyId").equals(staged.optString("familyId")))
+        ) {
+            staged = null;
+        }
         String token = s.optString("token", null);
+        if (staged != null && staged.has("cleanupToken") && !staged.isNull("cleanupToken")) {
+            token = staged.optString("cleanupToken");
+        }
+        long revision = nextSeq(s);
         JSONObject fields = new JSONObject();
         put(fields, "kind", "remove");
         put(fields, "incarnation", active.optLong("incarnation"));
@@ -710,14 +861,7 @@ final class PushBindingStore {
         put(remove, "stamp", signed[0]);
         put(remove, "signature", signed[1]);
         put(remove, "attempts", 0);
-        JSONObject staged = s.optJSONObject("staged");
-        if (
-            staged != null &&
-            active.optString("userId").equals(staged.optString("userId")) &&
-            active.optString("familyId").equals(staged.optString("familyId"))
-        ) {
-            put(remove, "bearer", staged.optString("bearer"));
-        }
+        if (staged != null && staged.has("bearer")) put(remove, "bearer", staged.optString("bearer"));
         s.remove("staged");
         JSONArray removes = removes(s);
         removes.put(remove);

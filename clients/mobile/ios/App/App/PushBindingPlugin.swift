@@ -18,7 +18,6 @@ public class PushBindingPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "importMutedSet", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "edit", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stampRegister", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "pendingRemove", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "ack", returnType: CAPPluginReturnPromise),
     ]
 
@@ -88,11 +87,13 @@ public class PushBindingPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func edit(_ call: CAPPluginCall) {
-        guard let incarnation = call.getDouble("incarnation"), let set = Self.severities(call.getArray("set")) else {
-            call.reject("incarnation and set are required")
+        guard let incarnation = call.getDouble("incarnation"), let userId = call.getString("userId"),
+              let set = Self.severities(call.getArray("set"))
+        else {
+            call.reject("incarnation, userId and set are required")
             return
         }
-        store.run(call) { try $0.edit(incarnation: Int64(incarnation), set: set) }
+        store.run(call) { try $0.edit(incarnation: Int64(incarnation), userId: userId, set: set) }
     }
 
     @objc func stampRegister(_ call: CAPPluginCall) {
@@ -101,10 +102,6 @@ public class PushBindingPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         store.run(call) { try $0.stampRegister(incarnation: Int64(incarnation), generation: Int64(generation)) }
-    }
-
-    @objc func pendingRemove(_ call: CAPPluginCall) {
-        store.run(call) { try $0.pendingRemove() }
     }
 
     @objc func ack(_ call: CAPPluginCall) {
@@ -184,9 +181,13 @@ final class PushBindingStore {
         var dirty: Bool
     }
 
+    /// The write-ahead cleanup record: the login about to go, the provider
+    /// address it held, and the Keychain account its bearer is under.
     private struct Staged: Codable {
         var userId: String
         var familyId: String
+        var cleanupToken: String?
+        var account: String
     }
 
     private struct JournaledRemove: Codable {
@@ -196,7 +197,9 @@ final class PushBindingStore {
         var cleanupToken: String?
         var stamp: String
         var signature: String
-        var hasBearer: Bool
+        /// The Keychain account of the bearer kept for this remove's
+        /// authenticated cleanup, or nil once there is none.
+        var bearerAccount: String?
         var attempts: Int
     }
 
@@ -240,7 +243,6 @@ final class PushBindingStore {
     /// The web layer's own limit for these calls (`PUSH_TOKEN_FETCH_TIMEOUT_MS`).
     private static let requestTimeout: TimeInterval = 10
     private static let keychainService = "com.traycer.push-binding.cleanup"
-    private static let stagedAccount = "staged"
     private static let spkiHeader: [UInt8] = [
         0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A,
         0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
@@ -260,6 +262,9 @@ final class PushBindingStore {
     /// True from willResignActive until the edge's sends have started.
     private var leaving = false
     private var backgrounded = false
+    /// Authenticated sends a background-session wake started; iOS is told the
+    /// wake's work is done only once they have settled.
+    private let wakeWork = DispatchGroup()
 
     // Main queue only.
     private var observing = false
@@ -318,19 +323,80 @@ final class PushBindingStore {
     func stageCleanup(userId: String, familyId: String, bearer: String) throws -> [String: Any]? {
         var state = try self.state()
         guard let active = state.active, active.userId == userId, active.familyId == familyId else { return nil }
-        try putSecret(bearer, account: Self.stagedAccount)
-        state.staged = Staged(userId: userId, familyId: familyId)
+        // A fresh account per stage: the secret a saved record names is never
+        // deleted before the save that stops naming it.
+        let account = "cleanup:\(UUID().uuidString)"
+        try putSecret(bearer, account: account)
+        let previous = state.staged?.account
+        state.staged = Staged(userId: userId, familyId: familyId, cleanupToken: state.token, account: account)
         try save(state)
+        if let previous { deleteSecret(account: previous) }
         return nil
     }
+
+    /// A committed credential state native could not record (a store or
+    /// signing failure). Native retries it itself at the background edge and
+    /// on activation, so a sign-out still journals its remove when the WebView
+    /// is suspended; a newer commit supersedes it.
+    private struct PendingTransition {
+        let bootId: String
+        let commitSeq: Int64
+        let present: Bool
+        let userId: String?
+        let familyId: String?
+    }
+
+    private var pendingTransition: PendingTransition?
 
     func transition(bootId: String, commitSeq: Int64, present: Bool, userId: String?, familyId: String?) throws
         -> [String: Any]?
     {
-        guard bootId == self.bootId, commitSeq > lastCommitSeq else {
+        try recordTransition(
+            bootId: bootId, commitSeq: commitSeq, present: present, userId: userId, familyId: familyId, flush: true)
+    }
+
+    /// `flush`: send a journaled remove now. The background edge passes false
+    /// and picks the transport itself.
+    private func recordTransition(
+        bootId: String, commitSeq: Int64, present: Bool, userId: String?, familyId: String?, flush: Bool
+    ) throws -> [String: Any]? {
+        do {
+            let result = try applyTransition(
+                bootId: bootId, commitSeq: commitSeq, present: present, userId: userId, familyId: familyId,
+                flush: flush)
+            if let pending = pendingTransition, pending.commitSeq <= lastCommitSeq { pendingTransition = nil }
+            return result
+        } catch {
+            // Only the newest unrecorded commit is kept: an older retry that
+            // fails again never replaces a newer failure.
+            if bootId == self.bootId, commitSeq > lastCommitSeq, commitSeq > (pendingTransition?.commitSeq ?? 0) {
+                pendingTransition = PendingTransition(
+                    bootId: bootId, commitSeq: commitSeq, present: present, userId: userId, familyId: familyId)
+            }
+            throw error
+        }
+    }
+
+    /// Called on `queue`.
+    private func retryPendingTransition(flush: Bool) {
+        guard let pending = pendingTransition else { return }
+        _ = try? recordTransition(
+            bootId: pending.bootId, commitSeq: pending.commitSeq, present: pending.present, userId: pending.userId,
+            familyId: pending.familyId, flush: flush)
+    }
+
+    private func applyTransition(
+        bootId: String, commitSeq: Int64, present: Bool, userId: String?, familyId: String?, flush: Bool
+    ) throws -> [String: Any]? {
+        guard bootId == self.bootId, commitSeq >= lastCommitSeq, commitSeq > 0 else {
             return ["applied": false, "incarnation": NSNull()]
         }
         var state = try self.state()
+        // The same commit again (the web layer retrying one native already
+        // recorded on its own): applied, with the incarnation it left.
+        if commitSeq == lastCommitSeq {
+            return ["applied": true, "incarnation": state.active.map { $0.incarnation as Any } ?? NSNull()]
+        }
         var opening: Active?
         if present {
             guard let userId, !userId.isEmpty, let familyId, !familyId.isEmpty else {
@@ -343,8 +409,9 @@ final class PushBindingStore {
             opening = Active(incarnation: state.incarnations + 1, userId: userId, familyId: familyId)
         }
         var journaled = false
+        var released: [String] = []
         if let active = state.active {
-            try close(active, &state)
+            released = try close(active, &state)
             journaled = true
         }
         if let opening {
@@ -352,8 +419,9 @@ final class PushBindingStore {
         }
         state.active = opening
         try save(state)
+        for account in released { deleteSecret(account: account) }
         lastCommitSeq = commitSeq
-        if journaled { flushLocked(edge: false) }
+        if journaled, flush { flushLocked(edge: false) }
         return ["applied": true, "incarnation": opening.map { $0.incarnation as Any } ?? NSNull()]
     }
 
@@ -381,9 +449,9 @@ final class PushBindingStore {
         return nil
     }
 
-    func edit(incarnation: Int64, set: [String]) throws -> [String: Any]? {
+    func edit(incarnation: Int64, userId: String, set: [String]) throws -> [String: Any]? {
         var state = try self.state()
-        guard let active = state.active, active.incarnation == incarnation else {
+        guard let active = state.active, active.incarnation == incarnation, active.userId == userId else {
             throw BindingError(message: "the edit is for an incarnation that is no longer active")
         }
         state.seq += 1
@@ -432,28 +500,13 @@ final class PushBindingStore {
         return ["request": request]
     }
 
-    func pendingRemove() throws -> [String: Any]? {
-        let state = try self.state()
-        guard let newest = state.removes.max(by: { $0.revision < $1.revision }) else {
-            return ["request": NSNull()]
-        }
-        let binding = try envelope(stamp: newest.stamp, signature: newest.signature, state: state, withKey: true)
-        let request: [String: Any] = [
-            "requestId": newest.requestId,
-            "token": newest.cleanupToken.map { $0 as Any } ?? NSNull(),
-            "binding": binding,
-        ]
-        return ["request": request]
-    }
-
+    /// authn's answer to a register this store stamped (the web layer sends
+    /// only registers; native sends every remove and preference write itself).
     func ack(requestId: String, status: Int, answer: Answer?) throws -> [String: Any]? {
         if let index = pendingRegisters.firstIndex(where: { $0.requestId == requestId }) {
             let pending = pendingRegisters.remove(at: index)
             return try ackRegister(pending, status: status, answer: answer)
         }
-        // The web layer sends its copy of a journaled remove with its bearer.
-        let verdict = try settle(key: "remove:\(requestId)", status: status, answer: answer, sentWithBearer: true)
-        if verdict == .retry { flushLocked(edge: false) }
         let state = try self.state()
         return ["reopen": false, "incarnation": state.active.map { $0.incarnation as Any } ?? NSNull()]
     }
@@ -465,11 +518,15 @@ final class PushBindingStore {
         queue.async { _ = self.backgroundSession }
     }
 
+    /// Tells iOS the relaunch's work is done only after every answer queued
+    /// before this point has been settled and its retry submitted.
     fileprivate func backgroundEventsFinished() {
-        DispatchQueue.main.async {
-            let done = self.backgroundEventsDone
-            self.backgroundEventsDone = nil
-            done?()
+        queue.async {
+            self.wakeWork.notify(queue: .main) {
+                let done = self.backgroundEventsDone
+                self.backgroundEventsDone = nil
+                done?()
+            }
         }
     }
 
@@ -477,8 +534,30 @@ final class PushBindingStore {
         queue.async {
             let verdict = (try? self.settle(key: key, status: status, answer: Self.answer(body), sentWithBearer: false))
                 ?? .keep
-            if verdict == .retry { self.scheduleBackground(key: key) }
+            if verdict != .done, let bearerRequest = self.authenticatedRequest(key: key) {
+                // iOS gave the app runnable time: the authenticated cleanup
+                // goes now, on the no-redirect session, and the OS completion
+                // waits for its answer. The bearerless wakes keep coming
+                // while that cleanup is pending.
+                self.wakeWork.enter()
+                self.sendForeground(key: key, request: bearerRequest, sentWithBearer: true) {
+                    self.wakeWork.leave()
+                }
+                self.scheduleBackground(key: key)
+            } else if verdict == .retry {
+                self.scheduleBackground(key: key)
+            }
         }
+    }
+
+    /// The authenticated copy of remove `key`, while its bearer is kept and no
+    /// copy is on the wire. Called on `queue`.
+    private func authenticatedRequest(key: String) -> URLRequest? {
+        guard inFlight[key] == nil, let state = loadedState, let origin = state.origin,
+              let remove = state.removes.first(where: { "remove:\($0.requestId)" == key }),
+              let account = remove.bearerAccount, let bearer = secret(account: account)
+        else { return nil }
+        return try? removeRequest(remove, origin: origin, bearer: bearer, state: state)
     }
 
     // MARK: Lifecycle
@@ -497,9 +576,16 @@ final class PushBindingStore {
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) {
                 [weak self] _ in
                 guard let self else { return }
+                self.refreshTask()
+                // Without a background task (refused, or already expired) the
+                // app may be suspended before a foreground send hands off, so
+                // the edge work goes straight to the background session.
+                let covered = self.task != .invalid
                 self.queue.sync {
                     self.backgrounded = true
-                    self.flushLocked(edge: true)
+                    // Journal only: the edge flush below picks the transport.
+                    self.retryPendingTransition(flush: false)
+                    self.flushLocked(edge: true, viaBackground: !covered)
                     self.leaving = false
                 }
                 self.refreshTask()
@@ -515,6 +601,7 @@ final class PushBindingStore {
                         for index in state.removes.indices { state.removes[index].attempts = 0 }
                         try? self.save(state)
                     }
+                    self.retryPendingTransition(flush: false)
                     if self.bootId != nil { self.flushLocked(edge: false) }
                 }
                 self.refreshTask()
@@ -569,37 +656,88 @@ final class PushBindingStore {
     }
 
     /// Sends every journaled remove, and at the background edge the dirty switch
-    /// set, on the foreground session. Called on `queue`.
-    private func flushLocked(edge: Bool) {
-        guard var state = loadedState, let origin = state.origin else { return }
-        for remove in state.removes where inFlight["remove:\(remove.requestId)"] == nil {
-            let bearer = remove.hasBearer ? secret(account: remove.requestId) : nil
+    /// set: on the foreground session, or straight to the background session
+    /// (bearerless) when no background task covers the app. Called on `queue`.
+    private func flushLocked(edge: Bool, viaBackground: Bool = false) {
+        guard let state = loadedState, let origin = state.origin else { return }
+        for remove in state.removes {
+            let key = "remove:\(remove.requestId)"
+            if viaBackground {
+                // Uncovered: a durable copy even beside a running foreground
+                // copy, which suspension may stall. The attempts
+                // `scheduleBackground` counts bound the duplicates.
+                scheduleBackground(key: key)
+                continue
+            }
+            guard inFlight[key] == nil else { continue }
+            let bearer = remove.bearerAccount.flatMap { secret(account: $0) }
             guard let request = try? removeRequest(remove, origin: origin, bearer: bearer, state: state) else { continue }
-            sendForeground(key: "remove:\(remove.requestId)", request: request, sentWithBearer: bearer != nil)
+            sendForeground(key: key, request: request, sentWithBearer: bearer != nil)
         }
-        guard edge, let due = prefsDue(state) else { return }
-        guard let cached = try? prefsStamp(active: due.0, prefs: due.1, state: &state) else { return }
+        // Re-read: scheduling above saves attempt counts.
+        guard edge, var current = loadedState, let due = prefsDue(current) else { return }
+        guard let cached = try? prefsStamp(active: due.0, prefs: due.1, state: &current) else { return }
         let key = "prefs:\(cached.incarnation):\(cached.prefSeq)"
-        guard inFlight[key] == nil, let request = try? prefsRequest(cached, origin: origin, state: state) else { return }
+        if viaBackground {
+            scheduleBackground(key: key)
+            return
+        }
+        guard inFlight[key] == nil, let request = try? prefsRequest(cached, origin: origin, state: current) else {
+            return
+        }
         sendForeground(key: key, request: request, sentWithBearer: false)
     }
 
-    private func sendForeground(key: String, request: URLRequest, sentWithBearer: Bool) {
+    /// Sends `request` on the foreground session; `settled` runs on `queue`
+    /// once its answer is recorded, or once the expiry handed it off.
+    private func sendForeground(
+        key: String, request: URLRequest, sentWithBearer: Bool, settled: (() -> Void)? = nil
+    ) {
         let dataTask = foregroundSession.dataTask(with: request) { [weak self] data, response, error in
-            guard let self else { return }
+            guard let self else {
+                settled?()
+                return
+            }
             let status = error == nil ? ((response as? HTTPURLResponse)?.statusCode ?? 0) : 0
             self.queue.async {
+                defer { settled?() }
                 self.inFlight[key] = nil
                 if self.handedOff.remove(key) != nil { return }
                 let verdict = (try? self.settle(
                     key: key, status: status, answer: Self.answer(data), sentWithBearer: sentWithBearer)) ?? .keep
-                if verdict == .retry { self.scheduleBackground(key: key) }
+                if verdict == .retry {
+                    // Bearerless on the background session, so the binding
+                    // closes even if the app is suspended...
+                    self.scheduleBackground(key: key)
+                    // ...and the authenticated copy again on this no-redirect
+                    // session while the app is up, until its attempts are spent.
+                    if sentWithBearer { self.retryForeground(key: key) }
+                }
                 DispatchQueue.main.async { self.refreshTask() }
             }
         }
         inFlight[key] = dataTask
         dataTask.resume()
         DispatchQueue.main.async { self.refreshTask() }
+    }
+
+    /// The authenticated copy of remove `key` again after its backoff, while
+    /// the app is in the foreground and the bearer is still kept. The attempts
+    /// `scheduleBackground` counts bound it. Called on `queue`.
+    private func retryForeground(key: String) {
+        guard let pending = loadedState?.removes.first(where: { "remove:\($0.requestId)" == key }),
+              pending.bearerAccount != nil, pending.attempts < Self.maxAttempts
+        else { return }
+        let delay = Self.firstRetryDelay * pow(2, Double(max(pending.attempts - 1, 0)))
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, !self.backgrounded, self.inFlight[key] == nil, let state = self.loadedState,
+                  let origin = state.origin,
+                  let remove = state.removes.first(where: { "remove:\($0.requestId)" == key }),
+                  let account = remove.bearerAccount, let bearer = self.secret(account: account),
+                  let request = try? self.removeRequest(remove, origin: origin, bearer: bearer, state: state)
+            else { return }
+            self.sendForeground(key: key, request: request, sentWithBearer: true)
+        }
     }
 
     /// The next bearerless try of `key` on the background session, after the
@@ -721,15 +859,17 @@ final class PushBindingStore {
         if key.hasPrefix("remove:") {
             let requestId = String(key.dropFirst("remove:".count))
             guard let index = state.removes.firstIndex(where: { $0.requestId == requestId }) else { return .done }
-            let hasBearer = state.removes[index].hasBearer
+            let account = state.removes[index].bearerAccount
+            let hasBearer = account != nil
+            var released: String?
             var verdict: Verdict
             if transient {
                 verdict = .retry
             } else if status == 401 || status == 403 {
                 if sentWithBearer {
                     // The kept bearer no longer verifies: the signature alone goes on.
-                    deleteSecret(account: requestId)
-                    state.removes[index].hasBearer = false
+                    released = account
+                    state.removes[index].bearerAccount = nil
                     verdict = .retry
                 } else {
                     verdict = hasBearer ? .keep : .done
@@ -754,11 +894,17 @@ final class PushBindingStore {
             } else {
                 verdict = .done
             }
+            // The binding may be closed, but only an authenticated answer
+            // settles the legacy cleanup the kept bearer is for.
+            if verdict == .done, hasBearer, !sentWithBearer {
+                verdict = .keep
+            }
             if verdict == .done {
-                deleteSecret(account: requestId)
+                released = account
                 state.removes.remove(at: index)
             }
             try save(state)
+            if let released { deleteSecret(account: released) }
             return verdict
         }
         let parts = key.split(separator: ":")
@@ -791,9 +937,23 @@ final class PushBindingStore {
 
     // MARK: Stamps
 
-    /// Closes `active`: journals its signed remove, with the staged bearer when
-    /// it belongs to this login, in the same state write as the close.
-    private func close(_ active: Active, _ state: inout State) throws {
+    /// Closes `active`: journals its signed remove, with the staged cleanup
+    /// record when it belongs to this login, in the same state write as the
+    /// close. Returns the Keychain accounts the caller deletes once that write
+    /// is saved (never before, so a crash keeps every secret a record names).
+    private func close(_ active: Active, _ state: inout State) throws -> [String] {
+        var released: [String] = []
+        var bearerAccount: String?
+        var cleanupToken = state.token
+        if let staged = state.staged {
+            if staged.userId == active.userId, staged.familyId == active.familyId {
+                bearerAccount = staged.account
+                cleanupToken = staged.cleanupToken ?? state.token
+            } else {
+                released.append(staged.account)
+            }
+            state.staged = nil
+        }
         state.seq += 1
         let signed = try sign(
             [
@@ -802,30 +962,19 @@ final class PushBindingStore {
                 "revision": state.seq,
                 "userId": active.userId,
                 "familyId": active.familyId,
-                "cleanupToken": state.token.map { $0 as Any } ?? NSNull(),
+                "cleanupToken": cleanupToken.map { $0 as Any } ?? NSNull(),
             ], state: state)
-        let requestId = UUID().uuidString
-        var hasBearer = false
-        if let staged = state.staged, staged.userId == active.userId, staged.familyId == active.familyId,
-           let bearer = secret(account: Self.stagedAccount)
-        {
-            try putSecret(bearer, account: requestId)
-            hasBearer = true
-        }
-        if state.staged != nil {
-            deleteSecret(account: Self.stagedAccount)
-            state.staged = nil
-        }
         state.removes.append(
             JournaledRemove(
-                requestId: requestId, incarnation: active.incarnation, revision: state.seq,
-                cleanupToken: state.token, stamp: signed.stamp, signature: signed.signature, hasBearer: hasBearer,
-                attempts: 0))
+                requestId: UUID().uuidString, incarnation: active.incarnation, revision: state.seq,
+                cleanupToken: cleanupToken, stamp: signed.stamp, signature: signed.signature,
+                bearerAccount: bearerAccount, attempts: 0))
         while state.removes.count > Self.maxJournaledRemoves {
             let dropped = state.removes.removeFirst()
-            deleteSecret(account: dropped.requestId)
+            if let account = dropped.bearerAccount { released.append(account) }
         }
         state.prefs = nil
+        return released
     }
 
     private func prefsStamp(active: Active, prefs: UserPrefs, state: inout State) throws -> CachedPrefs {
@@ -1055,7 +1204,12 @@ private final class BackgroundDelegate: NSObject, URLSessionDataDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let body = bodies.removeValue(forKey: task.taskIdentifier)
         guard let key = task.taskDescription else { return }
-        let status = error == nil ? ((task.response as? HTTPURLResponse)?.statusCode ?? 0) : 0
+        var status = error == nil ? ((task.response as? HTTPURLResponse)?.statusCode ?? 0) : 0
+        // Background sessions follow redirects without asking: an answer from
+        // anywhere but the address the stamp was sent to settles nothing.
+        if let sent = task.originalRequest?.url, task.response?.url != sent {
+            status = 0
+        }
         store.finishBackground(key: key, status: status, body: body)
     }
 
