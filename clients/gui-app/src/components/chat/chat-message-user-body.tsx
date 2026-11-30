@@ -91,6 +91,10 @@ import type {
 import { ChatMessageTimestamp } from "./chat-message-timestamp";
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
+  createSentImageBytes,
+  SentImageBytesContext,
+} from "@/lib/composer/sent-image-bytes";
+import {
   ChatUserMessageContent,
   UserMessageBubble,
 } from "./chat-user-message-content";
@@ -497,7 +501,8 @@ function UserMessageDisplayView({
     [displayContent, message.content],
   );
   const resolveImageBytes = useSentImageBytesResolver();
-  useSentMessageSelection(contentRef, resolveImageBytes);
+  const [imageBytes] = useState(createSentImageBytes);
+  useSentMessageSelection(contentRef, resolveImageBytes, imageBytes);
 
   return (
     <div
@@ -531,7 +536,9 @@ function UserMessageDisplayView({
               ],
             )}
           >
-            {body}
+            <SentImageBytesContext.Provider value={imageBytes}>
+              {body}
+            </SentImageBytesContext.Provider>
           </div>
           {isOverflowing ? (
             <ShowMoreToggle expanded={expanded} onToggle={toggleExpanded} />

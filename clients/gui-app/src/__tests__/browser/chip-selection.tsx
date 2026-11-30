@@ -10,6 +10,10 @@ import {
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { useSentMessageSelection } from "@/components/chat/sent-message-selection";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  createSentImageBytes,
+  SentImageBytesContext,
+} from "@/lib/composer/sent-image-bytes";
 import "@/index.css";
 
 const TINY_PNG =
@@ -25,14 +29,22 @@ interface Scene {
   readonly second: JsonContent | null;
 }
 
+interface CopyObservation {
+  twins: boolean;
+  labelHidden: boolean;
+}
+
 interface ChipProbe {
   ready: boolean;
   selection: { from: number; to: number };
   imageFetches: string[];
+  copyObservation: CopyObservation | null;
   show: (preset: string) => void;
+  retarget: (preset: string) => void;
   promptJSON: () => JsonContent;
   focusPrompt: () => void;
   releaseImageBytes: (result: "png" | "miss") => void;
+  releaseNextImageBytes: (result: "png" | "miss") => void;
   reset: () => void;
 }
 
@@ -40,10 +52,13 @@ const probe: ChipProbe = {
   ready: false,
   selection: { from: 0, to: 0 },
   imageFetches: [],
+  copyObservation: null,
   show: () => undefined,
+  retarget: () => undefined,
   promptJSON: () => EMPTY,
   focusPrompt: () => undefined,
   releaseImageBytes: () => undefined,
+  releaseNextImageBytes: () => undefined,
   reset: () => undefined,
 };
 
@@ -90,6 +105,12 @@ function releaseImageBytes(result: "png" | "miss"): void {
   for (const resolve of pending) resolve(bytes);
 }
 
+function releaseNextImageBytes(result: "png" | "miss"): void {
+  const resolve = imageWaiters.shift();
+  if (resolve === undefined) throw new Error("no image fetch waiting");
+  resolve(result === "png" ? tinyPngBytes() : null);
+}
+
 function showPreset(name: string): void {
   if (!Object.hasOwn(PRESETS, name)) {
     throw new Error(`unknown preset ${name}`);
@@ -98,6 +119,19 @@ function showPreset(name: string): void {
   sceneGeneration += 1;
   imageWaiters.splice(0);
   probe.imageFetches = [];
+  probe.copyObservation = null;
+  editorHandle?.setContent(preset.prompt, null);
+  publishScene({ id: sceneGeneration, ...preset });
+}
+
+// The sent message stays mounted, so its byte store and any fetch already in
+// flight stay too. A completion for twins that have gone must not land on the
+// twins drawn since.
+function retargetPreset(name: string): void {
+  if (!Object.hasOwn(PRESETS, name)) {
+    throw new Error(`unknown preset ${name}`);
+  }
+  const preset = PRESETS[name];
   editorHandle?.setContent(preset.prompt, null);
   publishScene({ id: sceneGeneration, ...preset });
 }
@@ -107,7 +141,9 @@ probe.focusPrompt = () => {
   editorHandle?.focusAtEnd("hold-view");
 };
 probe.releaseImageBytes = releaseImageBytes;
+probe.releaseNextImageBytes = releaseNextImageBytes;
 probe.show = showPreset;
+probe.retarget = retargetPreset;
 probe.reset = () => {
   document.getSelection()?.removeAllRanges();
   showPreset("empty");
@@ -207,16 +243,21 @@ export function SentMessage(props: {
   readonly resolveImageBytes: (hash: string) => Promise<Uint8Array | null>;
 }) {
   const contentRef = useRef<HTMLDivElement | null>(null);
-  useSentMessageSelection(contentRef, props.resolveImageBytes);
+  // One store per message, as a sent message has: bytes fetched for one
+  // message do not fill another message's twin of the same image.
+  const [imageBytes] = useState(createSentImageBytes);
+  useSentMessageSelection(contentRef, props.resolveImageBytes, imageBytes);
   return (
     <article data-sent={props.label}>
       <div ref={contentRef} data-sent-content="" tabIndex={-1}>
-        <ComposerContentRenderer
-          content={props.content}
-          variant="message"
-          className={undefined}
-          testId={undefined}
-        />
+        <SentImageBytesContext.Provider value={imageBytes}>
+          <ComposerContentRenderer
+            content={props.content}
+            variant="message"
+            className={undefined}
+            testId={undefined}
+          />
+        </SentImageBytesContext.Provider>
       </div>
     </article>
   );
@@ -506,6 +547,38 @@ const PRESETS: Record<
     ]),
     reply: null,
     second: null,
+  },
+  sentSeeFile: {
+    prompt: EMPTY,
+    sent: doc([paragraph([text("see "), file("notes.pdf")])]),
+    reply: null,
+    second: null,
+  },
+  sentWords: {
+    prompt: EMPTY,
+    sent: doc([paragraph([text("only words")])]),
+    reply: null,
+    second: null,
+  },
+  sentSameImage: {
+    prompt: EMPTY,
+    sent: doc([
+      paragraph([text("before "), image("img-1", IMAGE_HASH), text(" after")]),
+    ]),
+    reply: null,
+    second: doc([
+      paragraph([text("other "), image("img-1", IMAGE_HASH), text(" side")]),
+    ]),
+  },
+  sentImagePair: {
+    prompt: EMPTY,
+    sent: doc([
+      paragraph([text("Left "), image("img-1", IMAGE_HASH), text(" side")]),
+    ]),
+    reply: "agent says hello",
+    second: doc([
+      paragraph([text("Right "), image("img-2", IMAGE_HASH), text(" far")]),
+    ]),
   },
 };
 

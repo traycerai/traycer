@@ -9,6 +9,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 const EXAMPLE =
   "/review Compare Image#1 with @src/app.tsx and attach notes.pdf for the reviewer.";
+const IMAGE_HASH = "cd".repeat(32);
 const SELECTION_COLOR = "color-mix(in oklch, var(--primary) 35%, transparent)";
 
 interface JsonNode {
@@ -23,10 +24,13 @@ interface Probe {
   ready: boolean;
   selection: { from: number; to: number };
   imageFetches: string[];
+  copyObservation: { twins: boolean; labelHidden: boolean } | null;
   show: (preset: string) => void;
+  retarget: (preset: string) => void;
   promptJSON: () => JsonNode;
   focusPrompt: () => void;
   releaseImageBytes: (result: "png" | "miss") => void;
+  releaseNextImageBytes: (result: "png" | "miss") => void;
   reset: () => void;
 }
 
@@ -60,6 +64,23 @@ test.beforeAll(async ({ browser }) => {
       timeout: 90_000,
     },
   );
+  // After the chip listeners are installed, so this runs once they have
+  // decided whether the copy draws chips as twins.
+  await shared.evaluate(() => {
+    document.addEventListener("copy", () => {
+      const probe = window.__chipSelection;
+      if (probe === undefined) return;
+      const label = document.querySelector(
+        "[data-composer-chip] > :not([data-composer-chip-twin])",
+      );
+      probe.copyObservation = {
+        twins: document.documentElement.hasAttribute("data-chips-as-twins"),
+        labelHidden:
+          label instanceof Element &&
+          getComputedStyle(label).display === "none",
+      };
+    });
+  });
 });
 
 test.afterAll(async () => {
@@ -67,7 +88,10 @@ test.afterAll(async () => {
 });
 
 test.beforeEach(async () => {
-  await shared.evaluate(() => window.__chipSelection?.reset());
+  await shared.evaluate(() => {
+    document.getElementById("chip-phone-select")?.remove();
+    window.__chipSelection?.reset();
+  });
   await nextFrames(shared, 1);
 });
 
@@ -440,6 +464,353 @@ test("a selection inside a code block, with no chip, pastes back as a code block
   expect(code).toContain("  indented");
   expect(code).toContain("    more");
 });
+
+test("a phone selection copies each chip once, inside one message and across two, then the chips draw again", async () => {
+  await forceSelectableLabels();
+  await show("sentExample");
+  const fileName = sentChip("file-attachment").locator("span", {
+    hasText: "notes.pdf",
+  });
+  expect(
+    await fileName
+      .first()
+      .evaluate((element) => getComputedStyle(element).userSelect),
+  ).toBe("text");
+  await selectContents("[data-sent='a'] p");
+  const copied = await copyText();
+  expect(copied.trim()).toBe(EXAMPLE);
+  expect(copied).not.toContain("\n");
+  expect(copied).not.toContain("KiB");
+  expect(occurrences(copied, "notes.pdf")).toBe(1);
+  expect(occurrences(copied, "Image#1")).toBe(1);
+  expect(occurrences(copied, "/review")).toBe(1);
+  expect(occurrences(copied, "app.tsx")).toBe(1);
+  const inside = await copyObservation();
+  expect(inside.twins).toBe(true);
+  expect(inside.labelHidden).toBe(true);
+  await expectChipsDrawnAgain();
+
+  await show("sentPair");
+  const start = await wordPoint("[data-sent='a']", "Compare", "start");
+  const end = await wordPoint("[data-sent='b']", "here", "end");
+  await drag(start, end);
+  const across = await copyText();
+  expect(across).toContain(
+    "Compare Image#1 with @src/app.tsx and attach notes.pdf for the reviewer.",
+  );
+  expect(across).toContain("agent says hello");
+  expect(across).toContain("Second note @src/app.tsx here");
+  expect(across).not.toMatch(/Compare\s*\n+\s*Image#1/);
+  expect(across).not.toMatch(/Second note\s*\n+\s*@src\/app\.tsx/);
+  expect(across).not.toContain("KiB");
+  expect(occurrences(across, "notes.pdf")).toBe(1);
+  expect(occurrences(across, "Image#1")).toBe(1);
+  expect(occurrences(across, "app.tsx")).toBe(2);
+  const spanning = await copyObservation();
+  expect(spanning.twins).toBe(true);
+  expect(spanning.labelHidden).toBe(true);
+  await expectChipsDrawnAgain();
+});
+
+test("a selection that ends on a file chip's label copies the whole file", async () => {
+  await forceSelectableLabels();
+  await show("sentSeeFile");
+  await selectSeeFile("label-end");
+  await expect(sentChip("file-attachment")).toHaveAttribute(
+    "data-chip-selected",
+    "",
+  );
+  const copied = await copyText();
+  expect(copied).toBe("see notes.pdf");
+  expect(copied).not.toContain("KiB");
+});
+
+test("a selection of a file chip's label copies the file name", async () => {
+  await forceSelectableLabels();
+  await show("sentSeeFile");
+  await selectSeeFile("label-only");
+  const copied = await copyText();
+  expect(copied).toBe("notes.pdf");
+  expect(copied).not.toContain("KiB");
+  expect(copied).not.toContain("see");
+});
+
+test("a selection that ends at the start of a file chip's twin leaves the file out", async () => {
+  await show("sentSeeFile");
+  await selectSeeFile("twin-start");
+  await expect(sentChip("file-attachment")).not.toHaveAttribute(
+    "data-chip-selected",
+  );
+  expect(await copyText()).toBe("see ");
+});
+
+test("a backward selection that ends on a file chip's label stays backward after the copy", async () => {
+  await forceSelectableLabels();
+  await show("sentSeeFile");
+  await selectSeeFile("backward-label");
+  expect(await selectionDirection()).toBe("backward");
+  expect(await copyText()).toBe("see notes.pdf");
+  expect(await selectionDirection()).toBe("backward");
+});
+
+test("a caret in a chip's twin copies nothing", async () => {
+  await show("sentSeeFile");
+  await shared.evaluate(() => navigator.clipboard.writeText("kept"));
+  await selectSeeFile("caret");
+  await copySelection();
+  await nextFrames(shared, 2);
+  expect(await clipboardText()).toBe("kept");
+  expect((await copyObservation()).twins).toBe(false);
+});
+
+test("a drag across two sent messages pastes each image's bytes", async () => {
+  await show("sentImagePair");
+  await expect(shared.locator("[data-sent='b']")).toBeVisible();
+  const twin = (label: string) =>
+    shared.locator(`[data-sent='${label}'] [data-composer-chip-twin]`);
+  await expect(twin("a")).toHaveAttribute("data-hash", IMAGE_HASH);
+  await expect(twin("a")).not.toHaveAttribute("data-b64content");
+  await expect(twin("b")).toHaveAttribute("data-hash", IMAGE_HASH);
+  await expect(twin("b")).not.toHaveAttribute("data-b64content");
+  const start = await wordPoint("[data-sent='a']", "Left", "start");
+  const end = await wordPoint("[data-sent='b']", "far", "end");
+  await drag(start, end);
+  await expect.poll(() => fetchCount()).toBe(2);
+  await releaseImageBytes();
+  await expect
+    .poll(() => twin("a").getAttribute("data-b64content"))
+    .toBeTruthy();
+  await expect
+    .poll(() => twin("b").getAttribute("data-b64content"))
+    .toBeTruthy();
+  await expect(twin("a")).not.toHaveAttribute("data-hash");
+  await expect(twin("b")).not.toHaveAttribute("data-hash");
+  await copyText();
+  await pasteIntoPrompt();
+  await expect.poll(() => nodes("imageAttachment")).toHaveLength(2);
+  for (const image of await nodes("imageAttachment")) {
+    expect(image.attrs?.b64content).toBeTruthy();
+    expect(image.attrs?.hash ?? null).toBeNull();
+  }
+});
+
+test("a press in one sent message fetches an image only for that message", async () => {
+  await show("sentSameImage");
+  await expect(shared.locator("[data-sent='b']")).toBeVisible();
+  const twin = (label: string) =>
+    shared.locator(`[data-sent='${label}'] [data-composer-chip-twin]`);
+  await expect(twin("a")).toHaveAttribute("data-hash", IMAGE_HASH);
+  await expect(twin("b")).toHaveAttribute("data-hash", IMAGE_HASH);
+  const before = await wordPoint("[data-sent='a']", "before", "start");
+  await shared.mouse.click(before.x, before.y);
+  await expect.poll(() => fetchCount()).toBe(1);
+  await releaseImageBytes();
+  await expect
+    .poll(() => twin("a").getAttribute("data-b64content"))
+    .toBeTruthy();
+  await expect(twin("a")).not.toHaveAttribute("data-hash");
+  await expect(twin("b")).toHaveAttribute("data-hash", IMAGE_HASH);
+  await expect(twin("b")).not.toHaveAttribute("data-b64content");
+  expect(await fetchCount()).toBe(1);
+});
+
+test("a fetch that answers after its image is gone does not fill the image drawn since", async () => {
+  await show("sentChipOnly");
+  await selectTwinInterior("[data-sent='a']");
+  await expect.poll(() => fetchCount()).toBe(1);
+  await retarget("sentWords");
+  await expect(
+    shared.locator("[data-sent='a'] [data-composer-chip]"),
+  ).toHaveCount(0);
+  expect(await fetchCount()).toBe(1);
+  await retarget("sentChipOnly");
+  const twin = shared.locator("[data-sent='a'] [data-composer-chip-twin]");
+  await expect(twin).toHaveCount(1);
+  if ((await fetchCount()) === 1) await selectTwinInterior("[data-sent='a']");
+  await expect.poll(() => fetchCount()).toBe(2);
+  await releaseNext("png");
+  await nextFrames(shared, 2);
+  await expect(twin).toHaveAttribute("data-hash", IMAGE_HASH);
+  await expect(twin).not.toHaveAttribute("data-b64content");
+  await releaseNext("png");
+  await expect.poll(() => twin.getAttribute("data-b64content")).toBeTruthy();
+  await expect(twin).not.toHaveAttribute("data-hash");
+});
+
+function occurrences(text: string, needle: string): number {
+  let count = 0;
+  let from = 0;
+  while (from < text.length) {
+    const at = text.indexOf(needle, from);
+    if (at < 0) return count;
+    count += 1;
+    from = at + needle.length;
+  }
+  return count;
+}
+
+async function forceSelectableLabels(): Promise<void> {
+  await shared.evaluate(() => {
+    const style = document.createElement("style");
+    style.id = "chip-phone-select";
+    // A phone's selection handles take a chip's label despite select-none.
+    style.textContent =
+      "[data-composer-chip] * { -webkit-user-select: text !important; user-select: text !important; }";
+    document.head.appendChild(style);
+  });
+}
+
+async function copyObservation(): Promise<{
+  twins: boolean;
+  labelHidden: boolean;
+}> {
+  return shared.evaluate(() => {
+    const observed = window.__chipSelection?.copyObservation ?? null;
+    if (observed === null) throw new Error("copy was not observed");
+    return observed;
+  });
+}
+
+async function expectChipsDrawnAgain(): Promise<void> {
+  await nextFrames(shared, 2);
+  await expect(shared.locator("html")).not.toHaveAttribute(
+    "data-chips-as-twins",
+  );
+  const label = shared
+    .locator("[data-sent='a'] [data-composer-chip='file-attachment'] span")
+    .filter({ hasText: /^notes\.pdf$/ })
+    .first();
+  await expect(label).toBeVisible();
+  expect(
+    await label.evaluate((element) => getComputedStyle(element).display),
+  ).not.toBe("none");
+}
+
+async function retarget(preset: string): Promise<void> {
+  await shared.evaluate(
+    (name) => window.__chipSelection?.retarget(name),
+    preset,
+  );
+}
+
+async function releaseNext(result: "png" | "miss"): Promise<void> {
+  await shared.evaluate(async (value) => {
+    window.__chipSelection?.releaseNextImageBytes(value);
+    await Promise.resolve();
+    await Promise.resolve();
+  }, result);
+}
+
+async function selectionDirection(): Promise<
+  "forward" | "backward" | "collapsed"
+> {
+  return shared.evaluate(() => {
+    const selection = document.getSelection();
+    if (
+      selection === null ||
+      selection.anchorNode === null ||
+      selection.focusNode === null ||
+      selection.isCollapsed
+    ) {
+      return "collapsed";
+    }
+    const probe = document.createRange();
+    probe.setStart(selection.anchorNode, selection.anchorOffset);
+    probe.setEnd(selection.focusNode, selection.focusOffset);
+    return probe.collapsed ? "backward" : "forward";
+  });
+}
+
+interface SeeFileText {
+  readonly scope: Element;
+  readonly lead: Text;
+  readonly label: Text;
+  readonly twin: Text;
+  readonly twinElement: Element;
+  readonly at: number;
+}
+
+async function selectSeeFile(
+  mode: "label-end" | "label-only" | "twin-start" | "backward-label" | "caret",
+): Promise<void> {
+  await shared.evaluate((which) => {
+    const found = findSeeFileText();
+    const content = found.scope.querySelector("[data-sent-content]");
+    if (content instanceof HTMLElement) content.focus();
+    const selection = document.getSelection();
+    if (selection === null) throw new Error("no selection");
+    placeSeeFileSelection(selection, found, which);
+
+    function findSeeFileText(): SeeFileText {
+      const scope = document.querySelector("[data-sent='a']");
+      if (scope === null) throw new Error("no message");
+      const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+      let lead: Text | null = null;
+      let label: Text | null = null;
+      let twin: Text | null = null;
+      for (
+        let node = walker.nextNode();
+        node !== null;
+        node = walker.nextNode()
+      ) {
+        if (!(node instanceof Text)) continue;
+        const hit = seeFileHit(node);
+        if (hit === "lead") lead = node;
+        if (hit === "label") label = node;
+        if (hit === "twin") twin = node;
+      }
+      if (lead === null || label === null || twin === null) {
+        throw new Error("see file text missing");
+      }
+      const twinElement = twin.parentElement;
+      if (
+        twinElement === null ||
+        !twinElement.hasAttribute("data-composer-chip-twin")
+      ) {
+        throw new Error("twin element missing");
+      }
+      const at = lead.textContent.indexOf("see");
+      if (at < 0) throw new Error("see");
+      return { scope, lead, label, twin, twinElement, at };
+    }
+
+    function seeFileHit(node: Text): "lead" | "label" | "twin" | "none" {
+      const parent = node.parentElement;
+      const inTwin = parent?.closest("[data-composer-chip-twin]") !== null;
+      const inChip = parent?.closest("[data-composer-chip]") !== null;
+      const value = node.textContent;
+      if (!inChip && value.includes("see")) return "lead";
+      if (inChip && !inTwin && value === "notes.pdf") return "label";
+      if (inTwin && value === "notes.pdf") return "twin";
+      return "none";
+    }
+
+    function placeSeeFileSelection(
+      selection: Selection,
+      found: SeeFileText,
+      which: typeof mode,
+    ): void {
+      const { lead, label, twin, twinElement, at } = found;
+      if (which === "label-end") {
+        selection.setBaseAndExtent(lead, at, label, label.length);
+        return;
+      }
+      if (which === "label-only") {
+        selection.setBaseAndExtent(label, 0, label, label.length);
+        return;
+      }
+      if (which === "twin-start") {
+        selection.setBaseAndExtent(lead, at, twinElement, 0);
+        return;
+      }
+      if (which === "backward-label") {
+        selection.setBaseAndExtent(label, label.length, lead, at);
+        return;
+      }
+      selection.collapse(twin, 0);
+    }
+  }, mode);
+}
 
 async function show(preset: string): Promise<void> {
   await shared.evaluate((name) => window.__chipSelection?.show(name), preset);

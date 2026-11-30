@@ -71,12 +71,13 @@ function chipsCoveredBy(selection: Selection): Set<Element> {
 }
 
 /**
- * `range` with each end that falls inside a sent message's chip moved to an
- * edge of the chip, so that the chip is wholly in the range or wholly out of
- * it. The browser puts an end there whenever a selection begins or ends at a
- * chip: the chip's clipboard twin is the only text inside it a selection can
- * reach. An end that leaves all of the twin's text inside the range takes the
- * chip in; any other end leaves it out.
+ * `range` with each end that falls inside a chip moved to an edge of the
+ * chip, so that the chip is wholly in the range or wholly out of it, as one
+ * character would be. An end inside a chip takes the chip in when any of the
+ * chip's text lies on the range's side of it: of its clipboard twin's text
+ * for an end inside the twin, where the browser puts the end of a selection
+ * that begins or ends at a sent message's chip; of its label for an end
+ * anywhere else, where a phone's selection handles can end.
  */
 export function rangeWithWholeChips(range: Range): Range {
   const whole = range.cloneRange();
@@ -87,24 +88,58 @@ export function rangeWithWholeChips(range: Range): Range {
   return whole;
 }
 
+/**
+ * Moves the live selection's ends out of any chip, as `rangeWithWholeChips`
+ * does and keeping its direction, so that text read off it now (the browser's
+ * own copy, `Selection.toString()`) holds each chip whole or not at all.
+ * Returns the range it settled on.
+ */
+export function selectWholeChips(selection: Selection): Range {
+  const range = selection.getRangeAt(0);
+  const whole = rangeWithWholeChips(range);
+  const moved =
+    whole.compareBoundaryPoints(Range.START_TO_START, range) !== 0 ||
+    whole.compareBoundaryPoints(Range.END_TO_END, range) !== 0;
+  if (!moved) return whole;
+  const start = [whole.startContainer, whole.startOffset] as const;
+  const end = [whole.endContainer, whole.endOffset] as const;
+  if (isBackward(selection)) selection.setBaseAndExtent(...end, ...start);
+  else selection.setBaseAndExtent(...start, ...end);
+  return whole;
+}
+
+function isBackward(selection: Selection): boolean {
+  const { anchorNode, focusNode } = selection;
+  if (anchorNode === null || focusNode === null) return false;
+  const anchorToFocus = document.createRange();
+  anchorToFocus.setStart(anchorNode, selection.anchorOffset);
+  anchorToFocus.setEnd(focusNode, selection.focusOffset);
+  return anchorToFocus.collapsed && !selection.isCollapsed;
+}
+
 function chipEdgeOf(
   node: Node,
   offset: number,
   end: "start" | "end",
 ): { readonly node: Node; readonly offset: number } | null {
   const chip = elementOf(node)?.closest(COMPOSER_CHIP_SELECTOR) ?? null;
-  const twinText =
-    chip?.querySelector(CHIP_CLIPBOARD_TWIN_SELECTOR)?.firstChild ?? null;
   const parent = chip?.parentNode ?? null;
-  if (chip === null || twinText === null || parent === null) return null;
-  const point = document.createRange();
-  point.setStart(node, offset);
-  const twin = document.createRange();
-  twin.selectNodeContents(twinText);
-  const takesChipIn =
-    end === "start"
-      ? point.compareBoundaryPoints(Range.START_TO_START, twin) <= 0
-      : point.compareBoundaryPoints(Range.END_TO_END, twin) >= 0;
+  if (chip === null || parent === null) return null;
+  const twin = chip.querySelector(CHIP_CLIPBOARD_TWIN_SELECTOR);
+  const measured = twin !== null && twin.contains(node) ? twin : chip;
+  const selectedPart = document.createRange();
+  if (end === "start") {
+    selectedPart.setStart(node, offset);
+    selectedPart.setEnd(measured, measured.childNodes.length);
+  } else {
+    selectedPart.setStart(measured, 0);
+    selectedPart.setEnd(node, offset);
+  }
+  const selectedText = selectedPart.cloneContents();
+  if (measured === chip) {
+    selectedText.querySelector(CHIP_CLIPBOARD_TWIN_SELECTOR)?.remove();
+  }
+  const takesChipIn = selectedText.textContent.length > 0;
   const before = Array.prototype.indexOf.call(parent.childNodes, chip);
   return {
     node: parent,
@@ -137,6 +172,9 @@ function drawChipsAsTwinsForCopy(event: ClipboardEvent): void {
   // box's editor, a sent message copying a selection of its own) and draws
   // what it needs on its own.
   if (event.defaultPrevented) return;
+  const selection = document.getSelection();
+  if (selection === null || selection.isCollapsed) return;
+  selectWholeChips(selection);
   drawChipsAsTwinsUntilNextFrame();
 }
 

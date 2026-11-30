@@ -5,9 +5,9 @@ import {
   CHIP_CLIPBOARD_TWIN_SELECTOR,
   COMPOSER_CHIP_SELECTOR,
   drawChipsAsTwinsUntilNextFrame,
-  rangeWithWholeChips,
+  selectWholeChips,
 } from "@/lib/composer/composer-chip-selection";
-import { fetchSentImageBytes } from "@/lib/composer/sent-image-bytes";
+import type { SentImageBytes } from "@/lib/composer/sent-image-bytes";
 
 const PARAGRAPH_SELECTOR = "p, li, pre, blockquote";
 const TEXTBLOCK_SELECTOR = "p, pre";
@@ -30,6 +30,7 @@ const HASH_ONLY_IMAGE_TWIN_SELECTOR = `${CHIP_CLIPBOARD_TWIN_SELECTOR}[${COMPOSE
 export function useSentMessageSelection(
   contentRef: RefObject<HTMLElement | null>,
   resolveImageBytes: (hash: string) => Promise<Uint8Array | null>,
+  imageBytes: SentImageBytes,
 ): void {
   useEffect(() => {
     const content = contentRef.current;
@@ -39,7 +40,7 @@ export function useSentMessageSelection(
         HASH_ONLY_IMAGE_TWIN_SELECTOR,
       )) {
         const hash = image.getAttribute("data-hash");
-        if (hash !== null) fetchSentImageBytes(hash, resolveImageBytes);
+        if (hash !== null) imageBytes.fetch(hash, resolveImageBytes);
       }
     };
     const fetchImageBytesOnceSelected = () => {
@@ -63,7 +64,7 @@ export function useSentMessageSelection(
       content.removeEventListener("mousedown", onMouseDown);
       content.removeEventListener("copy", onCopy);
     };
-  }, [contentRef, resolveImageBytes]);
+  }, [contentRef, imageBytes, resolveImageBytes]);
 }
 
 function selectParagraphOnTripleClick(
@@ -90,10 +91,11 @@ function selectParagraphOnTripleClick(
  */
 function copySelection(content: HTMLElement, event: ClipboardEvent): void {
   const selection = document.getSelection();
-  const selected = selectionRangeWithin(content);
-  if (selection === null || selected === null) return;
+  if (selection === null || selectionRangeWithin(content) === null) return;
   if (event.clipboardData === null) return;
-  const copied = clipWithStructure(rangeWithWholeChips(selected), content);
+  // The text below is read off the same whole chips the HTML is clipped to.
+  const whole = selectWholeChips(selection);
+  const copied = clipWithStructure(whole, content);
   const chips = copied.querySelectorAll(COMPOSER_CHIP_SELECTOR);
   if (chips.length === 0) return;
   // Each chip is copied as its twin, as the browser's own copy does.
