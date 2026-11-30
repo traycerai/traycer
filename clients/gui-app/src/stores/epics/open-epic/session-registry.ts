@@ -753,7 +753,9 @@ export interface HeldArtifactBody {
   readonly artifactId: string;
   readonly source: OpenEpicStoreHandle;
   readonly ownsBinding: () => boolean;
-  readonly requirement: Promise<ArtifactSeedRequirement | null>;
+  readonly readRequirement: (
+    isCurrent: () => boolean,
+  ) => Promise<ArtifactSeedRequirement | null>;
   readonly release: () => void;
 }
 

@@ -5,7 +5,10 @@ import type {
   WriteBinding,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { appLogger } from "@/lib/logger";
-import { seedCoversOutgoingBody } from "@/stores/epics/open-epic/runtime/artifact-seed-coverage";
+import {
+  seedCoversOutgoingBody,
+  type ArtifactSeedRequirement,
+} from "@/stores/epics/open-epic/runtime/artifact-seed-coverage";
 import {
   isUncoveredBodyCarry as isUncovered,
   markBodyCarryCovered as markCovered,
@@ -44,6 +47,70 @@ interface BodyCarryReservation {
   readonly cancel: () => void;
 }
 
+type SeedRequirements = ArtifactBodyCarryManifest["seedRequirements"];
+
+async function captureSeedRequirements(
+  read: () => Promise<SeedRequirements> | undefined,
+  epicId: string,
+): Promise<SeedRequirements> {
+  try {
+    return await read();
+  } catch (cause: unknown) {
+    appLogger.error(
+      "[open-epic] could not capture outgoing body coverage",
+      { epicId },
+      cause,
+    );
+    return undefined;
+  }
+}
+
+function heldRequirementReader({
+  artifactId,
+  binding,
+  outgoing,
+  source,
+  ownsBinding,
+  requirements,
+}: {
+  readonly artifactId: string;
+  readonly binding: WriteBinding | undefined;
+  readonly outgoing: OpenEpicStoreHandle;
+  readonly source: { readonly docGuid: string; readonly attachment: string };
+  readonly ownsBinding: () => boolean;
+  readonly requirements: Promise<SeedRequirements>;
+}): HeldArtifactBody["readRequirement"] {
+  const select = (captured: SeedRequirements): ArtifactSeedRequirement | null =>
+    captured?.find(
+      (cut) =>
+        cut.artifactId === artifactId &&
+        cut.sourceDocGuid === source.docGuid &&
+        cut.sourceAttachment === source.attachment &&
+        (cut.receipt !== null || cut.coveredUpdate !== null),
+    ) ?? null;
+  const initial = requirements.then(select);
+  let recovered: Promise<ArtifactSeedRequirement | null> | null = null;
+
+  return async (isCurrent) => {
+    const ownsAttempt = () => isCurrent() && ownsBinding();
+    if (!ownsAttempt()) return null;
+    const requirement = await initial;
+    if (!ownsAttempt()) return null;
+    if (requirement !== null) return requirement;
+    if (binding === undefined) return null;
+
+    // Only a live successor proof asks for recovery. A failed read leaves
+    // the exact held row in custody until another such proof arrives.
+    const pending = (recovered ??= captureSeedRequirements(
+      () => outgoing.readScopedBodySeedRequirements?.(artifactId),
+      outgoing.epicId,
+    ).then(select));
+    const fresh = await pending;
+    if (fresh === null && recovered === pending) recovered = null;
+    return ownsAttempt() ? fresh : null;
+  };
+}
+
 function holdMountedBodies(
   outgoing: OpenEpicStoreHandle,
   alreadyHeld: ReadonlySet<string>,
@@ -57,16 +124,9 @@ function holdMountedBodies(
   if (readRequirements === undefined || mounted.length === 0) return [];
 
   // The worker read is posted after replacement detaches the old transport.
-  const requirements = Promise.resolve()
-    .then(() => readRequirements())
-    .catch((cause: unknown) => {
-      appLogger.error(
-        "[open-epic] could not capture outgoing body coverage",
-        { epicId: outgoing.epicId },
-        cause,
-      );
-      return undefined;
-    });
+  const requirements = Promise.resolve().then(() =>
+    captureSeedRequirements(readRequirements, outgoing.epicId),
+  );
   const held: HeldArtifactBody[] = [];
   const state = outgoing.store.getState();
   for (const artifactId of mounted) {
@@ -82,16 +142,13 @@ function holdMountedBodies(
       artifactId,
       source: outgoing,
       ownsBinding,
-      requirement: requirements.then((captured) => {
-        if (!ownsBinding()) return null;
-        return (
-          captured?.find(
-            (cut) =>
-              cut.artifactId === artifactId &&
-              cut.sourceDocGuid === source.docGuid &&
-              cut.sourceAttachment === source.attachment,
-          ) ?? null
-        );
+      readRequirement: heldRequirementReader({
+        artifactId,
+        binding,
+        outgoing,
+        source,
+        ownsBinding,
+        requirements,
       }),
       release: lease.release,
     });
@@ -479,19 +536,17 @@ export function reserveEpicSessionBodyCarry(
     heldProbes.set(artifactId, stopProbe);
     abort.signal.addEventListener("abort", stopProbe, { once: true });
     try {
-      const requirement = await body.requirement;
-      if (requirement === null) return;
       await lease.resident;
+      const ownsHeldCut = () => isCurrent() && body.ownsBinding();
       while (isCurrent()) {
         const seed = await nextSeed;
+        if (seed === null || !ownsHeldCut()) return;
+        const requirement = await body.readRequirement(ownsHeldCut);
+        if (!ownsHeldCut()) return;
         if (
-          seed === null ||
-          !isCurrent() ||
-          !body.ownsBinding() ||
-          registryDrives(artifactId)
-        )
-          return;
-        if (seedCoversOutgoingBody(requirement, seed.receipt, seed.update)) {
+          requirement !== null &&
+          seedCoversOutgoingBody(requirement, seed.receipt, seed.update)
+        ) {
           if (
             (await joinHeldBody(body, seed, {
               place,

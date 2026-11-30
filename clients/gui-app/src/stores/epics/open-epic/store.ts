@@ -1399,6 +1399,9 @@ export interface OpenEpicStoreHandle {
   readonly readBodySeedRequirements?: () => Promise<
     ArtifactBodyCarryManifest["seedRequirements"]
   >;
+  readonly readScopedBodySeedRequirements?: (
+    artifactId: string,
+  ) => Promise<ArtifactBodyCarryManifest["seedRequirements"]>;
   readonly readTakeoverSeed?: (
     artifactId: string,
     cursor: number | null | "release",
@@ -2543,6 +2546,20 @@ export function createOpenEpicStore(
     };
   }
 
+  async function readBodySeedRequirements(
+    artifactId: string | undefined,
+  ): Promise<ArtifactBodyCarryManifest["seedRequirements"]> {
+    const answer = await runtime.port.call(
+      "body/read-carry",
+      {
+        includeSeedRequirements: true,
+        ...(artifactId === undefined ? {} : { artifactId }),
+      },
+      NO_TRANSFER,
+    );
+    return answer.seedRequirements;
+  }
+
   function reserveBodyCarry(
     incoming: Promise<readonly OpenEpicBodyCarryPlacement[]>,
     resumeArtifactId: string | undefined,
@@ -2915,27 +2932,32 @@ export function createOpenEpicStore(
         const held = heldContext.getHeldBody();
         let seed: ArtifactBodyTakeoverSeed | null = null;
         if (held !== null) {
-          const requirement = await held.requirement;
-          if (requirement === null) return { kind: "blocked" };
-          if (!isCurrent()) return { kind: "wait", for: "proof" };
+          const ownsHeldCut = () =>
+            isCurrent() &&
+            held.ownsBinding() &&
+            heldContext.getHeldBody() === held;
           seed = await (seedRead ??= readBodyProgressSeed(
             artifactId,
             watch,
             null,
           ));
-          const qualifiesSeed = (
+          const seedIsCurrent = (
             candidate: ArtifactBodyTakeoverSeed | null,
-          ): boolean =>
-            isCurrent() &&
+          ): candidate is ArtifactBodyTakeoverSeed =>
+            ownsHeldCut() &&
             candidate !== null &&
             candidate.generation === readGeneration() &&
-            candidate.docGuid === target.docGuid &&
-            seedCoversOutgoingBody(
-              requirement,
-              candidate.receipt,
-              candidate.update,
-            );
-          if (!qualifiesSeed(seed)) return { kind: "wait", for: "proof" };
+            candidate.docGuid === target.docGuid;
+          if (!seedIsCurrent(seed)) return { kind: "wait", for: "proof" };
+          const requirement = await held.readRequirement(() =>
+            seedIsCurrent(seed),
+          );
+          if (
+            requirement === null ||
+            !seedIsCurrent(seed) ||
+            !seedCoversOutgoingBody(requirement, seed.receipt, seed.update)
+          )
+            return { kind: "wait", for: "proof" };
         }
         let releaseWriter = held?.source.sealBodyWriter?.(artifactId);
         let adopted = false;
@@ -4789,14 +4811,9 @@ export function createOpenEpicStore(
     isBodyWriterSealed: (artifactId) => sealedBodyWriters.has(artifactId),
     sealBodyWriter,
     pinBodyCarry,
-    readBodySeedRequirements: async () => {
-      const answer = await runtime.port.call(
-        "body/read-carry",
-        { includeSeedRequirements: true },
-        NO_TRANSFER,
-      );
-      return answer.seedRequirements;
-    },
+    readBodySeedRequirements: () => readBodySeedRequirements(undefined),
+    readScopedBodySeedRequirements: (artifactId) =>
+      readBodySeedRequirements(artifactId),
     readTakeoverSeed: (artifactId, cursor) =>
       readOwnedTakeoverSeed(artifactId, cursor, legacyTakeoverWatch),
     placeHeldBodyCarry,

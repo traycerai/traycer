@@ -7380,6 +7380,113 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     },
   );
 
+  it("recovers a refused mounted edit after the first held source requirement read rejects", async () => {
+    const sourceEpoch = "held-requirement-source-epoch";
+    const sourceGuid = "held-requirement-source-guid";
+    const updateGate: { current: OrdinaryBodyUpdateCallGate | null } = {
+      current: null,
+    };
+    const rig = await openDirtyComputerBodyRig({
+      epicId: "epic-held-requirement-refusal",
+      tabId: "tab-held-requirement-refusal",
+      artifactId: "spec-held-requirement-refusal",
+      sourceEpoch,
+      sourceGuid,
+      sourceClientId: 953,
+      sourceEdit: null,
+      wrapSourceWorker: (worker) => {
+        updateGate.current = gateNextOrdinaryBodyUpdateCall(worker);
+        return worker;
+      },
+    });
+    const source = rig.sourceHandle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    const sourceWorker = rig.spy.workers.at(0);
+    const gate = updateGate.current;
+    assertTestFixture(source, "expected the mounted outgoing editor");
+    assertTestFixture(source.doc, "expected the outgoing document");
+    assertTestFixture(sourceWorker, "expected the outgoing worker");
+    assertTestFixture(gate, "expected the ordinary body update gate");
+    const coveredSeed = new Y.Doc();
+    onTestFinished(() => coveredSeed.destroy());
+    Y.applyUpdate(coveredSeed, Y.encodeStateAsUpdate(source.doc));
+
+    appendArtifactParagraph(source, "refused mounted edit");
+    const heldUpdate = await gate.held;
+    // Let the worker refuse this dispatch while keeping its exact source
+    // attachment available for the later held-body read.
+    Object.assign(heldUpdate.request, { attachment: crypto.randomUUID() });
+    heldUpdate.release();
+    await sourceWorker.flush();
+    const refusal = await gate.response;
+    expect(refusal.value).toMatchObject({ admission: { kind: "refused" } });
+    await act(async () => {
+      refusal.deliver();
+      await sourceWorker.flush();
+    });
+
+    const sourceTarget = rig.sourceHandle.mountedBodyTarget?.(rig.artifactId);
+    assertTestFixture(sourceTarget, "expected the exact outgoing target");
+    const sourceRequirements =
+      await rig.sourceHandle.readBodySeedRequirements?.();
+    expect(sourceRequirements).toMatchObject([
+      {
+        artifactId: rig.artifactId,
+        sourceAttachment: sourceTarget.attachment,
+        sourceDocGuid: sourceGuid,
+        receipt: snapshotCoverage(sourceGuid, coveredSeed),
+      },
+    ]);
+    const requirement = vi.spyOn(rig.sourceHandle, "readBodySeedRequirements");
+    requirement.mockRejectedValueOnce(
+      new Error("first retained source requirement read failed"),
+    );
+    onTestFinished(() => requirement.mockRestore());
+    const successorEpoch = "held-requirement-stable-pool-epoch";
+    const successorGuid = "held-requirement-stable-pool-guid";
+    const successor = await openPoolCarrySuccessor(rig, successorEpoch);
+    assertHeldBodyAtTakeover(rig);
+    expect(requirement).toHaveBeenCalledTimes(1);
+    expect(successor.firstLane.updates).toHaveLength(0);
+
+    deliverArtifactDocWithCoverage(successor.firstLane, successorEpoch, {
+      docGuid: successorGuid,
+      doc: coveredSeed,
+      seedCoverage: snapshotCoverage(sourceGuid, coveredSeed),
+    });
+    await waitFor(() => expect(successor.firstLane.updates).toHaveLength(1));
+    expect(requirement).toHaveBeenCalledTimes(1);
+    const placement = successor.firstLane.updates.at(0);
+    assertTestFixture(
+      placement,
+      "expected the refused edit on the same successor lane",
+    );
+    Y.applyUpdate(coveredSeed, placement.update);
+    expect(
+      artifactParagraphTexts(
+        coveredSeed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+      ),
+    ).toEqual(["published words", "refused mounted edit"]);
+    expect(rig.registry.peek(rig.epicId)).toBe(successor.handle);
+    expect(successor.session.bodyLanes).toEqual([successor.firstLane]);
+    expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+
+    deliverArtifactDocAck(
+      successor.firstLane,
+      successorEpoch,
+      successorGuid,
+      encodeDocStateVectorBase64(coveredSeed),
+    );
+    await waitFor(() =>
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false),
+    );
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+    ).toBeNull();
+    expect(successor.firstLane.updates).toHaveLength(1);
+  });
+
   it("keeps a mounted outgoing body through stale destination seeds until a covered reload seed arrives", async () => {
     const EPIC_ID = "epic-mounted-outgoing-stale-seed";
     const TAB_ID = "tab-mounted-outgoing-stale-seed";
