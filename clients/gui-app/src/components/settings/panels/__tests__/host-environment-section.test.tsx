@@ -27,6 +27,11 @@ import type {
   EnvironmentHostBinding,
 } from "@traycer/protocol/host/environment/contracts";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
+import type { AuthService } from "@/lib/auth/auth-service";
+import {
+  createFakeEnvironmentCloudAuth,
+  createFakeEnvironmentCloudTransport,
+} from "../../../../../__tests__/create-fake-runner-host";
 import { authQueryKeys } from "@/lib/query-keys";
 import { TEAM_TRANSFER_DISCLOSURE } from "@traycer/protocol/host/environment/team-transfer-disclosure";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
@@ -80,6 +85,8 @@ const mocks = vi.hoisted(() => ({
   },
   auth: {
     currentAuthEra: vi.fn<() => AuthEra>(),
+    listEnvironments: vi.fn<AuthService["listEnvironments"]>(),
+    environmentCloud: vi.fn<AuthService["environmentCloud"]>(),
     readHostOwnership:
       vi.fn<(hostId: string, era: AuthEra) => Promise<HostOwnershipResult>>(),
     releaseTeamComputer:
@@ -196,6 +203,23 @@ function renderSection(
     }),
     ...options.handlers,
   };
+  let currentRows: EnvironmentDescriptorV11[] = [];
+  const environmentAuth = createFakeEnvironmentCloudAuth({
+    listEnvironments: async () => {
+      const response = await handlers["environment.list"]?.({});
+      currentRows = [...(response?.environments ?? [])];
+      return { kind: "ok", list: { environments: currentRows } };
+    },
+    transport: createFakeEnvironmentCloudTransport({
+      environments: () => currentRows,
+    }),
+  });
+  mocks.auth.listEnvironments.mockImplementation(
+    environmentAuth.listEnvironments,
+  );
+  mocks.auth.environmentCloud.mockImplementation(
+    environmentAuth.environmentCloud,
+  );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -264,6 +288,8 @@ function ownershipResult(
 
 beforeEach(() => {
   mocks.auth.currentAuthEra.mockReset();
+  mocks.auth.listEnvironments.mockReset();
+  mocks.auth.environmentCloud.mockReset();
   mocks.auth.currentAuthEra.mockReturnValue({
     identity: "user-me",
     credentialGeneration: 1,

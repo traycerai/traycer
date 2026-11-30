@@ -211,6 +211,13 @@ describe("<RemoteAccessSection /> in Access and setup", () => {
       const control = await screen.findByRole("button", { name: "Turn on" });
       expect(control.closest("[inert]")).toBeNull();
     }
+
+    host.state.environments = [
+      otherTeam,
+      { ...TEAM_ENVIRONMENT, effectiveRole: "viewer" },
+    ];
+    await rereadStatus(queryClient, host);
+    noSwitch();
     const refreshedRole = Promise.withResolvers<EnvironmentListResponseV11>();
     host.state.environmentListRead = refreshedRole.promise;
     const beforeRefresh = host.reads.environments;

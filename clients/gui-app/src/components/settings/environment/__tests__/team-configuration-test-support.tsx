@@ -18,10 +18,8 @@ import {
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type {
-  EnvironmentTransportAnswer,
-  EnvironmentTransportRequest,
-} from "@traycer-clients/shared/environment/environment-cloud";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import type { AuthService } from "@/lib/auth/auth-service";
 import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
@@ -38,8 +36,11 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   createFakeEnvironmentCloudAuth,
   createFakeEnvironmentCloudTransport,
-  jsonEnvironmentAnswer,
 } from "../../../../../__tests__/create-fake-runner-host";
+import {
+  createFakeEnvironmentAuthn,
+  type FakeEnvironmentAuthn,
+} from "./environment-authn-test-support";
 
 /**
  * The shared host client a page under test reads through `useHostClient()`.
@@ -65,6 +66,51 @@ export const viewingHostBoundary: {
  * `windowHostScopeMock`; `null` is a window with no host of its own.
  */
 export const windowHostBoundary: { hostId: string | null } = { hostId: null };
+
+let activeEnvironmentAuthn: FakeEnvironmentAuthn | null = null;
+let activeEnvironmentAuth: AuthService | null = null;
+let environmentCloudOverride: EnvironmentCloud | null = null;
+
+const AUTHN_METHODS = new Set([
+  "environment.configuration.items",
+  "environment.configuration.items.put",
+  "environment.configuration.items.delete",
+  "environment.configuration.revision",
+  "environment.configuration.policy.put",
+  "environment.configuration.mcpServers.list",
+  "environment.configuration.mcpServers.put",
+  "environment.configuration.mcpServers.delete",
+  "environment.configuration.mcpServers.setEnabled",
+  "environment.plans.list",
+  "environment.plans.unlink",
+  "environment.secrets.list",
+  "environment.secrets.undo",
+  "environment.secrets.destroy",
+  "environment.secrets.versions",
+  "environment.secrets.rotation",
+]);
+
+export function setTeamEnvironmentCloudOverride(
+  cloud: EnvironmentCloud | null,
+): void {
+  environmentCloudOverride = cloud;
+}
+
+export function requireTeamEnvironmentAuthnBinding(): {
+  readonly hostClient: HostClient<HostRpcRegistry>;
+  readonly hostId: null;
+  readonly auth: AuthService;
+} {
+  const auth = activeEnvironmentAuth;
+  if (auth === null) {
+    throw new Error("no fake authn mounted");
+  }
+  return {
+    hostClient: requireTeamHostClient(),
+    hostId: null,
+    auth,
+  };
+}
 
 export function windowHostScopeMock(): { hostId: string | null } {
   return { hostId: windowHostBoundary.hostId };
@@ -163,127 +209,6 @@ export function hostIdsOf(harness: TeamPageHarness, method: string): string[] {
     .map((call) => call.authority.endpoint.hostId);
 }
 
-async function answerEnvironmentReadFromHandlers(
-  request: EnvironmentTransportRequest,
-  handlers: MockHandlerMap<HostRpcRegistry>,
-): Promise<EnvironmentTransportAnswer | null> {
-  if (request.method !== "GET") return null;
-
-  const url = new URL(request.url);
-  const match = /\/api\/v3\/environments\/([^/]+)\/(.+)$/u.exec(url.pathname);
-  if (match === null) return null;
-
-  const environmentId = decodeURIComponent(match[1] ?? "");
-  switch (match[2]) {
-    case "items": {
-      const response = await handlers["environment.configuration.items"]?.({
-        environmentId,
-      });
-      if (response === undefined) return null;
-      const kind = url.searchParams.get("kind");
-      return jsonEnvironmentAnswer({
-        items: response.items.filter((item) => item.kind === kind),
-      });
-    }
-    case "revision": {
-      const response = await handlers["environment.configuration.revision"]?.({
-        environmentId,
-      });
-      return response === undefined
-        ? null
-        : jsonEnvironmentAnswer({ revision: response.revision });
-    }
-    case "mcp-servers": {
-      const response = await handlers[
-        "environment.configuration.mcpServers.list"
-      ]?.({ environmentId });
-      return response === undefined ? null : jsonEnvironmentAnswer(response);
-    }
-    case "secrets": {
-      const response = await handlers["environment.secrets.list"]?.({});
-      if (response === undefined) return null;
-      return jsonEnvironmentAnswer({
-        secrets: response.secrets.map((secret) => ({
-          id: secret.secretId,
-          name: secret.name,
-          kind: secret.kind,
-          protocol: secret.protocol ?? secret.kind,
-          hosts: secret.destinations,
-          currentVersionId: secret.currentVersionId ?? secret.secretId,
-          updatedAt: secret.updatedAt,
-          variables: secret.variables.map((name) => ({ name })),
-        })),
-        removed: response.removed,
-      });
-    }
-    case "secrets/harness-connections": {
-      const response = await handlers["environment.plans.list"]?.({
-        environmentId,
-      });
-      if (response === undefined) return null;
-      return jsonEnvironmentAnswer({
-        connections: response.plans.map((plan) => ({
-          profileId: plan.profileId,
-          harnessId: plan.harness,
-          bindingVersion: plan.bindingVersion ?? null,
-          kind: plan.harness === "api_key" ? "api_key" : "harness",
-          status:
-            plan.status === "linked"
-              ? "connected"
-              : plan.status === "empty"
-                ? "absent"
-                : plan.status,
-          linkedBy:
-            plan.linkedBy === null
-              ? null
-              : {
-                  displayName: plan.linkedBy.name,
-                  you: plan.linkedBy.you,
-                },
-        })),
-      });
-    }
-    case "hosts": {
-      if (!url.searchParams.has("include")) return null;
-      const response = await handlers["environment.host.list"]?.({
-        environmentId,
-      });
-      if (response === undefined) return null;
-      return jsonEnvironmentAnswer({
-        hosts: response.hosts.map((host) => ({
-          hostId: host.hostId,
-          hostName: host.hostLabel,
-          hostPlatform: host.hostPlatform,
-          enrolledByUserId: host.enrolledByUserId,
-          hostKind: host.kind,
-          boundAt: host.boundAt,
-          reportedAt: host.lastReportedAt,
-          online: host.reachable,
-          purgePending: false,
-          hasLocalRow: host.hasLocalRow,
-          items: host.applied.map((item) => {
-            const separator = item.itemKey.indexOf(":");
-            return {
-              kind:
-                separator < 0 ? item.itemKey : item.itemKey.slice(0, separator),
-              key: separator < 0 ? "" : item.itemKey.slice(separator + 1),
-              status:
-                item.state === "applied"
-                  ? "applied"
-                  : item.state === "not_applied"
-                    ? "failed"
-                    : "pending",
-              code: item.reason ?? "ok",
-            };
-          }),
-        })),
-      });
-    }
-    default:
-      return null;
-  }
-}
-
 /**
  * A host whose connection negotiated `negotiated` for a method: a request that
  * carries a higher version floor for that method is refused before anything is
@@ -344,6 +269,9 @@ function buildTeamPage(
   negotiated: Readonly<Record<string, { major: number; minor: number }>> | null,
   withPool: boolean,
 ): TeamPageHarness {
+  activeEnvironmentAuthn?.restore();
+  const environmentAuthn = createFakeEnvironmentAuthn(handlers);
+  activeEnvironmentAuthn = environmentAuthn;
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false, gcTime: 0 },
@@ -371,18 +299,32 @@ function buildTeamPage(
         ]
       : [];
   let currentRows: EnvironmentDescriptorV11[] = [...fallbackRows];
+  const directoryTransport = createFakeEnvironmentCloudTransport({
+    environments: () => currentRows,
+  });
   const auth = createFakeEnvironmentCloudAuth({
     listEnvironments: async () => {
       const response = await handlers["environment.list"]?.({});
       if (response !== undefined) currentRows = [...response.environments];
       return { kind: "ok", list: { environments: [...currentRows] } };
     },
-    transport: createFakeEnvironmentCloudTransport({
-      environments: () => currentRows,
-      onRequest: (request) =>
-        answerEnvironmentReadFromHandlers(request, handlers),
-    }),
+    transport: directoryTransport,
   });
+  const authnSettingsTransport: EnvironmentCloud = {
+    ...environmentAuthn.cloud,
+    transport: async (request) => {
+      const route =
+        /\/api\/v3\/environments\/[^/]+\/(hosts|members|review)$/u.test(
+          new URL(request.url).pathname,
+        );
+      return route
+        ? directoryTransport(request)
+        : environmentAuthn.cloud.transport(request);
+    },
+  };
+  auth.environmentCloud = () =>
+    environmentCloudOverride ?? authnSettingsTransport;
+  activeEnvironmentAuth = auth;
   const authBinding = Object.create(
     null,
   ) as HostRuntimeBinding<HostRpcRegistry>;
@@ -439,10 +381,23 @@ function buildTeamPage(
   return {
     messenger,
     queryClient,
-    paramsOf: (method) =>
-      messenger.calls
+    paramsOf: (method) => {
+      if (AUTHN_METHODS.has(method)) {
+        const authnParams = activeEnvironmentAuthn?.paramsOf(method) ?? [];
+        if (method.startsWith("environment.secrets.")) {
+          return [
+            ...authnParams,
+            ...messenger.calls
+              .filter((call) => call.method === method)
+              .map((call) => call.params),
+          ];
+        }
+        return authnParams;
+      }
+      return messenger.calls
         .filter((call) => call.method === method)
-        .map((call) => call.params),
+        .map((call) => call.params);
+    },
     Wrapper: (props) => (
       <QueryClientProvider client={queryClient}>
         <HostRuntimeContext.Provider value={authBinding}>
@@ -456,6 +411,10 @@ function buildTeamPage(
 }
 
 export function resetTeamPageHarness(): void {
+  activeEnvironmentAuthn?.restore();
+  activeEnvironmentAuthn = null;
+  activeEnvironmentAuth = null;
+  environmentCloudOverride = null;
   teamHostBoundary.client = null;
   viewingHostBoundary.client = null;
   windowHostBoundary.hostId = null;

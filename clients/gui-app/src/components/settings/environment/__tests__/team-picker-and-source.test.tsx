@@ -367,7 +367,7 @@ describe("ConfigurationSourceBoundary", () => {
     );
   });
 
-  it("gives an @1.0 host's team no role", async () => {
+  it("gives an @1.0 host's team the viewer role", async () => {
     const { Wrapper } = mountClient(() =>
       Promise.resolve(legacyTeamList("a", "Acme")),
     );
@@ -381,7 +381,7 @@ describe("ConfigurationSourceBoundary", () => {
       { wrapper: Wrapper },
     );
     expect((await screen.findByTestId("probe")).textContent).toBe(
-      "env-a|room-a|null|null|team",
+      "env-a|room-a|null|viewer|team",
     );
   });
 

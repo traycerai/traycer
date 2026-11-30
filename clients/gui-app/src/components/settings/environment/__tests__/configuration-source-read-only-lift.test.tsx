@@ -6,7 +6,7 @@ import type {
   EnvironmentInvitation,
 } from "@traycer/protocol/host/environment/contracts";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -26,12 +26,23 @@ import {
   requireTeamHostClient,
   resetTeamPageHarness,
   teamHostBoundary,
+  windowHostBoundary,
+  windowHostScopeMock,
 } from "./team-configuration-test-support";
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => requireTeamHostClient(),
 }));
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/settings/host-scope/use-host-scope")
+    >()),
+    usePersonalHostScope: () => windowHostScopeMock(),
+  }),
+);
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
@@ -53,26 +64,29 @@ const PERSONAL: EnvironmentDescriptorV11 = {
   providerHandle: null,
 };
 
-function team(role: string): EnvironmentDescriptorV11 {
+type AccessRole = "admin" | "editor" | "viewer" | "unknown-role";
+
+function team(role: AccessRole): EnvironmentDescriptorV11 {
+  const roleReadFailed = role === "unknown-role";
   return {
     environmentId: "env-team",
     ownerKind: "organization",
     ownerId: "team-a",
     roomId: "room-team",
     label: "Acme",
-    effectiveRole: role as EnvironmentDescriptorV11["effectiveRole"],
+    effectiveRole: roleReadFailed ? "viewer" : role,
     kind: "team",
     hostCount: 1,
-    providerHandle: "acme",
+    providerHandle: roleReadFailed ? null : "acme",
   };
 }
 
-const TEAM_COMPUTER: HostDirectoryEntry = {
+const TEAM_COMPUTER: RemoteHostDirectoryEntry = {
   ...remoteEntry("host-team", null),
   owner: { kind: "team", id: "team-a", name: "Acme" },
 };
 
-const OTHER_COMPUTER: HostDirectoryEntry = {
+const OTHER_COMPUTER: RemoteHostDirectoryEntry = {
   ...remoteEntry("host-personal", null),
   owner: { kind: "user", id: "user-me" },
 };
@@ -143,7 +157,7 @@ function PermissionProbe() {
 function mountBoundary(options: {
   readonly target: CloudConfigurationTarget;
   readonly environments: readonly EnvironmentDescriptorV11[];
-  readonly activeHost: HostDirectoryEntry;
+  readonly activeHost: RemoteHostDirectoryEntry;
 }): void {
   negotiateMethodsOn(options.activeHost.hostId, {
     "environment.invitations.list": VERSION_1,
@@ -174,6 +188,7 @@ function mountBoundary(options: {
     }),
   );
   teamHostBoundary.client = client.createRequester(options.activeHost);
+  windowHostBoundary.hostId = options.activeHost.hostId;
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "user-me", username: "user-me" },
@@ -242,5 +257,23 @@ describe("named team settings read the authn role on either selected computer", 
       screen.getByText("You can see Personal's settings but not change them."),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Write one" })).toBeNull();
+  });
+
+  it("allows Personal settings from another computer", async () => {
+    mountBoundary({
+      target: { kind: "personal" },
+      environments: [PERSONAL, team("admin")],
+      activeHost: OTHER_COMPUTER,
+    });
+
+    const probe = await screen.findByTestId("permission");
+    await waitFor(() => {
+      expect(probe.getAttribute("data-can-edit")).toBe("true");
+    });
+    expect(
+      screen.queryByText("You can see Personal's settings but not change them."),
+    ).toBeNull();
+    const writeOne = await screen.findByRole("button", { name: "Write one" });
+    expect(writeOne.hasAttribute("disabled")).toBe(false);
   });
 });

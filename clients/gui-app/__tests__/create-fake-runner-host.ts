@@ -42,7 +42,7 @@ export function createFakeEnvironmentCloudAuth(options: {
     authnBaseUrl: runnerHost.authnBaseUrl,
     bearer: {
       kind: "cloud",
-      getBearerToken: () => Promise.resolve("test-bearer"),
+      getBearerToken: () => "test-bearer",
     },
     transport: runnerHost.environmentTransport,
     onOriginSignIn: () => true,

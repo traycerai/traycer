@@ -2,22 +2,22 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
-  hostRpcRegistry,
-  type HostRpcRegistry,
-} from "@traycer/protocol/host/index";
+  createFakeEnvironmentCloudAuth,
+  createFakeEnvironmentCloudTransport,
+} from "../../../../__tests__/create-fake-runner-host";
+import { HostRuntimeContext } from "@/lib/host/runtime";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
 
 // `environment.list` is the ACCOUNT's data under a host key. An account switch
 // marks host keys stale without dropping them, so an unpartitioned entry would
-// be served to the next account's first render. Only the viewer id and the
-// host transport are faked; the hook, `useHostQuery` and the QueryClient are
-// real.
+// be served to the next account's first render. The viewer id and the fake
+// runner host's authn reads are supplied at their boundaries; the hook and
+// QueryClient are real.
 
 const viewer = vi.hoisted(() => ({ current: "" }));
 
@@ -52,42 +52,48 @@ function createFixture() {
       queries: { retry: false, staleTime: 0, gcTime: Infinity },
     },
   });
-  const spine = new HostClient<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    invalidator: { invalidateHostScope: () => {} },
-    findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => "req-1",
-      handlers: {
-        "environment.list": () => {
-          requests += 1;
-          return listFor(viewer.current);
-        },
-      },
+  const auth = createFakeEnvironmentCloudAuth({
+    listEnvironments: async () => {
+      requests += 1;
+      return {
+        kind: "ok",
+        list: { environments: listFor(viewer.current).environments },
+      };
+    },
+    transport: createFakeEnvironmentCloudTransport({
+      environments: () => listFor(viewer.current).environments,
     }),
   });
-  spine.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
-  );
-  const client = spine.createRequester(mockLocalHostEntry);
+  const binding = Object.create(null) as HostRuntimeBinding<HostRpcRegistry>;
+  Object.defineProperty(binding, "auth", { value: auth });
   const Wrapper = (props: { readonly children: ReactNode }): ReactNode => (
     <QueryClientProvider client={queryClient}>
-      {props.children}
+      <HostRuntimeContext.Provider value={binding}>
+        {props.children}
+      </HostRuntimeContext.Provider>
     </QueryClientProvider>
   );
-  return { client, queryClient, Wrapper, requestCount: () => requests };
+  return { queryClient, Wrapper, requestCount: () => requests };
 }
 
 afterEach(() => {
   cleanup();
   viewer.current = "";
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    shareableTeams: [],
+  });
 });
 
 describe("useEnvironmentListQuery - per-viewer cache partition", () => {
   it("does not serve viewer A's environments on viewer B's first render", async () => {
     const fixture = createFixture();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "user-a" },
+      shareableTeams: [],
+    });
     viewer.current = "user-a";
     const first = renderHook(() => useEnvironmentListQuery(true), {
       wrapper: fixture.Wrapper,
@@ -115,6 +121,11 @@ describe("useEnvironmentListQuery - per-viewer cache partition", () => {
 
   it("sends no request while the viewer is unresolved", async () => {
     const fixture = createFixture();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "user-a" },
+      shareableTeams: [],
+    });
     const { result } = renderHook(() => useEnvironmentListQuery(true), {
       wrapper: fixture.Wrapper,
     });

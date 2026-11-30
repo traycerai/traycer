@@ -25,6 +25,7 @@ import {
 import { TeamComputersSection } from "@/components/settings/team/team-computers-section";
 import {
   mountTeamPage,
+  requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
   type TeamPageHarness,
@@ -157,6 +158,15 @@ function mountSection(
       ],
     }),
   });
+  const environmentAuth = requireTeamEnvironmentAuthnBinding().auth;
+  hostBinding.value = {
+    auth: {
+      ...auth,
+      listEnvironments: environmentAuth.listEnvironments,
+      environmentCloud: environmentAuth.environmentCloud,
+    },
+    directory,
+  };
   const runnerHost = dashboardRunnerHost();
   const view = render(
     sectionTree(harness, environmentId, effectiveRole, runnerHost),

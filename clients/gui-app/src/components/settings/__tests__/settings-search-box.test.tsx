@@ -75,6 +75,14 @@ describe("<SettingsSearch /> keyboard exposure", () => {
     expect(moved[0].getAttribute("aria-selected")).toBe("false");
   });
 
+  it("finds the Members page when searching for viewer", () => {
+    render(<Harness />);
+    type("viewer");
+
+    const result = screen.getByRole("option", { name: /Members/ });
+    expect(result.textContent).toContain("Members");
+  });
+
   it("drops the active descendant when nothing matches", () => {
     render(<Harness />);
     type("qqzzxwv");
