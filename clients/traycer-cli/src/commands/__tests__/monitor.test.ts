@@ -335,6 +335,22 @@ function expectNoAckCall(): void {
   ).toBe(false);
 }
 
+// Captured before any case runs: every runMonitor replaces console.log/info/
+// debug, and afterEach puts these back.
+const originalConsole = {
+  log: console.log,
+  info: console.info,
+  debug: console.debug,
+};
+
+// A stream write stand-in that still completes the write callback, so
+// std-write's shared tail settles instead of staying pending.
+function completeWrite(...args: unknown[]): boolean {
+  const callback = args.find((arg) => typeof arg === "function");
+  if (typeof callback === "function") callback();
+  return true;
+}
+
 // The person this case signs in as, one no earlier case used.
 let person: CasePerson = nextCasePerson();
 
@@ -426,6 +442,11 @@ afterEach(async () => {
   console.info(
     `[timing] monitor cleanup-at=${performance.now().toFixed(1)} elapsed=${(performance.now() - cleanupStartedAt).toFixed(1)}ms pending-at-entry=${pendingAtCleanup} token-lock-at-entry=${lockPresentAtCleanup}`,
   );
+  // Every runMonitor replaces these (keepConsoleOffStdout); the active
+  // monitors have settled, so nothing is still writing through them.
+  console.log = originalConsole.log;
+  console.info = originalConsole.info;
+  console.debug = originalConsole.debug;
   vi.clearAllTimers();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -466,18 +487,13 @@ describe("runMonitor recovery", () => {
   }, 15_000);
 
   it("keeps the shared stream client's console diagnostics off stdout", async () => {
-    const originalConsole = {
-      log: console.log,
-      info: console.info,
-      debug: console.debug,
-    };
     const stdoutSpy = vi
       .spyOn(process.stdout, "write")
-      .mockImplementation(() => true);
+      .mockImplementation(completeWrite);
     const stderrSpy = vi
       .spyOn(process.stderr, "write")
-      .mockImplementation(() => true);
-    const result = runMonitor({ agentId: "a1", epicId: "e1" }).catch((e) => e);
+      .mockImplementation(completeWrite);
+    const result = runMonitor({ agentId: "a1", epicId: "e1" });
     try {
       await waitForSessions(1);
 
@@ -490,13 +506,13 @@ describe("runMonitor recovery", () => {
       expect(stdout.join("")).not.toContain("late ping");
       expect(stderr.join("")).toContain("late ping");
     } finally {
-      console.log = originalConsole.log;
-      console.info = originalConsole.info;
-      console.debug = originalConsole.debug;
+      for (const session of sessions) {
+        session.statusChange?.("closed", incompatibleFatal(), null);
+      }
+      await result.catch(() => undefined);
       stdoutSpy.mockRestore();
       stderrSpy.mockRestore();
     }
-    void result;
   });
 
   it("refuses an agent session without a capability before auth or stream creation", async () => {
