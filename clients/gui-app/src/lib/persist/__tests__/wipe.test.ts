@@ -1518,6 +1518,29 @@ async function openWindow(
   return { service, gui, bridge };
 }
 
+/**
+ * A refused preference clear keeps the main process's sentence as `cause`.
+ * The rejection's own message stays empty, so a toast has nothing to describe.
+ */
+async function expectPreferenceClearHidesItsReason(
+  pending: Promise<unknown>,
+  reason: string,
+): Promise<void> {
+  const error = await pending.then(
+    () => null,
+    (caught: unknown) => caught,
+  );
+  if (!(error instanceof Error)) {
+    throw new Error("preference clear did not reject");
+  }
+  expect(error.message).toBe("");
+  const cause = error.cause;
+  if (!(cause instanceof Error)) {
+    throw new Error("preference clear hid no cause");
+  }
+  expect(cause.message).toContain(reason);
+}
+
 describe("clearAllPersistedStores — preference files", () => {
   let directory = "";
 
@@ -1707,9 +1730,10 @@ describe("clearAllPersistedStores — preference files", () => {
     gui.preferenceStorage.setItem(SETTINGS_KEY, stored);
     await service.flush();
 
-    await expect(
+    await expectPreferenceClearHidesItsReason(
       gui.clearAllPersistedStores({ hostClear: null }),
-    ).rejects.toThrow("desktop state could not finish the clear yet");
+      "desktop state could not finish the clear yet",
+    );
 
     // Accepted in memory at the broadcast, while the file delete is still owed.
     expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
@@ -1742,9 +1766,10 @@ describe("clearAllPersistedStores — preference files", () => {
     gui.preferenceStorage.setItem(SETTINGS_KEY, stored);
     await service.flush();
 
-    await expect(
+    await expectPreferenceClearHidesItsReason(
       gui.clearAllPersistedStores({ hostClear: null }),
-    ).rejects.toThrow("desktop state cannot save retired keys; not cleared");
+      "desktop state cannot save retired keys; not cleared",
+    );
 
     expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
     expect(await routedFileNames(directory)).toContain(
@@ -1768,9 +1793,10 @@ describe("clearAllPersistedStores — preference files", () => {
     gui.preferenceStorage.setItem(SETTINGS_KEY, stored);
     await service.flush();
 
-    await expect(
+    await expectPreferenceClearHidesItsReason(
       gui.clearAllPersistedStores({ hostClear: null }),
-    ).rejects.toThrow("desktop state cannot list its folder; not cleared");
+      "desktop state cannot list its folder; not cleared",
+    );
 
     expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
     expect(await routedFileNames(directory)).toContain(
@@ -1797,9 +1823,10 @@ describe("clearAllPersistedStores — preference files", () => {
     // Load listed the folder. This failure is `clear`'s listing.
     fs.refuseListings();
 
-    await expect(
+    await expectPreferenceClearHidesItsReason(
       gui.clearAllPersistedStores({ hostClear: null }),
-    ).rejects.toThrow("desktop state cannot list its folder; not cleared");
+      "desktop state cannot list its folder; not cleared",
+    );
 
     expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
     expect(await routedFileNames(directory)).toContain(

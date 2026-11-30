@@ -74,6 +74,16 @@ function enoent(path: string): Error {
   return error;
 }
 
+function enospc(path: string): Error {
+  return Object.assign(new Error(`ENOSPC: ${path}`), { code: "ENOSPC" });
+}
+
+/** A temp file of the import ledger, which is the only write `import.json` gets. */
+function isImportTemp(path: string): boolean {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return name.startsWith("import.") && name.endsWith(".tmp");
+}
+
 class MemoryFs implements DesktopStateFs {
   private readonly files = new Map<string, string>();
   private readonly dirs = new Set<string>([DIRECTORY]);
@@ -110,6 +120,7 @@ class MemoryFs implements DesktopStateFs {
   }
 
   async writeFile(path: string, data: string): Promise<void> {
+    if (this.failImportWrites && isImportTemp(path)) throw enospc(path);
     const gate = this.writeGate;
     if (gate !== null) {
       this.writeGate = null;
@@ -144,8 +155,13 @@ class MemoryFs implements DesktopStateFs {
   }
 
   settingsImportCount(): number {
+    return this.renameCount("settings");
+  }
+
+  /** Renames onto `<stem>.json`, counting an import and every later rewrite. */
+  renameCount(stem: string): number {
     return this.renameTargets.filter((target) =>
-      target.endsWith("/settings.json"),
+      target.endsWith(`/${stem}.json`),
     ).length;
   }
 
@@ -202,6 +218,8 @@ class MemoryFs implements DesktopStateFs {
   unreadableFile: string | null = null;
   /** Every folder listing fails with EIO. */
   listingFails = false;
+  /** Writes of the import ledger's temp file fail with ENOSPC. */
+  failImportWrites = false;
 }
 
 interface ScheduledTimer {
@@ -233,9 +251,17 @@ class FakeClock implements DesktopStateClock {
 
   /** Resolves when a timer of exactly `delayMs` is scheduled. */
   whenScheduled(delayMs: number): Promise<void> {
+    return this.whenScheduledCount(delayMs, 1);
+  }
+
+  /** Resolves when a timer of exactly `delayMs` has been scheduled `count` times. */
+  whenScheduledCount(delayMs: number, count: number): Promise<void> {
+    let seen = 0;
     return new Promise((resolve) => {
       const waiter = (delay: number): void => {
         if (delay !== delayMs) return;
+        seen += 1;
+        if (seen < count) return;
         this.scheduleWaiters.delete(waiter);
         resolve();
       };
@@ -839,6 +865,98 @@ async function rehydratedTheme(): Promise<string> {
   return settings.useSettingsStore.getState().theme;
 }
 
+const USER_COMPLETED_AT = 1_711_111_111_111;
+const ONBOARDING_KEY = deviceKey("onboarding");
+
+function recordEnvelope(body: unknown, imported: boolean): string {
+  const envelope = imported
+    ? { formatVersion: 1, imported: true, body }
+    : { formatVersion: 1, body };
+  return `${JSON.stringify(envelope, null, 2)}\n`;
+}
+
+function settingsRecord(theme: string): {
+  readonly version: number;
+  readonly state: { readonly theme: string };
+} {
+  return { version: 1, state: { theme } };
+}
+
+async function plant(fs: MemoryFs, name: string, text: string): Promise<void> {
+  await fs.writeFile(`${DIRECTORY}/${name}`, text);
+}
+
+async function fileText(fs: MemoryFs, name: string): Promise<string> {
+  return fs.readFile(`${DIRECTORY}/${name}`);
+}
+
+async function fileImported(fs: MemoryFs, stem: string): Promise<boolean> {
+  const raw = await fs.readFile(`${DIRECTORY}/${stem}.json`);
+  const parsed: unknown = JSON.parse(raw);
+  if (!isRecord(parsed)) throw new Error(`${stem} envelope is not an object`);
+  return parsed.imported === true;
+}
+
+async function ledgerKeys(fs: MemoryFs): Promise<readonly string[]> {
+  if (!fs.hasFile("import.json")) return [];
+  const body = await fileBody(fs, "import");
+  if (!Array.isArray(body)) throw new Error("import.json body is not a list");
+  const keys: string[] = [];
+  for (const entry of body) {
+    if (typeof entry !== "string") {
+      throw new Error("import.json body is not a list of keys");
+    }
+    keys.push(entry);
+  }
+  return keys;
+}
+
+function completedAtOf(body: unknown): number | null {
+  if (!isRecord(body) || !isRecord(body.state)) return null;
+  const completedAt = body.state.completedAt;
+  return typeof completedAt === "number" ? completedAt : null;
+}
+
+async function writeOnboardingDefault(
+  service: DesktopStateService,
+): Promise<void> {
+  const store = await import("@/stores/onboarding/onboarding-store");
+  store.useOnboardingStore.getState().restart();
+  await service.flush();
+}
+
+async function readOnboardingCompletedAt(): Promise<number | null> {
+  const store = await import("@/stores/onboarding/onboarding-store");
+  await store.useOnboardingStore.persist.rehydrate();
+  return store.useOnboardingStore.getState().completedAt;
+}
+
+async function finishedOnboardingRecord(): Promise<string> {
+  const store = await import("@/stores/onboarding/onboarding-store");
+  return JSON.stringify({
+    state: { completedAt: USER_COMPLETED_AT },
+    version: store.ONBOARDING_PERSIST_VERSION,
+  });
+}
+
+/**
+ * Open while the ledger write cannot finish. The open waits out its deadline
+ * once the import's records are on disk; a fresh clock is required because
+ * that wait also arms the ledger's retry.
+ */
+async function openWithUncommittedLedger(
+  fs: MemoryFs,
+  clock: FakeClock,
+): Promise<DesktopStateService> {
+  const service = createService(fs, clock);
+  const deadline = clock.whenScheduledCount(OPEN_IMPORT_WAIT_MS, 2);
+  const opening = openWindow(service, new SaveGate());
+  await deadline;
+  clock.advance(OPEN_IMPORT_WAIT_MS);
+  await opening;
+  return service;
+}
+
 describe("desktop preference import", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -1014,6 +1132,59 @@ describe("desktop preference import", () => {
     vi.resetModules();
     await openWindow(createService(fs, clock), new SaveGate());
     expect(await rehydratedTheme()).toBe("light");
+  });
+
+  it("serves an unmarked file when a complete open hits its deadline, and keeps that window's edit", async () => {
+    const fs = new MemoryFs();
+    const writing = createService(fs, new FakeClock());
+    await openWindow(writing, new SaveGate());
+    const settings = await import("@/stores/settings/settings-store");
+    await settings.useSettingsStore.persist.rehydrate();
+    settings.useSettingsStore.getState().setTheme("dark");
+    await writing.flush();
+    expect(await fileImported(fs, "settings")).toBe(false);
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
+
+    vi.resetModules();
+    const clock = new FakeClock();
+    const service = createService(fs, clock);
+    await service.load();
+    const held = fs.holdNextWrite();
+    const removal = service.removeItem({
+      requestId: "preceding-turn",
+      id: { key: LAYOUT_KEY, accountId: null },
+    });
+    await held.started;
+    const deadline = clock.whenScheduled(OPEN_IMPORT_WAIT_MS);
+    const opening = openWindow(service, new SaveGate());
+    await deadline;
+    clock.advance(OPEN_IMPORT_WAIT_MS);
+    await opening;
+    expect(await servesLocal(HISTORY_KEY)).toBe(true);
+    expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+    const opened = await import("@/stores/settings/settings-store");
+    await opened.useSettingsStore.persist.rehydrate();
+    expect(opened.useSettingsStore.getState().theme).toBe("dark");
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(await fileImported(fs, "settings")).toBe(false);
+
+    opened.useSettingsStore.getState().setTheme("light");
+    const drained = service.flush();
+    held.release();
+    await removal;
+    await drained;
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("light");
+    expect(await fileImported(fs, "settings")).toBe(false);
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
+    const writes = fs.renameCount("settings");
+
+    vi.resetModules();
+    await openWindow(createService(fs, new FakeClock()), new SaveGate());
+    expect(await rehydratedTheme()).toBe("light");
+    expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("light");
+    expect(fs.renameCount("settings")).toBe(writes);
   });
 
   it("a clear in a failed-scan launch drops the edit made before the notice", async () => {
@@ -1405,5 +1576,497 @@ describe("desktop preference import", () => {
     expect([...DESKTOP_STATE_ROUTES.map((route) => route.key)].sort()).toEqual(
       [...DEVICE_PREFERENCE_KEYS].sort(),
     );
+  });
+
+  it("an empty scan's onboarding default stays unmarked, and the next launch imports the user's value over it", async () => {
+    const fs = new MemoryFs();
+    const first = createService(fs, new FakeClock());
+    await openWindow(first, new SaveGate());
+    await writeOnboardingDefault(first);
+
+    expect(fs.hasFile("onboarding.json")).toBe(true);
+    expect(await fileImported(fs, "onboarding")).toBe(false);
+    expect(completedAtOf(await fileBody(fs, "onboarding"))).toBeNull();
+    expect(await ledgerKeys(fs)).not.toContain(ONBOARDING_KEY);
+
+    window.localStorage.setItem(
+      ONBOARDING_KEY,
+      await finishedOnboardingRecord(),
+    );
+    vi.resetModules();
+    await openWindow(createService(fs, new FakeClock()), new SaveGate());
+    expect(await readOnboardingCompletedAt()).toBe(USER_COMPLETED_AT);
+    expect(await fileImported(fs, "onboarding")).toBe(true);
+    expect(completedAtOf(await fileBody(fs, "onboarding"))).toBe(
+      USER_COMPLETED_AT,
+    );
+    expect(await ledgerKeys(fs)).toContain(ONBOARDING_KEY);
+  });
+
+  it("keeps edits of a marked record when the ledger write was lost and the next launch cannot read it", async () => {
+    await seedInstall();
+    vi.resetModules();
+    const fs = new MemoryFs();
+    fs.failImportWrites = true;
+    await openWithUncommittedLedger(fs, new FakeClock());
+    expect(fs.hasFile("import.json")).toBe(false);
+    expect(await fileImported(fs, "settings")).toBe(true);
+    expect(await fileImported(fs, "theme-library")).toBe(true);
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toContain("dark");
+    expect(window.localStorage.getItem(THEME_KEY)).toContain(THEME_ID);
+
+    fs.failImportWrites = false;
+    fs.unreadableFile = "import.json";
+    vi.resetModules();
+    const degraded = createService(fs, new FakeClock());
+    await openWindow(degraded, new SaveGate());
+    expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+    expect(await servesLocal(THEME_KEY)).toBe(false);
+
+    const settings = await import("@/stores/settings/settings-store");
+    await settings.useSettingsStore.persist.rehydrate();
+    settings.useSettingsStore.getState().setTheme("light");
+    await degraded.flush();
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("light");
+    expect(await fileImported(fs, "settings")).toBe(true);
+
+    const themes = await import("@/stores/settings/theme-library-store");
+    const saved = await themes.useThemeLibraryStore
+      .getState()
+      .setAppearancePreference({ contrast: 80 });
+    expect(saved).toBe(true);
+    expect(contrastOf(await fileBody(fs, "theme-library"))).toBe(80);
+    expect(await fileImported(fs, "theme-library")).toBe(true);
+
+    fs.unreadableFile = null;
+    const settingsRenames = fs.renameCount("settings");
+    const themeRenames = fs.renameCount("theme-library");
+    vi.resetModules();
+    await openWindow(createService(fs, new FakeClock()), new SaveGate());
+    expect(await rehydratedTheme()).toBe("light");
+    const reopened = await import("@/stores/settings/theme-library-store");
+    expect(reopened.useThemeLibraryStore.getState().contrast).toBe(80);
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("light");
+    expect(contrastOf(await fileBody(fs, "theme-library"))).toBe(80);
+    expect(fs.renameCount("settings")).toBe(settingsRenames);
+    expect(fs.renameCount("theme-library")).toBe(themeRenames);
+  });
+
+  it("serves an imported record when the ledger write fails, and a later launch retires it", async () => {
+    window.localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify(settingsRecord("dark")),
+    );
+    const fs = new MemoryFs();
+    fs.failImportWrites = true;
+    await openWithUncommittedLedger(fs, new FakeClock());
+    expect(await fileImported(fs, "settings")).toBe(true);
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(fs.hasFile("import.json")).toBe(false);
+    expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+    expect(await rehydratedTheme()).toBe("dark");
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toContain("dark");
+
+    fs.failImportWrites = false;
+    vi.resetModules();
+    await openWindow(createService(fs, new FakeClock()), new SaveGate());
+    expect(await rehydratedTheme()).toBe("dark");
+    expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+    expect(await fileImported(fs, "settings")).toBe(true);
+    expect(await ledgerKeys(fs)).toContain(SETTINGS_KEY);
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
+  });
+
+  it("keeps an unmarked file for a key Local Storage never had", async () => {
+    const fs = new MemoryFs();
+    const first = createService(fs, new FakeClock());
+    await openWindow(first, new SaveGate());
+    const settings = await import("@/stores/settings/settings-store");
+    await settings.useSettingsStore.persist.rehydrate();
+    settings.useSettingsStore.getState().setTheme("dark");
+    await first.flush();
+
+    expect(await fileImported(fs, "settings")).toBe(false);
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(await ledgerKeys(fs)).not.toContain(SETTINGS_KEY);
+    const writes = fs.renameCount("settings");
+
+    window.localStorage.clear();
+    vi.resetModules();
+    await openWindow(createService(fs, new FakeClock()), new SaveGate());
+    expect(await rehydratedTheme()).toBe("dark");
+    expect(await fileImported(fs, "settings")).toBe(false);
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(await ledgerKeys(fs)).not.toContain(SETTINGS_KEY);
+    expect(fs.renameCount("settings")).toBe(writes);
+  });
+
+  it("keeps onboarding files across an empty scan on a fresh install and after Local Storage is wiped", async () => {
+    const fresh = new MemoryFs();
+    const first = createService(fresh, new FakeClock());
+    await openWindow(first, new SaveGate());
+    await writeOnboardingDefault(first);
+    expect(await fileImported(fresh, "onboarding")).toBe(false);
+    expect(completedAtOf(await fileBody(fresh, "onboarding"))).toBeNull();
+
+    window.localStorage.clear();
+    vi.resetModules();
+    await openWindow(createService(fresh, new FakeClock()), new SaveGate());
+    expect(await readOnboardingCompletedAt()).toBeNull();
+    expect(await fileImported(fresh, "onboarding")).toBe(false);
+    expect(completedAtOf(await fileBody(fresh, "onboarding"))).toBeNull();
+    expect(await ledgerKeys(fresh)).not.toContain(ONBOARDING_KEY);
+
+    const wiped = new MemoryFs();
+    window.localStorage.setItem(
+      ONBOARDING_KEY,
+      await finishedOnboardingRecord(),
+    );
+    vi.resetModules();
+    await openWindow(createService(wiped, new FakeClock()), new SaveGate());
+    expect(await readOnboardingCompletedAt()).toBe(USER_COMPLETED_AT);
+    expect(await fileImported(wiped, "onboarding")).toBe(true);
+
+    window.localStorage.clear();
+    vi.resetModules();
+    const afterWipe = createService(wiped, new FakeClock());
+    await openWindow(afterWipe, new SaveGate());
+    expect(await readOnboardingCompletedAt()).toBe(USER_COMPLETED_AT);
+    await writeOnboardingDefault(afterWipe);
+    expect(await readOnboardingCompletedAt()).toBe(USER_COMPLETED_AT);
+    expect(await fileImported(wiped, "onboarding")).toBe(true);
+    expect(completedAtOf(await fileBody(wiped, "onboarding"))).toBe(
+      USER_COMPLETED_AT,
+    );
+    expect(await ledgerKeys(wiped)).toContain(ONBOARDING_KEY);
+  });
+
+  it("imports nothing over a clear's tombstone while the ledger is unreadable, then serves defaults", async () => {
+    const kept = JSON.stringify(settingsRecord("dark"));
+    window.localStorage.setItem(SETTINGS_KEY, kept);
+    const fs = new MemoryFs();
+    const service = createService(fs, new FakeClock());
+    await service.open({
+      requestId: "import-before-clear",
+      importReport: {
+        kind: "complete",
+        values: { [SETTINGS_KEY]: kept },
+      },
+    });
+    await service.clear({ requestId: "clear-before-sweep" });
+    expect(fs.hasFile("settings.json")).toBe(false);
+    expect(await ledgerKeys(fs)).toContain(SETTINGS_KEY);
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(kept);
+    const writesAfterClear = fs.renameCount("settings");
+
+    fs.unreadableFile = "import.json";
+    vi.resetModules();
+    await openWindow(createService(fs, new FakeClock()), new SaveGate());
+    expect(await servesLocal(SETTINGS_KEY)).toBe(true);
+    expect(await rehydratedTheme()).toBe("dark");
+    expect(fs.hasFile("settings.json")).toBe(false);
+    expect(fs.renameCount("settings")).toBe(writesAfterClear);
+
+    fs.unreadableFile = null;
+    vi.resetModules();
+    await openWindow(createService(fs, new FakeClock()), new SaveGate());
+    expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+    expect(await rehydratedTheme()).toBe("system");
+    expect(fs.hasFile("settings.json")).toBe(false);
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
+  });
+
+  it("imports over an unmarked file that was set aside, and keeps a ledger key retired when a marked file is set aside", async () => {
+    const unmarked = new MemoryFs();
+    const unmarkedClock = new FakeClock();
+    await plant(unmarked, "settings.json", "<<not json>>");
+    window.localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify(settingsRecord("light")),
+    );
+    vi.resetModules();
+    await openWindow(createService(unmarked, unmarkedClock), new SaveGate());
+    const unmarkedAside = `settings.unreadable-${unmarkedClock.now()}.json`;
+    expect(await fileText(unmarked, unmarkedAside)).toBe("<<not json>>");
+    expect(unmarked.hasFile("settings.json")).toBe(true);
+    expect(await fileImported(unmarked, "settings")).toBe(true);
+    expect(settingsTheme(await fileBody(unmarked, "settings"))).toBe("light");
+    expect(await rehydratedTheme()).toBe("light");
+    expect(await ledgerKeys(unmarked)).toContain(SETTINGS_KEY);
+
+    const marked = new MemoryFs();
+    const markedClock = new FakeClock();
+    await plant(marked, "settings.json", recordEnvelope(null, true));
+    await plant(marked, "import.json", recordEnvelope([SETTINGS_KEY], false));
+    window.localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify(settingsRecord("light")),
+    );
+    vi.resetModules();
+    await openWindow(createService(marked, markedClock), new SaveGate());
+    const markedAside = `settings.unreadable-${markedClock.now()}.json`;
+    expect(await fileText(marked, markedAside)).toContain('"imported": true');
+    expect(marked.hasFile("settings.json")).toBe(false);
+    expect(await ledgerKeys(marked)).toContain(SETTINGS_KEY);
+    expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+    expect(await rehydratedTheme()).toBe("system");
+  });
+
+  it("imports a present key while the ledger is already failing, and a later launch retires both", async () => {
+    const layoutKey = deviceKey("layout");
+    const markedLayout = { version: 1, state: { kept: "marked-file" } };
+    const userSettings = JSON.stringify(settingsRecord("dark"));
+    const fs = new MemoryFs();
+    await plant(fs, "layout.json", recordEnvelope(markedLayout, true));
+    window.localStorage.setItem(SETTINGS_KEY, userSettings);
+    fs.failImportWrites = true;
+
+    const clock = new FakeClock();
+    const failing = createService(fs, clock);
+    const deadline = clock.whenScheduledCount(OPEN_IMPORT_WAIT_MS, 2);
+    const opening = failing.open({
+      requestId: "ledger-already-failing",
+      importReport: {
+        kind: "complete",
+        values: { [SETTINGS_KEY]: userSettings },
+      },
+    });
+    await deadline;
+    clock.advance(OPEN_IMPORT_WAIT_MS);
+    const first = await opening;
+
+    expect(fs.hasFile("import.json")).toBe(false);
+    expect(await fileImported(fs, "layout")).toBe(true);
+    expect(await fileImported(fs, "settings")).toBe(true);
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(first.records[layoutKey]?.value).toEqual(markedLayout);
+    expect(first.records[SETTINGS_KEY]?.value).toEqual(settingsRecord("dark"));
+    expect(first.localStorageKeys).not.toContain(SETTINGS_KEY);
+    expect(first.retiredKeys).toEqual([]);
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(userSettings);
+
+    const settingsRenames = fs.renameCount("settings");
+    const layoutRenames = fs.renameCount("layout");
+    fs.failImportWrites = false;
+    window.localStorage.clear();
+    vi.resetModules();
+    const recovered = createService(fs, new FakeClock());
+    const second = await recovered.open({
+      requestId: "ledger-writable",
+      importReport: { kind: "complete", values: {} },
+    });
+    expect(second.retiredKeys).toEqual([layoutKey, SETTINGS_KEY]);
+    expect(second.records[SETTINGS_KEY]?.value).toEqual(settingsRecord("dark"));
+    expect(second.records[layoutKey]?.value).toEqual(markedLayout);
+    expect(second.localStorageKeys).not.toContain(SETTINGS_KEY);
+    expect(second.localStorageKeys).not.toContain(layoutKey);
+    expect(await ledgerKeys(fs)).toEqual([layoutKey, SETTINGS_KEY].toSorted());
+
+    await openWindow(recovered, new SaveGate());
+    expect(await rehydratedTheme()).toBe("dark");
+    expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(await fileImported(fs, "settings")).toBe(true);
+    expect(await fileImported(fs, "layout")).toBe(true);
+    expect(fs.renameCount("settings")).toBe(settingsRenames);
+    expect(fs.renameCount("layout")).toBe(layoutRenames);
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
+  });
+
+  it("keeps a deadline-served unmarked file when every key is main's and Local Storage holds another value", async () => {
+    const fs = new MemoryFs();
+    const tombstones = DESKTOP_STATE_ROUTES.map((route) => route.key).filter(
+      (key) => key !== SETTINGS_KEY,
+    );
+    await plant(fs, "import.json", recordEnvelope(tombstones, false));
+    await plant(
+      fs,
+      "settings.json",
+      recordEnvelope(settingsRecord("dark"), false),
+    );
+    const light = JSON.stringify(settingsRecord("light"));
+    window.localStorage.setItem(SETTINGS_KEY, light);
+
+    const clock = new FakeClock();
+    const service = createService(fs, clock);
+    await service.load();
+    const held = fs.holdNextWrite();
+    const saving = service.saveConfirmed({
+      requestId: "preceding-turn",
+      id: { key: LAYOUT_KEY, accountId: null },
+      value: { version: 1, state: { pins: [] } },
+      baseRevision: 0,
+    });
+    await held.started;
+    const deadline = clock.whenScheduled(OPEN_IMPORT_WAIT_MS);
+    const opening = openWindow(service, new SaveGate());
+    await deadline;
+    clock.advance(OPEN_IMPORT_WAIT_MS);
+    await opening;
+
+    for (const key of DEVICE_PREFERENCE_KEYS) {
+      expect(await servesLocal(key)).toBe(false);
+    }
+    const opened = await import("@/stores/settings/settings-store");
+    await opened.useSettingsStore.persist.rehydrate();
+    expect(opened.useSettingsStore.getState().theme).toBe("dark");
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(await fileImported(fs, "settings")).toBe(false);
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(light);
+
+    const drained = service.flush();
+    held.release();
+    await saving;
+    await drained;
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(await fileImported(fs, "settings")).toBe(false);
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(light);
+
+    vi.resetModules();
+    await openWindow(service, new SaveGate());
+    expect(await rehydratedTheme()).toBe("dark");
+    expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(await fileImported(fs, "settings")).toBe(false);
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(light);
+
+    // A later launch's first complete scan still imports a present value over
+    // an unmarked file. The light this deadline refused is removed first, so
+    // the fresh service is serving the file the deadline kept.
+    window.localStorage.removeItem(SETTINGS_KEY);
+    vi.resetModules();
+    await openWindow(createService(fs, new FakeClock()), new SaveGate());
+    expect(await rehydratedTheme()).toBe("dark");
+    expect(await servesLocal(SETTINGS_KEY)).toBe(false);
+    expect(settingsTheme(await fileBody(fs, "settings"))).toBe("dark");
+    expect(await fileImported(fs, "settings")).toBe(false);
+  });
+
+  it("newer ledger: removeItem unlinks a marked settings file at once, and a fresh service imports nothing", async () => {
+    const fs = new MemoryFs();
+    await plant(
+      fs,
+      "settings.json",
+      recordEnvelope(settingsRecord("dark"), true),
+    );
+    await plant(
+      fs,
+      "import.json",
+      `${JSON.stringify({ formatVersion: 2, body: [] }, null, 2)}\n`,
+    );
+    const service = createService(fs, new FakeClock());
+    await service.load();
+    await expect(
+      service.removeItem({
+        requestId: "remove-newer-settings",
+        id: { key: SETTINGS_KEY, accountId: null },
+      }),
+    ).rejects.toThrow(/cannot save retired keys/);
+    expect(fs.hasFile("settings.json")).toBe(false);
+    const served = await service.open({
+      requestId: "served-newer-settings",
+      importReport: { kind: "failed" },
+    });
+    expect(served.records[SETTINGS_KEY]).toMatchObject({ value: null });
+    expect(served.localStorageKeys).not.toContain(SETTINGS_KEY);
+
+    const light = JSON.stringify(settingsRecord("light"));
+    window.localStorage.setItem(SETTINGS_KEY, light);
+    vi.resetModules();
+    const fresh = createService(fs, new FakeClock());
+    const snapshot = await fresh.open({
+      requestId: "fresh-newer-ledger",
+      importReport: {
+        kind: "complete",
+        values: { [SETTINGS_KEY]: light },
+      },
+    });
+    expect(fs.hasFile("settings.json")).toBe(false);
+    expect(await fileText(fs, "import.json")).toContain('"formatVersion": 2');
+    expect(snapshot.records[SETTINGS_KEY]).toBeUndefined();
+    expect(snapshot.localStorageKeys).toContain(SETTINGS_KEY);
+    expect(JSON.stringify(snapshot.records)).not.toContain("light");
+    expect(JSON.stringify(snapshot.records)).not.toContain("dark");
+
+    await openWindow(fresh, new SaveGate());
+    expect(fs.hasFile("settings.json")).toBe(false);
+    expect(await servesLocal(SETTINGS_KEY)).toBe(true);
+    expect(await rehydratedTheme()).toBe("light");
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(light);
+  });
+
+  it("keeps a Local Storage edit when a second window opens after the ledger recovers", async () => {
+    const fs = new MemoryFs();
+    const clock = new FakeClock();
+    await plant(
+      fs,
+      "layout.json",
+      recordEnvelope({ version: 1, state: { kept: "marked-layout" } }, true),
+    );
+    await plant(fs, "import.json", recordEnvelope([SETTINGS_KEY], false));
+    fs.unreadableFile = "import.json";
+    window.localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify(settingsRecord("dark")),
+    );
+    const service = createService(fs, clock);
+    await openWindow(service, new SaveGate());
+    const preferencesA = await import("@/lib/persist/preference-storage");
+    const settingsA = await import("@/stores/settings/settings-store");
+    await settingsA.useSettingsStore.persist.rehydrate();
+    expect(
+      preferencesA.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
+    ).toBe(true);
+    expect(settingsA.useSettingsStore.getState().theme).toBe("dark");
+    settingsA.useSettingsStore.getState().setTheme("light");
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toContain("light");
+    expect(
+      preferencesA.preferenceStorage.servesFromLocalStorage(LAYOUT_KEY),
+    ).toBe(false);
+
+    await expect(
+      service.removeItem({
+        requestId: "delete-marked-layout",
+        id: { key: LAYOUT_KEY, accountId: null },
+      }),
+    ).rejects.toThrow(/cannot save retired keys/);
+    expect(await fileImported(fs, "layout")).toBe(true);
+
+    fs.unreadableFile = null;
+    const rewritten = fs.nextRename(`${DIRECTORY}/import.json`);
+    clock.advance(1_000);
+    await rewritten;
+    await service.flush();
+    expect(service.isDrained()).toBe(true);
+    expect(fs.hasFile("layout.json")).toBe(false);
+    expect(await ledgerKeys(fs)).toContain(SETTINGS_KEY);
+    expect(await ledgerKeys(fs)).toContain(LAYOUT_KEY);
+
+    vi.resetModules();
+    await openWindow(service, new SaveGate());
+    const preferencesB = await import("@/lib/persist/preference-storage");
+    const settingsB = await import("@/stores/settings/settings-store");
+    await settingsB.useSettingsStore.persist.rehydrate();
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toContain("light");
+    expect(preferencesA.preferenceStorage.getItem(SETTINGS_KEY)).toContain(
+      "light",
+    );
+    expect(preferencesB.preferenceStorage.getItem(SETTINGS_KEY)).toContain(
+      "light",
+    );
+    expect(
+      preferencesA.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
+    ).toBe(true);
+    expect(
+      preferencesB.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
+    ).toBe(true);
+    expect(settingsA.useSettingsStore.getState().theme).toBe("light");
+    expect(settingsB.useSettingsStore.getState().theme).toBe("light");
+
+    await preferencesB.clearDesktopPreferences();
+    expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
+    expect(preferencesA.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
+    expect(preferencesB.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
+    expect(settingsB.useSettingsStore.getState().theme).toBe("system");
   });
 });

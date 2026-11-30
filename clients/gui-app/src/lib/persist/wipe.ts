@@ -280,7 +280,9 @@ export async function clearAllPersistedStores(args: {
     appLogger.warn("[persist] preference files clear failed", {
       error: describeLogError(error),
     });
-    throw error;
+    // The main process's reason is for the log; the person is told only
+    // that local app state was not cleared.
+    throw new Error("", { cause: error });
   }
 
   // 3. Blanket-prefix sweep across BOTH storages.
