@@ -37,7 +37,7 @@ function insertText(target: HTMLElement, data: string): void {
  * frame without one edits nothing in the page.
  */
 describe("a key the browser reports with no code", () => {
-  it("sends Backspace, Enter and an arrow under the code that types them", () => {
+  it("sends Backspace, Enter and an arrow under their own names", () => {
     const mounted = mountController(undefined);
     armViaGesture(mounted, 1);
 
@@ -62,13 +62,15 @@ describe("a key the browser reports with no code", () => {
     ]);
   });
 
-  it("releases a shifted letter under its down's code after Shift is let go", () => {
+  it("sends a printable key with no code, so the page reads the glyph typed", () => {
     const mounted = mountController(undefined);
     armViaGesture(mounted, 1);
 
-    fireEvent.keyDown(mounted.imeInput, { key: "T", code: "", shiftKey: true });
-    insertText(mounted.imeInput, "T");
-    fireEvent.keyUp(mounted.imeInput, { key: "t", code: "" });
+    // A soft keyboard's "@" arrives with no Shift; a US position would make
+    // the host send the page "2".
+    fireEvent.keyDown(mounted.imeInput, { key: "@", code: "" });
+    insertText(mounted.imeInput, "@");
+    fireEvent.keyUp(mounted.imeInput, { key: "@", code: "" });
 
     expect(
       keyboardFrames(mounted.sent).map(({ type, code, key }) => ({
@@ -77,25 +79,28 @@ describe("a key the browser reports with no code", () => {
         key,
       })),
     ).toEqual([
-      { type: "rawKeyDown", code: "KeyT", key: "T" },
-      { type: "char", code: "KeyT", key: "T" },
-      { type: "keyUp", code: "KeyT", key: "t" },
+      { type: "rawKeyDown", code: "", key: "@" },
+      { type: "char", code: "", key: "@" },
+      { type: "keyUp", code: "", key: "@" },
     ]);
   });
 
-  it("sends a held letter at its keyup when nothing was typed", () => {
+  it("releases a printable key with no code after Shift changes its glyph", () => {
     const mounted = mountController(undefined);
     armViaGesture(mounted, 1);
 
-    fireEvent.keyDown(mounted.imeInput, { key: "x", code: "" });
-    fireEvent.keyUp(mounted.imeInput, { key: "x", code: "" });
+    // AZERTY: Shift on the key left of "é" types "1"; let go of Shift first
+    // and the same key's keyup reports "&".
+    fireEvent.keyDown(mounted.imeInput, { key: "1", code: "", shiftKey: true });
+    insertText(mounted.imeInput, "1");
+    fireEvent.keyUp(mounted.imeInput, { key: "&", code: "" });
 
     expect(
-      keyboardFrames(mounted.sent).map(({ type, code }) => ({ type, code })),
+      keyboardFrames(mounted.sent).map(({ type, key }) => ({ type, key })),
     ).toEqual([
-      { type: "rawKeyDown", code: "KeyX" },
-      { type: "char", code: "KeyX" },
-      { type: "keyUp", code: "KeyX" },
+      { type: "rawKeyDown", key: "1" },
+      { type: "char", key: "1" },
+      { type: "keyUp", key: "&" },
     ]);
   });
 

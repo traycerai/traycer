@@ -32,79 +32,41 @@ export function screencastHistoryKey(
   };
 }
 
-const US_NAMED_KEY_CODES: readonly (readonly [string, string])[] = [
-  [" ", "Space"],
-  ["Shift", "ShiftLeft"],
-  ["Control", "ControlLeft"],
-  ["Alt", "AltLeft"],
-  ["Meta", "MetaLeft"],
-  ...[
-    "Backspace",
-    "Tab",
-    "Enter",
-    "Escape",
-    "Delete",
-    "Insert",
-    "Home",
-    "End",
-    "PageUp",
-    "PageDown",
-    "ArrowUp",
-    "ArrowDown",
-    "ArrowLeft",
-    "ArrowRight",
-  ].map((key) => [key, key] as const),
-];
-
-const US_SHIFTED_DIGITS = ")!@#$%^&*(";
-
-const US_PUNCTUATION_CODES: readonly (readonly [string, string])[] = [
-  ["Minus", "-_"],
-  ["Equal", "=+"],
-  ["BracketLeft", "[{"],
-  ["BracketRight", "]}"],
-  ["Backslash", "\\|"],
-  ["Semicolon", ";:"],
-  ["Quote", "'\""],
-  ["Comma", ",<"],
-  ["Period", ".>"],
-  ["Slash", "/?"],
-  ["Backquote", "`~"],
-];
-
-function buildUsCodeForKey(): ReadonlyMap<string, string> {
-  const codes = new Map<string, string>(US_NAMED_KEY_CODES);
-  for (let n = 1; n <= 12; n += 1) codes.set(`F${n}`, `F${n}`);
-  for (let i = 0; i < 26; i += 1) {
-    const upper = String.fromCharCode(65 + i);
-    codes.set(upper, `Key${upper}`);
-    codes.set(upper.toLowerCase(), `Key${upper}`);
-  }
-  for (let d = 0; d <= 9; d += 1) {
-    codes.set(String(d), `Digit${d}`);
-    codes.set(US_SHIFTED_DIGITS[d], `Digit${d}`);
-  }
-  for (const [code, glyphs] of US_PUNCTUATION_CODES) {
-    for (const glyph of glyphs) codes.set(glyph, code);
-  }
-  return codes;
-}
-
-const US_CODE_FOR_KEY = buildUsCodeForKey();
+/** Editing keys whose `code` is their `key` on every layout and under any modifier. */
+const NAMED_EDITING_KEYS: ReadonlySet<string> = new Set([
+  "Backspace",
+  "Tab",
+  "Enter",
+  "Escape",
+  "Delete",
+  "Insert",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+]);
 
 /**
  * The `code` a key frame carries. The host derives from it, on a US layout,
  * the key Chromium acts on: its virtual key code, and Enter's text. Android's
  * WebView reports an empty `code` for every key a soft keyboard sends, and
  * Backspace, Enter or an arrow sent without one reaches the page as a key
- * that edits nothing, so such a key takes the US code that types it.
+ * that edits nothing, so a named editing key takes its own name as its code.
+ * A printable key keeps the empty code: its glyph changes with Shift, Caps
+ * Lock and layout, so no code read from it would pair its press or keep the
+ * page's `keydown.key`, and its `char` frame carries the text.
  */
 export function screencastKeyCode(event: {
   readonly code: string;
   readonly key: string;
 }): string {
   if (event.code !== "") return event.code;
-  return US_CODE_FOR_KEY.get(event.key) ?? "";
+  const key = event.key;
+  return NAMED_EDITING_KEYS.has(key) ? key : "";
 }
 
 const POINTER_CLICK_COUNT_WINDOW_MS = 500;
