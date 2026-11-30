@@ -507,6 +507,68 @@ describe("account records", () => {
     expect(valueOf(reopenedRecord, RUN_KEY)).toEqual(own);
   });
 
+  it("imports a legacy account bucket after an unmarked degraded-launch write", async () => {
+    const dir = requireDirectory();
+    const first = start(dir, new FsControl());
+    await first.service.load();
+    const failed = await load(first.service, "launch-one-failed", ACCOUNT_A, {
+      kind: "failed",
+    });
+    expect(valueOf(failed, RUN_KEY)).toBeNull();
+
+    const firstWrite = record("degraded-launch-write");
+    await first.service.setItem({
+      requestId: "launch-one-write",
+      id: { key: RUN_KEY, accountId: ACCOUNT_A },
+      value: firstWrite,
+    });
+    await first.service.flush();
+    const path = accountPath(dir, RUN_FILE, ACCOUNT_A);
+    const firstEnvelope = await readFile(path, "utf8");
+    expect(firstEnvelope).not.toContain('"imported": true');
+    expect(await readBody(path)).toEqual(firstWrite);
+
+    const legacy = record("legacy-account-bucket");
+    const second = start(dir, new FsControl());
+    await second.service.load();
+    const admissionReached = Promise.withResolvers<void>();
+    const importing = second.service.loadAccount({
+      requestId: "launch-two-import",
+      accountId: ACCOUNT_A,
+      importReport: scan({ [RUN_KEY]: JSON.stringify(legacy) }),
+      admit: () => {
+        admissionReached.resolve();
+        return true;
+      },
+      stillAdmitted: () => true,
+    });
+    await admissionReached.promise;
+    await second.service.flush();
+    second.clock.advance(OPEN_IMPORT_WAIT_MS);
+    const imported = await importing;
+    if (imported === null)
+      throw new Error("launch two account load was refused");
+    expect(valueOf(imported, RUN_KEY)).toEqual(legacy);
+    const secondEnvelope = await readFile(path, "utf8");
+    expect(secondEnvelope).toContain('"imported": true');
+    expect(imported.retiredKeys).toContain(RUN_KEY);
+    expect(await readBody(path)).toEqual(legacy);
+
+    const third = start(dir, new FsControl());
+    await third.service.load();
+    const reopened = await load(
+      third.service,
+      "launch-three-reopen",
+      ACCOUNT_A,
+      scan({ [RUN_KEY]: JSON.stringify(legacy) }),
+    );
+    expect(valueOf(reopened, RUN_KEY)).toEqual(legacy);
+    expect(reopened.retiredKeys).toContain(RUN_KEY);
+    const thirdEnvelope = await readFile(path, "utf8");
+    expect(thirdEnvelope).toContain('"imported": true');
+    expect(await readBody(path)).toEqual(legacy);
+  });
+
   it("a failed account scan imports nothing and answers every key unset", async () => {
     const dir = requireDirectory();
     const { service } = start(dir, new FsControl());
