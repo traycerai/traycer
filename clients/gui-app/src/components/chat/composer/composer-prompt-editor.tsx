@@ -40,6 +40,7 @@ import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-acti
 import { usePaneFocusProbe } from "@/components/epic-tabs/pane-visibility-context";
 
 import { buildComposerExtensions } from "./editor/editor-config";
+import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
 import type {
   PastedComposerImage,
   PastedComposerImageOutcome,
@@ -398,6 +399,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     onEditorReady,
     ref,
   } = props;
+  useComposerChipSelection();
   const paneActivationFocusIntent = usePaneActivationFocusIntent();
   // The live half of `isActive` for the focus registry: a render-time flag can
   // be one commit stale when another surface selects a composer to focus.

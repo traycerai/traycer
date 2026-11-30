@@ -310,6 +310,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         epics: {},
         chats: {},
         complete: true,
+        copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
       // The editing panel reads the board's source by hash, as it does live.

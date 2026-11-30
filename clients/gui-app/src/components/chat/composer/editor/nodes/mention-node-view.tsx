@@ -32,7 +32,11 @@ function MentionNodeViewBase(props: NodeViewProps) {
 
   return (
     <NodeViewWrapper as="span" contentEditable={false}>
-      <ComposerMentionDecorator mention={mention} density="regular" />
+      <ComposerMentionDecorator
+        mention={mention}
+        density="regular"
+        clipboardTwin={null}
+      />
     </NodeViewWrapper>
   );
 }

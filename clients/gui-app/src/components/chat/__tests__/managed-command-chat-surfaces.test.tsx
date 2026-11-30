@@ -37,7 +37,10 @@ const streamSupport = vi.hoisted<{ value: string }>(() => ({
   value: "supported",
 }));
 
-vi.mock("@/lib/host/stream-runtime-context", () => ({
+vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/host/stream-runtime-context")
+  >()),
   useWsStreamClient: () => null,
   useStreamMethodSupport: () => streamSupport.value,
   useStreamMethodSchemaVersion: () => null,

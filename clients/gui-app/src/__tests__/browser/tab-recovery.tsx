@@ -124,6 +124,7 @@ function buildMessengerFactory(): MessengerFactory<HostRpcRegistry> {
           epics: {},
           chats: {},
           complete: true,
+          copyDelta: null,
         }),
         "epic.getTaskContexts": () => ({ tasks: {} }),
       },

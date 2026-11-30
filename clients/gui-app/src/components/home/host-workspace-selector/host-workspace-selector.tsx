@@ -1,3 +1,4 @@
+import { useLandingDraftSandboxSurfaceKey } from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   firstTaskImports,
@@ -38,10 +39,7 @@ import type {
 } from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
-import {
-  useComposerSurfaceHostKey,
-  useComposerSurfaceHostPin,
-} from "@/hooks/host/use-composer-surface-host-pin";
+import { useComposerSurfaceHostPin } from "@/hooks/host/use-composer-surface-host-pin";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
@@ -72,7 +70,6 @@ import {
   useLandingDraftStore,
   type LandingDraftWorkspaceSnapshot,
 } from "@/stores/home/landing-draft-store";
-import { landingDraftSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { resolvePrimaryPath } from "@/lib/worktree/resolve-primary-path";
 import { locateReplaceBoundFolder } from "./locate-replace-bound-folder";
 import {
@@ -433,8 +430,7 @@ function HomeSurface(props: HomeSurfaceProps) {
   const pinnedHostId = useComposerSurfaceHostPin().resolvedHostId;
   const landingHostId = namedHostId ?? pinnedHostId;
   // The same staging surface as its composer.
-  const surfaceKey = landingDraftSurfaceKey(
-    useComposerSurfaceHostKey(),
+  const surfaceKey = useLandingDraftSandboxSurfaceKey(
     props.draftId,
     namedHostId,
   );

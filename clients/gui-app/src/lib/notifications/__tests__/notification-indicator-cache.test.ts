@@ -12,7 +12,10 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/host/notifications/contracts";
+import type {
+  HostNotificationsIndicatorStateRequestV11,
+  HostNotificationsIndicatorStateResponse,
+} from "@traycer/protocol/host/notifications/contracts";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import {
   clearNotificationIndicatorCaches,
@@ -30,15 +33,24 @@ function indicatorKey(input: {
   readonly epicIds: ReadonlyArray<string>;
   readonly chatIds: ReadonlyArray<string>;
 }) {
+  return indicatorKeyForRequest(input.hostId, input.userId, {
+    epicIds: [...input.epicIds],
+    chatIds: [...input.chatIds],
+  });
+}
+
+/** The key the indicator hook files a read under: the request, whole. */
+function indicatorKeyForRequest(
+  hostId: string,
+  userId: string,
+  request: HostNotificationsIndicatorStateRequestV11,
+) {
   return [
     ...queryKeys.hostMethod<
       HostRpcRegistry,
       "host.notifications.indicatorState"
-    >(input.hostId, "host.notifications.indicatorState", {
-      epicIds: [...input.epicIds],
-      chatIds: [...input.chatIds],
-    }),
-    notificationsQueryKeys.indicatorIdentity(input.userId),
+    >(hostId, "host.notifications.indicatorState", request),
+    notificationsQueryKeys.indicatorIdentity(userId),
   ] as const;
 }
 
@@ -321,12 +333,20 @@ describe("notification indicator cache invalidation", () => {
     const requests: Array<Deferred<HostNotificationsIndicatorStateResponse>> =
       [];
     const client = createIndicatorClient(queryClient, requests);
-    const key = indicatorKey({
-      hostId: mockLocalHostEntry.hostId,
-      userId: "alice",
+    // Scoped as a mixed-mode read is: the in-flight read is released by the
+    // request it carries, whole, so a rebuild that keeps only the ids names
+    // a different read and the refetch joins the stale one.
+    const request: HostNotificationsIndicatorStateRequestV11 = {
       epicIds: ["epic-a"],
       chatIds: ["chat-a"],
-    });
+      home: "local",
+      chatEpicIds: { "chat-a": "epic-a" },
+    };
+    const key = indicatorKeyForRequest(
+      mockLocalHostEntry.hostId,
+      "alice",
+      request,
+    );
     const wrapper = (props: { readonly children: ReactNode }): ReactNode =>
       createElement(
         QueryClientProvider,
@@ -340,10 +360,7 @@ describe("notification indicator cache invalidation", () => {
           queryOptions({
             queryKey: key,
             queryFn: () =>
-              client.request("host.notifications.indicatorState", {
-                epicIds: ["epic-a"],
-                chatIds: ["chat-a"],
-              }),
+              client.request("host.notifications.indicatorState", request),
           }),
         ),
       { wrapper },

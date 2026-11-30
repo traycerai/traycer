@@ -56,6 +56,7 @@ import {
   todoBlockSchema,
   toolCallBlockSchema,
   toolCallBlockSchemaPreFeedbackOrigin,
+  toolCallBlockSchemaPreSandboxSetupProposal,
   toolCallBlockSchemaPreArtifact,
   toolCallBlockSchemaPreBotSendReceipt,
   toolCallBlockSchemaPreFeedbackDraft,
@@ -242,23 +243,36 @@ export const openContentBlockSchemaPreFeedbackOrigin = lazySchema(() =>
  * Every other member is the live schema; a NEW member has to be added here,
  * which `open-harness-wire.test.ts` enforces by comparing member sets.
  */
+const openBlockOptionsBeforeToolCall = [
+  openTextBlockSchema,
+  reasoningBlockSchema,
+] as const;
+const openBlockOptionsAfterToolCall = [
+  fileChangeBlockSchema,
+  commandBlockSchema,
+  subAgentBlockSchema,
+  approvalBlockSchema,
+  todoBlockSchema,
+  openPlanBlockSchema,
+  errorBlockSchema,
+  compactionBlockSchema,
+  autonomousResumeBlockSchema,
+  openSteerBlockSchema,
+  interviewBlockSchema,
+  artifactOperationBlockSchema,
+] as const;
+const openContentBlockSchemaPreSandboxSetupProposal = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openBlockOptionsBeforeToolCall,
+    toolCallBlockSchemaPreSandboxSetupProposal,
+    ...openBlockOptionsAfterToolCall,
+  ]),
+);
 export const openContentBlockSchema = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
-    reasoningBlockSchema,
+    ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchema,
-    fileChangeBlockSchema,
-    commandBlockSchema,
-    subAgentBlockSchema,
-    approvalBlockSchema,
-    todoBlockSchema,
-    openPlanBlockSchema,
-    errorBlockSchema,
-    compactionBlockSchema,
-    autonomousResumeBlockSchema,
-    openSteerBlockSchema,
-    interviewBlockSchema,
-    artifactOperationBlockSchema,
+    ...openBlockOptionsAfterToolCall,
   ]),
 );
 export type OpenContentBlock = z.infer<typeof openContentBlockSchema>;
@@ -509,6 +523,15 @@ export const openMessageSchemaPreFeedbackOrigin = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchema,
     openAssistantMessageSchemaPreFeedbackOrigin,
+  ]),
+);
+/** The open rows through chat.subscribe@1.47. */
+export const openMessageSchemaPreSandboxSetupProposal = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreSandboxSetupProposal),
+    }),
   ]),
 );
 export const openMessageSchema = lazySchema(() =>

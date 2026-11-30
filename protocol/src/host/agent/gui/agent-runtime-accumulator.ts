@@ -1039,6 +1039,9 @@ export function accumulateEvent(
           // the completion established, kept by a re-completion without them.
           artifact: event.artifact ?? existing.artifact,
           mcpApp: event.mcpApp ?? existing.mcpApp,
+          ...(event.sandboxSetupProposal === undefined
+            ? {}
+            : { sandboxSetupProposal: event.sandboxSetupProposal }),
           backgroundOutput: event.backgroundOutput ?? existing.backgroundOutput,
           startedAt: event.backgroundStartedAt ?? existing.startedAt,
           endedAt: event.timestamp,
@@ -1076,6 +1079,9 @@ export function accumulateEvent(
           agentMessageDelivery: event.agentMessageDelivery ?? null,
           botSendReceipt: event.botSendReceipt ?? null,
           mcpApp: event.mcpApp ?? null,
+          ...(event.sandboxSetupProposal === undefined
+            ? {}
+            : { sandboxSetupProposal: event.sandboxSetupProposal }),
           feedbackDraft: null,
           progress: null,
           backgroundOutput: event.backgroundOutput ?? null,

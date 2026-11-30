@@ -24,15 +24,14 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import {
-  __resetAppLocalNotificationsStoreForTests,
-  useAppLocalNotificationsStore,
-} from "@/stores/notifications/app-local-notifications-store";
+import { __resetAppLocalNotificationsStoreForTests } from "@/stores/notifications/app-local-notifications-store";
 import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
+import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import {
   __resetNotificationsStoreForTests,
@@ -335,6 +334,9 @@ describe("NotificationsBell", () => {
     window.localStorage.clear();
     useNotificationsPopoverStore.getState().setOpen(false);
     useTitleBarDragStore.setState({ suppressors: new Set() });
+    useSettingsStore.setState({
+      notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
+    });
     activeHostIdRef.value = mockLocalHostEntry.hostId;
     directoryRef.value = {
       findById: (hostId) =>
@@ -482,44 +484,13 @@ describe("NotificationsBell", () => {
       useHostNotificationsStore.getState().applySnapshot({
         attention: { entries: [], nextCursor: null },
         recent: { entries: [], nextCursor: null },
-        summary: { unreadCount: 0, attentionCount: 147 },
-      });
-      useAppLocalNotificationsStore.getState().activateIdentity("user-a");
-      useAppLocalNotificationsStore.getState().upsert({
-        id: "a1",
-        updatedAt: 1,
-        readAt: null,
-        kind: "stream.transport.error",
-        sourceRef: "a1",
-        payload: null,
-        message: "failed",
-        detail: null,
-      });
-      useAppLocalNotificationsStore.getState().upsert({
-        id: "a2",
-        updatedAt: 2,
-        readAt: null,
-        kind: "stream.transport.error",
-        sourceRef: "a2",
-        payload: null,
-        message: "failed",
-        detail: null,
-      });
-      useAppLocalNotificationsStore.getState().upsert({
-        id: "a3",
-        updatedAt: 3,
-        readAt: null,
-        kind: "stream.transport.error",
-        sourceRef: "a3",
-        payload: null,
-        message: "failed",
-        detail: null,
+        summary: { unreadCount: 0, attentionCount: 150 },
       });
     });
 
-    // 150 to attend to, the app's own transport failures among them, and no
-    // task waiting on the person: the failures keep their red count, exact
-    // and uncapped; amber would claim a task is waiting.
+    // 150 to attend to and no task waiting on the person: the failures keep
+    // their red count, exact and uncapped; amber would claim a task is
+    // waiting.
     const failures = screen.getByTestId("notifications-attention-badge");
     expect(failures.textContent).toBe("150");
     expect(failures.classList.contains("bg-destructive")).toBe(true);
@@ -542,6 +513,19 @@ describe("NotificationsBell", () => {
     expect(
       screen.getByTestId("notifications-bell").getAttribute("aria-label"),
     ).toBe("Notifications, 2 need you");
+  });
+
+  it("hides the amber Needs you mark when Needs action is switched off", () => {
+    useSettingsStore.setState({
+      notificationNotify: {
+        ...DEFAULT_NOTIFICATION_NOTIFY,
+        needs_action: false,
+      },
+    });
+    useNeedsYouTaskCountStore.setState({ count: 4 });
+    mountBell(createRunnerHost(), undefined);
+    expect(screen.queryByTestId("notifications-needs-you-badge")).toBeNull();
+    expect(screen.queryByTestId("notifications-attention-badge")).toBeNull();
   });
 
   it("rolls the badge count through the shared primitive, ungrouped, and lets the badge leave", () => {

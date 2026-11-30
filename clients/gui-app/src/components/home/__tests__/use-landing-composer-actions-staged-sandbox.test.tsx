@@ -19,8 +19,12 @@ import {
   HostTransportFailureError,
   negotiatedVersionMeetsRequirement,
   RetryableTransportError,
+  type RequestOfMethod,
+  type ResponseOfMethod,
   type RequiredHostMethodVersion,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import type { UseHostMutationOptions } from "@/hooks/host/use-host-query";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { returnedSandboxMessageLine } from "@/lib/sandboxes/sandbox-strings";
@@ -68,6 +72,7 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { useRecordSandboxSetupTask } from "@/hooks/sandbox-setup/use-record-sandbox-setup-task";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
@@ -99,6 +104,7 @@ import {
   MutationObserver,
   QueryClient,
   QueryClientProvider,
+  type UseMutationResult,
 } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -188,6 +194,7 @@ const landingMocks = vi.hoisted(() => ({
     return Promise.reject(new Error(`unexpected ${method}`));
   },
   request: vi.fn<(method: string, payload: unknown) => Promise<unknown>>(),
+  recordMutations: [] as unknown[],
   /**
    * The rollback's reads of what the task holds, by the host id their
    * requester was made for. They answer an empty snapshot unless a test says.
@@ -236,12 +243,49 @@ vi.mock("@/lib/host", () => ({
 }));
 
 vi.mock("@/lib/host/runtime", () => ({
+  useHostBinding: () => null,
   activeHostIdOrNull: () => landingMocks.getActiveHostId(),
+  useOptionalHostClient: () => ({}),
   getHostBindingSnapshot: () => ({
     hostClient: { getActiveHostId: landingMocks.getActiveHostId },
     directory: { getLocalHostId: landingMocks.getLocalHostId },
   }),
 }));
+
+vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/host/use-host-query")>();
+  return {
+    ...actual,
+    useHostMutation: <
+      Registry extends VersionedRpcRegistry,
+      Method extends keyof Registry & string,
+      TContext = unknown,
+      TVariables = RequestOfMethod<Registry, Method>,
+    >(
+      args: UseHostMutationOptions<Registry, Method, TContext, TVariables>,
+    ): UseMutationResult<
+      ResponseOfMethod<Registry, Method>,
+      HostRpcError,
+      TVariables,
+      TContext
+    > => {
+      const mutation = actual.useHostMutation<
+        Registry,
+        Method,
+        TContext,
+        TVariables
+      >(args);
+      if (args.method !== "sandboxSetup.recordTaskStarted") return mutation;
+      return {
+        ...mutation,
+        mutate: (variables: TVariables) => {
+          landingMocks.recordMutations.push(variables);
+        },
+      };
+    },
+  };
+});
 
 vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
   useCreateTuiAgentForClient: () => ({
@@ -514,6 +558,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     landingMocks.floors.length = 0;
     useStoppedSandboxSendReceiptStore.setState({ receipts: {}, strips: {} });
     landingMocks.request.mockReset();
+    landingMocks.recordMutations.length = 0;
     landingMocks.createTerminalAgent.mockReset();
     landingMocks.navigate.mockReset();
     landingMocks.getRequestContextUserId.mockReset();
@@ -744,6 +789,134 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       queryClient.clear();
     },
   );
+
+  it("invokes the origin callback with the exact task id only after its create succeeds", async () => {
+    useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+    const created = deferred<unknown>();
+    landingMocks.request.mockImplementation((method: string) =>
+      method === "epic.create"
+        ? created.promise
+        : Promise.resolve({ roomInfo: null }),
+    );
+    const onCreated = vi.fn<(epicId: string) => void>();
+    const queryClient = newQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    act(() => {
+      result.current.startTaskOnStagedSandbox({
+        draftId: null,
+        owner: null,
+        sandboxTeamId: null,
+        text: SUBMITTED_PROMPT,
+        hand,
+        onCreated,
+      });
+    });
+    await waitFor(() => {
+      expect(hasEpicCreateRequest()).toBe(true);
+    });
+    const createdTaskId = epicIdFromCreatePayload(epicCreatePayload());
+    if (createdTaskId === null)
+      throw new Error("expected the accepted create to name its task");
+    expect(onCreated).not.toHaveBeenCalled();
+
+    await act(async () => {
+      created.resolve({ roomInfo: null });
+      await created.promise;
+    });
+
+    await waitFor(() => {
+      expect(onCreated).toHaveBeenCalledTimes(1);
+      expect(onCreated).toHaveBeenCalledWith(createdTaskId);
+    });
+    queryClient.clear();
+  });
+
+  it("starts a restored setup draft without recording an origin task after epic.create succeeds", async () => {
+    const draftId = "restored-setup-draft";
+    const installed = useLandingDraftStore.getState().installLandingDraft({
+      id: draftId,
+      content: MESSAGE_CONTENT,
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      composerMode: "chat",
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: false,
+      returnedSandbox: null,
+      namedHostId: null,
+      sandboxSetupOrigin: {
+        hostId: TEST_HOST_ID,
+        epicId: "origin-task",
+        environmentId: "environment-1",
+        repository: { owner: "acme", repo: "api" },
+      },
+      durability: "in-memory",
+    });
+    if (!installed) throw new Error("expected the setup draft to install");
+    await reloadWindow();
+    const restoredDraft = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId);
+    if (restoredDraft === undefined)
+      throw new Error("expected the setup draft to survive rehydration");
+    expect(restoredDraft.id).toBe(draftId);
+    expect(restoredDraft.sandboxSetupOrigin).toBeUndefined();
+
+    useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+    const staged = readStagedSandbox(SURFACE);
+    if (staged === null)
+      throw new Error("expected the restored draft to be staged");
+    const queryClient = newQueryClient();
+    const { result: recordResult } = renderHook(
+      () => useRecordSandboxSetupTask(draftId),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    const onCreated = recordResult.current(staged);
+    expect(onCreated).toBeUndefined();
+
+    const created = deferred<unknown>();
+    landingMocks.request.mockImplementation((method: string) =>
+      method === "epic.create" ? created.promise : Promise.resolve({}),
+    );
+    const { result: actionResult } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    act(() => {
+      actionResult.current.startTaskOnStagedSandbox({
+        draftId,
+        owner: null,
+        sandboxTeamId: null,
+        text: SUBMITTED_PROMPT,
+        hand,
+        onCreated,
+      });
+    });
+
+    await waitFor(() => expect(hasEpicCreateRequest()).toBe(true));
+    const send = onlyPendingSend();
+    expect(epicIdFromCreatePayload(epicCreatePayload())).toBe(send.epicId);
+    await act(async () => {
+      created.resolve({ roomInfo: null });
+      await created.promise;
+    });
+    await waitFor(() => {
+      expect(
+        usePendingSandboxSendStore.getState().sends[send.id]?.epicConfirmed,
+      ).toBe(true);
+    });
+    expect(landingMocks.recordMutations).toEqual([]);
+    expect(
+      landingMocks.request.mock.calls.some(
+        ([method]) => method === "sandboxSetup.recordTaskStarted",
+      ),
+    ).toBe(false);
+    queryClient.clear();
+  });
 
   it("attaches a team-staged task on Personal before confirming its sandbox send", async () => {
     useStagedSandboxStore.getState().stage(SURFACE, TEAM_TARGET);

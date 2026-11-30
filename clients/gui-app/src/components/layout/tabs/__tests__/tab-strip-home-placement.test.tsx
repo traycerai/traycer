@@ -57,6 +57,7 @@ import {
 vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
   useHostNotificationIndicators: () => ({
     data: { epics: {}, chats: {} },
+    copy: { kind: "released" as const },
     isPending: false,
     isFetching: false,
     error: null,
