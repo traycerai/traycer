@@ -2889,4 +2889,44 @@ describe("account preferences on the desktop", () => {
     const fresh = await reopenedAccount(main, ALICE_ID);
     expectFiveRecordsAbsent(fresh?.records ?? null);
   });
+
+  it("publishes signed-out and retires all records when the Local Storage getter throws", async () => {
+    const main = await DesktopStateTestMain.create();
+    durableMains.push(main);
+    await seedDurableAccount(main, ALICE_ID, "model-alice");
+    main.setSignedIn(ALICE_ID, ALICE_EMAIL);
+    const session = await bootReal(
+      main,
+      { userId: ALICE_ID, email: ALICE_EMAIL },
+      false,
+    );
+    await waitForInstalled(session, ALICE_ID);
+    const localStorageDescriptor = Object.getOwnPropertyDescriptor(
+      window,
+      "localStorage",
+    );
+    try {
+      Object.defineProperty(window, "localStorage", {
+        configurable: true,
+        get(): Storage {
+          throw new DOMException("denied", "SecurityError");
+        },
+      });
+      main.setSignedOut();
+      act(() => session.auth.useAuthStore.getState().setSignedOut());
+    } finally {
+      if (localStorageDescriptor === undefined) {
+        Reflect.deleteProperty(window, "localStorage");
+      } else {
+        Object.defineProperty(window, "localStorage", localStorageDescriptor);
+      }
+    }
+    await flush();
+    await main.flush();
+
+    expect(session.auth.useAuthStore.getState().status).toBe("signed-out");
+    expectStoresInitial(session);
+    const fresh = await reopenedAccount(main, ALICE_ID);
+    expectFiveRecordsAbsent(fresh?.records ?? null);
+  });
 });
