@@ -172,7 +172,10 @@ function useReturnedSandboxStage(
     const staged = useStagedSandboxStore.getState();
     staged.stage(surfaceKey, returned.target);
     if (returned.clientRequestId !== null)
-      staged.report(surfaceKey, { clientRequestId: returned.clientRequestId });
+      staged.report(surfaceKey, {
+        clientRequestId: returned.clientRequestId,
+        keptCreateRequestId: returned.clientRequestId,
+      });
     markReturnedSandboxRestored(surfaceKey, returned);
   }, [read, returned, surfaceKey, teardowns]);
 

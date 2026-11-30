@@ -84,6 +84,11 @@ import {
   notifyDraftLocalEdit,
   notifyDraftLocalFlush,
 } from "@/lib/drafts/draft-local-edits";
+import {
+  useStagedSandboxStore,
+  type StagedSandboxTarget,
+} from "@/stores/composer/staged-sandbox-store";
+import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
@@ -296,7 +301,7 @@ interface LandingDraftStoreState {
    * `activeDraftId`; strip-neighbor navigation in the close-flow handles
    * where the user lands.
    */
-  closeDraft: (id: string) => void;
+  closeDraft: (request: string | { readonly detachedDraftId: string }) => void;
   /**
    * Explicit destroy — local row plus host delete when adopted.
    * Submit/replace-with-epic also uses it. Close does not.
@@ -653,6 +658,20 @@ export function landingRowIsForeign(draft: {
   );
 }
 
+function retireLandingDraftStage(id: string): StagedSandboxTarget | null {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === id);
+  if (draft === undefined || draft.closed) return null;
+  const stages = useStagedSandboxStore.getState();
+  for (const key of Object.keys(stages.bySurface)) {
+    if (!isWindowComposerSurfaceKey(key)) continue;
+    const shape = stages.close(key, id);
+    if (shape !== null) return shape;
+  }
+  return null;
+}
+
 function destroyLandingDraft(
   get: () => LandingDraftStoreState,
   set: (partial: Partial<LandingDraftStoreState>) => void,
@@ -927,10 +946,13 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       closeDraft: (id) => {
+        const detached = typeof id !== "string";
+        if (typeof id !== "string") id = id.detachedDraftId;
         if (!get().drafts.some((d) => d.id === id)) return;
         // Flush pending runtime writes first so emptiness is judged on the
         // canonical document, not a still-debounced keystroke.
         draftRuntimeRegistry.close(id);
+        const shape = detached ? null : retireLandingDraftStage(id);
         const closing = get().drafts.find((d) => d.id === id);
         if (closing === undefined) return;
         if (isEmptyLandingDraftContent(closing.content)) {
@@ -954,6 +976,13 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
               ? {
                   ...d,
                   closed: true,
+                  returnedSandbox:
+                    shape === null
+                      ? d.returnedSandbox
+                      : storeReturnedSandbox({
+                          target: shape,
+                          clientRequestId: null,
+                        }),
                   generation: local ? d.generation : d.generation + 1,
                 }
               : d,
