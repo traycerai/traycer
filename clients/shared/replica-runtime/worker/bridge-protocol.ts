@@ -1109,6 +1109,7 @@ export interface RuntimeWorkerCallMap {
       readonly attachment?: AttachmentId;
       readonly sources?: readonly OwedSource[];
       readonly settledCompletions?: readonly SettledBodyCompletion[];
+      readonly workerOwesBodyWork?: true;
     };
   };
   /**
@@ -1980,6 +1981,7 @@ export const CALL_RESPONSE_PARSERS: {
       attachment,
       sources,
       settledCompletions,
+      workerOwesBodyWork,
     } = value;
     if (docKey !== null && typeof docKey !== "string") return null;
     if (update !== null && !isUint8Array(update)) return null;
@@ -2005,6 +2007,12 @@ export const CALL_RESPONSE_PARSERS: {
         hold === undefined ||
         docGuid === null ||
         update === null)
+    ) {
+      return null;
+    }
+    if (
+      workerOwesBodyWork !== undefined &&
+      (workerOwesBodyWork !== true || attachment === undefined)
     ) {
       return null;
     }
@@ -2050,6 +2058,7 @@ export const CALL_RESPONSE_PARSERS: {
       ...(hold === undefined ? {} : { hold }),
       ...(attachment === undefined ? {} : { attachment }),
       ...(owedSources === undefined ? {} : { sources: owedSources }),
+      ...(workerOwesBodyWork === undefined ? {} : { workerOwesBodyWork }),
       ...(settled === undefined ? {} : { settledCompletions: settled }),
     };
     if (replay === undefined) return materialized;

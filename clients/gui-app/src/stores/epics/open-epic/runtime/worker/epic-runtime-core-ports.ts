@@ -688,9 +688,13 @@ export function buildEpicRuntimeCorePorts(
 
     attachBodyObserver(docKey, cold.docGuid, attachment ?? undefined);
     holdResidentLease(docKey, release);
+    const { workerOwesBodyWork, ...seed } = cold;
     return {
       docKey,
-      ...cold,
+      ...seed,
+      ...(attachment !== null && workerOwesBodyWork === true
+        ? { workerOwesBodyWork }
+        : {}),
       awarenessFrames: source.encodeBodyPeerAwareness(docKey),
       ...materializationEvidence(docKey, cold.docGuid, request, attachment),
     };
