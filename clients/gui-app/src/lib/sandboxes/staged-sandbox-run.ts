@@ -136,6 +136,21 @@ export interface StagedSandboxRunDeps {
  */
 const running = new Map<string, string>();
 
+interface SandboxSession {
+  readonly userId: string | null;
+  readonly sessionGeneration: number;
+}
+
+function sandboxSessionCurrent(
+  session: SandboxSession,
+  auth: AuthService,
+): boolean {
+  return (
+    settledForStartingAccount(session) &&
+    auth.getSandboxSessionGeneration() === session.sessionGeneration
+  );
+}
+
 /** Whether a run in this window is driving the surface's stage. */
 export function stagedRunActive(surfaceKey: string): boolean {
   return running.has(surfaceKey);
@@ -186,20 +201,20 @@ export async function runStagedSandbox(
     }
     return;
   }
+  const session: SandboxSession = {
+    userId: signedInUserId(),
+    sessionGeneration: deps.auth.getSandboxSessionGeneration(),
+  };
   const clientRequestId = useStagedSandboxStore
     .getState()
     .begin(surfaceKey, freshCreate, deps.now(), request.resume);
   if (clientRequestId === null) return;
   running.set(surfaceKey, clientRequestId);
   if (landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null)
-    ownStageDeps.set(surfaceKey, {
-      deps,
-      userId: signedInUserId(),
-      sessionGeneration: deps.auth.getSandboxSessionGeneration(),
-    });
+    ownStageDeps.set(surfaceKey, { deps, ...session });
   try {
     await drivePreparedRun(
-      { surfaceKey, clientRequestId, ...request },
+      { surfaceKey, clientRequestId, session, ...request },
       stage,
       freshCreate,
       deps,
@@ -219,17 +234,18 @@ async function drivePreparedRun(
 ): Promise<void> {
   const { surfaceKey, clientRequestId } = run;
   const prepared = await prepareRun(run, stage, fresh, deps);
-  if (!stillCurrent(surfaceKey, clientRequestId)) return;
+  if (
+    !stillCurrent(surfaceKey, clientRequestId) ||
+    !sandboxSessionCurrent(run.session, deps.auth)
+  )
+    return;
   if (prepared === null) {
     fail(surfaceKey, { kind: "unavailable", freshCreateKey: false });
     return;
   }
   const started = await startStagedRun(
     {
-      surfaceKey,
-      clientRequestId,
-      resume: run.resume,
-      taskId: run.taskId,
+      ...run,
       environmentId: prepared.environmentId,
     },
     stage,
@@ -285,7 +301,11 @@ async function prepareRun(
           environmentId: null,
           budgetMs: attempt?.budgetMs ?? STAGED_CREATE_BUDGET_MS,
         };
-  if (prepared === null || !stillCurrent(run.surfaceKey, run.clientRequestId))
+  if (
+    prepared === null ||
+    !stillCurrent(run.surfaceKey, run.clientRequestId) ||
+    !sandboxSessionCurrent(run.session, deps.auth)
+  )
     return null;
   const startedAt = run.resume
     ? (attempt?.startedAt ?? stage.startedAt ?? deps.now())
@@ -465,6 +485,7 @@ export interface StagedRunRequest {
 interface StagedRun extends StagedRunRequest {
   readonly surfaceKey: string;
   readonly clientRequestId: string;
+  readonly session: SandboxSession;
   readonly environmentId: string | null;
 }
 
@@ -615,10 +636,6 @@ function createSandbox(
   deps: StagedSandboxRunDeps,
 ): Promise<SandboxCreateFetchResult> {
   const { auth, directory, queryClient } = deps;
-  const context = {
-    userId: signedInUserId(),
-    sessionGeneration: auth.getSandboxSessionGeneration(),
-  };
   const observer = new QueryMutationObserver<SandboxCreateFetchResult>(
     queryClient,
     {
@@ -626,8 +643,7 @@ function createSandbox(
       mutationFn: () => {
         if (
           !stillCurrent(run.surfaceKey, run.clientRequestId) ||
-          !settledForStartingAccount(context) ||
-          auth.getSandboxSessionGeneration() !== context.sessionGeneration
+          !sandboxSessionCurrent(run.session, auth)
         ) {
           return Promise.resolve({
             kind: "network-error",
@@ -641,10 +657,10 @@ function createSandbox(
         ) {
           return auth.createSandbox(request);
         }
-        return retainCreateForCleanup(run, request, context, deps);
+        return retainCreateForCleanup(run, request, deps);
       },
       onSettled: (result) => {
-        if (!settledForStartingAccount(context)) return;
+        if (!sandboxSessionCurrent(run.session, auth)) return;
         void directory.refresh();
         void queryClient.invalidateQueries({
           queryKey: authQueryKeys.registeredHostsAll(),
@@ -673,52 +689,40 @@ function createSandbox(
     .finally(unsubscribe);
 }
 
-interface AttributableCreate {
-  readonly sandboxId: string;
-  readonly hostId: string;
-  readonly state: SandboxSummary["state"] | undefined;
-}
-
 /** Only a reply already observed at retirement can authorize a Stop. */
 function retainCreateForCleanup(
-  { surfaceKey, clientRequestId }: StagedRun,
+  { surfaceKey, clientRequestId, session }: StagedRun,
   request: SandboxCreateRequest,
-  context: {
-    readonly userId: string | null;
-    readonly sessionGeneration: number;
-  },
   deps: StagedSandboxRunDeps,
 ): Promise<SandboxCreateFetchResult> {
-  let created: AttributableCreate | null = null;
-  trackStagedCreate(surfaceKey, clientRequestId, (reason) => {
-    const signingOut = reason.kind === "sign-out";
-    if (
-      created === null ||
-      (reason.kind === "pick" && reason.pickedHostId === created.hostId)
-    )
-      return;
-    const { sandboxId, hostId, state } = created;
-    const accountStillCurrent = () =>
-      settledForStartingAccount(context) &&
-      deps.auth.getSandboxSessionGeneration() === context.sessionGeneration;
-    const orphaned = () =>
-      accountStillCurrent() && !sandboxPickedForUse(sandboxId, hostId);
-    if (!orphaned()) return;
-    if (signingOut) {
-      const cached = deps.queryClient.getQueryData(
-        sandboxListQueryOptions(deps.auth, deps.userId, true).queryKey,
-      );
-      const row = cached?.sandboxes.find((item) => item.id === sandboxId);
-      if ((row?.state ?? state) !== "awake") return;
-    }
-    return () => stopOrphan(sandboxId, deps, orphaned, signingOut);
-  });
+  const observe = trackStagedCreate(
+    surfaceKey,
+    clientRequestId,
+    (reason, created) => {
+      const signingOut = reason.kind === "sign-out";
+      if (reason.kind === "pick" && reason.pickedHostId === created.hostId)
+        return;
+      const { sandboxId, hostId, state } = created;
+      const orphaned = () =>
+        sandboxSessionCurrent(session, deps.auth) &&
+        !sandboxPickedForUse(sandboxId, hostId);
+      if (!orphaned()) return;
+      if (signingOut) {
+        const cached = deps.queryClient.getQueryData(
+          sandboxListQueryOptions(deps.auth, deps.userId, true).queryKey,
+        );
+        const row = cached?.sandboxes.find((item) => item.id === sandboxId);
+        if ((row?.state ?? state) !== "awake") return;
+      }
+      return () => stopOrphan(sandboxId, deps, orphaned, signingOut);
+    },
+  );
   return deps.auth.createSandbox(request).then((answer) => {
     if (answer.kind === "ok") {
       const { sandboxId, hostId, sandbox } = answer.accepted;
-      created = { sandboxId, hostId, state: sandbox.state };
+      observe?.({ sandboxId, hostId, state: sandbox.state });
     } else if (answer.createdSandbox !== undefined) {
-      created = { ...answer.createdSandbox, state: undefined };
+      observe?.({ ...answer.createdSandbox, state: undefined });
     }
     return answer;
   });
@@ -727,6 +731,7 @@ function retainCreateForCleanup(
 function isComposerPickSurface(surfaceKey: string): boolean {
   return (
     isWindowComposerSurfaceKey(surfaceKey) ||
+    landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null ||
     surfaceKey.startsWith(surfaceHostKey("new-conversation", "")) ||
     surfaceKey.startsWith(surfaceHostKey("new-terminal", ""))
   );
@@ -1083,11 +1088,7 @@ function handOff(
  */
 const ownStageDeps = new Map<
   string,
-  {
-    readonly deps: StagedSandboxRunDeps;
-    readonly userId: string | null;
-    readonly sessionGeneration: number;
-  }
+  SandboxSession & { readonly deps: StagedSandboxRunDeps }
 >();
 
 /**
@@ -1137,9 +1138,7 @@ function releaseOrphanedOwnStage(surfaceKey: string): void {
       createdSandboxId,
       context.deps,
       () =>
-        settledForStartingAccount(context) &&
-        context.deps.auth.getSandboxSessionGeneration() ===
-          context.sessionGeneration &&
+        sandboxSessionCurrent(context, context.deps.auth) &&
         !sandboxPickedForUse(createdSandboxId, hostId),
       false,
     );

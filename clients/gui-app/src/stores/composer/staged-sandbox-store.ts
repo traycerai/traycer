@@ -1,4 +1,7 @@
-import type { SandboxRateLimit } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxRateLimit,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import type { SandboxSettingsSteps } from "@traycer/protocol/host/sandbox-settings";
 import type { PendingStageRetryAction } from "@/lib/sandboxes/pending-sandbox-send-transition";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
@@ -348,13 +351,27 @@ type StageCreateRetirement =
   | { readonly kind: "sign-out" };
 
 type StopRetiredCreate = () => Promise<void>;
+
+interface ObservedStageCreate {
+  readonly sandboxId: string;
+  readonly hostId: string;
+  readonly state: SandboxSummary["state"] | undefined;
+}
+
 type StageCreateCleanup = (
   reason: StageCreateRetirement,
+  created: ObservedStageCreate,
 ) => StopRetiredCreate | undefined;
+
+interface TrackedStageCreate {
+  readonly clientRequestId: string;
+  readonly cleanup: StageCreateCleanup;
+  observed: ObservedStageCreate | null;
+}
 
 interface TrackedStageCreates {
   ownerId: string | null;
-  cleanup?: StageCreateCleanup;
+  request?: TrackedStageCreate;
   move?: { stopOnFailure: StopRetiredCreate | undefined };
 }
 
@@ -368,7 +385,11 @@ async function retireStageCreates(
   const creates = stageCreates.get(stage);
   if (creates === undefined) return;
   stageCreates.delete(stage);
-  const stop = creates.cleanup?.(reason);
+  const request = creates.request;
+  const stop =
+    request === undefined || request.observed === null
+      ? undefined
+      : request.cleanup(reason, request.observed);
   if (creates.move !== undefined) {
     // The destination may already own the draft. Capture only what Close or
     // Pick already knew, and release it only if the move fails.
@@ -616,19 +637,26 @@ export function retireStagedCreatesBeforeSignOut(): void {
   }
 }
 
-/** Attach cleanup at dispatch, while this request belongs to this stage. */
+/** Attach cleanup at dispatch and keep the identity through an idempotent replay. */
 export function trackStagedCreate(
   surfaceKey: string,
   clientRequestId: string,
   cleanup: StageCreateCleanup,
-): void {
+): ((created: ObservedStageCreate) => void) | undefined {
   const stage = readStagedSandbox(surfaceKey);
   if (stage?.clientRequestId !== clientRequestId) return;
   const creates: TrackedStageCreates = stageCreates.get(stage) ?? {
     ownerId: stage.ownerId,
   };
-  creates.cleanup = cleanup;
+  const request =
+    creates.request?.clientRequestId === clientRequestId
+      ? creates.request
+      : { clientRequestId, cleanup, observed: null };
+  creates.request = request;
   stageCreates.set(stage, creates);
+  return (created) => {
+    request.observed = created;
+  };
 }
 
 interface StagedSandboxMove {

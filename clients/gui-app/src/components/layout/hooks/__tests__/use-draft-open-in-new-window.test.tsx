@@ -531,6 +531,40 @@ describe("useDraftOpenInNewWindowFlow", () => {
     expect(stop).not.toHaveBeenCalled();
   });
 
+  it("allows another move after saving the sandbox choice fails", async () => {
+    const draftId = "draft-failed-sandbox-snapshot";
+    seedDraftTab(draftId);
+    const windows = buildControllableDraftMoveBridge();
+    const surfaceKey = composerSurfaceKey(windows.bridge.windowId);
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+    renderFlow(windows.bridge, draftPathname(draftId));
+    await flush();
+
+    const storage = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementationOnce(() => {
+        throw new DOMException("storage is full", "QuotaExceededError");
+      });
+    onTestFinished(() => storage.mockRestore());
+    act(() => flowRef?.requestOpenInNewWindow({ draftId }));
+    await flush();
+
+    expect(storage.mock.calls[0]?.[0]).toBe(
+      useLandingDraftStore.persist.getOptions().name,
+    );
+    expect(windows.requestedDraftIds).toEqual([]);
+    expect(
+      useLandingDraftStore.getState().drafts[0]?.returnedSandbox,
+    ).toBeNull();
+
+    act(() => flowRef?.requestOpenInNewWindow({ draftId }));
+    await flush();
+    expect(windows.requestedDraftIds).toEqual([draftId]);
+    act(() => windows.resolve({ result: "moved", windowId: "window-b" }));
+    await flush();
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+  });
+
   it("leaves the draft open when the move IPC resolves not-found, and discards the staged handoff", async () => {
     seedDraftTab("draft-c");
     const windows = buildControllableDraftMoveBridge();

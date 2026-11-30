@@ -305,6 +305,51 @@ describe("replacing a composer sandbox choice", () => {
     expect(stageOf().target).toEqual(RESTING);
   });
 
+  it.each([false, true])(
+    "uses only the dispatched request's sandbox during a replay (fresh key: %s)",
+    async (fresh) => {
+      const replayDispatched = Promise.withResolvers<void>();
+      const replayAnswer = Promise.withResolvers<SandboxCreateFetchResult>();
+      const conflict: SandboxCreateFetchResult = {
+        ...refusal(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
+        createdSandbox: { sandboxId: SANDBOX_ID, hostId: NEW_HOST_ID },
+      };
+      const { auth, deps } = harness({ createSandbox: () => conflict }, true);
+      const stop = vi.spyOn(auth, "runSandboxVerb").mockResolvedValue({
+        kind: "ok",
+        settled: false,
+        state: "stopped",
+      });
+      const store = useStagedSandboxStore.getState();
+      store.stage(surfaceKey, PERSONAL_NEW);
+      await run(false, deps);
+      const requestId = stageOf().clientRequestId;
+      expect(stageOf().failure).toMatchObject({ freshCreateKey: false });
+      store.cancel(surfaceKey);
+      vi.spyOn(auth, "createSandbox").mockImplementationOnce(() => {
+        replayDispatched.resolve();
+        return replayAnswer.promise;
+      });
+      onTestFinished(() => replayAnswer.resolve(conflict));
+      const running = run(fresh, deps);
+      await replayDispatched.promise;
+      expect(stageOf().clientRequestId === requestId).toBe(!fresh);
+
+      await store.pick(surfaceKey, RESTING, RESTING.hostId);
+      if (fresh) expect(stop).not.toHaveBeenCalled();
+      else {
+        expect(stop).toHaveBeenCalledExactlyOnceWith(
+          SANDBOX_ID,
+          "stop",
+          null,
+          expect.any(Number),
+        );
+      }
+      replayAnswer.resolve({ kind: "network-error", detail: "offline" });
+      await running;
+    },
+  );
+
   it("stops a known create after Cancel alone and then a different pick", async () => {
     const settingsRequested = Promise.withResolvers<void>();
     const settingsAnswer = Promise.withResolvers<"unsupported">();
@@ -1976,6 +2021,52 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
     await ownership.ready;
   }
 
+  it.each(["another account", "a new session of the same account"])(
+    "does not dispatch a pending create prepared before %s signed in",
+    async (change) => {
+      await pendingOwnerWith(false);
+      const store = useStagedSandboxStore.getState();
+      store.stage(surfaceKey, PERSONAL_NEW);
+      const preflight = Promise.withResolvers<void>();
+      const catalogue = Promise.withResolvers<SandboxCatalogueFetchResult>();
+      const catalogueAnswer: SandboxCatalogueFetchResult = {
+        kind: "ok",
+        catalogue: { providers: [] },
+      };
+      onTestFinished(() => catalogue.resolve(catalogueAnswer));
+      const { auth, deps } = harness({}, true);
+      const generation = vi
+        .spyOn(auth, "getSandboxSessionGeneration")
+        .mockReturnValue(1);
+      vi.spyOn(auth, "getSandboxCatalogue").mockImplementationOnce(() => {
+        preflight.resolve();
+        return catalogue.promise;
+      });
+      const running = run(false, { ...deps, userId: "user-1" });
+      await preflight.promise;
+      const requestId = stageOf().clientRequestId;
+      expect(requestId).not.toBeNull();
+
+      if (change === "another account") {
+        useAuthStore
+          .getState()
+          .setSignedIn(
+            { userId: "user-2", userName: "V", email: "v@example.com" },
+            { userId: "user-2", username: "V" },
+            [],
+          );
+      } else {
+        generation.mockReturnValue(2);
+      }
+      store.clearAll();
+      catalogue.resolve(catalogueAnswer);
+      await running;
+
+      expect(stageOf().clientRequestId).toBe(requestId);
+      expect(auth.requests).toEqual([]);
+    },
+  );
+
   it("records the accepted create on the pending send before any read, waits through two fresh misses, then marks its row seen on the read that lists it", async () => {
     await pendingOwnerWith(false);
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
@@ -2558,6 +2649,43 @@ describe("a setup draft's own stage once its draft is gone", () => {
       deps,
     );
   }
+
+  it.each([false, true])(
+    "releases a replaced setup draft sandbox unless it is the current pick (same sandbox: %s)",
+    async (sameSandbox) => {
+      openSetupDraft(PERSONAL_NEW);
+      const { auth, deps } = harness({ lists: [SETTINGS_FAILED] }, true);
+      const stop = vi.spyOn(auth, "runSandboxVerb").mockResolvedValue({
+        kind: "ok",
+        settled: false,
+        state: "stopped",
+      });
+      await runOwnStage(deps);
+      expect(ownStage()).toMatchObject({
+        createdSandboxId: SANDBOX_ID,
+        failure: { kind: "settings" },
+      });
+
+      const target: StagedSandboxTarget = sameSandbox
+        ? { ...RESTING, hostId: NEW_HOST_ID, sandboxId: SANDBOX_ID }
+        : { ...PERSONAL_NEW, name: "replacement" };
+      await useStagedSandboxStore
+        .getState()
+        .pick(OWN_KEY, target, sameSandbox ? NEW_HOST_ID : null);
+
+      expect(landingDraftOpen(DRAFT_ID)).toBe(true);
+      expect(ownStage().target).toEqual(target);
+      if (sameSandbox) expect(stop).not.toHaveBeenCalled();
+      else {
+        expect(stop).toHaveBeenCalledExactlyOnceWith(
+          SANDBOX_ID,
+          "stop",
+          null,
+          expect.any(Number),
+        );
+      }
+    },
+  );
 
   it("stops the sandbox and removes the stage when the draft's tab closes during the create and the run then stops short on an awake sandbox", async () => {
     const unmount = openSetupDraft(PERSONAL_NEW);

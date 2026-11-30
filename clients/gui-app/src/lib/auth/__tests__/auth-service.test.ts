@@ -2683,6 +2683,7 @@ describe("AuthService", () => {
     await settingsRequested.promise;
 
     await expect(service.signOut()).resolves.toBe(false);
+    expect(stop).not.toHaveBeenCalled();
     expect(service.getCurrentSessionSnapshot().token).toBe("sticky-token");
     expect(useAuthStore.getState().status).toBe("signed-in");
     expect(await host.tokenStore.get()).toMatchObject({

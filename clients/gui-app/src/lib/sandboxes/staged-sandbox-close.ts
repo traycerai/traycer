@@ -78,7 +78,6 @@ export function prepareLandingDraftSandboxMove(
     target: stage.target,
     clientRequestId: stage.clientRequestId,
   });
-  drafts.setDraftReturnedSandbox(draftId, destination);
   const destinationStillCurrent = (): boolean =>
     sameStoredReturnedSandbox(
       useLandingDraftStore
@@ -86,15 +85,19 @@ export function prepareLandingDraftSandboxMove(
         .drafts.find((entry) => entry.id === draftId)?.returnedSandbox ?? null,
       destination,
     );
-  return {
-    current: () => hold.current() && destinationStillCurrent(),
-    finish: (moved) => {
-      hold.finish(moved);
-      if (!moved && destinationStillCurrent()) {
-        useLandingDraftStore
-          .getState()
-          .setDraftReturnedSandbox(draftId, draft.returnedSandbox);
-      }
-    },
+  const finish = (moved: boolean): void => {
+    hold.finish(moved);
+    if (!moved && destinationStillCurrent()) {
+      useLandingDraftStore
+        .getState()
+        .setDraftReturnedSandbox(draftId, draft.returnedSandbox);
+    }
   };
+  try {
+    drafts.setDraftReturnedSandbox(draftId, destination);
+  } catch (error: unknown) {
+    finish(false);
+    throw error;
+  }
+  return { current: () => hold.current() && destinationStillCurrent(), finish };
 }
