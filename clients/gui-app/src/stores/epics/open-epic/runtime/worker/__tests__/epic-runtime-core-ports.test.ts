@@ -172,7 +172,10 @@ describe("bodies.materialize", () => {
 
     return Promise.all([
       expect(
-        ports.bodies.materialize("artifact-1", null, undefined, undefined),
+        ports.bodies.materialize({
+          artifactId: "artifact-1",
+          sourceDocGuid: null,
+        }),
       ).resolves.toBeNull(),
     ]).then(() => {
       expect(encodeColdState).not.toHaveBeenCalled();
@@ -196,8 +199,96 @@ describe("bodies.materialize", () => {
     );
 
     await expect(
-      ports.bodies.materialize("artifact-1", null, undefined, undefined),
+      ports.bodies.materialize({
+        artifactId: "artifact-1",
+        sourceDocGuid: null,
+      }),
     ).resolves.toMatchObject({ docKey: "doc-1", update: null });
+  });
+});
+
+describe("settled completion receipts", () => {
+  it("returns a requested receipt across new, awaiting, and superseding holds", async () => {
+    const offered: { attachment: string | null } = {
+      attachment: "attachment-a",
+    };
+    const ports = buildEpicRuntimeCorePorts(
+      createSource({
+        bodyDocKey: (artifactId) => artifactId,
+        bodyAttachment: () => offered.attachment,
+        encodeColdState: () => ({
+          update: Uint8Array.of(0, 0),
+          docGuid: "body-guid",
+          seedMode: "full",
+          hostStateVector: null,
+        }),
+        admitBodyUpdate: () => "worker-owned",
+        dirtyProjectionRevision: () => 23,
+      }),
+      { onDocUpdate: () => {}, onAwareness: () => {} },
+    );
+    const request = {
+      artifactId: "room-a",
+      sourceDocGuid: null,
+      binding: "binding-a",
+    };
+    const first = await ports.bodies.materialize(request);
+    if (first?.hold === undefined || first.attachment === undefined) {
+      throw new Error("expected the first exact named grant");
+    }
+    const update = {
+      docKey: request.artifactId,
+      binding: request.binding,
+      docGuid: "body-guid",
+      update: Uint8Array.of(3),
+      localSequence: 7,
+      completion: {
+        id: "lost-answer",
+        target: {
+          docGuid: "body-guid",
+          attachment: first.attachment,
+          hold: first.hold,
+        },
+        sources: [],
+        rendererSequences: [7],
+        placement: { kind: "write" as const },
+      },
+    };
+    const admission = { kind: "worker-owned", dirtyRevision: 23 };
+    expect(ports.bodies.admitUpdate?.(update)).toEqual({
+      outcome: { kind: "sent" },
+      admission,
+    });
+
+    const recover = {
+      ...request,
+      previousHold: first.hold,
+      pendingCompletionIds: ["lost-answer"],
+    };
+    const expected = [{ id: "lost-answer", admission }];
+    offered.attachment = null;
+    const awaiting = await ports.bodies.materialize(recover);
+    expect(awaiting?.update).toBeNull();
+    expect(awaiting?.attachment).toBeUndefined();
+    expect(awaiting?.hold).not.toBe(first.hold);
+    expect(awaiting?.settledCompletions).toEqual(expected);
+
+    offered.attachment = "attachment-c";
+    const successor = await ports.bodies.materialize(recover);
+    expect(successor?.settledCompletions).toEqual(expected);
+    expect(
+      ports.bodies.release(request.artifactId, request.binding, first.hold)
+        .released,
+    ).toBe(false);
+    const otherRoom = await ports.bodies.materialize({
+      ...recover,
+      artifactId: "room-b",
+    });
+    expect(otherRoom?.settledCompletions).toBeUndefined();
+
+    await ports.bodies.materialize(request);
+    const forgotten = await ports.bodies.materialize(recover);
+    expect(forgotten?.settledCompletions).toBeUndefined();
   });
 });
 
@@ -517,12 +608,10 @@ describe("bodies.materialize — the lease it stands on", () => {
     const rig = leasedSource({});
     const ports = buildPorts(rig.source);
 
-    const materialized = await ports.bodies.materialize(
-      "art-1",
-      null,
-      undefined,
-      undefined,
-    );
+    const materialized = await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     expect(materialized).not.toBeNull();
     expect(rig.leases).toEqual(["art-1"]);
@@ -556,7 +645,7 @@ describe("bodies.materialize — the lease it stands on", () => {
     const ports = buildPorts(rig.source);
 
     await expect(
-      ports.bodies.materialize("art-1", null, undefined, undefined),
+      ports.bodies.materialize({ artifactId: "art-1", sourceDocGuid: null }),
     ).resolves.toMatchObject({
       // `leasedSource` keys bodies by ROOM, so this also pins that the awaiting
       // answer names the doc key rather than echoing the artifact id.
@@ -576,8 +665,14 @@ describe("bodies.materialize — the lease it stands on", () => {
     const rig = leasedSource({ encodeColdState: () => null });
     const ports = buildPorts(rig.source);
 
-    await ports.bodies.materialize("art-1", null, undefined, undefined);
-    await ports.bodies.materialize("art-1", null, undefined, undefined);
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     expect(rig.leases).toEqual(["art-1", "art-1"]);
     // The second came straight back off; the first is still held.
@@ -590,7 +685,10 @@ describe("bodies.materialize — the lease it stands on", () => {
     // open, so it comes off here or it never does.
     const rig = leasedSource({ encodeColdState: () => null });
     const ports = buildPorts(rig.source);
-    await ports.bodies.materialize("art-1", null, undefined, undefined);
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
     expect(rig.releases).toEqual([]);
 
     ports.bodies.release("room-art-1", undefined, undefined);
@@ -604,7 +702,10 @@ describe("bodies.materialize — the lease it stands on", () => {
     // exactly these entries. That is why the corner is named for the HOLDS.
     const rig = leasedSource({ encodeColdState: () => null });
     const ports = buildPorts(rig.source);
-    await ports.bodies.materialize("art-1", null, undefined, undefined);
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     ports.releaseAllBodyHolds();
 
@@ -631,18 +732,16 @@ describe("bodies.materialize — the lease it stands on", () => {
     const ports = buildPorts(rig.source);
 
     await expect(
-      ports.bodies.materialize("art-1", null, undefined, undefined),
+      ports.bodies.materialize({ artifactId: "art-1", sourceDocGuid: null }),
     ).resolves.toMatchObject({
       update: null,
     });
     // The host's `doc` frame lands, which is what the retry is waiting for.
     seeded = true;
-    const granted = await ports.bodies.materialize(
-      "art-1",
-      null,
-      undefined,
-      undefined,
-    );
+    const granted = await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     expect(granted?.update).toEqual(new Uint8Array([4, 5]));
     expect(rig.leases).toEqual(["art-1", "art-1"]);
@@ -658,8 +757,14 @@ describe("bodies.materialize — the lease it stands on", () => {
     const rig = leasedSource({});
     const ports = buildPorts(rig.source);
 
-    await ports.bodies.materialize("art-1", null, undefined, undefined);
-    await ports.bodies.materialize("art-1", null, undefined, undefined);
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     expect(rig.leases).toEqual(["art-1", "art-1"]);
     // The second lease came straight back off; the first is still held.
@@ -671,7 +776,10 @@ describe("bodies.materialize — the lease it stands on", () => {
       settleColdState: () => ({ accepted: true as const, settledBytes: 12 }),
     });
     const ports = buildPorts(rig.source);
-    await ports.bodies.materialize("art-1", null, undefined, undefined);
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     await ports.bodies.settle({
       docKey: "room-art-1",
@@ -694,7 +802,10 @@ describe("bodies.materialize — the lease it stands on", () => {
       }),
     });
     const ports = buildPorts(rig.source);
-    await ports.bodies.materialize("art-1", null, undefined, undefined);
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     await ports.bodies.settle({
       docKey: "room-art-1",
@@ -730,8 +841,14 @@ describe("bodies.materialize — the lease it stands on", () => {
     });
     const ports = buildPorts(rig.source);
 
-    await ports.bodies.materialize("art-1", null, undefined, undefined);
-    await ports.bodies.materialize("art-1", null, undefined, undefined);
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
+    await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     // THE REDDENING ASSERTION pre-fix: an early return on an existing binding
     // would produce `["observe:0"]` and stop there - a SECOND materialize
@@ -767,12 +884,10 @@ describe("bodies.materialize — forward-only vs not-held", () => {
     // the whole arm dark.
     const ports = buildPorts(coldRefusingSource(new Uint8Array([7])));
 
-    const materialized = await ports.bodies.materialize(
-      "art-1",
-      null,
-      undefined,
-      undefined,
-    );
+    const materialized = await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+    });
 
     expect(materialized).not.toBeNull();
     expect(materialized?.docGuid).toBeNull();
@@ -797,7 +912,7 @@ describe("bodies.materialize — forward-only vs not-held", () => {
     const ports = buildPorts(coldRefusingSource(null));
 
     await expect(
-      ports.bodies.materialize("art-1", null, undefined, undefined),
+      ports.bodies.materialize({ artifactId: "art-1", sourceDocGuid: null }),
     ).resolves.toMatchObject({
       docKey: "room-art-1",
       update: null,
@@ -852,7 +967,10 @@ describe("the body return leg's ownership of its bytes", () => {
       },
     );
 
-    await ports.bodies.materialize("artifact-1", null, undefined, undefined);
+    await ports.bodies.materialize({
+      artifactId: "artifact-1",
+      sourceDocGuid: null,
+    });
     // Captured into a const: TypeScript will not narrow a `let` that a closure
     // assigns, so calling `emit` directly reads as possibly-null.
     const emitUpdate = observer.emit;

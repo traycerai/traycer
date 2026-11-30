@@ -79,6 +79,7 @@ import {
   latestHostCoversDirtyWatermark,
 } from "./dirty-watermark";
 import type { HotDocEvictionOutcome } from "./epic-runtime-accounting-port";
+import { canApplyCompleteBodyUpdate } from "./body-update-preflight";
 
 /**
  * Per-artifact-room Y.Doc replicas mirroring the host-side artifact-rooms. The
@@ -1670,16 +1671,13 @@ export function createArtifactRoomTier(
     entry: ArtifactRoomReplicaEntry,
     update: Uint8Array,
   ): BodyOwnership {
+    if (!canApplyCompleteBodyUpdate(entry.doc, update)) return "refused";
+
     const previousRevision = entry.localWriteRevision;
     Y.applyUpdate(entry.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
-    if (
-      entry.localWriteRevision !== previousRevision &&
-      entry.doc.store.pendingStructs === null &&
-      entry.doc.store.pendingDs === null
-    )
-      return "worker-owned";
-    // A retry can be identical to admitted or covered data. The hot path above
-    // needs no scan. This also refuses an update whose dependencies are absent.
+    if (entry.localWriteRevision !== previousRevision) return "worker-owned";
+
+    // An identical retry may already be admitted or covered.
     if (
       entry.coveredDoc !== null &&
       snapshotContainsBodyUpdate(Y.snapshot(entry.coveredDoc), update)
@@ -1690,6 +1688,21 @@ export function createArtifactRoomTier(
       snapshotContainsBodyUpdate(Y.snapshot(entry.doc), update)
       ? "worker-owned"
       : "refused";
+  }
+
+  function validateReplayEvidence(completion: ReplayCompletion): void {
+    for (const tail of completion.rendererUpdates ?? []) {
+      Y.decodeUpdate(tail.update);
+      if (tail.basisUpdate !== undefined) Y.decodeUpdate(tail.basisUpdate);
+    }
+    const { placement } = completion;
+    if (
+      placement.kind === "write" &&
+      placement.carriedUpdate !== null &&
+      placement.carriedUpdate !== undefined
+    ) {
+      Y.decodeUpdate(placement.carriedUpdate);
+    }
   }
 
   function replayCoverage(
@@ -2292,10 +2305,7 @@ export function createArtifactRoomTier(
       ) {
         return "refused";
       }
-      for (const tail of completion.rendererUpdates ?? []) {
-        Y.decodeUpdate(tail.update);
-        if (tail.basisUpdate !== undefined) Y.decodeUpdate(tail.basisUpdate);
-      }
+      validateReplayEvidence(completion);
       const coverage = replayCoverage(completion, update);
       const result =
         coverage.kind === "update"

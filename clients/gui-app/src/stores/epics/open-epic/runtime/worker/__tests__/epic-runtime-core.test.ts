@@ -62,7 +62,7 @@ function createPorts(): EpicRuntimeCorePorts & {
       apply: () => Promise.resolve(false),
     },
     bodies: {
-      materialize: (artifactId) =>
+      materialize: ({ artifactId }) =>
         Promise.resolve({
           docKey: artifactId,
           docGuid: `guid-${artifactId}`,
@@ -119,7 +119,7 @@ describe("after dispose", () => {
 
     await expect(core.readAttachmentBytes("hash")).resolves.toBeNull();
     await expect(
-      core.materializeBody("artifact-1", null, undefined, undefined),
+      core.materializeBody({ artifactId: "artifact-1", sourceDocGuid: null }),
     ).resolves.toBeNull();
   });
 
@@ -214,7 +214,10 @@ describe("the settled-demote map — idempotence per (docKey, generation)", () =
     const core = createEpicRuntimeWorkerCore(ports);
 
     await core.demoteBody(demote("artifact-1", 4));
-    await core.materializeBody("artifact-1", null, undefined, undefined);
+    await core.materializeBody({
+      artifactId: "artifact-1",
+      sourceDocGuid: null,
+    });
     // Generation 4 again, but for a doc that has been re-materialized since.
     // Without the clear this would answer from the previous lifetime and never
     // settle the new one.
@@ -497,7 +500,10 @@ describe("concurrent demote generations", () => {
     // entry on ack and re-creates it at `generation: 1`). A record written by
     // the old lifetime would therefore outrank every generation of the new one
     // and refuse them all.
-    await core.materializeBody("artifact-1", null, undefined, undefined);
+    await core.materializeBody({
+      artifactId: "artifact-1",
+      sourceDocGuid: null,
+    });
     ports.answer("artifact-1", 6, {
       accepted: true,
       settledBytes: 3,
