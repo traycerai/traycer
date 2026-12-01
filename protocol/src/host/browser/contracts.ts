@@ -749,6 +749,11 @@ export const browserSessionsServerFrameV20Schema = lazySchema(() =>
       .strict(),
     z
       .object({
+        // Close this registration's guest. A 2.3 desktop honours it even
+        // with no birth on the receiving stream: it closes the guest at the
+        // tab in that window when its registration matches. A guest born on
+        // this stream starts closing on receipt, so a create for the tab
+        // right behind the release births fresh.
         kind: z.literal("releaseElectronTab"),
         ...textFrameFields,
         sessionId: z.string(),
