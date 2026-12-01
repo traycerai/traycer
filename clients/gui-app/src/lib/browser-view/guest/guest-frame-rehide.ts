@@ -9,16 +9,17 @@ import { isDocumentVisible } from "@/lib/dom/document-visibility";
  * If its window is hidden or minimised by then, Chromium swallows the guest's
  * hide, and the page keeps running animation frames after the read until
  * something makes Chromium hide the guest again. Main hands throttling back
- * before it releases the draw hold, so this hide sticks. A guest no person can
- * see gets the pass: an unshown one, and a presented one in a window that is
- * hidden, minimised or covered. On a guest that was hidden already, the page
- * observes nothing: no resize, no visibility change, no scroll, no reload. A
- * presented guest in a window a person sees keeps its frame: it is meant to
- * be drawn. "Sees" is both the page's visibility and the desktop shell's
- * on-screen answer, since a held window's page can read visible while
- * minimised or hidden. A covered window that both still report visible (on
- * Windows and Linux) was never hidden, so its shown guest draws as it would
- * with no hold.
+ * before it releases the draw hold, so the hide lasts while the page holding
+ * the guest is hidden to Chromium. Where that page still reads visible
+ * (measured on macOS for a minimised or hidden window), Chromium shows a
+ * presented guest again on its next frame, as it drew before the hold.
+ *
+ * A guest no person can see gets the pass: an unshown one, and a presented
+ * one whose window is off screen by the page's visibility or the desktop
+ * shell's on-screen answer (a held window's page can read visible while
+ * minimised or hidden). On a guest that was hidden already, the page observes
+ * nothing: no resize, no visibility change, no scroll, no reload. A presented
+ * guest in a window a person sees keeps its frame: it is meant to be drawn.
  */
 export function rehideGuestFrame(
   wrapper: HTMLElement,
