@@ -39,7 +39,9 @@ import {
   taskCreateKeyRecordPath,
   withTaskCreateKeyLock,
   writeTaskCreateKey,
+  TASK_CREATE_FINGERPRINT_VERSION,
   type TaskCreateKeyRecord,
+  type TaskSandboxPurchase,
   TASK_CREATE_KEY_TTL_MS,
 } from "../store/task-create-keys";
 import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
@@ -208,7 +210,16 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
       }
     }
 
-    const fingerprintFor = (hostId: string | null): string =>
+    // The request settings collapse omitted and explicitly selected defaults.
+    const specifiedOptions = [
+      opts.title !== null,
+      opts.permissionMode !== null,
+      opts.profile !== null,
+    ];
+    const fingerprintFor = (
+      hostId: string | null,
+      version: TaskCreateKeyRecord["fingerprintVersion"],
+    ): string =>
       fingerprintOf(
         input,
         opts.sandbox
@@ -216,12 +227,18 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           : hostId === null
             ? null
             : ["host", hostId],
+        version === undefined ? null : specifiedOptions,
       );
-    const initialFingerprint = fingerprintFor(host);
+    const matchesFingerprint = (
+      record: TaskCreateKeyRecord,
+      hostId: string | null,
+    ): boolean =>
+      record.fingerprint === fingerprintFor(hostId, record.fingerprintVersion);
     const implicitKey = opts.idempotencyKey === null;
-    // A sandbox purchase needs a durable key even when the Task caller did
-    // not supply one. The same invocation can recover it after a lost answer.
-    const key = opts.idempotencyKey ?? `sandbox:${initialFingerprint}`;
+    // Keep the lookup key stable across fingerprint versions so a rerun can
+    // find an unsettled sandbox purchase written by an earlier CLI.
+    const key =
+      opts.idempotencyKey ?? `sandbox:${fingerprintFor(host, undefined)}`;
     const recordPath = taskCreateKeyRecordPath(
       cliTaskCreateKeysDir(config.environment),
       auth.userId,
@@ -240,10 +257,12 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           ? "Rerunning the same command"
           : "A rerun with this --idempotency-key";
         if (existing.kind === "damaged") {
-          const list = opts.sandbox ? "Task and sandbox lists" : "Task list";
+          const advice = opts.sandbox
+            ? sandboxRecoveryAdvice(true, implicitKey)
+            : "Check your Task list before deleting the record to retry.";
           throw cliError({
             code: CLI_ERROR_CODES.UNEXPECTED,
-            message: `traycer: the record for this ${keyDescription} cannot be read: ${recordPath}. Check your ${list} before deleting the record to retry.`,
+            message: `traycer: the record for this ${keyDescription} cannot be read: ${recordPath}. ${advice}`,
             details: null,
             exitCode: 1,
           });
@@ -251,19 +270,29 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
         // An unsettled send is reported whatever this run asked for: a Task
         // may exist, and that is the fact a rerun has to act on.
         if (existing.kind === "intent") {
+          const { sandboxPurchase } = existing.record;
+          const advice =
+            sandboxPurchase === undefined
+              ? `Check your Task list before starting it again; delete ${recordPath} to use the key again.`
+              : sandboxRecoveryAdvice(sandboxPurchase, implicitKey);
           throw cliError({
             code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
-            message: `traycer: an earlier run with this ${keyDescription} sent Task ${existing.record.taskId} (first agent ${existing.record.agentId}) and never learned whether it was created. Check your Task list before starting it again; delete ${recordPath} to use the key again.`,
+            message: `traycer: an earlier run with this ${keyDescription} sent Task ${existing.record.taskId} (first agent ${existing.record.agentId}) and never learned whether it was created. ${advice}`,
             details: null,
             exitCode: 1,
           });
         }
-        const assertFingerprint = (saved: string, wanted: string): void => {
-          if (saved !== wanted) {
+        const assertFingerprint = (
+          saved: TaskCreateKeyRecord,
+          hostId: string | null,
+        ): void => {
+          if (!matchesFingerprint(saved, hostId)) {
             throw cliError({
               code: CLI_ERROR_CODES.INVALID_ARGUMENT,
               message:
-                "traycer: this --idempotency-key was used with different options. Use a different key for the Task you want to start.",
+                saved.state === "sandbox"
+                  ? "traycer: an earlier sandbox command used different options. Rerun it with the original options to recover that sandbox."
+                  : "traycer: this --idempotency-key was used with different options. Use a different key for the Task you want to start.",
               details: null,
               exitCode: 1,
             });
@@ -272,25 +301,24 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
         // Only explicit keys replay completed tasks, using the original destination.
         if (existing.kind === "done" && !implicitKey) {
           const destination = existing.record.destination;
-          let replayFingerprint = initialFingerprint;
+          let replayHostId = host;
           if (destination !== undefined && host !== null) {
             if (host !== destination.selector && host !== destination.hostId) {
               throw invalid(
                 "task create: this --idempotency-key was used with a different destination.",
               );
             }
-            replayFingerprint = fingerprintFor(destination.hostId);
+            replayHostId = destination.hostId;
           } else if (
             destination === undefined &&
             host !== null &&
-            replayFingerprint !== existing.record.fingerprint
+            !matchesFingerprint(existing.record, host)
           ) {
             // Older records contain only a hash of the resolved host.
-            replayFingerprint = fingerprintFor(
-              (await readNamed(await readTaskCloud(auth)))?.hostId ?? null,
-            );
+            replayHostId =
+              (await readNamed(await readTaskCloud(auth)))?.hostId ?? null;
           }
-          assertFingerprint(existing.record.fingerprint, replayFingerprint);
+          assertFingerprint(existing.record, replayHostId);
           return created(
             existing.record,
             true,
@@ -298,14 +326,14 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           );
         }
         if (existing.kind === "sandbox") {
-          assertFingerprint(existing.record.fingerprint, initialFingerprint);
+          assertFingerprint(existing.record, host);
           if (
             existing.record.hostId === null &&
             Date.now() - existing.record.writtenAt > TASK_CREATE_KEY_TTL_MS
           ) {
             throw cliError({
               code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
-              message: `traycer: an earlier run may have created ${existing.record.plan.name}. Check your sandbox list before deleting ${recordPath} to start a new attempt.`,
+              message: `traycer: an earlier run may have created ${existing.record.plan.name}. Check your sandbox list. To reuse it, ${sandboxReuseCommand(true, implicitKey)} If it was never created, delete ${recordPath} to start a new attempt.`,
               details: null,
               exitCode: 1,
             });
@@ -317,7 +345,13 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
         const named = cloud === null ? null : await readNamed(cloud);
         const namedSandbox =
           named?.kind === "sandbox" ? named.displayName : null;
-        const fingerprint = fingerprintFor(named?.hostId ?? null);
+        const fingerprint = {
+          fingerprint: fingerprintFor(
+            named?.hostId ?? null,
+            TASK_CREATE_FINGERPRINT_VERSION,
+          ),
+          fingerprintVersion: TASK_CREATE_FINGERPRINT_VERSION,
+        } as const;
         const ids = existing.kind === "sandbox" ? existing.record : mintIds();
         let sandboxRecord: Extract<
           TaskCreateKeyRecord,
@@ -331,7 +365,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
               : {
                   ...ids,
                   state: "sandbox",
-                  fingerprint,
+                  ...fingerprint,
                   writtenAt: Date.now(),
                   plan: await planTaskSandbox(cloud, opts.team, input.settings),
                   hostId: null,
@@ -379,6 +413,10 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
         } else {
           target = await openPlacement(cloud, named);
         }
+        const sandboxPurchase =
+          sandboxRecord === null
+            ? undefined
+            : { hostId: target.hostId, plan: sandboxRecord.plan };
         try {
           const settings = await withDefaultAccount(
             input,
@@ -393,10 +431,10 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           try {
             await writeTaskCreateKey(recordPath, {
               state: "intent",
-              ...(sandboxRecord === null ? {} : { sandboxPurchase: true }),
+              ...(sandboxPurchase === undefined ? {} : { sandboxPurchase }),
               taskId: ids.taskId,
               agentId: ids.agentId,
-              fingerprint,
+              ...fingerprint,
               writtenAt: Date.now(),
             });
           } catch (error) {
@@ -414,11 +452,11 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
             throw failureFor(outcome, ids, "");
           }
           if (outcome.kind === "unknown") {
-            throw failureFor(
-              outcome,
-              ids,
-              ` ${retryDescription} refuses until you check your Task list and delete ${recordPath}.`,
-            );
+            const advice =
+              sandboxPurchase === undefined
+                ? `${retryDescription} refuses until you check your Task list and delete ${recordPath}.`
+                : sandboxRecoveryAdvice(sandboxPurchase, implicitKey);
+            throw failureFor(outcome, ids, ` ${advice}`);
           }
           const sandboxName = sandboxRecord?.plan.name ?? namedSandbox;
           try {
@@ -433,7 +471,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
                   ? {}
                   : { destination: { selector: host, hostId: named.hostId } }),
                 ...(sandboxName === null ? {} : { sandboxName }),
-                fingerprint,
+                ...fingerprint,
                 writtenAt: Date.now(),
               });
             }
@@ -452,9 +490,13 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
               });
             }
             if (after?.kind === "intent") {
+              const advice =
+                sandboxPurchase === undefined
+                  ? `${retryDescription} refuses until you check your Task list and delete ${recordPath}.`
+                  : "Keep this record and open the Task using the ID above.";
               throw cliError({
                 code: CLI_ERROR_CODES.UNEXPECTED,
-                message: `traycer: Task ${ids.taskId} (first agent ${ids.agentId}) was created, but the record for this ${keyDescription} could not be updated. ${retryDescription} refuses until you check your Task list and delete ${recordPath}.`,
+                message: `traycer: Task ${ids.taskId} (first agent ${ids.agentId}) was created, but the record for this ${keyDescription} could not be updated. ${advice}`,
                 details: { taskId: ids.taskId, agentId: ids.agentId },
                 exitCode: 1,
               });
@@ -564,11 +606,31 @@ function mintIds(): TaskIds {
   return { taskId: randomUUID(), agentId: randomUUID() };
 }
 
+function sandboxRecoveryAdvice(
+  purchase: TaskSandboxPurchase | true,
+  implicitKey: boolean,
+): string {
+  return `Check your Task list. If the Task is absent, ${sandboxReuseCommand(purchase, implicitKey)} Keep this recovery record.`;
+}
+
+function sandboxReuseCommand(
+  purchase: TaskSandboxPurchase | true,
+  implicitKey: boolean,
+): string {
+  const existing =
+    purchase === true
+      ? "`--host` followed by the sandbox ID from your sandbox list"
+      : `\`--host ${purchase.hostId}\` to reuse ${purchase.plan.name}`;
+  const key = implicitKey ? "" : " Use a fresh `--idempotency-key`.";
+  return `omit \`--team\` and replace \`--sandbox\` with ${existing}.${key}`;
+}
+
 // Of what the person asked for, so a rerun of the same schedule slot matches
 // and a changed one is refused; never of the ids a run mints.
 function fingerprintOf(
   input: TaskCreateInput,
   placement: readonly (string | null)[] | null,
+  specifiedOptions: readonly boolean[] | null,
 ): string {
   return createHash("sha256")
     .update(
@@ -579,6 +641,7 @@ function fingerprintOf(
         input.repos.map((repo) => `${repo.owner}/${repo.repo}`),
         input.settings,
         ...(placement === null ? [] : [placement]),
+        ...(specifiedOptions === null ? [] : [specifiedOptions]),
       ]),
     )
     .digest("hex");

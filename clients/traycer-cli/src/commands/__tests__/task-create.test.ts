@@ -4,10 +4,12 @@
  * or doubled run from starting a second Task.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createEpicRequestSchemaV13 } from "@traycer/protocol/host/epic/unary-schemas";
+import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
 import {
   markMayHaveReachedHost,
   mayHaveReachedHost,
@@ -17,6 +19,7 @@ import { buildTaskCreateCommand } from "../task-create";
 import { resolveHostAuth } from "../../internal/host-auth";
 import {
   callHostRpcAtResolvedEndpoint,
+  parseUserInput,
   resolveEndpoint,
 } from "../../internal/host-rpc";
 import {
@@ -305,6 +308,30 @@ function run(overrides: Partial<Flags>) {
   return buildTaskCreateCommand({ ...FLAGS, ...overrides })(ctx());
 }
 
+function unversionedLocalFingerprint(): string {
+  const settings = parseUserInput(chatRunSettingsSchema, {
+    ultracode: false,
+    harnessId: "claude",
+    model: "claude-sonnet-4-5",
+    permissionMode: "full_access",
+    reasoningEffort: null,
+    serviceTier: null,
+    agentMode: "regular",
+    profileId: null,
+  });
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        "",
+        FLAGS.message,
+        FLAGS.workspaces,
+        FLAGS.repos,
+        settings,
+      ]),
+    )
+    .digest("hex");
+}
+
 async function rejection(promise: Promise<unknown>): Promise<CliError> {
   const error = await promise.then(
     () => null,
@@ -589,6 +616,28 @@ describe("task create --idempotency-key", () => {
       alreadyCreated: true,
     });
     expect(second.exitCode).toBe(0);
+  });
+
+  it("replays an unversioned local keyed record from the old digest", async () => {
+    const path = taskCreateKeyRecordPath(
+      keysDir.current,
+      person.userId,
+      "legacy-1",
+    );
+    await writeTaskCreateKey(path, {
+      state: "done",
+      taskId: "task-legacy",
+      agentId: "chat-legacy",
+      fingerprint: unversionedLocalFingerprint(),
+      writtenAt: Date.now(),
+    });
+    const result = await run({ idempotencyKey: "legacy-1" });
+    expect(result.data).toMatchObject({
+      taskId: "task-legacy",
+      agentId: "chat-legacy",
+      alreadyCreated: true,
+    });
+    expect(epicCreateCalls()).toHaveLength(0);
   });
 
   it("gives two concurrent runs of one key one Task: the second waits on the lock and reads done", async () => {

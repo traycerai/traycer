@@ -31,6 +31,7 @@ import {
   TaskSandboxCreatedRefusal,
   TaskSandboxNeedsFreshKeyError,
 } from "../../internal/task-sandbox";
+import { HostTransportFailureError } from "../../../../shared/host-transport/host-messenger";
 import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
 import type { CommandContext } from "../../runner/runner";
 import { noopLogger } from "../../logger";
@@ -219,14 +220,42 @@ function placementFor(fields: {
   );
 }
 
+function epicCreateCalls() {
+  return rpcMock.mock.calls.filter((entry) => entry[0] === "epic.create");
+}
+
 function sentCreate(index: number) {
-  const call = rpcMock.mock.calls.filter((entry) => entry[0] === "epic.create")[
-    index
-  ];
+  const call = epicCreateCalls()[index];
   if (call === undefined) {
     throw new Error(`no epic.create call at index ${index}`);
   }
   return createEpicRequestSchemaV13.parse(call[1]);
+}
+
+function failEpicCreate(): void {
+  rpcMock.mockImplementation((method) => {
+    if (method === "providers.list") {
+      return Promise.resolve({ providers: [] });
+    }
+    return Promise.reject(
+      new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: "connection closed",
+        requestId: "req-1",
+        method: "epic.create",
+        fatalDetails: null,
+      }),
+    );
+  });
+}
+
+function restoreEpicCreate(): void {
+  rpcMock.mockImplementation((method) => {
+    if (method === "providers.list") {
+      return Promise.resolve({ providers: [] });
+    }
+    return Promise.resolve(CREATED);
+  });
 }
 
 function acceptedSandbox(): SandboxSummary {
@@ -280,12 +309,7 @@ beforeEach(async () => {
   authMock.mockResolvedValue(AUTH);
   cloudMock.mockResolvedValue(taskCloud(TASK_CLOUD_EMAIL));
   endpointMock.mockRejectedValue(new Error("local endpoint unused"));
-  rpcMock.mockImplementation((method) => {
-    if (method === "providers.list") {
-      return Promise.resolve({ providers: [] });
-    }
-    return Promise.resolve(CREATED);
-  });
+  restoreEpicCreate();
   planMock.mockResolvedValue(PLAN);
   createSandboxMock.mockResolvedValue(acceptedSandbox());
   readyMock.mockResolvedValue(
@@ -787,5 +811,163 @@ describe("task create --sandbox", () => {
       alreadyCreated: false,
       sandboxName: PLAN.name,
     });
+  });
+
+  it.each([
+    {
+      label: "an explicit ambient profile",
+      change: { profile: "ambient" },
+      key: "fp-profile",
+    },
+    {
+      label: "an explicit full_access permission mode",
+      change: { permissionMode: "full_access" },
+      key: "fp-permission",
+    },
+    {
+      label: "an explicit empty title",
+      change: { title: "" },
+      key: "fp-title",
+    },
+  ] satisfies readonly {
+    readonly label: string;
+    readonly change: Partial<Flags>;
+    readonly key: string;
+  }[])(
+    "refuses a keyed sandbox replay that changes $label, without a second purchase",
+    async ({ change, key }) => {
+      openMock.mockResolvedValue(
+        placementFor({
+          hostId: "host-sbx-1",
+          teamId: null,
+          createdBy: TASK_CLOUD_EMAIL,
+        }),
+      );
+      await run({ sandbox: true, idempotencyKey: key });
+      const error = await rejection(
+        run({ sandbox: true, idempotencyKey: key, ...change }),
+      );
+      expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
+      expect(error.message).toContain("different options");
+      expect(createSandboxMock).toHaveBeenCalledTimes(1);
+      expect(epicCreateCalls()).toHaveLength(1);
+    },
+  );
+
+  it("keeps a structured sandbox-purchase intent after a lost create, and the same --sandbox retry refuses without buying", async () => {
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    failEpicCreate();
+    const error = await rejection(
+      run({ sandbox: true, idempotencyKey: "lost-1" }),
+    );
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+    expect(error.message).toContain("Check your Task list");
+    expect(error.message).toContain("`--host host-sbx-1`");
+    expect(error.message).toContain("fresh `--idempotency-key`");
+    const recordPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "lost-1",
+    );
+    const first = await readTaskCreateKey(recordPath, Date.now());
+    expect(first.kind).toBe("intent");
+    if (first.kind !== "intent") throw new Error("expected intent record");
+    expect(first.record.fingerprintVersion).toBe(2);
+    expect(first.record.sandboxPurchase).toEqual({
+      hostId: "host-sbx-1",
+      plan: PLAN,
+    });
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    expect(epicCreateCalls()).toHaveLength(1);
+
+    await writeTaskCreateKey(recordPath, {
+      ...first.record,
+      writtenAt: Date.now() - TASK_CREATE_KEY_TTL_MS - 1,
+    });
+    const retry = await rejection(
+      run({ sandbox: true, idempotencyKey: "lost-1" }),
+    );
+    expect(retry.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+    expect(retry.message).toContain("host-sbx-1");
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    expect(epicCreateCalls()).toHaveLength(1);
+    expect(planMock).toHaveBeenCalledTimes(1);
+    expect(cloudMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers the purchased sandbox with --host and a fresh key, leaving the structured intent", async () => {
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    failEpicCreate();
+    await rejection(run({ sandbox: true, idempotencyKey: "lost-2" }));
+    const originalPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "lost-2",
+    );
+    const named = hostRow("host-sbx-1", PLAN.name, {
+      kind: "sandbox",
+      sandboxState: "awake",
+    });
+    hostsMock.mockResolvedValue([named]);
+    readyMock.mockResolvedValue(named);
+    restoreEpicCreate();
+    const recovered = await run({
+      host: "host-sbx-1",
+      idempotencyKey: "fresh-1",
+    });
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    expect(epicCreateCalls()).toHaveLength(2);
+    expect(recovered.data).toMatchObject({
+      taskId: sentCreate(1).epic.id,
+      alreadyCreated: false,
+      sandboxName: PLAN.name,
+    });
+    const kept = await readTaskCreateKey(originalPath, Date.now());
+    expect(kept.kind).toBe("intent");
+    if (kept.kind !== "intent") throw new Error("expected intent record");
+    expect(kept.record.sandboxPurchase).toEqual({
+      hostId: "host-sbx-1",
+      plan: PLAN,
+    });
+  });
+
+  it("refuses a legacy sandbox-purchase intent without buying again", async () => {
+    const recordPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "legacy-true",
+    );
+    await writeTaskCreateKey(recordPath, {
+      state: "intent",
+      sandboxPurchase: true,
+      taskId: "task-legacy",
+      agentId: "chat-legacy",
+      fingerprint: "unused",
+      writtenAt: Date.now(),
+    });
+    const error = await rejection(
+      run({ sandbox: true, idempotencyKey: "legacy-true" }),
+    );
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
+    expect(error.message).toContain("task-legacy");
+    expect(error.message).toContain(
+      "`--host` followed by the sandbox ID from your sandbox list",
+    );
+    expect(createSandboxMock).not.toHaveBeenCalled();
+    expect(planMock).not.toHaveBeenCalled();
+    expect(cloudMock).not.toHaveBeenCalled();
+    expect(epicCreateCalls()).toHaveLength(0);
   });
 });

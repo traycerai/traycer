@@ -9,6 +9,7 @@ import {
   taskCreateKeyRecordPath,
   withTaskCreateKeyLock,
   writeTaskCreateKey,
+  type TaskSandboxPlan,
 } from "../task-create-keys";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 
@@ -27,6 +28,22 @@ const RECORD = {
   agentId: "chat-1",
   fingerprint: "fp-1",
   writtenAt: 1_000,
+};
+
+const PLAN: TaskSandboxPlan = {
+  name: "sandbox-plan",
+  quote: "Linux, 2 vCPU, 4 GB memory, 20 GB disk · 0.08 credits/hour",
+  environmentId: null,
+  teamId: "team-acme",
+  shape: {
+    os: "linux",
+    cpus: 2,
+    memoryMb: 4096,
+    diskMb: 20480,
+    region: "us-east",
+    idleMinutes: 30,
+    destroyAfterRestingMinutes: 10_080,
+  },
 };
 
 describe("task create key record path", () => {
@@ -59,21 +76,7 @@ describe("task create key record", () => {
       state: "sandbox" as const,
       ...RECORD,
       hostId: null,
-      plan: {
-        name: "sandbox-plan",
-        quote: "Linux, 2 vCPU, 4 GB memory, 20 GB disk · 0.08 credits/hour",
-        environmentId: null,
-        teamId: "team-acme",
-        shape: {
-          os: "linux" as const,
-          cpus: 2,
-          memoryMb: 4096,
-          diskMb: 20480,
-          region: "us-east",
-          idleMinutes: 30,
-          destroyAfterRestingMinutes: 10_080,
-        },
-      },
+      plan: PLAN,
     };
     await writeTaskCreateKey(path, sandbox);
     expect(await readTaskCreateKey(path, 2_000)).toEqual({
@@ -132,21 +135,7 @@ describe("task create key record", () => {
       state: "sandbox" as const,
       ...RECORD,
       hostId: "host-sbx-1",
-      plan: {
-        name: "sandbox-plan",
-        quote: "Linux, 2 vCPU, 4 GB memory, 20 GB disk · 0.08 credits/hour",
-        environmentId: null,
-        teamId: null,
-        shape: {
-          os: "linux" as const,
-          cpus: 2,
-          memoryMb: 4096,
-          diskMb: 20480,
-          region: "us-east",
-          idleMinutes: 30,
-          destroyAfterRestingMinutes: 10_080,
-        },
-      },
+      plan: { ...PLAN, teamId: null },
     };
     await writeTaskCreateKey(path, sandbox);
     expect(
@@ -157,7 +146,7 @@ describe("task create key record", () => {
     ).toEqual({ kind: "sandbox", record: sandbox });
   });
 
-  it("keeps a purchased sandbox intent past the 24-hour window", async () => {
+  it("keeps a legacy purchased sandbox intent past the 24-hour window", async () => {
     const path = taskCreateKeyRecordPath(dir, "u", "k");
     const intent = {
       state: "intent" as const,
@@ -165,6 +154,26 @@ describe("task create key record", () => {
       ...RECORD,
     };
     await writeTaskCreateKey(path, intent);
+    expect(
+      await readTaskCreateKey(
+        path,
+        RECORD.writtenAt + TASK_CREATE_KEY_TTL_MS + 1,
+      ),
+    ).toEqual({ kind: "intent", record: intent });
+  });
+
+  it("reads back a structured sandbox-purchase intent and keeps it past the 24-hour window", async () => {
+    const path = taskCreateKeyRecordPath(dir, "u", "k");
+    const intent = {
+      state: "intent" as const,
+      sandboxPurchase: { hostId: "host-sbx-1", plan: PLAN },
+      ...RECORD,
+    };
+    await writeTaskCreateKey(path, intent);
+    expect(await readTaskCreateKey(path, 2_000)).toEqual({
+      kind: "intent",
+      record: intent,
+    });
     expect(
       await readTaskCreateKey(
         path,

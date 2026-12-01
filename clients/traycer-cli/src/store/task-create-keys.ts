@@ -15,6 +15,8 @@ import { withCliScopedFileLock } from "./cli-lock";
  * per-process and lasts ten minutes. Local records outlive a host restart.
  * Completed results and ordinary task intents expire after 24 hours.
  * Sandbox purchases and their unsettled task intents remain for recovery.
+ * An unsettled sandbox task keeps the accepted host and purchase plan so
+ * the caller can identify and reuse that sandbox after checking the Task.
  *
  * A run holds the key's file lock from the read to the last write, and
  * writes `intent` (the ids it is about to send) BEFORE the request goes out,
@@ -26,6 +28,7 @@ import { withCliScopedFileLock } from "./cli-lock";
 
 /** The completed-task replay window and the age limit for automatic create replay without a sandbox ID. */
 export const TASK_CREATE_KEY_TTL_MS = 24 * 60 * 60 * 1000;
+export const TASK_CREATE_FINGERPRINT_VERSION = 2;
 
 const LOCK_POLL_INTERVAL_MS = 50;
 
@@ -46,10 +49,17 @@ const taskSandboxPlanSchema = z.object({
 });
 export type TaskSandboxPlan = z.infer<typeof taskSandboxPlanSchema>;
 
+const taskSandboxPurchaseSchema = z.object({
+  hostId: z.string().min(1),
+  plan: taskSandboxPlanSchema,
+});
+export type TaskSandboxPurchase = z.infer<typeof taskSandboxPurchaseSchema>;
+
 const taskCreateKeyCommon = z.object({
   taskId: z.string().min(1),
   agentId: z.string().min(1),
   fingerprint: z.string().min(1),
+  fingerprintVersion: z.literal(TASK_CREATE_FINGERPRINT_VERSION).optional(),
   writtenAt: z.number(),
 });
 const taskCreateKeyRecordSchema = z.discriminatedUnion("state", [
@@ -60,7 +70,10 @@ const taskCreateKeyRecordSchema = z.discriminatedUnion("state", [
   }),
   taskCreateKeyCommon.extend({
     state: z.literal("intent"),
-    sandboxPurchase: z.literal(true).optional(),
+    // Older intents only recorded that a sandbox had been purchased.
+    sandboxPurchase: z
+      .union([taskSandboxPurchaseSchema, z.literal(true)])
+      .optional(),
   }),
   taskCreateKeyCommon.extend({
     state: z.literal("done"),
@@ -164,7 +177,7 @@ export async function readTaskCreateKey(
   if (
     (record.data.state === "done" ||
       (record.data.state === "intent" &&
-        record.data.sandboxPurchase !== true)) &&
+        record.data.sandboxPurchase === undefined)) &&
     now - record.data.writtenAt > TASK_CREATE_KEY_TTL_MS
   ) {
     return { kind: "expired" };
