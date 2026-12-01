@@ -88,6 +88,53 @@ async function openWithSavedPin(main: DesktopStateTestMain): Promise<void> {
   });
 }
 
+interface FolderSeedProps {
+  readonly draftId: string;
+  readonly workspacePath: string;
+  readonly metadataReady: boolean;
+}
+
+function FolderSeed({
+  draftId,
+  workspacePath,
+  metadataReady,
+}: FolderSeedProps) {
+  const workspace = useHomeWorkspaceSource(
+    { surface: "landing", hostId: "saved-host", draftId },
+    null,
+    "saved-host",
+  );
+  const hasFolder = workspace.folders.includes(workspacePath);
+  useEffect(() => {
+    if (!metadataReady || workspace.capturedIntent !== null || !hasFolder)
+      return;
+    workspace.seedEntry({
+      kind: "worktree",
+      workspacePath,
+      repoIdentifier: null,
+      isPrimary: true,
+      branch: {
+        type: "new",
+        name: "folder-feature",
+        source: "main",
+        carryUncommittedChanges: false,
+      },
+      scripts: null,
+    });
+  }, [metadataReady, hasFolder, workspace, workspacePath]);
+  return <div>{hasFolder ? workspacePath : "empty workspace"}</div>;
+}
+
+function FolderSeedRuntime(props: FolderSeedProps) {
+  return (
+    <AccountPreferencesGate>
+      <WorktreeIntentStagingPersistLifecycleBridge>
+        <FolderSeed {...props} />
+      </WorktreeIntentStagingPersistLifecycleBridge>
+    </AccountPreferencesGate>
+  );
+}
+
 describe("installed desktop account consumers", () => {
   let main: DesktopStateTestMain;
 
@@ -246,46 +293,15 @@ describe("installed desktop account consumers", () => {
         hostId: "saved-host",
       },
     ]);
-    const stagingKey = {
-      surface: "landing",
-      hostId: "saved-host",
-      draftId,
-    } as const;
     const persisted = worktreeIntentStagingKey(ACCOUNT);
     localStorage.removeItem(persisted);
 
-    function RestoredFolder(props: { readonly metadataReady: boolean }) {
-      const workspace = useHomeWorkspaceSource(stagingKey, null, "saved-host");
-      useEffect(() => {
-        if (
-          !props.metadataReady ||
-          workspace.capturedIntent !== null ||
-          !workspace.folders.includes(workspacePath)
-        )
-          return;
-        workspace.seedEntry({
-          kind: "worktree",
-          workspacePath,
-          repoIdentifier: null,
-          isPrimary: true,
-          branch: {
-            type: "new",
-            name: "restored-feature",
-            source: "main",
-            carryUncommittedChanges: false,
-          },
-          scripts: null,
-        });
-      }, [props.metadataReady, workspace]);
-      return <div>restored workspace</div>;
-    }
-
     const tree = (metadataReady: boolean) => (
-      <AccountPreferencesGate>
-        <WorktreeIntentStagingPersistLifecycleBridge>
-          <RestoredFolder metadataReady={metadataReady} />
-        </WorktreeIntentStagingPersistLifecycleBridge>
-      </AccountPreferencesGate>
+      <FolderSeedRuntime
+        draftId={draftId}
+        workspacePath={workspacePath}
+        metadataReady={metadataReady}
+      />
     );
     vi.useFakeTimers();
     try {
@@ -293,7 +309,7 @@ describe("installed desktop account consumers", () => {
       await act(async () =>
         vi.advanceTimersByTimeAsync(ACCOUNT_LAUNCH_WAIT_MS),
       );
-      expect(screen.getByText("restored workspace")).toBeTruthy();
+      expect(screen.getByText(workspacePath)).toBeTruthy();
       expect(installedAccountPreferences()).toBeNull();
       expect(localStorage.getItem(persisted)).toBeNull();
 
@@ -305,7 +321,7 @@ describe("installed desktop account consumers", () => {
           });
           expect(result.admission.accountId).toBeNull();
         });
-        expect(screen.getByText("restored workspace")).toBeTruthy();
+        expect(screen.getByText(workspacePath)).toBeTruthy();
         expect(installedAccountPreferences()).toBeNull();
       }
 
@@ -319,6 +335,59 @@ describe("installed desktop account consumers", () => {
       } else {
         expect(localStorage.getItem(persisted) ?? "").toContain(workspacePath);
       }
+    } finally {
+      cleanup();
+      localStorage.removeItem(persisted);
+    }
+  });
+
+  it("seeds a fresh folder added under the renewed admission before the first clear notice", async () => {
+    await openWithSavedPin(main);
+    const draft = useLandingDraftStore.getState();
+    const draftId = draft.createDraft(null);
+    const workspacePath = "/repo/fresh-after-clear";
+    const persisted = worktreeIntentStagingKey(ACCOUNT);
+    localStorage.removeItem(persisted);
+    const tree = (metadataReady: boolean) => (
+      <FolderSeedRuntime
+        draftId={draftId}
+        workspacePath={workspacePath}
+        metadataReady={metadataReady}
+      />
+    );
+
+    try {
+      const view = render(tree(false));
+      await act(nextInstalled);
+      expect(screen.getByText("empty workspace")).toBeTruthy();
+
+      const before = await main.bridge.admission();
+      const sibling = main.openWindow("window-2");
+      main.bridge.holdCleared = true;
+      await act(async () => {
+        const cleared = await sibling.clear({ requestId: "clear-before-add" });
+        expect(cleared.admission.admissionId).toBeGreaterThan(
+          before.admissionId,
+        );
+        await nextInstalled();
+      });
+
+      act(() => {
+        draft.addDraftResolvedFolders(draftId, [
+          {
+            path: workspacePath,
+            name: "fresh",
+            repoIdentifier: null,
+            hostId: "saved-host",
+          },
+        ]);
+      });
+      expect(screen.getByText(workspacePath)).toBeTruthy();
+      expect(localStorage.getItem(persisted)).toBeNull();
+      act(() => main.bridge.releaseCleared());
+      view.rerender(tree(true));
+
+      expect(localStorage.getItem(persisted) ?? "").toContain(workspacePath);
     } finally {
       cleanup();
       localStorage.removeItem(persisted);

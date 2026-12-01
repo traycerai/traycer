@@ -866,7 +866,7 @@ function connect(service: DesktopStateService): WindowPreferenceBridge {
     false,
   );
   const stop = service.onChange((change) => {
-    if (change.kind === "cleared") admissions.renew();
+    if (change.kind === "cleared") admissions.renew(change.revision);
     bridge.receive(change);
   });
   openBridges.push({ bridge, stop, admissions });

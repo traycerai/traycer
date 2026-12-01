@@ -78,12 +78,13 @@ interface PreferenceWriteResult {
 }
 
 /**
- * The account the main process's session holds, under the id it gave that
- * admission; a new id for every change of account, to and from none.
+ * The account the main process's session holds and the id of its admission.
+ * The id advances on an account change, retirement, or clear.
  */
 export interface PreferenceAdmission {
   readonly admissionId: number;
   readonly accountId: string | null;
+  readonly clearRevision?: number;
 }
 
 type PreferenceAccountLoadResult =
@@ -449,6 +450,7 @@ interface AccountPreferenceBackend {
   /** The account whose records are installed: the stores may show it. */
   readonly installedAccount: () => string | null;
   readonly writeScope: (kind: AccountWriteKind) => object;
+  readonly folderSeedClearRevision: () => number;
   readonly placementReadyFor: (accountId: string | null) => boolean;
   readonly placementUnavailable?: (accountId: string) => void;
   readonly servedByMainProcess: boolean;
@@ -505,6 +507,7 @@ const localStorageAccountBackend: AccountPreferenceBackend = {
   },
   boundTarget: () => localBoundTarget,
   writeScope: () => localWriteScope,
+  folderSeedClearRevision: () => 0,
   installedAccount: () => localBoundTarget?.accountId ?? null,
   placementReadyFor: () => true,
   servedByMainProcess: false,
@@ -518,6 +521,7 @@ export interface AccountWriteLifetime {
   readonly kind: AccountWriteKind;
   readonly accountId: string | null;
   readonly scope: object;
+  readonly clearRevision: number;
   readonly stagingGeneration: number;
 }
 
@@ -537,6 +541,8 @@ function captureLifetime(kind: AccountWriteKind): AccountWriteLifetime {
     kind,
     accountId,
     scope: accountBackend.writeScope(kind),
+    clearRevision:
+      kind === "folder-seed" ? accountBackend.folderSeedClearRevision() : 0,
     stagingGeneration: worktreeStagingGeneration(accountId),
   };
 }
@@ -548,6 +554,7 @@ export function accountWriteLifetimeCurrent(
   return (
     lifetime.scope === current.scope &&
     lifetime.accountId === current.accountId &&
+    lifetime.clearRevision === current.clearRevision &&
     lifetime.stagingGeneration === current.stagingGeneration
   );
 }
@@ -732,7 +739,7 @@ interface AccountCopiesOwner {
   readonly accountId: string | null;
   readonly admissionId: number | null;
   readonly awaitingFirstAdmission: boolean;
-  folderSeedScope: object;
+  readonly folderSeedScope: object;
 }
 
 /** Continue restored folder work only across this binding's first matching admission. */
@@ -1004,13 +1011,11 @@ class DesktopPreferences implements PreferenceBackend {
    * clear and stays; a repeated clear changes nothing. The account copies
    * are not touched: the clear's admission, through `hearAdmission`, is what
    * ends the records the window holds, so a late notice cannot reset a load
-   * the clear's admission already answered. Pending folder seeds have their
-   * own scope because a clear can leave this window waiting on admission.
+   * the clear's admission already answered.
    */
   private receiveCleared(revision: number): void {
     if (revision <= this.latestClearRevision) return;
     this.latestClearRevision = revision;
-    this.owner.folderSeedScope = {};
     const advanced: string[] = [];
     for (const key of DEVICE_PREFERENCE_KEYS) {
       // The clear retired every key: one this window served from Local
@@ -1258,6 +1263,14 @@ class DesktopPreferences implements PreferenceBackend {
 
   writeScope(kind: AccountWriteKind): object {
     return kind === "folder-seed" ? this.owner.folderSeedScope : this.owner;
+  }
+
+  folderSeedClearRevision(): number {
+    // Main renews the admission before the clear notice reaches this window.
+    return Math.max(
+      this.latestClearRevision,
+      this.admission?.clearRevision ?? 0,
+    );
   }
 
   boundTarget(): AccountPreferenceTarget | null {
@@ -1614,6 +1627,7 @@ function desktopAccountBackend(
     },
     boundTarget: () => preferences.boundTarget(),
     writeScope: (kind) => preferences.writeScope(kind),
+    folderSeedClearRevision: () => preferences.folderSeedClearRevision(),
     installedAccount: () => preferences.installedAccount(),
     placementReadyFor: (accountId) => preferences.placementReadyFor(accountId),
     placementUnavailable: (accountId) =>
@@ -1704,6 +1718,8 @@ function memoryAccountPreferences(
     boundTarget: () => target,
     writeScope: (kind) =>
       kind === "folder-seed" ? owner.folderSeedScope : owner,
+    folderSeedClearRevision: () =>
+      Math.max(latestClearRevision, admission?.clearRevision ?? 0),
     installedAccount: () => null,
     placementReadyFor: () => true,
     servedByMainProcess: true,
@@ -1711,9 +1727,7 @@ function memoryAccountPreferences(
   return {
     backend,
     hearClear: (revision) => {
-      if (revision <= latestClearRevision) return;
-      latestClearRevision = revision;
-      owner.folderSeedScope = {};
+      latestClearRevision = Math.max(latestClearRevision, revision);
     },
     hearAdmission: (next) => {
       if (admission !== null && next.admissionId <= admission.admissionId) {

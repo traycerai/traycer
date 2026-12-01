@@ -1823,7 +1823,7 @@ export async function openHeldLane(): Promise<HeldLane> {
   );
   const bus = createBus(session);
   service.onChange((change) => {
-    if (change.kind === "cleared") admissions.renew();
+    if (change.kind === "cleared") admissions.renew(change.revision);
     bridge.receive(change);
     second.receive(change);
   });

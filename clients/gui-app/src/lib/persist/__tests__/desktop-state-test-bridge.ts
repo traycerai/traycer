@@ -148,7 +148,7 @@ export class DesktopStateTestMain {
     this.admissions = args.admissions;
     this.clock = args.clock;
     this.stopChanges = this.service.onChange((change) => {
-      if (change.kind === "cleared") this.admissions.renew();
+      if (change.kind === "cleared") this.admissions.renew(change.revision);
       for (const window of this.windows) window.receive(change);
     });
     this.bridge = this.openWindow("window-1");
@@ -504,7 +504,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   }
 
   admission(): Promise<PreferenceAdmission> {
-    const admission = preferenceAdmission(this.admissions.current());
+    const admission = this.admissions.current();
     if (!this.holdNextAdmission) return Promise.resolve(admission);
     this.holdNextAdmission = false;
     return new Promise((resolve) => {
@@ -553,7 +553,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
         ? {
             kind: "stale",
             requestId: request.requestId,
-            admission: preferenceAdmission(this.admissions.current()),
+            admission: this.admissions.current(),
           }
         : {
             kind: "loaded",
@@ -630,7 +630,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
       this.service.clear(request).then((result) => ({
         requestId: result.requestId,
         revision: result.revision,
-        admission: preferenceAdmission(this.admissions.current()),
+        admission: this.admissions.current(),
       })),
     );
   }
@@ -643,9 +643,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   onAdmission(handler: (admission: PreferenceAdmission) => void): {
     dispose(): void;
   } {
-    const stop = this.admissions.onAdmission((admission) => {
-      handler(preferenceAdmission(admission));
-    });
+    const stop = this.admissions.onAdmission(handler);
     return { dispose: stop };
   }
 
@@ -701,13 +699,6 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
       this.admissions.canWrite(this.windowId, accountId, admissionId)
     );
   }
-}
-
-function preferenceAdmission(admission: {
-  readonly admissionId: number;
-  readonly accountId: string | null;
-}): PreferenceAdmission {
-  return { admissionId: admission.admissionId, accountId: admission.accountId };
 }
 
 function toPreferenceChange(change: DesktopStateChange): PreferenceChange {

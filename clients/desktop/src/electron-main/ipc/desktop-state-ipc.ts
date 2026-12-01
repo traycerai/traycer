@@ -344,7 +344,7 @@ export function registerDesktopStateIpc(
     service.onChange((change) => {
       // In the clear's own turn, at acceptance: an account write that waited
       // behind it carries the admission before it and is refused.
-      if (change.kind === "cleared") accounts.renew();
+      if (change.kind === "cleared") accounts.renew(change.revision);
       publishChange(bridge, accounts, change);
     }),
     accounts.onAdmission((admission) => {

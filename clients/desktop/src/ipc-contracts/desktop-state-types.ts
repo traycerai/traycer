@@ -116,6 +116,8 @@ export interface DesktopStateSnapshot {
 export interface DesktopStateAdmission {
   readonly admissionId: number;
   readonly accountId: string | null;
+  /** The latest clear this admission follows, even before its notice arrives. */
+  readonly clearRevision?: number;
 }
 
 export interface DesktopStateLoadAccountRequest {

@@ -61,14 +61,14 @@ export class DesktopStateAdmissions {
       if (holdsAccount(snapshot)) return;
       const accountId = accountOf(snapshot);
       if (accountId === this.admission.accountId) return;
-      this.advance(accountId);
+      this.advance({ accountId });
     };
     session.on("change", this.onSessionChange);
   }
 
   /** A clear was accepted: the same account's records start again under a new admission. */
-  renew(): void {
-    this.advance(this.admission.accountId);
+  renew(clearRevision: number): void {
+    this.advance({ accountId: this.admission.accountId, clearRevision });
   }
 
   /**
@@ -79,13 +79,14 @@ export class DesktopStateAdmissions {
    * account changes nothing here.
    */
   retire(accountId: string): void {
-    if (this.admission.accountId === accountId) this.renew();
+    if (this.admission.accountId === accountId) this.advance({ accountId });
   }
 
-  private advance(accountId: string | null): void {
+  private advance(fields: Omit<DesktopStateAdmission, "admissionId">): void {
     this.admission = {
+      ...this.admission,
+      ...fields,
       admissionId: this.admission.admissionId + 1,
-      accountId,
     };
     const admission = this.admission;
     for (const listener of [...this.listeners]) listener(admission);
