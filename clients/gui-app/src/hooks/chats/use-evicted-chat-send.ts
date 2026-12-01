@@ -1,3 +1,4 @@
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
@@ -97,17 +98,17 @@ function imageRootsHolder(send: ParkedEvictedSend): string {
  * wins, and the message is stated in a toast that quotes it, the rule a failed
  * send's restoration follows. Answers whether the composer took it.
  */
-function handBack(chatId: string, send: ParkedEvictedSend): boolean {
+function handBack(address: ChatDraftAddress, send: ParkedEvictedSend): boolean {
   if (!send.onOriginSignIn()) {
     releaseComposerContentImageRoots(imageRootsHolder(send));
     return false;
   }
   const { restore } = send.input;
-  const restored = composerDraftIsEmpty(chatId);
+  const restored = composerDraftIsEmpty(address);
   if (restored) {
     const drafts = useComposerDraftStore.getState();
-    drafts.replaceDraft(chatId, restore.content, null);
-    drafts.restoreBrowserAnnotations(chatId, restore.browserAnnotations);
+    drafts.replaceDraft(address, restore.content, null);
+    drafts.restoreBrowserAnnotations(address, restore.browserAnnotations);
   } else {
     showErrorNoticeToast(
       displacedRestorationNotice(
@@ -124,8 +125,8 @@ function handBack(chatId: string, send: ParkedEvictedSend): boolean {
 }
 
 /** {@link handBack}, for a failure nothing else has told the person about. */
-function failSend(chatId: string, send: ParkedEvictedSend): void {
-  if (!handBack(chatId, send)) return;
+function failSend(address: ChatDraftAddress, send: ParkedEvictedSend): void {
+  if (!handBack(address, send)) return;
   reportableWarningToast(
     EVICTED_SEND_FAILED_MESSAGE,
     undefined,
@@ -253,7 +254,7 @@ export function useEvictedChatSend(input: {
             const sends = parkedRef.current;
             replaceParked([]);
             // The mutation's own toast says the send failed.
-            for (const failed of sends) handBack(chatId, failed);
+            for (const failed of sends) handBack({ epicId, chatId }, failed);
             if (isEvictedChatRefusal(error.code)) refuse();
           },
         },
@@ -291,9 +292,9 @@ export function useEvictedChatSend(input: {
       if (!takenRef.current.delete(send)) return;
       replaceParked(parkedRef.current.filter((waiting) => waiting !== send));
       if (accepted) releaseComposerContentImageRoots(imageRootsHolder(send));
-      else failSend(chatId, send);
+      else failSend({ epicId, chatId }, send);
     },
-    [chatId, replaceParked, retireEndedOrigins],
+    [chatId, epicId, replaceParked, retireEndedOrigins],
   );
 
   // The hold ends once the witness alone no longer reads the chat at rest.
@@ -313,7 +314,7 @@ export function useEvictedChatSend(input: {
       const sends = parkedRef.current;
       takenRef.current.clear();
       replaceParked([]);
-      for (const failed of sends) failSend(chatId, failed);
+      for (const failed of sends) failSend({ epicId, chatId }, failed);
     };
     window.addEventListener("pagehide", handBackParked);
     return () => {
@@ -322,7 +323,7 @@ export function useEvictedChatSend(input: {
       releaseHoldRef.current?.();
       releaseHoldRef.current = null;
     };
-  }, [chatId, replaceParked]);
+  }, [chatId, epicId, replaceParked]);
 
   const parks = served || askFirst || parked.length > 0;
   return useMemo(

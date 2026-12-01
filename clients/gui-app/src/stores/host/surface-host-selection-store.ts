@@ -79,6 +79,14 @@ export function composerSurfaceKey(windowId: string | null): string {
   return surfaceHostKey("composer", resolveSurfaceWindowId(windowId));
 }
 
+/** Whether this is the shared window stage, rather than a named draft's. */
+export function isWindowComposerSurfaceKey(surfaceKey: string): boolean {
+  return (
+    surfaceKey.startsWith(surfaceHostKey("composer", "")) &&
+    !surfaceKey.startsWith(surfaceHostKey("composer", "draft:"))
+  );
+}
+
 /**
  * The staging surface a start-page draft composes under: the window's
  * {@link composerSurfaceKey}, or - for a draft opened FOR one machine

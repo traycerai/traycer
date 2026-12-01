@@ -60,6 +60,8 @@ import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/enviro
 import {
   landingDraftIdOfOwnSurfaceKey,
   stagedSandboxPinSurfaceKey,
+  isWindowComposerSurfaceKey,
+  surfaceHostKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
@@ -71,6 +73,9 @@ import {
   handoffOwnerLive,
   holdHandoffOwner,
   onHandoffOwnerGone,
+  markStagedSandboxInUse,
+  trackStagedCreate,
+  stagedSandboxMoveInFlight,
   readStagedSandbox,
   useStagedSandboxStore,
   type StagedSandbox,
@@ -95,7 +100,15 @@ export interface StagedSandboxRunDeps {
   readonly readSettings: (
     hostId: string,
   ) => Promise<EnvironmentStatusResponseV11 | "unsupported" | null>;
-  readonly auth: AuthService;
+  readonly auth: Pick<
+    AuthService,
+    | "createSandbox"
+    | "getSandboxCatalogue"
+    | "getSandboxSessionGeneration"
+    | "getTeamEnvironment"
+    | "listSandboxes"
+    | "runSandboxVerb"
+  >;
   readonly directory: HostDirectoryService;
   /** Tells the shell this account's host fleet changed (`requestFleetRefresh`). */
   readonly refreshFleet: () => void;
@@ -131,6 +144,21 @@ export interface StagedSandboxRunDeps {
  */
 const running = new Map<string, string>();
 
+interface SandboxSession {
+  readonly userId: string | null;
+  readonly sessionGeneration: number;
+}
+
+function sandboxSessionCurrent(
+  session: SandboxSession,
+  auth: Pick<AuthService, "getSandboxSessionGeneration">,
+): boolean {
+  return (
+    settledForStartingAccount(session) &&
+    auth.getSandboxSessionGeneration() === session.sessionGeneration
+  );
+}
+
 /** Whether a run in this window is driving the surface's stage. */
 export function stagedRunActive(surfaceKey: string): boolean {
   return running.has(surfaceKey);
@@ -158,6 +186,7 @@ export async function runStagedSandbox(
   if (
     stage === null ||
     stage.phase === "handoff" ||
+    stagedSandboxMoveInFlight(surfaceKey) ||
     !pendingSandboxStageRunAllowed(surfaceKey)
   )
     return;
@@ -180,16 +209,20 @@ export async function runStagedSandbox(
     }
     return;
   }
+  const session: SandboxSession = {
+    userId: signedInUserId(),
+    sessionGeneration: deps.auth.getSandboxSessionGeneration(),
+  };
   const clientRequestId = useStagedSandboxStore
     .getState()
     .begin(surfaceKey, freshCreate, deps.now(), request.resume);
   if (clientRequestId === null) return;
   running.set(surfaceKey, clientRequestId);
   if (landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null)
-    ownStageDeps.set(surfaceKey, deps);
+    ownStageDeps.set(surfaceKey, { deps, ...session });
   try {
     await drivePreparedRun(
-      { surfaceKey, clientRequestId, ...request },
+      { surfaceKey, clientRequestId, session, ...request },
       stage,
       freshCreate,
       deps,
@@ -209,17 +242,18 @@ async function drivePreparedRun(
 ): Promise<void> {
   const { surfaceKey, clientRequestId } = run;
   const prepared = await prepareRun(run, stage, fresh, deps);
-  if (!stillCurrent(surfaceKey, clientRequestId)) return;
+  if (
+    !stillCurrent(surfaceKey, clientRequestId) ||
+    !sandboxSessionCurrent(run.session, deps.auth)
+  )
+    return;
   if (prepared === null) {
     fail(surfaceKey, { kind: "unavailable", freshCreateKey: false });
     return;
   }
   const started = await startStagedRun(
     {
-      surfaceKey,
-      clientRequestId,
-      resume: run.resume,
-      taskId: run.taskId,
+      ...run,
       environmentId: prepared.environmentId,
     },
     stage,
@@ -275,7 +309,11 @@ async function prepareRun(
           environmentId: null,
           budgetMs: attempt?.budgetMs ?? STAGED_CREATE_BUDGET_MS,
         };
-  if (prepared === null || !stillCurrent(run.surfaceKey, run.clientRequestId))
+  if (
+    prepared === null ||
+    !stillCurrent(run.surfaceKey, run.clientRequestId) ||
+    !sandboxSessionCurrent(run.session, deps.auth)
+  )
     return null;
   const startedAt = run.resume
     ? (attempt?.startedAt ?? stage.startedAt ?? deps.now())
@@ -455,6 +493,7 @@ export interface StagedRunRequest {
 interface StagedRun extends StagedRunRequest {
   readonly surfaceKey: string;
   readonly clientRequestId: string;
+  readonly session: SandboxSession;
   readonly environmentId: string | null;
 }
 
@@ -538,7 +577,7 @@ async function startTarget(
     clientRequestId,
   };
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
-  const result = await createSandbox(request, deps);
+  const result = await createSandbox(run, request, deps);
   if (!stillCurrent(surfaceKey, clientRequestId)) {
     if (result.kind === "ok") keepCancelledCreate(run, result.accepted);
     return null;
@@ -600,18 +639,36 @@ async function environmentIdFor(
  * could not be confirmed, so the line stops instead of waiting forever.
  */
 function createSandbox(
+  run: StagedRun,
   request: SandboxCreateRequest,
   deps: StagedSandboxRunDeps,
 ): Promise<SandboxCreateFetchResult> {
   const { auth, directory, queryClient } = deps;
-  const context = { userId: signedInUserId() };
   const observer = new QueryMutationObserver<SandboxCreateFetchResult>(
     queryClient,
     {
       mutationKey: sandboxMutationKeys.create(deps.userId),
-      mutationFn: () => auth.createSandbox(request),
+      mutationFn: () => {
+        if (
+          !stillCurrent(run.surfaceKey, run.clientRequestId) ||
+          !sandboxSessionCurrent(run.session, auth)
+        ) {
+          return Promise.resolve({
+            kind: "network-error",
+            detail: "stage superseded",
+          });
+        }
+        if (
+          !isComposerPickSurface(run.surfaceKey) ||
+          readStagedSandbox(run.surfaceKey)?.keptCreateRequestId ===
+            run.clientRequestId
+        ) {
+          return auth.createSandbox(request);
+        }
+        return retainCreateForCleanup(run, request, deps);
+      },
       onSettled: (result) => {
-        if (!settledForStartingAccount(context)) return;
+        if (!sandboxSessionCurrent(run.session, auth)) return;
         void directory.refresh();
         void queryClient.invalidateQueries({
           queryKey: authQueryKeys.registeredHostsAll(),
@@ -638,6 +695,67 @@ function createSandbox(
       detail: error instanceof Error ? error.message : String(error),
     }))
     .finally(unsubscribe);
+}
+
+/** Only a reply already observed at retirement can authorize a Stop. */
+function retainCreateForCleanup(
+  { surfaceKey, clientRequestId, session }: StagedRun,
+  request: SandboxCreateRequest,
+  deps: StagedSandboxRunDeps,
+): Promise<SandboxCreateFetchResult> {
+  const observe = trackStagedCreate(
+    surfaceKey,
+    clientRequestId,
+    (reason, created) => {
+      const signingOut = reason.kind === "sign-out";
+      if (reason.kind === "pick" && reason.pickedHostId === created.hostId)
+        return;
+      const { sandboxId, hostId, state } = created;
+      const orphaned = () =>
+        sandboxSessionCurrent(session, deps.auth) &&
+        !sandboxPickedForUse(sandboxId, hostId);
+      if (!orphaned()) return;
+      if (signingOut) {
+        const cached = deps.queryClient.getQueryData(
+          sandboxListQueryOptions(deps.auth, deps.userId, true).queryKey,
+        );
+        const row = cached?.sandboxes.find((item) => item.id === sandboxId);
+        if ((row?.state ?? state) !== "awake") return;
+      }
+      return () => stopOrphan(sandboxId, deps, orphaned, signingOut);
+    },
+  );
+  return deps.auth.createSandbox(request).then((answer) => {
+    if (answer.kind === "ok") {
+      const { sandboxId, hostId, sandbox } = answer.accepted;
+      observe?.({ sandboxId, hostId, state: sandbox.state });
+    } else if (answer.createdSandbox !== undefined) {
+      observe?.({ ...answer.createdSandbox, state: undefined });
+    }
+    return answer;
+  });
+}
+
+function isComposerPickSurface(surfaceKey: string): boolean {
+  return (
+    isWindowComposerSurfaceKey(surfaceKey) ||
+    landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null ||
+    surfaceKey.startsWith(surfaceHostKey("new-conversation", "")) ||
+    surfaceKey.startsWith(surfaceHostKey("new-terminal", ""))
+  );
+}
+
+function sandboxPickedForUse(sandboxId: string, hostId: string): boolean {
+  return (
+    Object.values(useSurfaceHostSelectionStore.getState().selections).includes(
+      hostId,
+    ) ||
+    Object.values(useStagedSandboxStore.getState().bySurface).some(
+      (stage) =>
+        stage?.target.kind === "existing" &&
+        stage.target.sandboxId === sandboxId,
+    )
+  );
 }
 
 /** A create failure's line and the verdict to persist with it. */
@@ -951,6 +1069,7 @@ function handOff(
   windowSurfaceKey: string,
 ): void {
   const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
+  markStagedSandboxInUse(surfaceKey, hostId);
   useSurfaceHostSelectionStore.getState().setSelection(pinKey, hostId);
   const stage = readStagedSandbox(surfaceKey);
   if (
@@ -975,7 +1094,10 @@ function handOff(
  * key holds a stage: only a stage some run started can fail or name a
  * sandbox, and its release stops that sandbox with them.
  */
-const ownStageDeps = new Map<string, StagedSandboxRunDeps>();
+const ownStageDeps = new Map<
+  string,
+  SandboxSession & { readonly deps: StagedSandboxRunDeps }
+>();
 
 /**
  * A setup draft's own stage is drawn, with its Stop, only by that draft's
@@ -1005,6 +1127,7 @@ function releaseOrphanedOwnStage(surfaceKey: string): void {
   }
   if (
     ownStageDraftOpen(surfaceKey, draftId) ||
+    stagedSandboxMoveInFlight(surfaceKey) ||
     stagedRunActive(surfaceKey) ||
     !ownStageReleasable(stage)
   )
@@ -1014,11 +1137,19 @@ function releaseOrphanedOwnStage(surfaceKey: string): void {
     stage.createdSandboxId !== stage.handedOffSandboxId
       ? stage.createdSandboxId
       : null;
-  const deps = ownStageDeps.get(surfaceKey);
+  const context = ownStageDeps.get(surfaceKey);
+  const hostId = stage.createdHostId;
   useStagedSandboxStore.getState().clear(surfaceKey);
   ownStageDeps.delete(surfaceKey);
-  if (createdSandboxId !== null && deps !== undefined)
-    stopOrphan(createdSandboxId, deps);
+  if (createdSandboxId !== null && hostId !== null && context !== undefined)
+    void stopOrphan(
+      createdSandboxId,
+      context.deps,
+      () =>
+        sandboxSessionCurrent(context, context.deps.auth) &&
+        !sandboxPickedForUse(createdSandboxId, hostId),
+      false,
+    );
 }
 
 /**
@@ -1048,30 +1179,55 @@ function ownStageReleasable(stage: StagedSandbox): boolean {
  * counts as its own Stop in flight. Once it settles, whatever the answer, it
  * refreshes what the line's Stop refreshes, for the account that sent it.
  */
-function stopOrphan(sandboxId: string, deps: StagedSandboxRunDeps): void {
-  const context = { userId: signedInUserId() };
-  const observer = new QueryMutationObserver<SandboxLifecycleVerbFetchResult>(
-    deps.queryClient,
-    {
-      mutationKey: sandboxMutationKeys.releaseStop(sandboxId),
-      mutationFn: () =>
-        deps.auth.runSandboxVerb(
-          sandboxId,
-          "stop",
-          null,
-          SANDBOX_VERB_FETCH_TIMEOUT_MS,
-        ),
-      onSettled: () => {
-        if (settledForStartingAccount(context)) refreshAfterStopSettled(deps);
-      },
+function stopOrphan(
+  sandboxId: string,
+  deps: StagedSandboxRunDeps,
+  eligible: () => boolean,
+  signingOut: boolean,
+): Promise<void> {
+  const context = {
+    userId: signedInUserId(),
+    sessionGeneration: deps.auth.getSandboxSessionGeneration(),
+  };
+  const send = () =>
+    deps.auth.runSandboxVerb(
+      sandboxId,
+      "stop",
+      null,
+      SANDBOX_VERB_FETCH_TIMEOUT_MS,
+    );
+  const observer = new QueryMutationObserver<
+    SandboxLifecycleVerbFetchResult | undefined,
+    Error,
+    Promise<SandboxLifecycleVerbFetchResult> | undefined
+  >(deps.queryClient, {
+    mutationKey: sandboxMutationKeys.releaseStop(sandboxId),
+    networkMode: "always",
+    retry: false,
+    mutationFn: async (outgoing) => {
+      if (outgoing !== undefined) return outgoing;
+      if (eligible()) return send();
+      return undefined;
     },
-  );
-  // Subscribed for the mutation's life, so the cache can collect it once it
-  // settles.
+    onSettled: () => {
+      if (
+        settledForStartingAccount(context) &&
+        deps.auth.getSandboxSessionGeneration() === context.sessionGeneration
+      )
+        refreshAfterStopSettled(deps);
+    },
+  });
   const unsubscribe = observer.subscribe(() => undefined);
-  void observer
-    .mutate()
-    .catch(() => undefined)
+  // The mutation schedules its function asynchronously. Send before that
+  // boundary only when the outgoing account is about to lose its credentials.
+  const outgoing = signingOut && eligible() ? send() : undefined;
+  void outgoing?.catch(() => undefined);
+  return observer
+    .mutate(outgoing)
+    .then(
+      () => undefined,
+      () => undefined,
+    )
     .finally(unsubscribe);
 }
 

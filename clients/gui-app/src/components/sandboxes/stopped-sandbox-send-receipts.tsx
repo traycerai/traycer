@@ -1,4 +1,7 @@
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  selectComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import {
   use,
   useCallback,
@@ -324,7 +327,10 @@ function ReturnedSendReceipt(props: {
   );
   const chatDraftRevision = useComposerDraftStore((state) =>
     receipt.returned.kind === "chat"
-      ? (state.drafts[receipt.returned.chatId]?.revision ?? null)
+      ? (selectComposerDraft(state.drafts, {
+          epicId: receipt.epicId,
+          chatId: receipt.returned.chatId,
+        })?.revision ?? null)
       : null,
   );
   const returnedDraftId = receipt.returned.draftId;

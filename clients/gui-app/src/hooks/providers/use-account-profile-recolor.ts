@@ -9,7 +9,7 @@ import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { providersMutationKeys } from "@/lib/query-keys";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useCachedProviderProfilesReader } from "./use-cached-providers-list";
-import { useProfileRecordEnvironmentId } from "./use-profile-record-environment-id";
+import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 import {
   useRecolorProviderProfileForClient,
   type RecolorProviderProfileRequest,
@@ -20,6 +20,7 @@ export function useAccountProfileRecolorForClient(
   client: HostClient<HostRpcRegistry> | null,
   providerId: RecolorProviderProfileRequest["providerId"],
   profile: ProviderProfile,
+  environmentId: string | undefined,
 ) {
   const local = useRecolorProviderProfileForClient(client);
   const auth = useAuthService();
@@ -32,15 +33,15 @@ export function useAccountProfileRecolorForClient(
     [client, hostId],
   );
   const usesRecord = profileUsesRecord(profile);
-  const environmentId = useProfileRecordEnvironmentId(client, usesRecord);
   const reader = useCachedProviderProfilesReader(pinnedClient, providerId);
   const record = useMutation<void, Error, RecolorProviderProfileRequest>({
     mutationKey: providersMutationKeys.recolorProfile(),
     retry: false,
     mutationFn: async (variables) => {
+      if (environmentId === undefined)
+        throw new Error(HOST_UNSUPPORTED_MESSAGE);
       const context = pinnedClient?.getRequestContext();
       if (
-        environmentId === null ||
         context === null ||
         context === undefined ||
         context.abortSignal.aborted

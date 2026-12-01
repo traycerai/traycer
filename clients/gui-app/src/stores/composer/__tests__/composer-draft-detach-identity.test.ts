@@ -13,6 +13,8 @@ import {
   setDraftLocalDeleteListener,
   setDraftLocalEditListener,
 } from "@/lib/drafts/draft-local-edits";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const DOC = {
   type: "doc" as const,
@@ -30,14 +32,16 @@ afterEach(() => {
 
 /** Seeds a row this host does not own: adopted elsewhere, as a replica. */
 function seedReplicaRow(chatId: string): void {
-  useComposerDraftStore.getState().setSnapshot(chatId, DOC, { from: 1, to: 3 });
+  useComposerDraftStore
+    .getState()
+    .setSnapshot(epic1Chat(chatId), DOC, { from: 1, to: 3 });
   useComposerDraftStore.setState((state) => {
-    const current = state.drafts[chatId];
+    const current = state.drafts[chatDraftKey(epic1Chat(chatId))];
     if (current === undefined) return state;
     return {
       drafts: {
         ...state.drafts,
-        [chatId]: {
+        [chatDraftKey(epic1Chat(chatId))]: {
           ...current,
           hostRevision: 5,
           ownerHostId: "host-b",
@@ -58,7 +62,8 @@ describe("composer draft store: detachDraftIdentity (fork rule)", () => {
   it("mints a fresh draftId, keeps content, sets supersedes to the old id, bumps generation, clears owner/origin/publication, and notifies only the new id", () => {
     const chatId = "chat-detach";
     seedReplicaRow(chatId);
-    const before = useComposerDraftStore.getState().drafts[chatId];
+    const before =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     if (before === undefined) throw new Error("expected a seeded row");
     const draftIdBefore = before.draftId;
     const generationBefore = before.generation;
@@ -69,9 +74,10 @@ describe("composer draft store: detachDraftIdentity (fork rule)", () => {
     setDraftLocalEditListener((draftId) => editNotifications.push(draftId));
     setDraftLocalDeleteListener((draftId) => deleteNotifications.push(draftId));
 
-    useComposerDraftStore.getState().detachDraftIdentity(chatId);
+    useComposerDraftStore.getState().detachDraftIdentity(epic1Chat(chatId));
 
-    const after = useComposerDraftStore.getState().drafts[chatId];
+    const after =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     if (after === undefined) throw new Error("expected the row to remain");
     expect(after.content).toEqual(DOC);
     expect(after.draftId).not.toBeNull();
@@ -94,11 +100,15 @@ describe("composer draft store: detachDraftIdentity (fork rule)", () => {
 
   it("is a no-op for a chat with no draftId", () => {
     const chatId = "chat-never-typed";
-    expect(useComposerDraftStore.getState().drafts[chatId]).toBeUndefined();
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))],
+    ).toBeUndefined();
 
-    useComposerDraftStore.getState().detachDraftIdentity(chatId);
+    useComposerDraftStore.getState().detachDraftIdentity(epic1Chat(chatId));
 
-    expect(useComposerDraftStore.getState().drafts[chatId]).toBeUndefined();
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))],
+    ).toBeUndefined();
   });
 });
 
@@ -106,23 +116,26 @@ describe("composer draft store: composerDraftRememberSynced clears supersedes on
   it("clears supersedes once the fresh id's first write is acknowledged (hostRevision > 0)", () => {
     const chatId = "chat-remember-synced-ack";
     seedReplicaRow(chatId);
-    useComposerDraftStore.getState().detachDraftIdentity(chatId);
-    const forked = useComposerDraftStore.getState().drafts[chatId];
+    useComposerDraftStore.getState().detachDraftIdentity(epic1Chat(chatId));
+    const forked =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     const newId = forked?.draftId ?? null;
     if (newId === null) throw new Error("expected a forked draftId");
     expect(forked?.supersedes).not.toBeNull();
 
     composerDraftRememberSynced(newId, 1, forked?.generation ?? 0, "host-b");
 
-    const after = useComposerDraftStore.getState().drafts[chatId];
+    const after =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     expect(after?.supersedes).toBeNull();
   });
 
   it("keeps supersedes while hostRevision is still 0", () => {
     const chatId = "chat-remember-synced-pending";
     seedReplicaRow(chatId);
-    useComposerDraftStore.getState().detachDraftIdentity(chatId);
-    const forked = useComposerDraftStore.getState().drafts[chatId];
+    useComposerDraftStore.getState().detachDraftIdentity(epic1Chat(chatId));
+    const forked =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     const newId = forked?.draftId ?? null;
     const supersedesBefore = forked?.supersedes ?? null;
     if (newId === null) throw new Error("expected a forked draftId");
@@ -130,7 +143,8 @@ describe("composer draft store: composerDraftRememberSynced clears supersedes on
 
     composerDraftRememberSynced(newId, 0, forked?.generation ?? 0, "host-b");
 
-    const after = useComposerDraftStore.getState().drafts[chatId];
+    const after =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     expect(after?.supersedes).toBe(supersedesBefore);
   });
 });
@@ -139,25 +153,28 @@ describe("composer draft store: fenceAndDetachSubmittedDraft clears supersedes s
   it("clears supersedes on fence, and a later minted identity starts with none", () => {
     const chatId = "chat-fence-clears-supersedes";
     seedReplicaRow(chatId);
-    useComposerDraftStore.getState().detachDraftIdentity(chatId);
-    const forked = useComposerDraftStore.getState().drafts[chatId];
+    useComposerDraftStore.getState().detachDraftIdentity(epic1Chat(chatId));
+    const forked =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     const freshId = forked?.draftId ?? null;
     if (freshId === null) throw new Error("expected a forked draftId");
     expect(forked?.supersedes).not.toBeNull();
 
     useComposerDraftStore
       .getState()
-      .fenceAndDetachSubmittedDraft(chatId, freshId, "host-a");
+      .fenceAndDetachSubmittedDraft(epic1Chat(chatId), freshId, "host-a");
 
-    const fenced = useComposerDraftStore.getState().drafts[chatId];
+    const fenced =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     expect(fenced?.supersedes).toBeNull();
     expect(fenced?.draftId).toBeNull();
 
     useComposerDraftStore
       .getState()
-      .setSnapshot(chatId, DOC, { from: 1, to: 1 });
+      .setSnapshot(epic1Chat(chatId), DOC, { from: 1, to: 1 });
 
-    const next = useComposerDraftStore.getState().drafts[chatId];
+    const next =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     expect(next?.supersedes).toBeNull();
     expect(next?.draftId).not.toBe(freshId);
   });
@@ -204,14 +221,14 @@ describe("composer draft store: applyComposerHostDocument re-mint echo", () => {
     const chatId = "chat-remint-echo";
     useComposerDraftStore
       .getState()
-      .setSnapshot(chatId, DOC, { from: 1, to: 3 });
+      .setSnapshot(epic1Chat(chatId), DOC, { from: 1, to: 3 });
     useComposerDraftStore.setState((state) => {
-      const current = state.drafts[chatId];
+      const current = state.drafts[chatDraftKey(epic1Chat(chatId))];
       if (current === undefined) return state;
       return {
         drafts: {
           ...state.drafts,
-          [chatId]: { ...current, draftId: "d-old" },
+          [chatDraftKey(epic1Chat(chatId))]: { ...current, draftId: "d-old" },
         },
       };
     });
@@ -227,7 +244,8 @@ describe("composer draft store: applyComposerHostDocument re-mint echo", () => {
     );
 
     expect(applied).toBe(true);
-    const after = useComposerDraftStore.getState().drafts[chatId];
+    const after =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     expect(after?.draftId).toBe("d-new");
   });
 
@@ -235,14 +253,17 @@ describe("composer draft store: applyComposerHostDocument re-mint echo", () => {
     const chatId = "chat-unrelated-mismatch";
     useComposerDraftStore
       .getState()
-      .setSnapshot(chatId, DOC, { from: 1, to: 3 });
+      .setSnapshot(epic1Chat(chatId), DOC, { from: 1, to: 3 });
     useComposerDraftStore.setState((state) => {
-      const current = state.drafts[chatId];
+      const current = state.drafts[chatDraftKey(epic1Chat(chatId))];
       if (current === undefined) return state;
       return {
         drafts: {
           ...state.drafts,
-          [chatId]: { ...current, draftId: "d-current" },
+          [chatDraftKey(epic1Chat(chatId))]: {
+            ...current,
+            draftId: "d-current",
+          },
         },
       };
     });
@@ -258,7 +279,8 @@ describe("composer draft store: applyComposerHostDocument re-mint echo", () => {
     );
 
     expect(applied).toBe(false);
-    const after = useComposerDraftStore.getState().drafts[chatId];
+    const after =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     expect(after?.draftId).toBe("d-current");
   });
 });
@@ -268,7 +290,8 @@ describe("composer draft store: setSelection on a replica row", () => {
     const chatId = "chat-replica-selection";
     seedReplicaRow(chatId);
 
-    const before = useComposerDraftStore.getState().drafts[chatId];
+    const before =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     expect(before?.origin).toBe("replica");
     const generationBefore = before?.generation ?? 0;
     expect(generationBefore).toBeGreaterThan(before?.syncedGeneration ?? 0);
@@ -278,22 +301,23 @@ describe("composer draft store: setSelection on a replica row", () => {
 
     useComposerDraftStore
       .getState()
-      .setSelection(chatId, { from: 2, to: 4 }, "host-a");
+      .setSelection(epic1Chat(chatId), { from: 2, to: 4 }, "host-a");
 
-    const afterSelection = useComposerDraftStore.getState().drafts[chatId];
+    const afterSelection =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     expect(afterSelection?.selection).toEqual({ from: 2, to: 4 });
     expect(afterSelection?.generation).toBe(generationBefore);
     expect(notified).toEqual([]);
 
     const dirtyBeforeFork = collectComposerDirtyWrites().map(
-      (entry) => entry.chatId,
+      (entry) => entry.address.chatId,
     );
     expect(dirtyBeforeFork).not.toContain(chatId);
 
-    useComposerDraftStore.getState().detachDraftIdentity(chatId);
+    useComposerDraftStore.getState().detachDraftIdentity(epic1Chat(chatId));
 
     const dirtyAfterFork = collectComposerDirtyWrites().map(
-      (entry) => entry.chatId,
+      (entry) => entry.address.chatId,
     );
     expect(dirtyAfterFork).toContain(chatId);
   });
@@ -301,14 +325,16 @@ describe("composer draft store: setSelection on a replica row", () => {
 
 /** Seeds an OWN row (not a replica) adopted by another host, and clean. */
 function seedOwnRowAdoptedElsewhere(chatId: string): void {
-  useComposerDraftStore.getState().setSnapshot(chatId, DOC, { from: 1, to: 3 });
+  useComposerDraftStore
+    .getState()
+    .setSnapshot(epic1Chat(chatId), DOC, { from: 1, to: 3 });
   useComposerDraftStore.setState((state) => {
-    const current = state.drafts[chatId];
+    const current = state.drafts[chatDraftKey(epic1Chat(chatId))];
     if (current === undefined) return state;
     return {
       drafts: {
         ...state.drafts,
-        [chatId]: {
+        [chatDraftKey(epic1Chat(chatId))]: {
           ...current,
           ownerHostId: "host-b",
           origin: null,
@@ -331,7 +357,8 @@ describe("composer draft store: setSelection on an own row adopted by another ho
     const chatId = "chat-own-adopted-elsewhere";
     seedOwnRowAdoptedElsewhere(chatId);
 
-    const before = useComposerDraftStore.getState().drafts[chatId];
+    const before =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     if (before === undefined) throw new Error("expected a seeded row");
     expect(before.generation).toBe(before.syncedGeneration);
     const draftIdBefore = before.draftId;
@@ -341,15 +368,16 @@ describe("composer draft store: setSelection on an own row adopted by another ho
 
     useComposerDraftStore
       .getState()
-      .setSelection(chatId, { from: 2, to: 4 }, "host-a");
+      .setSelection(epic1Chat(chatId), { from: 2, to: 4 }, "host-a");
 
-    const after = useComposerDraftStore.getState().drafts[chatId];
+    const after =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     if (after === undefined) throw new Error("expected the row to remain");
     expect(after.selection).toEqual({ from: 2, to: 4 });
     expect(after.generation).toBe(before.generation);
     expect(notified).toEqual([]);
     expect(
-      collectComposerDirtyWrites().map((entry) => entry.chatId),
+      collectComposerDirtyWrites().map((entry) => entry.address.chatId),
     ).not.toContain(chatId);
     expect(after.draftId).toBe(draftIdBefore);
   });
@@ -358,20 +386,22 @@ describe("composer draft store: setSelection on an own row adopted by another ho
     const chatId = "chat-own-adopted-elsewhere-own-host";
     seedOwnRowAdoptedElsewhere(chatId);
 
-    const before = useComposerDraftStore.getState().drafts[chatId];
+    const before =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     if (before === undefined) throw new Error("expected a seeded row");
 
     useComposerDraftStore
       .getState()
-      .setSelection(chatId, { from: 2, to: 4 }, "host-b");
+      .setSelection(epic1Chat(chatId), { from: 2, to: 4 }, "host-b");
 
-    const after = useComposerDraftStore.getState().drafts[chatId];
+    const after =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     if (after === undefined) throw new Error("expected the row to remain");
     expect(after.selection).toEqual({ from: 2, to: 4 });
     expect(after.generation).toBe(before.generation + 1);
-    expect(collectComposerDirtyWrites().map((entry) => entry.chatId)).toContain(
-      chatId,
-    );
+    expect(
+      collectComposerDirtyWrites().map((entry) => entry.address.chatId),
+    ).toContain(chatId);
   });
 });
 

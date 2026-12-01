@@ -1,5 +1,13 @@
 import { AutomationTerminalPane } from "@/components/home/terminal-panel/automation-terminal-pane";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -30,7 +38,10 @@ import {
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
-import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import {
+  composerSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxFailedRowRetryStore } from "@/stores/sandboxes/sandbox-failed-row-retry-store";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -39,8 +50,15 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { terminalFocusOwnsInstance } from "@/lib/terminals/terminal-focus-registry";
+import {
+  created,
+  deferredCreateHarness,
+  NEW_HOST_ID,
+  PERSONAL_NEW,
+  SANDBOX_ID,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 
-const SURFACE = "landing:window-test";
+const SURFACE = composerSurfaceKey("window-test");
 
 const mutation = () => ({ mutate: vi.fn(), isPending: false });
 const createMutateAsync = vi.hoisted(() =>
@@ -82,9 +100,11 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-composer",
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async () => ({
+  ...(await vi.importActual<
+    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+  >("@/hooks/sandboxes/use-sandbox-list-query")),
   useSandboxList: () => ({ data: undefined }),
-  sandboxListReadSentAt: () => null,
 }));
 
 vi.mock("@/lib/auth-error-toast", () => ({
@@ -255,7 +275,10 @@ beforeEach(() => {
   settings.retrySupported.value = false;
   settings.legacySupported.value = false;
   runStagedSandbox.mockClear();
-  useStagedSandboxStore.setState({ bySurface: {} });
+  useStagedSandboxStore.setState({
+    bySurface: {},
+    pick: useStagedSandboxStore.getInitialState().pick,
+  });
   useSurfaceHostSelectionStore.setState({ selections: {} });
   useLandingPanelStore.getState().resetForTests();
   useSandboxDetailsStore.setState({ sandboxId: null });
@@ -264,6 +287,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useStagedSandboxStore.setState({
+    bySurface: {},
+    pick: useStagedSandboxStore.getInitialState().pick,
+  });
   resetNegotiatedManifests();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   useSandboxDetailsStore.setState({ sandboxId: null });
@@ -376,6 +403,106 @@ describe("<SandboxRowActions />", () => {
       "host-build",
     );
   });
+
+  it.each([
+    { state: "awake" as const, sameCreatedRow: true },
+    { state: "awake" as const, sameCreatedRow: false },
+    { state: "suspended" as const, sameCreatedRow: true },
+    { state: "suspended" as const, sameCreatedRow: false },
+  ])(
+    "keeps the selected created row and stops only an abandoned create when Settings opens a $state row (same row: $sameCreatedRow)",
+    async ({ state, sameCreatedRow }) => {
+      const selectedSandboxId = sameCreatedRow ? SANDBOX_ID : "sbx-selected";
+      const selectedHostId = sameCreatedRow ? NEW_HOST_ID : "host-selected";
+      const pending = deferredCreateHarness(Date.now(), "awake");
+      const settingsRequested = Promise.withResolvers<void>();
+      const settingsAnswer = Promise.withResolvers<"unsupported">();
+      const stop = vi.spyOn(pending.auth, "runSandboxVerb").mockResolvedValue({
+        kind: "ok",
+        settled: false,
+        state: "stopped",
+      });
+      const { runStagedSandbox: runActual } = await vi.importActual<
+        typeof import("@/lib/sandboxes/staged-sandbox-run")
+      >("@/lib/sandboxes/staged-sandbox-run");
+      const deps = {
+        ...pending.deps,
+        readSettings: () => {
+          settingsRequested.resolve();
+          return settingsAnswer.promise;
+        },
+      };
+      const store = useStagedSandboxStore.getState();
+      store.stage(SURFACE, PERSONAL_NEW);
+      const running = runActual(
+        SURFACE,
+        false,
+        { taskId: null, resume: false },
+        deps,
+      );
+      onTestFinished(() => settingsAnswer.resolve("unsupported"));
+      await pending.createDispatched;
+      pending.resolveCreate(created);
+      await settingsRequested.promise;
+      expect(readStagedSandbox(SURFACE)?.createdSandboxId).toBe(SANDBOX_ID);
+
+      const retirement = Promise.withResolvers<void>();
+      const currentStore = useStagedSandboxStore.getState();
+      const pick = currentStore.pick;
+      vi.spyOn(currentStore, "pick").mockImplementation((...args) => {
+        const retired = pick(...args);
+        retirement.resolve(retired);
+        return retired;
+      });
+      renderRow(
+        <SandboxRowActions
+          summary={sandboxSummaryFixture({
+            id: selectedSandboxId,
+            hostId: selectedHostId,
+            displayName: "build-box",
+            state,
+            burst: false,
+            guestConfigured: true,
+          })}
+          configuration={{ kind: "personal" }}
+          credits={{ kind: "personal" }}
+          unreachable={false}
+          frozenOffersAddCredits={false}
+          settingsFailed={false}
+        />,
+      );
+
+      await userEvent.click(
+        screen.getByRole("button", { name: /^More actions for/ }),
+      );
+      await userEvent.click(
+        await screen.findByRole("menuitem", { name: "Open a tab" }),
+      );
+
+      useStagedSandboxStore.setState({ pick });
+      await retirement.promise;
+      settingsAnswer.resolve("unsupported");
+      await running;
+      if (sameCreatedRow) expect(stop).not.toHaveBeenCalled();
+      else
+        expect(stop).toHaveBeenCalledExactlyOnceWith(
+          SANDBOX_ID,
+          "stop",
+          null,
+          expect.any(Number),
+        );
+      if (state === "awake") {
+        expect(readStagedSandbox(SURFACE)).toBeNull();
+      } else {
+        expect(readStagedSandbox(SURFACE)?.target).toMatchObject({
+          kind: "existing",
+          hostId: selectedHostId,
+          sandboxId: selectedSandboxId,
+          verb: "resume",
+        });
+      }
+    },
+  );
 
   it("stages a suspended sandbox to resume when a row opens it there, so the first send wakes it", async () => {
     renderRow(
@@ -868,7 +995,7 @@ describe("<SandboxRowActions />", () => {
       ).toBeNull();
     });
 
-    it("starts Personal's released Automations with no body, then asks for a terminal on it", async () => {
+    it("starts Personal's released Automations naming no target, then asks for a terminal on it", async () => {
       automation.openSandboxAutomation.mockResolvedValue({
         kind: "ok",
         sandbox: automationsRow("awake", null),

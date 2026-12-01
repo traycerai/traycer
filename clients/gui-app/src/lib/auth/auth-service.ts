@@ -2,6 +2,7 @@ import type {
   SandboxSetupApproval,
   SandboxSetupServerResult,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import { retireStagedCreatesBeforeSignOut } from "@/stores/composer/staged-sandbox-store";
 import {
   recordSignInRequestViaHttp,
   type SignInRequestRecordAnswer,
@@ -862,6 +863,7 @@ export class AuthService
   // newer `signIn()` that lands inside that window - the newer transition
   // always wins over the already-started finalization.
   private identityGeneration: number = 0;
+  private sandboxSessionGeneration = 0;
   // The single in-flight sign-in attempt, or null when no attempt is live. Holds
   // the main-process device poll handle so superseding the attempt cancels it.
   // Set before the shell is asked to start the device poll; cleared by a
@@ -3647,6 +3649,11 @@ export class AuthService
     return this.runnerHost.endVoiceSession(bearer, voiceSessionId);
   }
 
+  /** Advances when the live account leaves, independently of sign-out attempts. */
+  getSandboxSessionGeneration(): number {
+    return this.sandboxSessionGeneration;
+  }
+
   async createSandbox(
     request: SandboxCreateRequest,
   ): Promise<SandboxCreateFetchResult> {
@@ -4093,7 +4100,7 @@ export class AuthService
   ): Promise<ProfileRecordEnablementResult> {
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "failed" };
-    return setProfileRecordEnabledViaHttp(
+    const result = await setProfileRecordEnabledViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
       environmentId,
@@ -4102,6 +4109,9 @@ export class AuthService
       change.enabled,
       callerSignal,
     );
+    return result.kind === "unauthorized" || result.kind === "not-found"
+      ? { kind: "failed" }
+      : result;
   }
 
   /** A 401 hands the session to the shared revalidator: it rotates, or signs out. */
@@ -5987,6 +5997,18 @@ export class AuthService
     bearer: string | null,
     profile: AuthProfile | null,
   ): void {
+    const outgoingUserId = this.currentProfile?.userId ?? null;
+    if ((profile?.userId ?? null) !== outgoingUserId) {
+      if (
+        !this.disposed &&
+        this.currentBearer !== null &&
+        outgoingUserId !== null &&
+        useAuthStore.getState().contextMetadata?.userId === outgoingUserId
+      ) {
+        retireStagedCreatesBeforeSignOut();
+      }
+      this.sandboxSessionGeneration += 1;
+    }
     this.currentBearer = bearer;
     this.currentProfile = profile;
   }

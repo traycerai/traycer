@@ -40,25 +40,19 @@ for everything else, including every other browser RPC.
 ```bash
 # from clients/desktop/
 bun run dev           # shell + renderer only
-bun run compile       # type-check (no emit)
-bun run build         # main + renderer (no package)
+bun run compile       # diagnose a desktop compile failure only
+bun run build         # main + renderer, when changing packaging
 bun run package       # electron-builder
 bun run package:dir   # unpacked smoke build
-bun run test
+bunx vitest run <path> # one test file
 
 # end-to-end (repo root, macOS/Linux) — production cloud + released host
 make dev-desktop
 make dev-desktop VERSION=1.2.3
 ```
 
-`compile`, `build` and `test` above are whole-project runs. The commit hook
-compiles, and CI builds and tests; run one yourself only to diagnose its
-failure (see the root `AGENTS.md`).
-
-**Commits:** don't manually run `compile` / `build` / `lint` / `format` before
-committing — repo-root `pre-commit` already runs the affected checks (see root
-`AGENTS.md`). Tests are CI, not the hook. Re-run checks only when diagnosing
-failures.
+The commit hook runs the affected checks. Use the root `AGENTS.md` narrow
+local checks and watch automatic CI.
 
 ## Layout
 

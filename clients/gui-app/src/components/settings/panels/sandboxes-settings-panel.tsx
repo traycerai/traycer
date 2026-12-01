@@ -695,21 +695,25 @@ function SandboxesEmpty(props: {
   const stageNewRow = (): void => {
     if (catalogue === null || shape === null) return;
     const provider = stageProviderFor(catalogue, shape.os);
-    useStagedSandboxStore.getState().stage(surfaceKey, {
-      kind: "new",
-      configuration:
-        configuration.kind === "team"
-          ? {
-              kind: "team",
-              teamId: configuration.teamId,
-              teamName: configuration.teamName,
-            }
-          : { kind: "personal" },
-      shape,
-      name: "",
-      wakeString:
-        provider === null ? null : wakeString(provider.suspendFidelity),
-    });
+    void useStagedSandboxStore.getState().pick(
+      surfaceKey,
+      {
+        kind: "new",
+        configuration:
+          configuration.kind === "team"
+            ? {
+                kind: "team",
+                teamId: configuration.teamId,
+                teamName: configuration.teamName,
+              }
+            : { kind: "personal" },
+        shape,
+        name: "",
+        wakeString:
+          provider === null ? null : wakeString(provider.suspendFidelity),
+      },
+      null,
+    );
     useSandboxShapeMemoryStore
       .getState()
       .rememberConfiguration(

@@ -564,6 +564,7 @@ export function ChatLowerInteractionSurfaces(
   const dockShown = dockDrawn(props.subagentView, keyboardFocusLayout);
   const chrome = useChatDockChrome({
     snapshotLoaded: props.runtime.snapshotLoaded,
+    epicId: props.epicId,
     chatId: props.chatId,
     restore: props.restoreContext,
     selfAgent: stopControls.self,

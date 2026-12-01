@@ -108,7 +108,7 @@ export function useChatSetupFailureRestoreDriver(
       .getState()
       .takeSetupFailedRestoration(interruption.messageId);
     if (restored === null) return;
-    replaceDraft(nodeId, restored, null);
+    replaceDraft({ epicId: handle.epicId, chatId: nodeId }, restored, null);
     // A path-less setup failure (the generic `SETUP_AWAIT_FAILED` catch-all,
     // which carries no `workspacePath`) produces NO setup card - the deriver
     // can't anchor a card without a workspace - so this toast is the only
@@ -134,5 +134,5 @@ export function useChatSetupFailureRestoreDriver(
         },
       );
     }
-  }, [dedupe, interruption, handle.store, nodeId, replaceDraft]);
+  }, [dedupe, interruption, handle.epicId, handle.store, nodeId, replaceDraft]);
 }

@@ -1,5 +1,9 @@
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { appLogger, describeLogError } from "@/lib/logger";
-import { deliveryRestoreAckKey } from "@/lib/persist";
+import {
+  deliveryRestoreAckKey,
+  retiredDeliveryRestoreAckKeyPrefix,
+} from "@/lib/persist";
 
 /**
  * A withdrawn opening prompt this device already put back in a chat's composer,
@@ -40,18 +44,43 @@ function parsePersistedDeliveryRestoreAck(
   return { messageId, expectedRevision };
 }
 
+let retiredRecordsRemoved = false;
+
 /**
- * The acknowledgement still owed for `chatId`'s opening, or `null` when none
- * is, or when storage cannot be read. Unreadable storage costs only what it
- * did before this record existed: a take after a reload.
+ * Deletes every record kept under the retired per-chat key, once per launch.
+ * Those name no task, so none can be placed under one. Its cost is a take
+ * after a reload that falls between a restore and the host's answer during
+ * the upgrade: the composer then holds that prompt twice, as it did before
+ * the record existed (settled 30 Nov 2026). Retired keys are all an older
+ * build reads, so it never sees the new ones.
+ */
+function removeRetiredRecords(storage: Storage): void {
+  if (retiredRecordsRemoved) return;
+  retiredRecordsRemoved = true;
+  const prefix = retiredDeliveryRestoreAckKeyPrefix();
+  const retired: string[] = [];
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index);
+    if (key !== null && key.startsWith(prefix)) retired.push(key);
+  }
+  for (const key of retired) storage.removeItem(key);
+}
+
+/**
+ * The acknowledgement still owed for the opening of the chat at `address`, or
+ * `null` when none is, or when storage cannot be read. Unreadable storage
+ * costs only what it did before this record existed: a take after a reload.
  */
 export function readPersistedDeliveryRestoreAck(
-  chatId: string,
+  address: ChatDraftAddress,
 ): PersistedDeliveryRestoreAck | null {
   if (typeof window === "undefined") return null;
   // Boundary: storage can be disabled, and the stored bytes are untrusted.
   try {
-    const raw = window.localStorage.getItem(deliveryRestoreAckKey(chatId));
+    removeRetiredRecords(window.localStorage);
+    const raw = window.localStorage.getItem(
+      deliveryRestoreAckKey(address.epicId, address.chatId),
+    );
     if (raw === null) return null;
     return parsePersistedDeliveryRestoreAck(JSON.parse(raw));
   } catch (error) {
@@ -62,15 +91,19 @@ export function readPersistedDeliveryRestoreAck(
   }
 }
 
-/** Records the acknowledgement `chatId`'s opening owes, or clears it (`null`). */
+/**
+ * Records the acknowledgement the opening of the chat at `address` owes, or
+ * clears it (`null`).
+ */
 export function writePersistedDeliveryRestoreAck(
-  chatId: string,
+  address: ChatDraftAddress,
   ack: PersistedDeliveryRestoreAck | null,
 ): void {
   if (typeof window === "undefined") return;
   // Boundary: localStorage can throw when full or disabled in a hardened shell.
   try {
-    const key = deliveryRestoreAckKey(chatId);
+    removeRetiredRecords(window.localStorage);
+    const key = deliveryRestoreAckKey(address.epicId, address.chatId);
     if (ack === null) {
       window.localStorage.removeItem(key);
       return;

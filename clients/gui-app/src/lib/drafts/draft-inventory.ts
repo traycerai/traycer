@@ -1,3 +1,4 @@
+import { chatDraftAddressFromKey } from "@/lib/drafts/chat-draft-address";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
@@ -78,12 +79,13 @@ export interface DraftInventoryInput {
   readonly scope: DraftInventoryScope;
   readonly filter: DraftInventoryFilter;
   readonly landing: ReadonlyArray<LandingDraftTab>;
+  /** Keyed by `chatDraftKey`, as the composer draft store keeps them. */
   readonly composer: Partial<Record<string, DraftState>>;
   readonly newChat: Readonly<
     Record<string, NewConversationModalDraftPatch | undefined>
   >;
-  /** Chat ids open as a tile anywhere in this window. */
-  readonly openChatIds: ReadonlySet<string>;
+  /** `chatDraftKey`s of the chats open as a tile anywhere in this window. */
+  readonly openChatDraftKeys: ReadonlySet<string>;
   /**
    * Hosts this window holds a draft mirror session with. Chat and
    * new-chat rows for any other host are hidden rather than listed with a
@@ -171,10 +173,11 @@ function chatRows(
   input: DraftInventoryInput,
 ): ReadonlyArray<DraftInventoryRow> {
   const rows: DraftInventoryRow[] = [];
-  for (const [chatId, draft] of Object.entries(input.composer)) {
+  for (const [key, draft] of Object.entries(input.composer)) {
     if (draft === undefined) continue;
-    const { draftId, targetEpicId, ownerHostId } = draft;
-    if (draftId === null || targetEpicId === null || ownerHostId === null) {
+    const address = chatDraftAddressFromKey(key);
+    const { draftId, ownerHostId } = draft;
+    if (address === null || draftId === null || ownerHostId === null) {
       continue;
     }
     if (!input.liveSessionHostIds.has(ownerHostId)) continue;
@@ -185,10 +188,10 @@ function chatRows(
     rows.push({
       kind: "chat",
       ...commonFields(draftId, draft.content, draft.lastTouchedAt, chatTitle),
-      open: input.openChatIds.has(chatId),
+      open: input.openChatDraftKeys.has(key),
       foreign: draft.origin === "replica",
-      chatId,
-      epicId: targetEpicId,
+      chatId: address.chatId,
+      epicId: address.epicId,
       ownerHostId,
       chatTitle,
       epicTitle: draft.epicTitle ?? EPIC_TITLE_FALLBACK,

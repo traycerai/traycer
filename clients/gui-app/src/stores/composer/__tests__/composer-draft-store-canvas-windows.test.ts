@@ -6,9 +6,11 @@ import {
 } from "@traycer/protocol/persistence/epic/schemas";
 import { useComposerDraftStore } from "../composer-draft-store";
 import { persistedCanvasAnnotationImageHashes } from "../composer-canvas-persistence";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
-const STORAGE_KEY = "traycer-gui-app:composer-drafts";
+const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
 const CHAT_ID = "chat-1";
+const ADDRESS = { epicId: "epic-1", chatId: CHAT_ID };
 
 const TYPED: JsonContent = {
   type: "doc",
@@ -87,7 +89,8 @@ async function relaunchAs(windowId: string): Promise<void> {
 
 function annotationIds(): readonly string[] {
   return (
-    useComposerDraftStore.getState().drafts[CHAT_ID]?.browserAnnotations ?? []
+    useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
+      ?.browserAnnotations ?? []
   ).map((record) => record.annotationId);
 }
 
@@ -108,9 +111,9 @@ describe("canvas annotations in the shared composer drafts", () => {
   it("keep a canvas card in its own window across a reload, out of the shared drafts, and browser cards stay shared", async () => {
     runAsWindow("window-a");
     const store = useComposerDraftStore.getState();
-    store.setSnapshot(CHAT_ID, TYPED, null);
-    store.addBrowserAnnotation(CHAT_ID, BROWSER);
-    store.addBrowserAnnotation(CHAT_ID, CANVAS);
+    store.setSnapshot(ADDRESS, TYPED, null);
+    store.addBrowserAnnotation(ADDRESS, BROWSER);
+    store.addBrowserAnnotation(ADDRESS, CANVAS);
 
     const shared = window.localStorage.getItem(STORAGE_KEY) ?? "";
     expect(shared).toContain("browser-ann");
@@ -127,29 +130,29 @@ describe("canvas annotations in the shared composer drafts", () => {
   it("do not appear in another window sharing the same drafts", async () => {
     runAsWindow("window-a");
     const store = useComposerDraftStore.getState();
-    store.setSnapshot(CHAT_ID, TYPED, null);
-    store.addBrowserAnnotation(CHAT_ID, BROWSER);
-    store.addBrowserAnnotation(CHAT_ID, CANVAS);
+    store.setSnapshot(ADDRESS, TYPED, null);
+    store.addBrowserAnnotation(ADDRESS, BROWSER);
+    store.addBrowserAnnotation(ADDRESS, CANVAS);
 
     await relaunchAs("window-b");
 
     expect(annotationIds()).toEqual(["browser-ann"]);
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      TYPED,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+    ).toEqual(TYPED);
   });
 
   it("survive another window editing and persisting the same chat's draft", async () => {
     runAsWindow("window-a");
     const first = useComposerDraftStore.getState();
-    first.setSnapshot(CHAT_ID, TYPED, null);
-    first.addBrowserAnnotation(CHAT_ID, CANVAS);
+    first.setSnapshot(ADDRESS, TYPED, null);
+    first.addBrowserAnnotation(ADDRESS, CANVAS);
 
     await relaunchAs("window-b");
-    useComposerDraftStore.getState().setSnapshot(CHAT_ID, EDITED, null);
+    useComposerDraftStore.getState().setSnapshot(ADDRESS, EDITED, null);
     useComposerDraftStore
       .getState()
-      .removeBrowserAnnotation(CHAT_ID, "browser-ann");
+      .removeBrowserAnnotation(ADDRESS, "browser-ann");
 
     await relaunchAs("window-a");
     expect(annotationIds()).toEqual(["canvas-ann"]);
@@ -158,8 +161,8 @@ describe("canvas annotations in the shared composer drafts", () => {
   it("keep their crop rooted for image cleanup while another window is the one running", async () => {
     runAsWindow("window-a");
     const store = useComposerDraftStore.getState();
-    store.setSnapshot(CHAT_ID, TYPED, null);
-    store.addBrowserAnnotation(CHAT_ID, {
+    store.setSnapshot(ADDRESS, TYPED, null);
+    store.addBrowserAnnotation(ADDRESS, {
       ...CANVAS,
       annotationId: "canvas-with-crop",
       imageFileName: "canvas-selection.png",
@@ -181,7 +184,7 @@ describe("canvas annotations in the shared composer drafts", () => {
         version: 1,
         state: {
           drafts: {
-            [CHAT_ID]: {
+            [chatDraftKey(ADDRESS)]: {
               content: TYPED,
               selection: null,
               browserAnnotations: [CANVAS, BROWSER],

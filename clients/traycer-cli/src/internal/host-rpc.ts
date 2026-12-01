@@ -290,12 +290,6 @@ export async function callHostRpcWithDispatch<
   params: RequestOfMethod<HostRpcRegistry, Method>,
   dispatch: HostRpcDispatch,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
-  const logger = createCliLogger(config.environment);
-  logger.debug("Host RPC requested", {
-    environment: config.environment,
-    method,
-    retryPolicy: dispatch.failFast ? "fast-fail" : "default",
-  });
   if (isManagedCliAuth()) {
     return requestWithManagedHostAuth(
       method,
@@ -304,6 +298,31 @@ export async function callHostRpcWithDispatch<
       dispatch,
     );
   }
+  const { response } = await callHostRpcWithDispatchAndAuth(
+    method,
+    params,
+    dispatch,
+  );
+  return response;
+}
+
+/** Returns the sign-in used for a read that authorizes a subsequent cloud action. */
+export async function callHostRpcWithDispatchAndAuth<
+  Method extends keyof HostRpcRegistry & string,
+>(
+  method: Method,
+  params: RequestOfMethod<HostRpcRegistry, Method>,
+  dispatch: HostRpcDispatch,
+): Promise<{
+  readonly response: ResponseOfMethod<HostRpcRegistry, Method>;
+  readonly auth: HostAuth;
+}> {
+  const logger = createCliLogger(config.environment);
+  logger.debug("Host RPC requested", {
+    environment: config.environment,
+    method,
+    retryPolicy: dispatch.failFast ? "fast-fail" : "default",
+  });
   const auth = await resolveHostAuth("required");
   if (auth === null) {
     logger.warn("Host RPC blocked by missing credentials", {
@@ -313,13 +332,14 @@ export async function callHostRpcWithDispatch<
     throw signedOutCliError();
   }
   const endpoint = await resolveEndpoint();
-  return callHostRpcAtResolvedEndpoint(
+  const response = await callHostRpcAtResolvedEndpoint(
     method,
     params,
     endpoint,
     auth,
     dispatch,
   );
+  return { response, auth };
 }
 
 const FAIL_FAST_DISPATCH: HostRpcDispatch = {

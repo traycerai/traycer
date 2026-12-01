@@ -1,4 +1,8 @@
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import {
+  selectComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
 
 export interface ComposerDraftObservation {
@@ -8,13 +12,16 @@ export interface ComposerDraftObservation {
 }
 
 export function observeComposerDraft(
-  chatId: string,
+  address: ChatDraftAddress,
   editorRef: { current: ComposerPromptEditorHandle | null },
   editorElement: HTMLElement,
 ): ComposerDraftObservation {
   const editor = editorRef.current;
   if (editor === null) throw new Error("Expected composer editor");
-  const draft = useComposerDraftStore.getState().drafts[chatId];
+  const draft = selectComposerDraft(
+    useComposerDraftStore.getState().drafts,
+    address,
+  );
   if (draft === undefined) throw new Error("Expected canonical composer draft");
   return {
     editorJSON: JSON.stringify(editor.getJSON()),
