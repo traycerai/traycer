@@ -173,7 +173,6 @@ import type {
   StreamFlushLease,
 } from "@/stores/chats/stream-flush-coordinator";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
-import { mergeWorktreeIntentEntry } from "@/components/home/host-workspace-selector/worktree-intent-merge";
 import {
   accountContextsEqual,
   useAccountContextStore,
@@ -3917,10 +3916,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     source: StagedWorktreeIntentSource | null,
     handedBack: boolean,
   ): void => {
-    // Only a hand-back that stages or reserves a revision can be released.
-    // The desktop reserves the revision while waiting for the durable guard.
-    // A refusal advances it again so a later release cannot take a sibling's
-    // pick that the guard put on screen.
+    // The hand-back's revision lets a release withdraw that operation.
+    // A refused guard expires the revision even if the live pick looks the same.
     const lifetime = source?.worktreeWriteLifetime;
     if (!handedBack || source === null || lifetime === undefined) return;
     stagingRevisionByRestoredAction.set(source.clientActionId, {
@@ -7424,14 +7421,13 @@ export function createChatSessionStoreWithNotificationDependencies(
         true,
       );
       if (survivors === null) return dropped;
-      const merged = survivors.entries.reduce<WorktreeIntent>(
-        (acc, entry) => mergeWorktreeIntentEntry(acc, entry),
-        readStagedWorktreeIntent(ownerStagingKey) ?? { entries: [] },
-      );
-      // A hand-back, not a pick: another send's dispatch mark stays its own.
       useWorktreeIntentStagingStore
         .getState()
-        .restoreIntentForDispatch(ownerStagingKey, merged, clientActionId);
+        .adoptReturnedWorktreeIntent(
+          ownerStagingKey,
+          survivors,
+          clientActionId,
+        );
       return dropped;
     };
 
