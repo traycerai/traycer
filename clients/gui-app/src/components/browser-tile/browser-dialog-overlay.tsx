@@ -119,13 +119,15 @@ export function BrowserDialogOverlay(props: {
       aria-modal="true"
       className="absolute inset-0 z-10 m-0 flex h-full max-h-none w-full max-w-none items-center justify-center border-0 bg-background/60 p-4 text-foreground"
     >
-      <div className="w-full max-w-md rounded-md border border-border bg-popover p-4 text-popover-foreground shadow-lg">
-        <div className="text-ui-base font-medium">{title}</div>
-        <div className="mt-2 whitespace-pre-wrap break-words text-ui-sm">
+      {/* No taller than the page in view: a long message scrolls, and the
+          field and buttons stay where they can be reached. */}
+      <div className="flex max-h-full w-full max-w-md flex-col rounded-md border border-border bg-popover p-4 text-popover-foreground shadow-lg">
+        <div className="shrink-0 text-ui-base font-medium">{title}</div>
+        <div className="mt-2 min-h-0 overflow-y-auto whitespace-pre-wrap break-words text-ui-sm">
           {props.dialog.message}
         </div>
-        {promptInput("mt-3 w-full")}
-        <div className="mt-4 flex justify-end gap-2">{actions}</div>
+        {promptInput("mt-3 w-full shrink-0")}
+        <div className="mt-4 flex shrink-0 justify-end gap-2">{actions}</div>
       </div>
     </dialog>
   );
