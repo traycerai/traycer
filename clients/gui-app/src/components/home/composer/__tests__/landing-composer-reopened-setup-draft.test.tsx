@@ -33,10 +33,18 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
-import { readStagedSandbox, useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import {
+  readStagedSandbox,
+  useStagedSandboxStore,
+} from "@/stores/composer/staged-sandbox-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { budgetCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
+import {
+  handPendingSandboxSend,
+  pickedRunSettings,
+  returnPendingSandboxSendOnItsSandbox,
+} from "@/lib/sandboxes/pending-sandbox-send";
 
 const FIRST_SANDBOX_ID = "setup-first-sandbox";
 const SECOND_SANDBOX_ID = "setup-second-sandbox";
@@ -194,14 +202,15 @@ function installSandboxApi(
           ];
     return Promise.resolve({ kind: "ok", response: { sandboxes } });
   });
-  const runSandboxVerb = vi.spyOn(auth, "runSandboxVerb").mockImplementation(
-    (_sandboxId, verb) =>
+  const runSandboxVerb = vi
+    .spyOn(auth, "runSandboxVerb")
+    .mockImplementation((_sandboxId, verb) =>
       Promise.resolve({
         kind: "ok",
         settled: true,
         state: verb === "stop" ? "stopped" : "awake",
       }),
-  );
+    );
   return { createRequests, runSandboxVerb };
 }
 
@@ -320,6 +329,14 @@ async function startFailedSetupDraft(
       shape: PERSONAL_NEW.shape,
     }),
   );
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === draftId);
+  const sandboxSetupOrigin = draft?.sandboxSetupOrigin;
+  const sandboxSetupStage = draft?.sandboxSetupStage;
+  if (sandboxSetupOrigin === undefined || sandboxSetupStage === undefined) {
+    throw new Error("expected the opened setup draft to retain its record");
+  }
   await prepareComposerContent();
   await clickComposerSend();
   await waitFor(() => expect(sandbox.createRequests).toHaveLength(1));
@@ -327,7 +344,14 @@ async function startFailedSetupDraft(
     expect(readStagedSandbox(ownKey)?.failure?.kind).toBe("failed"),
   );
   expect(readStagedSandbox(ownKey)?.createdSandboxId).toBe(FIRST_SANDBOX_ID);
-  return { attachment, composer, ownKey, sandbox };
+  return {
+    attachment,
+    composer,
+    ownKey,
+    sandbox,
+    sandboxSetupOrigin,
+    sandboxSetupStage,
+  };
 }
 
 async function reopenSetupDraft(draftId: string, ownKey: string) {
@@ -379,11 +403,16 @@ afterEach(() => {
 
 describe("a restored setup draft sent from the landing composer", () => {
   it("creates a fresh sandbox after the offer draft is reopened", async () => {
-    const { composer: firstComposer, ownKey, sandbox } =
-      await startFailedSetupDraft(DRAFT_ID, ORIGIN);
+    const {
+      composer: firstComposer,
+      ownKey,
+      sandbox,
+    } = await startFailedSetupDraft(DRAFT_ID, ORIGIN);
     act(() => useLandingDraftStore.getState().closeDraft(DRAFT_ID));
     firstComposer.unmount();
-    await waitFor(() => expect(sandbox.runSandboxVerb).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(sandbox.runSandboxVerb).toHaveBeenCalledTimes(1),
+    );
     expect(sandbox.runSandboxVerb).toHaveBeenCalledWith(
       FIRST_SANDBOX_ID,
       "stop",
@@ -397,7 +426,10 @@ describe("a restored setup draft sent from the landing composer", () => {
     await clickComposerSend();
     await waitFor(() => expect(sandbox.createRequests).toHaveLength(2));
     await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
-    const createdTaskId = payloadAt(createEpic.mock.calls[0]?.[0], ["epic", "id"]);
+    const createdTaskId = payloadAt(createEpic.mock.calls[0]?.[0], [
+      "epic",
+      "id",
+    ]);
     if (typeof createdTaskId !== "string")
       throw new Error("expected the restored draft's Send to create a task");
     await waitFor(() =>
@@ -408,10 +440,9 @@ describe("a restored setup draft sent from the landing composer", () => {
       ).toBe(true),
     );
 
-    expect(sandbox.createRequests.map(({ clientRequestId }) => clientRequestId)).toEqual([
-      expect.any(String),
-      expect.any(String),
-    ]);
+    expect(
+      sandbox.createRequests.map(({ clientRequestId }) => clientRequestId),
+    ).toEqual([expect.any(String), expect.any(String)]);
     expect(sandbox.createRequests[0]?.clientRequestId).not.toBe(
       sandbox.createRequests[1]?.clientRequestId,
     );
@@ -477,7 +508,10 @@ describe("a restored setup draft sent from the landing composer", () => {
     await waitFor(() => expect(sandbox.createRequests).toHaveLength(2));
     await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
 
-    const createdTaskId = payloadAt(createEpic.mock.calls[0]?.[0], ["epic", "id"]);
+    const createdTaskId = payloadAt(createEpic.mock.calls[0]?.[0], [
+      "epic",
+      "id",
+    ]);
     if (typeof createdTaskId !== "string")
       throw new Error("expected the reloaded draft's Send to create a task");
     expect(sandbox.createRequests[0]?.clientRequestId).not.toBe(
@@ -502,7 +536,9 @@ describe("a restored setup draft sent from the landing composer", () => {
     });
     const composer = mountComposer(DRAFT_ID, null);
     act(() => commitProfileSelection(toolbar(), WORK_PROFILE));
-    await waitFor(() => expect(readStagedSandbox(ownKey)?.phase).toBe("staged"));
+    await waitFor(() =>
+      expect(readStagedSandbox(ownKey)?.phase).toBe("staged"),
+    );
     await act(async () => {
       await useStagedSandboxStore
         .getState()
@@ -563,7 +599,9 @@ describe("a restored setup draft sent from the landing composer", () => {
     });
     const composer = mountComposer(DRAFT_ID, null);
     act(() => commitProfileSelection(toolbar(), WORK_PROFILE));
-    await waitFor(() => expect(readStagedSandbox(ownKey)?.phase).toBe("staged"));
+    await waitFor(() =>
+      expect(readStagedSandbox(ownKey)?.phase).toBe("staged"),
+    );
     await act(async () => {
       await useStagedSandboxStore.getState().pick(ownKey, null, HOST_ID);
     });
@@ -596,7 +634,9 @@ describe("a restored setup draft sent from the landing composer", () => {
     });
     const firstComposer = mountComposer(DRAFT_ID, null);
     act(() => commitProfileSelection(toolbar(), WORK_PROFILE));
-    await waitFor(() => expect(readStagedSandbox(ownKey)?.phase).toBe("staged"));
+    await waitFor(() =>
+      expect(readStagedSandbox(ownKey)?.phase).toBe("staged"),
+    );
     await act(async () => {
       await useStagedSandboxStore
         .getState()
@@ -622,9 +662,9 @@ describe("a restored setup draft sent from the landing composer", () => {
     await prepareComposerContent();
     await clickComposerSend();
     await waitFor(() =>
-      expect(
-        screen.getByTestId("sandbox-setup-line").textContent,
-      ).toContain("Couldn't resume picked sandbox"),
+      expect(screen.getByTestId("sandbox-setup-line").textContent).toContain(
+        "Couldn't resume picked sandbox",
+      ),
     );
     expect(readStagedSandbox(ownKey)?.target).toEqual(EXISTING_PICK);
     expect(sandbox.createRequests).toEqual([]);
@@ -632,7 +672,7 @@ describe("a restored setup draft sent from the landing composer", () => {
     reopenedComposer.unmount();
   });
 
-  it("sends a stopped setup draft reopened from Drafts as a second setup task", async () => {
+  it("sends a closed setup draft reopened from Drafts as a second setup task", async () => {
     const attachment = await installAccount("user-a", "user-a");
     const sandbox = installSandboxApi(attachment.auth, {
       creates: [
@@ -655,25 +695,69 @@ describe("a restored setup draft sent from the landing composer", () => {
     act(() => useLandingDraftStore.getState().openDraft(DRAFT_ID));
     const composer = mountComposer(DRAFT_ID, null);
     act(() => commitProfileSelection(toolbar(), WORK_PROFILE));
-    await waitFor(() => expect(readStagedSandbox(ownKey)?.phase).toBe("staged"));
+    await waitFor(() =>
+      expect(readStagedSandbox(ownKey)?.phase).toBe("staged"),
+    );
     await prepareComposerContent();
     await clickComposerSend();
     await waitFor(() => expect(sandbox.createRequests).toHaveLength(1));
     await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
 
-    const createdTaskId = payloadAt(createEpic.mock.calls[0]?.[0], ["epic", "id"]);
+    const createdTaskId = payloadAt(createEpic.mock.calls[0]?.[0], [
+      "epic",
+      "id",
+    ]);
     if (typeof createdTaskId !== "string")
-      throw new Error("expected the stopped draft's Send to create a task");
+      throw new Error("expected the closed draft's Send to create a task");
     expect(createdTaskId).not.toBe(ORIGIN.epicId);
     await expectSetupTaskRecorded(createdTaskId);
     composer.unmount();
   });
 
-  it("uses the new account's sandbox after a failed create and an account change", async () => {
-    const { composer, ownKey, sandbox: sandboxA } = await startFailedSetupDraft(
-      DRAFT_ID,
-      ORIGIN,
-    );
+  it("uses the opener target after an unconfirmed setup send returns across accounts", async () => {
+    const {
+      composer,
+      ownKey,
+      sandbox: sandboxA,
+      sandboxSetupOrigin,
+      sandboxSetupStage,
+    } = await startFailedSetupDraft(DRAFT_ID, ORIGIN);
+    const pendingId = handPendingSandboxSend({
+      fromSurfaceKey: ownKey,
+      epicId: ORIGIN.epicId,
+      request: { kind: "chat", parentId: null, placement: null },
+      content: TYPED,
+      sandboxSetupOrigin,
+      sandboxSetupStage,
+      text: "Set up this environment.",
+      settings: pickedRunSettings(toolbar().getState()),
+      epicConfirmed: false,
+      now: 10,
+    });
+    if (pendingId === null)
+      throw new Error("expected the failed setup send to enter give-back");
+    const returned = returnPendingSandboxSendOnItsSandbox(pendingId);
+    if (returned.kind !== "landing-draft")
+      throw new Error("expected the unconfirmed setup send to create a draft");
+    const returnedDraftId = returned.draftId;
+    const returnedDraft = useLandingDraftStore
+      .getState()
+      .drafts.find((entry) => entry.id === returnedDraftId);
+    expect(returnedDraft).toMatchObject({
+      closed: true,
+      sandboxSetupOrigin,
+      sandboxSetupStage,
+      returnedSandbox: {
+        target: {
+          kind: "existing",
+          sandboxId: FIRST_SANDBOX_ID,
+        },
+        userId: "user-a",
+      },
+    });
+    const verbsAfterGiveBack = sandboxA.runSandboxVerb.mock.calls.length;
+    composer.unmount();
+
     const accountB = await installAccount("user-b", "user-a");
     const sandboxB = installSandboxApi(accountB.auth, {
       creates: [
@@ -685,27 +769,30 @@ describe("a restored setup draft sent from the landing composer", () => {
       ],
       makePlacementAvailableOnCreate: 1,
     });
-    const verbsAfterAccountChange = sandboxA.runSandboxVerb.mock.calls.length;
+    createEpic.mockClear();
+    host.recordedHostRequests.length = 0;
     setComposerPlacementUnavailable(true);
-    act(() => useStagedSandboxStore.getState().clearAll());
+    act(() => useLandingDraftStore.getState().openDraft(returnedDraftId));
+    const returnedOwnKey = landingDraftOwnSurfaceKey(returnedDraftId);
+    const returnedComposer = mountComposer(returnedDraftId, null);
+    act(() => commitProfileSelection(toolbar(), WORK_PROFILE));
     await waitFor(() =>
-      expect(readStagedSandbox(ownKey)).toMatchObject({
+      expect(readStagedSandbox(returnedOwnKey)).toMatchObject({
         phase: "staged",
         target: PERSONAL_NEW,
         createdSandboxId: null,
       }),
     );
-
-    act(() => commitProfileSelection(toolbar(), WORK_PROFILE));
     await prepareComposerContent();
     await clickComposerSend();
     await waitFor(() => expect(sandboxB.createRequests).toHaveLength(1));
     await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
-    expect(sandboxA.createRequests).toHaveLength(1);
-    expect(sandboxA.runSandboxVerb).toHaveBeenCalledTimes(
-      verbsAfterAccountChange,
+    expect(sandboxB.createRequests[0]?.clientRequestId).not.toBe(
+      sandboxA.createRequests[0]?.clientRequestId,
     );
+    expect(sandboxA.createRequests).toHaveLength(1);
+    expect(sandboxA.runSandboxVerb).toHaveBeenCalledTimes(verbsAfterGiveBack);
     expect(host.recordedHostRequests).toEqual([]);
-    composer.unmount();
+    returnedComposer.unmount();
   });
 });

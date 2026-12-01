@@ -701,8 +701,7 @@ describe("returnPendingSandboxSend", () => {
         epicConfirmed: true,
         now: 5_000,
       });
-      if (id === null)
-        throw new Error("expected the setup send to be handed");
+      if (id === null) throw new Error("expected the setup send to be handed");
       useStagedSandboxStore.getState().report(pendingSendSurfaceKey(id), {
         createdSandboxId: "sandbox-created-for-setup",
         createdHostId: "setup-host",
@@ -821,6 +820,46 @@ describe("returnPendingSandboxSend", () => {
         Object.defineProperty(navigator, "locks", originalLocks);
       }
     }
+  });
+
+  it("returns an unconfirmed setup send with its origin and opener target", () => {
+    signInAsPendingSendOwner();
+    const sandboxSetupOrigin = {
+      hostId: "setup-host",
+      epicId: "setup-offer",
+      environmentId: "environment-1",
+      repository: { owner: "acme", repo: "api" },
+    } as const;
+    const sandboxSetupStage = { opened: NEW_TARGET, picked: null } as const;
+    useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+    const id = handPendingSandboxSend({
+      fromSurfaceKey: SURFACE,
+      epicId: sandboxSetupOrigin.epicId,
+      request: { kind: "chat", parentId: null, placement: null },
+      content: MESSAGE_CONTENT,
+      sandboxSetupOrigin,
+      sandboxSetupStage,
+      text: "Set up this environment.",
+      settings: PICKED_SETTINGS,
+      epicConfirmed: false,
+      now: 5_000,
+    });
+    if (id === null) throw new Error("expected the setup send to be handed");
+
+    const returned = returnPendingSandboxSend(id);
+
+    if (returned.kind !== "landing-draft")
+      throw new Error("expected an unconfirmed setup send to create a draft");
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === returned.draftId),
+    ).toMatchObject({
+      closed: true,
+      returnedSandbox: null,
+      sandboxSetupOrigin,
+      sandboxSetupStage,
+    });
   });
 
   it("keeps an unconfirmed send that this no-lock window did not hand", () => {
@@ -1489,7 +1528,6 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
         release();
       },
     );
-
   });
 });
 

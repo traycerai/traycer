@@ -2264,7 +2264,9 @@ describe("<SandboxesSettingsPanel />", () => {
     if (rehydratedDraft === undefined)
       throw new Error("expected the offered draft to rehydrate");
     expect(rehydratedDraft.id).toBe(draftId);
-    expect(rehydratedDraft.sandboxSetupOrigin).toEqual(draft.sandboxSetupOrigin);
+    expect(rehydratedDraft.sandboxSetupOrigin).toEqual(
+      draft.sandboxSetupOrigin,
+    );
     expect(rehydratedDraft.sandboxSetupStage).toEqual(draft.sandboxSetupStage);
   });
 

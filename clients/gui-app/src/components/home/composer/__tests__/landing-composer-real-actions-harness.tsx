@@ -100,9 +100,7 @@ const PLACEMENT_CLIENT = vi.hoisted(() => {
   };
 });
 
-export function setComposerPlacementUnavailable(
-  unavailable: boolean,
-): void {
+export function setComposerPlacementUnavailable(unavailable: boolean): void {
   PLACEMENT_CLIENT.setUnavailable(unavailable);
 }
 
@@ -466,16 +464,22 @@ vi.mock(
     }),
   }),
 );
-vi.mock("@/hooks/sandboxes/use-team-bundle-balances", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/sandboxes/use-team-bundle-balances")
-  >()),
-  useTeamBundleBalances: () => () => null,
-  useReadTeamBundleBalance: () => () => Promise.resolve(null),
-}));
-vi.mock("@/components/epic-canvas/sidebar/use-folderless-terminal-target", () => ({
-  useFolderlessTerminalTarget: () => null,
-}));
+vi.mock(
+  "@/hooks/sandboxes/use-team-bundle-balances",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/sandboxes/use-team-bundle-balances")
+    >()),
+    useTeamBundleBalances: () => () => null,
+    useReadTeamBundleBalance: () => () => Promise.resolve(null),
+  }),
+);
+vi.mock(
+  "@/components/epic-canvas/sidebar/use-folderless-terminal-target",
+  () => ({
+    useFolderlessTerminalTarget: () => null,
+  }),
+);
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => host.binding,
   useHostClient: () => null,
@@ -494,14 +498,18 @@ vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
   resolveNamedHostClient: () => host.originClient,
 }));
 vi.mock("@/hooks/host/use-host-client-for", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/hooks/host/use-host-client-for")>()),
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-client-for")
+  >()),
   buildDialableHostClient: () => host.originClient,
 }));
 vi.mock("@/hooks/bots/use-environment-list-query", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/bots/use-environment-list-query")
   >()),
-  useEnvironmentListQuery: () => ({ data: { environments: host.environments } }),
+  useEnvironmentListQuery: () => ({
+    data: { environments: host.environments },
+  }),
 }));
 vi.mock(
   "@/components/chat/composer/use-profile-rate-limit-switch-prompt",

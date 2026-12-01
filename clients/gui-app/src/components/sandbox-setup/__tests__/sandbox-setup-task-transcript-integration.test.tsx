@@ -704,8 +704,12 @@ describe("sandbox setup task transcript projection", () => {
       .drafts.find((draft) => draft.id === draftId);
     if (restoredDraft === undefined)
       throw new Error("expected the opened draft to survive rehydration");
-    expect(restoredDraft.sandboxSetupOrigin).toEqual(openedDraft.sandboxSetupOrigin);
-    expect(restoredDraft.sandboxSetupStage).toEqual(openedDraft.sandboxSetupStage);
+    expect(restoredDraft.sandboxSetupOrigin).toEqual(
+      openedDraft.sandboxSetupOrigin,
+    );
+    expect(restoredDraft.sandboxSetupStage).toEqual(
+      openedDraft.sandboxSetupStage,
+    );
 
     const restoredSessionReady = nextSession();
     const restoredQueryClient = makeQueryClient();
