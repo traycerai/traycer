@@ -11,7 +11,6 @@ import {
   ExternalLink,
   LogIn,
 } from "lucide-react";
-import type { ProfileRecordActionFailure } from "@traycer-clients/shared/host-client/profile-record-actions";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   PROVIDER_DISPLAY_NAMES,
@@ -739,7 +738,7 @@ function AddProfileAccountSection({
   readonly duplicateProfile: ProviderProfile | null;
   readonly naming: NamingStepState | null;
   readonly namingError: Error | null;
-  readonly namingRecordFailure: ProfileRecordActionFailure | null;
+  readonly namingRecordFailure: Error | null;
   readonly emailRevealed: boolean;
   readonly setEmailRevealed: (value: boolean) => void;
   readonly linkDisabled: boolean;
@@ -1086,7 +1085,7 @@ function AddProfileNamingStep({
   readonly profile: ProviderProfile;
   readonly collisionProfile: ProviderProfile;
   readonly error: Error | null;
-  readonly recordFailure: ProfileRecordActionFailure | null;
+  readonly recordFailure: Error | null;
   readonly emailRevealed: boolean;
   readonly setEmailRevealed: (value: boolean) => void;
 }): ReactNode {
@@ -1526,12 +1525,11 @@ function useAddProfileRename(
   const record = useNameProfileRecordForClient(
     client,
     providerId,
-    recordProfileId !== null,
+    flowState.kind === "identity" ? flowState.recordEnvironmentId : undefined,
   );
   return {
     mutation: recordProfileId === null ? local : record,
-    recordFailure:
-      recordProfileId === null ? null : (record.error?.failure ?? null),
+    recordFailure: recordProfileId === null ? null : record.error,
   };
 }
 
