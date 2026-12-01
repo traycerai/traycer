@@ -70,6 +70,7 @@ export class DesktopStateStore {
     ownership: [],
   };
   private writeChain: Promise<void> = Promise.resolve();
+  private loadOutcome: "pending" | "loaded" | "failed" = "pending";
   private latestWrite: Promise<void> = Promise.resolve();
 
   constructor(options: DesktopStateStoreOptions) {
@@ -83,8 +84,10 @@ export class DesktopStateStore {
       raw = await readFile(this.filePath, "utf8");
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        this.loadOutcome = "loaded";
         return;
       }
+      this.loadOutcome = "failed";
       this.logger.error("[desktop-state] failed to read state file", { err });
       return;
     }
@@ -93,6 +96,7 @@ export class DesktopStateStore {
     try {
       parsed = JSON.parse(raw);
     } catch (err) {
+      this.loadOutcome = "failed";
       this.logger.warn("[desktop-state] JSON parse failed; using empty state", {
         err,
       });
@@ -100,6 +104,16 @@ export class DesktopStateStore {
     }
 
     this.payload = parseDesktopStatePayload(parsed);
+    this.loadOutcome = "loaded";
+  }
+
+  /**
+   * Whether the window snapshots this store serves are the file's: `false`
+   * before `load` finishes and after a read or parse that failed, when the
+   * store serves an empty payload in their place.
+   */
+  loadedAuthoritatively(): boolean {
+    return this.loadOutcome === "loaded";
   }
 
   getWindowSnapshots(): Readonly<Record<string, PerWindowSnapshot>> {

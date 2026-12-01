@@ -24,7 +24,7 @@ import {
 //      sessionStorage. Auth and every other `traycer.` key survive.
 //   4. Drop renderer dbs       — delete every per-window IndexedDB partition
 //      for pasted image bytes, their measured sizes and file-edit recovery
-//      drafts, plus the
+//      drafts, the desktop main process's draft images, plus the
 //      app-global legacy stash database the drafts migration reads, so wiped
 //      state doesn't leak draft bytes. Enumeration is Chromium-only;
 //      absent → no-op.
@@ -42,6 +42,7 @@ import {
   APPEARANCE_DB_NAME,
   clearAppearanceCache,
 } from "@/lib/appearance/appearance-cache";
+import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
 import { flushActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
 import { stopBotBoxDraftWrites } from "@/lib/bots/bot-box-draft-storage";
 import { drainDesktopTabsPersistence } from "@/stores/tabs/desktop-tabs-persistence";
@@ -311,6 +312,15 @@ export async function clearAllPersistedStores(args: {
   // Fences queued replica writes before its database is deleted below.
   await viewReplicaStore.evict({ kind: "identity-retired" });
   await deleteRendererDatabases();
+  // Desktop keeps draft images in the main process; they go with the
+  // partitions above, best-effort like them.
+  await desktopDraftImages()
+    ?.clear()
+    .catch((error: unknown) => {
+      appLogger.warn("[persist] draft images clear failed", {
+        error: describeLogError(error),
+      });
+    });
 
   // 5. Reload last.
   appLogger.info("[persist] local GUI state clear complete - reloading", {});
