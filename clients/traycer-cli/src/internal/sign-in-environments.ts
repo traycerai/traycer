@@ -197,7 +197,7 @@ export async function adviceForRefusedSend(
  * refusal is judged once more; a sign-in of any other user, or one still
  * undecided after that, ends with `notConfirmed`.
  */
-async function storedSignInAsAuthnTakesIt(
+export async function storedSignInAsAuthnTakesIt(
   auth: HostAuth,
   notConfirmed: () => CliError,
 ): Promise<{ readonly auth: HostAuth; readonly user: AuthenticatedUser }> {
