@@ -905,4 +905,134 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
       new Map([["user-b", new Map([["computer-b", userBToken]])]]),
     );
   });
+
+  it("retries a failed known-owner retirement on the next desktop identity event", async () => {
+    const environment = "host-token-file-known-retirement-retry";
+    const failedRetirement = deferred<void>();
+    let currentUserId: string | null = USER_A;
+    let failNextUpdate = false;
+    const persistence = createHostTokenFilePersistence({
+      environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+      beforeChange: async () => {
+        if (!failNextUpdate) return;
+        failNextUpdate = false;
+        failedRetirement.resolve(undefined);
+        throw new Error("known-owner retirement failed");
+      },
+      readCurrentUserId: async () => currentUserId,
+    });
+    const tokens = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => 0,
+    });
+    const userAToken = { token: "user-a-token", expiresAtMs: 10_000 };
+    const userBToken = { token: "user-b-token", expiresAtMs: 20_000 };
+    await tokens.adopt(
+      USER_A,
+      "computer-a",
+      userAToken,
+      tokens.era(USER_A),
+      () => true,
+    );
+
+    let stopRetirement = (): void => undefined;
+    const retiredA = new Promise<void>((resolve) => {
+      stopRetirement = tokens.subscribe((change) => {
+        if (change.userId === USER_A && change.replaced === null) {
+          stopRetirement();
+          resolve();
+        }
+      });
+    });
+    const signedIn = deferredSignedInWatch();
+    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
+    onTestFinished(() => {
+      unsubscribe();
+      stopRetirement();
+    });
+
+    signedIn.settleCurrent(USER_A);
+    await signedIn.settled;
+    await persistence.update((table) => table);
+
+    currentUserId = "user-b";
+    expect(
+      await tokens.adopt(
+        "user-b",
+        "computer-b",
+        userBToken,
+        tokens.era("user-b"),
+        () => true,
+      ),
+    ).toBe(true);
+    failNextUpdate = true;
+    signedIn.emit("user-b");
+    await failedRetirement.promise;
+    await persistence.update((table) => table);
+
+    expect(await persistence.load()).toEqual(
+      new Map([
+        [USER_A, new Map([["computer-a", userAToken]])],
+        ["user-b", new Map([["computer-b", userBToken]])],
+      ]),
+    );
+
+    signedIn.emit("user-b");
+    await retiredA;
+    expect(await persistence.load()).toEqual(
+      new Map([["user-b", new Map([["computer-b", userBToken]])]]),
+    );
+  }, 2_000);
+
+  it("reconciles persisted token partitions from the authoritative startup identity without a watcher event", async () => {
+    const environment = "host-token-file-startup-identity-reconciliation";
+    const persistence = createHostTokenFilePersistence({
+      environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+      readCurrentUserId: async () => "user-b",
+    });
+    const userAToken = { token: "user-a-token", expiresAtMs: 10_000 };
+    const userBToken = { token: "user-b-token", expiresAtMs: 20_000 };
+    await persistence.update(
+      () =>
+        new Map([
+          [USER_A, new Map([["computer-a", userAToken]])],
+          ["user-b", new Map([["computer-b", userBToken]])],
+        ]),
+    );
+    const tokens = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => 0,
+    });
+
+    let stopRetirement = (): void => undefined;
+    const retiredA = new Promise<void>((resolve) => {
+      stopRetirement = tokens.subscribe((change) => {
+        if (change.userId === USER_A && change.replaced === null) {
+          stopRetirement();
+          resolve();
+        }
+      });
+    });
+    const signedIn = deferredSignedInWatch();
+    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
+    onTestFinished(() => {
+      unsubscribe();
+      stopRetirement();
+    });
+
+    signedIn.settleCurrent("user-b");
+    await retiredA;
+
+    expect(await persistence.load()).toEqual(
+      new Map([["user-b", new Map([["computer-b", userBToken]])]]),
+    );
+  }, 2_000);
 });

@@ -13,50 +13,59 @@ export function forgetHostTokensOnSignOut(
   hostTokens: HostTokenSource,
 ): () => void {
   let held: string | null = null;
-  let initialRead: "pending" | "failed" | "settled" = "pending";
+  let initialReadSettled = false;
   let disposed = false;
   let observedChanges = 0;
-  let forgettingUnknown = false;
+  let pendingSweep = false;
+  let sweeping = false;
   let firstChange: { readonly userId: string | null } | null = null;
-  const forget = (userId: string): void => {
-    void hostTokens.forgetUser(userId).catch(() => undefined);
-  };
-  const forgetUnknown = (): void => {
-    if (disposed || forgettingUnknown) return;
-    if (hostTokens.forgetOtherUsers === undefined) {
-      initialRead = "settled";
-      return;
-    }
-    forgettingUnknown = true;
+  const sweep = (): void => {
+    if (disposed || !pendingSweep || sweeping) return;
+    pendingSweep = false;
+    if (hostTokens.forgetOtherUsers === undefined) return;
+    sweeping = true;
     const startedAtChange = observedChanges;
     // A newer sign-in can land before persistence acquires the lock.
     void hostTokens
       .forgetOtherUsers(() => held)
       .then(
         () => {
-          forgettingUnknown = false;
-          initialRead = "settled";
+          sweeping = false;
+          sweep();
         },
         () => {
-          forgettingUnknown = false;
-          // A read or a write fault leaves the retirement outstanding. Try
-          // again only after a new confirmed change, including one that arrived
-          // while this sweep was still in flight.
-          if (observedChanges !== startedAtChange) forgetUnknown();
+          sweeping = false;
+          pendingSweep = true;
+          if (observedChanges !== startedAtChange) sweep();
         },
       );
+  };
+  const forget = (userId: string): void => {
+    const startedAtChange = observedChanges;
+    void hostTokens.forgetUser(userId).catch(() => {
+      if (disposed) return;
+      // Use the authority at the later sweep. This account may have signed
+      // back in by then, and its new tokens must survive.
+      pendingSweep = true;
+      if (observedChanges !== startedAtChange) sweep();
+    });
   };
   void signedIn.current().then(
     (userId) => {
       if (disposed) return;
-      initialRead = "settled";
+      initialReadSettled = true;
       if (firstChange === null) held = userId;
       else if (userId !== null && firstChange.userId !== userId) forget(userId);
+      if (hostTokens.hasAuthoritativeUserRead === true) {
+        pendingSweep = true;
+        sweep();
+      }
     },
     () => {
       if (disposed) return;
-      initialRead = "failed";
-      if (firstChange !== null) forgetUnknown();
+      initialReadSettled = true;
+      pendingSweep = true;
+      if (firstChange !== null) sweep();
     },
   );
   const unsubscribe = signedIn.onChange((userId) => {
@@ -64,10 +73,9 @@ export function forgetHostTokensOnSignOut(
     observedChanges += 1;
     const previous = held;
     held = userId;
-    if (initialRead === "failed") forgetUnknown();
-    if (initialRead === "pending" && firstChange === null)
-      firstChange = { userId };
+    if (!initialReadSettled && firstChange === null) firstChange = { userId };
     if (previous !== null && previous !== userId) forget(previous);
+    sweep();
   });
   return () => {
     disposed = true;

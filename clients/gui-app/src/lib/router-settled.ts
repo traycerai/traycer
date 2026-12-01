@@ -1,3 +1,5 @@
+import { appLogger } from "@/lib/logger";
+
 export interface SettlingRouter {
   readonly state: { readonly status: "pending" | "idle" };
   subscribe: (eventType: "onResolved", fn: () => void) => () => void;
@@ -43,7 +45,11 @@ function drain(router: SettlingRouter, queue: SettleQueue): void {
     }
     // A task that starts a load leaves the router pending, so the next one
     // waits for that load to resolve.
-    next();
+    try {
+      next();
+    } catch (error) {
+      appLogger.error("[router] settled task failed", {}, error);
+    }
   }
 }
 

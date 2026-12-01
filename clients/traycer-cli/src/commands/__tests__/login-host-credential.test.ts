@@ -3,7 +3,15 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import {
   pollDeviceToken,
@@ -13,7 +21,9 @@ import {
 } from "../../../../shared/auth/device-auth";
 import { validateAuthTokenIdentityAccessOnly } from "../../../../shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
+import { runDeviceAuthFlow } from "../../auth/login-flow";
 import { buildLoginCommand, loginCommand } from "../login";
+import * as cliHostTokens from "../../internal/cli-host-tokens";
 import { runHostStart } from "../host-start";
 import { runHostStartCommand } from "../host-start-command";
 import { config } from "../../config";
@@ -22,7 +32,8 @@ import { noopLogger } from "../../logger";
 import type { CommandContext, CommandResult } from "../../runner/runner";
 import type { RuntimeContext } from "../../runner/runtime";
 import { isProcessAlive } from "../../store/cli-lock";
-import { hostPidMetadataPath } from "../../store/paths";
+import { cliChatPartCacheDir, hostPidMetadataPath } from "../../store/paths";
+import { createDiskChatPartCache } from "../../store/chat-part-cache";
 import {
   createHostTokenFilePersistence,
   hostTokensPath,
@@ -466,6 +477,82 @@ describe("traycer login credentials a host already running", () => {
     );
     expect(stored).not.toHaveProperty("users.old-user");
     expect(stored).not.toHaveProperty("users.another-old-user");
+  });
+
+  it("retires the previous account's disk state when the host setup sign-in switches accounts", async () => {
+    await writeHostPid(process.pid);
+    await runDeviceLogin();
+    const digest = "a".repeat(64);
+    const chatCache = createDiskChatPartCache(cliChatPartCacheDir());
+    await chatCache.put(digest, new Uint8Array([1, 2, 3, 4]));
+    identityMock.mockResolvedValue({
+      kind: "valid",
+      user: userWith("new-user", "new@traycer.ai", "New"),
+    });
+
+    const login = await runDeviceAuthFlow(makeCtx());
+
+    expect(login.user.id).toBe("new-user");
+    const stored = JSON.parse(
+      await readFile(hostTokensPath(config.environment), "utf8"),
+    );
+    expect.soft(stored).not.toHaveProperty(["users", signedInIdentity.id]);
+    expect(await chatCache.get(digest)).toBeNull();
+  });
+
+  it("retries obsolete-token cleanup on same-account login without dropping that account's cache", async () => {
+    await writeHostPid(process.pid);
+    identityMock.mockResolvedValue({
+      kind: "valid",
+      user: userWith("user-a", "a@traycer.ai", "A"),
+    });
+    pollMock.mockResolvedValue({
+      kind: "authorized",
+      token: "user-a-sign-in-token",
+      refreshToken: "user-a-refresh-token",
+    });
+    await runDeviceLogin();
+
+    identityMock.mockResolvedValue({
+      kind: "valid",
+      user: userWith("user-b", "b@traycer.ai", "B"),
+    });
+    pollMock.mockResolvedValue({
+      kind: "authorized",
+      token: "user-b-sign-in-token",
+      refreshToken: "user-b-refresh-token",
+    });
+    mocks.rejectNextCredentialsRead = true;
+    const realSweep = cliHostTokens.forgetOtherCliHostTokens;
+    const sweep = vi
+      .spyOn(cliHostTokens, "forgetOtherCliHostTokens")
+      .mockImplementationOnce(() =>
+        Promise.reject(new Error("first token sweep failed")),
+      )
+      .mockImplementation((currentUserId) => realSweep(currentUserId));
+    onTestFinished(() => sweep.mockRestore());
+
+    await runDeviceLogin();
+
+    expect(mocks.credentialsReadWasRejected).toBe(true);
+    expect(sweep).toHaveBeenCalledTimes(1);
+    const digest = "b".repeat(64);
+    const chatPart = new Uint8Array([1, 2, 3, 4]);
+    const chatCache = createDiskChatPartCache(cliChatPartCacheDir());
+    await chatCache.put(digest, chatPart);
+
+    await runDeviceLogin();
+
+    expect(sweep).toHaveBeenCalledTimes(2);
+    const stored = JSON.parse(
+      await readFile(hostTokensPath(config.environment), "utf8"),
+    );
+    expect(stored).not.toHaveProperty("users.user-a");
+    expect(stored).toHaveProperty(
+      "users.user-b.host-1.token",
+      "login-host-token",
+    );
+    expect(await chatCache.get(digest)).toEqual(chatPart);
   });
 
   it("stays quiet when the running host already holds a credential", async () => {

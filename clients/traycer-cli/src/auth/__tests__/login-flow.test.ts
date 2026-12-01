@@ -17,10 +17,8 @@ import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures
 // `traycer login` (interactive device flow) migrated to §7: after the device
 // poll mints a pair, validate it ACCESS-ONLY (no refresh — a minted token that
 // fails is a genuine rejection) and persist through the locked store's `signIn`.
-// Mock only the device-flow transport + the access probe + the store helpers
-// (`runWithCliStore`/`withCommitRetry`, which call `createCliCredentialsStore`
-// intra-module) + node `spawn` (so the best-effort browser open never launches a
-// real browser). Keep the pure identity projection real.
+// Stub device transport, disk access and browser launch. Keep the identity
+// projection real.
 const { fakeStore, signInMock } = vi.hoisted(() => {
   const signInMock = vi.fn();
   return {
@@ -63,6 +61,14 @@ vi.mock("../../store/credentials-store", () => ({
   createCliCredentialsStore: () => fakeStore,
   runWithCliStore: (fn: (store: unknown) => unknown) => fn(fakeStore),
   withCommitRetry: (op: () => unknown) => op(),
+}));
+
+vi.mock("../../store/credentials", () => ({
+  readCredentials: async () => null,
+}));
+
+vi.mock("../../internal/cli-host-tokens", () => ({
+  forgetOtherCliHostTokens: async () => undefined,
 }));
 
 // The best-effort browser open must never spawn a real process in tests.

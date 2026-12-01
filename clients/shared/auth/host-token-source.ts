@@ -349,6 +349,8 @@ export interface HostTokenSource {
   ): Promise<boolean>;
   /** Advances their era at once, so anything begun before keeps nothing. */
   forgetUser(userId: string): Promise<void>;
+  /** Bulk retirement can read the stored sign-in inside the token transaction. */
+  readonly hasAuthoritativeUserRead?: boolean;
   /** Retire obsolete partitions when the outgoing account is unknown. */
   readonly forgetOtherUsers?: (
     readCurrentUserId: () => string | null,
@@ -918,6 +920,8 @@ export function createHostTokenSource(deps: {
   };
 
   return {
+    hasAuthoritativeUserRead:
+      deps.persistence.updateForCurrentUser !== undefined,
     current: held,
     loaded: () => isLoaded,
     whenLoaded: () => loaded,

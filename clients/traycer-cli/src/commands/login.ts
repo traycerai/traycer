@@ -2,7 +2,7 @@ import {
   credentialsIdentityFromAuthenticatedUser,
   validateAuthTokenIdentityAccessOnly,
 } from "../../../shared/auth/auth-validation";
-import { runDeviceAuthFlow } from "../auth/login-flow";
+import { persistLoginCredentials, runDeviceAuthFlow } from "../auth/login-flow";
 import { config } from "../config";
 import {
   formatCredentialProvisionNote,
@@ -16,17 +16,9 @@ import type {
 } from "../runner/runner";
 import { resolveHostAuth } from "../internal/host-auth";
 import { resolveEndpoint } from "../internal/host-rpc";
-import {
-  forgetCliHostTokens,
-  forgetOtherCliHostTokens,
-  openCliHostSession,
-} from "../internal/cli-host-tokens";
-import { readCredentials } from "../store/credentials";
-import { clearDiskChatPartCache } from "../store/chat-part-cache";
-import { cliChatPartCacheDir } from "../store/paths";
+import { openCliHostSession } from "../internal/cli-host-tokens";
 import type { HostCredentialProvisionOutcome } from "../host/credential-provisioning";
 import type { StoredCredentials } from "../store/credentials";
-import { runWithCliStore, withCommitRetry } from "../store/credentials-store";
 
 // `traycer login` opens the browser sign-in and persists the resulting
 // credentials. It never installs, downloads or starts a host - that is an
@@ -43,7 +35,6 @@ export const loginCommand: CommandFn = async (ctx): Promise<CommandResult> => {
   ctx.runtime.logger.info("Interactive login command started", {
     environment: ctx.runtime.environment,
   });
-  const previousUserId = await signedInUserId();
   const result = await runDeviceAuthFlow(ctx);
   ctx.runtime.logger.info("Interactive login command completed", {
     environment: ctx.runtime.environment,
@@ -51,7 +42,6 @@ export const loginCommand: CommandFn = async (ctx): Promise<CommandResult> => {
     hasEmail: result.user.email.length > 0,
   });
 
-  await retirePreviousSignIn(previousUserId, result.user.id);
   const credentialProvision = await provisionRunningHostCredential(ctx);
   await mintHostTokenForNewSignIn(ctx);
   return {
@@ -62,27 +52,6 @@ export const loginCommand: CommandFn = async (ctx): Promise<CommandResult> => {
     exitCode: 0,
   };
 };
-
-async function signedInUserId(): Promise<string | null | undefined> {
-  try {
-    return (await readCredentials())?.user.id ?? null;
-  } catch {
-    return undefined;
-  }
-}
-
-async function retirePreviousSignIn(
-  previousUserId: string | null | undefined,
-  currentUserId: string,
-): Promise<void> {
-  if (previousUserId === currentUserId || previousUserId === null) return;
-  const forgetting =
-    previousUserId === undefined
-      ? forgetOtherCliHostTokens(currentUserId)
-      : forgetCliHostTokens(previousUserId);
-  await forgetting.catch(() => undefined);
-  await clearDiskChatPartCache(cliChatPartCacheDir());
-}
 
 async function mintHostTokenForNewSignIn(ctx: CommandContext): Promise<void> {
   try {
@@ -232,10 +201,7 @@ function loginWithToken(rawToken: string): CommandFn {
     // Persist through the locked mutation store (§7); `signIn` is unconditional
     // (aside from the refresh-token preservation above) and clears any
     // tombstone - the interactive re-seed semantics.
-    const previousUserId = await signedInUserId();
-    const persisted = await runWithCliStore((store) =>
-      withCommitRetry(() => store.signIn(credentials, true, null), null),
-    );
+    const persisted = await persistLoginCredentials(credentials, true);
     if (persisted.outcome !== "applied") {
       ctx.runtime.logger.warn("Token login credentials persist failed", {
         environment: ctx.runtime.environment,
@@ -255,7 +221,6 @@ function loginWithToken(rawToken: string): CommandFn {
       hasFinalRefreshToken:
         (persisted.credentials?.refreshToken.length ?? 0) > 0,
     });
-    await retirePreviousSignIn(previousUserId, user.id);
     const credentialProvision = await provisionRunningHostCredential(ctx);
     await mintHostTokenForNewSignIn(ctx);
     return {
