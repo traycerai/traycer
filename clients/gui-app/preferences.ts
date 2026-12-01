@@ -4,7 +4,7 @@
 // the Local Storage drafts the open imports.
 export {
   foldDraftsForDesktopImport,
-  retireFoldedDraftSources,
+  adoptFoldedDraftSources,
 } from "@/lib/persist/desktop-draft-import";
 export {
   openDesktopPreferences,

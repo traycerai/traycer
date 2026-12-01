@@ -212,15 +212,10 @@ export function createBotBoxDraftStorage(
       dropWrites();
       writer.lastThreadBoxes = null;
       writer.baseline = {};
-      if (!draftsServedByMainProcess()) {
-        localStorage.removeItem(name);
-        return;
-      }
-      const account = draftsAccountOf(name);
-      const stored = readStoredValue(name);
-      if (account !== null && stored !== null) {
-        sendBoxWrite(account, Object.keys(stored.state.threadBoxes), []);
-      }
+      // On the desktop nothing removes an account's drafts whole: sign-out
+      // keeps them, Clear deletes the record, and a box leaves by its own
+      // write. A removal here could name only the boxes this window saw.
+      if (!draftsServedByMainProcess()) localStorage.removeItem(name);
     },
   };
 }

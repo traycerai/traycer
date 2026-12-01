@@ -130,7 +130,7 @@ async function openDraftWindow(
   const entry = await import("../../../../preferences");
   const folded = entry.foldDraftsForDesktopImport(window.localStorage);
   await entry.openDesktopPreferences(main.openWindow(windowId));
-  entry.retireFoldedDraftSources(window.localStorage, folded);
+  await entry.adoptFoldedDraftSources(window.localStorage, folded);
   return {
     composer: await import("@/stores/composer/composer-draft-store"),
     bots: await import("@/stores/bots/bot-drafts-store"),
@@ -139,6 +139,128 @@ async function openDraftWindow(
     interviews: await import("@/stores/composer/interview-draft-store"),
     newConversations:
       await import("@/stores/epics/new-conversation-modal-store"),
+  };
+}
+
+/**
+ * A window whose first open of the preferences fails: its stores load before
+ * the draft records are known, and the retry attaches them later.
+ */
+async function openDraftWindowLateAttach(
+  main: DesktopStateTestMain,
+  windowId: string,
+): Promise<{ window: DraftWindow; attach: () => Promise<void> }> {
+  vi.resetModules();
+  Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
+  const entry = await import("../../../../preferences");
+  const folded = entry.foldDraftsForDesktopImport(window.localStorage);
+  const bridge = main.openWindow(windowId);
+  const open = bridge.open.bind(bridge);
+  let refused = false;
+  bridge.open = (request) => {
+    if (refused) return open(request);
+    refused = true;
+    return Promise.reject(new Error("main did not answer"));
+  };
+  await entry.openDesktopPreferences(bridge);
+  void entry.adoptFoldedDraftSources(window.localStorage, folded);
+  const draftWindow: DraftWindow = {
+    composer: await import("@/stores/composer/composer-draft-store"),
+    bots: await import("@/stores/bots/bot-drafts-store"),
+    storage: await import("@/lib/bots/bot-box-draft-storage"),
+    budget: await import("@/lib/composer/landing-image-budget"),
+    interviews: await import("@/stores/composer/interview-draft-store"),
+    newConversations:
+      await import("@/stores/epics/new-conversation-modal-store"),
+  };
+  const { preferenceStorage } =
+    await import("@/lib/persist/preference-storage");
+  return {
+    window: draftWindow,
+    attach: async () => {
+      // The retry is on a timer; the record is known once it attaches.
+      await vi.runOnlyPendingTimersAsync();
+      await preferenceStorage.whenServed(COMPOSER_KEY);
+    },
+  };
+}
+
+/**
+ * A window whose scan of Local Storage fails: the main process takes over
+ * no record this launch, and the window serves each undecided one from Local
+ * Storage.
+ */
+async function openDraftWindowServingLocally(
+  main: DesktopStateTestMain,
+  windowId: string,
+): Promise<DraftWindow> {
+  vi.resetModules();
+  Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
+  const entry = await import("../../../../preferences");
+  const folded = entry.foldDraftsForDesktopImport(window.localStorage);
+  const bridge = main.openWindow(windowId);
+  const open = bridge.open.bind(bridge);
+  bridge.open = (request) =>
+    open({ ...request, importReport: { kind: "failed" } });
+  await entry.openDesktopPreferences(bridge);
+  await entry.adoptFoldedDraftSources(window.localStorage, folded);
+  return {
+    composer: await import("@/stores/composer/composer-draft-store"),
+    bots: await import("@/stores/bots/bot-drafts-store"),
+    storage: await import("@/lib/bots/bot-box-draft-storage"),
+    budget: await import("@/lib/composer/landing-image-budget"),
+    interviews: await import("@/stores/composer/interview-draft-store"),
+    newConversations:
+      await import("@/stores/epics/new-conversation-modal-store"),
+  };
+}
+
+/** An account's bot drafts as a build that kept them in Local Storage wrote them. */
+function writeOlderBuildBotDrafts(
+  accountId: string,
+  boxes: Readonly<Record<string, string>>,
+): void {
+  window.localStorage.setItem(
+    `traycer-gui-app:bot-box-drafts:${accountId}`,
+    JSON.stringify({
+      state: {
+        threadBoxes: {
+          [BOT]: Object.fromEntries(
+            Object.entries(boxes).map(([key, text]) => [
+              key,
+              { text, content: null, seedId: 0, replyTo: null },
+            ]),
+          ),
+        },
+      },
+      version: 1,
+    }),
+  );
+}
+
+/** A paste whose bytes are still being stored: its node carries them inline. */
+function pendingImageDoc(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text },
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "pending-node-1",
+              fileName: "shot.png",
+              mimeType: "image/png",
+              size: 12,
+              byHashEligible: true,
+              b64content: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            },
+          },
+        ],
+      },
+    ],
   };
 }
 
@@ -227,6 +349,36 @@ describe("durable chat composer drafts", () => {
 
     const next = await relaunchAfterChromiumLoss(main, "w1");
     expect(composerText(next.window, ADDRESS)).toEqual(doc("unsent"));
+  });
+
+  it("keeps a pasted image and the caret this window holds when the record becomes known late", async () => {
+    const main = await launchMain();
+    const late = await openDraftWindowLateAttach(main, "w1");
+    const composer = late.window.composer.useComposerDraftStore;
+    const caret = { from: 3, to: 3 };
+    composer.getState().setSnapshot(ADDRESS, pendingImageDoc("see"), caret);
+    const modal = late.window.newConversations.useNewConversationModalStore;
+    modal.getState().setContent(ADDRESS.epicId, pendingImageDoc("new agent"));
+    modal.getState().setSelection(ADDRESS.epicId, caret);
+
+    await late.attach();
+
+    const row = composer.getState().drafts[chatDraftKey(ADDRESS)];
+    expect(row?.content).toEqual(pendingImageDoc("see"));
+    expect(row?.selection).toEqual(caret);
+    const patch = modal.getState().draftPatchesByEpicId[ADDRESS.epicId];
+    expect(patch?.content).toEqual(pendingImageDoc("new agent"));
+    expect(patch?.selection).toEqual(caret);
+
+    // The ingest stores the bytes and writes the node by hash: the record
+    // then names it.
+    composer.getState().setSnapshot(ADDRESS, imageDoc(IMAGE_HASH, "w1"), null);
+    await main.flush();
+    const record = await readFile(
+      join(main.directory, "composer-drafts-by-task.json"),
+      "utf8",
+    );
+    expect(record).toContain(IMAGE_HASH);
   });
 
   it("keeps a draft nested deeper than a record may nest", async () => {
@@ -520,6 +672,75 @@ describe("durable interview and new-agent drafts", () => {
       "epic-kept",
       "epic-other",
     ]);
+  });
+});
+
+describe("drafts Local Storage holds after the record took over", () => {
+  it("keeps what a launch serving the record from Local Storage wrote over an older source", async () => {
+    writeOlderBuildBotDrafts(ACCOUNT_A, { [ANCHOR]: "from before" });
+    const main = await launchMain();
+    const first = await openDraftWindowServingLocally(main, "w1");
+    await readAccountBoxes(first, ACCOUNT_A);
+    await typeInBox(first, "edited this launch");
+    await main.quit();
+    // A build that kept drafts in Local Storage ran in between.
+    writeOlderBuildBotDrafts(ACCOUNT_A, {
+      [ANCHOR]: "from before",
+      "anchor-2": "older build",
+    });
+
+    const next = await launchMain();
+    const second = await openDraftWindow(next, "w1");
+    const boxes = await readAccountBoxes(second, ACCOUNT_A);
+    expect(boxes[BOT]?.[ANCHOR]?.text).toBe("edited this launch");
+    expect(boxes[BOT]?.["anchor-2"]?.text).toBe("older build");
+  });
+
+  it("takes in drafts a build that kept them in Local Storage wrote after the record took over", async () => {
+    writeOlderBuildBotDrafts(ACCOUNT_A, { [ANCHOR]: "first" });
+    const main = await launchMain();
+    const first = await openDraftWindow(main, "w1");
+    first.composer.useComposerDraftStore
+      .getState()
+      .setSnapshot(ADDRESS, doc("kept"), null);
+    await main.quit();
+    // Downgraded: the older build writes its own keys again.
+    writeOlderBuildBotDrafts(ACCOUNT_A, {
+      [ANCHOR]: "older edit",
+      "anchor-2": "older new",
+    });
+    window.localStorage.setItem(
+      COMPOSER_KEY,
+      JSON.stringify({
+        state: {
+          drafts: {
+            [chatDraftKey(ADDRESS)]: { content: doc("older edit") },
+            [chatDraftKey(OTHER_ADDRESS)]: {
+              content: doc("older new"),
+              selection: null,
+            },
+          },
+        },
+        version: 1,
+      }),
+    );
+
+    const next = await launchMain();
+    const second = await openDraftWindow(next, "w1");
+    const boxes = await readAccountBoxes(second, ACCOUNT_A);
+    // What the record held stays; what only the older build wrote joins it.
+    expect(boxes[BOT]?.[ANCHOR]?.text).toBe("first");
+    expect(boxes[BOT]?.["anchor-2"]?.text).toBe("older new");
+    await next.flush();
+    const relaunched = await relaunchAfterChromiumLoss(next, "w1");
+    expect(composerText(relaunched.window, ADDRESS)).toEqual(doc("kept"));
+    expect(composerText(relaunched.window, OTHER_ADDRESS)).toEqual(
+      doc("older new"),
+    );
+    expect(
+      (await readAccountBoxes(relaunched.window, ACCOUNT_A))[BOT]?.["anchor-2"]
+        ?.text,
+    ).toBe("older new");
   });
 });
 

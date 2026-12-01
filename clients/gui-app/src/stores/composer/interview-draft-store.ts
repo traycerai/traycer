@@ -14,6 +14,7 @@ import {
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
   draftsServedByMainProcess,
+  draftRecordKnown,
   hydrateWhenDraftRecordServed,
   sendDraftFieldEdits,
   servedDraftRecord,
@@ -257,6 +258,8 @@ function parseStoredDraftJson(raw: string): ParsedStoredDraft | null {
 
 function readAllStoredDrafts(): StoredInterviewDraftsByAddress {
   if (typeof window === "undefined") return {};
+  // Not known yet on the desktop: read once it is (`hydrateWhenDraftRecordServed`).
+  if (draftsOnDesktop && !draftRecordKnown(INTERVIEW_DRAFTS_KEY)) return {};
   // Boundary: a disabled or inaccessible store (hardened embed, revoked
   // storage permission, private-mode quirks, ...) can throw on enumeration.
   // This runs at store construction (module init) and on every cross-window

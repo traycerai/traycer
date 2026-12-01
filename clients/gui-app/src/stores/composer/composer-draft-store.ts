@@ -6,6 +6,7 @@ import { deserializedEntries } from "@/lib/persist/serialized-entries";
 import {
   draftsServedByMainProcess,
   hydrateWhenDraftRecordServed,
+  sendDraftEdit,
   sendDraftFieldEdits,
   servedDraftRecord,
 } from "@/lib/persist/desktop-drafts";
@@ -357,13 +358,12 @@ interface PersistedComposerDrafts {
  * write's diff never removes a fence or a row (they are kept whole and
  * set-only), so a fence leaves the saved record only by name.
  */
-type FenceEdit =
-  | { readonly kind: "delete"; readonly draftId: string }
-  | {
-      readonly kind: "set";
-      readonly draftId: string;
-      readonly fence: PendingSubmittedDraftDelete;
-    };
+/** A fence moved from a retired draft id to the id the host holds the row under. */
+interface FenceMove {
+  readonly from: string;
+  readonly to: string;
+  readonly fence: PendingSubmittedDraftDelete;
+}
 
 /**
  * This window's canvas annotations as saved: its own Local Storage on the
@@ -388,23 +388,24 @@ function savedDraftRows(persistedState: unknown): Record<string, unknown> {
     : persistedState.drafts;
 }
 
-function sendFenceEdits(edits: ReadonlyArray<FenceEdit>): void {
-  if (draftHome.kind !== "desktop") return;
-  sendDraftFieldEdits(
-    COMPOSER_DRAFTS_KEY,
-    edits.map((edit) =>
-      edit.kind === "delete"
-        ? {
-            kind: "delete",
-            path: ["pendingSubmittedDraftDeletes", edit.draftId],
-          }
-        : {
-            kind: "set",
-            path: ["pendingSubmittedDraftDeletes", edit.draftId],
-            value: { hostId: edit.fence.hostId, retract: edit.fence.retract },
-          },
-    ),
-  );
+/**
+ * Moves fences in the desktop record by name, in one operation the main
+ * process applies to the record as it stands: a fence another window's
+ * completion removed meanwhile is not put back.
+ */
+function sendFenceMoves(moves: ReadonlyArray<FenceMove>): void {
+  if (draftHome.kind !== "desktop" || moves.length === 0) return;
+  sendDraftEdit(COMPOSER_DRAFTS_KEY, {
+    fields: [],
+    operation: {
+      kind: "draft-fences-move",
+      moves: moves.map(({ from, to, fence }) => ({
+        from,
+        to,
+        fence: { hostId: fence.hostId, retract: fence.retract },
+      })),
+    },
+  });
 }
 
 function isDraftSelection(value: unknown): value is DraftSelection {
@@ -646,7 +647,11 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         const pendingSubmittedDraftDeletes = { ...pending };
         delete pendingSubmittedDraftDeletes[draftId];
         set({ pendingSubmittedDraftDeletes });
-        sendFenceEdits([{ kind: "delete", draftId }]);
+        if (draftHome.kind === "desktop") {
+          sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
+            { kind: "delete", path: ["pendingSubmittedDraftDeletes", draftId] },
+          ]);
+        }
       },
       setComposerDraftTitles: (address, chatTitle, epicTitle) => {
         const key = writableChatDraftKey(address);
@@ -730,16 +735,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           drafts: Object.fromEntries(
             Object.entries(state.drafts).map(([key, draft]) => {
               if (draft === undefined) return [key, draft];
-              const row: DraftState = {
-                ...draft,
-                browserAnnotations: draft.browserAnnotations.filter(
-                  (record) => record.source.kind === "browser",
-                ),
-                ...stripBase64ImageNodesWithSelection(
-                  draft.content,
-                  draft.selection,
-                ),
-              };
+              const row = persistedDraftRow(draft);
               return [
                 key,
                 draftHome.kind === "desktop" ? JSON.stringify(row) : row,
@@ -770,10 +766,13 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
             browserAnnotations: [...draft.browserAnnotations, ...annotations],
           };
         }
-        const { pendingSubmittedDraftDeletes, renamedFences } =
+        Object.assign(
+          drafts,
+          rowsServedAsHeld(persistedState, currentState.drafts),
+        );
+        const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(persistedState);
-        // One edit: the main process moves every fence in one write.
-        sendFenceEdits(renamedFences);
+        sendFenceMoves(movedFences);
         return { ...currentState, drafts, pendingSubmittedDraftDeletes };
       },
     },
@@ -781,27 +780,66 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
 );
 
 /**
+ * A row as the record keeps it: browser annotations only (canvas evidence is
+ * the window's own), and never a pasted image still pending, whose caret
+ * goes with it.
+ */
+function persistedDraftRow(draft: DraftState): DraftState {
+  return {
+    ...draft,
+    browserAnnotations: draft.browserAnnotations.filter(
+      (record) => record.source.kind === "browser",
+    ),
+    ...stripBase64ImageNodesWithSelection(draft.content, draft.selection),
+  };
+}
+
+/**
+ * The rows this window holds whose saved copy is its own write of them, on
+ * the desktop. A read that comes after this window started writing (the
+ * record became known late: an open answered after the store loaded, or a
+ * held ledger released) keeps those rows as held, since only memory has a
+ * pasted image still pending and the caret around it. A row whose saved copy
+ * is anything else is read from the record.
+ */
+function rowsServedAsHeld(
+  persistedState: unknown,
+  held: Partial<Record<string, DraftState>>,
+): Partial<Record<string, DraftState>> {
+  const kept: Partial<Record<string, DraftState>> = {};
+  if (draftHome.kind !== "desktop" || !hasDraftMap(persistedState)) {
+    return kept;
+  }
+  for (const [key, draft] of Object.entries(held)) {
+    if (draft === undefined) continue;
+    const saved = persistedState.drafts[key];
+    if (saved === JSON.stringify(persistedDraftRow(draft))) kept[key] = draft;
+  }
+  return kept;
+}
+
+/**
  * The saved submitted-draft fences, each under the id the host now holds.
  * On the desktop the record is written by key, never whole, so a fence this
- * read moves to another id is moved there by name (`renamedFences`): the
- * saved key would otherwise outlive the fence's completion and come back on
- * the next read.
+ * read moves to another id is moved there by name (`movedFences`): the saved
+ * key would otherwise outlive the fence's completion and come back on the
+ * next read.
  */
 function savedFences(persistedState: unknown): {
   readonly pendingSubmittedDraftDeletes: Partial<
     Record<string, PendingSubmittedDraftDelete>
   >;
-  readonly renamedFences: FenceEdit[];
+  readonly movedFences: FenceMove[];
 } {
   const pendingSubmittedDraftDeletes: Partial<
     Record<string, PendingSubmittedDraftDelete>
   > = {};
-  const renamedFences: FenceEdit[] = [];
+  const movedFences: FenceMove[] = [];
   if (
     !isRecord(persistedState) ||
     !isRecord(persistedState.pendingSubmittedDraftDeletes)
   ) {
-    return { pendingSubmittedDraftDeletes, renamedFences };
+    return { pendingSubmittedDraftDeletes, movedFences };
   }
   for (const [draftId, value] of Object.entries(
     persistedState.pendingSubmittedDraftDeletes,
@@ -812,15 +850,14 @@ function savedFences(persistedState: unknown): {
     // A fence keyed by the retired prefixed id guards the same row the host
     // now holds under the derived id.
     const fencedId = migratedLegacyComposerDraftId(draftId);
-    if (fencedId !== draftId) renamedFences.push({ kind: "delete", draftId });
-    if (pendingSubmittedDraftDeletes[fencedId] !== undefined) continue;
     const fence = { hostId, retract: value.retract === true };
-    pendingSubmittedDraftDeletes[fencedId] = fence;
     if (fencedId !== draftId) {
-      renamedFences.push({ kind: "set", draftId: fencedId, fence });
+      movedFences.push({ from: draftId, to: fencedId, fence });
     }
+    if (pendingSubmittedDraftDeletes[fencedId] !== undefined) continue;
+    pendingSubmittedDraftDeletes[fencedId] = fence;
   }
-  return { pendingSubmittedDraftDeletes, renamedFences };
+  return { pendingSubmittedDraftDeletes, movedFences };
 }
 
 function parsePersistedComposerDrafts(

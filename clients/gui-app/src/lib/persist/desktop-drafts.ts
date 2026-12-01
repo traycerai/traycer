@@ -1,12 +1,14 @@
 import type {
   PreferenceEdit,
   PreferenceFieldEdit,
+  PreferenceOperation,
 } from "@traycer-clients/shared/preference-field-edits";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import { appLogger, describeLogError } from "@/lib/logger";
 import {
   desktopPreferencesBridged,
   preferenceStorage,
+  type PreferenceSendResult,
 } from "@/lib/persist/preference-storage";
 
 /**
@@ -39,6 +41,21 @@ export function sendDraftEdit(
     });
 }
 
+/**
+ * Sends a named operation on a routed draft record and answers what the main
+ * process did with it.
+ */
+export function sendDraftOperation(
+  key: string,
+  operation: PreferenceOperation,
+): Promise<PreferenceSendResult> {
+  return preferenceStorage.sendEdit(key, {
+    version: CURRENT_PERSIST_VERSION,
+    fields: [],
+    operation,
+  });
+}
+
 /** Sends named field edits of a routed draft record (`sendDraftEdit`). */
 export function sendDraftFieldEdits(
   key: string,
@@ -62,13 +79,18 @@ export function hydrateWhenDraftRecordServed(
   key: string,
   hydrate: () => void,
 ): void {
+  if (draftRecordKnown(key)) return;
+  void preferenceStorage.whenServed(key).then(hydrate);
+}
+
+/** Whether this window knows the routed draft record yet. */
+export function draftRecordKnown(key: string): boolean {
   try {
     preferenceStorage.servedItem(key);
-    return;
+    return true;
   } catch {
-    // Not served yet: read it once it is.
+    return false;
   }
-  void preferenceStorage.whenServed(key).then(hydrate);
 }
 
 /**

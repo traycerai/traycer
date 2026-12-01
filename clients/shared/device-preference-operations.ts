@@ -3,6 +3,10 @@ import {
   BOT_BOX_DRAFTS_ROUTE_KEY,
   botBoxDraftOperationSchemas,
 } from "./bot-box-draft-operations";
+import {
+  draftEntryOperationKey,
+  draftEntryOperationSchemas,
+} from "./draft-entry-operations";
 
 const finite = z.number().finite();
 
@@ -133,6 +137,7 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ kind: z.literal("theme-reset") }),
   ...botBoxDraftOperationSchemas,
+  ...draftEntryOperationSchemas,
 ]);
 
 export type DevicePreferenceOperation = z.infer<
@@ -181,6 +186,9 @@ export function devicePreferenceOperationKey(
     case "bot-box-write":
     case "bot-box-reply":
       return BOT_BOX_DRAFTS_ROUTE_KEY;
+    case "draft-entries-adopt":
+    case "draft-fences-move":
+      return draftEntryOperationKey(operation);
   }
 }
 
