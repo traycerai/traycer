@@ -491,10 +491,10 @@ describe("BrowserPeekTile", () => {
       buttons: 1,
     });
 
-    // No second arm round trip: the claim it needed was already there.
-    expect(
-      stream.sentFrames.filter((frame) => frame.kind === "arm"),
-    ).toHaveLength(0);
+    // Promoted with an arm on the epoch it holds, not a new claim.
+    expect(stream.sentFrames.filter((frame) => frame.kind === "arm")).toEqual([
+      { kind: "arm", hasBinaryPayload: false, armEpoch: 1 },
+    ]);
     expect(screen.getByText("Controlling")).not.toBeNull();
     expect(peekTile().querySelector(".ring-primary")).not.toBeNull();
   });
