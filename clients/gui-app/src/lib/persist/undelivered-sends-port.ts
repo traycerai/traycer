@@ -46,6 +46,8 @@ const changeListeners = new Set<(keys: readonly string[]) => void>();
 const reloadListeners = new Set<(name: string) => void>();
 /** Record keys minted from a fresh id whose first write has not gone yet. */
 const mintedKeys = new Set<string>();
+/** Stores a write of this window's was last refused for, as `stale`. */
+const staleStores = new Set<string>();
 
 /**
  * Serve the three stores from main in this window. The desktop entry calls
@@ -159,7 +161,16 @@ export function writeUndeliveredSends(
     clearRevision,
     writes: [...writes],
   });
-  if (answer.kind === "written") return answer;
+  if (answer.kind === "written") {
+    for (const [index, outcome] of answer.outcomes.entries()) {
+      const write = writes[index];
+      if (outcome === "stale" && write.kind === "put") {
+        const name = undeliveredSendStoreOf(write.key);
+        if (name !== null) staleStores.add(name);
+      }
+    }
+    return answer;
+  }
   if (answer.kind === "fenced") return { kind: "fenced" };
   throw unavailable(answer);
 }
@@ -224,6 +235,11 @@ export function takeMintedUndeliveredSend(key: string): boolean {
   return mintedKeys.delete(key);
 }
 
+/** Consume the note; answers whether a stale refusal came since the last take. */
+export function takeStaleUndeliveredSendRefusal(name: string): boolean {
+  return staleStores.delete(name);
+}
+
 export function resetUndeliveredSendsForTests(): void {
   bridge = null;
   imported = false;
@@ -231,4 +247,5 @@ export function resetUndeliveredSendsForTests(): void {
   changeListeners.clear();
   reloadListeners.clear();
   mintedKeys.clear();
+  staleStores.clear();
 }

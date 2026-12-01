@@ -122,6 +122,12 @@ export type UndeliveredSendWriteOutcome =
   | "written"
   | "unchanged"
   | "conflict"
+  /**
+   * A put expecting its record absent, from a window whose list of the store
+   * is older than its floor: nothing on record contradicts it, but that list
+   * cannot vouch for it either.
+   */
+  | "stale"
   | "refused";
 
 export type UndeliveredSendsResponse =
@@ -169,7 +175,7 @@ export interface UndeliveredSendsApplied {
  * once it is on disk.
  *
  * `refuseAbsentPut` answers whether a put that expects its record absent,
- * and finds it absent, is a `conflict` anyway: main's answer for a window
+ * and finds it absent, is refused as `stale`: main's answer for a window
  * whose observation predates a tombstone main has reclaimed.
  */
 export function applyUndeliveredSendWrites(
@@ -192,7 +198,7 @@ export function applyUndeliveredSendWrites(
         const current = next.get(write.key) ?? null;
         if (current === write.value) return "unchanged";
         if (current !== write.expected) return "conflict";
-        if (current === null && refuseAbsentPut(write.key)) return "conflict";
+        if (current === null && refuseAbsentPut(write.key)) return "stale";
         return set(write.key, write.value);
       }
       case "create": {

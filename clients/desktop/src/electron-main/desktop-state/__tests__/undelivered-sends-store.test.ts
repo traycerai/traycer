@@ -811,7 +811,7 @@ describe("UndeliveredSendsStore", () => {
           putWrite(stageKey("s0"), "{}", null),
           putWrite(mailboxKey("s0"), "{}", null),
         ]),
-      ).toEqual(["conflict", "conflict", "conflict"]);
+      ).toEqual(["stale", "stale", "stale"]);
       expect(
         writeAs(first, "w2", [
           {
@@ -826,7 +826,7 @@ describe("UndeliveredSendsStore", () => {
       read(first, sendKey("s0"));
       expect(
         writeAs(first, "w2", [putWrite(sendKey("s0"), send("s0", {}), null)]),
-      ).toEqual(["conflict"]);
+      ).toEqual(["stale"]);
       expect(read(first, sendKey("s0"))).toBeNull();
 
       // A record under a key minted from a fresh id needs no list; one under a
@@ -858,7 +858,7 @@ describe("UndeliveredSendsStore", () => {
 
       expect(
         writeAs(first, "w2", [putWrite(sendKey("s1"), original, null)]),
-      ).toEqual(["conflict"]);
+      ).toEqual(["stale"]);
       listAs(first, "w2", SENDS);
       expect(
         writeAs(first, "w2", [putWrite(sendKey("s2"), send("s2", {}), null)]),

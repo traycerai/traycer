@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { UndeliveredSendWrite } from "@traycer-clients/shared/undelivered-sends-operations";
+import type { CreateChatCommand } from "@/lib/commands/actions/new-chat";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   nodeUndeliveredSendsFs,
@@ -714,12 +715,20 @@ describe("undelivered sends on the desktop", () => {
     ).toBeUndefined();
   });
 
-  it("saves a new epic's first message from a window main has fenced, and refuses a handoff it did not mint", async () => {
+  it("saves a first message from a window main has fenced, in a new or an existing epic, and refuses its stale write of a removed handoff", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
-    await openWindow(main, "w1");
-    const fenced = await openWindow(main, "w2");
+    const writer = await openWindow(main, "w1");
+    const stale = await openWindow(main, "w2");
+    const fenced = await openWindow(main, "w3");
     main.hold("w2");
-    // Another window removes the store: the second window's list is older.
+    main.hold("w3");
+    const removed = handoffFor("epic-removed", "action-removed");
+    expect(writer.handoffs.registerInitialChatHandoff(removed)).toBe(true);
+    const removedRecord =
+      writer.handoffs.useInitialChatHandoffStore.getState().handoffs[
+        `${USER}\x1fepic-removed`
+      ];
+    // Another window removes the store: the other two windows' lists are older.
     expect(
       main.bridgeFor("w1").call({
         kind: "write",
@@ -728,20 +737,79 @@ describe("undelivered sends on the desktop", () => {
       }),
     ).toMatchObject({ kind: "written" });
 
-    expect(
-      fenced.handoffs.registerInitialChatHandoff(
-        handoffFor("epic-existing", "action-1"),
-      ),
-    ).toBe(false);
-    fenced.handoffs.markMintedInitialChatHandoff({
+    // A new epic: its handoff key is minted, and goes as a create.
+    stale.handoffs.markMintedInitialChatHandoff({
       userId: USER,
       epicId: "epic-new",
     });
     expect(
-      fenced.handoffs.registerInitialChatHandoff(
-        handoffFor("epic-new", "action-2"),
+      stale.handoffs.registerInitialChatHandoff(
+        handoffFor("epic-new", "action-new"),
       ),
     ).toBe(true);
+    // A write from the old list that puts the removed handoff back.
+    stale.handoffs.useInitialChatHandoffStore.setState((state) => ({
+      handoffs: {
+        ...state.handoffs,
+        [`${USER}\x1fepic-removed`]: removedRecord,
+      },
+    }));
+    expect(
+      main.read(recordKey(HANDOFFS, `${USER}\x1fepic-removed`)),
+    ).toBeNull();
+
+    // An existing epic, on the first gesture: the window lists again and
+    // decides once more.
+    expect(
+      fenced.handoffs.registerInitialChatHandoff(
+        handoffFor("epic-existing", "action-existing"),
+      ),
+    ).toBe(true);
+    expect(
+      main.read(recordKey(HANDOFFS, `${USER}\x1fepic-existing`)),
+    ).not.toBeNull();
+  });
+
+  it("starts a new side chat in an existing epic on the first gesture after unrelated handoffs were reclaimed", async () => {
+    // Main keeps 4 tombstones for a window that does not list again.
+    const main = await UndeliveredSendsTestMain.startKeeping(
+      null,
+      nodeUndeliveredSendsFs,
+      4,
+    );
+    mains.push(main);
+    const busy = await openWindow(main, "w1");
+    await openWindow(main, "w2");
+    const { startSideChat } =
+      await import("@/lib/commands/actions/start-side-chat");
+    main.hold("w2");
+    for (let index = 0; index < 8; index += 1) {
+      const input = handoffFor(`other-epic-${index}`, `action-${index}`);
+      expect(busy.handoffs.registerInitialChatHandoff(input)).toBe(true);
+      busy.handoffs.useInitialChatHandoffStore.getState().consume(input);
+    }
+
+    const createChat = vi.fn<CreateChatCommand>();
+    const stop = startSideChat({
+      epicId: "existing-epic-with-no-prior-handoff",
+      tabId: "source-tab",
+      hostId: SANDBOX_HOST,
+      userId: USER,
+      sourceChatId: "source-chat",
+      sourceChatTitle: "",
+      sourceOwnerUserId: USER,
+      command: "btw",
+      content: MESSAGE_CONTENT,
+      settings: PICKED_SETTINGS,
+      accountContext: { type: "PERSONAL" },
+      worktreeIntent: null,
+      placement: null,
+      createChat,
+      onHistoryUnavailable: vi.fn(),
+    });
+    expect(stop).not.toBeNull();
+    expect(createChat).toHaveBeenCalledOnce();
+    expect(createChat.mock.calls[0]?.[0].initialMessage).not.toBeNull();
   });
 
   it("tells the writing window what its cap evicted, and every other window all it changed", async () => {

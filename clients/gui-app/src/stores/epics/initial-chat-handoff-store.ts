@@ -15,6 +15,8 @@ import {
   desktopUndeliveredSends,
   markMintedUndeliveredSend,
   readUndeliveredSend,
+  readUndeliveredSendAt,
+  takeStaleUndeliveredSendRefusal,
   requireUndeliveredSendsLoaded,
 } from "@/lib/persist/undelivered-sends-port";
 import { recordMapStorageKey } from "@/lib/persist/keys";
@@ -425,19 +427,48 @@ export function initialChatHandoffKey(scope: InitialChatHandoffScope): string {
  * refuse the write (another window changed that record) without an error,
  * so the record is read back. The web and the phone keep Local Storage's
  * behaviour: a failed write throws, as it always has.
+ *
+ * Every call is a new gesture: a person sending a first message. When main
+ * refuses it only because this window's list of the handoffs is older than
+ * its floor, the window lists them again and decides once more, as a
+ * compare-and-set against what it now reads. Not when a clear came between:
+ * the gesture began in the lifetime it ended.
  */
 export function registerInitialChatHandoff(
   input: RegisterInitialChatHandoffInput,
 ): boolean {
-  const store = useInitialChatHandoffStore.getState();
+  if (!desktopUndeliveredSends()) {
+    useInitialChatHandoffStore.getState().register(input);
+    return true;
+  }
+  const name = persistKey(STORE_KEYS.initialChatHandoff);
+  let lifetime: number;
   try {
-    store.register(input);
-  } catch (error) {
-    if (!desktopUndeliveredSends()) throw error;
+    lifetime = readUndeliveredSendAt(name).revision;
+  } catch {
+    return false;
+  }
+  takeStaleUndeliveredSendRefusal(name);
+  if (registerOnDesktop(input)) return true;
+  if (!takeStaleUndeliveredSendRefusal(name)) return false;
+  try {
+    // A synchronous storage hydrates in this call, listing the handoffs.
+    void useInitialChatHandoffStore.persist.rehydrate();
+    if (readUndeliveredSendAt(name).revision !== lifetime) return false;
+  } catch {
+    return false;
+  }
+  return registerOnDesktop(input);
+}
+
+function registerOnDesktop(input: RegisterInitialChatHandoffInput): boolean {
+  try {
+    useInitialChatHandoffStore.getState().register(input);
+  } catch {
     forgetUnsavedHandoff(input);
     return false;
   }
-  if (!desktopUndeliveredSends() || handoffSaved(input)) return true;
+  if (handoffSaved(input)) return true;
   forgetUnsavedHandoff(input);
   return false;
 }
