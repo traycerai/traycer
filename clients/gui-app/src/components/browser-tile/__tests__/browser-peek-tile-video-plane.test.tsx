@@ -1091,6 +1091,217 @@ describe("BrowserPeekTile video plane", () => {
     expect(screen.getByText("Live")).toBeTruthy();
   });
 
+  it("clears a held reconnect marker on a fresh video frame before continuation", async () => {
+    const callbacks = installQueuedVideoFrameCallbacks();
+    renderTile();
+    const stream = liveStream();
+    await offer(1, "video");
+    const video = attachTrack(0);
+    const source = video.srcObject;
+    const firstFrame = callbacks.findLast((queued) => queued.source === source);
+    if (firstFrame === undefined)
+      throw new Error("expected the first video frame");
+    act(() => {
+      firstFrame.callback(50, TEST_VIDEO_FRAME_METADATA);
+    });
+    expect(screen.getByText("Live")).toBeTruthy();
+
+    act(() => {
+      stream.emitContinuityStatus("reconnecting", "held");
+    });
+    expect(screen.getByText("Stale")).toBeTruthy();
+
+    const nextFrame = callbacks.findLast((queued) => queued.source === source);
+    if (nextFrame === undefined || nextFrame === firstFrame) {
+      throw new Error("expected the next video frame");
+    }
+    act(() => {
+      nextFrame.callback(100, TEST_VIDEO_FRAME_METADATA);
+    });
+
+    expect({
+      live: screen.queryByText("Live") !== null,
+      stale: screen.queryByText("Stale") !== null,
+      reconnecting:
+        screen.queryByText("Reconnecting to the screencast stream.") !== null,
+    }).toEqual({ live: true, stale: false, reconnecting: false });
+
+    act(() => {
+      stream.emitContinuityStatus("open", "continued");
+    });
+    expect(screen.getByText("Live")).toBeTruthy();
+
+    act(() => {
+      peers[0].handlers.onFailure("track-ended");
+    });
+    expect(screen.queryByText("Live")).toBeNull();
+  });
+
+  it("clears a held reconnect marker when a fresh JPEG finishes loading", () => {
+    renderTile();
+    const stream = liveStream();
+    paintJpeg(1, [1, 2, 3]);
+    const initialImage = screencastImage();
+    if (initialImage === null) throw new Error("expected the initial JPEG");
+    markImageComplete(initialImage);
+    fireEvent.load(initialImage);
+
+    act(() => {
+      stream.emitContinuityStatus("reconnecting", "held");
+    });
+    expect(screen.getByText("Stale")).toBeTruthy();
+
+    paintJpeg(2, [4, 5, 6]);
+    const freshImage = screencastImage();
+    if (freshImage === null) throw new Error("expected the fresh JPEG");
+    markImageComplete(freshImage);
+    fireEvent.load(freshImage);
+
+    expect({
+      live: screen.queryByText("Live") !== null,
+      stale: screen.queryByText("Stale") !== null,
+      reconnecting:
+        screen.queryByText("Reconnecting to the screencast stream.") !== null,
+    }).toEqual({ live: true, stale: false, reconnecting: false });
+  });
+
+  it.each(["failed", "complete"] as const)(
+    "keeps a %s stream terminal after held transport continues",
+    (kind) => {
+      renderTile();
+      const stream = liveStream();
+      paintJpeg(1, [1, 2, 3]);
+      const image = screencastImage();
+      if (image === null) throw new Error("expected the initial JPEG");
+      fireEvent.load(image);
+      expect(screen.getByText("Live")).toBeTruthy();
+
+      act(() => {
+        stream.emitContinuityStatus("reconnecting", "held");
+        stream.emit(
+          kind === "failed"
+            ? { kind, hasBinaryPayload: false, reason: "Capture failed" }
+            : { kind, hasBinaryPayload: false },
+          null,
+        );
+        stream.emitContinuityStatus("open", "continued");
+      });
+
+      expect(screen.queryByText("Live")).toBeNull();
+      expect(
+        screen.getByText(
+          kind === "failed" ? "Capture failed" : "Screencast ended.",
+        ),
+      ).toBeTruthy();
+    },
+  );
+
+  it("withholds identical fallback JPEG input until the image is showing", async () => {
+    renderTile();
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the JPEG cover");
+    markImageComplete(image);
+    Object.defineProperties(image, {
+      currentSrc: { configurable: true, value: image.src },
+      naturalWidth: { configurable: true, value: 800 },
+    });
+    fireEvent.load(image);
+
+    await offer(1, "video");
+    const video = attachTrack(0);
+    giveSurfaceABox(video);
+    markDecodedSize(video, 800, 600);
+    act(() => {
+      fireEvent.loadedMetadata(video);
+    });
+    decodeFrame(video);
+    expect(image.hidden).toBe(true);
+
+    const button = armTile();
+    giveSurfaceABox(image);
+    giveSurfaceABox(button);
+    await act(async () => {
+      emitCaptureMode("jpeg");
+      jpegFrame(2, [1, 2, 3]);
+      expect(image.hidden).toBe(true);
+      clickTile(button);
+      expect(pointerFrames()).toEqual([]);
+      await Promise.resolve();
+    });
+
+    expect(image.hidden).toBe(false);
+    clickTile(button);
+    expect(pointerFrames().map((frame) => frame.castSequence)).toEqual([2, 2]);
+  });
+
+  it("clears a held reconnect marker when the next JPEG matches the decoded still", async () => {
+    renderTile();
+    const stream = liveStream();
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the initial JPEG");
+    markImageComplete(image);
+    Object.defineProperties(image, {
+      currentSrc: { configurable: true, value: image.src },
+      naturalWidth: { configurable: true, value: 800 },
+    });
+    fireEvent.load(image);
+
+    act(() => {
+      stream.emitContinuityStatus("reconnecting", "held");
+    });
+    fireEvent.load(image);
+    expect(screen.getByText("Stale")).toBeTruthy();
+
+    await act(async () => {
+      jpegFrame(2, [1, 2, 3]);
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Live")).toBeTruthy();
+    expect(
+      screen.queryByText("Reconnecting to the screencast stream."),
+    ).toBeNull();
+  });
+
+  it("keeps the last JPEG visible without a loader during a live video fallback", async () => {
+    renderTile();
+    paintJpeg(1, [1, 2, 3]);
+    const cover = screencastImage();
+    if (cover === null) throw new Error("expected the JPEG cover");
+    markImageComplete(cover);
+    fireEvent.load(cover);
+    const coverSrc = cover.src;
+
+    await offer(1, "video");
+    const video = attachTrack(0);
+    decodeFrame(video);
+    expect(screen.getByText("Live")).toBeTruthy();
+
+    emitCaptureMode("jpeg");
+    const fallback = screencastImage();
+    expect({
+      imageSrc: fallback?.src,
+      imageHidden: fallback?.hidden,
+      connecting: loaderShown(),
+    }).toEqual({
+      imageSrc: coverSrc,
+      imageHidden: false,
+      connecting: false,
+    });
+
+    paintJpeg(2, [4, 5, 6]);
+    const freshImage = screencastImage();
+    if (freshImage === null) throw new Error("expected the replacement JPEG");
+    markImageComplete(freshImage);
+    fireEvent.load(freshImage);
+
+    expect(freshImage.src).not.toBe(coverSrc);
+    expect(freshImage.hidden).toBe(false);
+    expect(loaderShown()).toBe(false);
+    expect(screen.getByText("Live")).toBeTruthy();
+  });
+
   it("does not restore JPEG Live after capture switches to video while held", () => {
     renderTile();
     const stream = liveStream();
