@@ -2678,6 +2678,11 @@ describe("update dispatch onError — outcome class decides the latch and the to
     expectDeliveredClass(dispatchedResult.settledError, dispatched);
     expect(latch()).not.toBeNull();
     expect(dispatchedResult.hostStatusInvalidatedAfterDispatch).toBe(true);
+    await waitFor(() => {
+      expect(dispatchedResult.statusCalls()).toBeGreaterThan(
+        dispatchedResult.statusCallsBeforeDispatch,
+      );
+    });
     expect(raisedToastMessages()).toEqual([]);
 
     cleanup();

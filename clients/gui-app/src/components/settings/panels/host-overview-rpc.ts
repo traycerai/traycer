@@ -1049,12 +1049,11 @@ function settleUpdateDispatch(
 }
 
 /**
- * Whether a dispatch that ended in an error may be running on the host: the
- * request may have reached it, and no answer came back. True for a lost or late
- * reply and for an abort after the send. False for a transport failure before
- * the send (an abort included), for one the host attested it never dispatched,
- * for a session already closed for good, and for any error that is not a
- * transport failure.
+ * Whether a dispatch that ended in an error may be running on the host: a
+ * transport failure whose request may have reached it. {@link mayHaveReachedHost}
+ * owns the rule per error class, and leans true where the transport cannot
+ * attest either way. An error that is not a transport failure is never unknown
+ * here.
  */
 function isUpdateDispatchOutcomeUnknown(error: unknown): boolean {
   return (
