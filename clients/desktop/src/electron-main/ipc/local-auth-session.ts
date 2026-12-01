@@ -34,7 +34,10 @@ function readProvisionalAvatar(
 }
 
 interface LocalAuthRestoreBridge {
-  readonly authSession: Pick<DesktopAuthSession, "beginSet" | "setLocal">;
+  readonly authSession: Pick<
+    DesktopAuthSession,
+    "beginSet" | "setLocal" | "settleSet"
+  >;
   readonly authTokenStore: Pick<FileTokenStore, "get" | "subscribe">;
   readonly disposeFns: Array<() => void>;
   handleInvoke(
@@ -67,45 +70,61 @@ export function registerLocalAuthSessionRestore(
       const expected = parseTokenRotateExpected(input);
       const provisionalAvatar = readProvisionalAvatar(input);
       const generation = bridge.authSession.beginSet();
-      for (let attempt = 0; attempt < MAX_LOCAL_RESTORE_READS; attempt += 1) {
-        const revision = storeRevision;
-        let stored: StoredCredentials | null;
-        try {
-          stored = await bridge.authTokenStore.get();
-        } catch {
-          log.warn("[auth] could not read the stored local session");
+      const restore =
+        async (): Promise<DesktopLocalAuthSessionRestoreResult> => {
+          for (
+            let attempt = 0;
+            attempt < MAX_LOCAL_RESTORE_READS;
+            attempt += 1
+          ) {
+            const revision = storeRevision;
+            let stored: StoredCredentials | null;
+            try {
+              stored = await bridge.authTokenStore.get();
+            } catch {
+              log.warn("[auth] could not read the stored local session");
+              return "unavailable";
+            }
+            // Watcher hints may repeat the same pair. Re-read an invalidated
+            // answer: dropping it silently could strand main on signed-out with
+            // no later renderer transition to retry. A real deletion or rotation
+            // is rejected once observed; continuous churn is surfaced as a fault.
+            if (revision !== storeRevision) continue;
+            if (
+              stored === null ||
+              stored.token.length === 0 ||
+              stored.token !== expected.token ||
+              stored.user.id !== expected.userId
+            ) {
+              return "superseded";
+            }
+            const restored = bridge.authSession.setLocal(
+              {
+                status: "unverified",
+                token: stored.token,
+                profile: {
+                  userId: stored.user.id,
+                  userName: stored.user.name,
+                  email: stored.user.email,
+                  ...(provisionalAvatar === undefined
+                    ? {}
+                    : { provisionalAvatar }),
+                },
+                credentialVersion: 0,
+              },
+              generation,
+            );
+            return restored ? "restored" : "superseded";
+          }
           return "unavailable";
-        }
-        // Watcher hints may repeat the same pair. Re-read an invalidated
-        // answer: dropping it silently could strand main on signed-out with
-        // no later renderer transition to retry. A real deletion or rotation
-        // is rejected once observed; continuous churn is surfaced as a fault.
-        if (revision !== storeRevision) continue;
-        if (
-          stored === null ||
-          stored.token.length === 0 ||
-          stored.token !== expected.token ||
-          stored.user.id !== expected.userId
-        ) {
-          return "superseded";
-        }
-        const restored = bridge.authSession.setLocal(
-          {
-            status: "unverified",
-            token: stored.token,
-            profile: {
-              userId: stored.user.id,
-              userName: stored.user.name,
-              email: stored.user.email,
-              ...(provisionalAvatar === undefined ? {} : { provisionalAvatar }),
-            },
-            credentialVersion: 0,
-          },
-          generation,
-        );
-        return restored ? "restored" : "superseded";
+        };
+      // Every way out settles the read, so a removed bearer's fence can be
+      // released once no read begun before the removal is outstanding.
+      try {
+        return await restore();
+      } finally {
+        bridge.authSession.settleSet(generation);
       }
-      return "unavailable";
     },
   );
 }

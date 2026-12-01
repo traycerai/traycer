@@ -34,6 +34,7 @@ import {
   type CredentialRetirementHistory,
 } from "@traycer/protocol/config/credentials-wal";
 import { isCredentialsReserveComplete } from "@traycer/protocol/config/credentials-reserve";
+import { bearerFingerprint } from "./bearer-fingerprint";
 import { runLegacyCredentialsMigration } from "./credentials-migration";
 import { describeLogError, log } from "../app/logger";
 
@@ -153,7 +154,8 @@ export class FileTokenStore {
   private latestRetirementObservation = 0;
   private fileIdentity: RemovedAccountCredentials | null = null;
   // Another save can supersede the rollback pair while the original window
-  // still has an outstanding cancellation for its own saved bearer.
+  // still has an outstanding cancellation for its own saved bearer. Keyed by
+  // the bearer's fingerprint, so no superseded bearer is held.
   private readonly signInOwners = new Map<string, StoredCredentialsIdentity>();
   private lastSignIn: SignInFileChange | null = null;
   private signInStorageLow = false;
@@ -551,7 +553,10 @@ export class FileTokenStore {
         const result = await this.store.signInObserved(
           credentials,
           (change) => {
-            this.signInOwners.set(change.saved.token, change.saved.user);
+            this.signInOwners.set(
+              bearerFingerprint(change.saved.token),
+              change.saved.user,
+            );
             this.lastSignIn = change;
             const revision = ++this.nextObservation;
             this.rememberFile(change.saved, revision);
@@ -683,7 +688,9 @@ export class FileTokenStore {
     pendingToken: string | null,
   ): Promise<AccountCredentialDeletion> {
     const owner =
-      pendingToken === null ? undefined : this.signInOwners.get(pendingToken);
+      pendingToken === null
+        ? undefined
+        : this.signInOwners.get(bearerFingerprint(pendingToken));
     const cancellation =
       pendingToken !== null && owner !== undefined && owner.id === accountId
         ? { accountId: owner.id, token: pendingToken, legacyEmail: owner.email }
@@ -826,7 +833,7 @@ export class FileTokenStore {
   }
 
   private publishDiscard(removed: RemovedAccountCredentials): void {
-    this.signInOwners.delete(removed.token);
+    this.signInOwners.delete(bearerFingerprint(removed.token));
     if (this.lastSignIn?.saved.token === removed.token) this.lastSignIn = null;
     for (const listener of this.discardListeners) listener(removed);
   }
@@ -838,8 +845,8 @@ export class FileTokenStore {
     if (removed.accountId.length === 0 || removed.token.length === 0) return;
     if (this.lastSignIn?.saved.user.id === removed.accountId)
       this.lastSignIn = null;
-    for (const [token, owner] of this.signInOwners) {
-      if (owner.id === removed.accountId) this.signInOwners.delete(token);
+    for (const [fingerprint, owner] of this.signInOwners) {
+      if (owner.id === removed.accountId) this.signInOwners.delete(fingerprint);
     }
     for (const listener of this.removalListeners)
       listener(removed, cancelledToken);

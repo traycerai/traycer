@@ -5,6 +5,7 @@ import type {
   DesktopCredentialEnd,
   DesktopAuthSessionSnapshot,
 } from "../../ipc-contracts/window-types";
+import { bearerFingerprint } from "./bearer-fingerprint";
 import { readBearerExpiryMs } from "./bearer-verifier";
 
 /**
@@ -42,6 +43,14 @@ const REVOCATION_CLOCK_TOLERANCE_MS = 60_000;
  */
 const MAX_REVOCATION_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000;
 
+/** A removed credential, named by fingerprint until no set can land it. */
+interface RemovedBearer {
+  /** Past this no set for the bearer verifies: its `exp` plus tolerance. */
+  readonly verifiableUntil: number;
+  /** Sets begun at or before this generation may still carry the bearer. */
+  openThrough: number;
+}
+
 export class DesktopAuthSession {
   private readonly events = new EventEmitter();
   private snapshotValue: VerifiedDesktopAuthSessionSnapshot = {
@@ -55,7 +64,7 @@ export class DesktopAuthSession {
   private established = false;
 
   /**
-   * Bearers a renderer revoked, each with the instant after which the
+   * Bearers a renderer revoked, by fingerprint, each with the instant after which the
    * revocation no longer matters - the bearer's own `exp` (plus the
    * verifier's tolerance), because past it no set for that bearer can verify
    * anyway. `setVerified` consults this, so a verification that lands after
@@ -72,6 +81,8 @@ export class DesktopAuthSession {
    * nothing and would only be the growth the ceiling above guards against.
    */
   private readonly revokedBearers = new Map<string, number>();
+  /** Generations begun by `beginSet` whose set has not yet landed or been dropped. */
+  private readonly openSets = new Set<number>();
   /**
    * Sets are fenced by GENERATION, and only a COMMITTED set supersedes.
    *
@@ -99,7 +110,13 @@ export class DesktopAuthSession {
   private latestTransitionGeneration = 0;
   private nextCredentialVersion = 0;
   private readonly pendingCredentials = new Map<number, number>();
-  private readonly removedBearers = new Set<string>();
+  /**
+   * Removed bearers by fingerprint. One is released once it can no longer
+   * verify and every set begun while it could has landed or been dropped:
+   * a local restore reads the store, which no longer holds it, so nothing
+   * later can carry it.
+   */
+  private readonly removedBearers = new Map<string, RemovedBearer>();
   private credentialEnd: DesktopCredentialEnd | null = null;
 
   get(): VerifiedDesktopAuthSessionSnapshot {
@@ -141,7 +158,14 @@ export class DesktopAuthSession {
    */
   beginSet(): number {
     this.nextGeneration += 1;
+    this.openSets.add(this.nextGeneration);
     return this.nextGeneration;
+  }
+
+  /** The set begun at `generation` ended without reaching this session. */
+  settleSet(generation: number): void {
+    this.openSets.delete(generation);
+    this.releaseRemovedBearers(Date.now());
   }
 
   /**
@@ -165,10 +189,41 @@ export class DesktopAuthSession {
 
   /**
    * Refuse this bearer at the commit boundary, including a set that begins
-   * after the removal while the account's records are still queued.
+   * after the removal, for as long as any set could still land it.
    */
   fenceRemovedToken(token: string): void {
-    this.removedBearers.add(token);
+    const now = Date.now();
+    const expiresAt = readBearerExpiryMs(token);
+    const verifiableUntil =
+      expiresAt === null
+        ? now
+        : Math.min(
+            expiresAt + REVOCATION_CLOCK_TOLERANCE_MS,
+            now + MAX_REVOCATION_RETENTION_MS,
+          );
+    const fingerprint = bearerFingerprint(token);
+    const held = this.removedBearers.get(fingerprint);
+    this.removedBearers.set(fingerprint, {
+      verifiableUntil: Math.max(verifiableUntil, held?.verifiableUntil ?? 0),
+      openThrough: this.nextGeneration,
+    });
+    this.releaseRemovedBearers(now);
+  }
+
+  private isRemoved(token: string): boolean {
+    this.releaseRemovedBearers(Date.now());
+    return this.removedBearers.has(bearerFingerprint(token));
+  }
+
+  private releaseRemovedBearers(now: number): void {
+    const oldestOpen = Math.min(...this.openSets);
+    for (const [fingerprint, removed] of this.removedBearers) {
+      if (removed.verifiableUntil > now) continue;
+      // A set begun before the bearer stopped verifying may still land it.
+      removed.openThrough = Math.max(removed.openThrough, this.nextGeneration);
+      if (oldestOpen > removed.openThrough)
+        this.removedBearers.delete(fingerprint);
+    }
   }
 
   /** Records the exact removal for the next projection and ends that session if held. */
@@ -220,11 +275,12 @@ export class DesktopAuthSession {
     if (
       snapshot.token === null ||
       snapshot.profile === null ||
-      this.removedBearers.has(snapshot.token)
+      this.isRemoved(snapshot.token)
     ) {
       return;
     }
     const generation = this.beginCredentialSet(snapshot);
+    this.settleSet(generation);
     this.latestTransitionGeneration = generation;
     this.finishCredentialCommit(snapshot, false, generation);
   }
@@ -240,11 +296,13 @@ export class DesktopAuthSession {
    * through this path.
    */
   setLocal(snapshot: DesktopAuthSessionSnapshot, generation: number): boolean {
+    const removed = snapshot.token !== null && this.isRemoved(snapshot.token);
+    this.settleSet(generation);
     if (
       snapshot.status !== "unverified" ||
       snapshot.token === null ||
       snapshot.profile === null ||
-      this.removedBearers.has(snapshot.token) ||
+      removed ||
       generation < this.latestCommittedGeneration ||
       this.snapshotValue.status === "signing-in" ||
       (this.snapshotValue.status === "signed-in" &&
@@ -296,10 +354,12 @@ export class DesktopAuthSession {
     generation: number,
   ): boolean {
     const token = snapshot.token;
-    if (token !== null && this.removedBearers.has(token)) {
+    // Judged while this set is still open: it is what keeps the guard.
+    if (token !== null && this.isRemoved(token)) {
       this.discardCredentialSet(generation);
       return false;
     }
+    this.settleSet(generation);
     if (generation < this.latestTransitionGeneration) {
       this.pendingCredentials.delete(generation);
       return false;
@@ -368,6 +428,7 @@ export class DesktopAuthSession {
   /** Drops a credential set that verification refused, before it can commit. */
   discardCredentialSet(generation: number): void {
     this.pendingCredentials.delete(generation);
+    this.settleSet(generation);
   }
 
   revokeVerification(rejectedToken: string): void {
@@ -389,17 +450,17 @@ export class DesktopAuthSession {
       now + MAX_REVOCATION_RETENTION_MS,
     );
     if (retainUntil <= now) return;
-    this.revokedBearers.set(rejectedToken, retainUntil);
+    this.revokedBearers.set(bearerFingerprint(rejectedToken), retainUntil);
   }
 
   private isRevoked(token: string, now: number): boolean {
     this.pruneRevocations(now);
-    return this.revokedBearers.has(token);
+    return this.revokedBearers.has(bearerFingerprint(token));
   }
 
   private pruneRevocations(now: number): void {
-    for (const [token, retainUntil] of this.revokedBearers) {
-      if (retainUntil <= now) this.revokedBearers.delete(token);
+    for (const [fingerprint, retainUntil] of this.revokedBearers) {
+      if (retainUntil <= now) this.revokedBearers.delete(fingerprint);
     }
   }
 

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { inspect } from "node:util";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DesktopAuthSession,
   normalizeDesktopAuthSession,
@@ -446,5 +447,71 @@ describe("DesktopAuthSession retirement", () => {
       profile: null,
       credentialVersion: 0,
     });
+  });
+});
+
+/** How many removed bearers the session still keeps a guard for. */
+function removedBearerCount(session: DesktopAuthSession): number {
+  const removed: unknown = Reflect.get(session, "removedBearers");
+  if (removed instanceof Map || removed instanceof Set) return removed.size;
+  throw new Error("session keeps no removed bearers");
+}
+
+describe("DesktopAuthSession removed bearers", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps a bounded guard and no removed bearer across repeated sign-in and sign-out", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const session = new DesktopAuthSession();
+    const removed: string[] = [];
+    for (let cycle = 0; cycle < 12; cycle += 1) {
+      const token = bearer(`cycle-${cycle}`, Date.now() + ONE_HOUR_MS);
+      const signedIn = { ...SIGNED_IN, token };
+      expect(
+        session.setVerified(signedIn, session.beginCredentialSet(signedIn)),
+      ).toBe(true);
+      expect(
+        session.recordCredentialEnd({
+          accountId: SIGNED_IN.profile.userId,
+          token,
+          committedToken: token,
+          retired: true,
+        }),
+      ).toBe(true);
+      removed.push(token);
+      // The bearer outlives its own expiry before the next sign-in.
+      vi.setSystemTime(Date.now() + 2 * ONE_HOUR_MS);
+    }
+    const current = {
+      ...SIGNED_IN,
+      token: bearer("current", Date.now() + ONE_HOUR_MS),
+    };
+    expect(
+      session.setVerified(current, session.beginCredentialSet(current)),
+    ).toBe(true);
+
+    expect(removedBearerCount(session)).toBe(0);
+    const held = inspect(session, { depth: 10 });
+    for (const token of removed) expect(held).not.toContain(token);
+  });
+
+  it("refuses a removed bearer's set begun before its removal, after it, or before it expired", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const session = new DesktopAuthSession();
+    const token = bearer("late", Date.now() + ONE_HOUR_MS);
+    const late = { ...SIGNED_IN, token };
+    const beganBefore = session.beginCredentialSet(late);
+    session.fenceRemovedToken(token);
+    const beganAfter = session.beginCredentialSet(late);
+    expect(session.setVerified(late, beganAfter)).toBe(false);
+
+    // Past the bearer's expiry, a set that began while it could still verify
+    // is outstanding, so the guard stays.
+    vi.setSystemTime(Date.now() + 2 * ONE_HOUR_MS);
+    expect(session.setVerified(late, beganBefore)).toBe(false);
+    expect(session.get().token).toBeNull();
+    expect(removedBearerCount(session)).toBe(0);
   });
 });

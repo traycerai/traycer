@@ -303,6 +303,8 @@ export interface IpcDesktopAuthSession {
    * `DesktopAuthSession.beginSet`.
    */
   beginSet(): number;
+  /** A set begun by `beginSet` ended without reaching the session. */
+  settleSet(generation: number): void;
   /**
    * Like `beginSet`, and records the credential version of this set so a
    * retirement can fence it before it commits. See
