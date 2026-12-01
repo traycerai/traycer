@@ -75,6 +75,11 @@ try {
       target === "staging",
       "cli",
     );
+    if (target === "staging" && !targetInput?.cloud.iapAudience?.trim()) {
+      throw new ClientTargetStampError(
+        "Staging CLI target input requires cloud.iapAudience",
+      );
+    }
   }
 } catch (error) {
   console.error(

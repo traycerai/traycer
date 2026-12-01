@@ -242,19 +242,23 @@ export function defaultShapeRung(
 export function defaultStageShape(
   catalogue: SandboxCatalogue,
 ): StageShape | null {
-  const offered = STAGE_OS_PREFERENCE.map((os) => ({
-    os,
-    provider: stageProviderFor(catalogue, os),
-  })).find((candidate) => candidate.provider !== null);
-  if (offered === undefined || offered.provider === null) return null;
-  const { os, provider } = offered;
-  return {
-    os,
-    ...providerDefaultSize(provider),
-    region: provider.regions[0].id,
-    idleMinutes: STAGE_DEFAULT_IDLE_MINUTES,
-    destroyAfterRestingMinutes: STAGE_DEFAULT_DESTROY_AFTER_RESTING_MINUTES,
-  };
+  for (const os of STAGE_OS_PREFERENCE) {
+    for (const provider of catalogue.providers) {
+      if (!provider.creatable || !provider.os.includes(os)) continue;
+      const region = provider.regions[0];
+      if (region === undefined) continue;
+      const size = providerDefaultSize(provider);
+      if (size === null) continue;
+      return {
+        os,
+        ...size,
+        region: region.id,
+        idleMinutes: STAGE_DEFAULT_IDLE_MINUTES,
+        destroyAfterRestingMinutes: STAGE_DEFAULT_DESTROY_AFTER_RESTING_MINUTES,
+      };
+    }
+  }
+  return null;
 }
 
 /**
@@ -264,24 +268,43 @@ export function defaultStageShape(
  */
 function providerDefaultSize(
   provider: SandboxCatalogueProvider,
-): Pick<StageShape, "cpus" | "memoryMb" | "diskMb"> {
-  const rung = defaultShapeRung(provider);
-  if (rung !== null) {
-    return { cpus: rung.cpus, memoryMb: rung.memoryMb, diskMb: rung.diskMb };
+): Pick<StageShape, "cpus" | "memoryMb" | "diskMb"> | null {
+  if (provider.shapes !== null) {
+    const rung =
+      defaultShapeRung(provider) ?? smallestShapeRung(provider.shapes);
+    return rung === null
+      ? null
+      : { cpus: rung.cpus, memoryMb: rung.memoryMb, diskMb: rung.diskMb };
   }
   const bounds = provider.shape;
-  const asked = roundSandboxShape(bounds, DEFAULT_SHAPE);
-  if (sandboxShapeProblem(bounds, asked) === null) {
-    return { ...asked, diskMb: null };
-  }
-  return {
-    cpus: bounds.cpuMin,
-    memoryMb: Math.max(
-      bounds.memoryMinMb,
-      bounds.cpuMin * bounds.memoryPerCpuMinMb,
-    ),
+  const preferred = {
+    ...roundSandboxShape(bounds, DEFAULT_SHAPE),
     diskMb: null,
   };
+  if (stageQuotedSize(provider, preferred) !== null) return preferred;
+
+  // Round the lower memory bound on each CPU rung before checking the ratio.
+  // cpuMax can be reached by clamping even when it is off the regular grid.
+  const cpuStep = Math.max(bounds.cpuStep, 0.01);
+  let cpus = bounds.cpuMin;
+  for (;;) {
+    const cpu = roundSandboxShape(bounds, {
+      cpus,
+      memoryMb: bounds.memoryMinMb,
+    }).cpus;
+    const candidate = {
+      cpus: cpu,
+      memoryMb: Math.ceil(
+        Math.max(bounds.memoryMinMb, cpu * bounds.memoryPerCpuMinMb),
+      ),
+      diskMb: null,
+    };
+    const quote = stageQuotedSize(provider, candidate);
+    if (quote !== null) return { ...quote.shape, diskMb: null };
+    const next = Math.min(bounds.cpuMax, cpus + cpuStep);
+    if (next <= cpus) return null;
+    cpus = next;
+  }
 }
 
 /**
@@ -293,19 +316,26 @@ export function configurationShapeOptions(
   catalogue: SandboxCatalogue,
 ): readonly StageSize[] {
   return STAGE_OS_PREFERENCE.flatMap((os): StageSize[] => {
-    const provider = stageProviderFor(catalogue, os);
-    if (provider === null) return [];
-    const region = provider.regions[0].id;
-    if (provider.shapes === null) {
-      return [{ os, region, ...providerDefaultSize(provider) }];
+    for (const provider of catalogue.providers) {
+      if (!provider.creatable || !provider.os.includes(os)) continue;
+      const region = provider.regions[0]?.id;
+      if (region === undefined) continue;
+      if (provider.shapes === null) {
+        const size = providerDefaultSize(provider);
+        if (size !== null) return [{ os, region, ...size }];
+        continue;
+      }
+      const rungs = selectableStageRungs(provider.shapes);
+      if (rungs.length > 0)
+        return rungs.map((rung) => ({
+          os,
+          region,
+          cpus: rung.cpus,
+          memoryMb: rung.memoryMb,
+          diskMb: rung.diskMb,
+        }));
     }
-    return selectableStageRungs(provider.shapes).map((rung) => ({
-      os,
-      region,
-      cpus: rung.cpus,
-      memoryMb: rung.memoryMb,
-      diskMb: rung.diskMb,
-    }));
+    return [];
   });
 }
 
@@ -334,22 +364,20 @@ export function configurationStageShape(
   catalogue: SandboxCatalogue,
   defaults: SandboxConfigurationDefaults | null,
 ): StageShape | null {
-  const fallback = defaultStageShape(catalogue);
-  if (defaults === null) return fallback;
+  if (defaults === null) return defaultStageShape(catalogue);
   const periods = {
     idleMinutes: defaults.idleMinutes,
     destroyAfterRestingMinutes: defaults.restingMinutes,
   };
-  const provider = stageProviderFor(catalogue, defaults.os);
-  const size = provider === null ? null : defaultsSize(provider, defaults);
-  if (provider !== null && size !== null) {
-    return {
-      os: defaults.os,
-      ...size,
-      region: provider.regions[0].id,
-      ...periods,
-    };
+  for (const provider of catalogue.providers) {
+    if (!provider.creatable || !provider.os.includes(defaults.os)) continue;
+    const region = provider.regions[0];
+    if (region === undefined) continue;
+    const size = defaultsSize(provider, defaults);
+    if (size !== null)
+      return { os: defaults.os, ...size, region: region.id, ...periods };
   }
+  const fallback = defaultStageShape(catalogue);
   return fallback === null ? null : { ...fallback, ...periods };
 }
 
@@ -411,15 +439,11 @@ export function rememberedOrConfigurationStageShape(
   remembered: StageShape | null,
   defaults: SandboxConfigurationDefaults | null,
 ): StageShape | null {
-  if (remembered !== null) {
-    const provider = stageProviderFor(catalogue, remembered.os);
-    if (
-      provider !== null &&
-      provider.regions.some((region) => region.id === remembered.region) &&
-      stageQuotedSize(provider, remembered) !== null
-    ) {
-      return remembered;
-    }
+  if (
+    remembered !== null &&
+    stageProviderForShape(catalogue, remembered) !== null
+  ) {
+    return remembered;
   }
   return configurationStageShape(catalogue, defaults);
 }

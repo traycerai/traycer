@@ -776,7 +776,7 @@ describe("task create --idempotency-key", () => {
   it("sends nothing when the intent cannot be written", async () => {
     writeKeyMock.mockRejectedValueOnce(new Error("EROFS"));
     await expect(run({ idempotencyKey: "slot-1" })).rejects.toThrow();
-    expect(rpcMock).not.toHaveBeenCalled();
+    expect(epicCreateCalls()).toHaveLength(0);
   });
 
   it("names the created Task and the record when the done record cannot be written", async () => {
@@ -844,12 +844,12 @@ describe("task create --idempotency-key", () => {
       throw new Error("EIO");
     });
     await expect(run({ idempotencyKey: "slot-1" })).rejects.toThrow("EIO");
-    expect(rpcMock).not.toHaveBeenCalled();
+    expect(epicCreateCalls()).toHaveLength(0);
     expect(await recordFiles()).toEqual([]);
 
     const rerun = await run({ idempotencyKey: "slot-1" });
     expect(rerun.data).toMatchObject({ alreadyCreated: false });
-    expect(rpcMock).toHaveBeenCalledTimes(2);
+    expect(epicCreateCalls()).toHaveLength(1);
   });
 
   it("does not tell the user to delete a record it cannot read back after a failed done write", async () => {

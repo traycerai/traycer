@@ -13,6 +13,7 @@ import {
   SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
   SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
+  SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
 } from "@traycer/protocol/host/sandbox-control";
 import {
   createSandboxViaHttp,
@@ -34,6 +35,7 @@ import {
   createTaskSandbox,
   planTaskSandbox,
   readyTaskSandbox,
+  TaskSandboxCreatedRefusal,
   TaskSandboxNeedsFreshKeyError,
 } from "../task-sandbox";
 import {
@@ -242,7 +244,7 @@ function createOk(sandbox: SandboxSummary): SandboxCreateFetchResult {
 function refusedAnswer(fields: {
   readonly code: string;
   readonly status: number;
-}): SandboxCreateFetchResult {
+}): Extract<SandboxCreateFetchResult, { kind: "refused" }> {
   return {
     kind: "refused",
     status: fields.status,
@@ -320,6 +322,26 @@ describe("planTaskSandbox", () => {
     expect(error.message).toContain("--sandbox --team");
     expect(catalogueMock).not.toHaveBeenCalled();
     expect(modelsMock).not.toHaveBeenCalled();
+  });
+
+  it("blocks a paid sandbox when the models endpoint fails", async () => {
+    catalogueMock.mockResolvedValue({
+      kind: "ok",
+      catalogue: { ...catalogue(), offeredAgents: ["traycer"] },
+    });
+    modelsMock.mockResolvedValue({
+      kind: "network-error",
+      detail: "timeout",
+    });
+    const error = await rejection(() =>
+      planTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), null, {
+        harnessId: "traycer",
+        model: "some-model",
+      }),
+    );
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+    expect(error.message).toContain("couldn't check which models");
+    expect(createMock).not.toHaveBeenCalled();
   });
 });
 
@@ -418,6 +440,26 @@ describe("createTaskSandbox", () => {
     );
     expect(error).toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
     expect(error.message).toContain("no longer available");
+  });
+
+  it("resumes from a transition-conflict that already named the purchased host", async () => {
+    createMock.mockResolvedValue({
+      ...refusedAnswer({
+        code: SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
+        status: 409,
+      }),
+      createdSandbox: { sandboxId: "sbx_1", hostId: "host-sbx-1" },
+    });
+    const error = await rejection(() =>
+      createTaskSandbox(taskCloud(TASK_CLOUD_EMAIL), PLAN, "task-1", ctx()),
+    );
+    expect(error).toBeInstanceOf(TaskSandboxCreatedRefusal);
+    expect(error).not.toBeInstanceOf(TaskSandboxNeedsFreshKeyError);
+    if (!(error instanceof TaskSandboxCreatedRefusal)) {
+      throw new Error("expected TaskSandboxCreatedRefusal");
+    }
+    expect(error.hostId).toBe("host-sbx-1");
+    expect(error.message).toContain("sandbox_transition_conflict");
   });
 
   it("needs a fresh key when a 200 destroyed replay follows an unclear first response", async () => {

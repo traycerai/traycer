@@ -28,6 +28,7 @@ import {
   createTaskSandbox,
   planTaskSandbox,
   readyTaskSandbox,
+  TaskSandboxCreatedRefusal,
   TaskSandboxNeedsFreshKeyError,
 } from "../../internal/task-sandbox";
 import { CLI_ERROR_CODES, CliError, cliError } from "../../runner/errors";
@@ -35,7 +36,9 @@ import type { CommandContext } from "../../runner/runner";
 import { noopLogger } from "../../logger";
 import {
   readTaskCreateKey,
+  TASK_CREATE_KEY_TTL_MS,
   taskCreateKeyRecordPath,
+  writeTaskCreateKey,
   type TaskSandboxPlan,
 } from "../../store/task-create-keys";
 import {
@@ -373,6 +376,63 @@ describe("task create --host", () => {
     });
     expect(result.human).toContain("build-box");
   });
+
+  it("replays a named keyed result offline with the same selector", async () => {
+    const named = hostRow("host-sbx-1", "build-box", {
+      kind: "sandbox",
+      sandboxState: "awake",
+    });
+    hostsMock.mockResolvedValue([named]);
+    readyMock.mockResolvedValue(named);
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    await run({ host: "build-box", idempotencyKey: "named-1" });
+    const created = sentCreate(0);
+    hostsMock.mockRejectedValue(new Error("directory offline"));
+    cloudMock.mockRejectedValue(new Error("directory offline"));
+    openMock.mockRejectedValue(new Error("placement unused"));
+    const second = await run({
+      host: "build-box",
+      idempotencyKey: "named-1",
+    });
+    expect(openMock).toHaveBeenCalledTimes(1);
+    expect(second.data).toMatchObject({
+      taskId: created.epic.id,
+      alreadyCreated: true,
+      sandboxName: "build-box",
+    });
+  });
+
+  it("refuses a named keyed replay aimed at a different destination", async () => {
+    const named = hostRow("host-sbx-1", "build-box", {
+      kind: "sandbox",
+      sandboxState: "awake",
+    });
+    hostsMock.mockResolvedValue([named]);
+    readyMock.mockResolvedValue(named);
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    await run({ host: "build-box", idempotencyKey: "named-2" });
+    const error = await rejection(
+      run({ host: "other-box", idempotencyKey: "named-2" }),
+    );
+    expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
+    expect(error.message).toContain("different destination");
+    expect(sentCreate(0).epic.id).toBeDefined();
+    expect(
+      rpcMock.mock.calls.filter((entry) => entry[0] === "epic.create"),
+    ).toHaveLength(1);
+  });
 });
 
 describe("task create --sandbox", () => {
@@ -603,5 +663,94 @@ describe("task create --sandbox", () => {
     expect(kept.kind).toBe("sandbox");
     if (kept.kind !== "sandbox") throw new Error("expected sandbox record");
     expect(kept.record.hostId).toBe("host-sbx-1");
+  });
+
+  it("resumes a transition-conflict purchase without a second create POST", async () => {
+    createSandboxMock.mockRejectedValueOnce(
+      new TaskSandboxCreatedRefusal(
+        "couldn't create the sandbox (sandbox_transition_conflict).",
+        "host-sbx-1",
+      ),
+    );
+    const error = await rejection(
+      run({ sandbox: true, idempotencyKey: "conflict-1" }),
+    );
+    expect(error).toBeInstanceOf(TaskSandboxCreatedRefusal);
+    const recordPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "conflict-1",
+    );
+    const first = await readTaskCreateKey(recordPath, Date.now());
+    expect(first.kind).toBe("sandbox");
+    if (first.kind !== "sandbox") throw new Error("expected sandbox record");
+    expect(first.record.hostId).toBe("host-sbx-1");
+
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    const result = await run({ sandbox: true, idempotencyKey: "conflict-1" });
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    expect(readyMock).toHaveBeenCalledWith(
+      expect.anything(),
+      "host-sbx-1",
+      null,
+      expect.objectContaining(SANDBOX_SELECTION),
+    );
+    expect(result.data).toMatchObject({
+      taskId: first.record.taskId,
+      alreadyCreated: false,
+      sandboxName: PLAN.name,
+    });
+  });
+
+  it("keeps a purchased sandbox record past the create-key TTL", async () => {
+    createSandboxMock.mockRejectedValueOnce(
+      cliError({
+        code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+        message:
+          "traycer: couldn't confirm the sandbox was created. Run the same command to check again.",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+    await rejection(run({ sandbox: true, idempotencyKey: "ttl-1" }));
+    const recordPath = taskCreateKeyRecordPath(
+      keysDir.current,
+      AUTH.userId,
+      "ttl-1",
+    );
+    const first = await readTaskCreateKey(recordPath, Date.now());
+    expect(first.kind).toBe("sandbox");
+    if (first.kind !== "sandbox") throw new Error("expected sandbox record");
+    await writeTaskCreateKey(recordPath, {
+      ...first.record,
+      hostId: "host-sbx-1",
+      writtenAt: Date.now() - TASK_CREATE_KEY_TTL_MS - 1,
+    });
+    openMock.mockResolvedValue(
+      placementFor({
+        hostId: "host-sbx-1",
+        teamId: null,
+        createdBy: TASK_CLOUD_EMAIL,
+      }),
+    );
+    const result = await run({ sandbox: true, idempotencyKey: "ttl-1" });
+    expect(createSandboxMock).toHaveBeenCalledTimes(1);
+    expect(readyMock).toHaveBeenCalledWith(
+      expect.anything(),
+      "host-sbx-1",
+      null,
+      expect.objectContaining(SANDBOX_SELECTION),
+    );
+    expect(result.data).toMatchObject({
+      taskId: first.record.taskId,
+      alreadyCreated: false,
+      sandboxName: PLAN.name,
+    });
   });
 });

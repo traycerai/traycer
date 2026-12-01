@@ -11,6 +11,7 @@
 
 const path = require("node:path");
 const fs = require("node:fs");
+const { createPrivateKey } = require("node:crypto");
 const {
   assertRunningUnderNode,
   bundleCjs,
@@ -34,7 +35,36 @@ const outputBinary = path.join(distDir, exeName("traycer"));
 const cliEntry = path.join(workspaceRoot, "src", "index.ts");
 const cliTsconfig = path.join(workspaceRoot, "tsconfig.json");
 
+function stagingIapAssets() {
+  const source = fs.readFileSync(
+    path.join(workspaceRoot, "src", "config.ts"),
+    "utf8",
+  );
+  if (!/environment: "staging" as Environment/.test(source)) return null;
+  const audience = /^  iapAudience: "([^"]*)",$/m.exec(source)?.[1];
+  if (!audience?.trim()) {
+    throw new Error("Staging CLI builds require an IAP audience");
+  }
+  const keyFile = process.env.TRAYCER_CLI_IAP_KEY_FILE;
+  if (!keyFile)
+    throw new Error("Staging CLI builds require the packaged IAP key");
+  try {
+    const key = JSON.parse(fs.readFileSync(keyFile, "utf8"));
+    if (
+      typeof key?.client_email !== "string" ||
+      !key.client_email.trim() ||
+      typeof key.private_key !== "string" ||
+      createPrivateKey(key.private_key).asymmetricKeyType !== "rsa"
+    )
+      throw new Error("Invalid IAP service-account fields");
+  } catch {
+    throw new Error("The packaged staging CLI IAP key is unusable");
+  }
+  return { "iap-service-account.json": keyFile };
+}
+
 async function main() {
+  const assets = stagingIapAssets();
   rimraf(distDir);
   ensureDir(distDir);
 
@@ -125,13 +155,6 @@ async function main() {
   seaBundle = `"use strict";${versionShim}\n${seaBundle}`;
   fs.writeFileSync(bundleFile, seaBundle);
 
-  const keyFile = process.env.TRAYCER_CLI_IAP_KEY_FILE;
-  const staging = /environment: "staging" as Environment/.test(
-    fs.readFileSync(path.join(workspaceRoot, "src", "config.ts"), "utf8"),
-  );
-  if (staging && (!keyFile || !fs.existsSync(keyFile))) {
-    throw new Error("Staging CLI builds require the packaged IAP key");
-  }
   try {
     buildSingleSeaExecutable({
       workDir: workspaceRoot,
@@ -139,10 +162,10 @@ async function main() {
       configFile,
       blobFile,
       outputBinary,
-      assets: staging ? { "iap-service-account.json": keyFile } : null,
+      assets,
     });
   } finally {
-    if (staging) fs.rmSync(blobFile, { force: true });
+    if (assets !== null) fs.rmSync(blobFile, { force: true });
   }
 
   const { platform, arch } = currentPlatformArch();

@@ -126,6 +126,53 @@ describe("task create key record", () => {
     ).toEqual({ kind: "expired" });
   });
 
+  it("keeps a purchased sandbox record past the 24-hour window", async () => {
+    const path = taskCreateKeyRecordPath(dir, "u", "k");
+    const sandbox = {
+      state: "sandbox" as const,
+      ...RECORD,
+      hostId: "host-sbx-1",
+      plan: {
+        name: "sandbox-plan",
+        quote: "Linux, 2 vCPU, 4 GB memory, 20 GB disk · 0.08 credits/hour",
+        environmentId: null,
+        teamId: null,
+        shape: {
+          os: "linux" as const,
+          cpus: 2,
+          memoryMb: 4096,
+          diskMb: 20480,
+          region: "us-east",
+          idleMinutes: 30,
+          destroyAfterRestingMinutes: 10_080,
+        },
+      },
+    };
+    await writeTaskCreateKey(path, sandbox);
+    expect(
+      await readTaskCreateKey(
+        path,
+        RECORD.writtenAt + TASK_CREATE_KEY_TTL_MS + 1,
+      ),
+    ).toEqual({ kind: "sandbox", record: sandbox });
+  });
+
+  it("keeps a purchased sandbox intent past the 24-hour window", async () => {
+    const path = taskCreateKeyRecordPath(dir, "u", "k");
+    const intent = {
+      state: "intent" as const,
+      sandboxPurchase: true as const,
+      ...RECORD,
+    };
+    await writeTaskCreateKey(path, intent);
+    expect(
+      await readTaskCreateKey(
+        path,
+        RECORD.writtenAt + TASK_CREATE_KEY_TTL_MS + 1,
+      ),
+    ).toEqual({ kind: "intent", record: intent });
+  });
+
   it("reads bytes it cannot parse as damaged, never as absent", async () => {
     const path = taskCreateKeyRecordPath(dir, "u", "k");
     await mkdir(dirname(path), { recursive: true });
@@ -148,11 +195,11 @@ describe("task create key lock", () => {
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const first = withTaskCreateKeyLock(path, 1_000, () => held);
+    const first = withTaskCreateKeyLock(path, 1_000, false, () => held);
     // Let the first holder take the lock file before the second asks.
     await new Promise((resolve) => setTimeout(resolve, 50));
     let secondRan = false;
-    const second = withTaskCreateKeyLock(path, 100, () => {
+    const second = withTaskCreateKeyLock(path, 100, false, () => {
       secondRan = true;
       return Promise.resolve();
     });

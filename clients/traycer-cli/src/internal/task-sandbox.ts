@@ -147,8 +147,12 @@ async function requireOfferedAgent(
     cloud.bearer(),
     proxy,
   );
+  if (models.kind !== "ok") {
+    throw sandboxError(
+      "couldn't check which models this sandbox offers. Try again.",
+    );
+  }
   if (
-    models.kind === "ok" &&
     !modelMatchIsCovered(resolveModelBySlug(models.models, selection.model))
   ) {
     throw sandboxError(
@@ -221,6 +225,12 @@ export async function createTaskSandbox(
       const message = `couldn't create the sandbox (${answer.code}).`;
       if (createAnswerNeedsFreshKey(answer)) {
         throw new TaskSandboxNeedsFreshKeyError(message);
+      }
+      if (answer.createdSandbox !== undefined) {
+        throw new TaskSandboxCreatedRefusal(
+          message,
+          answer.createdSandbox.hostId,
+        );
       }
       throw sandboxError(message);
     }
@@ -322,6 +332,21 @@ export async function readyTaskSandbox(
       throw sandboxError("couldn't wake the sandbox.");
     case "wake-not-available":
       throw sandboxError("couldn't wake the sandbox.");
+  }
+}
+
+/** A recoverable create refusal identified the sandbox already purchased. */
+export class TaskSandboxCreatedRefusal extends CliError {
+  constructor(
+    message: string,
+    readonly hostId: string,
+  ) {
+    super({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+      message: `traycer: ${message}`,
+      details: null,
+      exitCode: 1,
+    });
   }
 }
 

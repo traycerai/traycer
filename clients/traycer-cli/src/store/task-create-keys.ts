@@ -12,18 +12,19 @@ import { withCliScopedFileLock } from "./cli-lock";
  *
  * The host cannot be the dedupe. Each run mints its own ids and timestamps,
  * so two runs are two different requests to it, and its key cache is
- * per-process and lasts ten minutes. This record lasts 24 hours and outlives
- * a host restart.
+ * per-process and lasts ten minutes. Local records outlive a host restart.
+ * Completed results and ordinary task intents expire after 24 hours.
+ * Sandbox purchases and their unsettled task intents remain for recovery.
  *
  * A run holds the key's file lock from the read to the last write, and
  * writes `intent` (the ids it is about to send) BEFORE the request goes out,
  * as a durable atomic write. `intent` with no `done` therefore means a create
  * may exist, and a later run with the key refuses rather than create a second
- * Task. `done` is a create the host confirmed. The caller removes `intent`
- * only for a failure that proves nothing was created.
+ * Task. After confirmation, an explicit key records `done` and an implicit
+ * sandbox key is removed.
  */
 
-/** How long a record answers for its key. Deleting the file clears it sooner. */
+/** The completed-task replay window and the age limit for automatic create replay without a sandbox ID. */
 export const TASK_CREATE_KEY_TTL_MS = 24 * 60 * 60 * 1000;
 
 const LOCK_POLL_INTERVAL_MS = 50;
@@ -57,10 +58,16 @@ const taskCreateKeyRecordSchema = z.discriminatedUnion("state", [
     plan: taskSandboxPlanSchema,
     hostId: z.string().min(1).nullable(),
   }),
-  taskCreateKeyCommon.extend({ state: z.literal("intent") }),
+  taskCreateKeyCommon.extend({
+    state: z.literal("intent"),
+    sandboxPurchase: z.literal(true).optional(),
+  }),
   taskCreateKeyCommon.extend({
     state: z.literal("done"),
     sandboxName: z.string().min(1).optional(),
+    destination: z
+      .object({ selector: z.string().min(1), hostId: z.string().min(1) })
+      .optional(),
   }),
 ]);
 export type TaskCreateKeyRecord = z.infer<typeof taskCreateKeyRecordSchema>;
@@ -107,6 +114,7 @@ export function taskCreateKeyRecordPath(
 export async function withTaskCreateKeyLock<T>(
   recordPath: string,
   waitMs: number,
+  implicitKey: boolean,
   fn: () => Promise<T>,
 ): Promise<T> {
   await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
@@ -122,8 +130,9 @@ export async function withTaskCreateKeyLock<T>(
   if (outcome.kind === "busy") {
     throw cliError({
       code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
-      message:
-        "traycer: another run with this --idempotency-key is still creating its Task. This run created nothing; run it again to read that run's result.",
+      message: implicitKey
+        ? "traycer: the same sandbox command is still running. This run created nothing. Wait for the first command's result."
+        : "traycer: another run with this --idempotency-key is still creating its Task. This run created nothing; run it again to read that run's result.",
       details: null,
       exitCode: 75, // EX_TEMPFAIL - caller may retry
     });
@@ -152,7 +161,12 @@ export async function readTaskCreateKey(
   }
   const record = taskCreateKeyRecordSchema.safeParse(parsed);
   if (!record.success) return { kind: "damaged" };
-  if (now - record.data.writtenAt > TASK_CREATE_KEY_TTL_MS) {
+  if (
+    (record.data.state === "done" ||
+      (record.data.state === "intent" &&
+        record.data.sandboxPurchase !== true)) &&
+    now - record.data.writtenAt > TASK_CREATE_KEY_TTL_MS
+  ) {
     return { kind: "expired" };
   }
   switch (record.data.state) {
