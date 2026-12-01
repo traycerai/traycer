@@ -229,6 +229,92 @@ describe("NativeDialogRelay", () => {
     expect(setup(2).relay.engage()).toBe(false);
   });
 
+  it("tracks a pass-through alert until Electron answers it", () => {
+    const h = setup(1);
+    h.relay.install();
+    const answers = emitDialog(h, "alert", "Hello", undefined);
+
+    expect(h.relay.ownsOpenDialogs).toBe(false);
+    expect(h.builtinCalls).toHaveLength(1);
+
+    h.builtinCalls[0]?.answer(true, "Electron's answer");
+
+    expect(h.relay.ownsOpenDialogs).toBe(true);
+    expect(answers).toEqual([[true, "Electron's answer"]]);
+  });
+
+  it("clears a pass-through alert when Chromium cancels dialogs", () => {
+    const h = setup(1);
+    h.relay.install();
+    const answers = emitDialog(h, "alert", "Navigating", undefined);
+
+    expect(h.relay.ownsOpenDialogs).toBe(false);
+    h.source.emit("-cancel-dialogs");
+
+    expect(h.relay.ownsOpenDialogs).toBe(true);
+    expect(answers).toEqual([]);
+  });
+
+  it("clears a pass-through alert when its own remote answer closes an Electron box", async () => {
+    const h = setup(1);
+    h.relay.install();
+    const passThroughAnswers = emitDialog(
+      h,
+      "alert",
+      "Already open",
+      undefined,
+    );
+    expect(h.relay.ownsOpenDialogs).toBe(false);
+
+    h.relay.engage();
+    const remoteAnswers = emitDialog(h, "confirm", "Fallback", undefined);
+    const dialogId = h.opened[0]?.dialogId ?? "";
+    h.relay.setOwner(dialogId, "desktop");
+    await rejectDesktopPresentation(h, 0);
+
+    expect(h.builtinCalls).toHaveLength(2);
+    expect(h.relay.answer(dialogId, true, null)).toBe(true);
+    expect(h.relay.ownsOpenDialogs).toBe(true);
+    expect(h.source.emitted).toContain("-cancel-dialogs");
+    expect(passThroughAnswers).toEqual([]);
+    expect(remoteAnswers).toEqual([[true, ""]]);
+  });
+
+  it("clears pass-through alerts on disposal", () => {
+    const h = setup(1);
+    h.relay.install();
+    emitDialog(h, "alert", "Guest closing", undefined);
+
+    expect(h.relay.ownsOpenDialogs).toBe(false);
+    h.relay.dispose();
+
+    expect(h.relay.ownsOpenDialogs).toBe(true);
+  });
+
+  it("clears a pass-through alert when Electron rejects its dialog promise", async () => {
+    const h = setup(1);
+    h.relay.install();
+    emitDialog(h, "alert", "Presentation failed", undefined);
+
+    expect(h.relay.ownsOpenDialogs).toBe(false);
+    await rejectBuiltinPresentation(h, 0);
+
+    expect(h.relay.ownsOpenDialogs).toBe(true);
+  });
+
+  it("keeps an engaged alert held by the relay without a pass-through box", () => {
+    const h = setup(1);
+    h.relay.install();
+    h.relay.engage();
+    emitDialog(h, "alert", "Remote-owned", undefined);
+
+    expect(h.relay.ownsOpenDialogs).toBe(true);
+    expect(h.opened).toMatchObject([
+      { type: "alert", message: "Remote-owned" },
+    ]);
+    expect(h.builtinCalls).toEqual([]);
+  });
+
   it("offers prompts only for the WebContents it is installed on", () => {
     const failed = setup(2);
     failed.relay.install();

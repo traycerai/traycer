@@ -175,18 +175,24 @@ interface DocumentFence {
  * - A wall clock stepped back would hold every frame under the floor. A
  *   frame stamped ahead of the clock, or under a floor that is itself ahead
  *   of the clock (beyond {@link STAMP_PRECISION_SECONDS}), shows the step:
- *   it is not sent, the floor moves to now and the screencast restarts.
- *   An encode from before the step that arrives once the clock has passed
- *   its stamp again reads like a current frame, seen or not. Every such
- *   stamp is at most what the clock read before the step, which is the
- *   furthest the wall clock has read ahead of the monotonic clock, plus
- *   monotonic now: the pre-step mark. Once the clock passes the mark, the
- *   floor rises to it and the screencast restarts, so the picture that
- *   start sends is newer than every frame from before the step, and none of
- *   those can follow it. A frame sent that is stamped above the mark first
- *   makes that restart unnecessary. A frame under a floor less than the
- *   precision ahead of the clock is not a step, but may be the page's last
- *   paint, so it waits for the same restart.
+ *   it is not sent, the floor moves to now and the screencast moves to a
+ *   fresh session, as a settled fence's does (below), so no encode from
+ *   before the step can follow, however its stamp reads once the clock
+ *   passes it again.
+ * - No frame stamped before a step is stamped later than the pre-step mark:
+ *   the furthest the wall clock has read ahead of the monotonic clock, plus
+ *   monotonic now. Once the clock passes the mark, the floor rises to it,
+ *   the clock's lead is measured afresh and the screencast restarts. A frame
+ *   sent that is stamped above the mark first makes that restart
+ *   unnecessary. A frame under a floor less than the precision ahead of the
+ *   clock is not a step, but may be the page's last paint, so it waits for
+ *   the same restart.
+ * - A scroll or pinch moves the page under the newest frame, so that
+ *   frame's view no longer maps input until a frame stamped later than the
+ *   gesture, by more than the precision, shows the page where it went. The
+ *   gesture's end moves the screencast to a fresh session, whose frames all
+ *   show where the page went, and whose start sends one even for a page
+ *   that did not move.
  *
  * Every frame carries a navigation generation, and no two frames with the
  * same one show different top-level documents. Chromium's paint holding is
@@ -218,7 +224,8 @@ interface DocumentFence {
  * - Frames go back to sharing one value once no navigation is outstanding
  *   and no fence stands, so a navigation that
  *   never replaced the document (cancelled, a download, a 204) ends at its
- *   `stop`. A `commit` with no `start` seen, and a capture starting in the
+ *   `stop`, which restarts the screencast: a page that does not repaint
+ *   sends no frame to settle on. A `commit` with no `start` seen, and a capture starting in the
  *   middle of a navigation or within the paint-holding limit after a commit,
  *   take part all the same.
  */
@@ -260,14 +267,19 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private navigationGeneration = 0;
   /**
    * The newest frame's view and its generation; `null` before a frame. Not
-   * `current` from a page zoom change, seen by a frame or by a send, until a
-   * frame taken after it replaces it.
+   * `current` from a page zoom change, seen by a frame or by a send, or from
+   * a scroll or pinch, until a frame taken after it replaces it.
    */
   private view: {
     readonly key: FrameView;
     readonly generation: number;
     readonly current: boolean;
   } | null = null;
+  /**
+   * When (wall seconds) a scroll or pinch last moved the page, until a frame
+   * shows it.
+   */
+  private movedAtSeconds: number | null = null;
   /** Each frame gets its own value: a navigation or a fence can still change the document. */
   private unstable = false;
   /** Navigations started and neither committed nor stopped. */
@@ -377,6 +389,14 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.restartScreencast();
   }
 
+  /** The guest received a scroll or pinch gesture event; `ended` for its last. */
+  guestScrolled(ended: boolean): void {
+    if (this.stopped) return;
+    if (this.view !== null) this.view = { ...this.view, current: false };
+    this.movedAtSeconds = this.readWallSeconds();
+    if (ended) this.replaceCast();
+  }
+
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
@@ -456,6 +476,8 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const sessions = this.sessions;
     this.cast = null;
     this.screencasting = false;
+    // A fresh session captures only from its start, after every move.
+    this.movedAtSeconds = null;
     this.castOpens += 1;
     const open = this.castOpens;
     if (sessions === null) return;
@@ -545,6 +567,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
       return;
     }
     this.outstanding = 0;
+    if (this.unstable && this.fence === null) this.restartScreencast();
   }
 
   private raiseFence(holdingMs: number): void {
@@ -605,6 +628,11 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private settleFence(fence: DocumentFence): void {
     if (this.stopped || this.fence !== fence) return;
     this.liftFence();
+    this.replaceCast();
+  }
+
+  /** No frame the current cast session captured can be sent after this. */
+  private replaceCast(): void {
     // Chromium reports a detach before it answers it: the session must no
     // longer be the capture's by then, or it reads as one Chromium ended.
     const replaced = this.cast;
@@ -685,14 +713,15 @@ export class CdpScreencastSource implements NativeCaptureSource {
   }
 
   /**
-   * The wall clock went back behind `seenSeconds`: order from now, take the
-   * picture from a fresh start, and restart again past the pre-step mark.
+   * The wall clock went back behind `seenSeconds`: order from now, on a
+   * fresh session that nothing captured before the step can come from, and
+   * restart again past the pre-step mark.
    */
   private clockSteppedBack(nowSeconds: number, seenSeconds: number): void {
     this.markPreStep(seenSeconds);
     this.floorSeconds = nowSeconds;
     this.beginRecovery();
-    this.restartScreencast();
+    this.replaceCast();
   }
 
   /** Restarts once the clock passes every stamp taken before now. */
@@ -902,6 +931,13 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const height = Math.round(metadata.deviceHeight / scale);
     if (width < 1 || height < 1) return;
     const navigationGeneration = this.stampNavigation();
+    const moved = this.movedAtSeconds;
+    // An unstamped frame cannot show that it was taken after the move, nor
+    // can a stamp within the precision of the move's whole millisecond.
+    const showsMove =
+      moved === null ||
+      (stamp !== null && stamp > moved + STAMP_PRECISION_SECONDS);
+    if (showsMove) this.movedAtSeconds = null;
     this.sink?.frame({
       jpeg: Buffer.from(data, "base64"),
       metadata,
@@ -911,15 +947,18 @@ export class CdpScreencastSource implements NativeCaptureSource {
         dpr: this.deps.devicePixelRatio(),
       },
       navigationGeneration,
-      viewGeneration: this.stampView({
-        navigationGeneration,
-        width,
-        height,
-        offsetTop: (metadata.offsetTop * height) / metadata.deviceHeight,
-        pageScaleFactor: metadata.pageScaleFactor,
-        scrollOffsetX: metadata.scrollOffsetX,
-        scrollOffsetY: metadata.scrollOffsetY,
-      }),
+      viewGeneration: this.stampView(
+        {
+          navigationGeneration,
+          width,
+          height,
+          offsetTop: (metadata.offsetTop * height) / metadata.deviceHeight,
+          pageScaleFactor: metadata.pageScaleFactor,
+          scrollOffsetX: metadata.scrollOffsetX,
+          scrollOffsetY: metadata.scrollOffsetY,
+        },
+        showsMove,
+      ),
     });
   }
 
@@ -936,10 +975,14 @@ export class CdpScreencastSource implements NativeCaptureSource {
     this.restartScreencast();
   }
 
-  /** The value the next frame, showing `key`, goes out with. */
-  private stampView(key: FrameView): number {
+  /**
+   * The value the next frame, showing `key`, goes out with; `current` when
+   * the frame was taken after every move of the page.
+   */
+  private stampView(key: FrameView, current: boolean): number {
     const previous = this.view;
     if (
+      current &&
       previous !== null &&
       previous.current &&
       sameFrameView(previous.key, key)
@@ -947,7 +990,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
       return previous.generation;
     }
     const generation = previous === null ? 0 : previous.generation + 1;
-    this.view = { key, generation, current: true };
+    this.view = { key, generation, current };
     return generation;
   }
 }

@@ -480,8 +480,8 @@ export class BrowserViewManager {
       observeDesktopInput: (entry, trigger) => {
         this.nativeCapture.observeDesktopInput(entry, trigger);
       },
-      observeGuestScroll: (entry) => {
-        this.nativeCapture.observeGuestScroll(entry);
+      observeGuestScroll: (entry, phase) => {
+        this.nativeCapture.observeGuestScroll(entry, phase);
       },
       observeNavigation: (entry, event) => {
         this.nativeCapture.observeNavigation(entry, event);
