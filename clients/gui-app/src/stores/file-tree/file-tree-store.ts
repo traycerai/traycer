@@ -16,8 +16,16 @@ import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
-import { isWithinDirectory } from "@/lib/workspace/workspace-file-list-tree";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  preferenceStorage,
+  withPreferenceOperation,
+} from "@/lib/persist/preference-storage";
+import {
+  changeExpansion,
+  normalizeExpandedPaths,
+  pruneExpansion,
+  type ExpandedPathsByScope,
+} from "./file-tree-expansion";
 
 const PERSIST_KEY = persistKey(STORE_KEYS.fileTree);
 
@@ -28,10 +36,6 @@ const EMPTY_EXPANDED_PATHS: ReadonlyArray<string> = Object.freeze([]);
 
 type SelectedWorkspaceByEpicAndHost = Readonly<
   Partial<Record<string, Readonly<Partial<Record<string, string>>>>>
->;
-
-type ExpandedPathsByScope = Readonly<
-  Partial<Record<string, ReadonlyArray<string>>>
 >;
 
 /**
@@ -80,43 +84,9 @@ interface FileTreeStore {
   ) => void;
 }
 
-function normalizeExpandedPaths(
-  expandedPaths: ReadonlyArray<string>,
-): ReadonlyArray<string> {
-  return [...new Set(expandedPaths)].toSorted((left, right) =>
-    left.localeCompare(right),
-  );
-}
-
-function areStringArraysEqual(
-  left: ReadonlyArray<string>,
-  right: ReadonlyArray<string>,
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every((value, index) => value === right[index])
-  );
-}
-
-function writeExpandedPaths(
-  state: FileTreeStore,
-  scopeKey: string,
-  nextPaths: ReadonlyArray<string>,
-): Pick<FileTreeStore, "expandedPathsByScope"> | null {
-  const current = state.expandedPathsByScope[scopeKey] ?? EMPTY_EXPANDED_PATHS;
-  if (areStringArraysEqual(current, nextPaths)) return null;
-  const nextByScope = { ...state.expandedPathsByScope };
-  if (nextPaths.length === 0) {
-    delete nextByScope[scopeKey];
-  } else {
-    nextByScope[scopeKey] = nextPaths;
-  }
-  return { expandedPathsByScope: nextByScope };
-}
-
 export const useFileTreeStore = create<FileTreeStore>()(
   persistRouted(
-    (set) => ({
+    (set, get) => ({
       selectedWorkspaceByEpicAndHost: {},
       expandedPathsByScope: {},
 
@@ -154,8 +124,28 @@ export const useFileTreeStore = create<FileTreeStore>()(
           hostId,
           workspacePath,
         );
-        const nextPaths = normalizeExpandedPaths(expandedPaths);
-        set((state) => writeExpandedPaths(state, scopeKey, nextPaths) ?? state);
+        // Sent as what this window expanded and collapsed, so a sibling's
+        // expansion in the same scope is not undone by this window's list.
+        const next = new Set(normalizeExpandedPaths(expandedPaths));
+        const current = new Set(
+          get().expandedPathsByScope[scopeKey] ?? EMPTY_EXPANDED_PATHS,
+        );
+        const expand = [...next].filter((path) => !current.has(path));
+        const collapse = [...current].filter((path) => !next.has(path));
+        if (expand.length === 0 && collapse.length === 0) return;
+        withPreferenceOperation(
+          { kind: "file-tree-expansion", scopeKey, expand, collapse },
+          () => {
+            set((state) => ({
+              expandedPathsByScope: changeExpansion(
+                state.expandedPathsByScope,
+                scopeKey,
+                expand,
+                collapse,
+              ),
+            }));
+          },
+        );
       },
 
       pruneExpandedPaths: (epicId, hostId, workspacePath, prunedPaths) => {
@@ -165,17 +155,22 @@ export const useFileTreeStore = create<FileTreeStore>()(
           hostId,
           workspacePath,
         );
-        set((state) => {
-          const current =
-            state.expandedPathsByScope[scopeKey] ?? EMPTY_EXPANDED_PATHS;
-          const nextPaths = current.filter(
-            (path) =>
-              !prunedPaths.some((prunedPath) =>
-                isWithinDirectory(path, prunedPath),
-              ),
-          );
-          return writeExpandedPaths(state, scopeKey, nextPaths) ?? state;
-        });
+        const directories = [...prunedPaths];
+        withPreferenceOperation(
+          { kind: "file-tree-prune", scopeKey, directories },
+          () => {
+            set((state) => {
+              const expandedPathsByScope = pruneExpansion(
+                state.expandedPathsByScope,
+                scopeKey,
+                directories,
+              );
+              return expandedPathsByScope === state.expandedPathsByScope
+                ? state
+                : { expandedPathsByScope };
+            });
+          },
+        );
       },
     }),
     {

@@ -73,6 +73,23 @@ export function installCrossWindowRehydrate<S>(
 }
 
 /**
+ * Follow another window's writes to a routed store that keeps what it holds
+ * through a clear: its next write puts that back, as the record the clear
+ * removed starts as.
+ */
+export function installCrossWindowFollow(
+  store: { readonly persist: { rehydrate: () => Promise<void> | void } },
+  key: string,
+): void {
+  if (installedKeys.has(key)) return;
+  if (typeof window === "undefined") return;
+  installedKeys.add(key);
+  preferenceStorage.subscribe(key, (notice) => {
+    if (notice === "changed") void store.persist.rehydrate();
+  });
+}
+
+/**
  * For an undelivered-send store that follows no other window on the web and
  * the phone: on the desktop it follows main like the other two, because
  * main holds one copy for every window and a clear empties it.

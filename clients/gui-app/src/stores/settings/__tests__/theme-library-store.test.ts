@@ -64,10 +64,15 @@ describe("useThemeLibraryStore", () => {
     async (operation) => {
       const first = theme("original", "light");
       const latest = { ...first, name: "Unsaved name" };
-      const persisted = Promise.withResolvers<boolean>();
+      // The save waits until the test lets it reach storage.
+      const persisted = Promise.withResolvers<undefined>();
+      const original = preferenceStorage.saveOperation.bind(preferenceStorage);
       const save = vi
-        .spyOn(preferenceStorage, "saveConfirmed")
-        .mockReturnValue(persisted.promise);
+        .spyOn(preferenceStorage, "saveOperation")
+        .mockImplementation(async (key, version, change) => {
+          await persisted.promise;
+          return original(key, version, change);
+        });
       const state = useThemeLibraryStore.getState();
       try {
         state.setDraft(first);
@@ -75,14 +80,14 @@ describe("useThemeLibraryStore", () => {
           operation === "save" ? state.saveTheme(first) : state.resetLibrary();
         expect(save).toHaveBeenCalledOnce();
         state.setDraft(latest);
-        persisted.resolve(true);
+        persisted.resolve(undefined);
         expect(await pending).toBe(true);
         expect(useThemeLibraryStore.getState().draft).toBe(latest);
         expect(useThemeLibraryStore.getState().themes).toEqual(
           operation === "save" ? [first] : [],
         );
       } finally {
-        persisted.resolve(false);
+        persisted.resolve(undefined);
         save.mockRestore();
       }
     },
