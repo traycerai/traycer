@@ -2,22 +2,28 @@ import { describe, expect, it } from "vitest";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 
-/** Main's per-window state as `PerWindowState.update` keeps it, acknowledging each applied patch. */
+/**
+ * Main's per-window state as `PerWindowState.update` keeps it: a patch is
+ * applied before its write, so a failed write rejects an applied patch, and
+ * an unknown window answers nothing and applies nothing.
+ */
 function mainWindowState(): {
   readonly state: Record<string, unknown>;
   readonly sent: DesktopPerWindowStatePatch[];
-  refuseNext: boolean;
+  ignoreNext: boolean;
+  failWrites: number;
   readonly update: (patch: DesktopPerWindowStatePatch) => Promise<unknown>;
 } {
   const target = {
     state: {} as Record<string, unknown>,
     sent: [] as DesktopPerWindowStatePatch[],
-    refuseNext: false,
+    ignoreNext: false,
+    failWrites: 0,
     update: (patch: DesktopPerWindowStatePatch): Promise<unknown> => {
       target.sent.push(patch);
-      if (target.refuseNext) {
-        target.refuseNext = false;
-        return Promise.reject(new Error("projection refused"));
+      if (target.ignoreNext) {
+        target.ignoreNext = false;
+        return Promise.resolve(undefined);
       }
       for (const [key, value] of Object.entries(patch)) {
         if (key === "canvasByTabId") {
@@ -28,6 +34,10 @@ function mainWindowState(): {
         } else {
           target.state[key] = value;
         }
+      }
+      if (target.failWrites > 0) {
+        target.failWrites -= 1;
+        return Promise.reject(new Error("write failed"));
       }
       return Promise.resolve({ revision: target.sent.length });
     },
@@ -55,63 +65,50 @@ describe("createDesktopPerWindowProjectionBridge", () => {
     bridge.dispose();
   });
 
-  it("resends a refused value on flush, so a later flush never answers for an edit main lost", async () => {
+  it("does not resend a value main applied but could not write; flush answers with main's next write", async () => {
     const main = mainWindowState();
     const bridge = createDesktopPerWindowProjectionBridge(main);
 
-    main.refuseNext = true;
+    main.failWrites = 1;
     await expect(
-      bridge.update({ activeLandingDraftId: "draft-typed" }),
-    ).rejects.toThrow("projection refused");
+      bridge.update({ activeLandingDraftId: "draft-b" }),
+    ).rejects.toThrow("write failed");
+    // Main moves draft-b to another window and points this one elsewhere.
+    main.state.activeLandingDraftId = "draft-a";
+
+    main.failWrites = 1;
+    await expect(bridge.flush()).rejects.toThrow("write failed");
     await expect(bridge.flush()).resolves.toBeUndefined();
 
-    expect(main.state.activeLandingDraftId).toBe("draft-typed");
-    bridge.dispose();
-  });
-
-  it("treats an answer without an acknowledgement as not applied", async () => {
-    const main = mainWindowState();
-    const update = main.update;
-    let unacknowledged = true;
-    const bridge = createDesktopPerWindowProjectionBridge({
-      update: (patch) => {
-        if (!unacknowledged) return update(patch);
-        unacknowledged = false;
-        return Promise.resolve(undefined);
-      },
-    });
-
-    await expect(bridge.update({ activeTabId: "tab-a" })).rejects.toThrow(
-      "main did not apply",
-    );
+    expect(main.state.activeLandingDraftId).toBe("draft-a");
+    expect(main.sent.slice(1)).toEqual([{}, {}]);
     await bridge.flush();
-    expect(main.state.activeTabId).toBe("tab-a");
+    expect(main.sent).toHaveLength(3);
     bridge.dispose();
   });
 
-  it("does not resend an acknowledged value that main has changed since", async () => {
+  it("resends a value main did not apply, and only its latest version", async () => {
     const main = mainWindowState();
     const bridge = createDesktopPerWindowProjectionBridge(main);
     await bridge.update({
       landingDrafts: [],
       canvasByTabId: { "tab-a": { layout: "acknowledged" } },
     });
-    // Main moves the window's last draft elsewhere and prunes its row.
     main.state.landingDrafts = ["pruned-by-main"];
 
-    main.refuseNext = true;
+    main.ignoreNext = true;
     await expect(
-      bridge.update({ canvasByTabId: { "tab-b": { layout: "refused" } } }),
-    ).rejects.toThrow("projection refused");
+      bridge.update({ canvasByTabId: { "tab-b": { layout: "ignored" } } }),
+    ).rejects.toThrow("main did not apply");
     await bridge.flush();
 
     expect(main.state.landingDrafts).toEqual(["pruned-by-main"]);
     expect(main.state.canvasByTabId).toEqual({
       "tab-a": { layout: "acknowledged" },
-      "tab-b": { layout: "refused" },
+      "tab-b": { layout: "ignored" },
     });
     expect(main.sent.at(-1)).toEqual({
-      canvasByTabId: { "tab-b": { layout: "refused" } },
+      canvasByTabId: { "tab-b": { layout: "ignored" } },
     });
     bridge.dispose();
   });

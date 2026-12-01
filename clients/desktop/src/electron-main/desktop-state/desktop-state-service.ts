@@ -265,6 +265,8 @@ interface OwedRequest {
 
 interface RecordUnit extends WriteStreak {
   readonly heldEdits: HeldEdit[];
+  /** The requests owed on this record that are not yet settled. */
+  readonly unsettled: Set<string>;
   /** Counts the edits applied to `current`; `durableSeq` is the last one on disk. */
   editSeq: number;
   durableSeq: number;
@@ -2603,8 +2605,8 @@ export class DesktopStateService {
 
   /** Refuse every request still owed on `unit`'s applied edits. */
   private refuseOwed(unit: RecordUnit): void {
-    for (const [requestId, entry] of this.owed) {
-      if (entry.unit === unit && entry.seq !== null) {
+    for (const requestId of [...unit.unsettled]) {
+      if (this.owed.get(requestId)?.seq !== null) {
         this.settleRefused(requestId, unit);
       }
     }
@@ -2633,6 +2635,7 @@ export class DesktopStateService {
     const entry = this.owed.get(requestId);
     if (entry === undefined) {
       this.owed.set(requestId, { unit, seq, settled: null, waiters: [] });
+      unit.unsettled.add(requestId);
     } else {
       entry.seq = seq;
     }
@@ -2679,6 +2682,7 @@ export class DesktopStateService {
     const entry = this.owed.get(requestId);
     if (entry === undefined || entry.settled !== null) return;
     entry.settled = result;
+    entry.unit.unsettled.delete(requestId);
     for (const waiter of entry.waiters.splice(0)) waiter.resolve(result);
     this.settledRequests.push(requestId);
     while (this.settledRequests.length > SETTLED_REQUESTS_KEPT) {
@@ -2698,10 +2702,10 @@ export class DesktopStateService {
   /** Every edit up to `seq` is on disk: settle the requests it holds. */
   private settleDurable(unit: RecordUnit, seq: number): void {
     unit.durableSeq = Math.max(unit.durableSeq, seq);
-    for (const [requestId, entry] of this.owed) {
+    for (const requestId of [...unit.unsettled]) {
+      const entry = this.owed.get(requestId);
       if (
-        entry.unit === unit &&
-        entry.settled === null &&
+        entry !== undefined &&
         entry.seq !== null &&
         entry.seq <= unit.durableSeq
       ) {
@@ -2719,8 +2723,9 @@ export class DesktopStateService {
    * any of its edits, with `null`). The edits stay owed.
    */
   private answerOwed(unit: RecordUnit, seq: number | null): void {
-    for (const [requestId, entry] of this.owed) {
-      if (entry.unit !== unit || entry.settled !== null) continue;
+    for (const requestId of unit.unsettled) {
+      const entry = this.owed.get(requestId);
+      if (entry === undefined) continue;
       if (seq !== null && (entry.seq === null || entry.seq > seq)) continue;
       for (const waiter of entry.waiters.splice(0)) {
         waiter.resolve({ requestId, outcome: "owed", record: unit.current });
@@ -3135,6 +3140,7 @@ function newRecordUnit(
     current: DEFAULT_RECORD,
     durable: DEFAULT_RECORD,
     heldEdits: [],
+    unsettled: new Set(),
     editSeq: 0,
     durableSeq: 0,
     dirty: false,

@@ -27,10 +27,10 @@ type ProjectedValue =
 /**
  * Projects a window's state to main. Patches made in one task are sent
  * together as soon as the task ends, so nothing the window shows waits in the
- * renderer. Each value stays owed until main acknowledges a send that carried
- * its latest version: a failed send or one main did not apply is sent again,
- * latest values only, by the next `flush`, so a value another send or main
- * has replaced since is never put back.
+ * renderer. A value main did not apply stays owed and the next `flush` sends
+ * it again, latest values only. A send main applied but could not write is
+ * never resent, since main may have changed that value since: `flush` asks
+ * main to write again instead, and answers with that write.
  */
 export function createDesktopPerWindowProjectionBridge(
   target: DesktopPerWindowProjectionTarget,
@@ -39,8 +39,17 @@ export function createDesktopPerWindowProjectionBridge(
   let pendingSend: PromiseWithResolvers<void> | null = null;
   let disposed = false;
   let sendCount = 0;
-  /** The latest value of each projected key, and the send that carried it. */
+  /**
+   * The latest value of each projected key that main has not applied, and the
+   * send that carried it.
+   */
   const owed = new Map<string, { value: ProjectedValue; send: number }>();
+  /**
+   * The last send main applied but could not write. Main keeps the applied
+   * value and writes its whole state, so any acknowledged send after it
+   * covers it; resending the value could undo what main changed since.
+   */
+  let unwrittenSend: number | null = null;
   let lastSend: Promise<void> = Promise.resolve();
 
   const send = (patch: DesktopPerWindowStatePatch): Promise<void> => {
@@ -49,13 +58,28 @@ export function createDesktopPerWindowProjectionBridge(
     for (const value of projectedValues(patch)) {
       owed.set(projectedId(value), { value, send: sent });
     }
-    const attempt = target.update(patch).then((acknowledgement) => {
-      if (!acknowledgement)
-        throw new Error("main did not apply the projection");
+    const settle = (): void => {
       for (const [id, entry] of owed) {
         if (entry.send === sent) owed.delete(id);
       }
-    });
+    };
+    const attempt = target.update(patch).then(
+      (acknowledgement) => {
+        if (!acknowledgement)
+          throw new Error("main did not apply the projection");
+        settle();
+        if (unwrittenSend !== null && unwrittenSend < sent) {
+          unwrittenSend = null;
+        }
+      },
+      (error: unknown) => {
+        // Main applies a patch before its write, so a rejected update was
+        // applied and only its write is owed.
+        settle();
+        unwrittenSend = Math.max(unwrittenSend ?? 0, sent);
+        throw error;
+      },
+    );
     lastSend = attempt.catch(() => undefined);
     return attempt;
   };
@@ -72,8 +96,11 @@ export function createDesktopPerWindowProjectionBridge(
   const flush = async (): Promise<void> => {
     sendPending();
     await lastSend;
-    if (owed.size === 0) return;
-    await send(patchOf([...owed.values()].map((entry) => entry.value)));
+    if (owed.size > 0) {
+      await send(patchOf([...owed.values()].map((entry) => entry.value)));
+    } else if (unwrittenSend !== null) {
+      await send({});
+    }
   };
 
   return {

@@ -17,6 +17,8 @@ import { environmentSubdir } from "../host/host-paths";
 const DESKTOP_STATE_VERSION = 2;
 /** A failed write is tried again after these delays; the last one repeats. */
 const RETRY_DELAYS_MS: readonly number[] = [1_000, 5_000, 30_000];
+/** Changes within one batch share one write: at most ten writes a second. */
+const WRITE_BATCH_MS = 100;
 
 interface DesktopStateStoreLogger {
   warn(message: string, meta: unknown): void;
@@ -95,12 +97,12 @@ export class DesktopStateStore {
     windows: {},
     ownership: [],
   };
-  private loaded = false;
   /** Set while the file on disk holds windows this process could not read. */
   private unread: UnreadChanges | null = null;
   private dirty = false;
   private queued: Array<PromiseWithResolvers<void>> = [];
   private inFlight: Promise<void> | null = null;
+  private batchTimer: NodeJS.Timeout | null = null;
   private retryTimer: NodeJS.Timeout | null = null;
   private retryAttempt = 0;
   private tmpCounter = 0;
@@ -129,15 +131,6 @@ export class DesktopStateStore {
         this.unread = emptyUnreadChanges();
         break;
     }
-    this.loaded = true;
-  }
-
-  /**
-   * The payload is the file's: false until `load` finishes, and while the
-   * file holds windows a read could not reach.
-   */
-  loadedAuthoritatively(): boolean {
-    return this.loaded && this.unread === null;
   }
 
   getWindowSnapshots(): Readonly<Record<string, PerWindowSnapshot>> {
@@ -229,8 +222,10 @@ export class DesktopStateStore {
       await this.inFlight;
     }
     if (!this.dirty) return;
-    this.cancelRetry();
-    await this.scheduleWrite();
+    const waiter = Promise.withResolvers<void>();
+    this.queued.push(waiter);
+    this.startWrite();
+    await waiter.promise;
   }
 
   /** Answer once a write that holds every change so far is on disk. */
@@ -238,12 +233,24 @@ export class DesktopStateStore {
     this.dirty = true;
     const waiter = Promise.withResolvers<void>();
     this.queued.push(waiter);
-    this.startWrite();
+    this.startBatch();
     return waiter.promise;
+  }
+
+  private startBatch(): void {
+    if (this.inFlight !== null || this.batchTimer !== null) return;
+    this.batchTimer = setTimeout(() => {
+      this.batchTimer = null;
+      this.startWrite();
+    }, WRITE_BATCH_MS);
   }
 
   private startWrite(): void {
     if (this.inFlight !== null || !this.dirty) return;
+    if (this.batchTimer !== null) {
+      clearTimeout(this.batchTimer);
+      this.batchTimer = null;
+    }
     this.cancelRetry();
     const waiters = this.queued.splice(0);
     this.dirty = false;
@@ -269,7 +276,7 @@ export class DesktopStateStore {
     );
     void this.inFlight.finally(() => {
       this.inFlight = null;
-      if (this.queued.length > 0) this.startWrite();
+      if (this.queued.length > 0) this.startBatch();
     });
   }
 

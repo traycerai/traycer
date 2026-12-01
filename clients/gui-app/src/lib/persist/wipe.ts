@@ -12,8 +12,8 @@ import {
 // later ticket) resolves the desktop bridge, capability-probes the host `clear`
 // RPC, and passes it in. The util only orchestrates the destructive sequence:
 //
-//   1. Drain + clear           — first drain any pending debounced projection
-//      push (so the unload-time flush can't resurrect the snapshot we're about
+//   1. Drain + clear           — first drain any pending projection push
+//      (so the unload-time flush can't resurrect the snapshot we're about
 //      to clear), then run the authoritative host `clear` RPC. On a shell
 //      without the RPC the drain IS the degraded fallback; in web mode the
 //      caller passes `null` and the flush no-ops.
@@ -231,8 +231,8 @@ export async function clearAllPersistedStores(args: {
   appLogger.info("[persist] clearing local GUI state", {
     hasHostClear: args.hostClear !== null,
   });
-  // 1. Drain any pending debounced projection push FIRST. This flushes it to
-  //    the host and clears `pendingPatch`, so the beforeunload/pagehide flush
+  // 1. Drain any pending projection push FIRST. This flushes it to the host
+  //    and leaves nothing owed, so the beforeunload/pagehide flush
   //    fired during the reload below can't re-push pre-wipe state and re-create
   //    the snapshot we're about to clear.
   await flushActiveDesktopPerWindowProjection();
