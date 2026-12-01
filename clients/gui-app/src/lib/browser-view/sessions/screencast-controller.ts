@@ -147,7 +147,6 @@ export type ScreencastInputTransport = (
 export interface ScreencastController {
   readonly activeArmEpoch: () => number | null;
   readonly desiredArmEpoch: () => number | null;
-  readonly lastFrameAt: () => number | null;
   readonly activeDialog: () => ScreencastDialog | null;
   readonly setVisible: (visible: boolean) => void;
   readonly setFrameSize: (frameSize: ScreencastFrameSize | null) => void;
@@ -459,7 +458,6 @@ export function createScreencastController(options: {
    * the cost of being wrong (the owner released meanwhile) is one click.
    */
   let preArmDenied = false;
-  let lastFrameAt: number | null = null;
   let activeDialog: ScreencastDialog | null = null;
   let composing = false;
   /**
@@ -528,17 +526,13 @@ export function createScreencastController(options: {
     (readVideoPainting() ? refs.videoRef.current : null) ??
     refs.imageRef.current;
 
-  /**
-   * The one place the display plane decides anything on this side: which token
-   * the pointer frames (and the arm buffer) correlate against. `captureMode`
-   * is the host telling us whether a JPEG frame is coming at all - `video`
-   * covers the whole time its cast is stopped, live track or not - so the
-   * epoch is the only token that exists in that window.
-   */
-  const correlationToken = (): number | null =>
-    captureMode === "video"
-      ? viewportEpoch
-      : (presentedFrame?.sequence ?? null);
+  /** An epoch can only address the decoded video that the viewer sees. */
+  const correlationToken = (): number | null => {
+    if (captureMode === "video") {
+      return readVideoPainting() ? viewportEpoch : null;
+    }
+    return presentedFrame?.sequence ?? null;
+  };
 
   const currentSurface = (): PressSurface => ({
     token: correlationToken(),
@@ -1571,7 +1565,6 @@ export function createScreencastController(options: {
   return {
     activeArmEpoch: () => activeArmEpoch,
     desiredArmEpoch: () => desiredArmEpoch,
-    lastFrameAt: () => lastFrameAt,
     activeDialog: () => activeDialog,
     setVisible: (next) => {
       visible = next;
@@ -1641,7 +1634,6 @@ export function createScreencastController(options: {
       else adoptPendingTransport();
     },
     noteFrameArrived: (sequence, metadata) => {
-      lastFrameAt = Date.now();
       sendFrame({ kind: "ack", hasBinaryPayload: false, sequence });
       if (receivedView === null || !sameFrameView(receivedView, metadata)) {
         receivedRun += 1;

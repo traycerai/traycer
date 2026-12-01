@@ -147,6 +147,8 @@ export interface MediaPeerHandlers {
   readonly onIceGatheringComplete: () => void;
   /** The remote stream, once `ontrack` delivers it. */
   readonly onStream: (stream: MediaStream) => void;
+  /** ICE and DTLS established a path to the sender. */
+  readonly onConnected: () => void;
   /** An inbound DataChannel (the input transport). */
   readonly onDataChannel: (channel: MediaDataChannel) => void;
   /** Track death or a terminal connection state. */
@@ -195,6 +197,8 @@ export interface BrowserMediaSnapshot {
   /** Stable while a round streams - hand it straight to `video.srcObject`. */
   readonly stream: MediaStream | null;
   readonly failureReason: BrowserVideoPlaneFailureReason | null;
+  /** The current peer has established a media path. */
+  readonly mediaPathReady: boolean;
   /**
    * Both input channels of the CURRENT round are open, so
    * {@link BrowserMediaEntry.sendInput} can carry human input. Never true for
@@ -225,6 +229,8 @@ export interface BrowserMediaEntry {
   reportFirstDecodedFrame(): void;
   /** A sink-level failure the registry cannot observe (deadlines, decode). */
   reportFailure(reason: BrowserVideoPlaneFailureReason): void;
+  /** Retires the port's round. Attachment loss also releases its ID fence. */
+  retireRound(port: WebrtcSignalPort, reason: "jpeg" | "attachment-lost"): void;
   /**
    * The subscription that supplied a round's reply channel is gone. The round
    * itself survives (the media is refcounted, and another viewer may still be
@@ -310,11 +316,6 @@ const CONNECTION_FAILED_GRACE_MS =
  */
 interface ActiveRound {
   readonly negotiationId: number;
-  /**
-   * The reply channel; re-pointed on a same-id restart in case it changed, and
-   * `null` once the subscription that supplied it has gone (`detachPort`).
-   */
-  port: WebrtcSignalPort | null;
   readonly peer: MediaPeer;
   /**
    * The offer SDP this round last negotiated against - lets a same-id
@@ -328,6 +329,7 @@ interface ActiveRound {
   readonly channels: Map<BrowserInputChannelLabel, MediaDataChannel>;
   remoteReady: boolean;
   reportedLive: boolean;
+  earlyFrame: "awaiting" | "decoded" | "ignored";
   reportedFailed: boolean;
   /**
    * Local candidates gathered before the answer ships (A12), batched onto
@@ -435,10 +437,14 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
     negotiationId: null,
     stream: null,
     failureReason: null,
+    mediaPathReady: false,
     inputReady: false,
   };
 
   let round: ActiveRound | null = null;
+  // Owns the negotiation ID fence even after a peer has failed. When the port
+  // detaches, PiP can keep the old peer but the next offer starts a new round.
+  let negotiationPort: WebrtcSignalPort | null = null;
 
   const publish = (next: Partial<BrowserMediaSnapshot>): void => {
     snapshot = { ...snapshot, ...next };
@@ -460,9 +466,8 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
     if (round === null) return;
     if (state === "live") {
       // The host only accepts `live` on an ANSWERED round, and both ride one
-      // FIFO stream: a frame decoded between a restart re-offer and its
-      // answer flush would arrive first and be rejected. Defer rather than
-      // consume the latch - the next frame after the flush reports.
+      // FIFO stream. The answer flush publishes any frame already decoded,
+      // since a static tab may send only one.
       if (!round.answerSent) return;
       if (round.reportedLive) return;
       round.reportedLive = true;
@@ -470,7 +475,7 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
       if (round.reportedFailed) return;
       round.reportedFailed = true;
     }
-    round.port?.sendVideoPlaneState({
+    negotiationPort?.sendVideoPlaneState({
       negotiationId: round.negotiationId,
       state,
       reason,
@@ -488,13 +493,17 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
 
   const syncInputReady = (): void => {
     const channels = round?.channels;
-    const ready =
-      channels !== undefined &&
-      INPUT_CHANNEL_LABELS.every(
-        (label) => channels.get(label)?.isOpen() === true,
-      );
-    if (ready === snapshot.inputReady) return;
-    publish({ inputReady: ready });
+    const openChannels = INPUT_CHANNEL_LABELS.filter(
+      (label) => channels?.get(label)?.isOpen() === true,
+    ).length;
+    const mediaPathReady = snapshot.mediaPathReady || openChannels > 0;
+    const inputReady = openChannels === INPUT_CHANNEL_LABELS.length;
+    if (
+      mediaPathReady !== snapshot.mediaPathReady ||
+      inputReady !== snapshot.inputReady
+    ) {
+      publish({ mediaPathReady, inputReady });
+    }
   };
 
   const clearFlushTimer = (active: ActiveRound): void => {
@@ -503,20 +512,26 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
     active.flushTimer = null;
   };
 
+  const closeRound = (active: ActiveRound): void => {
+    closeChannels();
+    clearFlushTimer(active);
+    round = null;
+    active.peer.close();
+  };
+
   const fail = (
     reason: BrowserVideoPlaneFailureReason,
     detail: string | null,
   ): void => {
     if (round === null) return;
+    const active = round;
     report("failed", reason, detail);
-    closeChannels();
-    clearFlushTimer(round);
-    round.peer.close();
-    round = null;
+    closeRound(active);
     publish({
       phase: "failed",
       stream: null,
       failureReason: reason,
+      mediaPathReady: false,
       inputReady: false,
     });
   };
@@ -546,7 +561,7 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
         const flush = (): void => {
           if (round !== started || started.answerSent) return;
           clearFlushTimer(started);
-          const port = started.port;
+          const port = negotiationPort;
           // Latched only once an answer actually goes out: a detached port is
           // not a sent answer, and marking it one would retire the round.
           if (port === null) return;
@@ -559,6 +574,7 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
               ICE_ANSWER_CANDIDATE_BATCH_MAX,
             ),
           });
+          if (started.earlyFrame === "decoded") report("live", null, null);
           // Whatever the cap left behind rides the trickle path the answer has
           // just opened, rather than inflating one frame without bound.
           for (const candidate of started.localCandidateBatch.splice(0)) {
@@ -574,7 +590,7 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
         } else {
           started.flushTimer = window.setTimeout(
             flush,
-            iceTrickleBatchMs(started.port?.readControlPlaneRttMs() ?? null),
+            iceTrickleBatchMs(negotiationPort?.readControlPlaneRttMs() ?? null),
           );
         }
       })
@@ -594,8 +610,10 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
     },
 
     acceptOffer: ({ negotiationId, sdp, port, iceServers }) => {
-      if (round !== null && negotiationId < round.negotiationId) return;
-      if (round !== null && negotiationId === round.negotiationId) {
+      const currentId =
+        negotiationPort === null ? null : snapshot.negotiationId;
+      if (currentId !== null && negotiationId < currentId) return;
+      if (round !== null && negotiationId === currentId) {
         // Blocker fix: the staleness guard used to drop
         // this outright, silently swallowing the host's same-id ICE-restart
         // re-offer. A bit-for-bit resend of the SDP this round already
@@ -604,11 +622,14 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
         if (sdp === round.lastOfferSdp) return;
         const existing = round;
         clearFlushTimer(existing);
-        existing.port = port;
+        negotiationPort = port;
         existing.remoteReady = false;
         // The host's restart deadline is cancelled only by a fresh `live`
         // report, so the latch must reopen for the restarted round.
         existing.reportedLive = false;
+        // The old peer may still present buffered pixels until the restart's
+        // answer goes out. A fresh peer has no such frames.
+        existing.earlyFrame = "ignored";
         existing.answerSent = false;
         existing.gatheringComplete = false;
         existing.flushAnswer = null;
@@ -618,59 +639,65 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
       }
       if (
         round === null &&
-        snapshot.negotiationId !== null &&
-        (negotiationId < snapshot.negotiationId ||
-          // A failed round is over, so the host re-offering under the SAME id
-          // is a genuine retry of it, not the stale resend the `<=` guard
-          // exists to drop.
-          (negotiationId === snapshot.negotiationId &&
-            snapshot.phase !== "failed"))
+        negotiationId === currentId &&
+        snapshot.phase !== "failed"
       ) {
         return;
       }
-      closeChannels();
-      if (round !== null) clearFlushTimer(round);
-      round?.peer.close();
+      if (round !== null) closeRound(round);
 
-      const peer = createPeer(
+      // A fresh attachment can reuse a negotiation ID. Fence callbacks by
+      // peer identity so a queued event from the previous peer cannot land.
+      let peer: MediaPeer | null = null;
+      const ownRound = (): ActiveRound | null =>
+        peer !== null && round?.peer === peer ? round : null;
+      peer = createPeer(
         {
           onLocalIceCandidate: (candidate) => {
-            if (round?.negotiationId !== negotiationId) return;
+            const active = ownRound();
+            if (active === null) return;
             // A12: batch until the answer ships, then trickle individually -
             // a late candidate after the batch is gone is still worth
-            // sending, just no longer worth holding. `round.port`, not the
-            // `port` this offer was accepted with: a same-id restart
-            // re-points it, and this handler outlives that (the peer, and
-            // its handlers, are never recreated for a restart).
-            if (round.answerSent) {
-              round.port?.sendIceCandidate({ negotiationId, ...candidate });
+            // sending, just no longer worth holding. A same-peer restart
+            // can move signaling to another port without recreating handlers.
+            if (active.answerSent) {
+              negotiationPort?.sendIceCandidate({
+                negotiationId,
+                ...candidate,
+              });
               return;
             }
-            round.localCandidateBatch.push(candidate);
+            active.localCandidateBatch.push(candidate);
           },
           onIceGatheringComplete: () => {
-            if (round?.negotiationId !== negotiationId) return;
-            round.gatheringComplete = true;
-            round.flushAnswer?.();
+            const active = ownRound();
+            if (active === null) return;
+            active.gatheringComplete = true;
+            active.flushAnswer?.();
           },
           onStream: (stream) => {
-            if (round?.negotiationId !== negotiationId) return;
+            if (ownRound() === null) return;
             publish({ phase: "streaming", stream });
+          },
+          onConnected: () => {
+            if (ownRound() === null || snapshot.mediaPathReady) return;
+            publish({ mediaPathReady: true });
           },
           onDataChannel: (channel) => {
             const label = inputChannelLabel(channel.label);
+            const active = ownRound();
             // A channel from a superseded round (or one nothing here reads) is
             // dropped on arrival - same discipline as a stale offer.
-            if (label === null || round?.negotiationId !== negotiationId) {
+            if (label === null || active === null) {
               channel.close();
               return;
             }
-            round.channels.set(label, channel);
+            active.channels.set(label, channel);
             channel.onStateChange = syncInputReady;
             syncInputReady();
           },
           onFailure: (reason) => {
-            if (round?.negotiationId !== negotiationId) return;
+            if (ownRound() === null) return;
             fail(reason, null);
           },
         },
@@ -678,13 +705,13 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
       );
       const started: ActiveRound = {
         negotiationId,
-        port,
         lastOfferSdp: sdp,
         peer,
         pendingCandidates: [],
         channels: new Map<BrowserInputChannelLabel, MediaDataChannel>(),
         remoteReady: false,
         reportedLive: false,
+        earlyFrame: "awaiting",
         reportedFailed: false,
         localCandidateBatch: [],
         answerSent: false,
@@ -693,11 +720,13 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
         flushAnswer: null,
       };
       round = started;
+      negotiationPort = port;
       publish({
         phase: "negotiating",
         negotiationId,
         stream: null,
         failureReason: null,
+        mediaPathReady: false,
         inputReady: false,
       });
       negotiateRound(started, sdp);
@@ -713,15 +742,35 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
     },
 
     reportFirstDecodedFrame: () => {
-      report("live", null, null);
+      if (round === null) return;
+      if (round.answerSent) {
+        report("live", null, null);
+      } else if (round.earlyFrame === "awaiting") {
+        round.earlyFrame = "decoded";
+      }
     },
 
     reportFailure: (reason) => {
       fail(reason, null);
     },
 
+    retireRound: (port, reason) => {
+      if (negotiationPort !== port) return;
+      if (round !== null) closeRound(round);
+      if (reason === "attachment-lost") negotiationPort = null;
+      publish({
+        phase: "idle",
+        negotiationId:
+          reason === "attachment-lost" ? null : snapshot.negotiationId,
+        stream: null,
+        failureReason: null,
+        mediaPathReady: false,
+        inputReady: false,
+      });
+    },
+
     detachPort: (port) => {
-      if (round?.port === port) round.port = null;
+      if (negotiationPort === port) negotiationPort = null;
     },
 
     getStats: () => round?.peer.getStats() ?? Promise.resolve(null),
@@ -922,6 +971,7 @@ export function createBrowserMediaPeer(
       // Recovered (a same-id ICE restart landing, or a transient blip
       // clearing on its own) - the grace timer's job is done.
       clearConnectionFailedTimer();
+      if (state === "connected") handlers.onConnected();
       return;
     }
     if (connectionFailedTimer !== null) return;

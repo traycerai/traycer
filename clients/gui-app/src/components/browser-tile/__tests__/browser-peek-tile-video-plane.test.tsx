@@ -133,6 +133,83 @@ function renderTile(): void {
   });
 }
 
+type QueuedVideoFrame = {
+  readonly source: HTMLVideoElement["srcObject"];
+  readonly callback: VideoFrameRequestCallback;
+};
+
+const originalRequestVideoFrameCallback = Object.getOwnPropertyDescriptor(
+  HTMLVideoElement.prototype,
+  "requestVideoFrameCallback",
+);
+const originalCancelVideoFrameCallback = Object.getOwnPropertyDescriptor(
+  HTMLVideoElement.prototype,
+  "cancelVideoFrameCallback",
+);
+
+function installQueuedVideoFrameCallbacks(): QueuedVideoFrame[] {
+  const queued: QueuedVideoFrame[] = [];
+  Object.defineProperty(
+    HTMLVideoElement.prototype,
+    "requestVideoFrameCallback",
+    {
+      configurable: true,
+      value: function requestVideoFrameCallback(
+        this: HTMLVideoElement,
+        callback: VideoFrameRequestCallback,
+      ): number {
+        queued.push({ source: this.srcObject, callback });
+        return queued.length;
+      },
+    },
+  );
+  Object.defineProperty(
+    HTMLVideoElement.prototype,
+    "cancelVideoFrameCallback",
+    {
+      configurable: true,
+      value: () => {},
+    },
+  );
+  return queued;
+}
+
+function restoreQueuedVideoFrameCallbacks(): void {
+  if (originalRequestVideoFrameCallback === undefined) {
+    Reflect.deleteProperty(
+      HTMLVideoElement.prototype,
+      "requestVideoFrameCallback",
+    );
+  } else {
+    Object.defineProperty(
+      HTMLVideoElement.prototype,
+      "requestVideoFrameCallback",
+      originalRequestVideoFrameCallback,
+    );
+  }
+  if (originalCancelVideoFrameCallback === undefined) {
+    Reflect.deleteProperty(
+      HTMLVideoElement.prototype,
+      "cancelVideoFrameCallback",
+    );
+  } else {
+    Object.defineProperty(
+      HTMLVideoElement.prototype,
+      "cancelVideoFrameCallback",
+      originalCancelVideoFrameCallback,
+    );
+  }
+}
+
+const TEST_VIDEO_FRAME_METADATA: VideoFrameCallbackMetadata = {
+  expectedDisplayTime: 50,
+  height: 600,
+  mediaTime: 1,
+  presentationTime: 40,
+  presentedFrames: 1,
+  width: 800,
+};
+
 /** The cast's geometry, which the host announces once and never re-sends. */
 function emitStarted(): void {
   act(() => {
@@ -166,12 +243,11 @@ function emitCaptureMode(mode: "jpeg" | "video"): void {
   });
 }
 
-/**
- * The host's round start: the cast stops, the pump re-mints the viewport epoch
- * input now correlates against, then the offer arrives.
- */
-async function offer(negotiationId: number): Promise<void> {
-  emitCaptureMode("video");
+async function offer(
+  negotiationId: number,
+  videoMode: "video" | null,
+): Promise<void> {
+  if (videoMode !== null) emitCaptureMode(videoMode);
   act(() => {
     liveStream().emit(
       { kind: "viewportEpoch", hasBinaryPayload: false, epoch: 9 },
@@ -212,6 +288,19 @@ function clickTile(button: HTMLElement): void {
   const init = { pointerId: 1, clientX: 400, clientY: 300, detail: 0 };
   fireEvent.pointerDown(button, { ...init, button: 0, buttons: 1 });
   fireEvent.pointerUp(button, { ...init, button: 0, buttons: 0 });
+}
+
+function openInputChannels(index: number): void {
+  const { handlers } = peers[index];
+  for (const label of ["input-reliable", "input-lossy"] as const) {
+    handlers.onDataChannel({
+      label,
+      isOpen: () => true,
+      send: () => {},
+      close: () => {},
+      onStateChange: null,
+    });
+  }
 }
 
 function pointerFrames(): Array<Record<string, unknown>> {
@@ -354,6 +443,7 @@ describe("BrowserPeekTile video plane", () => {
     cleanup();
     clearScreencastOwner();
     vi.useRealTimers();
+    restoreQueuedVideoFrameCallbacks();
     clearLastBrowserPeekFrame(browserPeekFrameKey(peekNode));
     restoreCanvasPrototype();
     restoreVisibility();
@@ -364,15 +454,13 @@ describe("BrowserPeekTile video plane", () => {
     const stream = liveStream();
     expect(loaderShown()).toBe(true);
 
-    await offer(1);
+    await offer(1, "video");
     expect(sentKinds(stream)).toContain("sdpAnswer");
     expect(planeStates(stream)).toEqual([]);
     expect(loaderShown()).toBe(true);
     expect(screencastImage()).toBeNull();
 
     const video = attachTrack(0);
-    // Mounted to decode, still invisible - over the loader, never over a JPEG
-    // frame the host is no longer producing.
     expect(video.className).toContain("opacity-0");
     expect(planeStates(stream)).toEqual([]);
     expect(loaderShown()).toBe(true);
@@ -396,28 +484,95 @@ describe("BrowserPeekTile video plane", () => {
     expect(screen.getByText("Live")).toBeTruthy();
   });
 
-  it("drops the JPEG frame for the loader when a renegotiation stops the cast, then paints video", async () => {
+  it("uses loadeddata as first decoded-frame evidence when presentation callbacks are paused", async () => {
+    renderTile();
+    const stream = liveStream();
+    await offer(1, "video");
+    const video = attachTrack(0);
+
+    setVisibility("hidden");
+    act(() => {
+      fireEvent.loadedData(video);
+    });
+
+    expect(planeStates(stream)).toEqual([
+      {
+        kind: "videoPlaneState",
+        hasBinaryPayload: false,
+        negotiationId: 1,
+        state: "live",
+        reason: null,
+        detail: null,
+      },
+    ]);
+  });
+
+  it("ignores a queued decoded-frame callback from a superseded stream", async () => {
+    const callbacks = installQueuedVideoFrameCallbacks();
+    renderTile();
+    const stream = liveStream();
+    await offer(1, "video");
+    const oldVideo = attachTrack(0);
+    const oldSource = oldVideo.srcObject;
+    const oldCallback = callbacks.find((queued) => queued.source === oldSource);
+    if (oldCallback === undefined) {
+      throw new Error("expected a queued callback for the old stream");
+    }
+
+    act(() => {
+      oldCallback.callback(40, TEST_VIDEO_FRAME_METADATA);
+    });
+    expect(planeStates(stream)).toHaveLength(1);
+    expect(planeStates(stream).at(-1)).toMatchObject({
+      negotiationId: 1,
+      state: "live",
+    });
+
+    await offer(2, "video");
+    const replacementVideo = attachTrack(1);
+    expect(replacementVideo.srcObject).not.toBe(oldSource);
+    expect(planeStates(stream)).toHaveLength(1);
+
+    act(() => {
+      oldCallback.callback(80, TEST_VIDEO_FRAME_METADATA);
+    });
+
+    expect(planeStates(stream)).toHaveLength(1);
+  });
+
+  it("keeps the JPEG visible without sending video input before a frame decodes", async () => {
     renderTile();
     paintJpeg(7, [1, 2, 3]);
-    expect(screencastImage()).not.toBeNull();
+
+    await offer(1, "video");
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the JPEG cover");
+    expect(image.hidden).toBe(false);
     expect(loaderShown()).toBe(false);
 
-    // The host stopped the cast to attempt video: the frame on screen is the
-    // last of a plane that is no longer producing, so it goes.
-    await offer(1);
-    expect(screencastImage()).toBeNull();
-    expect(loaderShown()).toBe(true);
+    const button = armTile();
+    giveSurfaceABox(button);
+    giveSurfaceABox(image);
+    clickTile(button);
+    expect(pointerFrames()).toEqual([]);
 
     const video = attachTrack(0);
+    giveSurfaceABox(video);
+    markDecodedSize(video, 800, 600);
+    act(() => {
+      fireEvent.loadedMetadata(video);
+    });
     decodeFrame(video);
-    expect(loaderShown()).toBe(false);
-    expect(screencastImage()).toBeNull();
+    expect(image.hidden).toBe(true);
     expect(video.className).not.toContain("opacity-0");
+    clickTile(button);
+    expect(pointerFrames().map((frame) => frame.type)).toEqual(["down", "up"]);
+    expect(pointerFrames()[0]?.viewportEpoch).toBe(9);
   });
 
   it("falls back to the loader, then to JPEG once frames actually arrive", async () => {
     renderTile();
-    await offer(1);
+    await offer(1, "video");
     const video = attachTrack(0);
     decodeFrame(video);
 
@@ -439,7 +594,7 @@ describe("BrowserPeekTile video plane", () => {
   it("reports failed and repaints JPEG on the frame alone", async () => {
     renderTile();
     const stream = liveStream();
-    await offer(1);
+    await offer(1, "video");
     const video = attachTrack(0);
     decodeFrame(video);
 
@@ -471,7 +626,7 @@ describe("BrowserPeekTile video plane", () => {
     stubCanvasPrototype("data:image/jpeg;base64,DORMANT_SNAPSHOT");
     renderTile();
     paintJpeg(7, [1, 2, 3]);
-    await offer(1);
+    await offer(1, "video");
     const video = attachTrack(0);
     markDecodedSize(video, 640, 480);
     decodeFrame(video);
@@ -497,54 +652,51 @@ describe("BrowserPeekTile video plane", () => {
     expect(getLastBrowserPeekFrame(key)?.src).not.toBe(beforeFallback);
   });
 
-  it("keeps a video tile live past the JPEG stale window", async () => {
+  it("keeps a static decoded video frame live indefinitely", async () => {
     // Installed BEFORE the tile mounts: the 8s stale interval is created at
     // mount, and a real one would never fire under `advanceTimersByTime`.
     vi.useFakeTimers();
     renderTile();
-    await offer(1);
+    await offer(1, "video");
     const video = attachTrack(0);
     decodeFrame(video);
 
-    // No JPEG frame can arrive - the host turned the pump off - so the 8s
-    // stale timer would condemn a perfectly healthy tile.
-    for (let elapsed = 0; elapsed < 12_000; elapsed += 1_000) {
-      act(() => {
-        vi.advanceTimersByTime(1_000);
-      });
-      decodeFrame(video);
-    }
+    // A healthy static page may not produce another frame callback after its
+    // first picture. The capture remains live even while those pixels hold.
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
 
     expect(screen.getByText("Live")).toBeTruthy();
     expect(screen.queryByText("Stale")).toBeNull();
+    expect(planeStates(liveStream())).toHaveLength(1);
   });
 
-  it("reports failed and goes stale when the video track freezes", async () => {
+  it("falls back when a connected video track ends after presenting its picture", async () => {
     // Installed BEFORE the tile mounts: the 8s stale interval is created at
     // mount, and a real one would never fire under `advanceTimersByTime`.
     vi.useFakeTimers();
     renderTile();
     const stream = liveStream();
-    await offer(1);
+    await offer(1, "video");
     const video = attachTrack(0);
     decodeFrame(video);
 
     act(() => {
-      vi.advanceTimersByTime(12_000);
+      peers[0]?.handlers.onFailure("track-ended");
     });
 
-    expect(screen.getByText("Stale")).toBeTruthy();
-    // The frozen track is the one failure no deadline covers; without the
-    // report the host's JPEG pump stays off and the tile has no plane at all.
+    // A definitive media failure restores JPEG; mere frame silence does not.
     expect(planeStates(stream).at(-1)).toEqual({
       kind: "videoPlaneState",
       hasBinaryPayload: false,
       negotiationId: 1,
       state: "failed",
-      reason: "frames-stopped",
+      reason: "track-ended",
       detail: null,
     });
     expect(screen.queryByTestId("browser-screencast-video")).toBeNull();
+    expect(screen.queryByText("Stale")).toBeNull();
   });
 
   it("stays on JPEG when the host advertises video but never offers", () => {
@@ -571,7 +723,7 @@ describe("BrowserPeekTile video plane", () => {
     // Geometry without pixels: the frame size is known all the way through, so
     // the ONLY thing withholding a pointer below is the missing paint surface.
     emitStarted();
-    await offer(1);
+    await offer(1, "video");
     const button = armTile();
     giveSurfaceABox(button);
 
@@ -600,7 +752,7 @@ describe("BrowserPeekTile video plane", () => {
   it("stamps a queued finger tap on the video plane with the epoch alone", async () => {
     renderTile();
     emitStarted();
-    await offer(1);
+    await offer(1, "video");
     const button = screen.getByRole("button", {
       name: "Browser screencast controls",
     });
@@ -642,8 +794,8 @@ describe("BrowserPeekTile video plane", () => {
 
   it("ignores a duplicate offer for the round already in flight", async () => {
     renderTile();
-    await offer(2);
-    await offer(2);
+    await offer(2, "video");
+    await offer(2, "video");
 
     expect(peers).toHaveLength(1);
   });
@@ -652,7 +804,7 @@ describe("BrowserPeekTile video plane", () => {
     vi.useFakeTimers();
     renderTile();
     const stream = liveStream();
-    await offer(1);
+    await offer(1, "video");
     const video = attachTrack(0);
     decodeFrame(video);
     expect(planeStates(stream)).toHaveLength(1);
@@ -670,52 +822,307 @@ describe("BrowserPeekTile video plane", () => {
     expect(screen.queryByText("Stale")).toBeNull();
     expect(screen.getByText("Live")).toBeTruthy();
 
-    // Back on screen, still frozen: the clock restarts from the return, so a
-    // round that really is dead is caught one window later - never on the
-    // strength of the hidden stretch alone.
+    // Once observable again, a real track failure is still reported through
+    // the peer's terminal event rather than inferred from a quiet picture.
     setVisibility("visible");
-    act(() => {
-      vi.advanceTimersByTime(4_000);
-    });
     expect(planeStates(stream)).toHaveLength(1);
 
     act(() => {
-      vi.advanceTimersByTime(12_000);
+      peers[0]?.handlers.onFailure("track-ended");
     });
     expect(planeStates(stream).at(-1)).toEqual({
       kind: "videoPlaneState",
       hasBinaryPayload: false,
       negotiationId: 1,
       state: "failed",
-      reason: "frames-stopped",
+      reason: "track-ended",
       detail: null,
     });
   });
 
-  it("still calls a JPEG tile stale while the window is hidden", () => {
+  it("keeps an idle but healthy JPEG capture live without the idle or stale overlay", () => {
     vi.useFakeTimers();
     renderTile();
     paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected JPEG image");
+    markImageComplete(image);
+    fireEvent.load(image);
 
-    // JPEG liveness is stamped when a frame ARRIVES, not when it paints, so
-    // it carries the same meaning to a hidden window: frames that stopped
-    // coming stopped for a reason nobody is looking away from.
-    setVisibility("hidden");
     act(() => {
-      vi.advanceTimersByTime(12_000);
+      vi.advanceTimersByTime(6_000);
+      liveStream().emit({ kind: "stalled", hasBinaryPayload: false }, null);
+      vi.advanceTimersByTime(60_000);
     });
 
-    expect(screen.getByText("Stale")).toBeTruthy();
+    expect(screencastImage()).not.toBeNull();
+    expect(screen.getByText("Live")).toBeTruthy();
+    expect(screen.queryByText("Live idle")).toBeNull();
+    expect(
+      screen.queryByText("Page is live but idle between repaints."),
+    ).toBeNull();
+    expect(screen.queryByText("Stale")).toBeNull();
+  });
+
+  it("paints JPEG when capture returns to JPEG before the peer reports closed", async () => {
+    renderTile();
+    await offer(1, "video");
+    attachTrack(0);
+
+    // A host first-frame deadline can switch capture back to JPEG before a
+    // peer close notification reaches the browser.
+    emitCaptureMode("jpeg");
+    paintJpeg(2, [4, 5, 6]);
+
+    expect(screen.queryByTestId("browser-screencast-video")).toBeNull();
+    expect(screencastImage()).not.toBeNull();
+  });
+
+  it("keeps the JPEG cover through initial and retry negotiation until host video mode", async () => {
+    renderTile();
+    paintJpeg(1, [1, 2, 3]);
+    const initialImage = screencastImage();
+    if (initialImage === null) throw new Error("expected initial JPEG image");
+    markImageComplete(initialImage);
+    fireEvent.load(initialImage);
+    const coverSrc = initialImage.src;
+
+    // The host keeps JPEG capture on while the direct peer negotiates.
+    await offer(1, null);
+    const firstAttemptImage = screencastImage();
+    expect
+      .soft({
+        imageSrc: firstAttemptImage?.src,
+        imageHidden: firstAttemptImage?.hidden,
+        connecting: loaderShown(),
+      })
+      .toEqual({
+        imageSrc: coverSrc,
+        imageHidden: false,
+        connecting: false,
+      });
+
+    const button = armTile();
+    giveSurfaceABox(button);
+    giveSurfaceABox(initialImage);
+    clickTile(button);
+    expect(pointerFrames().map((frame) => frame.castSequence)).toEqual([1, 1]);
+
+    attachTrack(0);
+    act(() => {
+      peers[0]?.handlers.onFailure("connection-failed");
+    });
+    // The host's JPEG-mode signal retires the failed peer before it sends the
+    // TURN offer. The already-painted JPEG remains the viewer's surface.
+    emitCaptureMode("jpeg");
+    const failedAttemptImage = screencastImage();
+    expect
+      .soft({
+        peerClosed: peers[0]?.closed,
+        videoMounted: screen.queryByTestId("browser-screencast-video") !== null,
+        imageSrc: failedAttemptImage?.src,
+        imageHidden: failedAttemptImage?.hidden,
+      })
+      .toEqual({
+        peerClosed: true,
+        videoMounted: false,
+        imageSrc: coverSrc,
+        imageHidden: false,
+      });
+
+    await offer(2, null);
+    const retryImage = screencastImage();
+    expect
+      .soft({
+        peerCount: peers.length,
+        answerCount: liveStream().sentFrames.filter(
+          (frame) => frame.kind === "sdpAnswer",
+        ).length,
+        imageSrc: retryImage?.src,
+        imageHidden: retryImage?.hidden,
+        connecting: loaderShown(),
+      })
+      .toEqual({
+        peerCount: 2,
+        answerCount: 2,
+        imageSrc: coverSrc,
+        imageHidden: false,
+        connecting: false,
+      });
+
+    const retryVideo = attachTrack(1);
+    decodeFrame(retryVideo);
+    expect
+      .soft({
+        liveReported: planeStates(liveStream()).at(-1)?.state,
+        imageHidden: screencastImage()?.hidden,
+        videoVisible: !retryVideo.className.includes("opacity-0"),
+      })
+      .toEqual({
+        liveReported: "live",
+        imageHidden: false,
+        videoVisible: false,
+      });
+
+    // Only after the host confirms it has stopped JPEG does the decoded video
+    // replace the cover. A later JPEG mode retires the peer synchronously and
+    // reveals that same cover before any replacement JPEG frame arrives.
+    emitCaptureMode("video");
+    emitCaptureMode("jpeg");
+    const fallbackImage = screencastImage();
+    expect
+      .soft({
+        peerClosed: peers[1]?.closed,
+        videoMounted: screen.queryByTestId("browser-screencast-video") !== null,
+        imageSrc: fallbackImage?.src,
+        imageHidden: fallbackImage?.hidden,
+      })
+      .toEqual({
+        peerClosed: true,
+        videoMounted: false,
+        imageSrc: coverSrc,
+        imageHidden: false,
+      });
+  });
+
+  it("reattaches a parked video viewer after a network online edge", async () => {
+    vi.useFakeTimers();
+    renderTile();
+    await offer(1, "video");
+    const video = attachTrack(0);
+    decodeFrame(video);
+    const client = hookState.streamClient;
+    if (client === null) throw new Error("expected a stream client");
+    const subscriptionsBeforeWake = client.sessions.length;
+
+    emitCaptureMode("jpeg");
+    paintJpeg(2, [4, 5, 6]);
+    const image = screencastImage();
+    if (image === null)
+      throw new Error("expected JPEG after the video fallback");
+    markImageComplete(image);
+    fireEvent.load(image);
+
+    act(() => {
+      fireEvent(window, new Event("online"));
+      vi.advanceTimersByTime(250);
+    });
+
+    expect(client.sessions.length).toBeGreaterThan(subscriptionsBeforeWake);
+    expect(client.sessions[subscriptionsBeforeWake - 1]?.closed).toBe(true);
+  });
+
+  it("keeps an idle JPEG tile healthy across a hidden interval", () => {
+    vi.useFakeTimers();
+    renderTile();
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected JPEG image");
+    markImageComplete(image);
+    fireEvent.load(image);
+
+    // A resting page does not repaint while the tile is hidden. Its retained
+    // picture stays healthy when it becomes visible again.
+    setVisibility("hidden");
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    setVisibility("visible");
+
+    expect(screen.getByText("Live")).toBeTruthy();
+    expect(screen.queryByText("Stale")).toBeNull();
+  });
+
+  it("retires the old peer on a fresh reopen before JPEG-only frames arrive", async () => {
+    renderTile();
+    const stream = liveStream();
+    await offer(1, "video");
+    attachTrack(0);
+    decodeFrame(screen.getByTestId("browser-screencast-video"));
+    const peer = peers[0];
+
+    act(() => {
+      stream.emitStatus("reconnecting");
+    });
+    expect(peer.closed).toBe(true);
+
+    act(() => {
+      stream.emitStatus("open");
+    });
+    paintJpeg(2, [4, 5, 6]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the reopened JPEG frame");
+    markImageComplete(image);
+    fireEvent.load(image);
+
+    expect(screen.queryByTestId("browser-screencast-video")).toBeNull();
+    expect(screen.getByText("Live")).toBeTruthy();
+
+    // A host restart can reuse the same ID. It owns a fresh peer even if
+    // an event from the retired peer is delivered after the new offer.
+    await offer(1, "video");
+    const replacement = attachTrack(1);
+    act(() => {
+      peer.handlers.onFailure("track-ended");
+    });
+    expect(peers[1].closed).toBe(false);
+    decodeFrame(replacement);
+    expect(screen.getByText("Live")).toBeTruthy();
+  });
+
+  it("preserves the active peer across held and continued status", async () => {
+    renderTile();
+    const stream = liveStream();
+    await offer(1, "video");
+    attachTrack(0);
+    decodeFrame(screen.getByTestId("browser-screencast-video"));
+    const peer = peers[0];
+
+    act(() => {
+      stream.emitContinuityStatus("reconnecting", "held");
+    });
+    expect(peer.closed).toBe(false);
+
+    act(() => {
+      stream.emitContinuityStatus("open", "continued");
+    });
+
+    expect(peer.closed).toBe(false);
+    expect(screen.getByText("Live")).toBeTruthy();
+  });
+
+  it("does not restore JPEG Live after capture switches to video while held", () => {
+    renderTile();
+    const stream = liveStream();
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the initial JPEG frame");
+    markImageComplete(image);
+    fireEvent.load(image);
+    expect(screen.getByText("Live")).toBeTruthy();
+
+    act(() => {
+      stream.emitContinuityStatus("reconnecting", "held");
+      stream.emit(
+        { kind: "captureMode", hasBinaryPayload: false, mode: "video" },
+        null,
+      );
+      stream.emitContinuityStatus("open", "continued");
+    });
+
+    expect(screen.queryByText("Live")).toBeNull();
   });
 
   it("gives a round a full window of observable time after the window returns", async () => {
     vi.useFakeTimers();
     renderTile();
     const stream = liveStream();
-    await offer(1);
+    await offer(1, "video");
     // A round whose channels opened but whose media never flows: only the
-    // first-frame deadline bounds it, and it is fed by frame presentation.
+    // first-frame deadline bounds it once both input channels prove a
+    // connected path, and it is fed by frame presentation.
     attachTrack(0);
+    openInputChannels(0);
 
     setVisibility("hidden");
     act(() => {
@@ -751,18 +1158,17 @@ describe("BrowserPeekTile video plane", () => {
   it("restores JPEG input after a fallback whose frame landed while hidden", async () => {
     vi.useFakeTimers();
     renderTile();
-    await offer(1);
+    await offer(1, "video");
     const video = attachTrack(0);
     decodeFrame(video);
     const button = armTile();
     giveSurfaceABox(button);
 
-    // The round dies and the host turns its JPEG pump back on. By the time the
-    // frame that follows arrives the window is occluded, so it decodes with no
-    // `<img>` load event reaching the tile - and a resting page sends no second
-    // frame to try again with.
+    // A definitive track loss turns the host's JPEG pump back on. The JPEG
+    // frame then arrives while the window is occluded, so no `<img>` load
+    // event reaches the tile and a resting page sends no second frame.
     act(() => {
-      vi.advanceTimersByTime(12_000);
+      peers[0]?.handlers.onFailure("track-ended");
     });
     expect(screen.queryByTestId("browser-screencast-video")).toBeNull();
     setVisibility("hidden");

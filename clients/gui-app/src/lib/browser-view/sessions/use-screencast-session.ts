@@ -32,6 +32,9 @@ import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-rest
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { isMac } from "@/lib/keybindings/platform";
+import { subscribeWakeSignals } from "@/lib/host/stream-wake-reconnect";
+import { onWakeReconnect } from "@/lib/host/wake-reconnect";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   createScreencastController,
   type ScreencastController,
@@ -57,8 +60,6 @@ import {
   type VideoPlaneSession,
   type VideoPlaneView,
 } from "@/lib/browser-view/sessions/video-plane-session";
-import { deriveSpecDeadlineMs } from "@traycer/protocol/host-transport/rtt-deadlines";
-import { VIEWER_CONTROL_PLANE_DEADLINES } from "@/lib/browser-view/sessions/control-plane-deadlines";
 import {
   handoffTokenFor,
   onHandoffTokenRecorded,
@@ -91,7 +92,6 @@ export type ScreencastLifecycle =
   | "connecting"
   | "waiting"
   | "live"
-  | "idle"
   | "stale"
   | "disconnected"
   | "failed"
@@ -108,18 +108,11 @@ export interface ScreencastImage extends ScreencastPresentedFrame {
 
 export interface ScreencastSession {
   readonly refs: ScreencastSessionRefs;
-  /**
-   * The last JPEG frame, or `null` when the JPEG plane is not painting -
-   * either none has arrived yet, or the host stopped the cast to attempt
-   * video. Exactly one of this and {@link video}`.active` is ever the tile's
-   * surface; when neither is, the tile shows its connecting loader.
-   */
+  /** The latest JPEG, kept available for negotiation and fallback. */
   readonly image: ScreencastImage | null;
   /**
-   * The video plane's display state. `media` is non-null from the inbound
-   * track onwards so the `<video>` can mount and decode; `active` says it has
-   * decoded a frame and is the surface to show. The window in between is the
-   * loader's, never a JPEG frame kept alive underneath.
+   * The track mounts as soon as it can decode. It paints after its first
+   * frame and the host's switch to video.
    */
   readonly video: VideoPlaneView;
   /** The video plane's latest 5s stats sample; `null` off the live round. */
@@ -183,6 +176,7 @@ function scopedToClient<T>(
 }
 
 interface ScreencastRenderState {
+  readonly captureMode: BrowserScreencastCaptureMode;
   readonly logicalViewport: ScreencastFrameSize | null;
   readonly client: ScreencastHostClient | null;
   readonly image: ScreencastImage | null;
@@ -294,6 +288,8 @@ export function useScreencastSession(
   options: ScreencastSessionOptions,
 ): ScreencastSession {
   const { client, hostId, sessionId, tabId, visible } = options;
+  const runnerHost = useRunnerHostOrNull();
+  const [networkGeneration, setNetworkGeneration] = useState(0);
   const hostEntry = useHostDirectoryEntry(hostId);
   const registeredHosts = useRegisteredHosts();
   const hostPlatform = registeredHosts.data?.hosts
@@ -338,10 +334,8 @@ export function useScreencastSession(
   const lastViewportRef = useRef<ScreencastViewportInput | null>(null);
   /**
    * The host's smoothed control-plane RTT for this subscription, refreshed by
-   * every `rttProbe`, `null` until the first one lands. One value
-   * feeds all three viewer-side deadlines - the arm buffer inside the
-   * controller, the video plane's first-frame window, and staleness below -
-   * so they can never disagree about how slow this link is.
+   * every `rttProbe`, `null` until the first one lands. The controller's arm
+   * buffer and the video plane's first-frame window use the same estimate.
    */
   const controlPlaneRttRef = useRef<number | null>(null);
   const readControlPlaneRttMs = useCallback(
@@ -375,34 +369,11 @@ export function useScreencastSession(
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const imeInputRef = useRef<HTMLInputElement | null>(null);
   /**
-   * When this document last became visible, or `null` while it is hidden.
-   *
-   * An occluded window stops presenting frames: `requestVideoFrameCallback`
-   * never fires and images do not paint, so every deadline fed by a PAINT is
-   * measuring the compositor, not the stream. Both planes read this - the
-   * video staleness clock below, and the presented-sequence resync - so a
-   * round is never judged over a window nobody could see, and the clock
-   * restarts from the moment the pixels became observable again rather than
-   * from a frame timestamp that predates the whole hidden stretch.
-   */
-  const visibleSinceRef = useRef<number | null>(null);
-  /**
    * The painted JPEG frame, as a latest-value ref: a new one lands ~25x/s
    * while the plane runs, and keying the visibility listener on the state
    * would tear down and re-register it at that rate.
    */
   const presentedImageRef = useRef<ScreencastImage | null>(null);
-  /**
-   * The stats sample and the last time its `framesDecoded` moved - the
-   * DECODE-side half of the video plane's liveness (see
-   * {@link isVideoPlaneStale}). Refs, not state: the staleness timer below is
-   * keyed on the controller and must not be torn down every 5s cadence tick.
-   */
-  const videoStatsRef = useRef<WebrtcVideoStatsSample | null>(null);
-  const decodeProgressRef = useRef<{
-    readonly framesDecoded: number;
-    readonly at: number;
-  } | null>(null);
 
   const [armedState, setArmedState] = useState<ClientScoped<number> | null>(
     null,
@@ -420,6 +391,7 @@ export function useScreencastSession(
   const [videoFrameSize, setVideoFrameSize] =
     useState<ScreencastFrameSize | null>(null);
   const [streamState, setStreamState] = useState<ScreencastRenderState>(() => ({
+    captureMode: "jpeg",
     client,
     image: null,
     lifecycle: "connecting",
@@ -621,6 +593,7 @@ export function useScreencastSession(
     syncInputTransport();
 
     let agentCursorSerial = 0;
+    let attemptedVideo = false;
 
     const onConnectionStatus = (
       status: StreamConnectionStatus,
@@ -630,6 +603,8 @@ export function useScreencastSession(
     ): void => {
       if (stream !== null && !isCurrent()) return;
       if (status !== "open" && continuity !== "held") {
+        videoPlane.resetAttachment();
+        attemptedVideo = false;
         controller.retirePresentedFrame();
         // Plane state cannot outlive the transport that established it: the
         // next subscription starts on JPEG until the host says otherwise.
@@ -675,7 +650,7 @@ export function useScreencastSession(
           },
         }));
       } else {
-        patchStreamState({ heldPresentation: null });
+        patchStreamState({ captureMode: "jpeg", heldPresentation: null });
         handleStreamStatus(status, reason, patchStreamState);
       }
     };
@@ -713,15 +688,21 @@ export function useScreencastSession(
         controller.noteInputAck(frame.armEpoch, frame.lastSeq);
       } else if (frame.kind === "captureMode") {
         controller.setCaptureMode(frame.mode);
-        // The JPEG cast has stopped, so the frame still on screen is the last
-        // one of a plane that is no longer producing: drop it - and with it the
-        // geometry its hit test was measured against - and let the tile show
-        // its connecting loader until a plane actually paints again.
-        // This is the ONLY thing that retires a JPEG frame; a frame
-        // arriving is what puts one up.
         if (frame.mode === "video") {
-          patchStreamState({ image: null, frameSize: null });
+          attemptedVideo = true;
+          patchStreamState((base) => ({
+            captureMode: frame.mode,
+            lifecycle: base.lifecycle === "live" ? "waiting" : base.lifecycle,
+            heldPresentation:
+              base.heldPresentation?.lifecycle === "live"
+                ? { lifecycle: "waiting", details: null }
+                : base.heldPresentation,
+          }));
+        } else {
+          patchStreamState({ captureMode: frame.mode });
         }
+      } else if (frame.kind === "sdpOffer") {
+        attemptedVideo = true;
       } else if (frame.kind === "agentCursor") {
         // Only the video plane can be looking at a superseded viewport: a
         // JPEG tile's cursor is decoration over whatever frame it has painted,
@@ -802,7 +783,24 @@ export function useScreencastSession(
     const opened = stream;
     for (const frame of beforeOpen) opened.sendClientFrame(frame);
 
+    // The mux can survive a network handoff that stopped the video path.
+    // A parked viewer gets a fresh attachment on that edge, even when the
+    // mux continues its existing subscription.
+    const reattachParkedViewer = (): void => {
+      if (attemptedVideo && controller.captureMode() === "jpeg") {
+        attemptedVideo = false;
+        setNetworkGeneration((generation) => generation + 1);
+      }
+    };
+    const stopNetworkWatch =
+      runnerHost === null
+        ? onWakeReconnect(reattachParkedViewer)
+        : subscribeWakeSignals(runnerHost, (reason) => {
+            if (reason !== "wake-resume") reattachParkedViewer();
+          });
+
     return () => {
+      stopNetworkWatch();
       if (streamRef.current === opened) streamRef.current = null;
       controller.retirePresentedFrame();
       controller.noteViewportEpoch(null);
@@ -824,9 +822,11 @@ export function useScreencastSession(
     scope,
     handoffTokenGeneration,
     hostId,
+    networkGeneration,
     patchStreamState,
     profile,
     readControlPlaneRttMs,
+    runnerHost,
     sessionId,
     tabId,
     visible,
@@ -867,7 +867,6 @@ export function useScreencastSession(
     captureDormantSnapshotRef.current = options.captureDormantSnapshot;
     requestNewTabRef.current = options.onRequestNewTab;
     requestCloseTabRef.current = options.onRequestCloseTab;
-    videoStatsRef.current = videoStats;
   });
 
   /**
@@ -880,7 +879,9 @@ export function useScreencastSession(
   useEffect(() => {
     const element = videoRef.current;
     const media = videoView.media;
-    if (element === null || media === null) return;
+    const plane = videoPlaneRef.current;
+    if (element === null || media === null || plane === null) return;
+    let attached = true;
     element.srcObject = media;
     const noteSize = (): void => {
       setVideoFrameSize(
@@ -889,8 +890,10 @@ export function useScreencastSession(
           : null,
       );
     };
+    // loadeddata supplies the first decoded frame even when the document is
+    // hidden and presentation callbacks are paused.
     const noteFrame = (): void => {
-      videoPlaneRef.current?.noteVideoFrame(null);
+      if (attached) plane.noteVideoFrame(media, null);
     };
     let frameHandle: number | null = null;
     // The metadata argument is the whole glass-to-glass measurement:
@@ -898,7 +901,8 @@ export function useScreencastSession(
     // client-side view of capture-to-paint there is, and discarding them was
     // what left `glassToGlassMs` null on every sample.
     const onDecodedFrame: VideoFrameRequestCallback = (_now, metadata) => {
-      videoPlaneRef.current?.noteVideoFrame(metadata);
+      if (!attached) return;
+      plane.noteVideoFrame(media, metadata);
       frameHandle = element.requestVideoFrameCallback(onDecodedFrame);
     };
     if (typeof element.requestVideoFrameCallback === "function") {
@@ -909,11 +913,13 @@ export function useScreencastSession(
       element.addEventListener("playing", noteFrame);
       element.addEventListener("timeupdate", noteFrame);
     }
+    element.addEventListener("loadeddata", noteFrame);
     element.addEventListener("loadedmetadata", noteSize);
     element.addEventListener("resize", noteSize);
     noteSize();
     startPlayback(element);
     return () => {
+      attached = false;
       // Snapshot before anything else touches the element: `srcObject`
       // clearing below (and, on a real unmount, DOM removal right after
       // this cleanup returns) is the deadline - the element still has its
@@ -922,78 +928,12 @@ export function useScreencastSession(
       if (frameHandle !== null) element.cancelVideoFrameCallback(frameHandle);
       element.removeEventListener("playing", noteFrame);
       element.removeEventListener("timeupdate", noteFrame);
+      element.removeEventListener("loadeddata", noteFrame);
       element.removeEventListener("loadedmetadata", noteSize);
       element.removeEventListener("resize", noteSize);
       element.srcObject = null;
     };
   }, [videoView.media]);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      // While the video plane paints, its decoded frames ARE the liveness
-      // signal - the JPEG pump is off, so `lastFrameAt` would freeze at the
-      // last JPEG frame and flip a healthy tile to "stale".
-      const videoFrameAt = videoPlaneRef.current?.lastVideoFrameAt() ?? null;
-      const lastFrameAt = videoFrameAt ?? controller.lastFrameAt();
-      if (lastFrameAt === null) return;
-      const staleAfterMs = deriveSpecDeadlineMs(
-        VIEWER_CONTROL_PLANE_DEADLINES.staleWithoutFrame,
-        controlPlaneRttRef.current,
-      );
-      if (videoFrameAt === null) {
-        // JPEG liveness is stamped on ARRIVAL, not on paint, so it means the
-        // same whether or not anyone is looking: no visibility gate belongs
-        // on this branch.
-        if (Date.now() - lastFrameAt < staleAfterMs) return;
-      } else {
-        // A hidden window presents nothing, so `requestVideoFrameCallback`
-        // stops firing on a perfectly healthy track (packets still arriving,
-        // decoder still decoding). Judging that silence tears a live round
-        // down and leaves the viewer on a plane it has to renegotiate; the
-        // clock resumes from the moment the pixels became observable again,
-        // so a stream that really did die is still caught one window after
-        // the return.
-        const visibleSince = visibleSinceRef.current;
-        if (visibleSince === null) return;
-        const stats = videoStatsRef.current;
-        const progress = decodeProgressRef.current;
-        if (
-          stats !== null &&
-          (progress === null || stats.framesDecoded !== progress.framesDecoded)
-        ) {
-          decodeProgressRef.current = {
-            framesDecoded: stats.framesDecoded,
-            at: Date.now(),
-          };
-        }
-        if (
-          !isVideoPlaneStale({
-            videoFrameAt,
-            decodeAdvancedAt: decodeProgressRef.current?.at ?? null,
-            visibleSince,
-            now: Date.now(),
-            staleAfterMs,
-          })
-        ) {
-          return;
-        }
-        // A track that connected, painted, then froze is the one failure no
-        // deadline covers (the first-frame one is disarmed by then) and the
-        // registry cannot see. Reporting it is what turns the host's JPEG
-        // pump back on instead of leaving a frozen tile with no plane at all.
-        videoPlaneRef.current?.fail("frames-stopped");
-      }
-      patchStreamState((base) => ({
-        lifecycle:
-          base.lifecycle === "live" || base.lifecycle === "waiting"
-            ? "stale"
-            : base.lifecycle,
-      }));
-    }, 1_000);
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [controller, patchStreamState]);
 
   useEffect(() => {
     controller.setVisible(visible);
@@ -1066,49 +1006,40 @@ export function useScreencastSession(
 
   const notePresented = useCallback(
     (image: ScreencastImage) => {
-      if (!controller.notePresentedFrame(image)) return;
-      patchStreamState({ lifecycle: "live", details: null });
+      if (
+        controller.captureMode() !== "jpeg" ||
+        !controller.notePresentedFrame(image)
+      ) {
+        return;
+      }
+      patchStreamState((base) => {
+        if (base.heldPresentation !== null) {
+          return { heldPresentation: { lifecycle: "live", details: null } };
+        }
+        if (base.lifecycle === "waiting" || base.lifecycle === "live") {
+          return { lifecycle: "live", details: null };
+        }
+        return {};
+      });
     },
     [controller, patchStreamState],
   );
 
-  /**
-   * The visibility seam both planes depend on.
-   *
-   * Going hidden stops the staleness clock above (an unobservable round must
-   * not be torn down). Coming back re-stamps it AND republishes the JPEG
-   * plane's presented sequence, because `<img onLoad>` is the only thing that
-   * ever publishes one and a load that completed while the window was
-   * occluded may never have fired a paint the tile could observe. Without
-   * this the tile returns with `presentedSequence === null`, which is not a
-   * degraded correlation but NO correlation: `buildScreencastPointerFrame`
-   * drops every click and scroll silently, and nothing re-arms it, because a
-   * resting page produces no further frame to load. That is exactly the
-   * post-fallback dead tile - the host still holds the arm, the client simply
-   * never sends. The element has already decoded by the time we read it, so
-   * `complete` is the signal the load event failed to deliver.
-   */
+  // Republish the JPEG presentation after a hidden window returns. Its image
+  // may have decoded while occluded without an observable load event, leaving
+  // the controller without a sequence to map input against on a still page.
   useEffect(() => {
-    // Stamped once per hidden->visible edge and left alone while visible: a
-    // re-stamp on every commit would keep pushing the staleness clock forward
-    // and a frozen tile would never be judged at all.
-    const stamp = (): boolean => {
-      if (document.visibilityState !== "visible") {
-        visibleSinceRef.current = null;
-        return false;
-      }
-      const returned = visibleSinceRef.current === null;
-      visibleSinceRef.current ??= Date.now();
-      return returned;
-    };
+    let wasVisible = document.visibilityState === "visible";
     const onVisibilityChange = (): void => {
-      if (!stamp()) return;
+      const isVisible = document.visibilityState === "visible";
+      const returned = isVisible && !wasVisible;
+      wasVisible = isVisible;
+      if (!returned) return;
       const presented = presentedImageRef.current;
       const element = imageRef.current;
       if (presented === null || element === null || !element.complete) return;
       notePresented(presented);
     };
-    stamp();
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -1130,36 +1061,6 @@ export function useScreencastSession(
     overlayHandlers: controller.overlayHandlers,
     imeHandlers: controller.imeHandlers,
   };
-}
-
-/**
- * Whether a video round that has painted before has genuinely stopped, judged
- * from the last decode-side evidence rather than from presentation alone.
- *
- * `requestVideoFrameCallback` reports COMPOSITING, and compositing is exactly
- * what is fragile across a hidden->visible edge: a window occluded for minutes
- * returns with the track still decoding and rVFC yet to resume, and calling
- * that dead tore down a healthy round. `framesDecoded` (the 5s stats sample)
- * moves whether or not anything is painted, so it is the honest liveness
- * signal here; presentation is still counted, since it is the fresher of the
- * two while the window is visible.
- *
- * The visibility gate is unchanged: nothing is judged over a window nobody
- * could see, so the clock runs from `visibleSince` at the earliest.
- */
-export function isVideoPlaneStale(input: {
-  readonly videoFrameAt: number;
-  readonly decodeAdvancedAt: number | null;
-  readonly visibleSince: number;
-  readonly now: number;
-  readonly staleAfterMs: number;
-}): boolean {
-  const evidenceAt = Math.max(
-    input.videoFrameAt,
-    input.decodeAdvancedAt ?? 0,
-    input.visibleSince,
-  );
-  return input.now - evidenceAt >= input.staleAfterMs;
 }
 
 /**
@@ -1188,15 +1089,19 @@ function deriveScreencastPlaneView(input: {
   | "navigationsEnded"
 > {
   const { streamState, subscribed } = input;
-  const video = subscribed ? input.videoViewState : NO_VIDEO_VIEW;
   const current = streamState.client === input.client;
-  // A video tile paints no JPEG frame, so `notePresented` never runs and the
-  // liveness the chrome reads has to come from the decoded video frames
-  // instead. Degraded lifecycles still win - `stale` in particular is how a
-  // frozen video track surfaces.
+  const video = subscribed
+    ? {
+        ...input.videoViewState,
+        active:
+          current &&
+          streamState.captureMode === "video" &&
+          input.videoViewState.active,
+      }
+    : NO_VIDEO_VIEW;
+  // The first decoded frame makes video live. After that, peer and stream
+  // state own liveness because a static page can stop producing frames.
   const lifecycle = current ? streamState.lifecycle : "connecting";
-  const upgradable =
-    lifecycle === "waiting" || lifecycle === "idle" || lifecycle === "live";
   // The video plane's own geometry wins only while it is painting, so a
   // fallback to JPEG reverts the hit-test box with no restore step.
   const jpegFrameSize = current ? streamState.frameSize : null;
@@ -1207,7 +1112,7 @@ function deriveScreencastPlaneView(input: {
     image: current ? streamState.image : null,
     video,
     videoStats: subscribed ? input.videoStats : null,
-    lifecycle: video.active && upgradable ? "live" : lifecycle,
+    lifecycle: video.active && lifecycle === "waiting" ? "live" : lifecycle,
     details: current
       ? streamState.details
       : clientlessDetails(input.client === null),
@@ -1237,6 +1142,7 @@ function resetScreencastStateForClient(
 ): ScreencastRenderState {
   if (current.client === client) return current;
   return {
+    captureMode: "jpeg",
     client,
     image: null,
     lifecycle: "connecting",
@@ -1300,13 +1206,6 @@ function handleScreencastFrame(
         sequence: frame.sequence,
         run,
       },
-    });
-    return;
-  }
-  if (frame.kind === "stalled") {
-    patch({
-      lifecycle: "idle",
-      details: "Page is live but idle between repaints.",
     });
     return;
   }
