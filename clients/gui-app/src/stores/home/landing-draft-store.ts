@@ -1313,19 +1313,14 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       // document one node shorter than the one those positions were measured
       // in.
       partialize: (state) => ({
-        drafts: state.drafts.map(
-          (draft) => ({
-            ...draft,
-            settings:
-              draft.settings === null
-                ? null
-                : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
-            ...stripBase64ImageNodesWithSelection(
-              draft.content,
-              draft.selection,
-            ),
-          }),
-        ),
+        drafts: state.drafts.map((draft) => ({
+          ...draft,
+          settings:
+            draft.settings === null
+              ? null
+              : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
+          ...stripBase64ImageNodesWithSelection(draft.content, draft.selection),
+        })),
         activeDraftId: state.activeDraftId,
         resumeDraftId: state.resumeDraftId,
       }),
@@ -2290,8 +2285,9 @@ export function followSandboxSetupStage(
   userId: string | null,
 ): void {
   const { drafts } = useLandingDraftStore.getState();
-  const record = drafts.find((draft) => draft.id === draftId)
-    ?.sandboxSetupStage;
+  const record = drafts.find(
+    (draft) => draft.id === draftId,
+  )?.sandboxSetupStage;
   if (record === undefined) return;
   const next =
     target === null

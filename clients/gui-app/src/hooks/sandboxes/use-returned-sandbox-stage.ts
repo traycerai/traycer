@@ -106,8 +106,9 @@ function landingSetupTarget(
   userId: string | null,
 ): StagedSandboxTarget | null {
   if (draftId === null) return null;
-  const record = drafts.find((draft) => draft.id === draftId)
-    ?.sandboxSetupStage;
+  const record = drafts.find(
+    (draft) => draft.id === draftId,
+  )?.sandboxSetupStage;
   return record === undefined ? null : sandboxSetupStageTarget(record, userId);
 }
 
