@@ -8470,19 +8470,22 @@ describe("BrowserViewManager orphan release", () => {
     ).resolves.toBe(moved.registrationId);
   });
 
-  it("births a fresh guest for an ensure that follows a key-scoped release", async () => {
+  it("starts the close before returning, so an ensure behind it births a fresh guest", async () => {
     const { harness, capability, key } = await ensureOn("connection-1");
-    const released = harness.manager.releaseOrphanTab("window-1", {
+    const release = {
       ...key,
       registrationId: null,
       connectionId: "connection-2",
-    });
+    };
+    const released = harness.manager.releaseOrphanTab("window-1", release);
+    const repeated = harness.manager.releaseOrphanTab("window-1", release);
     const fresh = await harness.manager.ensureTab(
       "window-1",
       ensureInput("connection-2"),
     );
 
     await expect(released).resolves.toBe(capability.registrationId);
+    await expect(repeated).resolves.toBeNull();
     expect(fresh.registrationId).not.toBe(capability.registrationId);
   });
 

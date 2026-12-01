@@ -807,6 +807,7 @@ describe("createElectronTabs", () => {
         }),
       acceptTab: () => Promise.resolve(),
       releaseTab: () => Promise.resolve(true),
+      releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: () => Promise.reject(new Error("not used")),
       applyElectronTabViewport: () =>
         Promise.resolve({ width: 1, height: 1, dpr: 1 }),
@@ -916,6 +917,7 @@ describe("createElectronTabs", () => {
         released.push(input);
         return Promise.resolve(true);
       },
+      releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: () => Promise.reject(new Error("not used")),
       applyElectronTabViewport: () =>
         Promise.resolve({ width: 1, height: 1, dpr: 1 }),
@@ -957,6 +959,7 @@ describe("createElectronTabs", () => {
         released.push(input);
         return Promise.resolve(true);
       },
+      releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: () => Promise.reject(new Error("not used")),
       applyElectronTabViewport: () =>
         Promise.resolve({ width: 1, height: 1, dpr: 1 }),
@@ -1006,6 +1009,7 @@ describe("createElectronTabs", () => {
       ensureTab: () => ready.promise,
       acceptTab: () => Promise.resolve(),
       releaseTab: () => Promise.resolve(true),
+      releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: () => Promise.reject(new Error("not used")),
       applyElectronTabViewport: () =>
         Promise.resolve({ width: 1, height: 1, dpr: 1 }),
@@ -1069,6 +1073,7 @@ describe("createElectronTabs", () => {
         }),
       acceptTab: () => Promise.resolve(),
       releaseTab: () => Promise.resolve(true),
+      releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: (input) => {
         dispatched.push({
           registrationId: input.registrationId,
@@ -1418,6 +1423,7 @@ describe("createElectronTabs", () => {
         }),
       acceptTab: () => Promise.resolve(),
       releaseTab: () => Promise.resolve(true),
+      releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: () => dispatch.promise,
       applyElectronTabViewport: () =>
         Promise.resolve({ width: 1, height: 1, dpr: 1 }),

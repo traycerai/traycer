@@ -1486,9 +1486,10 @@ const browserSessionsServerFrameV23Arms = [
       .object({
         // Close this window's guest for the tab, whichever registration it
         // has, unless the guest was born or restored on this connection. Sent
-        // only to a route that sent `nativeGuestReleaseRouteCapability`, for a
-        // tab whose page lives headless and of which the host holds no
-        // registration, and always ahead of any create for the same tab.
+        // only to a route that sent `nativeGuestReleaseRouteCapability`, once
+        // the tab's page no longer lives in this window's guest (headless, or
+        // the tab closed). Always sent ahead of any create for the tab on
+        // this stream.
         kind: z.literal("releaseStaleElectronGuest"),
         ...textFrameFields,
         sessionId: z.string(),
