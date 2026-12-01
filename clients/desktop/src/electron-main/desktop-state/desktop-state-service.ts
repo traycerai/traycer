@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type {
   DesktopStateChange,
   DesktopStateClearRequest,
@@ -30,9 +30,6 @@ export const DESKTOP_STATE_DIRECTORY_NAME = "desktop-state";
 
 const IMPORT_FILE_NAME = "import.json";
 const IMPORT_STEM = "import";
-/** Written before a clear accepts, so a restart can finish the sweep. */
-const CLEAR_SWEEP_FILE_NAME = "clear-sweep.json";
-const CLEAR_SWEEP_STEM = "clear-sweep";
 const FORMAT_VERSION = 1;
 const BATCH_MS = 100;
 /** The last delay repeats. */
@@ -91,7 +88,6 @@ export interface DesktopStateAccountLoad {
   readonly stillAdmitted: () => boolean;
 }
 
-/** An account's records, shaped like the device snapshot. */
 /** An accepted clear, once all of it is on disk. */
 export interface DesktopStateClearDone {
   readonly requestId: string;
@@ -209,7 +205,17 @@ interface WriteStreak {
   failing: boolean;
 }
 
+type RecordEdit = (
+  value: DesktopStateRecordValue | null,
+) => DesktopStateRecordValue | null;
+
+interface HeldEdit {
+  readonly edit: RecordEdit;
+  readonly requestId: string;
+}
+
 interface RecordUnit extends WriteStreak {
+  readonly heldEdits: HeldEdit[];
   batch: DesktopStateTimer | null;
   readonly stem: string;
   readonly route: DesktopStateRoute;
@@ -222,16 +228,12 @@ interface RecordUnit extends WriteStreak {
   /** What is known to be on disk; `value: null` means no file. */
   durable: Revisioned;
   /**
-   * `current` is owed to disk: a write of its value, or for `value: null`
-   * an unlink of the file once the key is retired on disk.
+   * The latest edit is owed to disk.
    */
   dirty: boolean;
   /** Never written this launch: a newer build's file, a read error, or an undiscoverable bucket. */
   blocked: boolean;
-  /**
-   * A retirement deleted this blocked record's account: its file is still
-   * unlinked, retried like any delete, though the record stays unwritable.
-   */
+  /** An accepted scoped cutoff still has a file to unlink. */
   unlinkOwed: boolean;
   /**
    * Named while the folder could not be listed, and not yet read by name by
@@ -266,39 +268,50 @@ interface RecordUnit extends WriteStreak {
   emailSource: string | null;
 }
 
+interface Cutoffs {
+  /** Shared sequence for a clear, sign-out, and per-record remove. */
+  readonly clearGeneration: number;
+  readonly clearCutoff: number;
+  readonly recordCutoffs: ReadonlyMap<string, number>;
+  /** Names captured by clear so even set-aside and unopened files are swept. */
+  readonly clearFiles: readonly string[];
+}
+
+interface LedgerRead {
+  readonly keys: readonly string[];
+  readonly cutoffs: Cutoffs;
+}
+
 interface ImportLedger extends WriteStreak {
   readonly retired: Set<string>;
   readonly retiredOnDisk: Set<string>;
-  /**
-   * Keys retired while a transient fault blocked the file: owed, and written
-   * with the file's own keys once it can be read again.
-   */
-  readonly pending: Set<string>;
-  /** Unreadable or unwritable: nothing is imported while it lasts. */
+  cutoffs: Cutoffs;
   blocked: boolean;
-  /**
-   * Why it is blocked. `newer`: a newer build's file, never written by this
-   * build, which therefore never imports, so a delete unlinks freely.
-   * `error`: a fault that may pass, so a delete's unlink waits for its
-   * retirement to be written over the file once it can be read.
-   */
-  blockedBy: LedgerBlock | null;
+  /** The last rename landed. These retirements wait for the directory sync. */
+  syncOwed: readonly string[] | null;
 }
 
-type LedgerBlock = "newer" | "error";
-
-/** An accepted clear's sweep: the keys it retires and the files it deletes, fixed at acceptance. */
 interface ClearWork extends WriteStreak {
-  owed: boolean;
-  keys: readonly string[];
   files: readonly string[];
 }
 
-/** `import.json` read: its keys, a file to set aside, or none this launch. */
-type LedgerRead =
-  | { readonly kind: "retired"; readonly keys: readonly string[] }
-  | { readonly kind: "bad" }
-  | { readonly kind: "blocked"; readonly by: LedgerBlock };
+interface ScopedDelete {
+  readonly units: readonly RecordUnit[];
+  readonly requestId: string;
+  readonly accepted: (() => void) | null;
+}
+
+interface HeldEmailDecline {
+  readonly unit: RecordUnit;
+  readonly retireKey: string;
+}
+
+const EMPTY_CUTOFFS: Cutoffs = {
+  clearGeneration: 0,
+  clearCutoff: 0,
+  recordCutoffs: new Map(),
+  clearFiles: [],
+};
 
 type ReadResult =
   | { readonly kind: "missing" }
@@ -314,6 +327,7 @@ type ReadResult =
        * file from before that clear.
        */
       readonly generation: number;
+      readonly fields: DesktopStateRecordValue;
     }
   | { readonly kind: "unreadable"; readonly reason: string }
   | { readonly kind: "newer"; readonly formatVersion: number }
@@ -338,16 +352,14 @@ export class DesktopStateService {
   private readonly ledger: ImportLedger = {
     retired: new Set(),
     retiredOnDisk: new Set(),
-    pending: new Set(),
+    cutoffs: EMPTY_CUTOFFS,
     blocked: false,
-    blockedBy: null,
+    syncOwed: null,
     retry: null,
     retryAttempt: 0,
     failing: false,
   };
   private readonly clearWork: ClearWork = {
-    owed: false,
-    keys: [],
     files: [],
     retry: null,
     retryAttempt: 0,
@@ -368,12 +380,14 @@ export class DesktopStateService {
   private loaded: Promise<void> | null = null;
   private loadDone = false;
   private tmpCounter = 0;
-  /**
-   * Bumped when a clear's sweep marker commits, and restored from that
-   * marker on the next launch. Envelopes written after that carry it, so a
-   * resumed sweep can tell a later edit from a file the clear still owes.
-   */
-  private writeGeneration = 0;
+  private readonly scopedDeletes: ScopedDelete[] = [];
+  private readonly heldEmailDeclines: HeldEmailDecline[] = [];
+  private heldDeviceScan: {
+    readonly values: Readonly<Record<string, string>>;
+    readonly requestId: string;
+  } | null = null;
+  private startupNames: readonly string[] = [];
+  private openedWhileLedgerBlocked = false;
   /**
    * Whether `desktop-state` already existed at the first look. A directory
    * this process creates is durable only after its parent is synced, so the
@@ -387,7 +401,7 @@ export class DesktopStateService {
 
   constructor(options: DesktopStateServiceOptions) {
     this.options = options;
-    const stems = new Set<string>([IMPORT_STEM, CLEAR_SWEEP_STEM]);
+    const stems = new Set<string>([IMPORT_STEM]);
     for (const route of options.routes) {
       if (!FILE_STEM_PATTERN.test(route.file) || stems.has(route.file)) {
         throw new Error(
@@ -463,6 +477,7 @@ export class DesktopStateService {
 
   /** The snapshot an open answers with, freezing the import if it leaves a key in Local Storage. */
   private openAnswer(requestId: string): DesktopStateSnapshot {
+    if (this.ledger.blocked) this.openedWhileLedgerBlocked = true;
     const snapshot = this.snapshot(requestId);
     if (snapshot.localStorageKeys.length > 0 || this.servesUnscannedFile()) {
       this.importFrozen = true;
@@ -567,7 +582,7 @@ export class DesktopStateService {
       admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       requireRouteRecord(unit.route, request.value);
-      this.applyOrdinary(unit, request.value, request.requestId);
+      this.editRecord(unit, () => request.value, request.requestId);
       return { requestId: request.requestId, record: unit.current };
     });
   }
@@ -586,10 +601,9 @@ export class DesktopStateService {
       admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       requireMembers(unit, "surface-host-selection");
-      const next = updateStateMap(
-        unit.current.value,
-        request.version,
-        "selections",
+      this.editRecord(
+        unit,
+        (value) => updateStateMap(value, request.version, "selections",
         (map) => {
           for (const change of request.changes) {
             if (change.hostId === null) {
@@ -599,8 +613,9 @@ export class DesktopStateService {
             }
           }
         },
+        ),
+        request.requestId,
       );
-      if (next !== null) this.applyOrdinary(unit, next, request.requestId);
       return { requestId: request.requestId, record: unit.current };
     });
   }
@@ -619,15 +634,15 @@ export class DesktopStateService {
       admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       requireMembers(unit, "local-snapshot-clears");
-      const next = updateStateMap(
-        unit.current.value,
-        request.version,
-        "clearedAtByScope",
+      this.editRecord(
+        unit,
+        (value) => updateStateMap(value, request.version, "clearedAtByScope",
         (map) => {
           map[request.scopeKey] = request.clearedAt;
         },
+        ),
+        request.requestId,
       );
-      if (next !== null) this.applyOrdinary(unit, next, request.requestId);
       return { requestId: request.requestId, record: unit.current };
     });
   }
@@ -649,10 +664,9 @@ export class DesktopStateService {
       if (members?.kind !== "seen") {
         throw new Error(`${unit.route.key} does not take seen marks`);
       }
-      const next = updateStateMap(
-        unit.current.value,
-        request.version,
-        "seen",
+      this.editRecord(
+        unit,
+        (value) => updateStateMap(value, request.version, "seen",
         (map) => {
           if (Object.hasOwn(map, request.markKey)) return;
           const marks: Array<[string, number]> = [
@@ -675,19 +689,14 @@ export class DesktopStateService {
           for (const key of Object.keys(map)) delete map[key];
           for (const [key, at] of kept) map[key] = at;
         },
+        ),
+        request.requestId,
       );
-      if (next !== null) this.applyOrdinary(unit, next, request.requestId);
       return { requestId: request.requestId, record: unit.current };
     });
   }
 
-  /**
-   * Commit `value` only if the record is still at `baseRevision`, and answer
-   * `saved: true` only once exactly these bytes are on disk. Nothing is
-   * served or broadcast before that, and the save is never retried. When it
-   * fails, memory is unchanged; if its bytes may be on disk, the record is
-   * owed again, so the next write puts back what windows are served.
-   */
+  /** Save at the caller's revision and answer with the record live at the path. */
   saveConfirmed(
     request: DesktopStateSaveConfirmedRequest,
   ): Promise<DesktopStateSaveConfirmedResult> {
@@ -702,36 +711,77 @@ export class DesktopStateService {
       admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       requireRouteRecord(unit.route, request.value);
-      if (unit.blocked || unit.current.revision !== request.baseRevision) {
+      if (
+        this.ledger.blocked ||
+        this.hasPendingDelete(unit) ||
+        unit.blocked ||
+        unit.current.revision !== request.baseRevision
+      ) {
         return {
           requestId: request.requestId,
           saved: false,
           record: unit.current,
         };
+      }
+      const path = this.pathOf(unit.stem);
+      const previous = await this.readExistingText(path);
+      if (previous.kind === "error") {
+        this.noteOutcome(unit, unit.route.key, { kind: "failed", error: previous.error }, "nothing");
+        return { requestId: request.requestId, saved: false, record: unit.current };
       }
       const marked = this.marks(unit);
       const text = envelopeText(
         request.value,
         marked,
         unit.emailSource,
-        this.writeGeneration,
+        this.ledger.cutoffs.clearGeneration,
       );
-      const outcome = await this.writeRefusedSave(unit.stem, text);
-      this.noteOutcome(unit, unit.route.key, outcome, "nothing");
-      if (outcome.kind !== "committed") {
-        if (outcome.kind === "uncertain") {
-          unit.dirty = true;
-          this.ensureWrite(unit);
+      const outcome = await this.writeStemFile(unit.stem, text);
+      if (outcome.kind === "failed") {
+        this.noteOutcome(unit, unit.route.key, outcome, "nothing");
+        return { requestId: request.requestId, saved: false, record: unit.current };
+      }
+      if (outcome.kind === "uncertain") {
+        const rollback =
+          previous.text === null
+            ? await this.unlinkStemFile(path)
+            : await this.writeStemFile(unit.stem, previous.text);
+        const live = await this.readExistingText(path);
+        // If the read also faults, the atomic operation's phase identifies the live bytes.
+        let liveText = live.kind === "text" ? live.text : previous.text;
+        if (live.kind === "error" && rollback.kind === "failed") liveText = text;
+        if (liveText !== text) {
+          const old = liveText === null ? null : parseEnvelope(liveText);
+          const value =
+            old?.kind === "ok" && old.generation >= this.cutoffFor(unit)
+              ? asRouteRecord(unit.route, old.body)
+              : null;
+          if (unit.dirty && unit.current.value !== null) {
+            const held = unit.current.value;
+            unit.heldEdits.push({ edit: () => held, requestId: request.requestId });
+          }
+          const changed = unit.current.value !== unit.durable.value || liveText !== previous.text;
+          if (changed) unit.current = { value, revision: this.nextRevision() };
+          unit.durable = unit.current;
+          unit.dirty = false;
+          if (unit.heldEdits.length > 0) {
+            this.scheduleRetry(unit, () => this.writeRecord(unit));
+          }
+          this.noteOutcome(unit, unit.route.key, outcome, "nothing");
+          if (changed) this.emitRecord(request.requestId, unit);
+          return { requestId: request.requestId, saved: false, record: unit.current };
         }
-        return {
-          requestId: request.requestId,
-          saved: false,
-          record: unit.current,
-        };
+        this.options.logger.warn("[desktop-state] confirmed change remains after rollback failed", {
+          store: unit.route.key,
+          error: outcome.error,
+        });
       }
       unit.current = { value: request.value, revision: this.nextRevision() };
       unit.durable = unit.current;
       unit.dirty = false;
+      unit.unlinkOwed = false;
+      unit.heldEdits.length = 0;
+      cancelTimers(unit);
       await this.retireAfterCommit(unit, marked);
       this.emitRecord(request.requestId, unit);
       return {
@@ -743,10 +793,8 @@ export class DesktopStateService {
   }
 
   /**
-   * Accept a delete: serve and broadcast the defaults, retire the key, and
-   * owe the unlink. Answers once the retirement and the unlink are on disk,
-   * folder synced, and rejects if they are not yet; the delete stays owed
-   * and is retried. A blocked file is never unlinked.
+   * Stage the cutoff and serve defaults once its ledger rename lands. The
+   * caller waits for sync and unlink, which are retried if still owed.
    */
   removeItem(
     request: DesktopStateRemoveItemRequest,
@@ -761,13 +809,20 @@ export class DesktopStateService {
     return this.turn(async () => {
       admit(request.id, "remove");
       const unit = this.loadedRecord(request.id);
-      this.acceptDelete(unit, this.nextRevision());
-      this.emitRecord(request.requestId, unit);
-      await this.writeRecord(unit);
-      // A blocked record is not written, so its retirement is saved here.
-      if (unit.blocked) await this.flushLedger();
-      this.requireRetired([unit.retireKey]);
-      if (unit.dirty) {
+      const deletion: ScopedDelete = {
+        units: [unit],
+        requestId: request.requestId,
+        accepted: null,
+      };
+      this.queueDelete(deletion);
+      await this.flushLedger();
+      if (this.ledger.blocked) {
+        throw new Error("desktop state cannot save retired keys this launch");
+      }
+      if (this.scopedDeletes.includes(deletion) || this.ledger.syncOwed !== null) {
+        throw new Error("desktop state could not save the retired keys");
+      }
+      if (unit.unlinkOwed) {
         throw new Error(`desktop state could not delete ${unit.route.key} yet`);
       }
       return {
@@ -784,95 +839,131 @@ export class DesktopStateService {
    * the folder lists now, set-aside and blocked ones included. Answers once
    * all of it is on disk and rejects if it is not yet; the clear stays owed.
    *
-   * Refused before anything changes when the retirement cannot be saved (the
-   * ledger is still unreadable) or the folder cannot be listed: the files and
-   * Local Storage both stay.
+   * The ledger rename accepts the clear. Directory sync and checked unlinks
+   * can be retried after the caller has received an error.
    */
   clear(request: DesktopStateClearRequest): Promise<DesktopStateClearDone> {
     return this.turn(async () => {
       this.requireLoaded();
-      // Read again, but published only once the clear is accepted: a refused
-      // clear leaves the ledger blocked, so no window's ownership moves.
-      let recovered: LedgerRead | null = null;
-      if (this.ledger.blocked) {
-        const read = await this.readLedger();
-        if (!(await this.ledgerUsable(read))) {
-          throw new Error(
-            "desktop state cannot save retired keys; not cleared",
-          );
-        }
-        recovered = read;
-      }
       const files = await this.listClearedFiles();
-      const keys: string[] = [];
-      for (const route of this.options.routes) {
-        keys.push(
-          route.scope === "device" ? route.key : everyAccountRetireKey(route),
-        );
+      const recovered = this.ledger.blocked ? await this.readLedger() : null;
+      if (this.ledger.blocked && recovered === null) {
+        throw new Error("desktop state cannot save retired keys; not cleared");
       }
-      for (const unit of this.records.values()) keys.push(unit.retireKey);
-      // The marker commits before anything is served or unlinked. A restart
-      // resumes only this list, and only the files still older than it.
-      this.writeGeneration += 1;
-      const recorded = await this.writeStemFile(
-        CLEAR_SWEEP_STEM,
-        clearSweepText(this.writeGeneration, keys, files),
+      const keys = this.options.routes.map((route) =>
+        route.scope === "device" ? route.key : everyAccountRetireKey(route),
       );
-      if (recorded.kind !== "committed") {
-        this.writeGeneration -= 1;
-        throw new Error("desktop state could not record the clear", {
-          cause: recorded.error,
+      for (const unit of this.records.values()) {
+        keys.push(unit.retireKey, ...emailSourceKeys(unit));
+      }
+      for (const deletion of this.scopedDeletes) {
+        for (const unit of deletion.units) keys.push(unit.retireKey);
+      }
+      const previous = recovered?.cutoffs ?? this.ledger.cutoffs;
+      const generation = previous.clearGeneration + 1;
+      let revision = 0;
+      const outcome = await this.commitCutoff(
+        [...keys, ...(recovered?.keys ?? [])],
+        {
+          clearGeneration: generation,
+          clearCutoff: generation,
+          recordCutoffs: new Map(),
+          clearFiles: files,
+        },
+        () => {
+          revision = this.nextRevision();
+          this.acceptClear(request.requestId, revision, files);
+        },
+      );
+      if (outcome.kind === "failed") {
+        throw new Error("desktop state could not save the retired keys; not cleared", {
+          cause: outcome.error,
         });
       }
-      if (recovered !== null) this.publishLedger(recovered);
-      const revision = this.nextRevision();
-      for (const unit of this.records.values()) {
-        // A file blocked for its own reasons is deleted by the clear and may
-        // be written again; a bucket nobody could look for stays memory only.
-        if (!unit.undiscovered) unit.blocked = false;
-        this.acceptDelete(unit, revision);
-      }
-      this.retireInMemory(keys);
-      this.clearWork.owed = true;
-      this.clearWork.keys = keys;
-      this.clearWork.files = files;
-      this.emit({ kind: "cleared", requestId: request.requestId, revision });
-      for (const unit of this.records.values()) await this.writeRecord(unit);
       await this.finishClear();
-      this.requireRetired(keys);
-      const unfinished = [...this.records.values()].some((unit) => unit.dirty);
-      if (this.clearWork.owed || unfinished) {
+      if (this.clearWork.files.length > 0 || this.ledger.syncOwed !== null) {
         throw new Error("desktop state could not finish the clear yet");
       }
       return { requestId: request.requestId, revision };
     });
   }
 
-  /**
-   * An account's sign-out, whether or not it was admitted this launch: in
-   * one turn, delete each of its records (serve and broadcast the defaults
-   * and retire the bucket, so no later scan imports it), then `accepted` ends
-   * the write authority of every copy from before. Answers once that is
-   * accepted; the unlinks are owed and written after it, retried as any
-   * delete is, and nothing waits on them. A blocked record's file is
-   * unlinked too, or the next launch would read the account's picks back
-   * from it; the record stays unwritable for the launch.
-   */
+  private acceptClear(requestId: string, revision: number, files: readonly string[]): void {
+    this.ledger.blocked = false;
+    this.startupNames = [];
+    this.heldEmailDeclines.length = 0;
+    this.heldDeviceScan = null;
+    for (const unit of this.records.values()) {
+      // Until a by-name read, an unlisted bucket still owns no file.
+      if (!unit.undiscovered) unit.blocked = false;
+      unit.heldEdits.length = 0;
+      this.acceptDelete(unit, revision);
+      unit.unlinkOwed = false;
+    }
+    this.clearWork.files = files;
+    this.emit({ kind: "cleared", requestId, revision });
+    for (const deletion of this.scopedDeletes.splice(0)) deletion.accepted?.();
+  }
+
+  /** Accept sign-out with a cutoff for this account, then retry any unlinks. */
   async retireAccount(request: DesktopStateAccountRetirement): Promise<void> {
     await this.load();
     return this.turn(async () => {
-      const units = this.accountRecords(request.accountId);
-      const revision = this.nextRevision();
-      for (const unit of units) {
-        this.acceptDelete(unit, revision);
-        if (unit.blocked) unit.unlinkOwed = true;
-        this.emitRecord(request.requestId, unit);
-      }
-      request.accepted();
-      for (const unit of units) {
-        this.runTurn(() => this.writeRecord(unit));
-      }
+      await this.readUndiscoveredRecords(request.accountId);
+      this.queueDelete({
+        units: this.accountRecords(request.accountId),
+        requestId: request.requestId,
+        accepted: request.accepted,
+      });
+      await this.flushLedger();
     });
+  }
+
+  private queueDelete(deletion: ScopedDelete): void {
+    for (const unit of deletion.units) unit.heldEdits.length = 0;
+    this.scopedDeletes.push(deletion);
+  }
+
+  private hasPendingDelete(unit: RecordUnit): boolean {
+    return this.scopedDeletes.some((deletion) => deletion.units.includes(unit));
+  }
+
+  private async commitScopedDeletes(): Promise<boolean> {
+    while (this.scopedDeletes.length > 0) {
+      const deletion = this.scopedDeletes[0];
+      const previous = this.ledger.cutoffs;
+      const generation = previous.clearGeneration + 1;
+      const recordCutoffs = new Map(previous.recordCutoffs);
+      const keys: string[] = [];
+      for (const unit of deletion.units) {
+        recordCutoffs.set(unit.retireKey, generation);
+        keys.push(unit.retireKey, ...emailSourceKeys(unit));
+      }
+      const outcome = await this.commitCutoff(
+        keys,
+        { ...previous, clearGeneration: generation, recordCutoffs },
+        () => {
+          this.scopedDeletes.shift();
+          const revision = this.nextRevision();
+          for (const unit of deletion.units) {
+            this.acceptDelete(unit, revision);
+            unit.unlinkOwed = deletion.accepted !== null || !unit.blocked;
+            this.emitRecord(deletion.requestId, unit);
+          }
+          deletion.accepted?.();
+        },
+      );
+      if (outcome.kind === "failed") return false;
+      for (const unit of deletion.units) {
+        if (deletion.accepted !== null) {
+          this.runTurn(() => this.writeRecord(unit));
+        } else {
+          await this.writeRecord(unit);
+        }
+      }
+      if (outcome.kind === "uncertain") return false;
+    }
+    return true;
   }
 
   /**
@@ -883,7 +974,6 @@ export class DesktopStateService {
   flush(): Promise<void> {
     return this.turn(async () => {
       // The ledger first: the unlinks and the sweep depend on it.
-      cancelRetry(this.ledger);
       await this.flushLedger();
       for (const unit of this.records.values()) {
         cancelTimers(unit);
@@ -911,9 +1001,9 @@ export class DesktopStateService {
   /** The stores with changes not on disk yet; a quit that stops waiting logs these. */
   unsavedStores(): readonly string[] {
     const unsaved = [...this.records.values()]
-      .filter((unit) => (unit.blocked ? unit.unlinkOwed : unit.dirty))
+      .filter((unit) => unit.unlinkOwed || unit.dirty || unit.heldEdits.length > 0)
       .map((unit) => unit.route.key);
-    if (this.clearWork.owed) unsaved.push(CLEAR_STORE);
+    if (this.clearWork.files.length > 0) unsaved.push(CLEAR_STORE);
     if (this.ledgerOwed()) unsaved.push(IMPORT_FILE_NAME);
     return unsaved;
   }
@@ -951,22 +1041,7 @@ export class DesktopStateService {
         error,
       });
     }
-    for (const name of names) {
-      if (!name.endsWith(".tmp")) continue;
-      try {
-        await this.options.fs.unlink(join(directory, name));
-      } catch (error) {
-        this.options.logger.warn(
-          "[desktop-state] could not remove a temp file",
-          { name, error },
-        );
-      }
-    }
-
-    await this.loadLedger();
-    await this.recoverRefusedMarkers(names);
-    await this.recoverRemovedMarkers(names);
-    await this.noteClearSweep();
+    this.startupNames = names;
 
     for (const route of this.options.routes) {
       if (route.scope !== "account") continue;
@@ -980,66 +1055,103 @@ export class DesktopStateService {
       }
     }
 
-    for (const unit of this.records.values()) {
-      await this.loadRecord(unit);
+    this.ledger.blocked = true;
+    if (await this.recoverLedger("startup")) {
+      await this.flushLedger();
+      await this.finishClear();
     }
-    await this.blankPreClearRecords();
-    // A marked file's key is retired, including one whose import was cut off
-    // before its retirement reached disk, and so is the email-named bucket
-    // it was imported from.
-    this.retireInMemory(
-      [...this.records.values()]
-        .filter((unit) => unit.marked)
-        .flatMap((unit) => [unit.retireKey, ...emailSourceKeys(unit)]),
-    );
-    await this.flushLedger();
-    if (this.clearWork.owed) await this.finishClear();
   }
 
-  private async loadLedger(): Promise<void> {
+  /** Load the ledger before any record can be read, published, or cleaned up. */
+  private async recoverLedger(phase: "startup" | "retry"): Promise<boolean> {
+    if (!this.ledger.blocked) return true;
     const read = await this.readLedger();
-    if (await this.ledgerUsable(read)) {
-      this.publishLedger(read);
-    } else {
-      this.ledger.blocked = true;
-      this.ledger.blockedBy = read.kind === "blocked" ? read.by : "error";
+    if (read === null) {
+      this.scheduleRetry(this.ledger, () => this.flushLedger());
+      return false;
     }
-  }
 
-  /** `import.json` as read, changing nothing in memory. */
-  private async readLedger(): Promise<LedgerRead> {
-    const result = await this.readEnvelope(this.pathOf(IMPORT_STEM));
-    if (result.kind === "missing") return { kind: "retired", keys: [] };
-    if (result.kind === "ok") {
-      const retired = parseRetiredList(result.body);
-      return retired === null
-        ? { kind: "bad" }
-        : { kind: "retired", keys: retired };
-    }
-    if (result.kind === "unreadable") return { kind: "bad" };
-    this.warnBlocked(IMPORT_FILE_NAME, result);
-    return { kind: "blocked", by: result.kind === "newer" ? "newer" : "error" };
-  }
-
-  /** Whether `read` gives a ledger to use; a bad file is set aside first. */
-  private async ledgerUsable(read: LedgerRead): Promise<boolean> {
-    if (read.kind === "blocked") return false;
-    if (read.kind === "retired") return true;
-    return this.setAside(IMPORT_STEM, IMPORT_FILE_NAME, "bad retired list");
-  }
-
-  /** Use a ledger read; the retirements owed while it was blocked join it. */
-  private publishLedger(read: LedgerRead): void {
+    this.ledger.cutoffs = read.cutoffs;
     this.ledger.blocked = false;
-    this.ledger.blockedBy = null;
-    if (read.kind === "retired") {
-      for (const key of read.keys) {
-        this.ledger.retired.add(key);
-        this.ledger.retiredOnDisk.add(key);
+    for (const key of read.keys) {
+      this.ledger.retired.add(key);
+      this.ledger.retiredOnDisk.add(key);
+    }
+    this.clearWork.files = this.accountsUndiscovered
+      ? read.cutoffs.clearFiles
+      : read.cutoffs.clearFiles.filter((name) => this.startupNames.includes(name));
+    for (const name of this.startupNames) {
+      if (name.endsWith(".tmp")) {
+        await this.unlinkQuietly(join(this.options.directory, name));
       }
     }
-    for (const key of this.ledger.pending) this.ledger.retired.add(key);
-    this.ledger.pending.clear();
+    this.startupNames = [];
+
+    for (const unit of this.records.values()) {
+      unit.blocked = false;
+      unit.undiscovered = false;
+      await this.loadRecord(unit);
+      if (unit.marked) {
+        this.retireInMemory([unit.retireKey, ...emailSourceKeys(unit)]);
+      }
+    }
+    for (const { unit, retireKey } of this.heldEmailDeclines.splice(0)) {
+      if (unit.durable.value === null || this.hasPendingDelete(unit)) continue;
+      unit.scanned = true;
+      this.retireInMemory([unit.retireKey, retireKey]);
+    }
+
+    if (phase === "retry") {
+      await this.finishLedgerRecovery();
+    } else {
+      for (const unit of this.records.values()) {
+        if (unit.unlinkOwed) await this.writeRecord(unit);
+      }
+    }
+    return true;
+  }
+
+  /** Publish the reconciled files, then drain deferred edits and cleanup. */
+  private async finishLedgerRecovery(): Promise<void> {
+    await this.commitScopedDeletes();
+    for (const unit of this.records.values()) {
+      if (this.hasPendingDelete(unit)) continue;
+      unit.current = { value: unit.current.value, revision: this.nextRevision() };
+      this.emitRecord(null, unit);
+    }
+    const scan = this.heldDeviceScan;
+    this.heldDeviceScan = null;
+    if (scan !== null) await this.applyScan(scan.values, scan.requestId);
+    for (const unit of this.records.values()) {
+      if (unit.unlinkOwed || unit.heldEdits.length > 0) {
+        await this.writeRecord(unit);
+      }
+    }
+    await this.finishClear();
+  }
+
+  /** Read older ledgers without cutoffs as generation zero. */
+  private async readLedger(): Promise<LedgerRead | null> {
+    const result = await this.readEnvelope(this.pathOf(IMPORT_STEM));
+    if (result.kind === "missing") return { keys: [], cutoffs: EMPTY_CUTOFFS };
+    if (result.kind === "ok") {
+      const keys = parseRetiredList(result.body);
+      const cutoffs = parseCutoffs(result.fields);
+      if (keys !== null && cutoffs !== null) return { keys, cutoffs };
+    }
+    if (result.kind === "newer" || result.kind === "error") {
+      this.warnBlocked(IMPORT_FILE_NAME, result);
+    } else {
+      this.options.logger.warn("[desktop-state] could not read the import ledger; using defaults", {
+        store: IMPORT_FILE_NAME,
+      });
+    }
+    return null;
+  }
+
+  private cutoffFor(unit: RecordUnit): number {
+    const cutoffs = this.ledger.cutoffs;
+    return Math.max(cutoffs.clearCutoff, cutoffs.recordCutoffs.get(unit.retireKey) ?? 0);
   }
 
   private async loadRecord(unit: RecordUnit): Promise<void> {
@@ -1048,6 +1160,11 @@ export class DesktopStateService {
       case "missing":
         return;
       case "ok": {
+        if (result.generation < this.cutoffFor(unit)) {
+          unit.scanned = true;
+          unit.unlinkOwed = !this.clearWork.files.includes(`${unit.stem}.json`);
+          return;
+        }
         const body = asRouteRecord(unit.route, result.body);
         if (body !== null) {
           unit.current = { value: body, revision: 0 };
@@ -1056,11 +1173,15 @@ export class DesktopStateService {
           unit.emailSource = result.imported ? result.importedFrom : null;
           return;
         }
-        await this.setAsideRecord(unit, `not a ${unit.route.record} record`);
+        if (!this.clearWork.files.includes(`${unit.stem}.json`)) {
+          await this.setAsideRecord(unit, `not a ${unit.route.record} record`);
+        }
         return;
       }
       case "unreadable":
-        await this.setAsideRecord(unit, result.reason);
+        if (!this.clearWork.files.includes(`${unit.stem}.json`)) {
+          await this.setAsideRecord(unit, result.reason);
+        }
         return;
       case "newer":
       case "error":
@@ -1148,10 +1269,17 @@ export class DesktopStateService {
     values: Readonly<Record<string, string>>,
     requestId: string,
   ): Promise<void> {
-    if (this.ledger.blocked || this.importFrozen) return;
+    if (this.importFrozen) return;
+    if (this.ledger.blocked) {
+      this.heldDeviceScan ??= { values, requestId };
+      return;
+    }
     const imported: RecordUnit[] = [];
     for (const unit of this.deviceRecords()) {
-      if (unit.scanned || unit.blocked || unit.marked || this.isRetired(unit)) {
+      if (
+        unit.scanned || unit.blocked || unit.marked || this.isRetired(unit) ||
+        this.hasPendingDelete(unit) || unit.dirty
+      ) {
         continue;
       }
       unit.scanned = true;
@@ -1171,22 +1299,25 @@ export class DesktopStateService {
   /**
    * With the folder unlisted, read the account's records by their names, as
    * device records are read: a missing file is no record, and an unreadable
-   * one stays blocked. A record this launch already decided is left as it
-   * is, and nothing is read while a clear's sweep is owed, since a file it
-   * is about to delete is no longer the account's. Answers whether a mark it
-   * read retired keys in memory, which the ledger is still to record.
+   * one stays blocked. The ledger cutoff applies even without a listing.
+   * Returns whether an import mark retired keys the ledger still owes.
    */
   private async readUndiscoveredRecords(accountId: string): Promise<boolean> {
-    if (this.clearWork.owed) return false;
+    if (this.ledger.blocked) {
+      this.accountRecords(accountId);
+      return false;
+    }
     const marked: RecordUnit[] = [];
     for (const unit of this.accountRecords(accountId)) {
-      if (!unit.undiscovered || unit.current.revision > 0 || unit.unlinkOwed) {
+      if (!unit.undiscovered || this.hasPendingDelete(unit)) {
         continue;
       }
+      if (unit.current.value !== null) continue;
       unit.undiscovered = false;
       unit.blocked = false;
       await this.loadRecord(unit);
       if (unit.marked) marked.push(unit);
+      if (unit.unlinkOwed) await this.writeRecord(unit);
     }
     if (marked.length === 0) return false;
     // As `loadFiles` does for a listed file: its mark retires its key and
@@ -1207,40 +1338,32 @@ export class DesktopStateService {
     const imported: RecordUnit[] = [];
     const declined: string[] = [];
     for (const unit of units) {
-      // A folder that could not be listed may hold this bucket's file, or
-      // may not: nothing is imported over it, and nothing is declined for it.
-      if (unit.undiscovered) continue;
+      const email = this.emailCandidate(unit, request.emailImport);
+      if (this.ledger.blocked) {
+        if (
+          email !== null &&
+          !this.heldEmailDeclines.some(
+            (held) => held.unit === unit && held.retireKey === email.retireKey,
+          )
+        ) {
+          this.heldEmailDeclines.push({ unit, retireKey: email.retireKey });
+        }
+        continue;
+      }
+      if (unit.undiscovered || this.hasPendingDelete(unit)) continue;
       const own = Object.hasOwn(report.values, unit.route.key)
         ? report.values[unit.route.key]
         : undefined;
-      const email = this.emailCandidate(unit, request.emailImport);
-      if (own !== undefined && email !== null && !this.ledger.blocked) {
-        // The account's own bucket wins. Retire the email bucket in this
-        // load so a later account with the same email cannot import it.
+      if (own !== undefined && email !== null) {
         declined.push(email.retireKey);
       }
       if (own === undefined && email !== null) {
-        // An email-named bucket only ever filled a key that had nothing of
-        // the account's own. A file, or a record written this launch, is the
-        // account's own: it wins, and the bucket is decided so no later scan,
-        // nor another account with the email, imports it. A file is known
-        // even while the ledger is blocked.
-        if (hasFile(unit) || unit.current.revision > 0) {
-          if (this.ledger.blocked && !hasFile(unit)) continue;
+        if (hasFile(unit) || unit.current.revision > 0 && unit.current.value !== null) {
           unit.scanned = true;
           declined.push(unit.retireKey, email.retireKey);
           continue;
         }
-        // An earlier scan that found nothing decided nothing. A key this
-        // load cannot import into leaves the bucket for a later load.
-        if (
-          this.ledger.blocked ||
-          unit.blocked ||
-          unit.marked ||
-          this.isRetired(unit)
-        ) {
-          continue;
-        }
+        if (unit.blocked || unit.marked || this.isRetired(unit)) continue;
       } else if (
         // As for a device key, a file written without an import is replaced
         // by the bucket, so a launch whose scan failed loses nothing; a value
@@ -1250,8 +1373,7 @@ export class DesktopStateService {
         unit.blocked ||
         unit.marked ||
         this.isRetired(unit) ||
-        unit.current.revision > 0 ||
-        this.ledger.blocked
+        unit.current.revision > 0 && unit.current.value !== null
       ) {
         continue;
       }
@@ -1322,158 +1444,6 @@ export class DesktopStateService {
     this.directoryEntryDurable = true;
   }
 
-  /**
-   * The refused bytes are renamed only after a marker that can restore the
-   * previous file has committed. `saved` stays false until that marker is
-   * gone, so a restart cannot load a save the caller was told failed.
-   */
-  private async writeRefusedSave(
-    stem: string,
-    text: string,
-  ): Promise<WriteOutcome> {
-    const existing = await this.readExistingText(this.pathOf(stem));
-    if (existing.kind === "error") {
-      return { kind: "failed", error: existing.error };
-    }
-    const markerStem = refusedStem(stem);
-    const marked = await this.writeStemFile(
-      markerStem,
-      refusedMarkerText(sha256(text), existing.text),
-    );
-    if (marked.kind !== "committed") {
-      await this.unlinkQuietly(this.pathOf(markerStem));
-      return marked;
-    }
-    const outcome = await this.writeStemFile(stem, text);
-    if (outcome.kind === "failed") {
-      await this.unlinkQuietly(this.pathOf(markerStem));
-      return outcome;
-    }
-    if (outcome.kind !== "committed") return outcome;
-    const dropped = await this.unlinkStemFile(this.pathOf(markerStem));
-    if (dropped.kind !== "committed") {
-      return dropped.kind === "failed"
-        ? { kind: "uncertain", error: dropped.error }
-        : dropped;
-    }
-    return outcome;
-  }
-
-  /** Remember a delete before the unlink, so a restart can finish it. */
-  private async unlinkRecordFile(unit: RecordUnit): Promise<WriteOutcome> {
-    const markerStem = removedStem(unit.stem);
-    const marked = await this.writeStemFile(
-      markerStem,
-      removalMarkerText(unit.stem),
-    );
-    if (marked.kind !== "committed") return marked;
-    const outcome = await this.unlinkStemFile(this.pathOf(unit.stem));
-    if (outcome.kind !== "committed") return outcome;
-    const dropped = await this.unlinkStemFile(this.pathOf(markerStem));
-    return dropped.kind === "committed" ? dropped : { kind: "committed" };
-  }
-
-  private async recoverRefusedMarkers(names: readonly string[]): Promise<void> {
-    for (const name of names) {
-      if (!name.startsWith("refused.") || !name.endsWith(".json")) continue;
-      const stem = name.slice("refused.".length, -".json".length);
-      if (stem.length === 0) continue;
-      await this.recoverRefusedMarker(stem);
-    }
-  }
-
-  private async recoverRefusedMarker(stem: string): Promise<void> {
-    const markerPath = this.pathOf(refusedStem(stem));
-    const read = await this.readEnvelope(markerPath);
-    if (read.kind !== "ok") {
-      if (read.kind !== "missing") await this.unlinkQuietly(markerPath);
-      return;
-    }
-    const marker = parseRefusedMarker(read.body);
-    if (marker === null) {
-      await this.unlinkQuietly(markerPath);
-      return;
-    }
-    const dest = this.pathOf(stem);
-    const existing = await this.readExistingText(dest);
-    if (existing.kind === "error") return;
-    const matches =
-      existing.text !== null && sha256(existing.text) === marker.refusedHash;
-    if (matches) {
-      const restored =
-        marker.previous === null
-          ? await this.unlinkStemFile(dest)
-          : await this.writeStemFile(stem, marker.previous);
-      if (restored.kind !== "committed") return;
-    }
-    await this.unlinkStemFile(markerPath);
-  }
-
-  private async recoverRemovedMarkers(names: readonly string[]): Promise<void> {
-    for (const name of names) {
-      if (!name.startsWith("removed.") || !name.endsWith(".json")) continue;
-      const stem = name.slice("removed.".length, -".json".length);
-      if (stem.length === 0) continue;
-      const data = await this.unlinkStemFile(this.pathOf(stem));
-      if (data.kind !== "committed") continue;
-      await this.unlinkStemFile(this.pathOf(removedStem(stem)));
-    }
-  }
-
-  /** Arm a clear sweep whose marker and retirements both survived. */
-  private async noteClearSweep(): Promise<void> {
-    const read = await this.readEnvelope(this.pathOf(CLEAR_SWEEP_STEM));
-    if (read.kind !== "ok") return;
-    const sweep = parseClearSweep(read.body);
-    if (sweep === null) return;
-    if (!sweep.keys.every((key) => this.ledger.retiredOnDisk.has(key))) {
-      return;
-    }
-    this.writeGeneration = Math.max(this.writeGeneration, sweep.generation);
-    this.clearWork.owed = true;
-    this.clearWork.keys = sweep.keys;
-    this.clearWork.files = sweep.files;
-  }
-
-  /** Serve nothing for a file the resumed clear still has to delete. */
-  private async blankPreClearRecords(): Promise<void> {
-    if (!this.clearWork.owed) return;
-    const names = new Set(this.clearWork.files);
-    for (const unit of this.records.values()) {
-      if (!names.has(`${unit.stem}.json`)) continue;
-      const decision = await this.clearFileDecision(this.pathOf(unit.stem));
-      if (decision !== "delete") continue;
-      const none: Revisioned = { value: null, revision: 0 };
-      unit.current = none;
-      unit.durable = none;
-      unit.dirty = false;
-      unit.marked = false;
-      unit.scanned = true;
-    }
-  }
-
-  /**
-   * `keep` is a later build's file or a write committed after the clear.
-   * `failed` is a read fault: the sweep stays owed rather than guessing.
-   */
-  private async clearFileDecision(
-    path: string,
-  ): Promise<"missing" | "keep" | "delete" | "failed"> {
-    const result = await this.readEnvelope(path);
-    switch (result.kind) {
-      case "missing":
-        return "missing";
-      case "newer":
-        return "keep";
-      case "error":
-        return "failed";
-      case "unreadable":
-        return "delete";
-      case "ok":
-        return result.generation >= this.writeGeneration ? "keep" : "delete";
-    }
-  }
-
   private async readExistingText(
     path: string,
   ): Promise<
@@ -1534,81 +1504,41 @@ export class DesktopStateService {
     return { kind: "committed" };
   }
 
-  /**
-   * Put a dirty record's `current` on disk: write its value, or for the
-   * defaults unlink its file, after the ledger once a delete has retired the
-   * key. A certain commit makes it durable; anything else keeps it dirty and
-   * arms a retry.
-   */
+  /** Write the latest edit, or finish an accepted unlink. */
   private async writeRecord(unit: RecordUnit): Promise<void> {
-    if (unit.blocked) {
-      await this.unlinkRetiredFile(unit);
-      return;
-    }
-    if (!unit.dirty) return;
+    if (this.ledger.blocked || this.hasPendingDelete(unit)) return;
+    this.applyHeldEdits(unit);
+    if (!unit.dirty && !unit.unlinkOwed) return;
     const write = unit.current;
     const marked = this.marks(unit);
     let outcome: WriteOutcome;
-    if (write.value === null) {
-      await this.flushLedger();
-      // No delete's unlink before its retirements are on disk: the file may
-      // hold the only durable mark of the key or of its email source. The
-      // ledger warned.
-      if (this.owesRetirement(unit)) {
+    if (unit.dirty && write.value !== null && !unit.blocked) {
+      outcome = await this.writeStemFile(
+        unit.stem,
+        envelopeText(write.value, marked, unit.emailSource, this.ledger.cutoffs.clearGeneration),
+      );
+    } else if (unit.unlinkOwed) {
+      if (this.ledger.syncOwed !== null || this.owesRetirement(unit)) {
         this.scheduleRetry(unit, () => this.writeRecord(unit));
         return;
       }
-      outcome = await this.unlinkRecordFile(unit);
+      outcome = await this.unlinkStemFile(this.pathOf(unit.stem));
     } else {
-      outcome = await this.writeStemFile(
-        unit.stem,
-        envelopeText(
-          write.value,
-          marked,
-          unit.emailSource,
-          this.writeGeneration,
-        ),
-      );
+      return;
     }
     this.noteOutcome(unit, unit.route.key, outcome, "retry");
     if (outcome.kind !== "committed") {
       this.scheduleRetry(unit, () => this.writeRecord(unit));
       return;
     }
-    cancelRetry(unit);
-    unit.durable = write;
+    cancelTimers(unit);
+    unit.durable = unit.blocked ? { value: null, revision: write.revision } : write;
     unit.dirty = false;
-    await this.unlinkQuietly(this.pathOf(refusedStem(unit.stem)));
-    if (write.value !== null) await this.retireAfterCommit(unit, marked);
-  }
-
-  /**
-   * A retirement's unlink of a blocked record's file, after the ledger once
-   * its key is retired: owed, logged and retried as any delete's is.
-   */
-  private async unlinkRetiredFile(unit: RecordUnit): Promise<void> {
-    if (!unit.unlinkOwed) return;
-    await this.flushLedger();
-    // As for any delete: the retirements are on disk first. The ledger warned.
-    if (this.owesRetirement(unit)) {
-      this.scheduleRetry(unit, () => this.writeRecord(unit));
-      return;
-    }
-    const outcome = await this.unlinkRecordFile(unit);
-    this.noteOutcome(unit, unit.route.key, outcome, "retry");
-    if (outcome.kind !== "committed") {
-      this.scheduleRetry(unit, () => this.writeRecord(unit));
-      return;
-    }
-    cancelRetry(unit);
     unit.unlinkOwed = false;
+    if (write.value !== null && !unit.blocked) await this.retireAfterCommit(unit, marked);
   }
 
-  /**
-   * The files a clear deletes: the folder as listed now, less the ledger. A
-   * folder that cannot be listed refuses the clear before anything changes,
-   * since no other list holds the set-aside copies.
-   */
+  /** List the files a clear accepts, including set-aside copies. */
   private async listClearedFiles(): Promise<readonly string[]> {
     let names: readonly string[];
     try {
@@ -1618,67 +1548,52 @@ export class DesktopStateService {
         cause: error,
       });
     }
-    return names.filter(
-      (name) => name !== IMPORT_FILE_NAME && name !== CLEAR_SWEEP_FILE_NAME,
-    );
+    return names.filter((name) => name !== IMPORT_FILE_NAME);
   }
 
-  /**
-   * The rest of an accepted clear, once its keys are retired on disk: delete
-   * the files listed when it was accepted, then fsync the folder. A file a
-   * later write now owns is kept, so that write is never undone; a blocked
-   * placeholder owns nothing.
-   */
+  /** Retry cleanup of the accepted clear, comparing every file to its cutoff. */
   private async finishClear(): Promise<void> {
     const work = this.clearWork;
-    if (!work.owed) return;
-    await this.flushLedger();
-    if (!work.keys.every((key) => this.ledger.retiredOnDisk.has(key))) {
-      // The ledger warned; the sweep retries on its own schedule.
+    if (work.files.length === 0) return;
+    if (this.ledger.syncOwed !== null) {
       this.scheduleRetry(work, () => this.finishClear());
       return;
     }
-    const outcome = await this.sweepFiles(work.files);
-    this.noteOutcome(work, CLEAR_STORE, outcome, "retry");
-    if (outcome.kind !== "committed") {
-      this.scheduleRetry(work, () => this.finishClear());
-      return;
-    }
-    const marker = await this.unlinkStemFile(this.pathOf(CLEAR_SWEEP_STEM));
-    this.noteOutcome(work, CLEAR_STORE, marker, "retry");
-    if (marker.kind !== "committed") {
-      this.scheduleRetry(work, () => this.finishClear());
-      return;
-    }
-    cancelRetry(work);
-    work.owed = false;
-    work.files = [];
-  }
-
-  private async sweepFiles(files: readonly string[]): Promise<WriteOutcome> {
-    const owned = new Set(
-      [...this.records.values()]
-        .filter((unit) => !unit.blocked && unit.current.value !== null)
-        .map((unit) => `${unit.stem}.json`),
-    );
+    const retry: string[] = [];
     let failure: unknown = null;
-    for (const name of files) {
-      if (owned.has(name) || name === CLEAR_SWEEP_FILE_NAME) continue;
+    for (const name of work.files) {
       const path = join(this.options.directory, name);
-      const decision = await this.clearFileDecision(path);
-      if (decision === "keep" || decision === "missing") continue;
-      if (decision === "failed") {
-        failure = new Error(`desktop state could not read ${name}`);
+      const result = await this.readEnvelope(path);
+      if (result.kind === "missing" || result.kind === "newer") continue;
+      if (result.kind === "ok" && result.generation >= this.ledger.cutoffs.clearCutoff) {
+        continue;
+      }
+      if (result.kind === "error") {
+        failure = result.error;
+        retry.push(name);
         continue;
       }
       try {
         await this.unlinkIfPresent(path);
       } catch (error) {
         failure = error;
+        retry.push(name);
       }
     }
-    if (failure !== null) return { kind: "failed", error: failure };
-    return this.syncFolder();
+    const synced = await this.syncFolder();
+    if (synced.kind !== "committed") {
+      this.noteOutcome(work, CLEAR_STORE, synced, "retry");
+      this.scheduleRetry(work, () => this.finishClear());
+      return;
+    }
+    work.files = retry;
+    if (failure !== null) {
+      this.noteOutcome(work, CLEAR_STORE, { kind: "failed", error: failure }, "retry");
+      this.scheduleRetry(work, () => this.finishClear());
+      return;
+    }
+    this.noteOutcome(work, CLEAR_STORE, synced, "retry");
+    cancelRetry(work);
   }
 
   /**
@@ -1725,7 +1640,7 @@ export class DesktopStateService {
     unit: RecordUnit,
     marked: boolean,
   ): Promise<void> {
-    if (marked && !this.ledger.blocked) {
+    if (marked) {
       const unwritten = [unit.retireKey, ...emailSourceKeys(unit)].filter(
         (key) => !this.ledger.retiredOnDisk.has(key),
       );
@@ -1737,64 +1652,93 @@ export class DesktopStateService {
     this.settleImports();
   }
 
-  /** Throw unless the ledger holds `keys` on disk. */
-  private requireRetired(keys: readonly string[]): void {
-    if (this.ledger.blocked) {
-      throw new Error("desktop state cannot save retired keys this launch");
+  /** A cutoff and its legacy retirements are accepted at the same rename. */
+  private async commitCutoff(
+    keys: readonly string[],
+    cutoffs: Cutoffs,
+    accept: () => void,
+  ): Promise<WriteOutcome> {
+    if (!Number.isSafeInteger(cutoffs.clearGeneration)) {
+      return { kind: "failed", error: new Error("desktop state generation exhausted") };
     }
-    if (keys.some((key) => !this.ledger.retiredOnDisk.has(key))) {
-      throw new Error("desktop state could not save the retired keys");
+    const written = [...new Set([...this.ledger.retired, ...keys])].toSorted();
+    const outcome = await this.writeLedger(written, cutoffs);
+    this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
+    if (outcome.kind === "failed") return outcome;
+    this.ledger.cutoffs = cutoffs;
+    this.retireInMemory(keys);
+    try {
+      accept();
+    } finally {
+      this.noteLedgerRename(written, outcome);
     }
+    return outcome;
+  }
+
+  private async writeLedger(keys: readonly string[], cutoffs: Cutoffs): Promise<WriteOutcome> {
+    return this.writeStemFile(
+      IMPORT_STEM,
+      `${JSON.stringify({
+        formatVersion: FORMAT_VERSION,
+        body: keys,
+        clearGeneration: cutoffs.clearGeneration,
+        clearCutoff: cutoffs.clearCutoff,
+        recordCutoffs: Object.fromEntries(cutoffs.recordCutoffs),
+        clearFiles: cutoffs.clearFiles,
+      }, null, 2)}
+`,
+    );
+  }
+
+  private noteLedgerRename(keys: readonly string[], outcome: WriteOutcome): void {
+    if (outcome.kind === "committed") {
+      this.ledger.syncOwed = null;
+      this.noteLedgerSynced(keys);
+    } else if (outcome.kind === "uncertain") {
+      this.ledger.syncOwed = keys;
+      this.scheduleRetry(this.ledger, () => this.flushLedger());
+    }
+  }
+
+  private noteLedgerSynced(keys: readonly string[]): void {
+    cancelRetry(this.ledger);
+    const newlyRetired = keys.filter((key) => !this.ledger.retiredOnDisk.has(key));
+    for (const key of keys) this.ledger.retiredOnDisk.add(key);
+    this.settleImports();
+    const deviceKeys = newlyRetired.filter((key) => this.routesByKey.get(key)?.scope === "device");
+    if (deviceKeys.length > 0) this.emit({ kind: "retired", keys: deviceKeys });
   }
 
   private async flushLedger(): Promise<void> {
-    if (this.ledger.blocked) {
-      if (this.ledger.pending.size === 0) return;
-      // Written over the file's own keys, never in place of them: read it
-      // again, and keep owing the retirements until it can be read.
-      const read = await this.readLedger();
-      if (read.kind === "blocked" && read.by === "newer") {
-        // Never written now, and never imported from: the deletes unlink.
-        this.ledger.blockedBy = "newer";
-        this.ledger.pending.clear();
-        return;
-      }
-      if (!(await this.ledgerUsable(read))) {
+    if (!(await this.recoverLedger("retry"))) return;
+    if (this.ledger.syncOwed !== null) {
+      const outcome = await this.syncFolder();
+      this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
+      if (outcome.kind !== "committed") {
         this.scheduleRetry(this.ledger, () => this.flushLedger());
         return;
       }
-      this.publishLedger(read);
+      const keys = this.ledger.syncOwed;
+      this.ledger.syncOwed = null;
+      this.noteLedgerSynced(keys);
     }
-    if (!this.ledgerOwed()) return;
-    const written = [...this.ledger.retired].toSorted();
-    const outcome = await this.writeStemFile(
-      IMPORT_STEM,
-      `${JSON.stringify(
-        { formatVersion: FORMAT_VERSION, body: written },
-        null,
-        2,
-      )}\n`,
-    );
-    this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
-    if (outcome.kind !== "committed") {
+    if (!(await this.commitScopedDeletes())) {
       this.scheduleRetry(this.ledger, () => this.flushLedger());
       return;
     }
-    cancelRetry(this.ledger);
-    const newlyRetired = written.filter(
-      (key) => !this.ledger.retiredOnDisk.has(key),
-    );
-    for (const key of written) this.ledger.retiredOnDisk.add(key);
-    this.settleImports();
-    const keys = newlyRetired.filter((key) => {
-      const route = this.routesByKey.get(key);
-      return route !== undefined && route.scope === "device";
-    });
-    if (keys.length > 0) this.emit({ kind: "retired", keys });
+    if (!this.ledgerOwed()) return;
+    const written = [...this.ledger.retired].toSorted();
+    const outcome = await this.writeLedger(written, this.ledger.cutoffs);
+    this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
+    if (outcome.kind === "failed") {
+      this.scheduleRetry(this.ledger, () => this.flushLedger());
+      return;
+    }
+    this.noteLedgerRename(written, outcome);
   }
 
   private ledgerOwed(): boolean {
-    if (this.ledger.pending.size > 0) return true;
+    if (this.ledger.syncOwed !== null || this.scopedDeletes.length > 0) return true;
     for (const key of this.ledger.retired) {
       if (!this.ledger.retiredOnDisk.has(key)) return true;
     }
@@ -1817,11 +1761,21 @@ export class DesktopStateService {
     });
   }
 
-  /** Make sure a dirty record has a write coming. */
-  private ensureWrite(unit: RecordUnit): void {
-    if (!unit.dirty || unit.blocked) return;
-    if (unit.batch !== null || unit.retry !== null) return;
-    this.scheduleRetry(unit, () => this.writeRecord(unit));
+  private editRecord(unit: RecordUnit, edit: RecordEdit, requestId: string): void {
+    if (this.ledger.blocked || this.hasPendingDelete(unit)) {
+      unit.heldEdits.push({ edit, requestId });
+      return;
+    }
+    this.applyHeldEdits(unit);
+    const value = edit(unit.current.value);
+    if (value !== null) this.applyOrdinary(unit, value, requestId);
+  }
+
+  private applyHeldEdits(unit: RecordUnit): void {
+    for (const { edit, requestId } of unit.heldEdits.splice(0)) {
+      const value = edit(unit.current.value);
+      if (value !== null) this.applyOrdinary(unit, value, requestId);
+    }
   }
 
   /** An ordinary change: served and broadcast at once, written after the batch. */
@@ -1831,7 +1785,7 @@ export class DesktopStateService {
     requestId: string,
   ): void {
     unit.current = { value, revision: this.nextRevision() };
-    unit.dirty = true;
+    unit.dirty = !unit.blocked;
     this.emitRecord(requestId, unit);
     if (unit.blocked || unit.batch !== null || unit.retry !== null) return;
     unit.batch = this.options.clock.schedule(BATCH_MS, () => {
@@ -1843,17 +1797,15 @@ export class DesktopStateService {
   /** Serve the defaults at `revision`, owe the unlink, and retire the key. */
   private acceptDelete(unit: RecordUnit, revision: number): void {
     unit.current = { value: null, revision };
-    unit.dirty = !unit.blocked;
+    unit.durable = unit.current;
+    unit.dirty = false;
+    cancelTimers(unit);
     unit.scanned = true;
     unit.servedLocally = false;
     if (unit.importPending !== null) {
       settlePending(unit.importPending);
       unit.importPending = null;
     }
-    // The email-named bucket the record took goes with it, in the same
-    // ledger write its unlink waits for. The record keeps naming it until
-    // then: the file may be its only durable record.
-    this.retireInMemory([unit.retireKey, ...emailSourceKeys(unit)]);
   }
 
   /** A retirement of the record's key or of its email source is not on disk yet. */
@@ -1865,13 +1817,8 @@ export class DesktopStateService {
     );
   }
 
-  /** While the ledger is blocked by a fault, a key's retirement is owed in `pending`. */
   private retireInMemory(keys: readonly string[]): void {
-    if (this.ledger.blockedBy === "newer") return;
-    const into = this.ledger.blocked
-      ? this.ledger.pending
-      : this.ledger.retired;
-    for (const key of keys) into.add(key);
+    for (const key of keys) this.ledger.retired.add(key);
   }
 
   /** Settle the imports whose key reached the ledger on disk. */
@@ -1984,13 +1931,14 @@ export class DesktopStateService {
    * scan does not run still serves it.
    */
   private servedFromLocalStorage(unit: RecordUnit): boolean {
+    if (this.ledger.blocked || this.openedWhileLedgerBlocked || this.hasPendingDelete(unit)) return false;
     if (unit.servedLocally) return true;
     return (
       unit.route.scope === "device" &&
       unit.current.value === null &&
       !unit.scanned &&
       !hasFile(unit) &&
-      (this.ledger.blocked || !this.isRetired(unit))
+      !this.isRetired(unit)
     );
   }
 
@@ -2093,7 +2041,6 @@ export class DesktopStateService {
   private isKeyRetired(route: DesktopStateRoute, retireKey: string): boolean {
     return (
       this.ledger.retired.has(retireKey) ||
-      this.ledger.pending.has(retireKey) ||
       (route.scope === "account" &&
         this.ledger.retired.has(everyAccountRetireKey(route)))
     );
@@ -2192,6 +2139,7 @@ function newRecordUnit(
         : `${route.key}@${stem.slice(route.file.length + 1)}`,
     current: none,
     durable: none,
+    heldEdits: [],
     dirty: false,
     blocked: false,
     unlinkOwed: false,
@@ -2281,6 +2229,7 @@ function parseEnvelope(raw: string): ReadResult {
         ? importedFrom
         : null,
     generation: envelopeGeneration(envelope),
+    fields: envelope,
   };
 }
 
@@ -2297,7 +2246,7 @@ function envelopeText(
   const envelope: Record<string, JsonValue> = {
     formatVersion: FORMAT_VERSION,
   };
-  if (generation > 0) envelope.generation = generation;
+  envelope.generation = generation;
   if (imported) {
     envelope.imported = true;
     if (importedFrom !== null) envelope.importedFrom = importedFrom;
@@ -2310,88 +2259,12 @@ function envelopeGeneration(envelope: DesktopStateRecordValue): number {
   const generation = envelope.generation;
   if (
     typeof generation === "number" &&
-    Number.isInteger(generation) &&
+    Number.isSafeInteger(generation) &&
     generation > 0
   ) {
     return generation;
   }
   return 0;
-}
-
-function sha256(text: string): string {
-  return createHash("sha256").update(text, "utf8").digest("hex");
-}
-
-function refusedStem(stem: string): string {
-  return `refused.${stem}`;
-}
-
-function removedStem(stem: string): string {
-  return `removed.${stem}`;
-}
-
-function refusedMarkerText(
-  refusedHash: string,
-  previous: string | null,
-): string {
-  return `${JSON.stringify(
-    { formatVersion: FORMAT_VERSION, body: { refusedHash, previous } },
-    null,
-    2,
-  )}\n`;
-}
-
-function removalMarkerText(stem: string): string {
-  return `${JSON.stringify(
-    { formatVersion: FORMAT_VERSION, body: { stem } },
-    null,
-    2,
-  )}\n`;
-}
-
-function clearSweepText(
-  generation: number,
-  keys: readonly string[],
-  files: readonly string[],
-): string {
-  return `${JSON.stringify(
-    { formatVersion: FORMAT_VERSION, body: { generation, keys, files } },
-    null,
-    2,
-  )}\n`;
-}
-
-function parseRefusedMarker(
-  body: JsonValue,
-): { readonly refusedHash: string; readonly previous: string | null } | null {
-  const record = asRecordValue(body);
-  if (record === null) return null;
-  const refusedHash = record.refusedHash;
-  const previous = record.previous;
-  if (typeof refusedHash !== "string" || refusedHash.length === 0) return null;
-  if (previous !== null && typeof previous !== "string") return null;
-  return { refusedHash, previous };
-}
-
-function parseClearSweep(body: JsonValue): {
-  readonly generation: number;
-  readonly keys: readonly string[];
-  readonly files: readonly string[];
-} | null {
-  const record = asRecordValue(body);
-  if (record === null) return null;
-  const generation = record.generation;
-  if (
-    typeof generation !== "number" ||
-    !Number.isInteger(generation) ||
-    generation < 1
-  ) {
-    return null;
-  }
-  const keys = parseRetiredList(record.keys ?? null);
-  const files = parseRetiredList(record.files ?? null);
-  if (keys === null || files === null) return null;
-  return { generation, keys, files };
 }
 
 function parseJsonText(raw: string): JsonValue | null {
@@ -2435,6 +2308,45 @@ function requireRouteRecord(
   if (asRouteRecord(route, value) === null) {
     throw new Error(`${route.key} takes only a ${route.record} record`);
   }
+}
+
+function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
+  const generation = fields.clearGeneration;
+  const clear = fields.clearCutoff;
+  const scoped = fields.recordCutoffs;
+  const files = fields.clearFiles;
+  if (generation === undefined && clear === undefined && scoped === undefined && files === undefined) {
+    return EMPTY_CUTOFFS;
+  }
+  if (
+    typeof generation !== "number" ||
+    !Number.isSafeInteger(generation) ||
+    typeof clear !== "number" ||
+    !Number.isSafeInteger(clear) ||
+    clear < 0 ||
+    clear > generation ||
+    scoped === undefined ||
+    files === undefined ||
+    !isJsonArray(files)
+  ) return null;
+  const recorded = asRecordValue(scoped);
+  if (recorded === null) return null;
+  const recordCutoffs = new Map<string, number>();
+  for (const [key, cutoff] of Object.entries(recorded)) {
+    if (typeof cutoff !== "number" || !Number.isSafeInteger(cutoff) || cutoff <= clear || cutoff > generation) {
+      return null;
+    }
+    recordCutoffs.set(key, cutoff);
+  }
+  const clearFiles: string[] = [];
+  for (const name of files) {
+    if (typeof name !== "string" || name === "" || name === "." || name === ".." ||
+      name === IMPORT_FILE_NAME || basename(name) !== name) {
+      return null;
+    }
+    clearFiles.push(name);
+  }
+  return { clearGeneration: generation, clearCutoff: clear, recordCutoffs, clearFiles };
 }
 
 function parseRetiredList(body: JsonValue): readonly string[] | null {
