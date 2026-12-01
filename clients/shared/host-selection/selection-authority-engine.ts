@@ -1792,21 +1792,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * stale id. A remote team host is cleared the same way; this machine's
    * physical team host is permitted by the same rule `activate` uses.
    *
-   * An EMPTY fleet never triggers it. "No hosts" is what this port publishes
-   * before its first genuine registry answer and while an identity transition
-   * is in flight, and a preference must not be destroyed by the absence of an
-   * answer - the same distinction the directory drew between "the registry
-   * omitted the host" and "the registry was never reached". Holding a stale
-   * preference costs nothing meanwhile: with no lease it is not usable, so
-   * derivation ignores it, and the next complete, non-empty snapshot settles
-   * it. A local-only or partial registry snapshot has the same uncertainty:
-   * it can make a host usable, but cannot establish that another is absent.
+   * Only complete membership can establish absence. A local-only snapshot
+   * can make a host usable while registry membership is still loading.
+   * Sources that do not report completeness still use an empty fleet as
+   * their placeholder before the first registry answer.
    */
   private clearPreferredOutsideFleet(): boolean {
     const preferredHostId = this.preferredHostId;
     if (preferredHostId === null) return false;
-    if (this.fleet.registryComplete === false || this.fleet.hosts.length === 0)
-      return false;
+    const complete = this.fleet.registryComplete ?? this.fleet.hosts.length > 0;
+    if (!complete) return false;
     if (
       this.fleet.hosts.some(
         (entry) =>

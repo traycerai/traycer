@@ -1017,6 +1017,53 @@ describe("local auth-session restore", () => {
     }
   });
 
+  it("clears the preferred computer when its removal leaves the verified fleet empty", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-preferred-host-"));
+    preferredHostPath.override = join(directory, "desktop-preferred-host.json");
+    const remote = "only-remote";
+    fetchRegisteredHostsMock.mockResolvedValue({
+      kind: "ok",
+      response: { hosts: [buildHostListItem(remote)] },
+    });
+    const { bridge, registry } = buildBridge({
+      signedIn: { userId: "user-a", token: "stored-token" },
+    });
+    const window = buildWindow();
+    registry.add("window-a", 101, window);
+    bridge.install();
+    const attachWindow = () =>
+      attachOk(
+        attachHandler(),
+        101,
+        invokeSyncWithSender(RunnerHostSync.selectionAttachSeq, 101),
+        [],
+      );
+    try {
+      await awaitFleetMembership(window, remote);
+      const first = await attachWindow();
+      await expect(
+        activateHandler()(sender(101), first.incarnationId, remote),
+      ).resolves.toEqual({ ok: true });
+      expect((await attachWindow()).snapshot.preferredHostId).toBe(remote);
+
+      fetchRegisteredHostsMock.mockResolvedValue({
+        kind: "ok",
+        response: { hosts: [] },
+      });
+      await expect(refreshFleetHandler()(sender(101))).resolves.toEqual({
+        kind: "published",
+      });
+      expect((await attachWindow()).snapshot).toMatchObject({
+        preferredHostId: null,
+        targetHostId: null,
+      });
+    } finally {
+      bridge.dispose();
+      preferredHostPath.override = null;
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("carries the PID snapshot version through the installed inventory endpoint and refuses a below-floor reconnect", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("WebSocket", FakeNativeWebSocket);
