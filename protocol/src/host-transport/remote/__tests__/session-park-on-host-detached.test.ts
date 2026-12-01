@@ -38,7 +38,11 @@ import {
   NOISE_HANDSHAKE_TIMEOUT_MS,
   SESSION_OPEN_ACK_TIMEOUT_MS,
 } from "../config";
-import { RetryableTransportError } from "../rpc-types";
+import {
+  HostTransportFailureError,
+  mayHaveReachedHost,
+  RetryableTransportError,
+} from "../rpc-types";
 import type { AttachGrantProvider } from "../grant";
 import { RemoteSession, type RemoteSessionEvidence } from "../session";
 
@@ -690,6 +694,47 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
     } finally {
       session.close();
     }
+  });
+
+  /**
+   * `close()` before a frame is enqueued: `HostTransportFailureError`, no
+   * verdict, "Remote session is closed", and it did not reach the host.
+   */
+  function expectClosedBeforeSend(error: unknown): void {
+    expect(error).toBeInstanceOf(HostTransportFailureError);
+    expect(error).not.toBeInstanceOf(RetryableTransportError);
+    expect(error).toMatchObject({
+      message: "Remote session is closed",
+      fatalDetails: null,
+    });
+    expect(mayHaveReachedHost(error)).toBe(false);
+  }
+
+  it("rejects a call parked before ready, when close() runs, as never sent", async () => {
+    const relay = new FakeRelay();
+    const spies = buildEvidence();
+    const session = buildSession(relay, spies.evidence, okGrantProvider());
+    const outcome = trackOutcome(hostStatusCall(session));
+    expect(outcome.settled).toBe(false);
+
+    session.close();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(outcome.settled).toBe(true);
+    expectClosedBeforeSend(outcome.error);
+  });
+
+  it("rejects a call issued on an already-closed session as never sent", async () => {
+    const relay = new FakeRelay();
+    const spies = buildEvidence();
+    const session = buildSession(relay, spies.evidence, okGrantProvider());
+    session.close();
+
+    const outcome = trackOutcome(hostStatusCall(session));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(outcome.settled).toBe(true);
+    expectClosedBeforeSend(outcome.error);
   });
 
   it("keeps the relay leg alive while parked: the re-auth loop mints a grant and sends reauth on the SAME socket", async () => {

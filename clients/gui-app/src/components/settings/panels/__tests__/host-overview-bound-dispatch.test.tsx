@@ -128,6 +128,7 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   markMayHaveReachedHost,
+  markNeverSent,
   mayHaveReachedHost,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -2263,8 +2264,10 @@ describe("HostOverviewPanel — a manual activate open during the held gate spen
  *   `RetryableTransportError`, and an abort after the send.
  * - The request did not reach the host: latch released, no refresh, and
  *   today's toast. An unkeyed `RetryableTransportError`, a transport failure
- *   carrying a verdict, an unmarked host error, and an abort before the
- *   send, which stays silent.
+ *   carrying a verdict, an unmarked host error, an abort before the send,
+ *   which stays silent, and a session its caller closed before the request
+ *   left. That last one is the same class as an unattested drop, so today's
+ *   toast is still the "No reply came back…" notice, and not the watching line.
  *
  * THE BARRIER is the mutation cache. `onMutate` arms the latch before the
  * request goes out, so "still armed" is true until `onError` has run —
@@ -2530,6 +2533,22 @@ describe("update dispatch onError — mayHaveReachedHost decides the latch and t
     });
   }
 
+  /**
+   * Caller `close()` before the request left. Same class and fields as an
+   * unattested drop; the never-sent mark is what says it did not leave.
+   */
+  function closedBeforeSend(method: string): HostTransportFailureError {
+    const error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "Remote session is closed",
+      requestId: "req-1",
+      method,
+      fatalDetails: null,
+    });
+    markNeverSent(error);
+    return error;
+  }
+
   function preSendAbort(method: string): HostRequestAbortedError {
     return new HostRequestAbortedError({
       message: "authority replaced before send",
@@ -2655,10 +2674,11 @@ describe("update dispatch onError — mayHaveReachedHost decides the latch and t
 
   function expectDeliveredClass(settled: unknown, thrown: HostRpcError): void {
     // The mock restamps `HostTransportFailureError` / `RetryableTransportError`
-    // / `HostRpcError` into a new instance of the same class (fields kept) and
-    // copies the reached-host mark onto it. `HostRequestAbortedError` is thrown
-    // unchanged. `mayHaveReachedHost` reads that mark or the class's own field,
-    // so either one dropped changes what the panel settles.
+    // / `HostRpcError` into a new instance of the same class (fields kept).
+    // The reached-host mark is copied onto it. A cause that reads as not
+    // reached only because of the never-sent mark is marked never-sent again,
+    // since the new object would otherwise read as an unattested drop.
+    // `HostRequestAbortedError` is thrown unchanged.
     expect(settled).toBeInstanceOf(thrown.constructor);
     if (settled instanceof HostRpcError) {
       expect(settled.code).toBe(thrown.code);
@@ -2762,6 +2782,21 @@ describe("update dispatch onError — mayHaveReachedHost decides the latch and t
 
     it(`${call.method} — dispatched abort: watching toast, latch armed, host.status re-read`, async () => {
       await expectUnknownDispatch(call, dispatchedAbort(call.method));
+    });
+
+    it(`${call.method} — session closed before the request left: latch released, no refresh, no-reply notice`, async () => {
+      const thrown = closedBeforeSend(call.method);
+      const result = await dispatchAndSettle(call, thrown);
+      expectDeliveredClass(result.settledError, thrown);
+      expect(mayHaveReachedHost(result.settledError)).toBe(false);
+      expect(latch()).toBeNull();
+      expect(toast).toHaveBeenCalledWith(UNKNOWN_OUTCOME_NOTICE, {
+        id: "host-transport-notice-unknown",
+        description: undefined,
+      });
+      expect(raisedToastMessages()).not.toContain(WATCHING_TOAST);
+      expect(result.hostStatusInvalidatedAfterDispatch).toBe(false);
+      expect(result.statusCalls()).toBe(result.statusCallsBeforeDispatch);
     });
 
     it(`${call.method} — pre-send abort: latch released, no refresh, silent`, async () => {

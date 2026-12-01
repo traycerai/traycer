@@ -15,7 +15,10 @@ import {
   type HostRequestOptions,
   type IHostMessenger,
 } from "../host-messenger";
-import { markMayHaveReachedHost } from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
+  markMayHaveReachedHost,
+  markNeverSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
 import type { AuthorityBoundAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
@@ -333,6 +336,19 @@ function hostRefusal(): HostRpcError {
   });
 }
 
+/** A session its caller closed before this attempt's frame was written. */
+function callerClosedBeforeSend(): HostTransportFailureError {
+  const error = new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: "Remote session is closed",
+    requestId: "session-close",
+    method: METHOD,
+    fatalDetails: null,
+  });
+  markNeverSent(error);
+  return error;
+}
+
 function preSendRetryable(): RetryableTransportError {
   return new RetryableTransportError({
     code: "RPC_ERROR",
@@ -494,6 +510,33 @@ describe("createAuthAwareMessenger dispatch provenance", () => {
       rotateTo(unmarkedLease),
     );
     expect(unmarked).toBe(unmarkedPreSend);
+  });
+
+  it("passes on a session closed before the only attempt left, and it reads as not reached", async () => {
+    const closed = callerClosedBeforeSend();
+    const thrown = await failureOf(
+      innerFailing(closed),
+      authorityFor(defaultLease()),
+      () => Promise.resolve("rejected"),
+    );
+    expect(thrown).toBe(closed);
+    expect(mayHaveReachedHost(thrown)).toBe(false);
+  });
+
+  it("keeps an earlier sent fatal when recovery rotates and the later attempt was closed before it left", async () => {
+    const closed = callerClosedBeforeSend();
+    const lease = new MutableBearerLease("stale", "u1");
+    const thrown = await failureOf(
+      innerFailing(sessionFatalError(true), closed),
+      authorityFor(lease),
+      rotateTo(lease),
+    );
+    expect(thrown).toBeInstanceOf(HostTransportFailureError);
+    expect(thrown).toMatchObject({
+      message: closed.message,
+      fatalDetails: null,
+    });
+    expect(mayHaveReachedHost(thrown)).toBe(true);
   });
 
   it("an unrotated recovery rethrows the same first failure, mark intact", async () => {
