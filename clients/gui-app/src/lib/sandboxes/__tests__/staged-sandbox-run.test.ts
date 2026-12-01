@@ -1,5 +1,11 @@
 import { createElement, type ReactElement } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
@@ -3151,8 +3157,7 @@ describe("a setup draft's own stage once its draft is gone", () => {
     expect(
       useLandingDraftStore
         .getState()
-        .drafts.find((draft) => draft.id === DRAFT_ID)?.returnedSandbox ??
-        null,
+        .drafts.find((draft) => draft.id === DRAFT_ID)?.returnedSandbox ?? null,
     ).toBeNull();
     expect(screen.queryByTestId("sandbox-setup-line")).toBeNull();
     expect(screen.queryByTestId("sandbox-staged-readiness")).toBeNull();
