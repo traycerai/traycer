@@ -32,13 +32,18 @@ function setupTransitionProbe(initial: Props): {
   readonly rerenderSignedOut: (cause: SignedOutCause) => void;
 } {
   const transitions: AuthIdentityTransition[] = [];
-  const { rerender } = renderHook(
+  let renderedUserId = initial.userId;
+  const { rerender: rerenderHook } = renderHook(
     (props: Props) =>
       useAuthIdentityTransition(props.status, props.userId, (transition) => {
         transitions.push(transition);
       }),
     { initialProps: initial },
   );
+  const rerender = (props: Props): void => {
+    renderedUserId = props.userId ?? renderedUserId;
+    rerenderHook(props);
+  };
   return {
     transitions,
     rerender,
@@ -49,7 +54,11 @@ function setupTransitionProbe(initial: Props): {
         } else if (cause === "unclassified") {
           useAuthStore.getState().setSignedOutUnclassified();
         } else {
+          // The probe renders its account without a store profile, so the
+          // retirement is named as main names it.
           useAuthStore.getState().setSignedOut();
+          if (renderedUserId !== null)
+            useAuthStore.getState().noteNamedRetirement(renderedUserId);
         }
       });
       rerender({ status: "signed-out", userId: null });

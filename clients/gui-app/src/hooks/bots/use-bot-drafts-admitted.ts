@@ -18,14 +18,15 @@ import { useBotDraftsStore } from "@/stores/bots/bot-drafts-store";
 export function useBotDraftsAdmitted(): boolean {
   const status = useAuthStore((state) => state.status);
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
-  const namedRetirementAccountId = useAuthStore(
-    (state) => state.namedRetirementAccountId,
-  );
+  // The cause, not the named account: a retirement main has not named yet
+  // deletes nothing, but it is still a retirement, and the tab shows none of
+  // the outgoing account's drafts while it waits.
+  const signedOutCause = useAuthStore((state) => state.signedOutCause);
   const owner = useBotDraftsStore((state) => state.owner);
   const ownDraftsRead = useBotDraftsStore((state) => state.ownDraftsRead);
   if (
     status === "signing-in" ||
-    (status === "signed-out" && namedRetirementAccountId === null)
+    (status === "signed-out" && signedOutCause !== "retired")
   ) {
     return owner === null || ownDraftsRead;
   }

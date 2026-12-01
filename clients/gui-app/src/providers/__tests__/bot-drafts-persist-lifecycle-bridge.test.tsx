@@ -300,12 +300,7 @@ describe("<BotDraftsPersistLifecycleBridge /> a read the account signing out ove
     mountBridge(run);
     signInAs(run, ACCOUNT_A);
     run.rtl.act(() => {
-      run.auth.useAuthStore.setState({
-        status: "signed-out",
-        signedOutCause: "retired",
-        profile: null,
-        contextMetadata: null,
-      });
+      run.auth.useAuthStore.getState().setSignedOut();
     });
 
     release();

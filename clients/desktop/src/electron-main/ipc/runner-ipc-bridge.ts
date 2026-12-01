@@ -144,6 +144,8 @@ import { SessionRecordings } from "../soundtrack/session-recordings";
 import { registerAppUpdateIpc } from "./app-update-ipc";
 import { registerGlobalShortcutsIpc } from "./global-shortcuts-ipc";
 import { registerDesktopStateIpc } from "./desktop-state-ipc";
+import { registerDraftImagesIpc } from "./draft-images-ipc";
+import type { DraftImageStore } from "../draft-images/draft-image-store";
 import type { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
 import type { DesktopStateService } from "../desktop-state/desktop-state-service";
 import { registerZoomIpc } from "./zoom-ipc";
@@ -836,6 +838,15 @@ export class RunnerIpcBridge {
     accounts: DesktopStateAdmissions,
   ): void {
     registerDesktopStateIpc(this, service, accounts);
+  }
+
+  /**
+   * The draft image store (`registerDraftImagesIpc`). Separate from `install`
+   * for the reason `installDesktopState` is; startup calls it before any
+   * window loads.
+   */
+  installDraftImages(store: DraftImageStore): void {
+    registerDraftImagesIpc(this, store);
   }
 
   install(): void {

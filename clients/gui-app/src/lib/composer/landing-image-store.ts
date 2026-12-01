@@ -8,8 +8,15 @@
  * also powers flash-free same-session render.
  *
  * Browser-safe: in a browser / non-desktop runtime the partition collapses to
- * `"default"`; on desktop each window gets its own partition so per-window
- * enumeration and wipe match by DB-name prefix.
+ * `"default"`. On desktop the bytes live in the main process's store
+ * (`draft-images-bridge.ts`), shared by every window and outside Chromium's
+ * storage, so they survive it the way the drafts naming them do. Only main
+ * deletes them there (`landing-image-gc.ts`); the IndexedDB partitions an
+ * earlier build kept are imported once (`landing-image-legacy-import.ts`).
+ *
+ * Caller rule, on both: whoever holds bytes and will write their hash later
+ * registers a holder (pending ingest, a live runtime) before its first await.
+ * Only the live roots, the session and a put or read in flight protect a hash.
  *
  * This module is intentionally consumer-free (no React, no paste/render/submit
  * wiring) — store ops, GC, and submit all run OUTSIDE React render, so the
@@ -26,7 +33,11 @@ import {
   type UseStore,
 } from "idb-keyval";
 
+import type { DraftImagesBridge } from "@traycer-clients/shared/platform/draft-images";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
+import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
+import { importLegacyLandingImages } from "@/lib/composer/landing-image-legacy-import";
+import { appLogger, describeLogError } from "@/lib/logger";
 import { PERSIST_PREFIX } from "@/lib/persist/keys";
 
 /**
@@ -242,6 +253,8 @@ const measuredSizes = new Map<string, number>();
 function rememberMeasuredSize(hash: string, byteLength: number): void {
   if (measuredSizes.get(hash) === byteLength) return;
   measuredSizes.set(hash, byteLength);
+  // Main lists sizes with the hashes on desktop.
+  if (desktopDraftImages() !== null) return;
   void set(hash, byteLength, imageSizeStore()).catch(() => undefined);
 }
 
@@ -360,9 +373,15 @@ async function writeUntilDurable(
   hash: string,
   bytes: ImageBytes,
 ): Promise<void> {
+  const desktop = desktopDraftImages();
   let since: number;
   do {
     since = deletions;
+    if (desktop !== null) {
+      // Main dedupes, and acknowledges once the bytes are durable.
+      await desktop.put(hash, bytes);
+      continue;
+    }
     try {
       const store = imageStore();
       if ((await get(hash, store)) === undefined) {
@@ -394,6 +413,18 @@ export async function getImageBytes(
   const retained = reclaimCustody.get(hash);
   if (retained !== undefined) return retained;
   const since = deletions;
+  const desktop = desktopDraftImages();
+  if (desktop !== null) {
+    let found = await desktop.get(hash);
+    // Bytes an earlier build kept in IndexedDB arrive with the import.
+    if (found === null && (await legacyImportCompleted())) {
+      found = await desktop.get(hash);
+    }
+    if (found === null) return undefined;
+    const bytes = new Uint8Array(found);
+    observedDurable(hash, bytes.byteLength, since);
+    return bytes;
+  }
   const stored = await get<ImageBytes>(hash, imageStore());
   if (stored !== undefined) observedDurable(hash, stored.byteLength, since);
   return stored;
@@ -464,6 +495,8 @@ export function reclaimImageBytes(
   // A joiner takes the first flight's answer. Both are asking the same
   // question - "is anything still referencing this?" - and the answer that
   // matters is the one read at the commit point, which is the flight's own.
+  // Only main deletes desktop draft images, against every window's roots.
+  if (desktopDraftImages() !== null) return Promise.resolve("kept");
   const existing = reclaimFlights.get(hash);
   if (existing !== undefined) return existing;
   const flight = runImageReclaim(hash, isRooted).finally(() => {
@@ -612,9 +645,24 @@ function stillRooted(hash: string, isRooted: ImageRootProbe): boolean {
   }
 }
 
+/**
+ * Every hash main holds, with its size measured, folded into presence unless
+ * the store was cleared since `since`.
+ */
+async function listDesktopImages(
+  desktop: DraftImagesBridge,
+  since: number,
+): Promise<string[]> {
+  const listed = await desktop.list();
+  for (const { hash, size } of listed) observedDurable(hash, size, since);
+  return listed.map(({ hash }) => hash);
+}
+
 /** Every hash with bytes persisted in this runtime's partition. */
 export async function imageHashKeys(): Promise<string[]> {
   const since = deletions;
+  const desktop = desktopDraftImages();
+  if (desktop !== null) return listDesktopImages(desktop, since);
   const keysList = await keys<string>(imageStore());
   // Enumerating durable keys is the source of truth for presence, so fold them
   // into `durableHashes`, unless the database they were listed from has been
@@ -694,6 +742,14 @@ export function releaseSession(hash: string): void {
  */
 async function hydrateMeasuredImageSizes(): Promise<void> {
   const since = deletions;
+  const desktop = desktopDraftImages();
+  if (desktop !== null) {
+    await listDesktopImages(desktop, since);
+    if (since !== deletions) {
+      throw new Error("landing image store cleared during hydration");
+    }
+    return;
+  }
   // The ENUMERATION first, because it is the one that decides what "this
   // partition does not hold that hash" is allowed to mean. Until it has run,
   // the presence set is empty for a reason that has nothing to do with the
@@ -768,6 +824,36 @@ export function ensureMeasuredImageSizes(): Promise<void> {
   return attempt;
 }
 
+/**
+ * The one-time import of an earlier build's IndexedDB partitions on desktop,
+ * while it runs. A read that misses meanwhile waits for it and reads again.
+ */
+let legacyImport: Promise<boolean> | null = null;
+
+/** Whether an import was running, once it has finished. */
+function legacyImportCompleted(): Promise<boolean> {
+  return legacyImport ?? Promise.resolve(false);
+}
+
+const desktopAtLoad = desktopDraftImages();
+if (desktopAtLoad !== null) {
+  // Another window's Clear deleted every image main held.
+  desktopAtLoad.onCleared(forgetDeletedImages);
+  legacyImport = importLegacyLandingImages(desktopAtLoad)
+    .then(async () => {
+      await imageHashKeys();
+    })
+    .catch((error: unknown) => {
+      appLogger.warn("[landing-image-store] legacy image import failed", {
+        error: describeLogError(error),
+      });
+    })
+    .then(() => {
+      legacyImport = null;
+      return true;
+    });
+}
+
 const measuredSizesHydration: Promise<void> = ensureMeasuredImageSizes();
 
 /**
@@ -802,4 +888,50 @@ export function setLandingImageSizesHydratedForTests(value: boolean): void {
 
 export function __resetMeasuredLandingImageSizesForTests(): void {
   measuredSizes.clear();
+}
+
+/**
+ * A collection is about to decide on `candidates`: stop reporting the ones
+ * nothing here roots as present, so from now until it settles a paste naming
+ * one is stripped rather than adopted. Returns what was withheld.
+ */
+export function withholdLandingImagePresence(
+  candidates: ReadonlyArray<string>,
+  rooted: ReadonlySet<string>,
+): ReadonlyArray<string> {
+  const withheld: string[] = [];
+  for (const hash of candidates) {
+    if (rooted.has(hash) || heldInMemory(hash)) continue;
+    withheldHashes.add(hash);
+    if (durableHashes.delete(hash)) withheld.push(hash);
+  }
+  return withheld;
+}
+
+/** Hashes a collection is deciding on, which a paste must not adopt. */
+const withheldHashes = new Set<string>();
+
+/**
+ * Whether a collection in flight may delete `hash`. A paste surface that
+ * admits hashes it cannot check (its other byte source not loaded yet) still
+ * strips these.
+ */
+export function landingImageWithheld(hash: string): boolean {
+  return withheldHashes.has(hash);
+}
+
+/** A collection settled: `collected` is gone, the rest of `withheld` stayed. */
+export function settleLandingImagePresence(
+  withheld: ReadonlyArray<string>,
+  collected: ReadonlyArray<string>,
+): void {
+  const gone = new Set(collected);
+  for (const hash of withheld) withheldHashes.delete(hash);
+  for (const hash of gone) {
+    durableHashes.delete(hash);
+    if (!heldInMemory(hash)) measuredSizes.delete(hash);
+  }
+  for (const hash of withheld) {
+    if (!gone.has(hash)) durableHashes.add(hash);
+  }
 }
