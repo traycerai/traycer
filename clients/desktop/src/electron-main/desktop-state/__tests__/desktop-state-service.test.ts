@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  chmod,
   mkdtemp,
   readFile,
   readdir,
@@ -3785,13 +3784,20 @@ describe("DesktopStateService", () => {
     const dir = requireDirectory();
     const unreadable = accountHash("acct-unreadable");
     const unsaved = accountHash("acct-unsaved");
-    const unreadablePath = join(
-      dir,
-      `surface-host-selection.${unreadable}.json`,
+    const unreadableName = `surface-host-selection.${unreadable}.json`;
+    await writeFile(join(dir, unreadableName), "{}");
+    // Node's own errors: their messages name the account files. A missing
+    // file of the same name gives the read's message; its code is made a
+    // fault, since a missing file is no failure.
+    const missingRead: unknown = await readFile(
+      join(dir, "missing", unreadableName),
+    ).then(
+      () => null,
+      (error: unknown) => error,
     );
-    await writeFile(unreadablePath, "{}");
-    await chmod(unreadablePath, 0o000);
-    // Node's own error: its message names both files.
+    if (!(missingRead instanceof Error)) throw new Error("read succeeded");
+    const readFailure = Object.assign(missingRead, { code: "EIO" });
+    expect(readFailure.message).toContain(unreadable);
     const renameFailure: unknown = await rename(
       join(dir, "missing.tmp"),
       join(dir, `surface-host-selection.${unsaved}.json`),
@@ -3802,33 +3808,31 @@ describe("DesktopStateService", () => {
     if (!(renameFailure instanceof Error)) throw new Error("rename succeeded");
     expect(renameFailure.message).toContain(unsaved);
     const control = new FsControl();
+    control.readFileError = (path) =>
+      basename(path) === unreadableName ? readFailure : null;
     control.renameError = (_from, to) =>
       basename(to) === `surface-host-selection.${unsaved}.json`
         ? renameFailure
         : null;
     const { service, logger } = start(dir, control);
-    try {
-      await service.load();
-      await service.setPins({
-        requestId: "pins-that-cannot-save",
-        clearRevision: 0,
-        id: { key: PINS_KEY, accountId: "acct-unsaved" },
-        version: 1,
-        changes: [{ surfaceKey: "composer", hostId: "host-a" }],
-      });
-      await service.flush().catch(() => undefined);
-      const warned = logger.records.filter(
-        (record) =>
-          record.level === "warn" && metaStore(record.meta) === PINS_KEY,
-      );
-      // The read and the save each warned, naming the route.
-      expect(warned.length).toBeGreaterThanOrEqual(2);
-      const logged = inspect(logger.records, { depth: 10 });
-      expect(logged).not.toContain(unreadable);
-      expect(logged).not.toContain(unsaved);
-    } finally {
-      await chmod(unreadablePath, 0o600);
-    }
+    await service.load();
+    await service.setPins({
+      requestId: "pins-that-cannot-save",
+      clearRevision: 0,
+      id: { key: PINS_KEY, accountId: "acct-unsaved" },
+      version: 1,
+      changes: [{ surfaceKey: "composer", hostId: "host-a" }],
+    });
+    await service.flush().catch(() => undefined);
+    const warned = logger.records.filter(
+      (record) =>
+        record.level === "warn" && metaStore(record.meta) === PINS_KEY,
+    );
+    // The read and the save each warned, naming the route.
+    expect(warned.length).toBeGreaterThanOrEqual(2);
+    const logged = inspect(logger.records, { depth: 10 });
+    expect(logged).not.toContain(unreadable);
+    expect(logged).not.toContain(unsaved);
   });
 
   it("a clear folds a pending retirement into the ledger it recovers", async () => {
