@@ -9,6 +9,7 @@ import {
   expect,
   it,
   vi,
+  type Mock,
 } from "vitest";
 import {
   act,
@@ -45,7 +46,10 @@ import {
   TopLevelSurfaceActivationContext,
   type TopLevelSurfaceActivator,
 } from "@/components/layout/top-level-surface-activation-context";
-import { activateHostedTopLevelSurface } from "@/components/epic-canvas/surface-host/hosted-top-level-activation";
+import {
+  activateHostedTopLevelSurface,
+  claimHostedTopLevelActivationPointerDown,
+} from "@/components/epic-canvas/surface-host/hosted-top-level-activation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -83,6 +87,8 @@ import {
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import {
   PaneActivationFocusIntentContext,
+  resetPaneActivationFocusIntentsForTests,
+  shouldYieldPaneActivationRouteFocus,
   usePaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
 import {
@@ -1323,7 +1329,10 @@ describe("TopLevelTabHost hosted-plane wiring (design-review F3: real pointerdow
     resetTileSurfaceEnvironmentRegistryForTesting();
   });
 
-  it("activates epic-b when a real pointerdown lands on its hosted record, while epic-a stays the physically focused surface", async () => {
+  async function renderWithHostedChatInEpicB(): Promise<{
+    readonly activate: Mock<TopLevelSurfaceActivator>;
+    readonly hostedRecord: Element;
+  }> {
     useEpicCanvasStore
       .getState()
       .openEpicTabWithId(EPIC_A.id, EPIC_A.id, "Epic A");
@@ -1403,6 +1412,11 @@ describe("TopLevelTabHost hosted-plane wiring (design-review F3: real pointerdow
     expect(hostedRecord.getAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE)).toBe(
       EPIC_B.id,
     );
+    return { activate, hostedRecord };
+  }
+
+  it("activates epic-b when a real pointerdown lands on its hosted record, while epic-a stays the physically focused surface", async () => {
+    const { activate, hostedRecord } = await renderWithHostedChatInEpicB();
 
     // A real pointerdown on the hosted record - not a direct function call -
     // must reach the wrapper's onPointerDownCapture and activate epic-b.
@@ -1411,6 +1425,29 @@ describe("TopLevelTabHost hosted-plane wiring (design-review F3: real pointerdow
     expect(activate).toHaveBeenCalledTimes(1);
     const [activatedTab] = activate.mock.calls[0];
     expect(activatedTab.id).toBe(EPIC_B.id);
+  });
+
+  it("leaves focus on a field drawn over a hosted tile's page when a press there activates its epic", async () => {
+    const { activate, hostedRecord } = await renderWithHostedChatInEpicB();
+    // The page's element names the tile's owners; the field over the page
+    // sits outside it and outside the record.
+    const pageOwner = document.createElement("div");
+    pageOwner.setAttribute(HOSTED_TILE_INSTANCE_ID_ATTRIBUTE, CHAT_INSTANCE_ID);
+    pageOwner.setAttribute(HOSTED_TILE_PANE_ID_ATTRIBUTE, PANE_ID);
+    pageOwner.setAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE, EPIC_B.id);
+    const field = document.createElement("input");
+    document.body.append(pageOwner, field);
+
+    try {
+      claimHostedTopLevelActivationPointerDown(pageOwner, field, false);
+
+      expect(activate.mock.calls.map(([tab]) => tab.id)).toEqual([EPIC_B.id]);
+      expect(shouldYieldPaneActivationRouteFocus(hostedRecord)).toBe(true);
+    } finally {
+      resetPaneActivationFocusIntentsForTests();
+      field.remove();
+      pageOwner.remove();
+    }
   });
 });
 

@@ -1,4 +1,10 @@
-import { BrowserWindow, webContents, type BaseWindow } from "electron";
+import {
+  BrowserWindow,
+  webContents,
+  type BaseWindow,
+  type WebContents,
+} from "electron";
+import { isHeldGuestFocused } from "../app/held-guest-focus";
 import { log } from "../app/logger";
 
 /** Reload the page owning keyboard focus in this window, including a guest. */
@@ -20,10 +26,14 @@ export function reloadFocusedPage(
     // getFocusedWebContents() can choose an unrelated, even retained, webview.
     // Chromium's focused frame identifies the actual keyboard recipient.
     const frame = host.focusedFrame;
-    const target =
-      host.isDevToolsFocused() || frame === null
+    const devTools = host.isDevToolsFocused();
+    const focused =
+      devTools || frame === null
         ? host
         : (webContents.fromFrame(frame) ?? host);
+    const heldGuest =
+      devTools || focused !== host ? undefined : heldGuestIn(host);
+    const target = heldGuest ?? focused;
     if (target.isDestroyed()) return;
     // Preserve Electron's reload-role behavior when a detached inspector owns
     // the window: reload its inspected page, not the DevTools UI itself.
@@ -49,4 +59,13 @@ export function reloadFocusedPage(
   } catch (error) {
     log.warn("[menu] reloadFocusedPage failed", error);
   }
+}
+
+function heldGuestIn(host: WebContents): WebContents | undefined {
+  return webContents
+    .getAllWebContents()
+    .find(
+      (contents) =>
+        contents.hostWebContents === host && isHeldGuestFocused(contents),
+    );
 }

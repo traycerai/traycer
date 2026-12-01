@@ -66,12 +66,13 @@ export interface VideoPlaneSession {
    * One decoded video frame. `metadata` is the `requestVideoFrameCallback`
    * argument, and `null` on the fallback path (a WebView with no per-frame
    * callback, where `playing`/`timeupdate` is the only decode evidence) - the
-   * frame still counts for liveness, it just carries no timings.
+   * frame still counts for liveness, it just carries no timings. Returns
+   * whether it belongs to the current media attachment.
    */
   readonly noteVideoFrame: (
     source: MediaStream,
     metadata: VideoFrameCallbackMetadata | null,
-  ) => void;
+  ) => boolean;
   /** Retires the peer and resets round numbering for the next attachment. */
   readonly resetAttachment: () => void;
   /** Drops the snapshot subscription and releases the registry entry. */
@@ -358,23 +359,25 @@ export function createVideoPlaneSession(options: {
       });
     },
     noteVideoFrame: (source, metadata) => {
-      if (closed) return;
+      if (closed) return false;
       const snapshot = entry.getSnapshot();
       if (
         snapshot.phase !== "streaming" ||
         snapshot.negotiationId === null ||
         snapshot.stream !== source
       ) {
-        return;
+        return false;
       }
       latency.note(metadata);
       // Before the `liveRound` gate: a same-id ICE restart reopens the
       // registry's per-round latch, and only a fresh `live` report cancels the
       // host's restart deadline. The latch keeps this idempotent.
       entry.reportFirstDecodedFrame();
-      if (snapshot.negotiationId === liveRound) return;
-      liveRound = snapshot.negotiationId;
-      publish();
+      if (snapshot.negotiationId !== liveRound) {
+        liveRound = snapshot.negotiationId;
+        publish();
+      }
+      return true;
     },
     resetAttachment: () => {
       liveRound = null;

@@ -10,13 +10,13 @@ import android.os.Looper;
 import android.os.Process;
 import android.util.Base64;
 import android.util.Log;
-import androidx.activity.result.ActivityResult;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.webkit.WebViewFeature;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
-import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
 import java.io.IOException;
@@ -43,25 +43,43 @@ public class HostPageViewPlugin extends Plugin {
     static final String EXTRA_CLOSE_REASON = "closeReason";
     /** The failure an open's caller shows. */
     private static final String OPEN_FAILED = "The page could not be opened";
+    private static final long CLOSE_TIMEOUT_MS = 2000;
 
     private final Map<Integer, HostPageProxy.Connection> connections = new ConcurrentHashMap<>();
+    private final Handler main = new Handler(Looper.getMainLooper());
     /** Orders a connection's `connection` event before its `connectionClosed`, or neither. */
     private final Object publishing = new Object();
     /**
-     * The view on screen, or the one closing. Written on the main thread only;
-     * the proxy's threads read it to admit a connection.
+     * The dedicated process and its data outlive main-activity recreation, so
+     * every bridge shares this lifecycle. Only the main thread writes it; the
+     * proxy threads read current to admit a connection.
      */
-    private volatile OpenView current;
-    /** An open that waits for {@link #current} to finish closing. */
-    private PluginCall pending;
+    private static volatile OpenView current;
+    /** The latest open, waiting for the old view or its data to go away. Main thread. */
+    private static PendingOpen pending;
+    private static boolean preparing;
+    private boolean destroyed;
+
+    private static final class PendingOpen {
+        final HostPageViewPlugin owner;
+        final PluginCall call;
+
+        PendingOpen(HostPageViewPlugin owner, PluginCall call) {
+            this.owner = owner;
+            this.call = call;
+        }
+    }
 
     private static final class OpenView {
+        final HostPageViewPlugin owner;
         final String id;
         final HostPageProxy proxy;
         final PluginCall call;
+        ActivityResultLauncher<Intent> launcher;
         volatile boolean closing;
 
-        OpenView(String id, HostPageProxy proxy, PluginCall call) {
+        OpenView(HostPageViewPlugin owner, String id, HostPageProxy proxy, PluginCall call) {
+            this.owner = owner;
             this.id = id;
             this.proxy = proxy;
             this.call = call;
@@ -87,24 +105,41 @@ public class HostPageViewPlugin extends Plugin {
             return;
         }
         getActivity().runOnUiThread(() -> {
-            if (current == null) {
-                launch(call);
+            if (destroyed || getActivity().isFinishing()) {
+                resolveUnopened(call);
                 return;
             }
-            if (pending != null) resolveUnopened(pending);
-            pending = call;
-            closeCurrent();
+            if (pending != null) resolveUnopened(pending.call);
+            pending = new PendingOpen(this, call);
+            if (current == null) prepareLaunch();
+            else current.owner.closeCurrent();
         });
     }
 
+    /** Waits for process exit before clearing its data or starting the next view. Main thread. */
+    private void prepareLaunch() {
+        if (preparing) return;
+        preparing = true;
+        new Thread(() -> {
+            boolean ready = awaitHostPageProcessEnd() && deleteHostPageData();
+            main.post(() -> {
+                preparing = false;
+                PendingOpen next = pending;
+                pending = null;
+                if (next == null) return;
+                if (next.owner.destroyed || next.owner.getActivity().isFinishing()) {
+                    resolveUnopened(next.call);
+                } else if (!ready) {
+                    Log.w(TAG, "the last host page view's process or data is still there");
+                    next.call.reject(OPEN_FAILED);
+                } else {
+                    next.owner.launch(next.call);
+                }
+            });
+        }, "host-page-prepare").start();
+    }
+
     private void launch(PluginCall call) {
-        // A view never starts over another's process or data: with the same
-        // directory suffix it would read what the last page stored.
-        if (hostPageProcessId() != null || !deleteHostPageData()) {
-            Log.w(TAG, "the last host page view's process or data is still there");
-            call.reject(OPEN_FAILED);
-            return;
-        }
         String viewId = UUID.randomUUID().toString();
         HostPageProxy proxy;
         try {
@@ -113,7 +148,15 @@ public class HostPageViewPlugin extends Plugin {
             call.reject(OPEN_FAILED, e);
             return;
         }
-        current = new OpenView(viewId, proxy, call);
+        OpenView view = new OpenView(this, viewId, proxy, call);
+        // A result may arrive after a forced close and a replacement launch.
+        view.launcher = getActivity().getActivityResultRegistry().register(
+            viewId, new ActivityResultContracts.StartActivityForResult(), result -> {
+                Intent data = result.getData();
+                String reason = data == null ? null : data.getStringExtra(EXTRA_CLOSE_REASON);
+                finishView(view, reason == null ? "failed" : reason);
+            });
+        current = view;
         Intent intent = new Intent(getContext(), HostPageActivity.class)
             .putExtra(HostPageActivity.EXTRA_VIEW_ID, viewId)
             .putExtra(HostPageActivity.EXTRA_URL, call.getString("url"))
@@ -125,33 +168,27 @@ public class HostPageViewPlugin extends Plugin {
         opened.put("viewId", viewId);
         opened.put("url", call.getString("url"));
         notifyListeners("viewOpened", opened);
-        startActivityForResult(call, intent, "hostPageClosed");
+        try {
+            view.launcher.launch(intent);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "host page activity could not start", e);
+            finishView(view, "failed");
+        }
     }
 
-    /** The view's activity finished, whatever ended it. Runs on the main thread. */
-    @ActivityCallback
-    private void hostPageClosed(PluginCall ignored, ActivityResult result) {
-        OpenView view = current;
-        if (view == null) return;
-        Intent data = result.getData();
-        String reason = data == null ? null : data.getStringExtra(EXTRA_CLOSE_REASON);
+    /** Settles a view once, for either its activity result or the close timeout. Main thread. */
+    private void finishView(OpenView view, String reason) {
+        if (current != view) return;
+        String closeReason = view.closing ? "closed" : reason;
+        current = null;
+        view.launcher.unregister();
         view.proxy.close();
-        new Thread(() -> {
-            awaitHostPageProcessEnd();
-            deleteHostPageData();
-            getActivity().runOnUiThread(() -> {
-                current = null;
-                JSObject closed = new JSObject();
-                closed.put("viewId", view.id);
-                closed.put("reason", reason == null ? "ended" : reason);
-                notifyListeners("viewClosed", closed);
-                view.call.resolve(closed);
-                getBridge().releaseCall(view.call);
-                PluginCall next = pending;
-                pending = null;
-                if (next != null) launch(next);
-            });
-        }, "host-page-cleanup").start();
+        JSObject closed = new JSObject();
+        closed.put("viewId", view.id);
+        closed.put("reason", closeReason);
+        notifyListeners("viewClosed", closed);
+        view.call.resolve(closed);
+        prepareLaunch();
     }
 
     private HostPageProxy.ConnectionEvents connectionEvents(String viewId) {
@@ -172,13 +209,14 @@ public class HostPageViewPlugin extends Plugin {
             }
 
             @Override
-            public void onClosed(HostPageProxy.Connection connection) {
+            public void onClosed(HostPageProxy.Connection connection, boolean orderly) {
                 synchronized (publishing) {
                     // Never published: its `connection` event was not sent either.
                     if (connections.remove(connection.id) == null) return;
                     JSObject event = new JSObject();
                     event.put("connectionId", connection.id);
                     event.put("viewId", viewId);
+                    event.put("orderly", orderly);
                     notifyListeners("connectionClosed", event);
                 }
             }
@@ -251,10 +289,7 @@ public class HostPageViewPlugin extends Plugin {
     @PluginMethod
     public void close(PluginCall call) {
         getActivity().runOnUiThread(() -> {
-            if (pending != null) {
-                resolveUnopened(pending);
-                pending = null;
-            }
+            cancelPending();
             closeCurrent();
             call.resolve();
         });
@@ -262,6 +297,8 @@ public class HostPageViewPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        destroyed = true;
+        cancelPending();
         closeCurrent();
         super.handleOnDestroy();
     }
@@ -271,21 +308,23 @@ public class HostPageViewPlugin extends Plugin {
         return id == null ? null : connections.get(id);
     }
 
-    /** Stops the proxy at once and asks the view's process to finish; cleanup follows its result. */
+    private void cancelPending() {
+        if (pending == null || pending.owner != this) return;
+        resolveUnopened(pending.call);
+        pending = null;
+    }
+
+    /** Stops the proxy and asks the activity to finish. Cleanup also runs if its result never arrives. */
     private void closeCurrent() {
         OpenView view = current;
-        if (view == null || view.closing) return;
+        if (view == null || view.owner != this || view.closing) return;
         view.closing = true;
         view.proxy.close();
         Intent finish = new Intent(HostPageActivity.ACTION_FINISH)
             .setPackage(getContext().getPackageName())
             .putExtra(HostPageActivity.EXTRA_VIEW_ID, view.id);
         getContext().sendBroadcast(finish);
-        // A view process that does not answer is ended outright.
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            Integer pid = hostPageProcessId();
-            if (pid != null && current == view) Process.killProcess(pid);
-        }, 2000);
+        main.postDelayed(() -> finishView(view, "closed"), CLOSE_TIMEOUT_MS);
     }
 
     private Integer hostPageProcessId() {
@@ -299,18 +338,19 @@ public class HostPageViewPlugin extends Plugin {
         return null;
     }
 
-    private void awaitHostPageProcessEnd() {
+    private boolean awaitHostPageProcessEnd() {
         for (int i = 0; i < 40; i++) {
             Integer pid = hostPageProcessId();
-            if (pid == null) return;
+            if (pid == null) return true;
             if (i == 20) Process.killProcess(pid);
             try {
                 Thread.sleep(50);
             } catch (InterruptedException e) {
-                return;
+                Thread.currentThread().interrupt();
+                return false;
             }
         }
-        Log.w(TAG, "host page process still running at cleanup");
+        return hostPageProcessId() == null;
     }
 
     /** An open that another open or a close overtook before it started: it closed. */

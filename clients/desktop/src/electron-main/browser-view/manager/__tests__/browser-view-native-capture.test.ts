@@ -67,7 +67,8 @@ function setup() {
       }),
     }),
     drawSignal: { current: () => "drawing", subscribe: () => () => undefined },
-    presentDialog: async () => false,
+    presentDialog: async () => ({ accepted: false, userInput: "" }),
+    remoteDialogHeldChanged: () => undefined,
     devicePixelRatio: () => 1,
     now: () => Date.now(),
   });
@@ -141,50 +142,41 @@ describe("BrowserViewNativeCapture input reporting", () => {
     source.stop();
   });
 
-  it("fences injected input through its 150 ms grace period", async () => {
+  it("fences the guest's scrolls through an injected input's 150 ms grace period", async () => {
     vi.useFakeTimers();
     const h = setup();
     const source = h.capture.createSource(h.entry);
-    source.start(
-      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
-      {
-        frame: () => undefined,
-        drawState: () => undefined,
-        failed: () => undefined,
-      },
-    );
+    source.start(CAPTURE_PARAMS, SILENT_SINK);
     await h.capture.withInjectedInput(h.entry, async () => {
-      h.capture.observeDesktopInput(h.entry, "pointer");
+      h.capture.observeGuestScroll(h.entry);
     });
     vi.advanceTimersByTime(149);
-    h.capture.observeDesktopInput(h.entry, "wheel");
+    h.capture.observeGuestScroll(h.entry);
     expect(h.interactions).toEqual([]);
     expect(h.takeovers).toEqual([]);
     vi.advanceTimersByTime(1);
-    h.capture.observeDesktopInput(h.entry, "keyboard");
+    h.capture.observeGuestScroll(h.entry);
     expect(h.interactions).toEqual([h.entry]);
-    expect(h.takeovers).toEqual(["keyboard"]);
+    expect(h.takeovers).toEqual(["wheel"]);
     source.stop();
   });
 
-  it("reports a keyboard interaction and takeover during injected input", async () => {
+  it("reports the person's input at any time while an injected input is unanswered", () => {
+    vi.useFakeTimers();
     const h = setup();
     const source = h.capture.createSource(h.entry);
-    source.start(
-      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
-      {
-        frame: () => undefined,
-        drawState: () => undefined,
-        failed: () => undefined,
-      },
+    source.start(CAPTURE_PARAMS, SILENT_SINK);
+    void h.capture.withInjectedInput(
+      h.entry,
+      () => new Promise<void>(() => undefined),
     );
 
-    await h.capture.withInjectedInput(h.entry, async () => {
-      h.capture.observeDesktopInput(h.entry, "keyboard");
-    });
+    for (const trigger of ["pointer", "wheel", "keyboard"] as const) {
+      h.capture.observeDesktopInput(h.entry, trigger);
+      vi.advanceTimersByTime(500);
+    }
 
-    expect(h.interactions).toEqual([h.entry]);
-    expect(h.takeovers).toEqual(["keyboard"]);
+    expect(h.takeovers).toEqual(["pointer", "wheel", "keyboard"]);
     source.stop();
   });
 

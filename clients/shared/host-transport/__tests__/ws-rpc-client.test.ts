@@ -688,6 +688,19 @@ type RecordedEvidenceCall =
       readonly transportKind: SelectionTransportKind;
     }
   | {
+      readonly method: "reportDialHostAbsent";
+      readonly hostId: string;
+      readonly attemptId: string;
+      readonly parkId: string;
+      readonly transportKind: SelectionTransportKind;
+    }
+  | {
+      readonly method: "reportHostAbsenceEnded";
+      readonly hostId: string;
+      readonly parkId: string;
+      readonly transportKind: SelectionTransportKind;
+    }
+  | {
       readonly method: "reportDialTimeout";
       readonly hostId: string;
       readonly attemptId: string;
@@ -771,6 +784,34 @@ class RecordingEvidence implements TransportEvidenceReporter {
       method: "reportDialRefusal",
       hostId,
       attemptId,
+      transportKind,
+    });
+  }
+
+  reportDialHostAbsent(
+    hostId: string,
+    attemptId: string,
+    parkId: string,
+    transportKind: SelectionTransportKind,
+  ): void {
+    this.calls.push({
+      method: "reportDialHostAbsent",
+      hostId,
+      attemptId,
+      parkId,
+      transportKind,
+    });
+  }
+
+  reportHostAbsenceEnded(
+    hostId: string,
+    parkId: string,
+    transportKind: SelectionTransportKind,
+  ): void {
+    this.calls.push({
+      method: "reportHostAbsenceEnded",
+      hostId,
+      parkId,
       transportKind,
     });
   }
@@ -2046,6 +2087,7 @@ describe("WsRpcClient", () => {
           (method) =>
             method === "reportDialSuccess" ||
             method === "reportDialRefusal" ||
+            method === "reportDialHostAbsent" ||
             method === "reportDialTimeout" ||
             method === "reportDialIndeterminate",
         );

@@ -125,6 +125,43 @@ describe("screencast arm path", () => {
     expect(pointerTypes(sent)).toEqual(["down", "up", "move", "down", "up"]);
   });
 
+  it.each(["key", "text", "paste"] as const)(
+    "keeps the hover epoch across pointer exit after sending %s input",
+    (input) => {
+      const { controller, overlay, imeInput, sent, engaged } =
+        mountController(undefined);
+      controller.setVisible(true);
+      fireEvent.pointerEnter(overlay);
+      controller.noteArmed(1);
+
+      fireEvent.keyDown(imeInput, { key: "Shift", code: "ShiftLeft" });
+      fireEvent.keyUp(imeInput, { key: "Shift", code: "ShiftLeft" });
+      expect(engaged).toEqual([]);
+
+      if (input === "key") {
+        fireEvent.keyDown(imeInput, { key: "Backspace", code: "Backspace" });
+      } else if (input === "paste") {
+        fireEvent.paste(imeInput, {
+          clipboardData: { getData: () => "pasted" },
+        });
+      } else {
+        fireEvent(
+          imeInput,
+          new InputEvent("input", {
+            bubbles: true,
+            inputType: "insertText",
+            data: "typed",
+          }),
+        );
+      }
+      fireEvent.pointerLeave(overlay);
+
+      expect(engaged).toEqual([1]);
+      expect(armFrames(sent)).toEqual([{ kind: "preArm", armEpoch: 1 }]);
+      expect(sent.filter((frame) => frame.kind === "disarm")).toEqual([]);
+    },
+  );
+
   it("keeps the arm across a focus exit", () => {
     const { controller, overlay, imeInput, sent } = mountController(undefined);
     controller.notePresentedFrame(presentedAt(7));

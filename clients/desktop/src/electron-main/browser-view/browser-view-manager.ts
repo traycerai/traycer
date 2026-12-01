@@ -18,6 +18,8 @@ import type {
   BrowserViewNativeTabStatusChange,
   BrowserViewStatus,
   BrowserViewElectronTabControl,
+  BrowserViewGuestHeldInputReport,
+  BrowserViewPagePromptAnswer,
   BrowserViewElectronViewport,
   BrowserViewNativeTabCapability,
   BrowserViewTileKey,
@@ -25,6 +27,7 @@ import type {
 } from "@traycer-clients/shared/platform/browser-view";
 import type { PipCaptureIpcPayload } from "../../ipc-contracts/pip-capture-types";
 import { registrableDomainForUrl } from "@traycer/protocol/host/browser/registrable-domain";
+import { noteHeldGuestFocus } from "../app/held-guest-focus";
 import { describeLogError, log } from "../app/logger";
 import {
   isAllowedGuestNavigationUrl,
@@ -90,6 +93,7 @@ import {
   BrowserViewGuestRest,
   type BrowserViewGuestReset,
 } from "./manager/browser-view-guest-rest";
+import { BrowserViewPagePrompts } from "./manager/browser-view-page-prompts";
 import {
   BrowserViewNativeCapture,
   type BrowserViewNativeDialogEvent,
@@ -169,7 +173,7 @@ interface BrowserViewManagerOptions {
   readonly guestReset: (windowId: string) => BrowserViewGuestReset;
   /** Whether the machine can draw a captured guest at all right now. */
   readonly nativeCaptureDrawSignal: NativeCaptureDrawSignal;
-  /** The desktop's own box for a relayed dialog, over the guest's window. */
+  /** The desktop's own box for an alert or confirm, over the guest's window. */
   readonly presentNativeDialog: (
     windowId: string,
     dialog: RelayedDialog,
@@ -301,6 +305,7 @@ export class BrowserViewManager {
   readonly agentFocus: BrowserViewAgentFocus;
   private readonly guestThrottling = new BrowserViewGuestThrottling();
   private readonly guestDrawing: BrowserViewGuestDrawingHolds;
+  private readonly pagePrompts: BrowserViewPagePrompts;
   private readonly nativeCapture: BrowserViewNativeCapture;
 
   constructor(options: BrowserViewManagerOptions) {
@@ -335,16 +340,29 @@ export class BrowserViewManager {
       now: () => performance.now(),
       rest: guestRest,
     });
+    this.pagePrompts = new BrowserViewPagePrompts(options.send);
     this.nativeCapture = new BrowserViewNativeCapture({
       debugSessions: this.debugSessions,
       drawing: this.guestDrawing,
       drawSignal: options.nativeCaptureDrawSignal,
-      presentDialog: (entry, dialog, signal) =>
-        options.presentNativeDialog(
-          entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
-          dialog,
-          signal,
-        ),
+      remoteDialogHeldChanged: (entry, held) => {
+        this.send(
+          entry.identity.lifecycleWindowId,
+          RunnerHostEvent.browserViewGuestInputHeld,
+          { registrationId: entry.identity.registrationId, held },
+        );
+      },
+      presentDialog: async (entry, dialog, signal) =>
+        dialog.type === "prompt"
+          ? this.pagePrompts.present(entry, dialog, signal)
+          : {
+              accepted: await options.presentNativeDialog(
+                entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
+                dialog,
+                signal,
+              ),
+              userInput: "",
+            },
       devicePixelRatio: (entry) =>
         options.displayScaleFactor(
           entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
@@ -462,6 +480,9 @@ export class BrowserViewManager {
       observeDesktopInput: (entry, trigger) => {
         this.nativeCapture.observeDesktopInput(entry, trigger);
       },
+      observeGuestScroll: (entry) => {
+        this.nativeCapture.observeGuestScroll(entry);
+      },
       observeNavigation: (entry, event) => {
         this.nativeCapture.observeNavigation(entry, event);
       },
@@ -479,12 +500,14 @@ export class BrowserViewManager {
         // A new guest of a released isolated session starts that session's
         // partition over, so its own last close must release it again.
         this.releasedIsolatedSessionKeys.delete(nativeSessionKey(identity.key));
-        return this.entryFactory.createFromWebContents(
+        const entry = this.entryFactory.createFromWebContents(
           requestedUrl,
           identity,
           profile,
           webContents,
         );
+        this.nativeCapture.adopt(entry);
+        return entry;
       },
       attachRendererGuest: options.attachRendererGuest,
       releaseRendererGuest: options.releaseRendererGuest,
@@ -748,6 +771,44 @@ export class BrowserViewManager {
     return this.nativeCapture.answerDialog(entry, dialogId, accept, promptText);
   }
 
+  answerPagePrompt(
+    windowId: string,
+    answer: BrowserViewPagePromptAnswer,
+  ): void {
+    this.pagePrompts.answer(windowId, answer);
+  }
+
+  /** The app page's report on input it took for a guest that gets none. */
+  reportHeldGuestInput(
+    windowId: string,
+    report: BrowserViewGuestHeldInputReport,
+  ): void {
+    for (const entry of this.entries.guestValues()) {
+      if (
+        entry.identity.lifecycleWindowId !== windowId ||
+        entry.identity.registrationId !== report.registrationId
+      ) {
+        continue;
+      }
+      switch (report.kind) {
+        case "key":
+          this.entryFactory.handleHeldKey(entry, report.input);
+          return;
+        case "handBack":
+          this.agentFocus.personHandsFocus(entry);
+          return;
+        case "focused":
+        case "blurred":
+          noteHeldGuestFocus(entry.webContents, report.kind === "focused");
+          return;
+        case "pointer":
+        case "wheel":
+          this.nativeCapture.observeDesktopInput(entry, report.kind);
+          return;
+      }
+    }
+  }
+
   /**
    * The host gave up on an input command to this tab: whatever of it
    * Chromium still holds must never land after the next viewer's input.
@@ -849,8 +910,8 @@ export class BrowserViewManager {
     }
     if (isBrowserCdpInputCommand(input.command)) {
       const command = input.command;
-      // Chromium reports this input to the guest's listeners as if the
-      // person made it; fenced, it is not read as a desktop takeover.
+      // Chromium reports this input's scrolls to the guest's listener as if
+      // the person made them; fenced, none is read as a desktop takeover.
       const dispatch = (
         refusal: () => string | null,
       ): Promise<BrowserCdpResult> =>

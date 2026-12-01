@@ -141,6 +141,27 @@ const cdpDispatchMouseEventCommandSchema = lazySchema(() =>
     .strict(),
 );
 /**
+ * The native capture frame a remote person's input was aimed at, as that
+ * frame's capture, navigation and view generations; `null` for an input aimed
+ * at no frame, a release among them. The desktop sends a non-null one only
+ * while that capture's navigation generation is settled at the same value, and
+ * otherwise refuses it with {@link NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE}. A
+ * non-null `viewGeneration` must also be the capture's newest frame's, or it is
+ * refused with {@link NATIVE_POINTER_VIEW_CHANGED_MESSAGE}; `null` skips that
+ * check, for an input that moves the view itself or does not depend on it.
+ * Never a CDP param.
+ */
+const nativeFrameDocumentSchema = lazySchema(() =>
+  z
+    .object({
+      captureGeneration: z.number().int().nonnegative(),
+      navigationGeneration: z.number().int().nonnegative(),
+      viewGeneration: z.number().int().nonnegative().nullable(),
+    })
+    .strict()
+    .nullable(),
+);
+/**
  * The whole of `Input.dispatchMouseEvent` that remote pointer input on a native
  * tab needs: without `modifiers` a shift- or cmd-click is a plain click,
  * without `buttons` a `mouseMoved` is never a drag, and the back and forward
@@ -171,33 +192,14 @@ const cdpDispatchPointerEventCommandSchema = lazySchema(() =>
       clickCount: z.number().int().nonnegative().nullable(),
       deltaX: z.number().nullable(),
       deltaY: z.number().nullable(),
-      /**
-       * The native capture frame this event was aimed at, as that frame's
-       * capture, navigation and view generations; `null` for an event aimed
-       * at no frame, a release among them. The desktop sends a non-null one
-       * only while that capture's navigation generation is settled at the
-       * same value, and otherwise refuses it with
-       * {@link NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE}. A non-null
-       * `viewGeneration` must also be the capture's newest frame's, or it is
-       * refused with {@link NATIVE_POINTER_VIEW_CHANGED_MESSAGE}; `null` skips
-       * that check, for an event that moves the view itself. Never a CDP
-       * param.
-       */
-      frameDocument: z
-        .object({
-          captureGeneration: z.number().int().nonnegative(),
-          navigationGeneration: z.number().int().nonnegative(),
-          viewGeneration: z.number().int().nonnegative().nullable(),
-        })
-        .strict()
-        .nullable(),
+      frameDocument: nativeFrameDocumentSchema,
     })
     .strict(),
 );
 
 /**
- * The `cdp_error` message of a pointer event the desktop refused because the
- * tab's document is no longer the one its frame showed.
+ * The `cdp_error` message of a native pointer, key or text input the desktop
+ * refused because the tab's document is no longer the one its frame showed.
  */
 export const NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE =
   "Input not sent: the tab's page changed after the frame it was aimed at";
@@ -234,6 +236,29 @@ const cdpDispatchKeyEventCommandSchema = lazySchema(() =>
       isKeypad: z.boolean().nullable().default(null),
       autoRepeat: z.boolean().nullable().default(null),
       commands: z.array(z.string()).nullable().default(null),
+    })
+    .strict(),
+);
+/**
+ * A remote person's key or text on a native tab, aimed at the document their
+ * frame showed: without it, a key pressed just after a navigation commits
+ * lands in the new page's focused field. Kinds of their own, as for
+ * {@link cdpDispatchPointerEventCommandSchema}: `cdpDispatchKeyEvent` and
+ * `cdpInsertText` are released 2.2 commands that agents send too.
+ */
+const cdpDispatchNativeKeyEventCommandSchema = lazySchema(() =>
+  cdpDispatchKeyEventCommandSchema
+    .extend({
+      kind: z.literal("cdpDispatchNativeKeyEvent"),
+      frameDocument: nativeFrameDocumentSchema,
+    })
+    .strict(),
+);
+const cdpInsertNativeTextCommandSchema = lazySchema(() =>
+  cdpInsertTextCommandSchema
+    .extend({
+      kind: z.literal("cdpInsertNativeText"),
+      frameDocument: nativeFrameDocumentSchema,
     })
     .strict(),
 );
@@ -324,6 +349,8 @@ export const browserCdpCommandSchema = lazySchema(() =>
     cdpSetDeviceMetricsOverrideCommandSchema,
     cdpDescribeNodeCommandSchema,
     cdpDispatchPointerEventCommandSchema,
+    cdpDispatchNativeKeyEventCommandSchema,
+    cdpInsertNativeTextCommandSchema,
     cdpGetNavigationHistoryCommandSchema,
     cdpNavigateToHistoryEntryCommandSchema,
     cdpReloadCommandSchema,
@@ -334,6 +361,8 @@ export type BrowserCdpCommand = z.infer<typeof browserCdpCommandSchema>;
 /** The command kinds `browser.sessions@2.3` added; a 2.2 peer has none of them. */
 export const BROWSER_CDP_V23_COMMAND_KINDS = [
   "cdpDispatchPointerEvent",
+  "cdpDispatchNativeKeyEvent",
+  "cdpInsertNativeText",
   "cdpGetNavigationHistory",
   "cdpNavigateToHistoryEntry",
   "cdpReload",
@@ -359,6 +388,8 @@ export const CURATED_CDP_METHOD_BY_KIND = {
   cdpSetDeviceMetricsOverride: "Emulation.setDeviceMetricsOverride",
   cdpDescribeNode: "DOM.describeNode",
   cdpDispatchPointerEvent: "Input.dispatchMouseEvent",
+  cdpDispatchNativeKeyEvent: "Input.dispatchKeyEvent",
+  cdpInsertNativeText: "Input.insertText",
   cdpGetNavigationHistory: "Page.getNavigationHistory",
   cdpNavigateToHistoryEntry: "Page.navigateToHistoryEntry",
   cdpReload: "Page.reload",
@@ -516,6 +547,15 @@ const browserCdpSuccessResultSchema = lazySchema(() =>
         ok: z.literal(true),
       })
       .strict(),
+    z
+      .object({
+        kind: z.literal("cdpDispatchNativeKeyEvent"),
+        ok: z.literal(true),
+      })
+      .strict(),
+    z
+      .object({ kind: z.literal("cdpInsertNativeText"), ok: z.literal(true) })
+      .strict(),
   ]),
 );
 
@@ -561,6 +601,8 @@ export function projectBrowserCdpCommandToV20(
 ): BrowserCdpCommandV20 | null {
   switch (command.kind) {
     case "cdpDispatchPointerEvent":
+    case "cdpDispatchNativeKeyEvent":
+    case "cdpInsertNativeText":
     case "cdpGetNavigationHistory":
     case "cdpNavigateToHistoryEntry":
     case "cdpReload":

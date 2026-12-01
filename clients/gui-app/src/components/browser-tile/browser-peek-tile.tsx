@@ -1,14 +1,7 @@
 import { useBrowserViewport } from "./use-browser-viewport";
 import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
 import { BrowserViewportFrame } from "./browser-viewport-frame";
-import {
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactElement,
-} from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { AlertTriangle, Monitor, Pause, Radio, WifiOff } from "lucide-react";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
 import { BROWSER_DIALOG_MESSAGE_MAX_CHARS } from "@traycer/protocol/host/browser/contracts";
@@ -17,6 +10,7 @@ import {
   BrowserTileToolbarCompact,
   type BrowserPictureInPictureControl,
 } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
+import { BrowserDialogOverlay } from "./browser-dialog-overlay";
 import { BrowserStartPage } from "./browser-start-page";
 import { OpenOnThisPhoneButton } from "./open-on-this-phone-button";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
@@ -27,14 +21,6 @@ import { ScreencastSurface } from "@/components/epic-canvas/renderers/screencast
 import { useScreencastTileChrome } from "@/components/epic-canvas/renderers/use-screencast-tile-chrome";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -52,7 +38,6 @@ import {
 } from "@/lib/browser-view/sessions/peek-frame-cache";
 import {
   useScreencastSession,
-  type ScreencastDialog,
   type ScreencastLifecycle,
   type ScreencastSession,
 } from "@/lib/browser-view/sessions/use-screencast-session";
@@ -396,6 +381,7 @@ export function BrowserPeekTile(props: BrowserPeekTileProps) {
               key={dialog.generation}
               dialog={dialog}
               sheet={coarsePointer}
+              acceptOnEnter={false}
               promptAnswerMaxChars={promptAnswerMaxChars}
               onRespond={session.respondToDialog}
             />
@@ -509,115 +495,6 @@ function ScreencastPeekChromeBar(props: {
         </div>
       </div>
     </div>
-  );
-}
-
-/**
- * One dialog body, two containers: a bottom sheet where a finger has to reach
- * the buttons, the tile-local `<dialog>` otherwise. A backdrop dismiss has no
- * button to read intent from - an alert has only one action (OK), so the
- * dismiss is that; confirm/prompt read it as Cancel, exactly as Escape does
- * for `window.confirm()`/`window.prompt()` on a real page.
- */
-function BrowserDialogOverlay(props: {
-  readonly dialog: ScreencastDialog;
-  readonly sheet: boolean;
-  /** The longest answer the dialog's route accepts, `null` when unbounded. */
-  readonly promptAnswerMaxChars: number | null;
-  readonly onRespond: (
-    generation: number,
-    accept: boolean,
-    promptText: string | null,
-  ) => void;
-}) {
-  const maxChars = props.promptAnswerMaxChars;
-  const bounded = (text: string): string =>
-    maxChars === null ? text : text.slice(0, maxChars);
-  const [promptText, setPromptText] = useState(() =>
-    bounded(props.dialog.defaultValue),
-  );
-  const isAlert = props.dialog.type === "alert";
-  const isPrompt = props.dialog.type === "prompt";
-  let title = "Confirm";
-  if (isAlert) title = "Alert";
-  else if (isPrompt) title = "Prompt";
-  const respond = (accept: boolean): void => {
-    props.onRespond(
-      props.dialog.generation,
-      accept,
-      // Bounded again here: the route can turn out to be native after the
-      // answer was typed, and the answer sent is what the route must take.
-      accept && isPrompt ? bounded(promptText) : null,
-    );
-  };
-  const promptInput = (className: string): ReactElement | null =>
-    isPrompt ? (
-      <input
-        aria-label="Prompt response"
-        className={cn(
-          "rounded border border-input bg-background px-3 py-2 text-ui-sm outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          className,
-        )}
-        value={bounded(promptText)}
-        {...(maxChars === null ? {} : { maxLength: maxChars })}
-        onChange={(event) => setPromptText(bounded(event.currentTarget.value))}
-      />
-    ) : null;
-  const actions = (
-    <>
-      {isAlert ? null : (
-        <Button type="button" variant="ghost" onClick={() => respond(false)}>
-          Cancel
-        </Button>
-      )}
-      <Button type="button" onClick={() => respond(true)}>
-        OK
-      </Button>
-    </>
-  );
-
-  if (props.sheet) {
-    return (
-      <Sheet
-        open
-        onOpenChange={(open) => {
-          if (open) return;
-          respond(isAlert);
-        }}
-      >
-        <SheetContent
-          side="bottom"
-          showCloseButton={false}
-          className="pb-safe-bottom"
-        >
-          <SheetHeader>
-            <SheetTitle>{title}</SheetTitle>
-            <SheetDescription className="whitespace-pre-wrap break-words text-foreground">
-              {props.dialog.message}
-            </SheetDescription>
-          </SheetHeader>
-          {promptInput("mx-4 w-auto")}
-          <SheetFooter className="flex-row justify-end">{actions}</SheetFooter>
-        </SheetContent>
-      </Sheet>
-    );
-  }
-  return (
-    <dialog
-      open
-      aria-label={`${props.dialog.type} dialog`}
-      aria-modal="true"
-      className="absolute inset-0 z-10 m-0 flex h-full max-h-none w-full max-w-none items-center justify-center border-0 bg-background/60 p-4 text-foreground"
-    >
-      <div className="w-full max-w-md rounded-md border border-border bg-popover p-4 text-popover-foreground shadow-lg">
-        <div className="text-ui-base font-medium">{title}</div>
-        <div className="mt-2 whitespace-pre-wrap break-words text-ui-sm">
-          {props.dialog.message}
-        </div>
-        {promptInput("mt-3 w-full")}
-        <div className="mt-4 flex justify-end gap-2">{actions}</div>
-      </div>
-    </dialog>
   );
 }
 

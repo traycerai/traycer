@@ -840,6 +840,10 @@ function buildEvidence(): EvidenceSpies {
       sessionLost,
       reportDialSuccess,
       reportDialRefusal: vi.fn<RemoteSessionEvidence["reportDialRefusal"]>(),
+      reportDialHostAbsent:
+        vi.fn<RemoteSessionEvidence["reportDialHostAbsent"]>(),
+      reportHostAbsenceEnded:
+        vi.fn<RemoteSessionEvidence["reportHostAbsenceEnded"]>(),
       reportDialIndeterminate:
         vi.fn<RemoteSessionEvidence["reportDialIndeterminate"]>(),
       reportRestartIntent:

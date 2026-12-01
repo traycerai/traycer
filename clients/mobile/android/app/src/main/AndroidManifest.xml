@@ -81,6 +81,16 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
+
+        <!--
+            Delivers the journaled sign-out removes and the unacknowledged Push
+            switch set once the app is stopped (PushBindingStore.java); without
+            it Android may freeze the process within seconds of onStop.
+        -->
+        <service
+            android:name=".PushBindingJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
     </application>
 
     <!-- Permissions -->

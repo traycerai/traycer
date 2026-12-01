@@ -61,8 +61,8 @@ export interface HostPageViewBridge {
   support(): Promise<HostPageViewSupport | null>;
   /**
    * Shows `url` full-screen. One view at a time: opening another closes the
-   * open one first. Resolves when this view closes; every connection it
-   * opened is closed by then.
+   * open one first. Resolves when this view and its sockets close. Host
+   * tunnels for orderly socket closes may still be draining.
    */
   open(url: string, connect: HostPageConnector): Promise<HostPageCloseReason>;
   /**

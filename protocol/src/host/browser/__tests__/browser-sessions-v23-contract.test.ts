@@ -373,6 +373,17 @@ function commandForKind(
         deltaY: null,
         frameDocument: null,
       };
+    case "cdpDispatchNativeKeyEvent":
+      return {
+        kind,
+        type: "keyDown",
+        key: "a",
+        code: "KeyA",
+        text: "a",
+        frameDocument: null,
+      };
+    case "cdpInsertNativeText":
+      return { kind, text: "a", frameDocument: null };
     case "cdpGetNavigationHistory":
       return { kind };
     case "cdpNavigateToHistoryEntry":

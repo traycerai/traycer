@@ -15,6 +15,7 @@ import type {
 import {
   NativeDialogRelay,
   isDialogEventSource,
+  type DialogAnswer,
   type RelayedDialog,
 } from "../capture/native-dialog-relay";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
@@ -65,7 +66,15 @@ export interface BrowserViewNativeCaptureOptions {
     entry: BrowserViewEntry,
     dialog: RelayedDialog,
     signal: AbortSignal,
-  ) => Promise<boolean>;
+  ) => Promise<DialogAnswer>;
+  /**
+   * A remote device holds one of the guest's dialogs, or none is held any
+   * more. While one is, Chromium drops every key and scroll at the guest.
+   */
+  readonly remoteDialogHeldChanged: (
+    entry: BrowserViewEntry,
+    held: boolean,
+  ) => void;
   readonly devicePixelRatio: (entry: BrowserViewEntry) => number;
   readonly now: () => number;
 }
@@ -90,9 +99,9 @@ interface InputState {
  *
  * While at least one capture runs on a guest, its dialogs go through the
  * {@link NativeDialogRelay}, and a deliberate desktop gesture on it (a press,
- * a key, a scroll) is reported as a takeover. Input the host itself injected
- * through a curated Input command is fenced out: Chromium reports CDP mouse,
- * wheel and touch input to the same listeners as the person's.
+ * a key, a scroll) is reported as a takeover. Scrolls the host itself injected
+ * through a curated Input command are fenced out here: Chromium reports them
+ * to the same listener as the person's.
  */
 export class BrowserViewNativeCapture {
   private readonly options: BrowserViewNativeCaptureOptions;
@@ -223,7 +232,7 @@ export class BrowserViewNativeCapture {
   }
 
   /**
-   * Runs one curated Input command with its own events fenced out, whether a
+   * Runs one curated Input command with its own scrolls fenced out, whether a
    * remote device or an agent sent it: neither is the person at this tile.
    */
   async withInjectedInput<T>(
@@ -241,16 +250,21 @@ export class BrowserViewNativeCapture {
     }
   }
 
-  /** A desktop input event reached the guest. */
+  /**
+   * The guest started to scroll: the person's doing, unless an injected
+   * command is in flight.
+   */
+  observeGuestScroll(entry: BrowserViewEntry): void {
+    if (this.inputFor(entry).injecting > 0) return;
+    this.observeDesktopInput(entry, "wheel");
+  }
+
+  /** The person at this desktop gave the guest input. */
   observeDesktopInput(
     entry: BrowserViewEntry,
     trigger: BrowserViewTakeoverTrigger,
   ): void {
     const state = this.inputFor(entry);
-    // Chromium reports injected mouse, wheel and touch input to the same
-    // listeners as the person's; injected keys arrive marked and never get
-    // here, so a key the person types during an injection still counts.
-    if (state.injecting > 0 && trigger !== "keyboard") return;
     const now = this.options.now();
     if (
       state.lastInteractionAt !== null &&
@@ -282,6 +296,11 @@ export class BrowserViewNativeCapture {
     }
     if (event === "stop") state.outstanding = 0;
     for (const listener of Array.from(state.listeners)) listener(event);
+  }
+
+  /** A guest's dialogs are the relay's from its first document on. */
+  adopt(entry: BrowserViewEntry): void {
+    this.relayFor(entry)?.install();
   }
 
   /** The guest is gone. */
@@ -351,6 +370,9 @@ export class BrowserViewNativeCapture {
         },
         present: (dialog, signal) =>
           this.options.presentDialog(entry, dialog, signal),
+        remoteHeldChanged: (held) => {
+          this.options.remoteDialogHeldChanged(entry, held);
+        },
       },
       () => entry.currentUrl,
     );
