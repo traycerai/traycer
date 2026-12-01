@@ -582,7 +582,7 @@ describe("a window that keeps its state through a clear", () => {
     for (const main of mains.splice(0)) await main.close();
   });
 
-  it("puts back what it holds on its next write, its collections left to their operations", async () => {
+  it("puts back what it holds, collections included, on its next field write", async () => {
     const main = await createMain();
     await openWindow(main, "window-1");
     await openWindow(main, "window-2");
@@ -607,6 +607,27 @@ describe("a window that keeps its state through a clear", () => {
     expect(state.selectedWorkspaceByEpicAndHost).toEqual({
       "epic-1": { [HOST_ID]: "/repo" },
     });
-    expect(state.expandedPathsByScope ?? {}).toEqual({});
+    expect(state.expandedPathsByScope).toEqual({ [scope]: ["d/"] });
+  });
+
+  it("puts back every pin it holds when its next write is a pin", async () => {
+    const main = await createMain();
+    await openWindow(main, "window-1");
+    await openWindow(main, "window-2");
+    const second =
+      await import("@/stores/command-palette/command-palette-store");
+    expect(second.useCommandPaletteStore.getState().togglePin("p1")).toBe(true);
+    expect(second.useCommandPaletteStore.getState().togglePin("p2")).toBe(true);
+    await settle();
+    await main.bridge.clear({ requestId: "clear-in-window-1" });
+    await settle();
+
+    expect(second.useCommandPaletteStore.getState().togglePin("p3")).toBe(true);
+    await settle();
+
+    const state = await reopenedState(main, PALETTE_KEY);
+    const pinned = second.useCommandPaletteStore.getState().pinnedIds;
+    expect([...pinned].sort()).toEqual(["p1", "p2", "p3"]);
+    expect(state.pinnedIds).toEqual(pinned);
   });
 });

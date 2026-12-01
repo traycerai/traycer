@@ -19,8 +19,8 @@ function rehydrateStore(api: object): void {
 
 /**
  * Carry the previous projected state along the synchronous persistence call.
- * A heard clear forgets it, so a store that keeps its state through the
- * clear puts every field again on its next write.
+ * After a heard clear, a store that kept its state puts all of it back on its
+ * next write, as the state the removed record starts as.
  */
 export function persistRouted<
   T,
@@ -34,6 +34,7 @@ export function persistRouted<
   const storage = options.storage;
   if (storage === undefined) return persist(initialize, options);
   let previous: string | undefined;
+  let forgotten = false;
   const project = (state: T): void => {
     const persisted =
       options.partialize === undefined ? state : options.partialize(state);
@@ -44,7 +45,7 @@ export function persistRouted<
     project(state);
     registerRoutedBaseline(options.name, {
       forget: () => {
-        previous = undefined;
+        forgotten = true;
       },
       rehydrate: () => {
         rehydrateStore(api);
@@ -66,8 +67,10 @@ export function persistRouted<
       ...storage,
       setItem: (name, value) => {
         const before = previous;
+        const reput = forgotten;
         previous = JSON.stringify(value.state);
-        return withPreferenceBaseline(name, before, () =>
+        forgotten = false;
+        return withPreferenceBaseline(name, before, reput, () =>
           storage.setItem(name, value),
         );
       },

@@ -11,16 +11,12 @@
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
+import { installCrossWindowFollow } from "@/lib/persist/cross-window-rehydrate";
 import {
   preferenceStorage,
   withPreferenceOperation,
 } from "@/lib/persist/preference-storage";
-import {
-  basePersistOptions,
-  installCrossWindowRehydrate,
-  persistKey,
-  STORE_KEYS,
-} from "@/lib/persist";
+import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   addToDeviceList,
   DEVICE_PREFERENCE_LISTS,
@@ -134,11 +130,9 @@ export const useCommandPaletteStore = create<CommandPaletteState>()(
 );
 
 // Another window's pin or recent reaches this one, and main's answer
-// withdraws a pin it refused.
-installCrossWindowRehydrate(
-  useCommandPaletteStore,
-  COMMAND_PALETTE_PERSIST_KEY,
-);
+// withdraws a pin it refused. A clear leaves what this window holds, which
+// its next write puts back.
+installCrossWindowFollow(useCommandPaletteStore, COMMAND_PALETTE_PERSIST_KEY);
 
 export const COMMAND_PALETTE_LIMITS = {
   recents: RECENTS_LIMIT,

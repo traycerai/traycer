@@ -32,6 +32,8 @@ import {
 let routeBaseline: {
   readonly name: string;
   readonly before: string | undefined;
+  /** The first write since a heard clear: it seeds a record the clear removed. */
+  readonly reput: boolean;
 } | null = null;
 let currentOperation: PreferenceOperation | undefined;
 let currentOutcome: ((result: PreferenceSendResult) => void) | null = null;
@@ -76,10 +78,11 @@ export function withPreferenceOperationOutcome(
 export function withPreferenceBaseline<T>(
   name: string,
   before: string | undefined,
+  reput: boolean,
   write: () => T,
 ): T {
   const previous = routeBaseline;
-  routeBaseline = { name, before };
+  routeBaseline = { name, before, reput };
   try {
     return write();
   } finally {
@@ -88,7 +91,10 @@ export function withPreferenceBaseline<T>(
 }
 
 interface RoutedBaseline {
-  /** The next write diffs against nothing, so it puts every field again. */
+  /**
+   * The next write also carries the state the store holds, which a record
+   * the clear removed starts as, collections included.
+   */
   readonly forget: () => void;
   readonly rehydrate: () => void;
 }
@@ -156,7 +162,7 @@ const strictFieldPolicies =
 function policedFields(
   name: string,
   fields: readonly PreferenceFieldEdit[],
-  rewriting: boolean,
+  migrating: boolean,
 ): readonly PreferenceFieldEdit[] {
   const key = policyKey(name);
   return fields.filter((field) => {
@@ -165,9 +171,8 @@ function policedFields(
     if (policy.kind === "whole") {
       return field.kind === "set" || policy.deletes === "diff";
     }
-    // A version migration rewrites the record, and main migrates it itself;
-    // a re-put after a clear sends no collection.
-    if (rewriting) return false;
+    // A version migration rewrites the record; main migrates it itself.
+    if (migrating) return false;
     const message = `a field edit of ${key} at ${field.path.join(".")} must be a named operation`;
     if (strictFieldPolicies) throw new Error(message);
     console.error(`[preferences] ${message}`);
@@ -185,9 +190,19 @@ function projectedEdit(
     typeof value.version !== "number"
   )
     return undefined;
-  if (currentOperation !== undefined && operationKey(name, currentOperation))
-    return { version: value.version, fields: [], operation: currentOperation };
   const before = preferenceBaseline(name);
+  // Seeds the record only while it is absent; a live record takes the change.
+  const held =
+    routeBaseline.reput && before !== null && isFieldRecord(before)
+      ? { initialize: before }
+      : {};
+  if (currentOperation !== undefined && operationKey(name, currentOperation))
+    return {
+      version: value.version,
+      fields: [],
+      operation: currentOperation,
+      ...held,
+    };
   const key = policyKey(name);
   const fields = preferenceFieldEdits(before ?? {}, value.state, (path) => {
     const field = path.at(-1);
@@ -201,12 +216,10 @@ function projectedEdit(
     before !== null &&
     typeof before.version === "number" &&
     before.version < value.version;
-  // A heard clear forgot the baseline: this write re-puts the fields the
-  // store kept, and leaves each collection to its operations.
-  const reputting = routeBaseline.before === undefined;
   return {
     version: value.version,
-    fields: policedFields(name, fields, migrating || reputting),
+    fields: policedFields(name, fields, migrating),
+    ...held,
   };
 }
 
