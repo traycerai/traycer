@@ -2,17 +2,11 @@ import type { ChatKind } from "../chat-records";
 
 /**
  * How a GUI chat of a task reads by the facts its record carries, where the
- * task's artifacts are known. The host and the app each read a chat's role
- * from these facts and must agree, so both test against this one table:
- *
- *  - `traycer/clients/gui-app/src/lib/bots-in-tasks/__tests__/classify-task-chat.test.ts`
- *    imports it by package specifier.
- *  - `traycer-host/src/domain/courier/__tests__/courier-eligibility.test.ts`
- *    (the outer repository, across the submodule boundary) imports it by the
- *    same specifier.
+ * task's artifacts are known. Every reader of a chat's role must agree, so
+ * each tests against this one table, imported by package specifier.
  *
  * A fact only the chat's owning host records (whether an agent created it on
- * that host) is not on the record, so its cases live in the host's test.
+ * that host) is not on the record, so it has no case here.
  */
 
 /** Where the chat's parent is, as the task knows it. */

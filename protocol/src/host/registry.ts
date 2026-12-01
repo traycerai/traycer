@@ -10844,7 +10844,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // @1.6 carries the session host's publication redirect revision on both
   // answer arms; a @1.5 peer's answers upgrade with `null`.
   // @1.7 says on each row what the chat is as a bot (appearance, thread
-  // origin, agent-created), optional added keys; a @1.6 peer's rows upgrade
+  // origin, its kind), optional added keys; a @1.6 peer's rows upgrade
   // unchanged.
   "epic.listChatRecords": {
     1: {
