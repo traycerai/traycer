@@ -286,8 +286,26 @@ describe("screencast input correlation", () => {
     expect(pointerFrames(sent)).toHaveLength(2);
   });
 
-  it("drops the arming click when the epoch moved while arming", () => {
+  it("sends nothing in video mode until the video plane paints", () => {
+    // The host's switch to video comes before the first decoded frame, and
+    // the viewer is still looking at the last JPEG then. The epoch names the
+    // video the host now casts, not that picture, so a click there names
+    // nothing the viewer saw.
     const { controller, sent, overlay } = mountController(undefined);
+    controller.notePresentedFrame(presentedAt(7));
+    controller.setCaptureMode("video");
+    controller.noteViewportEpoch(4);
+
+    clickUnarmed(overlay);
+    controller.noteArmed(1);
+
+    expect(pointerFrames(sent)).toEqual([]);
+  });
+
+  it("drops the arming click when the epoch moved while arming", () => {
+    const { controller, sent, overlay, setVideoPainting } =
+      mountController(undefined);
+    setVideoPainting(true);
     controller.setCaptureMode("video");
     controller.noteViewportEpoch(4);
 
@@ -299,7 +317,9 @@ describe("screencast input correlation", () => {
   });
 
   it("sends nothing while no epoch is confirmed in video mode", () => {
-    const { controller, sent, overlay } = mountController(undefined);
+    const { controller, sent, overlay, setVideoPainting } =
+      mountController(undefined);
+    setVideoPainting(true);
     controller.setCaptureMode("video");
 
     clickUnarmed(overlay);
@@ -351,10 +371,12 @@ describe("screencast input correlation", () => {
   it("drops a gesture buffered on the other plane's token space", () => {
     // castSequence 7 and epoch 7 are different numbers that happen to be
     // equal; a press buffered under one must never replay under the other.
-    const { controller, sent, overlay } = mountController(undefined);
+    const { controller, sent, overlay, setVideoPainting } =
+      mountController(undefined);
     controller.notePresentedFrame(presentedAt(7));
 
     clickUnarmed(overlay);
+    setVideoPainting(true);
     controller.setCaptureMode("video");
     controller.noteViewportEpoch(7);
     controller.noteArmed(1);
@@ -365,10 +387,12 @@ describe("screencast input correlation", () => {
   it("drops a queued tap buffered on the other plane's token space", () => {
     // The finger's half of the case above: a tap waiting on `armed` carries
     // the JPEG plane's castSequence, which must not match an equal epoch.
-    const { controller, sent, overlay } = mountController(undefined);
+    const { controller, sent, overlay, setVideoPainting } =
+      mountController(undefined);
     controller.notePresentedFrame(presentedAt(7));
 
     tapUnarmed(overlay);
+    setVideoPainting(true);
     controller.setCaptureMode("video");
     controller.noteViewportEpoch(7);
     controller.noteArmed(1);

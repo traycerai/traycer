@@ -49,15 +49,24 @@ function channelRecorder(): ChannelRecorder {
   return recorder;
 }
 
-/** Video plane, viewport epoch stamped, channels installed, not yet armed. */
+/**
+ * The video plane the viewer sees: decoded and painting, in the host's video
+ * mode, with its viewport epoch stamped. An epoch addresses only video that
+ * is painting, so a plane short of that sends no pointer input at all.
+ */
+function paintVideo(mounted: MountedController, epoch: number): void {
+  mounted.setVideoPainting(true);
+  mounted.controller.setCaptureMode("video");
+  mounted.controller.noteViewportEpoch(epoch);
+}
+
+/** Video plane painting, channels installed, not yet armed. */
 function videoChannels(): MountedController & {
   readonly channels: ChannelRecorder;
 } {
   const mounted = mountController(undefined);
   const channels = channelRecorder();
-  mounted.setVideoPainting(true);
-  mounted.controller.setCaptureMode("video");
-  mounted.controller.noteViewportEpoch(4);
+  paintVideo(mounted, 4);
   mounted.controller.setInputTransport(channels.transport);
   return { ...mounted, channels };
 }
@@ -344,9 +353,7 @@ describe("screencast input transport", () => {
     if (jpegFrame === undefined) throw new Error("jpeg key produced no frame");
     const jpegSeq = frameSeq(jpegFrame);
 
-    mounted.setVideoPainting(true);
-    mounted.controller.setCaptureMode("video");
-    mounted.controller.noteViewportEpoch(4);
+    paintVideo(mounted, 4);
     const muxBefore = mounted.sent.length;
     completePrintableKey(mounted.imeInput, "b", "KeyB");
     const follow = mounted.sent.slice(muxBefore);
@@ -479,9 +486,7 @@ describe("screencast input transport", () => {
   it("holds a mid-arm promotion until the host acks the mux", () => {
     const mounted = mountController(undefined);
     const channels = channelRecorder();
-    mounted.setVideoPainting(true);
-    mounted.controller.setCaptureMode("video");
-    mounted.controller.noteViewportEpoch(4);
+    paintVideo(mounted, 4);
     armViaGesture(mounted, 1);
 
     pointerDown(mounted.overlay);
@@ -518,9 +523,7 @@ describe("screencast input transport", () => {
   it("ignores an input ack from a superseded arm epoch", () => {
     const mounted = mountController(undefined);
     const channels = channelRecorder();
-    mounted.setVideoPainting(true);
-    mounted.controller.setCaptureMode("video");
-    mounted.controller.noteViewportEpoch(4);
+    paintVideo(mounted, 4);
     armViaGesture(mounted, 2);
 
     pointerDown(mounted.overlay);
@@ -530,14 +533,13 @@ describe("screencast input transport", () => {
     pointerUp(mounted.overlay);
 
     expect(channels.sends).toEqual([]);
+    expect(kinds(mounted.sent)).toEqual(["pointer:down", "pointer:up"]);
   });
 
   it("replays a buffered arming gesture through the channels", () => {
     const mounted = mountController(undefined);
     const channels = channelRecorder();
-    mounted.setVideoPainting(true);
-    mounted.controller.setCaptureMode("video");
-    mounted.controller.noteViewportEpoch(4);
+    paintVideo(mounted, 4);
     mounted.controller.setInputTransport(channels.transport);
 
     pointerDown(mounted.overlay);

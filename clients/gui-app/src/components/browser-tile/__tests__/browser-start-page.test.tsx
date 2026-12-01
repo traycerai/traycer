@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
 
@@ -80,10 +80,15 @@ afterEach(() => {
  */
 describe("<BrowserStartPage /> visibility gate", () => {
   it("asks the device for nothing while the tile is off screen", async () => {
-    render(<Wrapper>{startPage(false)}</Wrapper>);
-
-    // Give the query every chance to run before concluding it did not.
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    vi.useFakeTimers();
+    try {
+      render(<Wrapper>{startPage(false)}</Wrapper>);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_001);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(mocks.requestWithSignal).not.toHaveBeenCalled();
     expect(screen.queryByText("vite")).toBeNull();
   });
@@ -94,10 +99,8 @@ describe("<BrowserStartPage /> visibility gate", () => {
 
     view.rerender(<Wrapper>{startPage(true)}</Wrapper>);
 
-    await waitFor(() => {
-      expect(mocks.requestWithSignal).toHaveBeenCalled();
-    });
     expect(await screen.findByText("vite")).toBeTruthy();
+    expect(mocks.requestWithSignal).toHaveBeenCalled();
   });
 });
 

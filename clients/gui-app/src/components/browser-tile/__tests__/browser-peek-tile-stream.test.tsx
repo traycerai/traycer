@@ -1132,16 +1132,24 @@ describe("BrowserPeekTile", () => {
     armPeekTile(stream);
     const answer = overLongPrompt();
 
+    let responseCount = framesOfKind(stream, "dialogResponse").length;
     const typed = submitPromptAnswer(stream, 14, "initial value", answer);
-    const typedText = latestPromptText(stream);
-    expect(typedText.length).toBe(answer.length);
-    expect(typedText).toBe(answer);
+    const typedResponses = framesOfKind(stream, "dialogResponse");
+    expect(typedResponses).toHaveLength(responseCount + 1);
+    expect(typedResponses.at(-1)).toMatchObject({
+      generation: 14,
+      promptText: answer,
+    });
     expect(typed.getAttribute("maxlength")).toBeNull();
 
+    responseCount = framesOfKind(stream, "dialogResponse").length;
     const untouched = submitPromptAnswer(stream, 15, answer, null);
-    const defaultText = latestPromptText(stream);
-    expect(defaultText.length).toBe(answer.length);
-    expect(defaultText).toBe(answer);
+    const defaultResponses = framesOfKind(stream, "dialogResponse");
+    expect(defaultResponses).toHaveLength(responseCount + 1);
+    expect(defaultResponses.at(-1)).toMatchObject({
+      generation: 15,
+      promptText: answer,
+    });
     expect(untouched.getAttribute("maxlength")).toBeNull();
   });
 
@@ -1150,16 +1158,24 @@ describe("BrowserPeekTile", () => {
     armPeekTile(stream);
     const answer = overLongPrompt();
 
+    let responseCount = framesOfKind(stream, "dialogResponse").length;
     const typed = submitPromptAnswer(stream, 16, "initial value", answer);
-    const typedText = latestPromptText(stream);
-    expect(typedText.length).toBe(answer.length);
-    expect(typedText).toBe(answer);
+    const typedResponses = framesOfKind(stream, "dialogResponse");
+    expect(typedResponses).toHaveLength(responseCount + 1);
+    expect(typedResponses.at(-1)).toMatchObject({
+      generation: 16,
+      promptText: answer,
+    });
     expect(typed.getAttribute("maxlength")).toBeNull();
 
+    responseCount = framesOfKind(stream, "dialogResponse").length;
     const untouched = submitPromptAnswer(stream, 17, answer, null);
-    const defaultText = latestPromptText(stream);
-    expect(defaultText.length).toBe(answer.length);
-    expect(defaultText).toBe(answer);
+    const defaultResponses = framesOfKind(stream, "dialogResponse");
+    expect(defaultResponses).toHaveLength(responseCount + 1);
+    expect(defaultResponses.at(-1)).toMatchObject({
+      generation: 17,
+      promptText: answer,
+    });
     expect(untouched.getAttribute("maxlength")).toBeNull();
   });
 
