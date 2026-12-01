@@ -2136,7 +2136,10 @@ export const CHAT_SUBSCRIBE_SANDBOX_SETUP_PROPOSAL_MINOR = 48;
 /**
  * A stamped block is a setup proposal's card, which the host writes beside
  * the agent's own call. A peer that cannot draw the card is sent no block:
- * without its stamp it would draw as a second tool row.
+ * without its stamp it would draw as a second tool row. In a transcript
+ * written before the host wrote the card itself, the stamp sat on the
+ * agent's own call; that block is dropped too, by decision (setup had only
+ * been on in staging).
  */
 function dropSandboxSetupProposalBlocks(row: unknown): unknown {
   if (!isRecord(row) || row.role !== "assistant" || !Array.isArray(row.blocks))

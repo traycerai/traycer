@@ -86,7 +86,9 @@ function ProposalTranscriptRow(
   // The card once the account service has said setup is on; nothing before
   // that or after a later answer of off or no such route. The host writes
   // this block itself beside the agent's own call, so there is no call row
-  // to fall back to. A failed read keeps the last answer.
+  // to fall back to. In a transcript written before it did, the stamp sat on
+  // the agent's own call, which then draws only the card, by decision.
+  // A failed read keeps the last answer.
   const on =
     os !== null &&
     (settings.data === undefined || isSandboxSetupOn(settings.data));
