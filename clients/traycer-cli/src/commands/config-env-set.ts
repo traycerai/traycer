@@ -1,6 +1,10 @@
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { setEnvOverride } from "../store/config-store";
+import {
+  directConfigEnv,
+  putEnvironmentVariable,
+} from "../internal/config-env-direct";
 import { writeConfigViaRunningHost } from "../internal/config-host-write";
 
 // Runner-aware `traycer config env set --key KEY --value VAL`. Sets a
@@ -32,7 +36,11 @@ export function buildConfigEnvSetCommand(args: ConfigEnvSetArgs): CommandFn {
       value: args.value,
       executableWriteGrant: null,
     });
-    if (response === null) await setEnvOverride(args.key, args.value);
+    if (response === null) {
+      const target = await directConfigEnv();
+      if (target.kind === "file") await setEnvOverride(args.key, args.value);
+      else await putEnvironmentVariable(target, args.key, args.value);
+    }
     return {
       data: { key: args.key, value: args.value },
       human: ctx.runtime.json ? null : `${args.key}=${args.value}`,
