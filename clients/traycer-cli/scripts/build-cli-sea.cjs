@@ -11,6 +11,7 @@
 
 const path = require("node:path");
 const fs = require("node:fs");
+const { createPrivateKey } = require("node:crypto");
 const {
   assertRunningUnderNode,
   bundleCjs,
@@ -34,7 +35,46 @@ const outputBinary = path.join(distDir, exeName("traycer"));
 const cliEntry = path.join(workspaceRoot, "src", "index.ts");
 const cliTsconfig = path.join(workspaceRoot, "tsconfig.json");
 
+function stagingIapAssets() {
+  const source = fs.readFileSync(
+    path.join(workspaceRoot, "src", "config.ts"),
+    "utf8",
+  );
+  if (!/environment: "staging" as Environment/.test(source)) return null;
+  const audience = /^  iapAudience: "([^"]*)",$/m.exec(source)?.[1];
+  if (!audience?.trim()) {
+    throw new Error("Staging CLI builds require an IAP audience");
+  }
+  const keyFile = process.env.TRAYCER_CLI_IAP_KEY_FILE;
+  if (!keyFile)
+    throw new Error("Staging CLI builds require the packaged IAP key");
+  try {
+    const key = JSON.parse(fs.readFileSync(keyFile, "utf8"));
+    if (
+      typeof key?.client_email !== "string" ||
+      !key.client_email.trim() ||
+      typeof key.private_key !== "string" ||
+      createPrivateKey(key.private_key).asymmetricKeyType !== "rsa"
+    )
+      throw new Error("Invalid IAP service-account fields");
+  } catch {
+    throw new Error("The packaged staging CLI IAP key is unusable");
+  }
+  return { "iap-service-account.json": keyFile };
+}
+
 async function main() {
+  const stagingAssets = stagingIapAssets();
+  const assets =
+    process.platform === "win32"
+      ? {
+          ...stagingAssets,
+          "windows-boot-task-capability": path.join(
+            __dirname,
+            "windows-boot-task-capability.txt",
+          ),
+        }
+      : stagingAssets;
   rimraf(distDir);
   ensureDir(distDir);
 
@@ -125,22 +165,18 @@ async function main() {
   seaBundle = `"use strict";${versionShim}\n${seaBundle}`;
   fs.writeFileSync(bundleFile, seaBundle);
 
-  buildSingleSeaExecutable({
-    workDir: workspaceRoot,
-    bundleFile,
-    configFile,
-    blobFile,
-    outputBinary,
-    assets:
-      process.platform === "win32"
-        ? {
-            "windows-boot-task-capability": path.join(
-              __dirname,
-              "windows-boot-task-capability.txt",
-            ),
-          }
-        : null,
-  });
+  try {
+    buildSingleSeaExecutable({
+      workDir: workspaceRoot,
+      bundleFile,
+      configFile,
+      blobFile,
+      outputBinary,
+      assets,
+    });
+  } finally {
+    if (stagingAssets !== null) fs.rmSync(blobFile, { force: true });
+  }
 
   const { platform, arch } = currentPlatformArch();
   const bundleSize = fs.statSync(bundleFile).size;

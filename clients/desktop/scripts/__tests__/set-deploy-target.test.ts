@@ -292,6 +292,7 @@ describe("set-deploy-target scripts", () => {
 
   it("stamps and restores the CLI registry coordinates and host version", () => {
     const fixture = createFixture("cli");
+    withIapAudience(fixture);
     const original = readFileSync(fixture.configPath, "utf8");
     const missingHostFloor = run(fixture, [
       "--target=staging",
@@ -336,6 +337,7 @@ describe("set-deploy-target scripts", () => {
     expect(source).toContain(
       'releaseCdnBaseUrl: "https://releases.dev.traycer.ai"',
     );
+    expect(source).toContain(`iapAudience: "${IAP_AUDIENCE}"`);
     // The CLI has no packaging step that reads a stamp, so its stamper never
     // writes one; the input file is the caller's to keep.
     expect(existsSync(fixture.stampPath)).toBe(false);
@@ -343,6 +345,19 @@ describe("set-deploy-target scripts", () => {
     expect(restored.status).toBe(0);
     expect(readFileSync(fixture.configPath, "utf8")).toBe(original);
     expect(existsSync(fixture.targetInputPath)).toBe(true);
+  });
+
+  it("refuses CLI staging without cloud.iapAudience", () => {
+    const fixture = createFixture("cli");
+    const result = run(fixture, [
+      "--target=staging",
+      `--target-input=${fixture.targetInputPath}`,
+      "--supported-host-version=2.3.4",
+      "--host-feed-floor=17",
+      "--cli-feed-floor=23",
+    ]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("iapAudience");
   });
 });
 

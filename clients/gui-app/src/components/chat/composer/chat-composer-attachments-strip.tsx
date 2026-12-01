@@ -11,11 +11,16 @@ import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetch
 import { useChatImageFetcher } from "@/lib/attachments/use-chat-image-fetcher";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import {
+  selectComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 
 interface ChatComposerAttachmentsStripProps {
   readonly content: JsonContent;
-  readonly taskId: string | null;
+  /** The chat composer's draft; `null` for a message editor that keeps none. */
+  readonly draftAddress: ChatDraftAddress | null;
   readonly editingQueueItemId: string | null;
   readonly onCancelQueueEdit: (() => void) | null;
   /** See `QueueEditDraftPill`'s `note`. */
@@ -30,17 +35,19 @@ export function ChatComposerAttachmentsStrip(
   // `ChatAttachmentScopeContext` - the same chat the composer posts into.
   const fetcher = useChatImageFetcher();
   const annotationImageFetcher = useLandingImageFetcher();
-  const taskId = props.taskId;
+  const draftAddress = props.draftAddress;
   const browserAnnotations = useComposerDraftStore(
     (state) =>
-      (taskId === null ? null : state.drafts[taskId]?.browserAnnotations) ??
-      EMPTY_ANNOTATIONS,
+      (draftAddress === null
+        ? null
+        : selectComposerDraft(state.drafts, draftAddress)
+            ?.browserAnnotations) ?? EMPTY_ANNOTATIONS,
   );
   const removeBrowserAnnotation = (annotationId: string) => {
-    if (taskId === null) return;
+    if (draftAddress === null) return;
     useComposerDraftStore
       .getState()
-      .removeBrowserAnnotation(taskId, annotationId);
+      .removeBrowserAnnotation(draftAddress, annotationId);
     scheduleLandingImageReconcile();
   };
   return (
@@ -50,7 +57,9 @@ export function ChatComposerAttachmentsStrip(
         onCancel={props.onCancelQueueEdit}
         note={props.queueEditNote}
       />
-      {taskId === null ? null : <AppMessageDraftPill chatId={taskId} />}
+      {draftAddress === null ? null : (
+        <AppMessageDraftPill draftAddress={draftAddress} />
+      )}
       <AttachmentStrip
         content={props.content}
         onRemoveImage={props.onRemoveImage}

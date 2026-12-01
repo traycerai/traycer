@@ -2,6 +2,7 @@ import type {
   SandboxSetupApproval,
   SandboxSetupServerResult,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import { retireStagedCreatesBeforeSignOut } from "@/stores/composer/staged-sandbox-store";
 import {
   recordSignInRequestViaHttp,
   type SignInRequestRecordAnswer,
@@ -790,6 +791,12 @@ export class AuthService
    */
   private currentBearer: string | null = null;
   /**
+   * The account a promotion into `signed-in` is being projected for, set only
+   * inside `applySessionProjection`'s synchronous window; `null` otherwise.
+   * Read through {@link isProjectingVerdictFor}.
+   */
+  private verdictProjectionIdentity: string | null = null;
+  /**
    * The `GET /api/v3/hosts` request currently in flight, together with the
    * bearer it was ISSUED UNDER. Both halves are load-bearing — see
    * `fetchRegisteredHosts`.
@@ -862,6 +869,7 @@ export class AuthService
   // newer `signIn()` that lands inside that window - the newer transition
   // always wins over the already-started finalization.
   private identityGeneration: number = 0;
+  private sandboxSessionGeneration = 0;
   // The single in-flight sign-in attempt, or null when no attempt is live. Holds
   // the main-process device poll handle so superseding the attempt cancels it.
   // Set before the shell is asked to start the device poll; cleared by a
@@ -1117,6 +1125,26 @@ export class AuthService
       identity: this.currentProfile?.userId ?? null,
       credentialGeneration: this.getCredentialGeneration(),
     };
+  }
+
+  /**
+   * Whether a verdict is being projected for `era` right now: the credential
+   * is committed, the store does not read `signed-in` yet, and the verdict
+   * edge (`announceSessionVerified`) will go out once it does (see
+   * `applySessionProjection`). A cloud read {@link cloudBearer} refuses inside
+   * that window was not asked rather than failed, and is asked again.
+   *
+   * Scoped to the synchronous projection and its incoming account, never to
+   * a status: a settled `unverified` session, whose check came back without a
+   * verdict, answers `false`, so a read refused there is an honest "could not
+   * load". The generation is deliberately not compared: the provider bumps it
+   * inside the very calls whose listeners ask, so a stamp taken before them
+   * is always one behind. A read issued for an older generation is refused
+   * by the era check (`SupersededAuthEraError`) before this is consulted.
+   */
+  isProjectingVerdictFor(era: AuthEra): boolean {
+    const identity = this.verdictProjectionIdentity;
+    return identity !== null && identity === era.identity;
   }
 
   /**
@@ -3647,6 +3675,11 @@ export class AuthService
     return this.runnerHost.endVoiceSession(bearer, voiceSessionId);
   }
 
+  /** Advances when the live account leaves, independently of sign-out attempts. */
+  getSandboxSessionGeneration(): number {
+    return this.sandboxSessionGeneration;
+  }
+
   async createSandbox(
     request: SandboxCreateRequest,
   ): Promise<SandboxCreateFetchResult> {
@@ -4093,7 +4126,7 @@ export class AuthService
   ): Promise<ProfileRecordEnablementResult> {
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "failed" };
-    return setProfileRecordEnabledViaHttp(
+    const result = await setProfileRecordEnabledViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
       environmentId,
@@ -4102,6 +4135,9 @@ export class AuthService
       change.enabled,
       callerSignal,
     );
+    return result.kind === "unauthorized" || result.kind === "not-found"
+      ? { kind: "failed" }
+      : result;
   }
 
   /** A 401 hands the session to the shared revalidator: it rotates, or signs out. */
@@ -5763,57 +5799,70 @@ export class AuthService
     // `announceSessionVerified()` call at the end of this method, which is
     // what actually loads the directory for those transitions.
     this.commitLiveCredential(bearerToken, profile);
-    if (entitlement === "commit") {
-      this.commitSubscriptionStatus(user.userSubscription.subscriptionStatus);
-    }
-    let rotatedInPlace = false;
-    if (liveContext !== null && liveContext.identity.userId === user.user.id) {
-      try {
-        // RESTORE THE VERDICT, the exact inverse of the withdrawal in
-        // `projectUnverifiedSession`. A context minted by `setUnverified`
-        // carries `cloudAuthorized: false`, and rotating its bearer does not
-        // undo that - so without this an `unverified` session that recovers
-        // keeps every direct cloud worker fenced off permanently, the fence
-        // outliving the condition it was raised for. That half is as real as
-        // the over-permissive half and has no other edge to clear it: the
-        // recovery path rotates rather than mints precisely so nothing tears
-        // down, which also means nothing re-authorizes.
-        //
-        // Unconditional rather than gated on `heldVerdict`: arriving here means
-        // a validated `AuthenticatedUser`, which IS the verdict, so asserting
-        // it states ground truth and is idempotent on a context already
-        // holding it. Ordered before the rotation announces, per COMMIT BEFORE
-        // EMIT above. A rotation that then throws is harmless - the
-        // `setSignedIn` fallback aborts this context, and an aborted context
-        // fails closed ahead of any verdict read.
-        liveContext.setCloudAuthorized(true);
-        this.contextProvider.rotateCurrentBearer({
-          userId: liveContext.identity.userId,
-          bearerToken,
-        });
-        rotatedInPlace = true;
-      } catch {
-        // The provider's own contract: rotation refusals (no current context,
-        // a released lease, an identity mismatch) are translated by
-        // auth-boundary callers into a clean sign-out + re-sign-in
-        // transition. Falling through to `setSignedIn` IS that transition -
-        // without it, a refused rotation would abort the whole sign-in
-        // projection mid-way (device progress already cleared, store never
-        // updated).
-        rotatedInPlace = false;
+    // The window the note above describes, named for the fetch layer: from
+    // here until the store reads `signed-in`, a cloud read the listeners
+    // issue for the incoming era is refused without a request, and on a
+    // promotion the verdict edge below asks it again. See
+    // `isProjectingVerdictFor`.
+    this.verdictProjectionIdentity = heldVerdict ? null : profile.userId;
+    try {
+      if (entitlement === "commit") {
+        this.commitSubscriptionStatus(user.userSubscription.subscriptionStatus);
       }
+      let rotatedInPlace = false;
+      if (
+        liveContext !== null &&
+        liveContext.identity.userId === user.user.id
+      ) {
+        try {
+          // RESTORE THE VERDICT, the exact inverse of the withdrawal in
+          // `projectUnverifiedSession`. A context minted by `setUnverified`
+          // carries `cloudAuthorized: false`, and rotating its bearer does not
+          // undo that - so without this an `unverified` session that recovers
+          // keeps every direct cloud worker fenced off permanently, the fence
+          // outliving the condition it was raised for. That half is as real as
+          // the over-permissive half and has no other edge to clear it: the
+          // recovery path rotates rather than mints precisely so nothing tears
+          // down, which also means nothing re-authorizes.
+          //
+          // Unconditional rather than gated on `heldVerdict`: arriving here means
+          // a validated `AuthenticatedUser`, which IS the verdict, so asserting
+          // it states ground truth and is idempotent on a context already
+          // holding it. Ordered before the rotation announces, per COMMIT BEFORE
+          // EMIT above. A rotation that then throws is harmless - the
+          // `setSignedIn` fallback aborts this context, and an aborted context
+          // fails closed ahead of any verdict read.
+          liveContext.setCloudAuthorized(true);
+          this.contextProvider.rotateCurrentBearer({
+            userId: liveContext.identity.userId,
+            bearerToken,
+          });
+          rotatedInPlace = true;
+        } catch {
+          // The provider's own contract: rotation refusals (no current context,
+          // a released lease, an identity mismatch) are translated by
+          // auth-boundary callers into a clean sign-out + re-sign-in
+          // transition. Falling through to `setSignedIn` IS that transition -
+          // without it, a refused rotation would abort the whole sign-in
+          // projection mid-way (device progress already cleared, store never
+          // updated).
+          rotatedInPlace = false;
+        }
+      }
+      if (!rotatedInPlace) {
+        this.contextProvider.setSignedIn({
+          user,
+          bearerToken,
+          operationId: undefined,
+          externalAbortSignal: undefined,
+        });
+      }
+      useAuthStore
+        .getState()
+        .setSignedIn(profile, contextMetadata, projectShareableTeams(user));
+    } finally {
+      this.verdictProjectionIdentity = null;
     }
-    if (!rotatedInPlace) {
-      this.contextProvider.setSignedIn({
-        user,
-        bearerToken,
-        operationId: undefined,
-        externalAbortSignal: undefined,
-      });
-    }
-    useAuthStore
-      .getState()
-      .setSignedIn(profile, contextMetadata, projectShareableTeams(user));
     // A server-confirmed session clears the terminal-rejection latch: whatever
     // authn refused before, it has just accepted something now, so wake
     // recovery is meaningful again.
@@ -5987,6 +6036,18 @@ export class AuthService
     bearer: string | null,
     profile: AuthProfile | null,
   ): void {
+    const outgoingUserId = this.currentProfile?.userId ?? null;
+    if ((profile?.userId ?? null) !== outgoingUserId) {
+      if (
+        !this.disposed &&
+        this.currentBearer !== null &&
+        outgoingUserId !== null &&
+        useAuthStore.getState().contextMetadata?.userId === outgoingUserId
+      ) {
+        retireStagedCreatesBeforeSignOut();
+      }
+      this.sandboxSessionGeneration += 1;
+    }
     this.currentBearer = bearer;
     this.currentProfile = profile;
   }

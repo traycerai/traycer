@@ -1,5 +1,4 @@
 import { PickerProfileDropdown } from "@/components/home/pickers/picker-profile-dropdown";
-import { useProfileRecordEnvironmentId } from "@/hooks/providers/use-profile-record-environment-id";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -43,6 +42,9 @@ export function ListedDropdown(props: {
 export function RecordEnvironmentIdReadout(props: {
   readonly client: HostClient<HostRpcRegistry>;
 }) {
-  const environmentId = useProfileRecordEnvironmentId(props.client, true);
-  return <output>{environmentId}</output>;
+  const list = useProvidersListForClient(props.client, {
+    enabled: true,
+    subscribed: true,
+  });
+  return <output>{list.data?.profileRecordsEnvironmentId}</output>;
 }

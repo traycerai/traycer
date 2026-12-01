@@ -991,7 +991,7 @@ function InlineUserMessageEditor({
     () => (
       <>
         <ChatComposerAttachmentsStrip
-          taskId={null}
+          draftAddress={null}
           content={editing.currentContent}
           editingQueueItemId={null}
           onCancelQueueEdit={null}

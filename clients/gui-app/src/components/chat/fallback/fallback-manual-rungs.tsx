@@ -412,7 +412,7 @@ function ManualRungAffordances({
   // Never a toast.
   const runManualRung = useFailedTurnRunManualRung(
     client,
-    chatId,
+    { epicId, chatId },
     publishConfirmed,
     { inlineMenuOpen: true, publishUnattended, recordRefusal },
   );
@@ -432,7 +432,7 @@ function ManualRungAffordances({
   // picker - quiets every control, so one press cannot race another.
   const rungsInFlight =
     useIsMutatingOf({
-      mutationKey: chatFallbackMutationKeys.runManualRung(chatId),
+      mutationKey: chatFallbackMutationKeys.runManualRung(epicId, chatId),
     }) > 0;
 
   const run = useCallback(

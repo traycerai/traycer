@@ -210,7 +210,8 @@ interface ChatComposerProps {
    */
   readonly runWorkingDirectory: string | null;
   readonly fallbackToGlobalMentionRoots: boolean;
-  readonly currentEpicId: string | null;
+  /** The task this chat is in. Its draft is kept under this task and chat. */
+  readonly currentEpicId: string;
   /**
    * The view tab this composer is rendered in. Used only by the provider
    * re-auth banner's terminal sign-in, which must open the host-created
@@ -570,6 +571,12 @@ function ChatComposerImpl(props: ChatComposerProps) {
     suggestedPrompt,
     restingSandbox,
   } = props;
+  // Where this composer's draft is kept: its chat in its task. One object per
+  // pair, so every hook and callback that names it stays stable.
+  const draftAddress = useMemo(
+    () => ({ epicId: currentEpicId, chatId: taskId }),
+    [currentEpicId, taskId],
+  );
   const readingWidth = useReadingWidthStyle();
   const focusLayout = use(ComposerFocusLayoutContext);
   const shortKeyboard = useShortKeyboardViewport();
@@ -586,14 +593,14 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const putFileBlob = useDraftsPutFileBlob();
   const settleDraftFile = useCallback<FileNodeSettle>(
     (id, settlement) => {
-      const draft = readComposerDraftSnapshot(taskId);
+      const draft = readComposerDraftSnapshot(draftAddress);
       const next = settleFileNodeInContent(draft.content, id, settlement);
       if (next === null) return;
       useComposerDraftStore
         .getState()
-        .setSnapshot(taskId, next, draft.selection);
+        .setSnapshot(draftAddress, next, draft.selection);
     },
-    [taskId],
+    [draftAddress],
   );
   // Files go to the tab's host, the host that holds this draft, as its images
   // do - a resting sandbox's chat included. A send on another host pulls them
@@ -620,7 +627,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // banner does. Memoized because the toolbar and picker are memo'd.
   const terminalLoginSurface = useMemo<ProviderTerminalLoginSurface | null>(
     () =>
-      currentEpicId === null || viewTabId === null
+      viewTabId === null
         ? null
         : { kind: "epic", epicId: currentEpicId, viewTabId },
     [currentEpicId, viewTabId],
@@ -654,7 +661,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // targets by default. Focus is the signal, not message recency: an agent that
   // just finished streaming is not where the user was typing.
   const handleComposerFocus = useCallback(() => {
-    if (currentEpicId === null) return;
     recordFocusedChat(currentEpicId, taskId);
   }, [currentEpicId, taskId]);
   const [pickerStore] = useState(() => createComposerPickerStore());
@@ -694,8 +700,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     handleDocumentChange,
     handleSelectionChange,
   } = useChatComposerDraft({
-    chatId: taskId,
-    epicId: currentEpicId,
+    address: draftAddress,
     hostId: tabHostId,
     editorRef,
     editorReadyTick,
@@ -744,7 +749,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
       if (
         !focused ||
         resting ||
-        currentEpicId === null ||
         prestartSupport !== true ||
         settings.model.length === 0
       )
@@ -966,7 +970,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // AFTER `useChatComposerDraft` so the reset bridge has already installed the
   // replacement by the time it runs in the same commit.
   useComposerReingestOnReplacement({
-    chatId: taskId,
+    address: draftAddress,
     editorReadyTick,
     reingestPendingImages,
   });
@@ -976,7 +980,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   );
 
   const authority = useChatComposerDraftAuthority({
-    chatId: taskId,
+    address: draftAddress,
     tabHostId,
   });
   // The first edit of a draft this host does not own forks it underneath
@@ -1000,6 +1004,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const { submitDraft, steerConflict, annotationPreparationPending } =
     useChatComposerSubmit({
       taskId,
+      draftAddress,
       editorRef,
       pickerStore,
       toolbarStore,
@@ -1231,7 +1236,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                   expansion={composerExpansion}
                   attachmentsStrip={
                     <ChatComposerAttachmentsStrip
-                      taskId={taskId}
+                      draftAddress={draftAddress}
                       content={draftContent}
                       editingQueueItemId={editingQueueItemId}
                       onCancelQueueEdit={onCancelQueueEdit}

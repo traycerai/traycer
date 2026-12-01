@@ -207,6 +207,7 @@ function deleteDraftRow(
   if (row.kind === "chat") {
     return deleteComposerDraftRow(
       {
+        epicId: row.epicId,
         chatId: row.chatId,
         draftId: row.id,
         ownerHostId: row.ownerHostId,

@@ -44,6 +44,11 @@ import {
   realBridge,
   registryServing,
 } from "./canvas-edit-test-support";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import {
+  chatDraftKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
 
 // The overlay and the annotation action run for real. What is mocked is what lies outside them: which chats exist and which is open,
 // revealing a chat, the host's copy of the source, the window's screenshot
@@ -60,7 +65,7 @@ vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
 }));
 
 interface AttachInput {
-  readonly chatId: string;
+  readonly address: ChatDraftAddress;
   readonly record: CanvasAnnotationRecord;
   readonly crop: Uint8Array | null;
 }
@@ -481,7 +486,7 @@ describe("attaching a selected range to a chat", () => {
     await addToChat();
 
     expect(outside.attach.mock.calls[0][0]).toMatchObject({
-      chatId: "chat-1",
+      address: epic1Chat("chat-1"),
       crop: null,
     });
     const record = attachedRecord();
@@ -521,7 +526,7 @@ describe("attaching a selected range to a chat", () => {
     outside.attach.mockImplementation((input) => {
       useComposerDraftStore
         .getState()
-        .addBrowserAnnotation(input.chatId, input.record);
+        .addBrowserAnnotation(input.address, input.record);
       return Promise.resolve(input.record);
     });
     mountOverlay();
@@ -560,7 +565,8 @@ describe("attaching a selected range to a chat", () => {
     });
     expect(outside.attach).toHaveBeenCalledOnce();
     expect(
-      useComposerDraftStore.getState().drafts["chat-1"]?.browserAnnotations,
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat("chat-1"))]
+        ?.browserAnnotations,
     ).toHaveLength(1);
   });
 

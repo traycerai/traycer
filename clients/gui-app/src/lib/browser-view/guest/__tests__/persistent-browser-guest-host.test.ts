@@ -16,6 +16,7 @@ import {
   browserGuestCssSheetAnchorName,
   clearBrowserGuestTilePlacement,
   confirmBrowserGuestViewport,
+  focusBrowserGuest,
   readBrowserGuestViewport,
   setBrowserGuestTilePlacement,
   startPersistentBrowserGuestHost,
@@ -266,6 +267,59 @@ function expectDrawHeldPosture(wrapper: HTMLElement): void {
   expect(wrapper.style.pointerEvents).toBe("none");
   expect(wrapper.style.display).toBe("block");
 }
+
+/**
+ * jsdom will not move `document.activeElement` onto an unknown element.
+ * Electron's `<webview>` is focusable, so these tests give it a tabindex
+ * before asking the helper to focus it.
+ */
+function focusableGuestWebview(registrationId: string): HTMLElement {
+  const { webview } = guestNodes(registrationId);
+  webview.tabIndex = 0;
+  return webview;
+}
+
+function focusNotesField(): HTMLInputElement {
+  const notes = document.createElement("input");
+  notes.setAttribute("aria-label", "Notes");
+  document.body.appendChild(notes);
+  notes.focus();
+  return notes;
+}
+
+describe("focusBrowserGuest", () => {
+  it("focuses the mounted guest webview", () => {
+    const bridge = new FakeBrowserViewBridge({});
+    startHost(bridge, NOOP_ACTIVATE);
+    bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+    const webview = focusableGuestWebview(REGISTRATION_A);
+    const notes = focusNotesField();
+    try {
+      expect(document.activeElement).toBe(notes);
+
+      focusBrowserGuest(REGISTRATION_A);
+
+      expect(document.activeElement).toBe(webview);
+    } finally {
+      notes.remove();
+    }
+  });
+
+  it("does nothing for an unknown registration", () => {
+    const bridge = new FakeBrowserViewBridge({});
+    startHost(bridge, NOOP_ACTIVATE);
+    bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+    focusableGuestWebview(REGISTRATION_A);
+    const notes = focusNotesField();
+    try {
+      focusBrowserGuest("missing-registration");
+
+      expect(document.activeElement).toBe(notes);
+    } finally {
+      notes.remove();
+    }
+  });
+});
 
 describe("browserGuestCssAnchorName", () => {
   it("prefixes the registration id as a dashed-ident", () => {

@@ -39,3 +39,24 @@ describe("capacitor config page inspection", () => {
     expect(config.android).not.toHaveProperty("webContentsDebuggingEnabled");
   });
 });
+
+describe("capacitor config logging", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  // Capacitor's own default logs each plugin call's result in a debug build,
+  // secure-storage reads included, so every build turns it off.
+  it.each(["staging", "production", undefined])(
+    "writes no plugin calls to the system log when TRAYCER_MOBILE_ENV is %s",
+    async (env) => {
+      vi.stubEnv("TRAYCER_MOBILE_ENV", env);
+
+      const config = await loadConfig();
+
+      expect(config.loggingBehavior).toBe("none");
+      expect(config.ios).not.toHaveProperty("loggingBehavior");
+      expect(config.android).not.toHaveProperty("loggingBehavior");
+    },
+  );
+});

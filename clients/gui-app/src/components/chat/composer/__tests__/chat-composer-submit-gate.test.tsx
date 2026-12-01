@@ -34,6 +34,8 @@ import {
   isAttachmentIngestPending,
   type UseComposerPasteResult,
 } from "@/hooks/composer/use-composer-paste";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 /**
  * Chat-composer submit gate.
@@ -113,6 +115,7 @@ describe("chat-composer submit gate (path resolution)", () => {
       (pending: boolean) =>
         useChatComposerSubmit({
           taskId: "task-1",
+          draftAddress: epic1Chat("task-1"),
           editorRef,
           pickerStore,
           toolbarStore,
@@ -181,10 +184,13 @@ describe("chat-composer submit gate (editor readiness)", () => {
     editorRef.current = editor.handle;
 
     act(() => {
-      useComposerDraftStore.getState().setSnapshot(taskId, DIRTY, null);
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(epic1Chat(taskId), DIRTY, null);
     });
     const epochBefore =
-      useComposerDraftStore.getState().drafts[taskId]?.resetEpoch ?? 0;
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))]
+        ?.resetEpoch ?? 0;
 
     const { result } = mountSubmitHook({
       taskId,
@@ -199,7 +205,8 @@ describe("chat-composer submit gate (editor readiness)", () => {
     // Pre-ready submit must be a silent no-op - no message, no clear.
     expect(onSubmitMessage).not.toHaveBeenCalled();
     expect(clear).not.toHaveBeenCalled();
-    const draft = useComposerDraftStore.getState().drafts[taskId];
+    const draft =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))];
     expect(draft?.content).toEqual(DIRTY);
     expect(draft?.resetEpoch).toBe(epochBefore);
   });
@@ -217,10 +224,13 @@ describe("chat-composer submit gate (editor readiness)", () => {
     editorRef.current = editor.handle;
 
     act(() => {
-      useComposerDraftStore.getState().setSnapshot(taskId, DIRTY, null);
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(epic1Chat(taskId), DIRTY, null);
     });
     const epochBefore =
-      useComposerDraftStore.getState().drafts[taskId]?.resetEpoch ?? 0;
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))]
+        ?.resetEpoch ?? 0;
 
     const { result } = mountSubmitHook({
       taskId,
@@ -237,7 +247,8 @@ describe("chat-composer submit gate (editor readiness)", () => {
     expect(clear).toHaveBeenCalledTimes(1);
 
     // clearDraft now keeps the entry and bumps resetEpoch (old code deleted it).
-    const draft = useComposerDraftStore.getState().drafts[taskId];
+    const draft =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))];
     expect(draft).toBeDefined();
     if (draft === undefined) return;
     expect(draft.content).toEqual(EMPTY_DOC);
@@ -257,7 +268,9 @@ describe("chat-composer submit gate (editor readiness)", () => {
     editorRef.current = editor.handle;
 
     act(() => {
-      useComposerDraftStore.getState().setSnapshot(taskId, DIRTY, null);
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(epic1Chat(taskId), DIRTY, null);
     });
 
     // Bridge mounted so a clear after ready would push empty into the editor
@@ -265,8 +278,7 @@ describe("chat-composer submit gate (editor readiness)", () => {
     const { rerender: rerenderDraft } = renderHook(
       (tick: number) =>
         useChatComposerDraft({
-          chatId: taskId,
-          epicId: "epic-1",
+          address: epic1Chat(taskId),
           hostId: "host-1",
           editorRef,
           editorReadyTick: tick,
@@ -286,9 +298,10 @@ describe("chat-composer submit gate (editor readiness)", () => {
       result.current.submitDraft("enter");
     });
     expect(onSubmitMessage).not.toHaveBeenCalled();
-    expect(useComposerDraftStore.getState().drafts[taskId]?.content).toEqual(
-      DIRTY,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))]
+        ?.content,
+    ).toEqual(DIRTY);
 
     // Async useEditor resolves - owner bumps editorReadyTick via onEditorReady.
     editor.markReady();
@@ -301,9 +314,10 @@ describe("chat-composer submit gate (editor readiness)", () => {
     expect(onSubmitMessage).toHaveBeenCalledTimes(1);
     expect(clear).toHaveBeenCalledTimes(1);
     expect(editor.syncContent).toHaveBeenCalledWith(EMPTY_DOC, EMPTY_SELECTION);
-    expect(useComposerDraftStore.getState().drafts[taskId]?.content).toEqual(
-      EMPTY_DOC,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))]
+        ?.content,
+    ).toEqual(EMPTY_DOC);
   });
 });
 
@@ -334,7 +348,9 @@ describe("chat-composer submit deferred acceptance", () => {
         resolveAcceptance = resolve;
       });
     act(() => {
-      useComposerDraftStore.getState().setSnapshot(taskId, DIRTY, null);
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(epic1Chat(taskId), DIRTY, null);
     });
     const { result } = mountSubmitHook({ taskId, editorRef, onSubmitMessage });
     return {
@@ -359,15 +375,17 @@ describe("chat-composer submit deferred acceptance", () => {
 
     deferred.submit();
     expect(deferred.clear).not.toHaveBeenCalled();
-    expect(useComposerDraftStore.getState().drafts[taskId]?.content).toEqual(
-      DIRTY,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))]
+        ?.content,
+    ).toEqual(DIRTY);
 
     await deferred.settle(true);
     expect(deferred.clear).toHaveBeenCalledTimes(1);
-    expect(useComposerDraftStore.getState().drafts[taskId]?.content).toEqual(
-      EMPTY_DOC,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))]
+        ?.content,
+    ).toEqual(EMPTY_DOC);
   });
 
   it("leaves a draft that was replaced while the dialog was open", async () => {
@@ -383,14 +401,17 @@ describe("chat-composer submit deferred acceptance", () => {
     deferred.submit();
     // Another window's mirror lands a different draft under the dialog.
     act(() => {
-      useComposerDraftStore.getState().setSnapshot(taskId, newer, null);
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(epic1Chat(taskId), newer, null);
     });
     await deferred.settle(true);
 
     expect(deferred.clear).not.toHaveBeenCalled();
-    expect(useComposerDraftStore.getState().drafts[taskId]?.content).toEqual(
-      newer,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))]
+        ?.content,
+    ).toEqual(newer);
   });
 
   it("keeps the draft when the dialog is dismissed", async () => {
@@ -401,9 +422,10 @@ describe("chat-composer submit deferred acceptance", () => {
     await deferred.settle(false);
 
     expect(deferred.clear).not.toHaveBeenCalled();
-    expect(useComposerDraftStore.getState().drafts[taskId]?.content).toEqual(
-      DIRTY,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))]
+        ?.content,
+    ).toEqual(DIRTY);
   });
 });
 
@@ -437,13 +459,14 @@ describe("chat-composer submit multi-surface clear", () => {
     };
 
     act(() => {
-      useComposerDraftStore.getState().setSnapshot(taskId, DIRTY, null);
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(epic1Chat(taskId), DIRTY, null);
     });
 
     renderHook(() =>
       useChatComposerDraft({
-        chatId: taskId,
-        epicId: "epic-1",
+        address: epic1Chat(taskId),
         hostId: "host-1",
         editorRef: editorRefA,
         editorReadyTick: 1,
@@ -453,8 +476,7 @@ describe("chat-composer submit multi-surface clear", () => {
     );
     renderHook(() =>
       useChatComposerDraft({
-        chatId: taskId,
-        epicId: "epic-1",
+        address: epic1Chat(taskId),
         hostId: "host-1",
         editorRef: editorRefB,
         editorReadyTick: 1,
@@ -479,9 +501,10 @@ describe("chat-composer submit multi-surface clear", () => {
     // B never gets clear() - it must learn via the store's resetEpoch broadcast.
     // Old clearDraft deleted the map entry and B.syncContent was never called.
     expect(b.syncContent).toHaveBeenCalledWith(EMPTY_DOC, EMPTY_SELECTION);
-    expect(useComposerDraftStore.getState().drafts[taskId]?.content).toEqual(
-      EMPTY_DOC,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))]
+        ?.content,
+    ).toEqual(EMPTY_DOC);
   });
 });
 
@@ -499,10 +522,12 @@ describe("chat-composer submit after re-key", () => {
     editorRef.current = editor.handle;
 
     act(() => {
-      useComposerDraftStore.getState().setSnapshot(taskId, DIRTY, null);
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(epic1Chat(taskId), DIRTY, null);
     });
     act(() => {
-      useComposerDraftStore.getState().detachDraftIdentity(taskId);
+      useComposerDraftStore.getState().detachDraftIdentity(epic1Chat(taskId));
     });
 
     const { result } = mountSubmitHook({
@@ -927,6 +952,7 @@ function mountSubmitHookWith(args: {
     () =>
       useChatComposerSubmit({
         taskId: args.taskId,
+        draftAddress: epic1Chat(args.taskId),
         editorRef: args.editorRef,
         pickerStore,
         toolbarStore,

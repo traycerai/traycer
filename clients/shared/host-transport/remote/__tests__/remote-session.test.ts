@@ -340,6 +340,19 @@ type RecordedEvidenceCall =
       readonly transportKind: SelectionTransportKind;
     }
   | {
+      readonly method: "reportDialHostAbsent";
+      readonly hostId: string;
+      readonly attemptId: string;
+      readonly parkId: string;
+      readonly transportKind: SelectionTransportKind;
+    }
+  | {
+      readonly method: "reportHostAbsenceEnded";
+      readonly hostId: string;
+      readonly parkId: string;
+      readonly transportKind: SelectionTransportKind;
+    }
+  | {
       readonly method: "reportDialTimeout";
       readonly hostId: string;
       readonly attemptId: string;
@@ -423,6 +436,34 @@ class RecordingEvidence implements TransportEvidenceReporter {
       method: "reportDialRefusal",
       hostId,
       attemptId,
+      transportKind,
+    });
+  }
+
+  reportDialHostAbsent(
+    hostId: string,
+    attemptId: string,
+    parkId: string,
+    transportKind: SelectionTransportKind,
+  ): void {
+    this.calls.push({
+      method: "reportDialHostAbsent",
+      hostId,
+      attemptId,
+      parkId,
+      transportKind,
+    });
+  }
+
+  reportHostAbsenceEnded(
+    hostId: string,
+    parkId: string,
+    transportKind: SelectionTransportKind,
+  ): void {
+    this.calls.push({
+      method: "reportHostAbsenceEnded",
+      hostId,
+      parkId,
       transportKind,
     });
   }
@@ -6100,7 +6141,7 @@ describe("RemoteSession ready boundary at the host's open-ack", () => {
         expect(evidence.callsNamed("sessionEstablished")).toEqual([]);
         expect(
           evidence
-            .callsNamed("reportDialRefusal")
+            .callsNamed("reportDialHostAbsent")
             .map((call) => call.attemptId.replace(/^.*#/, "")),
         ).toEqual(["1-no-host-1"]);
 

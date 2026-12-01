@@ -6,6 +6,7 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   createEmptyNewConversationContent,
   useNewConversationModalStore,
@@ -81,12 +82,12 @@ export function buildTerminalQuoteBlocks(
  * initial content when it opens.
  */
 export function appendTerminalQuoteToDraft(
-  chatId: string,
+  address: ChatDraftAddress,
   quote: TerminalQuote,
 ): void {
-  const draft = readComposerDraftSnapshot(chatId);
+  const draft = readComposerDraftSnapshot(address);
   const next = appendBlocks(draft.content, buildTerminalQuoteBlocks(quote));
-  useComposerDraftStore.getState().replaceDraft(chatId, next, null);
+  useComposerDraftStore.getState().replaceDraft(address, next, null);
 }
 
 /**
