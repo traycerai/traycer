@@ -95,10 +95,7 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
-import {
-  readStagedWorktreeIntent,
-  useWorktreeIntentStagingStore,
-} from "@/stores/worktree/worktree-intent-staging-store";
+import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { toastRepointedStagingReset } from "@/lib/composer/repointed-staging-toast";
 import {
   draftRuntimeRegistry,
@@ -863,13 +860,7 @@ export function LandingComposer(props: LandingComposerProps) {
         hostId: activeHostId,
         draftId,
       } as const;
-      // Checked at the SAME breadth this clears at - one bucket, the host the
-      // composer is leaving. The modal's equivalent asks across every host
-      // because it clears across every host; pairing the two is what keeps
-      // "we warn exactly when we destroyed something" true on both surfaces.
-      const hadStagedIntent = readStagedWorktreeIntent(stagingKey) !== null;
-      useWorktreeIntentStagingStore.getState().clear(stagingKey);
-      if (hadStagedIntent) {
+      if (useWorktreeIntentStagingStore.getState().clearObserved(stagingKey)) {
         toastRepointedStagingReset(hostLabelFromDirectory(nextEffectiveHostId));
       }
     });

@@ -389,6 +389,11 @@ describe("main owns retirement: sign-out lifecycle", () => {
     "clear all hosts across windows",
     "two healthy writers at the FIFO cap",
     "guarded dispatch release across windows",
+    "an automatic host reset in a window with no staged pick",
+    "an automatic host reset in a window with an outdated staged pick",
+    "a single-host clear of a consumed slot",
+    "an all-host clear of a consumed slot",
+    "a hand-back without a newer staging operation",
     "clear with an un-reloaded sibling",
     "reopen after a committed cutoff before the renderer sweep",
     "a replacement account admission while receipt cleanup is held",
@@ -722,6 +727,80 @@ describe("main owns retirement: sign-out lifecycle", () => {
           ).toContain("/sibling-draft");
           return;
         }
+        const verifyClearOperations = async (): Promise<boolean> => {
+          if (
+            scenario ===
+              "an automatic host reset in a window with no staged pick" ||
+            scenario ===
+              "an automatic host reset in a window with an outdated staged pick"
+          ) {
+            if (
+              scenario ===
+              "an automatic host reset in a window with an outdated staged pick"
+            ) {
+              shared.stageMounted(second, "/older-staged-pick");
+              await vi.waitFor(() =>
+                expect(localStorage.getItem(key)).toContain(
+                  "/older-staged-pick",
+                ),
+              );
+            } else {
+              expect(shared.mountedStaging(second)).toBeNull();
+            }
+            shared.stageMounted(first, "/staged-by-sibling");
+            await vi.waitFor(() =>
+              expect(localStorage.getItem(key)).toContain("/staged-by-sibling"),
+            );
+            worktrees.getState().clearObserved(shared.MOUNTED_STAGING_SLOT);
+            const reopened = await open("following-host-reset-reopen", live);
+            expect(
+              reopened.staging
+                .readStagedWorktreeIntent(shared.MOUNTED_STAGING_SLOT)
+                ?.entries.map((entry) => entry.workspacePath),
+            ).toContain("/staged-by-sibling");
+            return true;
+          }
+          if (
+            scenario === "a single-host clear of a consumed slot" ||
+            scenario === "an all-host clear of a consumed slot" ||
+            scenario === "a hand-back without a newer staging operation"
+          ) {
+            const slot = shared.MOUNTED_STAGING_SLOT;
+            const action = "3e0c14dc-5b8b-4a33-aa58-dd084f010aca";
+            shared.stageMounted(first, "/consumed-pick");
+            await vi.waitFor(() =>
+              expect(localStorage.getItem(key)).toContain("/consumed-pick"),
+            );
+            const pick = first.staging.readStagedWorktreeIntent(slot);
+            if (pick === null) throw new Error("missing staged pick");
+            const dispatch =
+              first.staging.useWorktreeIntentStagingStore.getState();
+            dispatch.consumeForDispatch(slot, action);
+            await vi.waitFor(() =>
+              expect(localStorage.getItem(key) ?? "").not.toContain(
+                "/consumed-pick",
+              ),
+            );
+            if (scenario === "a single-host clear of a consumed slot") {
+              worktrees.getState().clear(slot);
+            } else if (scenario === "an all-host clear of a consumed slot") {
+              worktrees
+                .getState()
+                .clearForAllHosts({ ...slot, hostId: "host-y" });
+            }
+            const cleared = await open("consumed-and-cleared", live);
+            expect(shared.mountedStaging(cleared)).toBeNull();
+            dispatch.restoreIntentForDispatch(slot, pick, action);
+            const reopened = await open("cleared-hand-back-reopen", live);
+            if (scenario === "a hand-back without a newer staging operation") {
+              expect(shared.mountedStaging(reopened)).toEqual(pick);
+            } else {
+              expect(shared.mountedStaging(reopened)).toBeNull();
+            }
+            return true;
+          }
+          return false;
+        };
         const verifyLiveOperations = async (): Promise<boolean> => {
           if (scenario === "clear all hosts across windows") {
             shared.stageMounted(first, "/hidden-on-host-x");
@@ -897,7 +976,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
             ).not.toContain("unresolved-old-summary");
             return true;
           }
-          return false;
+          return verifyClearOperations();
         };
         if (await verifyLiveOperations()) return;
         const verifyFault = async (): Promise<void> => {
