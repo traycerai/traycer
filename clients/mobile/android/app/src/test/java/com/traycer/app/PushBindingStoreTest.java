@@ -17,7 +17,6 @@ import java.security.spec.ECGenParameterSpec;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -34,6 +33,8 @@ public class PushBindingStoreTest {
 
         byte[] bytes;
         int failWrites;
+        /** Runs once, during the next write. */
+        Runnable duringNextWrite;
         int failReads;
 
         @Override
@@ -47,6 +48,9 @@ public class PushBindingStoreTest {
 
         @Override
         public void write(byte[] next) throws IOException {
+            Runnable hook = duringNextWrite;
+            duringNextWrite = null;
+            if (hook != null) hook.run();
             if (failWrites > 0) {
                 failWrites--;
                 throw new IOException("disk full");
@@ -113,12 +117,10 @@ public class PushBindingStoreTest {
 
         final int jobId;
         final PushBindingStore.Snapshot snapshot;
-        final long generation;
 
-        Job(int jobId, PushBindingStore.Snapshot snapshot, long generation) {
+        Job(int jobId, PushBindingStore.Snapshot snapshot) {
             this.jobId = jobId;
             this.snapshot = snapshot;
-            this.generation = generation;
         }
     }
 
@@ -128,10 +130,8 @@ public class PushBindingStoreTest {
         boolean refuse;
 
         @Override
-        public boolean schedule(int jobId, PushBindingStore.Snapshot snapshot, long generation) {
-            if (refuse) return false;
-            scheduled.add(new Job(jobId, snapshot, generation));
-            return true;
+        public void schedule(int jobId, PushBindingStore.Snapshot snapshot) {
+            if (!refuse) scheduled.add(new Job(jobId, snapshot));
         }
 
         Job last(int jobId) {
@@ -167,10 +167,15 @@ public class PushBindingStoreTest {
         final List<Request> sent = new ArrayList<>();
         int status = 200;
         JSONObject answer;
+        /** Runs once, while the next request is on the wire (off the store's lock). */
+        Runnable duringNextPost;
 
         @Override
         public int post(String url, String bearer, String body, JSONObject[] out) {
             sent.add(new Request(url, bearer, body));
+            Runnable hook = duringNextPost;
+            duringNextPost = null;
+            if (hook != null) hook.run();
             out[0] = answer;
             return status;
         }
@@ -193,6 +198,11 @@ public class PushBindingStoreTest {
 
     private PushBindingStore restart(RecordingJobs restartedJobs) {
         return new PushBindingStore(disk, keys, restartedJobs, transport);
+    }
+
+    /** One whole run of a job that the OS does not stop. */
+    private static boolean runJob(PushBindingStore on, int jobId, PushBindingStore.Snapshot snapshot) {
+        return on.runJob(jobId, snapshot, on.startRun("a run"));
     }
 
     private static JSONObject answer(String outcome) throws JSONException {
@@ -357,24 +367,21 @@ public class PushBindingStoreTest {
         long generation = store.providerToken("token-1");
         assertNotNull(store.stampRegister(1, generation));
         store.transition(bootId, 2, false, null, null);
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
         transport.answer = answer("not-enrolled");
 
-        boolean retry = store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean());
+        boolean retry = runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
 
         assertTrue(retry);
         assertEquals(1, disk.json().getJSONArray("removes").length());
-        assertTrue(store.recordRetry(PushBindingStore.REMOVE_JOB_ID, job.generation, null));
     }
 
     @Test
     public void notEnrolledIsFinalWhenNoRegisterWasEverStamped() throws Exception {
         String bootId = signIn();
         store.transition(bootId, 2, false, null, null);
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
         transport.answer = answer("not-enrolled");
 
-        boolean retry = store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean());
+        boolean retry = runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
 
         assertFalse(retry);
         assertEquals(0, disk.json().getJSONArray("removes").length());
@@ -387,11 +394,10 @@ public class PushBindingStoreTest {
         String bootId = signIn();
         store.stageCleanup("user-a", "family-a", "bearer-a");
         store.transition(bootId, 2, false, null, null);
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
         keys.openFailure = new PushBindingStore.BindingException("keystore busy");
         transport.answer = answer("applied");
 
-        boolean retry = store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean());
+        boolean retry = runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
 
         assertTrue(retry);
         assertNull(transport.sent.get(0).bearer);
@@ -404,11 +410,10 @@ public class PushBindingStoreTest {
         String bootId = signIn();
         store.stageCleanup("user-a", "family-a", "bearer-a");
         store.transition(bootId, 2, false, null, null);
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
         keys.openFailure = new PushBindingStore.UnusableSecretException("key gone");
         transport.answer = answer("applied");
 
-        boolean retry = store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean());
+        boolean retry = runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
 
         assertFalse(retry);
         assertEquals(0, disk.json().getJSONArray("removes").length());
@@ -420,10 +425,9 @@ public class PushBindingStoreTest {
         store.stageCleanup("user-a", "family-a", "bearer-a");
         store.transition(bootId, 2, false, null, null);
         store.boot("https://other.example.test", "android", "production");
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
         transport.answer = answer("applied");
 
-        store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean());
+        runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
 
         assertEquals(ORIGIN + "/api/v3/user/push-tokens/remove", transport.sent.get(0).url);
         assertEquals("bearer-a", transport.sent.get(0).bearer);
@@ -455,7 +459,7 @@ public class PushBindingStoreTest {
         store.appStopped();
         Job prefsJob = jobs.last(PushBindingStore.PREFS_JOB_ID);
         transport.answer = answer("applied");
-        store.runJob(PushBindingStore.PREFS_JOB_ID, prefsJob.generation, prefsJob.snapshot, new AtomicBoolean());
+        runJob(store, PushBindingStore.PREFS_JOB_ID, prefsJob.snapshot);
         Request prefs = transport.sent.get(0);
         assertEquals(other + "/api/v3/user/push-tokens/preferences", prefs.url);
         assertEquals(other, stampFields(prefs.body).getString("origin"));
@@ -464,9 +468,8 @@ public class PushBindingStoreTest {
         store.stageCleanup("user-a", "family-a", "bearer-b");
         store.transition(next, 2, false, null, null);
         transport.sent.clear();
-        Job removeJob = jobs.last(PushBindingStore.REMOVE_JOB_ID);
         transport.status = 0;
-        store.runJob(PushBindingStore.REMOVE_JOB_ID, removeJob.generation, null, new AtomicBoolean());
+        runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
 
         assertEquals(2, transport.sent.size());
         Request atA = transport.sent.get(0);
@@ -514,9 +517,8 @@ public class PushBindingStoreTest {
             store.transition(bootId, seq++, false, null, null);
         }
         transport.status = 0;
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
 
-        assertTrue(store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean()));
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
 
         JSONArray removes = disk.json().getJSONArray("removes");
         assertEquals(21, removes.length());
@@ -533,8 +535,7 @@ public class PushBindingStoreTest {
         // Never enrolled: the remove's not-enrolled answer is kept, since the
         // register may still land.
         transport.answer = answer("not-enrolled");
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
-        assertTrue(store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean()));
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
         assertEquals(1, disk.json().getJSONArray("removes").length());
 
         Long[] opened = store.transition(bootId, 3, true, "user-b", "family-b");
@@ -579,55 +580,51 @@ public class PushBindingStoreTest {
     public void anUnrecordedAnswerIsRetried() throws Exception {
         String bootId = signIn();
         store.transition(bootId, 2, false, null, null);
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
         transport.answer = answer("applied");
-        disk.failWrites = 1;
+        transport.duringNextPost = () -> disk.failWrites = 1;
 
-        boolean retry = store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean());
+        boolean retry = runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
 
         assertTrue(retry);
         assertEquals(1, disk.json().getJSONArray("removes").length());
     }
 
     @Test
-    public void aRefusedScheduleLeavesThePendingJobCurrent() throws Exception {
+    public void aRefusedScheduleLeavesThePendingJobSending() throws Exception {
         String bootId = signIn();
         store.transition(bootId, 2, false, null, null);
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
-
         jobs.refuse = true;
         store.appStopped();
 
         // The job the OS still holds sends.
         transport.status = 503;
-        assertTrue(store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean()));
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
         assertEquals(1, transport.sent.size());
     }
 
     @Test
-    public void aSpentRemoveIsLeftOutOfAnotherRemovesRetries() throws Exception {
+    public void aRemoveIsSentEightTimesAndLeftOutOfAnotherRemovesRetries() throws Exception {
         String bootId = signIn();
         long generation = store.providerToken("token-1");
         assertNotNull(store.stampRegister(1, generation));
         store.transition(bootId, 2, false, null, null);
         transport.status = 503;
-        for (int i = 0; i <= 8; i++) {
-            Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
-            assertTrue(store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean()));
-            // Eight attempts, then spent.
-            assertEquals(i < 8, store.recordRetry(PushBindingStore.REMOVE_JOB_ID, job.generation, null));
+        for (int i = 1; i <= 8; i++) {
+            // The eighth send is charged like the rest: no rerun after it.
+            assertEquals(i < 8, runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
         }
+        assertEquals(8, transport.sent.size());
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(8, transport.sent.size());
         store.transition(bootId, 3, true, "user-b", "family-b");
         store.transition(bootId, 4, false, null, null);
-        Job fresh = jobs.last(PushBindingStore.REMOVE_JOB_ID);
-        store.runJob(PushBindingStore.REMOVE_JOB_ID, fresh.generation, null, new AtomicBoolean());
-        assertTrue(store.recordRetry(PushBindingStore.REMOVE_JOB_ID, fresh.generation, null));
         transport.sent.clear();
 
-        Job retry = jobs.last(PushBindingStore.REMOVE_JOB_ID);
-        store.runJob(PushBindingStore.REMOVE_JOB_ID, retry.generation, null, new AtomicBoolean());
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
 
         assertEquals(1, transport.sent.size());
+        assertEquals(2, stampFields(transport.sent.get(0).body).getLong("incarnation"));
+        assertEquals(2, disk.json().getJSONArray("removes").length());
     }
 
     @Test
@@ -693,11 +690,86 @@ public class PushBindingStoreTest {
         String restartedBoot = restarted.boot(ORIGIN, "android", "production");
 
         restarted.transition(restartedBoot, 1, true, "user-a", "family-a");
+        Job job = restartedJobs.last(PushBindingStore.PREFS_JOB_ID);
+        assertNotNull(job);
+        assertEquals(1, job.snapshot.incarnation);
+        // An edit made in this launch is the debounced register's: a later
+        // commit of the same login starts nothing for it.
+        restarted.edit(1, "user-a", set());
+        restartedJobs.scheduled.clear();
+        restarted.transition(restartedBoot, 2, true, "user-a", "family-a");
+
+        assertNull(restartedJobs.last(PushBindingStore.PREFS_JOB_ID));
+    }
+
+    @Test
+    public void anEditFoundAtBootIsNotSentForALaterIncarnationOfItsAccount() throws Exception {
+        signIn();
+        store.edit(1, "user-a", set("done"));
+        RecordingJobs restartedJobs = new RecordingJobs();
+        PushBindingStore restarted = restart(restartedJobs);
+        String restartedBoot = restarted.boot(ORIGIN, "android", "production");
+
+        restarted.transition(restartedBoot, 1, false, null, null);
+        restarted.transition(restartedBoot, 2, true, "user-a", "family-c");
+
+        assertNull(restartedJobs.last(PushBindingStore.PREFS_JOB_ID));
+    }
+
+    @Test
+    public void aStartupHandoffAsksNothingOfTheDisk() throws Exception {
+        signIn();
+        store.edit(1, "user-a", set("done"));
+        RecordingJobs restartedJobs = new RecordingJobs();
+        PushBindingStore restarted = restart(restartedJobs);
+        String restartedBoot = restarted.boot(ORIGIN, "android", "production");
+
+        // Recording the same login writes nothing, and neither does the handoff.
+        disk.failWrites = 1;
+        restarted.transition(restartedBoot, 1, true, "user-a", "family-a");
+
         assertEquals(1, restartedJobs.count(PushBindingStore.PREFS_JOB_ID));
-        // A later commit of the same login starts nothing more.
+        assertEquals(1, disk.failWrites);
+    }
+
+    @Test
+    public void aStartupCommitThatCannotBeSavedLeavesTheEditToItsRetry() throws Exception {
+        signIn();
+        store.edit(1, "user-a", set("done"));
+        RecordingJobs restartedJobs = new RecordingJobs();
+        PushBindingStore restarted = restart(restartedJobs);
+        String restartedBoot = restarted.boot(ORIGIN, "android", "production");
+        disk.failWrites = 1;
+        assertThrows(
+            PushBindingStore.BindingException.class,
+            () -> restarted.transition(restartedBoot, 1, true, "user-b", "family-b")
+        );
+        assertNull(restartedJobs.last(PushBindingStore.PREFS_JOB_ID));
+
+        // The login turns out to be the persisted one after all.
         restarted.transition(restartedBoot, 2, true, "user-a", "family-a");
 
         assertEquals(1, restartedJobs.count(PushBindingStore.PREFS_JOB_ID));
+    }
+
+    @Test
+    public void aStartupHandoffTheOsRefusedIsAskedAgainByALaterCommit() throws Exception {
+        signIn();
+        store.edit(1, "user-a", set("done"));
+        long prefSeq = disk.json().getJSONObject("users").getJSONObject("user-a").getLong("prefSeq");
+        RecordingJobs restartedJobs = new RecordingJobs();
+        PushBindingStore restarted = restart(restartedJobs);
+        String restartedBoot = restarted.boot(ORIGIN, "android", "production");
+        restartedJobs.refuse = true;
+        restarted.transition(restartedBoot, 1, true, "user-a", "family-a");
+        assertNull(restartedJobs.last(PushBindingStore.PREFS_JOB_ID));
+
+        restartedJobs.refuse = false;
+        restarted.transition(restartedBoot, 2, true, "user-a", "family-a");
+
+        Job job = restartedJobs.last(PushBindingStore.PREFS_JOB_ID);
+        assertNotNull(job);
+        assertEquals(prefSeq, job.snapshot.prefSeq);
     }
 
     @Test
@@ -722,133 +794,601 @@ public class PushBindingStoreTest {
     }
 
     @Test
-    public void aRetryKeepsTheJobAndItsGenerationForTheOsToRunAgain() throws Exception {
+    public void anUnblockedEditTheOsRefusedIsAskedAgainByALaterCommit() throws Exception {
+        String bootId = signIn();
+        store.edit(1, "user-a", set("done"));
+        disk.failWrites = 2;
+        assertThrows(
+            PushBindingStore.BindingException.class,
+            () -> store.transition(bootId, 2, true, "user-a", "family-b")
+        );
+        store.appStopped();
+        jobs.refuse = true;
+        store.transition(bootId, 2, true, "user-a", "family-b");
+        assertNull(jobs.last(PushBindingStore.PREFS_JOB_ID));
+
+        jobs.refuse = false;
+        store.transition(bootId, 3, true, "user-a", "family-b");
+
+        Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
+        assertNotNull(job);
+        assertEquals(2, job.snapshot.incarnation);
+    }
+
+    @Test
+    public void anUnblockedEditIsHandedOffWhileTheDiskFails() throws Exception {
+        String bootId = signIn();
+        store.edit(1, "user-a", set("done"));
+        disk.failWrites = 3;
+        for (int i = 0; i < 2; i++) {
+            assertThrows(
+                PushBindingStore.BindingException.class,
+                () -> store.transition(bootId, 2, true, "user-a", "family-b")
+            );
+        }
+        store.appStopped();
+        assertNull(jobs.last(PushBindingStore.PREFS_JOB_ID));
+
+        // The change records at last; the handoff itself writes nothing, so
+        // the next write's failure does not lose it.
+        store.transition(bootId, 2, true, "user-a", "family-b");
+        disk.failWrites = 1;
+        store.transition(bootId, 3, true, "user-a", "family-b");
+
+        assertEquals(2, jobs.count(PushBindingStore.PREFS_JOB_ID));
+        assertEquals(1, disk.failWrites);
+    }
+
+    @Test
+    public void aRetryIsTheOsRunningTheSameJobAgain() throws Exception {
         String bootId = signIn();
         store.transition(bootId, 2, false, null, null);
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
         int scheduled = jobs.count(PushBindingStore.REMOVE_JOB_ID);
         transport.status = 503;
-        assertTrue(store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean()));
 
-        assertTrue(store.recordRetry(PushBindingStore.REMOVE_JOB_ID, job.generation, null));
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
 
         // No successor is scheduled: after a process death here, the OS's
-        // rerun of the same generation still delivers.
+        // rerun still delivers.
         assertEquals(scheduled, jobs.count(PushBindingStore.REMOVE_JOB_ID));
-        RecordingJobs restartedJobs = new RecordingJobs();
-        PushBindingStore restarted = restart(restartedJobs);
+        PushBindingStore restarted = restart(new RecordingJobs());
         transport.status = 200;
         transport.answer = answer("applied");
-        assertFalse(restarted.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean()));
+        assertFalse(runJob(restarted, PushBindingStore.REMOVE_JOB_ID, null));
         assertEquals(0, disk.json().getJSONArray("removes").length());
     }
 
     @Test
-    public void aRetryThatCannotBeSavedStillHasTheOsRunTheJobAgain() throws Exception {
+    public void aSendThatCannotBeChargedGoesAndHasTheOsRunTheJobAgain() throws Exception {
         String bootId = signIn();
         store.transition(bootId, 2, false, null, null);
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
         transport.status = 503;
-        assertTrue(store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean()));
 
         disk.failWrites = 1;
-        assertTrue(store.recordRetry(PushBindingStore.REMOVE_JOB_ID, job.generation, null));
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
 
-        assertEquals(0, disk.json().getJSONArray("removes").getJSONObject(0).optInt("attempts"));
-        assertTrue(store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean()));
-        assertEquals(2, transport.sent.size());
-    }
-
-    @Test
-    public void aJobANewerScheduleReplacedIsNotRunAgain() throws Exception {
-        String bootId = signIn();
-        store.transition(bootId, 2, false, null, null);
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
-        transport.status = 503;
-        assertTrue(store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean()));
-
-        store.appStopped();
-
-        assertFalse(store.recordRetry(PushBindingStore.REMOVE_JOB_ID, job.generation, null));
-        assertEquals(0, disk.json().getJSONArray("removes").getJSONObject(0).optInt("attempts"));
-    }
-
-    @Test
-    public void aRerunOfAReplacedOrSettledJobSendsNothing() throws Exception {
-        String bootId = signIn();
-        store.transition(bootId, 2, false, null, null);
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
-        store.appStopped();
-        Job newer = jobs.last(PushBindingStore.REMOVE_JOB_ID);
-
-        // onStopJob always asks for a rerun.
-        assertFalse(store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean()));
-        assertTrue(transport.sent.isEmpty());
-
-        transport.answer = answer("applied");
-        assertFalse(store.runJob(PushBindingStore.REMOVE_JOB_ID, newer.generation, null, new AtomicBoolean()));
-        assertFalse(store.runJob(PushBindingStore.REMOVE_JOB_ID, newer.generation, null, new AtomicBoolean()));
         assertEquals(1, transport.sent.size());
+        assertEquals(0, removeAttempts(0));
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(2, transport.sent.size());
+        assertEquals(1, removeAttempts(0));
     }
 
     @Test
-    public void aSpentEditIsNotSentByARerunUntilALifecycleReset() throws Exception {
+    public void anUnchargedSendThatSettlesWantsNoRerun() throws Exception {
+        String bootId = signIn();
+        store.transition(bootId, 2, false, null, null);
+        transport.answer = answer("applied");
+        disk.failWrites = 1;
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void anUnchargedEditWhoseAnswerIsUnreadableIsRunAgain() throws Exception {
+        signIn();
+        store.appStopped();
+        store.edit(1, "user-a", set("done"));
+        Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
+        // The first run saves the stamp, so the next one's only write is its charge.
+        transport.status = 503;
+        assertTrue(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+        transport.status = 200;
+        transport.answer = null;
+
+        disk.failWrites = 1;
+        assertTrue(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+        assertEquals(2, transport.sent.size());
+        assertEquals(1, disk.json().getInt("prefsAttempts"));
+
+        // Charged now: an answer that is not transient ends the job's run.
+        assertFalse(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+        assertEquals(3, transport.sent.size());
+        assertEquals(2, disk.json().getInt("prefsAttempts"));
+    }
+
+    private int removeAttempts(int index) throws JSONException {
+        return disk.json().getJSONArray("removes").getJSONObject(index).getInt("attempts");
+    }
+
+    @Test
+    public void aReplacedRunDoesNotSpendTheSendsOfARemoveItNeverSent() throws Exception {
+        String bootId = signIn();
+        store.transition(bootId, 2, false, null, null);
+        transport.status = 503;
+        // While the first remove is on the wire, another login signs out and
+        // its close replaces the job.
+        transport.duringNextPost = () -> anotherLoginSignsOut(bootId);
+
+        runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+
+        assertEquals(1, transport.sent.size());
+        assertEquals(1, removeAttempts(0));
+        assertEquals(0, removeAttempts(1));
+    }
+
+    @Test
+    public void aRunWhoseReplacementTheOsRefusedDoesNotSpendItEither() throws Exception {
+        String bootId = signIn();
+        store.transition(bootId, 2, false, null, null);
+        transport.status = 503;
+        transport.duringNextPost = () -> {
+            jobs.refuse = true;
+            anotherLoginSignsOut(bootId);
+        };
+
+        // Its own remove is still due, so the OS runs it again, and that
+        // rerun covers the new one too.
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(0, removeAttempts(1));
+
+        runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+        assertEquals(3, transport.sent.size());
+        assertEquals(2, removeAttempts(0));
+        assertEquals(1, removeAttempts(1));
+    }
+
+    @Test
+    public void aRunFromBeforeAResumeDoesNotSpendTheFreshSends() throws Exception {
+        String bootId = signIn();
+        store.transition(bootId, 2, false, null, null);
+        transport.status = 503;
+        transport.duringNextPost = () -> {
+            store.appResumed();
+            store.appStopped();
+        };
+
+        runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+
+        assertEquals(0, removeAttempts(0));
+    }
+
+    @Test
+    public void aRunFromBeforeAResumeDoesNotSpendAnEditsFreshSends() throws Exception {
         signIn();
         store.appStopped();
         store.edit(1, "user-a", set("done"));
         Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
         transport.status = 503;
-        for (int i = 0; i <= 8; i++) {
-            assertTrue(store.runJob(PushBindingStore.PREFS_JOB_ID, job.generation, job.snapshot, new AtomicBoolean()));
-            assertEquals(i < 8, store.recordRetry(PushBindingStore.PREFS_JOB_ID, job.generation, job.snapshot));
+        transport.duringNextPost = () -> {
+            store.appResumed();
+            store.appStopped();
+        };
+
+        runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot);
+
+        assertEquals(0, disk.json().getInt("prefsAttempts"));
+    }
+
+    @Test
+    public void aRunThatSettledAllItSentIsRunAgainForARemoveWhoseJobWasRefused() throws Exception {
+        String bootId = signIn();
+        store.transition(bootId, 2, false, null, null);
+        transport.answer = answer("applied");
+        transport.duringNextPost = () -> {
+            jobs.refuse = true;
+            anotherLoginSignsOut(bootId);
+        };
+
+        // This job is the only one the OS holds.
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(1, transport.sent.size());
+        assertEquals(0, removeAttempts(0));
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(2, transport.sent.size());
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    /** Two sign-outs' removes in the journal. */
+    private void twoRemoves() throws Exception {
+        String bootId = signIn();
+        store.transition(bootId, 2, false, null, null);
+        anotherLoginSignsOut(bootId);
+    }
+
+    private boolean runRemoves(PushBindingStore.Run run) {
+        return store.runJob(PushBindingStore.REMOVE_JOB_ID, null, run);
+    }
+
+    @Test
+    public void aRunStoppedDuringItsFirstSendChargesAndSendsNoOther() throws Exception {
+        twoRemoves();
+        transport.status = 0;
+        transport.duringNextPost = () -> store.stopRun("schedule-1");
+
+        assertTrue(runRemoves(store.startRun("schedule-1")));
+
+        assertEquals(1, transport.sent.size());
+        assertEquals(1, removeAttempts(0));
+        assertEquals(0, removeAttempts(1));
+
+        // The rerun sends both.
+        transport.status = 200;
+        transport.answer = answer("applied");
+        assertFalse(runRemoves(store.startRun("schedule-1")));
+        assertEquals(3, transport.sent.size());
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void aStoppedRunStillSettlesTheAnswerOnTheWire() throws Exception {
+        twoRemoves();
+        transport.answer = answer("applied");
+        transport.duringNextPost = () -> store.stopRun("schedule-1");
+
+        assertTrue(runRemoves(store.startRun("schedule-1")));
+
+        assertEquals(1, transport.sent.size());
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+        assertEquals(0, removeAttempts(0));
+    }
+
+    @Test
+    public void aRunStoppedBeforeItBeginsSendsNothing() throws Exception {
+        twoRemoves();
+        PushBindingStore.Run run = store.startRun("schedule-1");
+        store.stopRun("schedule-1");
+
+        assertTrue(runRemoves(run));
+
+        assertEquals(0, transport.sent.size());
+        assertEquals(0, removeAttempts(0));
+    }
+
+    @Test
+    public void aRunStoppedBeforeItBeginsPreparesNothing() throws Exception {
+        signIn();
+        store.appStopped();
+        store.edit(1, "user-a", set("done"));
+        Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
+        boolean[] signed = new boolean[1];
+        keys.duringNextSign = () -> signed[0] = true;
+        PushBindingStore.Run run = store.startRun("schedule-1");
+        store.stopRun("schedule-1");
+
+        assertTrue(store.runJob(PushBindingStore.PREFS_JOB_ID, job.snapshot, run));
+
+        assertFalse(signed[0]);
+        assertEquals(0, transport.sent.size());
+    }
+
+    @Test
+    public void aRunStoppedWhileItPreparesIsNotCharged() throws Exception {
+        signIn();
+        store.appStopped();
+        store.edit(1, "user-a", set("done"));
+        Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
+        keys.duringNextSign = () -> store.stopRun("schedule-1");
+
+        assertTrue(store.runJob(PushBindingStore.PREFS_JOB_ID, job.snapshot, store.startRun("schedule-1")));
+
+        assertEquals(0, transport.sent.size());
+        assertEquals(0, disk.json().optInt("prefsAttempts"));
+    }
+
+    @Test
+    public void aRunStoppedWhileItSavesItsChargeSendsNothing() throws Exception {
+        twoRemoves();
+        disk.duringNextWrite = () -> store.stopRun("schedule-1");
+
+        assertTrue(runRemoves(store.startRun("schedule-1")));
+
+        // Charged without a send; the row stays and the rerun sends it.
+        assertEquals(0, transport.sent.size());
+        assertEquals(1, removeAttempts(0));
+        assertEquals(0, removeAttempts(1));
+        transport.answer = answer("applied");
+        assertFalse(runRemoves(store.startRun("schedule-1")));
+        assertEquals(2, transport.sent.size());
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void aReplacedRunStopsAndItsReplacementSends() throws Exception {
+        twoRemoves();
+        transport.status = 503;
+        // The replacement starts before the replaced run is stopped, and
+        // keeps running through that stop.
+        transport.duringNextPost = () -> {
+            PushBindingStore.Run replacement = store.startRun("schedule-2");
+            store.stopRun("schedule-1");
+            assertTrue(runRemoves(replacement));
+        };
+
+        runRemoves(store.startRun("schedule-1"));
+
+        assertEquals(3, transport.sent.size());
+        assertEquals(2, removeAttempts(0));
+        assertEquals(1, removeAttempts(1));
+    }
+
+    @Test
+    public void aLateStopOfAnEndedRunLeavesAnotherScheduleSending() throws Exception {
+        twoRemoves();
+        transport.status = 503;
+        runRemoves(store.startRun("schedule-1"));
+        transport.duringNextPost = () -> store.stopRun("schedule-1");
+
+        runRemoves(store.startRun("schedule-2"));
+
+        assertEquals(4, transport.sent.size());
+    }
+
+    @Test
+    public void aRerunOfOneScheduleIsItsOwnRun() throws Exception {
+        twoRemoves();
+        transport.status = 503;
+        PushBindingStore.Run[] rerun = new PushBindingStore.Run[1];
+        // Stopped while its request is out, and its rerun starts before it ends.
+        transport.duringNextPost = () -> {
+            store.stopRun("schedule-1");
+            rerun[0] = store.startRun("schedule-1");
+        };
+        assertTrue(runRemoves(store.startRun("schedule-1")));
+        assertEquals(1, transport.sent.size());
+
+        // The rerun is not stopped, and the first run's end left it stoppable.
+        transport.duringNextPost = () -> store.stopRun("schedule-1");
+        assertTrue(runRemoves(rerun[0]));
+        assertEquals(2, transport.sent.size());
+        assertEquals(0, removeAttempts(1));
+    }
+
+    @Test
+    public void aRunStoppedByAMisdirectedStopAsksToBeRunAgain() throws Exception {
+        twoRemoves();
+        transport.answer = answer("applied");
+        PushBindingStore.Run first = store.startRun("schedule-1");
+        store.stopRun("schedule-1");
+        runRemoves(first);
+        // A second stop of the schedule, late, reaches its rerun.
+        transport.duringNextPost = () -> store.stopRun("schedule-1");
+
+        assertTrue(runRemoves(store.startRun("schedule-1")));
+        assertFalse(runRemoves(store.startRun("schedule-1")));
+
+        assertEquals(2, transport.sent.size());
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void overlappingRunsOfOneJobEachChargeTheirOwnSendAndSettleOnce() throws Exception {
+        String bootId = signIn();
+        store.transition(bootId, 2, false, null, null);
+        List<Integer> charged = new ArrayList<>();
+        Runnable noteCharge = () -> {
+            try {
+                charged.add(removeAttempts(0));
+            } catch (JSONException error) {
+                throw new IllegalStateException(error);
+            }
+        };
+        // The replacement runs to its end while this run's request is out.
+        transport.duringNextPost = () -> {
+            noteCharge.run();
+            transport.status = 200;
+            transport.answer = answerOrNull("applied");
+            transport.duringNextPost = noteCharge;
+            assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+            transport.status = 503;
+            transport.answer = null;
+        };
+
+        // Its own answer is a failure, but nothing is left to run again for.
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(2, charged.size());
+        assertEquals(Integer.valueOf(1), charged.get(0));
+        assertEquals(Integer.valueOf(2), charged.get(1));
+        assertEquals(transport.sent.get(0).body, transport.sent.get(1).body);
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void aRunChargesEachRemoveOnlyAsItSendsIt() throws Exception {
+        String bootId = signIn();
+        store.transition(bootId, 2, false, null, null);
+        anotherLoginSignsOut(bootId);
+        transport.status = 503;
+        List<Integer> charged = new ArrayList<>();
+        transport.duringNextPost = () -> {
+            try {
+                charged.add(removeAttempts(0));
+                charged.add(removeAttempts(1));
+            } catch (JSONException error) {
+                throw new IllegalStateException(error);
+            }
+        };
+
+        runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+
+        // The first is charged on disk before it goes; the second not yet.
+        assertEquals(Integer.valueOf(1), charged.get(0));
+        assertEquals(Integer.valueOf(0), charged.get(1));
+        assertEquals(1, removeAttempts(1));
+    }
+
+    @Test
+    public void aProcessDeathAfterTheLastChargeKeepsTheRemoveForTheNextReset() throws Exception {
+        String bootId = signIn();
+        store.transition(bootId, 2, false, null, null);
+        transport.status = 503;
+        for (int i = 1; i <= 7; i++) runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+        // The process dies with the eighth send charged and its answer lost.
+        byte[][] atDeath = new byte[1][];
+        transport.duringNextPost = () -> atDeath[0] = disk.bytes.clone();
+        runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+        disk.bytes = atDeath[0];
+        RecordingJobs restartedJobs = new RecordingJobs();
+        PushBindingStore restarted = restart(restartedJobs);
+        transport.sent.clear();
+
+        // The OS's rerun in a process with no boot sends nothing.
+        assertFalse(runJob(restarted, PushBindingStore.REMOVE_JOB_ID, null));
+        assertTrue(transport.sent.isEmpty());
+
+        restarted.boot(ORIGIN, "android", "production");
+        assertNotNull(restartedJobs.last(PushBindingStore.REMOVE_JOB_ID));
+        transport.status = 200;
+        transport.answer = answer("applied");
+        assertFalse(runJob(restarted, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(1, transport.sent.size());
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    private void anotherLoginSignsOut(String bootId) {
+        try {
+            store.transition(bootId, 3, true, "user-b", "family-b");
+            store.transition(bootId, 4, false, null, null);
+        } catch (PushBindingStore.BindingException error) {
+            throw new IllegalStateException(error);
         }
-        assertEquals(9, transport.sent.size());
+    }
+
+    private static JSONObject answerOrNull(String outcome) {
+        try {
+            return answer(outcome);
+        } catch (JSONException error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    @Test
+    public void aRerunOfASettledJobSendsNothing() throws Exception {
+        String bootId = signIn();
+        store.transition(bootId, 2, false, null, null);
+        transport.answer = answer("applied");
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        // onStopJob always asks for a rerun.
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(1, transport.sent.size());
+    }
+
+    @Test
+    public void aReplacedPreferenceJobSendsNothingForTheNewerEdit() throws Exception {
+        signIn();
+        store.appStopped();
+        store.edit(1, "user-a", set("done"));
+        Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
+        store.edit(1, "user-a", set("info"));
+
+        assertFalse(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+
+        assertTrue(transport.sent.isEmpty());
+        assertEquals(0, disk.json().getInt("prefsAttempts"));
+    }
+
+    @Test
+    public void anEditIsSentEightTimesUntilALifecycleReset() throws Exception {
+        signIn();
+        store.appStopped();
+        store.edit(1, "user-a", set("done"));
+        Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
+        transport.status = 503;
+        for (int i = 1; i <= 8; i++) {
+            assertEquals(i < 8, runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+        }
+        assertEquals(8, transport.sent.size());
 
         // A stop that beat the finish has the OS run it again.
-        assertFalse(store.runJob(PushBindingStore.PREFS_JOB_ID, job.generation, job.snapshot, new AtomicBoolean()));
-        assertEquals(9, transport.sent.size());
+        assertFalse(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+        assertEquals(8, transport.sent.size());
 
         store.appResumed();
         store.appStopped();
         Job fresh = jobs.last(PushBindingStore.PREFS_JOB_ID);
-        store.runJob(PushBindingStore.PREFS_JOB_ID, fresh.generation, fresh.snapshot, new AtomicBoolean());
-        assertEquals(10, transport.sent.size());
+        runJob(store, PushBindingStore.PREFS_JOB_ID, fresh.snapshot);
+        assertEquals(9, transport.sent.size());
     }
 
     @Test
     public void aJobThatCannotReadItsStateIsRunAgain() throws Exception {
         String bootId = signIn();
         store.transition(bootId, 2, false, null, null);
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
         // A process the OS started only for the job.
         PushBindingStore restarted = restart(new RecordingJobs());
 
         disk.failReads = 1;
-        assertTrue(restarted.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean()));
+        assertTrue(runJob(restarted, PushBindingStore.REMOVE_JOB_ID, null));
         assertTrue(transport.sent.isEmpty());
-        disk.failReads = 1;
-        assertTrue(restarted.recordRetry(PushBindingStore.REMOVE_JOB_ID, job.generation, null));
 
         transport.answer = answer("applied");
-        assertFalse(restarted.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean()));
+        assertFalse(runJob(restarted, PushBindingStore.REMOVE_JOB_ID, null));
         assertEquals(0, disk.json().getJSONArray("removes").length());
     }
 
     @Test
-    public void aPreparedEditIsNotSentOnceACredentialChangeFailedToRecord() throws Exception {
+    public void anEditIsNotSentWhileACredentialChangeIsUnrecorded() throws Exception {
         String bootId = signIn();
         store.appStopped();
         store.edit(1, "user-a", set("done"));
         Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
-        // The sign-out lands, and fails to save, while the job prepares the edit.
-        keys.duringNextSign = () -> {
-            disk.failWrites = 1;
-            assertThrows(PushBindingStore.BindingException.class, () -> store.transition(bootId, 2, false, null, null));
-        };
+        disk.failWrites = 1;
+        assertThrows(PushBindingStore.BindingException.class, () -> store.transition(bootId, 2, false, null, null));
 
-        store.runJob(PushBindingStore.PREFS_JOB_ID, job.generation, job.snapshot, new AtomicBoolean());
+        assertFalse(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
 
         assertTrue(transport.sent.isEmpty());
+        assertEquals(0, disk.json().getInt("prefsAttempts"));
+    }
+
+    @Test
+    public void aRemoveSettledWhileAnEarlierOneIsOnTheWireIsNotSent() throws Exception {
+        String bootId = signIn();
+        store.transition(bootId, 2, false, null, null);
+        anotherLoginSignsOut(bootId);
+        transport.answer = answer("applied");
+        // Another run settles both while this one's first request is out.
+        transport.duringNextPost = () -> runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(3, transport.sent.size());
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void aRequestThatCannotBePreparedIsNotChargedAndIsRunAgain() throws Exception {
+        signIn();
+        store.appStopped();
+        store.edit(1, "user-a", set("done"));
+        Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
+        for (int i = 0; i < 9; i++) {
+            // Keeping the fresh stamp fails.
+            keys.duringNextSign = () -> disk.failWrites = 1;
+            assertTrue(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+        }
+        assertTrue(transport.sent.isEmpty());
+        assertEquals(0, disk.json().getInt("prefsAttempts"));
+
+        transport.answer = answer("applied");
+        assertFalse(runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot));
+        assertEquals(1, transport.sent.size());
     }
 
     @Test
@@ -872,10 +1412,9 @@ public class PushBindingStoreTest {
     public void aRemoveAnsweredWithoutAReadableOutcomeIsKeptAndRetried() throws Exception {
         String bootId = signIn();
         store.transition(bootId, 2, false, null, null);
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
         transport.answer = null;
 
-        assertTrue(store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean()));
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
 
         assertEquals(1, disk.json().getJSONArray("removes").length());
     }
@@ -884,10 +1423,9 @@ public class PushBindingStoreTest {
     public void aSupersededRemoveIsSettled() throws Exception {
         String bootId = signIn();
         store.transition(bootId, 2, false, null, null);
-        Job job = jobs.last(PushBindingStore.REMOVE_JOB_ID);
         transport.answer = answer("superseded");
 
-        assertFalse(store.runJob(PushBindingStore.REMOVE_JOB_ID, job.generation, null, new AtomicBoolean()));
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
 
         assertEquals(0, disk.json().getJSONArray("removes").length());
     }
@@ -899,7 +1437,7 @@ public class PushBindingStoreTest {
         store.edit(1, "user-a", set("done"));
         Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
         transport.status = 404;
-        store.runJob(PushBindingStore.PREFS_JOB_ID, job.generation, job.snapshot, new AtomicBoolean());
+        runJob(store, PushBindingStore.PREFS_JOB_ID, job.snapshot);
         store.appResumed();
         store.edit(1, "user-a", set("info"));
         int before = jobs.count(PushBindingStore.PREFS_JOB_ID);

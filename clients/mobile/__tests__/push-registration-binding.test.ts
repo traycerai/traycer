@@ -75,6 +75,14 @@ function bearer(familyId: string): string {
   return `header.${payload}.signature`;
 }
 
+function bearerExpiringAt(exp: number): string {
+  const payload = btoa(JSON.stringify({ exp }))
+    .replace(/=+$/, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+  return `header.${payload}.signature`;
+}
+
 function credentials(token: string, userId: string): StoredCredentials {
   return {
     token,
@@ -215,6 +223,8 @@ class FakeBinding implements PushBindingPluginSlice {
     Promise<{ readonly generation: number }>
   >();
   rejectBoot = false;
+  bootGate: Promise<void> | null = null;
+  bootStarted: () => void = () => undefined;
   rejectNextEdit = false;
   transitionFailuresRemaining = 0;
   nextIncarnation = 7;
@@ -238,6 +248,10 @@ class FakeBinding implements PushBindingPluginSlice {
   }): Promise<{ readonly bootId: string }> {
     this.events.push("boot");
     this.bootCalls.push(options);
+    if (this.bootGate !== null) {
+      this.bootStarted();
+      await this.bootGate;
+    }
     if (this.rejectBoot) throw new Error("native binding unavailable");
     return { bootId: "boot-1" };
   }
@@ -376,6 +390,7 @@ class FakeTokenSource implements PushTokenSource {
     null;
   private announceGate: Promise<void> = Promise.resolve();
   private announceStarted: () => void = () => undefined;
+  skipStartupCommit = false;
   readonly events: string[];
   current: StoredCredentials | null;
 
@@ -407,7 +422,7 @@ class FakeTokenSource implements PushTokenSource {
     this.events.push("announceCurrent");
     this.announceStarted();
     await this.announceGate;
-    this.emitCommit(this.current);
+    if (!this.skipStartupCommit) this.emitCommit(this.current);
   }
 
   setBeforeDestructiveChange(
@@ -478,6 +493,11 @@ interface RemoveCall {
   readonly binding: BindingEnvelope | null;
 }
 
+interface RemoveGate {
+  readonly gate: Promise<PushTokenFetchResult>;
+  readonly started: () => void;
+}
+
 interface Setup {
   readonly push: MobilePushRegistration;
   readonly binding: FakeBinding;
@@ -486,6 +506,12 @@ interface Setup {
   readonly events: string[];
   readonly registers: RegisterCall[];
   readonly removes: RemoveCall[];
+  readonly networkLog: string[];
+  readonly registerResults: PushTokenFetchResult[];
+  readonly holdNextRemove: (
+    gate: Promise<PushTokenFetchResult>,
+    started: () => void,
+  ) => void;
 }
 
 function setup(input: {
@@ -499,6 +525,9 @@ function setup(input: {
   const source = new FakeTokenSource(input.current, events);
   const registers: RegisterCall[] = [];
   const removes: RemoveCall[] = [];
+  const networkLog: string[] = [];
+  const registerResults: PushTokenFetchResult[] = [];
+  const removeGates: RemoveGate[] = [];
   const push = new MobilePushRegistration({
     plugin,
     authnBaseUrl: AUTHN,
@@ -506,12 +535,33 @@ function setup(input: {
     environment: "sandbox",
     binding: input.binding,
     registerToken: async (_origin, bearerToken, body) => {
+      networkLog.push(`register:start:${bearerToken}:${body.token}`);
       registers.push({ bearer: bearerToken, body });
-      return input.registerResult;
+      const result = registerResults.shift() ?? input.registerResult;
+      networkLog.push(
+        `register:end:${bearerToken}:${body.token}:${result.kind}`,
+      );
+      return result;
     },
     removeToken: async (_origin, bearerToken, token, binding) => {
+      networkLog.push(`remove:start:${bearerToken}:${token}`);
       removes.push({ bearer: bearerToken, token, binding });
-      return input.removeResult;
+      const pending = removeGates.shift();
+      try {
+        if (pending !== undefined) {
+          pending.started();
+          const result = await pending.gate;
+          networkLog.push(`remove:end:${bearerToken}:${token}:${result.kind}`);
+          return result;
+        }
+        networkLog.push(
+          `remove:end:${bearerToken}:${token}:${input.removeResult.kind}`,
+        );
+        return input.removeResult;
+      } catch (error) {
+        networkLog.push(`remove:reject:${bearerToken}:${token}`);
+        throw error;
+      }
     },
   });
   return {
@@ -522,6 +572,9 @@ function setup(input: {
     events,
     registers,
     removes,
+    networkLog,
+    registerResults,
+    holdNextRemove: (gate, started) => removeGates.push({ gate, started }),
   };
 }
 
@@ -529,6 +582,81 @@ async function startAndWait(input: Setup): Promise<void> {
   input.push.start(input.source, NO_RESUME);
   await vi.waitFor(() => expect(input.binding.transitions).toHaveLength(1));
   await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
+}
+
+async function startRegistered(
+  input: Setup,
+  providerToken: string,
+): Promise<void> {
+  await startAndWait(input);
+  input.plugin.emitRegistration(providerToken);
+  await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+  await vi.waitFor(() =>
+    expect(input.push.registrationState()).toBe("registered"),
+  );
+}
+
+interface Deferred<T> {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+  readonly reject: (reason: unknown) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve: (value: T) => void = () => undefined;
+  let reject: (reason: unknown) => void = () => undefined;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+function holdRemove(input: Setup): {
+  readonly started: Promise<void>;
+  readonly resolve: (result: PushTokenFetchResult) => void;
+  readonly reject: (reason: unknown) => void;
+} {
+  const response = deferred<PushTokenFetchResult>();
+  const started = deferred<void>();
+  input.holdNextRemove(response.promise, () => started.resolve(undefined));
+  return {
+    started: started.promise,
+    resolve: response.resolve,
+    reject: response.reject,
+  };
+}
+
+function holdTransition(binding: FakeBinding): {
+  readonly started: Promise<void>;
+  readonly release: () => void;
+} {
+  const transition = deferred<void>();
+  const started = deferred<void>();
+  binding.transitionGate = transition.promise;
+  binding.transitionStarted = () => started.resolve(undefined);
+  return {
+    started: started.promise,
+    release: () => {
+      binding.transitionGate = null;
+      transition.resolve(undefined);
+    },
+  };
+}
+
+function holdPermission(input: Setup): {
+  readonly started: Promise<void>;
+  readonly release: () => void;
+} {
+  const permission = deferred<void>();
+  const started = deferred<void>();
+  input.plugin.holdNextPermissionCheck(permission.promise, () =>
+    started.resolve(undefined),
+  );
+  return {
+    started: started.promise,
+    release: () => permission.resolve(undefined),
+  };
 }
 
 function stampedRegister(input: {
@@ -697,6 +825,103 @@ describe("MobilePushRegistration native binding", () => {
       mutedSeverities: [],
     });
     expect(binding.stampCalls).toEqual([]);
+  });
+
+  it("drops a released register when the provider address changes during startup settling", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.rejectBoot = true;
+    const input = setup({
+      current: credentials("opaque-bearer", "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    const announceControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("announcement gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const announceGate = new Promise<void>((resolve) => {
+      announceControl.release = resolve;
+    });
+    const announcementStarted = new Promise<void>((resolve) => {
+      announceControl.started = resolve;
+    });
+    input.source.holdAnnouncement(announceGate, () =>
+      announceControl.started(),
+    );
+    input.push.start(input.source, NO_RESUME);
+    await announcementStarted;
+    await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
+
+    input.plugin.emitRegistration("provider-token-one");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toContain("provider-token-one"),
+    );
+    input.plugin.emitRegistration("provider-token-two");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toContain("provider-token-two"),
+    );
+
+    announceControl.release();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+
+    expect(input.registers.map(({ body }) => body.token)).toEqual([
+      "provider-token-two",
+    ]);
+    expect(binding.stampCalls).toEqual([]);
+  });
+
+  it("drops a released register when the bearer changes during native boot", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const bootControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("boot gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const bootGate = new Promise<void>((resolve) => {
+      bootControl.release = resolve;
+    });
+    const bootStarted = new Promise<void>((resolve) => {
+      bootControl.started = resolve;
+    });
+    binding.bootGate = bootGate;
+    binding.bootStarted = () => bootControl.started();
+    const input = setup({
+      current: credentials("opaque-bearer-one", "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    input.source.skipStartupCommit = true;
+    input.push.start(input.source, NO_RESUME);
+    await bootStarted;
+    await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("pending"),
+    );
+    for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+
+    await input.source.signIn(credentials("opaque-bearer-two", "user-b"));
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    bootControl.release();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+
+    expect(input.registers.map(({ bearer: sentBearer }) => sentBearer)).toEqual(
+      ["opaque-bearer-two"],
+    );
+    expect(input.registers[0].body.token).toBe("provider-token");
+    expect(input.registers[0].body.binding).toBeUndefined();
   });
 
   it("sends the stamp's token, set and envelope, caches its set, and acknowledges the answer", async () => {
@@ -2635,6 +2860,1094 @@ describe("MobilePushRegistration native binding", () => {
     expect(input.removes).toEqual([
       { bearer: "opaque-bearer", token: "provider-token", binding: null },
     ]);
+  });
+
+  it("orders a released same-account register after its sign-out remove", async () => {
+    const oldBearer = "opaque-bearer-old";
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(oldBearer, "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token");
+    const removal = holdRemove(input);
+    await input.source.signOut();
+    await removal.started;
+
+    const newBearer = "opaque-bearer-same-account";
+    await input.source.signIn(credentials(newBearer, "user-a"));
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(input.registers).toHaveLength(1);
+    expect(input.networkLog).toEqual([
+      `register:start:${oldBearer}:provider-token`,
+      `register:end:${oldBearer}:provider-token:ok`,
+      `remove:start:${oldBearer}:provider-token`,
+    ]);
+
+    removal.resolve({ kind: "ok" });
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(input.removes).toEqual([
+      { bearer: oldBearer, token: "provider-token", binding: null },
+    ]);
+    expect(input.networkLog).toEqual([
+      `register:start:${oldBearer}:provider-token`,
+      `register:end:${oldBearer}:provider-token:ok`,
+      `remove:start:${oldBearer}:provider-token`,
+      `remove:end:${oldBearer}:provider-token:ok`,
+      `register:start:${newBearer}:provider-token`,
+      `register:end:${newBearer}:provider-token:ok`,
+    ]);
+  });
+
+  it("orders another-account's released register after the old account's remove", async () => {
+    const oldBearer = "opaque-bearer-old";
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(oldBearer, "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token");
+    const removal = holdRemove(input);
+    await input.source.signOut();
+    await removal.started;
+
+    const newBearer = "opaque-bearer-user-b";
+    await input.source.signIn(credentials(newBearer, "user-b"));
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(input.registers).toHaveLength(1);
+    expect(input.networkLog).toEqual([
+      `register:start:${oldBearer}:provider-token`,
+      `register:end:${oldBearer}:provider-token:ok`,
+      `remove:start:${oldBearer}:provider-token`,
+    ]);
+
+    removal.resolve({ kind: "ok" });
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(input.registers[1].bearer).toBe(newBearer);
+    expect(input.networkLog.slice(-3)).toEqual([
+      `remove:end:${oldBearer}:provider-token:ok`,
+      `register:start:${newBearer}:provider-token`,
+      `register:end:${newBearer}:provider-token:ok`,
+    ]);
+  });
+
+  it("keeps a same-account register behind both sign-out removes", async () => {
+    const initial = credentials("opaque-bearer", "user-a");
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: initial,
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token");
+    const firstRemove = holdRemove(input);
+    await input.source.signOut();
+    await firstRemove.started;
+
+    // This register reaches its wait on remove 1 before sign-out 2 replaces
+    // the pending promise with the combined remove chain.
+    await input.source.signIn(initial);
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    const secondRemove = holdRemove(input);
+    await input.source.signOut();
+    await secondRemove.started;
+    secondRemove.resolve({ kind: "ok" });
+    await input.source.signIn(initial);
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(input.registers).toHaveLength(1);
+
+    firstRemove.resolve({ kind: "ok" });
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+
+    const lastRegister = input.networkLog.lastIndexOf(
+      `register:start:${initial.token}:provider-token`,
+    );
+    const secondRemoveEnd = input.networkLog.lastIndexOf(
+      `remove:end:${initial.token}:provider-token:ok`,
+    );
+    expect(lastRegister).toBeGreaterThan(secondRemoveEnd);
+    expect(input.removes).toHaveLength(2);
+  });
+
+  it("drops a bound handoff when sign-out starts before the stamp", async () => {
+    const initial = credentials(bearer("family-a"), "user-a");
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "initial",
+        token: "provider-token-one",
+        set: [],
+        binding: ENVELOPE,
+      }),
+      stampedRegister({
+        requestId: "after-close",
+        token: "provider-token-two",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    const input = setup({
+      current: initial,
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token-one");
+
+    const handoff = deferred<{ readonly generation: number }>();
+    binding.providerTokenGates.set("provider-token-two", handoff.promise);
+    input.plugin.emitRegistration("provider-token-two");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toContain("provider-token-two"),
+    );
+    const close = holdTransition(binding);
+    await input.source.signOut();
+    await close.started;
+    await input.source.signIn(initial);
+
+    handoff.resolve({ generation: 2 });
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+    expect(binding.stampCalls).toHaveLength(1);
+    expect(input.registers).toHaveLength(1);
+
+    close.release();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(3));
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(binding.stampCalls).toHaveLength(2);
+    expect(input.registers[1].body.token).toBe("provider-token-two");
+  });
+
+  it("drops a bound request stamped while sign-out is pending", async () => {
+    const initial = credentials(bearer("family-a"), "user-a");
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "initial",
+        token: "provider-token-one",
+        set: [],
+        binding: ENVELOPE,
+      }),
+      stampedRegister({
+        requestId: "stale-during-close",
+        token: "provider-token-two",
+        set: [],
+        binding: ENVELOPE,
+      }),
+      stampedRegister({
+        requestId: "after-close",
+        token: "provider-token-two",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    const input = setup({
+      current: initial,
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token-one");
+
+    const stamp = deferred<void>();
+    const stampStarted = deferred<void>();
+    binding.stampGate = stamp.promise;
+    binding.stampStarted = () => stampStarted.resolve(undefined);
+    input.plugin.emitRegistration("provider-token-two");
+    await stampStarted.promise;
+
+    const close = holdTransition(binding);
+    await input.source.signOut();
+    await close.started;
+    await input.source.signIn(initial);
+    stamp.resolve(undefined);
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+    expect(input.registers).toHaveLength(1);
+
+    close.release();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(3));
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(input.registers[1].bearer).toBe(initial.token);
+    expect(binding.stampCalls).toHaveLength(3);
+  });
+
+  it("drops a released request when sign-out lands during binding settlement", async () => {
+    const initial = credentials("opaque-bearer", "user-a");
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: initial,
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token-one");
+
+    const settle = holdTransition(binding);
+    const signingIn = input.source.signIn(initial);
+    await settle.started;
+    input.plugin.emitRegistration("provider-token-two");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toContain("provider-token-two"),
+    );
+    await signingIn;
+    const close = holdRemove(input);
+    const signOut = input.source.signOut();
+    await signOut;
+    const signingBackIn = input.source.signIn(initial);
+    settle.release();
+    await signingBackIn;
+    await close.started;
+    for (let turn = 0; turn < 24; turn += 1) await Promise.resolve();
+
+    expect(input.registers).toHaveLength(1);
+    await vi.waitFor(() => expect(input.removes).toHaveLength(1));
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(4));
+    close.resolve({ kind: "ok" });
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(input.registers[1].bearer).toBe(initial.token);
+    expect(input.registers[1].body.token).toBe("provider-token-two");
+    expect(input.registers[1].body.binding).toBeUndefined();
+  });
+
+  it("does not send during a failed sign-out commit and retries that commit", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "initial",
+        token: "provider-token-one",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token-one");
+
+    const handoff = deferred<{ readonly generation: number }>();
+    binding.providerTokenGates.set("provider-token-two", handoff.promise);
+    input.plugin.emitRegistration("provider-token-two");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toContain("provider-token-two"),
+    );
+    const close = holdTransition(binding);
+    binding.transitionFailuresRemaining = 1;
+    await input.source.signOut();
+    await close.started;
+
+    // Restore the same saved snapshot without publishing a native commit. Its
+    // register waits on the outstanding sign-out remove and then encounters
+    // the failed close, so neither its released nor stamped path may run.
+    const saved = credentials(bearer("family-a"), "user-a");
+    input.source.current = saved;
+    input.source.notifyCurrent();
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+
+    handoff.resolve({ generation: 2 });
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+    expect(binding.stampCalls).toHaveLength(1);
+    expect(input.registers).toHaveLength(1);
+
+    close.release();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    expect(binding.transitions[1].present).toBe(false);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(3));
+    expect(binding.transitions[2]).toMatchObject({
+      commitSeq: 2,
+      present: false,
+    });
+    expect(binding.stampCalls).toHaveLength(1);
+    expect(input.registers).toHaveLength(1);
+  });
+
+  it("still removes the old released row when the returning account's register fails", async () => {
+    const oldBearer = "opaque-bearer-old";
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(oldBearer, "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token");
+    input.registerResults.push({ kind: "network-error" });
+    const removal = holdRemove(input);
+    await input.source.signOut();
+    await removal.started;
+
+    const newBearer = "opaque-bearer-same-account";
+    await input.source.signIn(credentials(newBearer, "user-a"));
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    removal.resolve({ kind: "ok" });
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+
+    expect(input.removes).toEqual([
+      { bearer: oldBearer, token: "provider-token", binding: null },
+    ]);
+    expect(input.networkLog.slice(-3)).toEqual([
+      `remove:end:${oldBearer}:provider-token:ok`,
+      `register:start:${newBearer}:provider-token`,
+      `register:end:${newBearer}:provider-token:network-error`,
+    ]);
+  });
+
+  it("sends the released remove while the returning account cannot register", async () => {
+    const oldBearer = "opaque-bearer-old";
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(oldBearer, "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token");
+    const removal = holdRemove(input);
+    await input.source.signOut();
+    await removal.started;
+
+    const permission = holdPermission(input);
+    await input.source.signIn(
+      credentials("opaque-bearer-same-account", "user-a"),
+    );
+    await permission.started;
+    removal.resolve({ kind: "ok" });
+    await vi.waitFor(() =>
+      expect(input.networkLog).toContain(
+        `remove:end:${oldBearer}:provider-token:ok`,
+      ),
+    );
+    expect(input.registers).toHaveLength(1);
+
+    input.plugin.permission = "denied";
+    permission.release();
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+    expect(input.registers).toHaveLength(1);
+    expect(input.removes).toEqual([
+      { bearer: oldBearer, token: "provider-token", binding: null },
+    ]);
+  });
+
+  it.each([
+    ["network-error", false],
+    ["rejected", true],
+  ])(
+    "lets registration continue after a held remove finally %s",
+    async (_label, reject) => {
+      const oldBearer = "opaque-bearer-old";
+      const binding = new FakeBinding([]);
+      const input = setup({
+        current: credentials(oldBearer, "user-a"),
+        binding,
+        registerResult: { kind: "ok" },
+        removeResult: { kind: "ok" },
+      });
+      await startRegistered(input, "provider-token");
+      const removal = holdRemove(input);
+      await input.source.signOut();
+      await removal.started;
+      const newBearer = "opaque-bearer-new";
+      await input.source.signIn(credentials(newBearer, "user-a"));
+      await vi.waitFor(() =>
+        expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+      );
+      for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+      expect(input.registers).toHaveLength(1);
+
+      if (reject) removal.reject(new Error("network failed"));
+      else removal.resolve({ kind: "network-error" });
+      await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+
+      expect(input.registers[1].bearer).toBe(newBearer);
+      expect(input.networkLog.slice(-2)).toEqual([
+        `register:start:${newBearer}:provider-token`,
+        `register:end:${newBearer}:provider-token:ok`,
+      ]);
+    },
+  );
+
+  it("keeps a same-credentials register behind a second remove after the first settles", async () => {
+    const firstLogin = credentials("opaque-bearer-one", "user-a");
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: firstLogin,
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token-one");
+    const firstRemove = holdRemove(input);
+    await input.source.signOut();
+    await firstRemove.started;
+    await input.source.signIn(firstLogin);
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    const secondRemove = holdRemove(input);
+    await input.source.signOut();
+    await secondRemove.started;
+    await input.source.signIn(firstLogin);
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(2),
+    );
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(input.registers).toHaveLength(1);
+
+    firstRemove.resolve({ kind: "ok" });
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(input.registers).toHaveLength(1);
+    secondRemove.resolve({ kind: "ok" });
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(input.registers[1].bearer).toBe(firstLogin.token);
+    expect(input.networkLog.slice(-6)).toEqual([
+      `remove:start:${firstLogin.token}:provider-token-one`,
+      `remove:start:${firstLogin.token}:provider-token-one`,
+      `remove:end:${firstLogin.token}:provider-token-one:ok`,
+      `remove:end:${firstLogin.token}:provider-token-one:ok`,
+      `register:start:${firstLogin.token}:provider-token-one`,
+      `register:end:${firstLogin.token}:provider-token-one:ok`,
+    ]);
+  });
+
+  it("sends a waiting register after the second remove though the returning login's own call is held", async () => {
+    const login = credentials("opaque-bearer-one", "user-a");
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: login,
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token-one");
+    const firstRemove = holdRemove(input);
+    await input.source.signOut();
+    await firstRemove.started;
+    await input.source.signIn(login);
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    // This login's register now waits for the first remove.
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    const secondRemove = holdRemove(input);
+    await input.source.signOut();
+    await secondRemove.started;
+    const permission = holdPermission(input);
+    await input.source.signIn(login);
+    await permission.started;
+
+    firstRemove.resolve({ kind: "ok" });
+    for (let turn = 0; turn < 24; turn += 1) await Promise.resolve();
+    expect(input.registers).toHaveLength(1);
+    secondRemove.resolve({ kind: "ok" });
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    permission.release();
+  });
+
+  it("does not hand the provider address over again for a bearer that moved while the login settled", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const binding = new FakeBinding([]);
+    binding.rejectedProviderTokens.add("provider-token");
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    const settle = holdTransition(binding);
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(binding.providerTokens).toEqual(["provider-token"]);
+    // The same login's refreshed bearer, while that register waits.
+    await input.source.signIn(
+      credentials(`${bearer("family-a")}-refreshed`, "user-a"),
+    );
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+
+    settle.release();
+    for (let turn = 0; turn < 40; turn += 1) await Promise.resolve();
+
+    expect(binding.providerTokens).toEqual(["provider-token"]);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("registers only the latest bearer and provider address after sign-out removal", async () => {
+    const oldBearer = "opaque-bearer-old";
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(oldBearer, "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token-one");
+    const removal = holdRemove(input);
+    await input.source.signOut();
+    await removal.started;
+    const newBearer = "opaque-bearer-new";
+    await input.source.signIn(credentials(newBearer, "user-b"));
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    input.plugin.emitRegistration("provider-token-two");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toContain("provider-token-two"),
+    );
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(input.registers).toHaveLength(1);
+
+    removal.resolve({ kind: "ok" });
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(input.registers[1]).toEqual({
+      bearer: newBearer,
+      body: {
+        token: "provider-token-two",
+        platform: "ios",
+        environment: "sandbox",
+        mutedSeverities: [],
+      },
+    });
+    expect(input.registers[1].bearer).not.toBe(oldBearer);
+  });
+
+  it("uses a refreshed bearer after sign-out removal without replaying the old bearer", async () => {
+    const oldBearer = "opaque-bearer-old";
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(oldBearer, "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token");
+    const removal = holdRemove(input);
+    await input.source.signOut();
+    await removal.started;
+    const newBearer = "opaque-bearer-refreshed";
+    await input.source.signIn(credentials(newBearer, "user-a"));
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(input.registers).toHaveLength(1);
+
+    removal.resolve({ kind: "ok" });
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(input.registers[1]).toEqual({
+      bearer: newBearer,
+      body: {
+        token: "provider-token",
+        platform: "ios",
+        environment: "sandbox",
+        mutedSeverities: [],
+      },
+    });
+    expect(input.registers.some(({ bearer: sent }) => sent === oldBearer)).toBe(
+      true,
+    );
+    expect(input.networkLog.slice(-3)).toEqual([
+      `remove:end:${oldBearer}:provider-token:ok`,
+      `register:start:${newBearer}:provider-token`,
+      `register:end:${newBearer}:provider-token:ok`,
+    ]);
+  });
+
+  it("uses a new provider address after sign-out removal without replaying the old address", async () => {
+    const initial = credentials("opaque-bearer", "user-a");
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: initial,
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token-one");
+    const removal = holdRemove(input);
+    await input.source.signOut();
+    await removal.started;
+    await input.source.signIn(initial);
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    input.plugin.emitRegistration("provider-token-two");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toContain("provider-token-two"),
+    );
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(input.registers).toHaveLength(1);
+
+    removal.resolve({ kind: "ok" });
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(input.registers[1].bearer).toBe(initial.token);
+    expect(input.registers[1].body.token).toBe("provider-token-two");
+    expect(
+      input.registers.some(({ body }) => body.token === "provider-token-one"),
+    ).toBe(true);
+    expect(input.networkLog.slice(-3)).toEqual([
+      `remove:end:${initial.token}:provider-token-one:ok`,
+      `register:start:${initial.token}:provider-token-two`,
+      `register:end:${initial.token}:provider-token-two:ok`,
+    ]);
+  });
+
+  it("waits for a bound sign-out transition before the next stamped register", async () => {
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "before-close",
+        token: "provider-token",
+        set: [],
+        binding: ENVELOPE,
+      }),
+      stampedRegister({
+        requestId: "after-close",
+        token: "provider-token",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token");
+    const close = holdTransition(binding);
+    await input.source.signOut();
+    await close.started;
+    await input.source.signIn(credentials(bearer("family-b"), "user-b"));
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(binding.stampCalls).toHaveLength(1);
+    expect(input.registers).toHaveLength(1);
+
+    close.release();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(3));
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(binding.stampCalls).toHaveLength(2);
+    expect(input.removes).toEqual([]);
+    expect(input.registers[1].body.binding).toEqual(ENVELOPE);
+  });
+
+  it("uses the newest muted set for one registration after multiple triggers wait on removal", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials("opaque-bearer-old", "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token-one");
+    const removal = holdRemove(input);
+    await input.source.signOut();
+    await removal.started;
+    await input.source.signIn(credentials("opaque-bearer-new", "user-a"));
+    input.plugin.emitRegistration("provider-token-two");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toContain("provider-token-two"),
+    );
+    await input.push.setMutedSeverities("user-a", ["done"]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    expect(input.registers).toHaveLength(1);
+
+    removal.resolve({ kind: "ok" });
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(input.registers[1].body.token).toBe("provider-token-two");
+    expect(input.registers[1].body.mutedSeverities).toEqual(["done"]);
+    expect(input.networkLog.slice(-3)).toEqual([
+      `remove:end:opaque-bearer-old:provider-token-one:ok`,
+      `register:start:opaque-bearer-new:provider-token-two`,
+      `register:end:opaque-bearer-new:provider-token-two:ok`,
+    ]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(input.registers).toHaveLength(2);
+  });
+
+  it("does not send a stamped registration again while native still records its answer", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "returning-bound-login",
+        token: "provider-token",
+        set: [],
+        binding: ENVELOPE,
+      }),
+    );
+    const input = setup({
+      current: credentials("opaque-bearer-first", "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    const resume = new FakeSystemResume();
+    input.push.start(input.source, resume);
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(1));
+    await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("registered"),
+    );
+
+    const removal = holdRemove(input);
+    await input.source.signOut();
+    await removal.started;
+    await input.source.signIn(
+      credentials(bearer("family-returning"), "user-a"),
+    );
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(binding.providerTokens).toHaveLength(2));
+
+    const ackGate = deferred<void>();
+    const ackStarted = deferred<void>();
+    binding.ackGate = ackGate.promise;
+    binding.ackStarted = () => ackStarted.resolve(undefined);
+
+    removal.resolve({ kind: "ok" });
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    await ackStarted.promise;
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("registered"),
+    );
+    expect(input.registers[1].bearer).toBe(bearer("family-returning"));
+
+    const checksBeforeUnchangedTrigger = input.plugin.permissionChecks;
+    input.source.notifyCurrent();
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(
+        checksBeforeUnchangedTrigger,
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(input.registers).toHaveLength(2);
+    expect(binding.stampCalls).toHaveLength(1);
+
+    binding.ackGate = null;
+    ackGate.resolve(undefined);
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(input.registers).toHaveLength(2);
+    expect(binding.stampCalls).toHaveLength(1);
+    expect(input.push.registrationState()).toBe("registered");
+  });
+
+  it("holds a bearer that expires while sign-out removal is pending", async () => {
+    vi.useFakeTimers();
+    const startTime = Date.now();
+    const initialBearer = bearerExpiringAt(Math.floor(startTime / 1_000) + 60);
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(initialBearer, "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startRegistered(input, "provider-token");
+    const removal = holdRemove(input);
+    await input.source.signOut();
+    await removal.started;
+    const expiringBearer = bearerExpiringAt(Math.floor(startTime / 1_000) + 2);
+    await input.source.signIn(credentials(expiringBearer, "user-a"));
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    await vi.advanceTimersByTimeAsync(3_000);
+    removal.resolve({ kind: "ok" });
+    await vi.advanceTimersByTimeAsync(0);
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+
+    expect(input.registers).toHaveLength(1);
+    expect(input.networkLog.at(-1)).toBe(
+      `remove:end:${initialBearer}:provider-token:ok`,
+    );
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(input.registers).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(input.registers[1].bearer).toBe(expiringBearer);
+    expect(input.registers[1].body.token).toBe("provider-token");
+    expect(input.networkLog.slice(-2)).toEqual([
+      `register:start:${expiringBearer}:provider-token`,
+      `register:end:${expiringBearer}:provider-token:ok`,
+    ]);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(input.registers).toHaveLength(2);
+  });
+
+  it("sends a released sign-out remove for the old bearer when a different account signs in", async () => {
+    const oldBearer = "opaque-bearer-old";
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(oldBearer, "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("registered"),
+    );
+
+    const transitionControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("transition gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const transitionGate = new Promise<void>((resolve) => {
+      transitionControl.release = resolve;
+    });
+    const transitionStarted = new Promise<void>((resolve) => {
+      transitionControl.started = resolve;
+    });
+    binding.transitionGate = transitionGate;
+    binding.transitionStarted = () => transitionControl.started();
+    const signOut = input.source.signOut();
+    await transitionStarted;
+    await signOut;
+
+    await input.source.signIn(credentials("opaque-bearer-b", "user-b"));
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecks).toBeGreaterThan(1),
+    );
+    binding.transitionGate = null;
+    transitionControl.release();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(3));
+    await vi.waitFor(() => expect(input.removes).toHaveLength(1));
+
+    expect(input.removes).toEqual([
+      { bearer: oldBearer, token: "provider-token", binding: null },
+    ]);
+  });
+
+  it("sends a released sign-out remove when nobody signs in during the close", async () => {
+    const oldBearer = "opaque-bearer";
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(oldBearer, "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("registered"),
+    );
+
+    const transitionControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("transition gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const transitionGate = new Promise<void>((resolve) => {
+      transitionControl.release = resolve;
+    });
+    const transitionStarted = new Promise<void>((resolve) => {
+      transitionControl.started = resolve;
+    });
+    binding.transitionGate = transitionGate;
+    binding.transitionStarted = () => transitionControl.started();
+    const signOut = input.source.signOut();
+    await transitionStarted;
+    await signOut;
+
+    binding.transitionGate = null;
+    transitionControl.release();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    await vi.waitFor(() => expect(input.removes).toHaveLength(1));
+
+    expect(input.removes).toEqual([
+      { bearer: oldBearer, token: "provider-token", binding: null },
+    ]);
+  });
+
+  it("keeps the released sign-out remove when a scheduled permission check overlaps sign-out", async () => {
+    vi.useFakeTimers();
+    const oldBearer = "opaque-bearer";
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(oldBearer, "user-a"),
+      binding,
+      registerResult: { kind: "ok" },
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("registered"),
+    );
+
+    const permissionControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("permission gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const permissionGate = new Promise<void>((resolve) => {
+      permissionControl.release = resolve;
+    });
+    const permissionStarted = new Promise<void>((resolve) => {
+      permissionControl.started = resolve;
+    });
+    input.plugin.holdNextPermissionCheck(permissionGate, () =>
+      permissionControl.started(),
+    );
+    await input.push.setMutedSeverities("user-a", ["info"]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await permissionStarted;
+
+    const transitionControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("transition gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const transitionGate = new Promise<void>((resolve) => {
+      transitionControl.release = resolve;
+    });
+    const transitionStarted = new Promise<void>((resolve) => {
+      transitionControl.started = resolve;
+    });
+    binding.transitionGate = transitionGate;
+    binding.transitionStarted = () => transitionControl.started();
+    const signOut = input.source.signOut();
+    await transitionStarted;
+    await signOut;
+
+    permissionControl.release();
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+    binding.transitionGate = null;
+    transitionControl.release();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    for (let turn = 0; turn < 32; turn += 1) await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(input.removes).toEqual([
+      { bearer: oldBearer, token: "provider-token", binding: null },
+    ]);
+    expect(input.registers).toHaveLength(1);
+  });
+
+  it("keeps a bound sign-out native-only while a scheduled permission check is pending", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.stampQueue.push(
+      stampedRegister({
+        requestId: "initial-bound-register",
+        token: "provider-token",
+        set: [],
+        binding: ENVELOPE,
+      }),
+      stampedRegister({
+        requestId: "stale-post-signout-register",
+        token: "provider-token",
+        set: ["info"],
+        binding: ENVELOPE,
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: { kind: "ok" },
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("registered"),
+    );
+
+    const permissionControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("permission gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const permissionGate = new Promise<void>((resolve) => {
+      permissionControl.release = resolve;
+    });
+    const permissionStarted = new Promise<void>((resolve) => {
+      permissionControl.started = resolve;
+    });
+    input.plugin.holdNextPermissionCheck(permissionGate, () =>
+      permissionControl.started(),
+    );
+    await input.push.setMutedSeverities("user-a", ["info"]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await permissionStarted;
+
+    const transitionControl: { release: () => void; started: () => void } = {
+      release: () => {
+        throw new Error("transition gate was not ready");
+      },
+      started: () => undefined,
+    };
+    const transitionGate = new Promise<void>((resolve) => {
+      transitionControl.release = resolve;
+    });
+    const transitionStarted = new Promise<void>((resolve) => {
+      transitionControl.started = resolve;
+    });
+    binding.transitionGate = transitionGate;
+    binding.transitionStarted = () => transitionControl.started();
+    const signOut = input.source.signOut();
+    await transitionStarted;
+    await signOut;
+
+    permissionControl.release();
+    for (let turn = 0; turn < 16; turn += 1) await Promise.resolve();
+    binding.transitionGate = null;
+    transitionControl.release();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    for (let turn = 0; turn < 32; turn += 1) await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(input.registers).toHaveLength(1);
+    expect(input.removes).toEqual([]);
+    expect(binding.stampCalls).toEqual([{ incarnation: 7, generation: 1 }]);
   });
 
   it("stays on the released network path when native boot rejects", async () => {

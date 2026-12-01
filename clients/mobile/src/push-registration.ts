@@ -309,6 +309,8 @@ export class MobilePushRegistration {
   private failedCommit: CredentialCommit | null = null;
   private commitRetryTimer: number | null = null;
   private commitRetryAttempt = 0;
+  /** The unstamped sign-out removes not yet answered; null with none. */
+  private signOutRemoves: Promise<unknown> | null = null;
   /**
    * The provider address last handed to native, with the generation native
    * gave it (`null` when the handoff failed). One record, so a generation is
@@ -370,7 +372,7 @@ export class MobilePushRegistration {
       if (change.present) {
         void this.ensureRegistered(tokenStore);
       } else {
-        void this.unregisterAfterSignOut();
+        this.unregisterAfterSignOut();
       }
     });
     // App start while already signed in: same path as a sign-in event.
@@ -880,12 +882,15 @@ export class MobilePushRegistration {
     const tokenStore = this.tokenSource;
     if (tokenStore === null) return;
     try {
-      const credentials = await tokenStore.get();
-      if (credentials === null) return;
+      if ((await tokenStore.get()) === null) return;
       if (!permissionKnownGranted) {
         const permission = await this.options.plugin.checkPermissions();
         if (permission.receive !== "granted") return;
       }
+      // Read after the last wait: a sign-out during the check must not have
+      // its login put back here.
+      const credentials = await tokenStore.get();
+      if (credentials === null) return;
       this.bearerToken = credentials.token;
       this.userId = credentials.user.id;
       // A repair asks the provider again too: an address pruned after
@@ -919,6 +924,12 @@ export class MobilePushRegistration {
    *     one the server accepted earlier: a lost response may have changed it.
    */
   private async registerCurrentToken(): Promise<void> {
+    // An unstamped sign-out remove still out would delete the row this writes,
+    // or close its binding, if it landed later. Its request has its own
+    // timeout, and a failed one holds nothing back. Waited for before anything
+    // is read, so nothing read here is from before the wait; a sign-out during
+    // a later one drops this request.
+    while (this.signOutRemoves !== null) await this.signOutRemoves;
     if (this.registrationInFlight) {
       this.registrationDeferred = true;
       return;
@@ -997,6 +1008,9 @@ export class MobilePushRegistration {
             this.scheduleRegistration(PROVIDER_HANDOFF_RETRY_MS);
             return;
           }
+          if (this.bearerToken !== bearer || this.signOutRemoves !== null) {
+            return;
+          }
           const mutedBefore = this.nativeMuted.get(userId);
           stamped = (await binding.stampRegister({ incarnation, generation }))
             .request;
@@ -1014,6 +1028,7 @@ export class MobilePushRegistration {
           const committed = this.bindingLogin;
           if (
             this.bearerToken !== bearer ||
+            this.signOutRemoves !== null ||
             this.deviceToken !== token ||
             committed === null ||
             committed.userId !== login.userId ||
@@ -1034,8 +1049,17 @@ export class MobilePushRegistration {
         }
       }
       if (stamped === null) {
-        // The released path, decided once the login settled: its set and
-        // key are read now, not from a bound login that was closing.
+        // The released path, decided once the login settled: the bearer or
+        // address it began with may have moved meanwhile, and what moved it
+        // registers again. Its set and key are read now, not from a bound
+        // login that was closing.
+        if (
+          this.bearerToken !== bearer ||
+          this.signOutRemoves !== null ||
+          this.deviceToken !== token
+        ) {
+          return;
+        }
         mutedSeverities = this.mutedFor(userId);
         key = registrationKey(userId, token, mutedSeverities);
       }
@@ -1074,8 +1098,10 @@ export class MobilePushRegistration {
         this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS);
       }
     }
+    // Not waited for: the key below is what authn answered, and a call that
+    // came while native was still recording it would send the same set again.
     if (binding !== null && stamped !== null && stampedIncarnation !== null) {
-      await this.acknowledge(
+      void this.acknowledge(
         binding,
         stamped.requestId,
         stampedIncarnation,
@@ -1205,7 +1231,7 @@ export class MobilePushRegistration {
     this.scheduledRegistrationTimer = null;
   }
 
-  private async unregisterAfterSignOut(): Promise<void> {
+  private unregisterAfterSignOut(): void {
     const bearer = this.bearerToken;
     const token = this.cleanupToken;
     this.registrationRevision += 1;
@@ -1218,6 +1244,21 @@ export class MobilePushRegistration {
     this.lastRegisteredKey = null;
     // The stored set stays for this account's next sign-in, which sends it.
     this.cancelScheduledRegistration();
+    // Set before anything is awaited: every later register waits for it.
+    const removes = Promise.allSettled([
+      this.signOutRemoves,
+      this.removeAfterSignOut(bearer, token),
+    ]);
+    this.signOutRemoves = removes;
+    void removes.then(() => {
+      if (this.signOutRemoves === removes) this.signOutRemoves = null;
+    });
+  }
+
+  private async removeAfterSignOut(
+    bearer: string | null,
+    token: string | null,
+  ): Promise<void> {
     if (this.bindingBoot !== null && bearer !== null) {
       // A login native bound is cleaned up by native alone: the sign-out
       // commit closed its incarnation and journaled the signed remove, which

@@ -31,6 +31,7 @@ import java.security.Signature;
 import java.security.cert.Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.util.Base64;
+import java.util.UUID;
 import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -45,6 +46,7 @@ final class PushBindingAndroid {
     private static final String BEARER_KEY_ALIAS = "push-binding-bearer";
     private static final String INCARNATION = "incarnation";
     private static final String PREF_SEQ = "prefSeq";
+    private static final String SCHEDULE = "schedule";
 
     private PushBindingAndroid() {}
 
@@ -235,18 +237,18 @@ final class PushBindingAndroid {
         }
 
         @Override
-        public boolean schedule(int jobId, PushBindingStore.Snapshot snapshot, long generation) {
+        public void schedule(int jobId, PushBindingStore.Snapshot snapshot) {
             JobScheduler scheduler = context.getSystemService(JobScheduler.class);
             if (scheduler == null) {
                 Log.w(TAG, "push binding job not scheduled: no job scheduler");
-                return false;
+                return;
             }
             PersistableBundle extras = new PersistableBundle();
+            extras.putString(SCHEDULE, UUID.randomUUID().toString());
             if (snapshot != null) {
                 extras.putLong(INCARNATION, snapshot.incarnation);
                 extras.putLong(PREF_SEQ, snapshot.prefSeq);
             }
-            extras.putLong(PushBindingJobService.GENERATION, generation);
             ComponentName service = new ComponentName(context, PushBindingJobService.class);
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -255,20 +257,27 @@ final class PushBindingAndroid {
                         .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                         .setExtras(extras)
                         .build();
-                    if (scheduler.schedule(expedited) == JobScheduler.RESULT_SUCCESS) return true;
+                    if (scheduler.schedule(expedited) == JobScheduler.RESULT_SUCCESS) return;
                 }
                 JobInfo regular = new JobInfo.Builder(jobId, service)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                     .setExtras(extras)
                     .build();
-                if (scheduler.schedule(regular) == JobScheduler.RESULT_SUCCESS) return true;
+                if (scheduler.schedule(regular) == JobScheduler.RESULT_SUCCESS) return;
                 Log.w(TAG, "push binding job refused");
             } catch (RuntimeException error) {
-                // A refused schedule: the next stop, boot or answer asks again.
+                // A refused schedule: the next edge that finds the work due asks again.
                 Log.w(TAG, "push binding job not scheduled", error);
             }
-            return false;
         }
+    }
+
+    /**
+     * Which schedule a job's run is of, from its extras. The OS's calls for a
+     * run carry the extras of its own schedule, and job ids are shared.
+     */
+    static String scheduleOf(PersistableBundle extras) {
+        return extras.getString(SCHEDULE, "");
     }
 
     /** The edit a preference job's extras name, or null for a remove job. */

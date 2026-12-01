@@ -2,63 +2,44 @@ package com.traycer.app;
 
 import android.app.job.JobParameters;
 import android.app.job.JobService;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.PersistableBundle;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Sends what PushBindingStore must still deliver once the app is stopped: the
  * journaled sign-out removes (PushBindingStore.REMOVE_JOB_ID) or the dirty
- * switch set (PREFS_JOB_ID). The work runs on its own thread. A retry is the
- * OS running this same job again, with the same generation and snapshot, after
- * its backoff: the job is never finished before its retry is certain, so the
- * OS holds the work through a process death or a stop. A job a newer schedule
- * of its kind replaced is not run again, and neither is one whose attempts are
- * spent. Everything that touches the disk runs on the worker; the main thread
- * only answers the OS, so a slow write never holds up a stop.
+ * switch set (PREFS_JOB_ID). The work runs on its own thread, and everything
+ * that touches the disk runs there. A retry is the OS running this same job
+ * again, with the same snapshot, after its backoff: the job is never finished
+ * before its retry is certain, so the OS holds the work through a process
+ * death or a stop.
+ *
+ * A stop ends the run of its own schedule and no other: the OS may replace a
+ * job whose run is still starting, and start the replacement before it stops
+ * that run, so a job id does not say which run a stop is for. The schedule's
+ * id in the extras does. A rerun of one schedule keeps the id, and the OS
+ * starts it only after the earlier run's stop. A stopped run finishes the
+ * request on the wire and starts no other. Every run calls jobFinished at its
+ * end: the OS ignores it from a run that is no longer its own, and no run is
+ * left waiting for its time limit.
  */
 public class PushBindingJobService extends JobService {
-
-    static final String GENERATION = "generation";
-
-    private final Handler main = new Handler(Looper.getMainLooper());
-    /** Per running job id: set once the OS stopped that run. */
-    private final ConcurrentHashMap<Integer, AtomicBoolean> stopped = new ConcurrentHashMap<>();
 
     @Override
     public boolean onStartJob(JobParameters params) {
         int jobId = params.getJobId();
         PersistableBundle extras = params.getExtras();
-        long generation = extras.getLong(GENERATION, -1);
         PushBindingStore.Snapshot snapshot = PushBindingAndroid.snapshotOf(extras);
         PushBindingStore store = PushBindingStore.get(getApplicationContext());
-        AtomicBoolean stop = new AtomicBoolean(false);
-        stopped.put(jobId, stop);
-        new Thread(
-            () -> {
-                boolean again =
-                    store.runJob(jobId, generation, snapshot, stop) &&
-                    store.recordRetry(jobId, generation, snapshot);
-                main.post(() -> {
-                    stopped.remove(jobId, stop);
-                    // Stopped meanwhile: onStopJob answered for this run.
-                    if (!stop.get()) jobFinished(params, again);
-                });
-            },
-            "push-binding-job"
-        ).start();
+        PushBindingStore.Run run = store.startRun(PushBindingAndroid.scheduleOf(extras));
+        new Thread(() -> jobFinished(params, store.runJob(jobId, snapshot, run)), "push-binding-job").start();
         return true;
     }
 
     @Override
     public boolean onStopJob(JobParameters params) {
-        AtomicBoolean stop = stopped.get(params.getJobId());
-        if (stop != null) stop.set(true);
-        // Run it again: a rerun with nothing left to send, or of a replaced
-        // generation, sends nothing. (The OS does not rerun a job a newer
-        // schedule replaced.)
+        PushBindingStore.get(getApplicationContext()).stopRun(PushBindingAndroid.scheduleOf(params.getExtras()));
+        // Run it again: a rerun with nothing left to send sends nothing. (The
+        // OS does not rerun a job a newer schedule replaced.)
         return true;
     }
 }
