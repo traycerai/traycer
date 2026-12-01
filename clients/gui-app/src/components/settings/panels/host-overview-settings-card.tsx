@@ -21,6 +21,8 @@ import {
 } from "@/components/ui/dialog";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import {
+  createContext,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -784,13 +786,14 @@ export function HostOverviewSettingsCardSlot(props: {
   // Settings shows from its account row while it still places it: that
   // opening is the entry's own, and counting it would refuse the entry's
   // environment follow.
-  const railFollowRef = useRef<RailFollowOwner | null>(null);
+  const ownOpening = useRef<RailFollowOwner | null>(null);
+  const railFollowRef = useContext(HostOverviewOpeningContext) ?? ownOpening;
   const { hostId } = props;
   const { shownFromRow, isLocalMachine } = props;
   useEffect(() => {
     if (hostId !== null && !shownFromRow)
       railFollowOwner(railFollowRef, hostId, isLocalMachine);
-  }, [hostId, shownFromRow, isLocalMachine]);
+  }, [hostId, shownFromRow, isLocalMachine, railFollowRef]);
   if (hidden) return null;
   return (
     <HostOverviewSettingsCard
@@ -813,5 +816,25 @@ function TransferReceipt(props: { readonly value: string | null }): ReactNode {
     <p role="status" className="text-ui-sm">
       {props.value}
     </p>
+  );
+}
+
+const HostOverviewOpeningContext =
+  createContext<RefObject<RailFollowOwner | null> | null>(null);
+
+/**
+ * Holds the Overview's opening above the page's per-host remount
+ * (`HostSettingsPanel` keys the page by host), so the card under a new key
+ * still meets the opening: a re-enrolment's new id keeps it, and a gap with
+ * no host does not start a new one.
+ */
+export function HostOverviewOpening(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const opening = useRef<RailFollowOwner | null>(null);
+  return (
+    <HostOverviewOpeningContext value={opening}>
+      {props.children}
+    </HostOverviewOpeningContext>
   );
 }

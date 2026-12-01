@@ -20,7 +20,10 @@ import {
   hostScopeFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
-import { HostOverviewSettingsCardSlot } from "@/components/settings/panels/host-overview-settings-card";
+import {
+  HostOverviewOpening,
+  HostOverviewSettingsCardSlot,
+} from "@/components/settings/panels/host-overview-settings-card";
 import { NO_RECEIPT } from "@/components/settings/panels/__tests__/ownership-receipt-fixture";
 import {
   buildEnvironmentClient,
@@ -192,17 +195,22 @@ function mountOverview(
           activeHostId: "old",
         })}
       />
-      <HostOverviewSettingsCardSlot
-        client={client}
-        hostId={hostId}
-        hostName="Old laptop"
-        usable
-        owner={null}
-        isLocalMachine={isLocalMachine}
-        receipt={NO_RECEIPT}
-        onReturn={() => undefined}
-        shownFromRow={false}
-      />
+      {/* As `HostSettingsPanel` mounts it: the page is keyed by host, under
+          the Overview's opening. */}
+      <HostOverviewOpening>
+        <HostOverviewSettingsCardSlot
+          key={hostId}
+          client={client}
+          hostId={hostId}
+          hostName="Old laptop"
+          usable
+          owner={null}
+          isLocalMachine={isLocalMachine}
+          receipt={NO_RECEIPT}
+          onReturn={() => undefined}
+          shownFromRow={false}
+        />
+      </HostOverviewOpening>
     </QueryClientProvider>
   );
   const view = render(tree(initialHostId));

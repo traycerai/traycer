@@ -15,7 +15,6 @@ import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
@@ -92,9 +91,6 @@ export function EpicSessionLifecycleBridge(
       // Settings selections and pending entries belong to this account.
       // Signing out clears every environment's view before another signs in.
       useSettingsHostScopeStore.getState().reset();
-      // A Settings write still waiting on an answer (an Overview following its
-      // computer) was started under the outgoing account.
-      useSettingsEnvironmentPickStore.getState().endFollows();
       // The shared watch pick — the one host the usage gauge and the resource
       // monitor READ — is a host id on the same account-owned terms, and it
       // PERSISTS: left standing it survives the restart into the next sign-in

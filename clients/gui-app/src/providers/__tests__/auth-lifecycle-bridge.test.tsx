@@ -635,6 +635,28 @@ describe("<EpicSessionLifecycleBridge />", () => {
     });
   });
 
+  it("refuses a Settings follow from the outgoing account the moment the account changes, before any effect runs", () => {
+    const pick = useSettingsEnvironmentPickStore.getState();
+    pick.setPick({ kind: "personal" });
+    const aliceFollow = pick.startFollow();
+    render(
+      <EpicSessionLifecycleBridge>
+        <div />
+      </EpicSessionLifecycleBridge>,
+    );
+
+    // The answer lands in the same synchronous turn as the switch, ahead of
+    // every effect the switch schedules.
+    resetAuth("signed-in", "bob@example.com", "user-bob");
+    useSettingsEnvironmentPickStore
+      .getState()
+      .followPick(aliceFollow, { kind: "team", environmentId: "env-alice" });
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+  });
+
   it("drops the shared watch-host pick on sign-out", () => {
     useWatchHostStore.getState().setScopedHostId("host-owned-by-alice");
 

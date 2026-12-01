@@ -1,5 +1,6 @@
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { create } from "zustand";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   UNRESOLVED_PICK,
   type EnvironmentPick,
@@ -54,6 +55,29 @@ interface SettingsEnvironmentPickState {
   ) => void;
 }
 
+let endsFollowsOnAccountChange = false;
+
+/**
+ * A change of account ends every waiting write at the change itself, in the
+ * same turn as the auth store's write, so a follow from the outgoing account
+ * is refused even by a writer that answers before any effect of the change
+ * has run. Installed with the first follow: before one there is nothing to
+ * end.
+ */
+function endFollowsOnAccountChange(): void {
+  if (endsFollowsOnAccountChange) return;
+  endsFollowsOnAccountChange = true;
+  useAuthStore.subscribe((next, previous) => {
+    const switched =
+      next.contextMetadata?.userId !== previous.contextMetadata?.userId;
+    const signedOut =
+      next.status === "signed-out" && previous.status !== "signed-out";
+    if (switched || signedOut) {
+      useSettingsEnvironmentPickStore.getState().endFollows();
+    }
+  });
+}
+
 export const useSettingsEnvironmentPickStore =
   create<SettingsEnvironmentPickState>((set, get) => ({
     pick: null,
@@ -63,6 +87,7 @@ export const useSettingsEnvironmentPickStore =
     setPick: (pick) => set((state) => ({ pick, acts: state.acts + 1 })),
     setPickUnprompted: (pick) => set({ pick }),
     startFollow: () => {
+      endFollowsOnAccountChange();
       const act = get().acts + 1;
       set({ acts: act });
       return act;
