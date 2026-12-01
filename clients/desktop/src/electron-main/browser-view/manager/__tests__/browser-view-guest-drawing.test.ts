@@ -98,38 +98,27 @@ describe("BrowserViewGuestDrawingHolds", () => {
     );
   });
 
-  it("hands every hold back at a command's deadline, with no settling copy", async () => {
+  it("re-hides the guest at a command's deadline and hands every hold back by it", async () => {
     vi.useFakeTimers();
     const h = setup({ windowHoldFails: false, now: FAKE_CLOCK });
     h.contents.deferCaptures = true;
 
     void h.drawing.drawWhile(h.entry, () => new Promise<void>(() => undefined));
-    await vi.advanceTimersByTimeAsync(GUEST_DRAWING_DEADLINE_MS);
+    await vi.advanceTimersByTimeAsync(GUEST_DRAWING_DEADLINE_MS - 1_000);
 
-    expect(h.windowHolds).toEqual([]);
-    expect(h.sent).toContain(RunnerHostEvent.browserViewGuestDrawHoldReleased);
+    // A timed-out command hands the guest back on the same terms as one that
+    // finished: throttling back on, then one settling copy while the window
+    // still draws.
     expect(h.throttlingStates).toEqual([false, true]);
-    expect(h.contents.captureCount).toBe(0);
-  });
-
-  it("keeps a command's hand-back inside its deadline when the settling copy stalls", async () => {
-    vi.useFakeTimers();
-    const h = setup({ windowHoldFails: false, now: FAKE_CLOCK });
-    h.contents.deferCaptures = true;
-    const { promise: command, resolve: finish } = Promise.withResolvers<void>();
-
-    const done = h.drawing.drawWhile(h.entry, () => command);
-    await vi.advanceTimersByTimeAsync(GUEST_DRAWING_DEADLINE_MS - 400);
-    finish();
-    await done;
     expect(h.contents.captureCount).toBe(1);
     expect(h.windowHolds).toEqual([h.entry]);
 
-    await vi.advanceTimersByTimeAsync(400);
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(h.windowHolds).toEqual([]);
+    expect(h.sent).toContain(RunnerHostEvent.browserViewGuestDrawHoldReleased);
   });
 
-  it("hands back at its timer with no copy even when the clock went backwards", async () => {
+  it("hands every hold back by the deadline even when the clock went backwards", async () => {
     vi.useFakeTimers();
     let clock = 0;
     const h = setup({ windowHoldFails: false, now: () => clock });
@@ -139,8 +128,8 @@ describe("BrowserViewGuestDrawingHolds", () => {
     clock = -60_000;
     await vi.advanceTimersByTimeAsync(GUEST_DRAWING_DEADLINE_MS);
 
+    expect(h.contents.captureCount).toBe(1);
     expect(h.windowHolds).toEqual([]);
-    expect(h.contents.captureCount).toBe(0);
   });
 
   it("copies nothing when a frame fence settles past the deadline before its timer runs", async () => {
@@ -160,7 +149,8 @@ describe("BrowserViewGuestDrawingHolds", () => {
       1,
     );
 
-    clock = GUEST_DRAWING_DEADLINE_MS;
+    // Work is admitted only until the hand-back's share of the deadline.
+    clock = GUEST_DRAWING_DEADLINE_MS - 1_000;
     settleFence(true);
     await vi.advanceTimersByTimeAsync(0);
 

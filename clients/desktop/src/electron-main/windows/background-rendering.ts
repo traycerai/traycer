@@ -48,7 +48,14 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  *   happened while the demand was on was swallowed. The window's display
  *   re-throttles at once, but the page stays `"visible"` - timers, rAF and
  *   frame production - until its next show, restore or occlusion change. That
- *   is a known ceiling of the exception, not of the default.
+ *   is a known ceiling of the exception, not of the default. An agent's
+ *   one-command hold shares it (owner ruling, 1 Dec 2026): after an agent's
+ *   screenshot, pointer move, wheel or viewport change on a tab while its
+ *   window is unseen, the window keeps drawing (measured at about the cost of
+ *   a shown window) until a person next shows, restores or uncovers it. No
+ *   public Electron API re-hides it. The tab itself goes idle again after every
+ *   command, one that reached its deadline included: the hold's hand-back
+ *   re-hides the guest (`browser-view/manager/browser-view-guest-drawing.ts`).
  *
  * A document's demand belongs to the document that made it. Each new document
  * re-asserts its own demand when it installs (normally "not required"), and
