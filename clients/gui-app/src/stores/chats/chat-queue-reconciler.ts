@@ -1934,6 +1934,7 @@ export function addAcceptedAction(
         accountContext: pending.accountContext,
         deliveryPolicy: pending.deliveryPolicy,
         restoreWorktreeIntent: pending.restoreWorktreeIntent,
+        worktreeWriteLifetime: pending.worktreeWriteLifetime,
         // Queue confirmation deliberately keeps this display copy: queued
         // sends are accepted before their deferred worktree setup begins.
         // Transcript confirmation (or an edit ack, which follows setup)

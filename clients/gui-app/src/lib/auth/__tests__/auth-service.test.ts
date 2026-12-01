@@ -1121,19 +1121,17 @@ describe("AuthService", () => {
     ).toEqual({ version: 1, state: { selections: { surface: "saved-a" } } });
   });
 
-  it("retires a held failed attempt when a sibling raises the named retirement", async () => {
+  it("retires the restored account when a sibling raises the named retirement", async () => {
     vi.useFakeTimers();
     const { host } = makeService();
     const { main, mainSession, window } =
       await createAccountAWindowFixture(host);
-    // A live window ignores an inbound failed-attempt snapshot. The hold is
-    // this window's own failed attempt, which keeps the account bound.
+    // This window's own failure restores the account before the sibling retires it.
     await window.service.signIn();
     host.deviceFlow.emitResult({ kind: "error" });
     await vi.waitFor(() => {
-      expect(window.auth.useAuthStore.getState().signedOutCause).toBe(
-        "attempt-failed",
-      );
+      expect(window.auth.useAuthStore.getState().status).toBe("signed-in");
+      expect(window.service.getLastError()).toBe(AUTH_ERROR_SIGN_IN_FAILED);
     });
     expect(window.storage.boundAccountPreferences()?.accountId).toBe("user-1");
 
@@ -1145,19 +1143,25 @@ describe("AuthService", () => {
       requestId: "sibling-named-retirement",
       accountId: "user-1",
       accepted: () => {
-        mainSession.endRemovedToken("user-1", removedToken);
+        mainSession.recordCredentialEnd({
+          accountId: "user-1",
+          token: removedToken,
+          committedToken: removedToken,
+          retired: true,
+        });
       },
     });
     window.service.ingestAccountRetired({
       accountId: "user-1",
       legacyEmail: null,
     });
-    await vi.waitFor(() => {
-      expect(window.auth.useAuthStore.getState().signedOutCause).toBe(
-        "retired",
-      );
-      expect(window.storage.boundAccountPreferences()).toBeNull();
+    await window.service.ingestProjectedSessionSnapshot({
+      ...mainSession.getProjection(),
+      contextMetadata: null,
+      signedOutCause: "retired",
     });
+    expect(window.auth.useAuthStore.getState().signedOutCause).toBe("retired");
+    expect(window.storage.boundAccountPreferences()).toBeNull();
     await main.flush();
     const reopened = await freshAccountRecords(main, "user-1");
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
@@ -1388,15 +1392,13 @@ describe("AuthService", () => {
     ).toEqual({ surface: "saved-a" });
     host.deviceFlow.emitResult({ kind: "error" });
     await vi.waitFor(() => {
-      expect(firstStore.useAuthStore.getState().signedOutCause).toBe(
-        "attempt-failed",
-      );
-      // The sibling kept a live session. The failed attempt clears its pending
-      // signing-in and does not sign that session out.
-      expect(secondStore.useAuthStore.getState().status).toBe("signed-in");
-      expect(secondStore.useAuthStore.getState().profile?.userId).toBe(
-        "user-1",
-      );
+      expect(first.getLastError()).toBe(AUTH_ERROR_SIGN_IN_FAILED);
+      assertWindowsMatch({
+        status: "signed-in",
+        signedOutCause: null,
+        userId: "user-1",
+        boundAccount: "user-1",
+      });
     });
     expect(main.admissions.current()).toEqual(admissionA);
     const preservedA = await freshAccountRecords(main, "user-1");
@@ -1412,40 +1414,6 @@ describe("AuthService", () => {
       version: 1,
       state: { selections: { surface: "saved-a" } },
     });
-    expect(firstStore.useAuthStore.getState().status).toBe("signed-out");
-    expect(firstStorage.boundAccountPreferences()?.accountId).toBe("user-1");
-    expect(secondStorage.boundAccountPreferences()?.accountId).toBe("user-1");
-
-    await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
-      expect(firstStore.useAuthStore.getState().status).toBe("signed-in");
-      expect(secondStore.useAuthStore.getState().status).toBe("signed-in");
-    });
-    const recoveredA = await freshAccountRecords(main, "user-1");
-    expect(
-      firstSurface.useSurfaceHostSelectionStore.getState().selections,
-    ).toEqual({ surface: "saved-a" });
-    expect(
-      secondSurface.useSurfaceHostSelectionStore.getState().selections,
-    ).toEqual({ surface: "saved-a" });
-    expect(
-      recoveredA?.records["traycer-gui-app:surface-host-selection"]?.value,
-    ).toEqual({
-      version: 1,
-      state: { selections: { surface: "saved-a" } },
-    });
-    assertWindowsMatch({
-      status: "signed-in",
-      signedOutCause: null,
-      userId: "user-1",
-      boundAccount: "user-1",
-    });
-    expect(
-      firstSurface.useSurfaceHostSelectionStore.getState().selections,
-    ).toEqual({ surface: "saved-a" });
-    expect(
-      secondSurface.useSurfaceHostSelectionStore.getState().selections,
-    ).toEqual({ surface: "saved-a" });
 
     expect(firstStaging.readStagedWorktreeIntent(stagingKey)).toEqual(
       stagingIntent,
@@ -1794,9 +1762,8 @@ describe("AuthService", () => {
 
     // The sibling never rendered the attempt, so a failed attempt must not
     // sign it out or touch the staging bucket it is showing.
-    expect(first.auth.useAuthStore.getState().signedOutCause).toBe(
-      "attempt-failed",
-    );
+    expect(first.service.getLastError()).toBe(AUTH_ERROR_SIGN_IN_FAILED);
+    expect(first.auth.useAuthStore.getState().status).toBe("signed-in");
     expect(renderedStatuses).not.toContain("signing-in");
     expect(renderedStatuses).not.toContain("signed-out");
     expect(secondStore.useAuthStore.getState().status).toBe("signed-in");
@@ -3169,27 +3136,28 @@ describe("AuthService", () => {
     expect(service.getLastError()).toBeNull();
   });
 
-  it("a failed interactive attempt hands back to recovery when a stored session exists", async () => {
+  it("a failed interactive attempt hands back to recovery when the committed session is unverified", async () => {
     const { service, host } = makeService();
     await host.tokenStore.signIn(
       { token: "recover-me-token", refreshToken: "recover-me-refresh" },
       { ...DEFAULT_IDENTITY },
     );
-    await service.start();
-    expect(useAuthStore.getState().status).toBe("signed-in");
-
+    vi.spyOn(host, "validateAuthTokenIdentity").mockResolvedValueOnce({
+      kind: "network-error",
+    });
     vi.useFakeTimers();
+    await service.start();
+    expect(useAuthStore.getState().status).toBe("unverified");
     const startSpy = vi
       .spyOn(host.deviceFlow, "start")
       .mockRejectedValue(new Error("device backend gone"));
 
-    // The attempt fails at launch: UI projects the failure (signed out), but
-    // the shared file still holds a perfectly valid session.
     await service.signIn();
-    expect(useAuthStore.getState().status).toBe("signed-out");
+    expect(useAuthStore.getState().status).toBe("unverified");
+    expect(service.getCurrentSessionSnapshot().token).toBe("recover-me-token");
     expect(service.getLastError()).toBe(AUTH_ERROR_LAUNCH_FAILED);
 
-    // The re-armed recovery loop adopts the stored session right back.
+    // The re-armed recovery loop verifies the retained session.
     await vi.advanceTimersByTimeAsync(1_000);
     expect(useAuthStore.getState().status).toBe("signed-in");
     expect(service.getCurrentSessionSnapshot().token).toBe("recover-me-token");

@@ -97,6 +97,7 @@ import type {
   DesktopAuthProjection,
   DesktopAuthSessionSnapshot,
   DesktopAuthVerificationRevoked,
+  DesktopLocalAuthSessionExpected,
   DesktopLocalAuthSessionRestoreResult,
 } from "../ipc-contracts/window-types";
 import type { SoundtrackSetReadResult } from "../ipc-contracts/soundtrack-types";
@@ -891,10 +892,9 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
 
 export interface AuthSessionBridgeSurface {
   get(): Promise<DesktopAuthProjection>;
-  restoreLocal(expected: {
-    readonly userId: string;
-    readonly token: string;
-  }): Promise<DesktopLocalAuthSessionRestoreResult>;
+  restoreLocal(
+    expected: DesktopLocalAuthSessionExpected,
+  ): Promise<DesktopLocalAuthSessionRestoreResult>;
   /**
    * Main verifies the bearer before adopting it, so a set can be REFUSED -
    * the renderer is told why rather than silently believing it landed.

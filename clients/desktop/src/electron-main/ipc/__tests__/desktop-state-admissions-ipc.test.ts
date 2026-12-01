@@ -716,8 +716,10 @@ describe("desktop state account ipc", () => {
         CONTENTS_1,
         { requestId: "clear-before-old-write" },
       );
+      const renewed = admissionFans(harness.bridge).at(-1);
       expect(clearAnswer).toMatchObject({
         requestId: "clear-before-old-write",
+        revision: renewed?.clearRevision,
         admission: { admissionId: oldAdmission + 1, accountId: ACCOUNT_A },
       });
 

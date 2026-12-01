@@ -866,7 +866,7 @@ function connect(service: DesktopStateService): WindowPreferenceBridge {
     false,
   );
   const stop = service.onChange((change) => {
-    if (change.kind === "cleared") admissions.renew();
+    if (change.kind === "cleared") admissions.renew(change.revision);
     bridge.receive(change);
   });
   openBridges.push({ bridge, stop, admissions });
@@ -1527,11 +1527,22 @@ describe("clearAllPersistedStores — preference files", () => {
     gui.preferenceStorage.setItem(SETTINGS_KEY, stored);
     await service.flush();
 
+    const runtime = await import("@/lib/workspace/file-edit-runtime-registry");
+    const botDrafts = await import("@/lib/bots/bot-box-draft-storage");
+    const teardown = vi
+      .spyOn(runtime.fileEditRuntimeRegistry, "teardown")
+      .mockResolvedValue(undefined);
+    const stopDrafts = vi
+      .spyOn(botDrafts, "stopBotBoxDraftWrites")
+      .mockImplementation(() => undefined);
+
     await expectPreferenceClearHidesItsReason(
       gui.clearAllPersistedStores({ hostClear: null }),
       "desktop state cannot save retired keys; not cleared",
     );
 
+    expect(teardown).not.toHaveBeenCalled();
+    expect(stopDrafts).not.toHaveBeenCalled();
     expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
     expect(await routedFileNames(directory)).toContain(
       fileNameForKey(SETTINGS_KEY),

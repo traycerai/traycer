@@ -1,3 +1,8 @@
+import {
+  accountWriteLifetimeCurrent,
+  captureAccountWriteLifetime,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-inheritance";
 import { SendTimings } from "@traycer/protocol/host/agent/gui/send-timing";
 import {
@@ -199,6 +204,7 @@ import {
   queueEditStagingKey,
   sessionSweptRefsForHost,
   stagedWorktreeIntentIsSuspended,
+  applyWorktreeStagingWrite,
   useWorktreeIntentStagingStore,
   worktreeStagingKeyString,
   type WorktreeStagingKey,
@@ -733,6 +739,7 @@ export interface PendingUserMessage {
    * exists to prevent.
    */
   readonly restoreWorktreeIntent: WorktreeIntent | null;
+  readonly worktreeWriteLifetime?: AccountWriteLifetime;
 }
 
 /**
@@ -819,6 +826,7 @@ export interface PendingChatAction {
    * content, so retrying cannot silently fall back to the prior binding.
    */
   readonly restoreWorktreeIntent: WorktreeIntent | null;
+  readonly worktreeWriteLifetime?: AccountWriteLifetime;
   /**
    * Render-only copy of the consumed worktree choice. Unlike the restore copy,
    * this is retired once the host records the message, so retained action
@@ -1045,6 +1053,7 @@ export interface AcceptedChatAction {
   readonly accountContext: AccountContext | null;
   readonly deliveryPolicy: ChatQueueDeliveryPolicy | null;
   readonly restoreWorktreeIntent: WorktreeIntent | null;
+  readonly worktreeWriteLifetime?: AccountWriteLifetime;
   /** See {@link PendingChatAction.displayWorktreeIntent}. */
   readonly displayWorktreeIntent: WorktreeIntent | null;
   /**
@@ -2795,6 +2804,7 @@ function appendErrorNotice(
  */
 export interface StagedWorktreeIntentSource {
   readonly restoreWorktreeIntent: WorktreeIntent | null;
+  readonly worktreeWriteLifetime?: AccountWriteLifetime;
   /**
    * Whose hand-back this is. NOT an ownership CLAIM on the pick - a restored
    * prompt takes the slot whoever consumed it last, which is the whole point
@@ -3436,10 +3446,15 @@ function restoreStagedWorktreeIntent(
   // records. The gate above is ownership-blind, so the mark standing here
   // often belongs to a newer, still-pending send whose sweep evidence its
   // rejection has not read yet.
-  useWorktreeIntentStagingStore
-    .getState()
-    .restoreIntentForDispatch(stagingKey, survivors, source.clientActionId);
-  return true;
+  const lifetime = source.worktreeWriteLifetime;
+  if (lifetime === undefined) return false;
+  return applyWorktreeStagingWrite(lifetime, (staging) => {
+    staging.restoreIntentForDispatch(
+      stagingKey,
+      survivors,
+      source.clientActionId,
+    );
+  });
 }
 
 const liveChatSessionStores = new Set<{
@@ -3889,7 +3904,13 @@ export function createChatSessionStoreWithNotificationDependencies(
    * else owns. Captured at re-stage time - evidence in hand, never re-read
    * from live records at displacement.
    */
-  const stagingRevisionByRestoredAction = new Map<string, number>();
+  const stagingRevisionByRestoredAction = new Map<
+    string,
+    {
+      readonly lifetime: AccountWriteLifetime;
+      readonly revision: number;
+    }
+  >();
   const recordStagedRevisionFor = (
     source: StagedWorktreeIntentSource | null,
     handedBack: boolean,
@@ -3902,13 +3923,15 @@ export function createChatSessionStoreWithNotificationDependencies(
     // error: the write moves it, the release never matches, and the binding
     // stays attached to the newer draft. What the release needs is the
     // revision the hand-back LEFT BEHIND.
-    if (!handedBack || source === null) return;
-    stagingRevisionByRestoredAction.set(
-      source.clientActionId,
-      useWorktreeIntentStagingStore.getState().revisionByKey[
-        worktreeStagingKeyString(ownerStagingKey)
-      ] ?? 0,
-    );
+    const lifetime = source?.worktreeWriteLifetime;
+    if (!handedBack || source === null || lifetime === undefined) return;
+    stagingRevisionByRestoredAction.set(source.clientActionId, {
+      lifetime,
+      revision:
+        useWorktreeIntentStagingStore.getState().revisionByKey[
+          worktreeStagingKeyString(ownerStagingKey)
+        ] ?? 0,
+    });
   };
   const worktreePartition: WorktreePartitionFn = (intent) =>
     partitionSweptIntent(ownerStagingKey, intent);
@@ -4015,8 +4038,16 @@ export function createChatSessionStoreWithNotificationDependencies(
         null,
       );
     }
-    const nextPendingUser = input.pendingUserMessage;
-    const pending: PendingChatAction = { ...input.pending, connectionEpoch };
+    const worktreeWriteLifetime = captureAccountWriteLifetime();
+    const nextPendingUser =
+      input.pendingUserMessage === null
+        ? null
+        : { ...input.pendingUserMessage, worktreeWriteLifetime };
+    const pending: PendingChatAction = {
+      ...input.pending,
+      connectionEpoch,
+      worktreeWriteLifetime,
+    };
     input.set((state) => ({
       pendingActions: {
         ...state.pendingActions,
@@ -7359,12 +7390,11 @@ export function createChatSessionStoreWithNotificationDependencies(
      * staged since.
      */
     const releaseStagingRevisionFor = (clientActionId: string): void => {
-      const stagedRevision =
-        stagingRevisionByRestoredAction.get(clientActionId);
-      if (stagedRevision === undefined) return;
-      useWorktreeIntentStagingStore
-        .getState()
-        .releaseIntentForDispatch(ownerStagingKey, stagedRevision);
+      const claim = stagingRevisionByRestoredAction.get(clientActionId);
+      if (claim === undefined) return;
+      applyWorktreeStagingWrite(claim.lifetime, (staging) => {
+        staging.releaseIntentForDispatch(ownerStagingKey, claim.revision);
+      });
       stagingRevisionByRestoredAction.delete(clientActionId);
     };
 
@@ -8189,9 +8219,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       );
       const slotUntouched =
         ownedRevision !== undefined &&
+        accountWriteLifetimeCurrent(ownedRevision.lifetime) &&
         (useWorktreeIntentStagingStore.getState().revisionByKey[
           worktreeStagingKeyString(ownerStagingKey)
-        ] ?? 0) === ownedRevision;
+        ] ?? 0) === ownedRevision.revision;
       releaseStagingRevisionFor(recovery.clientActionId);
       if (slotUntouched) {
         // Marks the slot dispatched BY this action id - the evidence
@@ -12451,14 +12482,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // a silent wrong-checkout submit, which "visible in the picker" does
         // not prevent. Scoped by the revision the hand-back left: if anything
         // has touched the slot since, this is a no-op.
-        const stagedRevision =
-          stagingRevisionByRestoredAction.get(clientActionId);
-        if (stagedRevision !== undefined) {
-          useWorktreeIntentStagingStore
-            .getState()
-            .releaseIntentForDispatch(ownerStagingKey, stagedRevision);
-          stagingRevisionByRestoredAction.delete(clientActionId);
-        }
+        releaseStagingRevisionFor(clientActionId);
         set((state) => {
           const restoration = state.failedSendRestoration;
           if (restoration?.clientActionId !== clientActionId) return {};

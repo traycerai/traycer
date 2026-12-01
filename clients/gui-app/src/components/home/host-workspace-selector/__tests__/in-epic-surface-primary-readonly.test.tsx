@@ -50,6 +50,9 @@ import {
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
+import { worktreeIntentStagingKey } from "@/lib/persist/keys";
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
+import { releaseRetiredAccountLocally } from "@/providers/account-preference-edge";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { QUEUE_EDIT_FOLDERS_FIXED_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
@@ -1187,6 +1190,67 @@ it("adds a Recent folder through the chat owner binding", async () => {
       workspacePath: "/repo/recent",
     });
   });
+});
+
+it("drops the default from an in-epic folder summary held across retirement", async () => {
+  const accountId = "user-1";
+  const staging = useWorktreeIntentStagingStore;
+  const binding = { entries: [...BINDING.entries] };
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: accountId,
+      userName: "Alice",
+      email: "alice@example.com",
+    },
+  });
+  bindAccountPreferences({ accountId, legacyEmail: null });
+  staging.persist.setOptions({ name: worktreeIntentStagingKey(accountId) });
+  mutationMocks.addBindingFolder.mockResolvedValue({});
+  const committed = vi.fn<(paths: ReadonlyArray<string>) => void>();
+  try {
+    const view = renderBoundSurface("chat", true, committed, binding);
+    fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Recent folders, 1" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add recent to context" }),
+    );
+    await waitFor(() =>
+      expect(committed).toHaveBeenCalledWith([RECENT_FOLDER.workspacePath]),
+    );
+
+    act(() => {
+      releaseRetiredAccountLocally({ accountId, legacyEmail: null });
+      binding.entries.push(
+        bindingEntry({
+          workspacePath: RECENT_FOLDER.workspacePath,
+          isPrimary: false,
+        }),
+      );
+      const summary = resolvedSummary(RECENT_FOLDER.workspacePath);
+      listByPathsMocks.workspaces = [
+        {
+          ...summary,
+          worktrees: summary.worktrees.map((entry) => ({
+            ...entry,
+            head: "recent-head",
+          })),
+        },
+      ];
+      view.rerenderSurface();
+    });
+    expect(staging.getState().intentByKey).toEqual({});
+    expect(
+      localStorage.getItem(worktreeIntentStagingKey(accountId)),
+    ).toBeNull();
+  } finally {
+    bindAccountPreferences(null);
+    useAuthStore.setState(useAuthStore.getInitialState());
+    staging.persist.setOptions({ name: worktreeIntentStagingKey(null) });
+    localStorage.removeItem(worktreeIntentStagingKey(accountId));
+  }
 });
 
 it("removes a chat folder only after moving it to Recent succeeds", async () => {

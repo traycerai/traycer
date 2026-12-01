@@ -1,6 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
 import {
+  bindAccountPreferences,
+  installedAccountPreferences,
   memberWrittenPreferenceStorage,
   openDesktopPreferences,
   preferenceStorage,
@@ -449,6 +451,75 @@ describe("preference storage ordering", () => {
     const afterAnswer = storage.getItem(LAYOUT_KEY);
     expect(afterAnswer).toBeNull();
     expect(bridge.setItems.length).toBe(writes);
+  });
+
+  it.each(["snapshot", "early notice"] as const)(
+    "preserves a local value edited during the open when retirement comes from the %s",
+    async (delivery) => {
+      const scanned = JSON.stringify(stateRecord("scanned"));
+      const changed = JSON.stringify(stateRecord("edited after scan"));
+      const retired = [SETTINGS_KEY, HISTORY_KEY];
+      window.localStorage.setItem(SETTINGS_KEY, scanned);
+      window.localStorage.setItem(HISTORY_KEY, scanned);
+      const snapshot = snapshotFor({}, 1);
+      const bridge = new ScriptedBridge(snapshot);
+      const held = Promise.withResolvers<PreferenceSnapshot>();
+      bridge.open = () => held.promise;
+      const opened = openDesktopPreferences(bridge);
+      window.localStorage.setItem(SETTINGS_KEY, changed);
+      if (delivery === "early notice")
+        bridge.emit({ kind: "retired", keys: retired });
+      held.resolve({
+        ...snapshot,
+        retiredKeys: delivery === "snapshot" ? retired : [],
+      });
+      await opened;
+      expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(changed);
+      expect(window.localStorage.getItem(HISTORY_KEY)).toBeNull();
+    },
+  );
+
+  it("preserves a nested own JSON field named __proto__ through the desktop write", async () => {
+    const bridge = new ScriptedBridge(snapshotFor({}, 1));
+    await openDesktopPreferences(bridge);
+    const raw =
+      '{"version":1,"state":{"__proto__":{"label":"own data"},"name":"saved"}}';
+    const write = vi.spyOn(bridge, "setItem");
+    preferenceStorage.setItem(SETTINGS_KEY, raw);
+    expect(JSON.stringify(write.mock.calls[0]?.[0].value)).toContain(
+      '"__proto__":{"label":"own data"}',
+    );
+  });
+
+  it("retries a rejected account load without a new admission", async () => {
+    vi.useFakeTimers();
+    try {
+      const bridge = new ScriptedBridge(snapshotFor({}, 1));
+      bridge.admission = () =>
+        Promise.resolve({ admissionId: 1, accountId: "alice" });
+      const load = vi
+        .fn<DesktopPreferenceBridge["loadAccount"]>()
+        .mockRejectedValueOnce(new Error("transient"));
+      load.mockImplementation((request) =>
+        Promise.resolve({
+          ...request,
+          kind: "loaded",
+          revision: 1,
+          records: {},
+          retiredKeys: [],
+          retiredEmailKeys: [],
+        }),
+      );
+      bridge.loadAccount = load;
+      await openDesktopPreferences(bridge);
+      bindAccountPreferences({ accountId: "alice", legacyEmail: null });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(installedAccountPreferences()).toBe("alice");
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally {
+      bindAccountPreferences(null);
+      vi.useRealTimers();
+    }
   });
 
   it("serves a missing record from main when the snapshot did not leave it in local storage", async () => {

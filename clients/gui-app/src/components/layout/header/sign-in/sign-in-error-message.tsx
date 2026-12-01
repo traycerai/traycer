@@ -1,15 +1,11 @@
 import {
   AUTH_ERROR_ACCOUNT_UNAVAILABLE,
-  AUTH_ERROR_DEVICE_DENIED,
-  AUTH_ERROR_DEVICE_EXPIRED,
-  AUTH_ERROR_LAUNCH_FAILED,
   AUTH_ERROR_SESSION_EXPIRED,
   AUTH_ERROR_SIGNED_OUT_EVERYWHERE,
-  AUTH_ERROR_SIGN_IN_FAILED,
   AUTH_ERROR_STORE_UNAVAILABLE,
   AUTH_ERROR_DISK_FULL,
 } from "@/lib/auth/auth-service";
-import { DISK_FULL_SIGN_IN_MESSAGE } from "@traycer-clients/shared/auth/sign-in-storage";
+import { signInAttemptMessage } from "@/lib/auth/sign-in-attempt-message";
 import { cn } from "@/lib/utils";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -84,10 +80,6 @@ export function SignInErrorMessage(props: {
 }
 
 function messageForError(error: string): string {
-  if (error === AUTH_ERROR_DISK_FULL) return DISK_FULL_SIGN_IN_MESSAGE;
-  if (error === AUTH_ERROR_LAUNCH_FAILED) {
-    return "Could not start sign-in. Please try again.";
-  }
   if (error === AUTH_ERROR_SESSION_EXPIRED) {
     return "Session expired - sign in again.";
   }
@@ -100,17 +92,8 @@ function messageForError(error: string): string {
     // cannot succeed. See `AUTH_ERROR_ACCOUNT_UNAVAILABLE`.
     return "This account is no longer available.";
   }
-  if (error === AUTH_ERROR_SIGN_IN_FAILED) {
-    return "Sign-in failed - please try again.";
-  }
-  if (error === AUTH_ERROR_DEVICE_DENIED) {
-    return "Request denied - sign in again.";
-  }
-  if (error === AUTH_ERROR_DEVICE_EXPIRED) {
-    return "The code expired - start again.";
-  }
   if (error === AUTH_ERROR_STORE_UNAVAILABLE) {
     return "Could not read saved credentials. Please try again.";
   }
-  return "Sign in failed. Please try again.";
+  return signInAttemptMessage(error) ?? "Sign in failed. Please try again.";
 }

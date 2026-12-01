@@ -131,10 +131,23 @@ export type DesktopLocalAuthSessionRestoreResult =
   | "superseded"
   | "unavailable";
 
+export interface DesktopProvisionalAvatar {
+  readonly userName: string;
+  readonly avatarUrl: string | null;
+}
+
+export interface DesktopLocalAuthSessionExpected {
+  readonly userId: string;
+  readonly token: string;
+  /** Null withdraws the cached presentation. Omission contributes no evidence. */
+  readonly provisionalAvatar?: DesktopProvisionalAvatar | null;
+}
+
 export interface DesktopAuthSessionProfile {
   readonly userId: string;
   readonly userName: string;
   readonly email: string;
+  readonly provisionalAvatar?: DesktopProvisionalAvatar | null;
 }
 
 export interface DesktopAuthSessionSnapshot {
@@ -1028,10 +1041,9 @@ export interface DesktopWindowsBridge {
   authSession: {
     get(): Promise<DesktopAuthProjection>;
     /** Absent on older shells; only main's stored pair can establish local identity. */
-    restoreLocal?(expected: {
-      readonly userId: string;
-      readonly token: string;
-    }): Promise<DesktopLocalAuthSessionRestoreResult>;
+    restoreLocal?(
+      expected: DesktopLocalAuthSessionExpected,
+    ): Promise<DesktopLocalAuthSessionRestoreResult>;
     set(
       snapshot: DesktopAuthSessionSnapshot,
     ): Promise<DesktopAuthSessionSetResult>;

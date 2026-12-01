@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { worktreeIntentStagingKey } from "@/lib/persist";
+import { publishWorktreeStagingScope } from "@/lib/worktree/worktree-staging-lifetime";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import {
   useAuthIdentityTransition,
@@ -22,6 +23,26 @@ function dropRetiredStaging(key: string): void {
   } catch (error) {
     // The retirement fan-out still has to reach the other subscribers.
     console.error("could not delete the retired staging bucket", error);
+  }
+}
+
+function finishMountedRetirement(accountId: string): void {
+  const store = useWorktreeIntentStagingStore;
+  const anonymousName = worktreeIntentStagingKey(null);
+  const mountedName = store.persist.getOptions().name;
+  if (mountedName === anonymousName) return;
+
+  // The landing workspace can stage again between the named notice and
+  // the committed sign-out. Retarget before removing that account's key.
+  store.persist.setOptions({ name: anonymousName });
+  try {
+    store.setState(store.getInitialState());
+  } catch (error) {
+    console.error("could not reset the signed-out staging bucket", error);
+  } finally {
+    const retiredName = worktreeIntentStagingKey(accountId);
+    if (mountedName === retiredName) dropRetiredStaging(retiredName);
+    publishWorktreeStagingScope(accountId);
   }
 }
 
@@ -59,43 +80,48 @@ export function WorktreeIntentStagingPersistLifecycleBridge(
               : worktreeIntentStagingKey(legacyEmail),
         });
         if (startsEmpty) dropRetiredStaging(name);
+        publishWorktreeStagingScope(null);
         return;
       }
-      // The named retirement clears its own bucket. The mounted key can
-      // still belong to a different account if React batched the switch.
-      const store = useWorktreeIntentStagingStore;
-      store.persist.setOptions({ name: worktreeIntentStagingKey(null) });
-      try {
-        store.setState(store.getInitialState());
-      } catch (error) {
-        console.error("could not reset the signed-out staging bucket", error);
-      }
+      const accountId = useAuthStore.getState().namedRetirementAccountId;
+      if (accountId !== null) finishMountedRetirement(accountId);
     },
     [legacyEmail],
   );
 
   useAuthIdentityTransition(status, userId, onTransition);
 
-  useEffect(
-    () =>
-      subscribeNamedAccountRetirement((accountId) => {
-        const key = worktreeIntentStagingKey(accountId);
-        const store = useWorktreeIntentStagingStore;
-        // The mounted bucket stays bound while a relayed attempt is showing.
-        if (store.persist.getOptions().name === key) {
-          store.setState(store.getInitialState());
-          return;
-        }
-        const state = useAuthStore.getState();
-        if (
-          state.profile?.userId === accountId &&
-          admitsLocalPlane(state.status)
-        ) {
-          pendingRetargetReset.current = key;
-        }
-      }),
-    [],
-  );
+  useEffect(() => {
+    const stopAuth = useAuthStore.subscribe((state, previous) => {
+      const accountId = state.namedRetirementAccountId;
+      if (
+        accountId !== null &&
+        accountId !== previous.namedRetirementAccountId
+      ) {
+        finishMountedRetirement(accountId);
+      }
+    });
+    const stopRetirement = subscribeNamedAccountRetirement((accountId) => {
+      const key = worktreeIntentStagingKey(accountId);
+      const store = useWorktreeIntentStagingStore;
+      // The mounted bucket stays bound while a relayed attempt is showing.
+      if (store.persist.getOptions().name === key) {
+        store.setState(store.getInitialState());
+        return;
+      }
+      const state = useAuthStore.getState();
+      if (
+        state.profile?.userId === accountId &&
+        admitsLocalPlane(state.status)
+      ) {
+        pendingRetargetReset.current = key;
+      }
+    });
+    return () => {
+      stopAuth();
+      stopRetirement();
+    };
+  }, []);
 
   return <>{props.children}</>;
 }

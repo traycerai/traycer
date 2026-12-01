@@ -8,6 +8,8 @@ import {
   EMAIL_BUCKETED_ACCOUNT_KEYS,
 } from "@/lib/persist/routed-preference-keys";
 
+import { worktreeStagingGeneration } from "@/lib/worktree/worktree-staging-lifetime";
+
 export type PreferenceJson =
   | string
   | number
@@ -76,12 +78,13 @@ interface PreferenceWriteResult {
 }
 
 /**
- * The account the main process's session holds, under the id it gave that
- * admission; a new id for every change of account, to and from none.
+ * The account the main process's session holds and the id of its admission.
+ * The id advances on an account change, retirement, or clear.
  */
 export interface PreferenceAdmission {
   readonly admissionId: number;
   readonly accountId: string | null;
+  readonly clearRevision?: number;
 }
 
 type PreferenceAccountLoadResult =
@@ -446,7 +449,10 @@ interface AccountPreferenceBackend {
   readonly boundTarget: () => AccountPreferenceTarget | null;
   /** The account whose records are installed: the stores may show it. */
   readonly installedAccount: () => string | null;
-  /** The account's records live in the main process, not Local Storage. */
+  readonly writeScope: (kind: AccountWriteKind) => object;
+  readonly folderSeedClearRevision: () => number;
+  readonly placementReadyFor: (accountId: string | null) => boolean;
+  readonly placementUnavailable?: (accountId: string) => void;
   readonly servedByMainProcess: boolean;
 }
 
@@ -477,6 +483,7 @@ function notifyAccountListeners(): void {
 }
 
 let localBoundTarget: AccountPreferenceTarget | null = null;
+let localWriteScope = {};
 
 const localStorageAccountBackend: AccountPreferenceBackend = {
   getItem: (name) => window.localStorage.getItem(name.name),
@@ -493,14 +500,74 @@ const localStorageAccountBackend: AccountPreferenceBackend = {
     const changed =
       (target?.accountId ?? null) !== (localBoundTarget?.accountId ?? null);
     localBoundTarget = target;
-    if (changed) notifyAccountListeners();
+    if (changed) {
+      localWriteScope = {};
+      notifyAccountListeners();
+    }
   },
   boundTarget: () => localBoundTarget,
+  writeScope: () => localWriteScope,
+  folderSeedClearRevision: () => 0,
   installedAccount: () => localBoundTarget?.accountId ?? null,
+  placementReadyFor: () => true,
   servedByMainProcess: false,
 };
 
 let accountBackend: AccountPreferenceBackend = localStorageAccountBackend;
+
+type AccountWriteKind = "edit" | "folder-seed";
+
+export interface AccountWriteLifetime {
+  readonly kind: AccountWriteKind;
+  readonly accountId: string | null;
+  readonly scope: object;
+  readonly clearRevision: number;
+  readonly stagingGeneration: number;
+}
+
+/** Capture when work starts, before a request, effect, or queue can outlive admission. */
+export function captureAccountWriteLifetime(): AccountWriteLifetime {
+  return captureLifetime("edit");
+}
+
+/** A restored folder can start resolving while its account awaits admission. */
+export function captureRestoredFolderSeedLifetime(): AccountWriteLifetime {
+  return captureLifetime("folder-seed");
+}
+
+function captureLifetime(kind: AccountWriteKind): AccountWriteLifetime {
+  const accountId = accountBackend.boundTarget()?.accountId ?? null;
+  return {
+    kind,
+    accountId,
+    scope: accountBackend.writeScope(kind),
+    clearRevision:
+      kind === "folder-seed" ? accountBackend.folderSeedClearRevision() : 0,
+    stagingGeneration: worktreeStagingGeneration(accountId),
+  };
+}
+
+export function accountWriteLifetimeCurrent(
+  lifetime: AccountWriteLifetime,
+): boolean {
+  const current = captureLifetime(lifetime.kind);
+  return (
+    lifetime.scope === current.scope &&
+    lifetime.accountId === current.accountId &&
+    lifetime.clearRevision === current.clearRevision &&
+    lifetime.stagingGeneration === current.stagingGeneration
+  );
+}
+
+/** Apply a synchronous store action only while the work's account still owns it. */
+export function applyAccountWrite(
+  lifetime: AccountWriteLifetime,
+  write: () => void,
+): boolean {
+  if (!accountWriteLifetimeCurrent(lifetime)) return false;
+  write();
+  return true;
+}
 
 /** Set while the stores are put back to their defaults: that is no edit, so nothing is written. */
 let accountWritesHeld = false;
@@ -523,6 +590,16 @@ export const accountPreferenceStorage: AccountPreferenceStorage = {
 };
 
 const accountResetListeners = new Set<() => void>();
+const accountRecordListeners = new Set<(name: string) => void>();
+
+export function subscribeAccountPreferenceRecord(
+  listener: (name: string) => void,
+): () => void {
+  accountRecordListeners.add(listener);
+  return () => {
+    accountRecordListeners.delete(listener);
+  };
+}
 
 function notifyAccountReset(): void {
   for (const listener of [...accountResetListeners]) listener();
@@ -615,10 +692,35 @@ export function desktopPreferencesBridged(): boolean {
   return desktopBridge !== null;
 }
 
-/** Whether the per-account stores' records live in the main process (the desktop); a load there moves the email-named buckets. */
+/** Whether main owns the saved account records, including during memory fallback. */
 export function accountPreferencesServedByMainProcess(): boolean {
   return accountBackend.servedByMainProcess;
 }
+
+const accountPlacementListeners = new Set<() => void>();
+
+export function subscribeAccountPlacement(listener: () => void): () => void {
+  accountPlacementListeners.add(listener);
+  return () => {
+    accountPlacementListeners.delete(listener);
+  };
+}
+
+function notifyAccountPlacement(): void {
+  for (const listener of [...accountPlacementListeners]) listener();
+}
+
+/** Whether the account's saved placement has finished loading or is unavailable. */
+export function accountPlacementReady(accountId: string | null): boolean {
+  return accountBackend.placementReadyFor(accountId);
+}
+
+/** A terminal local restore result means this binding may use fallback placement. */
+export function accountPlacementUnavailable(accountId: string): void {
+  accountBackend.placementUnavailable?.(accountId);
+}
+
+const ACCOUNT_LOAD_RETRY_DELAYS_MS = [250, 500, 1_000];
 
 /** The account load whose records are installed in this window. */
 interface InstalledAccount {
@@ -636,6 +738,27 @@ interface InstalledAccount {
 interface AccountCopiesOwner {
   readonly accountId: string | null;
   readonly admissionId: number | null;
+  readonly awaitingFirstAdmission: boolean;
+  readonly folderSeedScope: object;
+}
+
+/** Continue restored folder work only across this binding's first matching admission. */
+function nextAccountCopiesOwner(
+  previous: AccountCopiesOwner | null,
+  accountId: string | null,
+  admissionId: number | null,
+): AccountCopiesOwner {
+  const sameAccount = previous !== null && previous.accountId === accountId;
+  return {
+    accountId,
+    admissionId,
+    awaitingFirstAdmission:
+      accountId !== null && admissionId === null && !sameAccount,
+    folderSeedScope:
+      sameAccount && previous.awaitingFirstAdmission
+        ? previous.folderSeedScope
+        : {},
+  };
 }
 
 interface AccountLoad {
@@ -669,6 +792,7 @@ interface PreferenceCopy {
 class DesktopPreferences implements PreferenceBackend {
   private readonly bridge: DesktopPreferenceBridge;
   private readonly snapshotRevision: number;
+  private latestClearRevision: number;
   private readonly copies = new Map<string, PreferenceCopy>();
   /**
    * Keys the snapshot left in Local Storage (a scan failed this launch): read
@@ -680,17 +804,27 @@ class DesktopPreferences implements PreferenceBackend {
   private resetting = false;
   /** The newest admission the main process has told this window about. */
   private admission: PreferenceAdmission | null = null;
+  private admissionReadUnavailable = false;
+  private unavailablePlacementOwner: AccountCopiesOwner | null = null;
   /** The account the auth store holds in this window. */
   private target: AccountPreferenceTarget | null = null;
-  private owner: AccountCopiesOwner = { accountId: null, admissionId: null };
+  private owner = nextAccountCopiesOwner(null, null, null);
   /** Always the owner's admission and account, or `null`. */
   private installed: InstalledAccount | null = null;
   /** Always under the owner's admission and account, or `null`. */
   private loading: AccountLoad | null = null;
+  private accountRetryTimer: number | null = null;
+  private accountLoadRetries = 0;
+  private accountLoadExhausted = false;
 
-  constructor(bridge: DesktopPreferenceBridge, snapshot: PreferenceSnapshot) {
+  constructor(
+    bridge: DesktopPreferenceBridge,
+    snapshot: PreferenceSnapshot,
+    private readonly startupScan: PreferenceImportReport,
+  ) {
     this.bridge = bridge;
     this.snapshotRevision = snapshot.revision;
+    this.latestClearRevision = snapshot.revision;
     for (const key of snapshot.localStorageKeys) {
       if (DEVICE_KEYS.has(key)) this.localKeys.add(key);
     }
@@ -843,8 +977,12 @@ class DesktopPreferences implements PreferenceBackend {
       case "retired":
         // A key this window serves from Local Storage keeps its copy there.
         for (const key of change.keys) {
-          if (DEVICE_KEYS.has(key) && !this.localKeys.has(key)) {
-            removeFromLocalStorage(key);
+          if (
+            this.startupScan.kind === "complete" &&
+            DEVICE_KEYS.has(key) &&
+            !this.localKeys.has(key)
+          ) {
+            removeIfUnchanged(key, this.startupScan.values, key);
           }
         }
         return;
@@ -876,7 +1014,8 @@ class DesktopPreferences implements PreferenceBackend {
    * the clear's admission already answered.
    */
   private receiveCleared(revision: number): void {
-    if (revision <= this.snapshotRevision) return;
+    if (revision <= this.latestClearRevision) return;
+    this.latestClearRevision = revision;
     const advanced: string[] = [];
     for (const key of DEVICE_PREFERENCE_KEYS) {
       // The clear retired every key: one this window served from Local
@@ -941,6 +1080,31 @@ class DesktopPreferences implements PreferenceBackend {
     this.reconcile();
   }
 
+  admissionReadFailed(): void {
+    this.admissionReadUnavailable = true;
+    notifyAccountPlacement();
+  }
+
+  placementReadyFor(accountId: string | null): boolean {
+    // The auth projection can render before the gate binds its account.
+    return (
+      accountId !== null &&
+      this.target?.accountId === accountId &&
+      (this.owner.admissionId !== null ||
+        this.unavailablePlacementOwner === this.owner ||
+        (this.admission === null && this.admissionReadUnavailable)) &&
+      this.loading === null &&
+      this.accountRetryTimer === null
+    );
+  }
+
+  placementUnavailable(accountId: string): void {
+    if (this.owner.accountId !== accountId || this.owner.admissionId !== null)
+      return;
+    this.unavailablePlacementOwner = this.owner;
+    notifyAccountPlacement();
+  }
+
   bindAccount(target: AccountPreferenceTarget | null): void {
     this.target = target;
     this.reconcile();
@@ -971,20 +1135,33 @@ class DesktopPreferences implements PreferenceBackend {
           this.copies.delete(accountNameOf(key, owner.accountId).name);
         }
       }
-      this.owner = { accountId, admissionId };
+      this.owner = nextAccountCopiesOwner(owner, accountId, admissionId);
+      if (this.accountRetryTimer !== null) {
+        window.clearTimeout(this.accountRetryTimer);
+        this.accountRetryTimer = null;
+      }
+      this.accountLoadRetries = 0;
+      this.accountLoadExhausted = false;
       this.installed = null;
       this.loading = null;
       notifyAccountReset();
       notifyAccountListeners();
     }
     this.loadIfDue();
+    notifyAccountPlacement();
   }
 
   private loadIfDue(): void {
     const target = this.target;
     const { accountId, admissionId } = this.owner;
     if (target === null || accountId === null || admissionId === null) return;
-    if (this.installed !== null || this.loading !== null) return;
+    if (
+      this.installed !== null ||
+      this.loading !== null ||
+      this.accountRetryTimer !== null ||
+      this.accountLoadExhausted
+    )
+      return;
     // The old email-named buckets are reported as themselves and stay where
     // they are until the main process's decision is on disk, so a window that
     // stops first leaves a later one the same report.
@@ -1006,15 +1183,29 @@ class DesktopPreferences implements PreferenceBackend {
           this.loading = null;
           if (result.kind === "stale") {
             this.hearAdmission(result.admission);
+            notifyAccountPlacement();
             return;
           }
           this.install(load, result);
+          notifyAccountPlacement();
         },
-        (error: unknown) => {
-          if (this.loading === load) this.loading = null;
-          console.error("[preferences] could not load the account's records", {
-            error,
-          });
+        () => {
+          if (this.loading !== load) return;
+          this.loading = null;
+          console.error("[preferences] could not load the account's records");
+          const delay = ACCOUNT_LOAD_RETRY_DELAYS_MS.at(
+            this.accountLoadRetries,
+          );
+          if (delay === undefined) {
+            this.accountLoadExhausted = true;
+            notifyAccountPlacement();
+            return;
+          }
+          this.accountLoadRetries += 1;
+          this.accountRetryTimer = window.setTimeout(() => {
+            this.accountRetryTimer = null;
+            this.loadIfDue();
+          }, delay);
         },
       );
   }
@@ -1068,6 +1259,18 @@ class DesktopPreferences implements PreferenceBackend {
     }
     for (const change of load.early) this.receive(change);
     notifyAccountListeners();
+  }
+
+  writeScope(kind: AccountWriteKind): object {
+    return kind === "folder-seed" ? this.owner.folderSeedScope : this.owner;
+  }
+
+  folderSeedClearRevision(): number {
+    // Main renews the admission before the clear notice reaches this window.
+    return Math.max(
+      this.latestClearRevision,
+      this.admission?.clearRevision ?? 0,
+    );
   }
 
   boundTarget(): AccountPreferenceTarget | null {
@@ -1195,10 +1398,11 @@ class DesktopPreferences implements PreferenceBackend {
         this.settle(key, copy, requestId, record);
       },
       (error: unknown) => {
-        console.warn("[preferences] a write failed", {
-          key: storeLabel(key),
-          error,
-        });
+        // Account IPC errors can include the record's full identity.
+        console.warn(
+          "[preferences] a write failed",
+          DEVICE_KEYS.has(key) ? { key, error } : { key: storeLabel(key) },
+        );
         this.settle(key, copy, requestId, null);
       },
     );
@@ -1242,7 +1446,9 @@ class DesktopPreferences implements PreferenceBackend {
     copy.value = value;
     // A copy dropped since (an account switch or sign-out) shows nothing.
     if (this.copies.get(key) !== copy) return;
-    if (value === null) {
+    if (!DEVICE_KEYS.has(key)) {
+      for (const listener of [...accountRecordListeners]) listener(key);
+    } else if (value === null) {
       this.heardReset([key]);
     } else {
       notify(key, "changed");
@@ -1340,15 +1546,10 @@ export async function openDesktopPreferences(
   // Changes heard before the snapshot is installed are replayed into it; the
   // snapshot's revision drops the ones it already holds.
   const early: PreferenceChange[] = [];
-  let preferences: DesktopPreferences | null = null;
-  let opening = true;
-  bridge.onChange((change) => {
-    if (preferences !== null) {
-      preferences.receive(change);
-    } else if (opening) {
-      early.push(change);
-    }
-  });
+  let receiveChange = (change: PreferenceChange): void => {
+    early.push(change);
+  };
+  bridge.onChange((change) => receiveChange(change));
   let snapshot: PreferenceSnapshot;
   try {
     snapshot = await bridge.open({ requestId: newRequestId(), importReport });
@@ -1356,9 +1557,12 @@ export async function openDesktopPreferences(
     // Account records live only in the main process on the desktop: without
     // it they run in memory for this window, never from Local Storage, and
     // follow its admissions like any window.
-    opening = false;
-    early.length = 0;
     const opened = memoryAccountPreferences(bridge);
+    receiveChange = (change) => {
+      if (change.kind === "cleared") opened.hearClear(change.revision);
+    };
+    for (const change of early) receiveChange(change);
+    early.length = 0;
     memoryAccount = opened;
     accountBackend = opened.backend;
     hearAdmissions(bridge, opened);
@@ -1368,16 +1572,13 @@ export async function openDesktopPreferences(
     );
     return;
   }
-  const opened = new DesktopPreferences(bridge, snapshot);
-  for (const change of early) opened.receive(change);
+  const opened = new DesktopPreferences(bridge, snapshot, importReport);
+  receiveChange = (change) => opened.receive(change);
+  for (const change of early) receiveChange(change);
   early.length = 0;
-  opening = false;
-  preferences = opened;
   backend = opened;
   accountBackend = desktopAccountBackend(opened);
-  for (const key of snapshot.retiredKeys) {
-    if (DEVICE_KEYS.has(key)) removeFromLocalStorage(key);
-  }
+  opened.receive({ kind: "retired", keys: snapshot.retiredKeys });
   hearAdmissions(bridge, opened);
 }
 
@@ -1390,6 +1591,7 @@ function hearAdmissions(
   bridge: DesktopPreferenceBridge,
   listener: {
     readonly hearAdmission: (admission: PreferenceAdmission) => void;
+    readonly admissionReadFailed?: () => void;
   },
 ): void {
   bridge.onAdmission((admission) => {
@@ -1399,10 +1601,9 @@ function hearAdmissions(
     (admission) => {
       listener.hearAdmission(admission);
     },
-    (error: unknown) => {
-      console.error("[preferences] could not read the account admission", {
-        error,
-      });
+    () => {
+      console.error("[preferences] could not read the account admission");
+      listener.admissionReadFailed?.();
     },
   );
 }
@@ -1425,7 +1626,12 @@ function desktopAccountBackend(
       preferences.bindAccount(target);
     },
     boundTarget: () => preferences.boundTarget(),
+    writeScope: (kind) => preferences.writeScope(kind),
+    folderSeedClearRevision: () => preferences.folderSeedClearRevision(),
     installedAccount: () => preferences.installedAccount(),
+    placementReadyFor: (accountId) => preferences.placementReadyFor(accountId),
+    placementUnavailable: (accountId) =>
+      preferences.placementUnavailable(accountId),
     servedByMainProcess: true,
   };
 }
@@ -1435,6 +1641,7 @@ interface MemoryAccountPreferences {
   readonly backend: AccountPreferenceBackend;
   /** As `DesktopPreferences.hearAdmission`: each admission applies once. */
   readonly hearAdmission: (admission: PreferenceAdmission) => void;
+  readonly hearClear: (revision: number) => void;
 }
 
 /**
@@ -1449,7 +1656,8 @@ function memoryAccountPreferences(
 ): MemoryAccountPreferences {
   let target: AccountPreferenceTarget | null = null;
   let admission: PreferenceAdmission | null = null;
-  let owner: AccountCopiesOwner = { accountId: null, admissionId: null };
+  let owner = nextAccountCopiesOwner(null, null, null);
+  let latestClearRevision = 0;
   const values = new Map<string, string>();
   const reconcile = (): void => {
     const accountId = target?.accountId ?? null;
@@ -1462,7 +1670,7 @@ function memoryAccountPreferences(
     if (owner.accountId === accountId && owner.admissionId === admissionId) {
       return;
     }
-    owner = { accountId, admissionId };
+    owner = nextAccountCopiesOwner(owner, accountId, admissionId);
     values.clear();
     notifyAccountReset();
     notifyAccountListeners();
@@ -1487,11 +1695,8 @@ function memoryAccountPreferences(
       values.delete(name.name);
       bridge
         .removeItem({ requestId: newRequestId(), id: accountIdOf(name) })
-        .catch((error: unknown) => {
-          console.warn("[preferences] a write failed", {
-            key: name.key,
-            error,
-          });
+        .catch(() => {
+          console.warn("[preferences] a write failed", { key: name.key });
         });
     },
     setPins: (name, pins) => {
@@ -1511,11 +1716,19 @@ function memoryAccountPreferences(
       reconcile();
     },
     boundTarget: () => target,
+    writeScope: (kind) =>
+      kind === "folder-seed" ? owner.folderSeedScope : owner,
+    folderSeedClearRevision: () =>
+      Math.max(latestClearRevision, admission?.clearRevision ?? 0),
     installedAccount: () => null,
+    placementReadyFor: () => true,
     servedByMainProcess: true,
   };
   return {
     backend,
+    hearClear: (revision) => {
+      latestClearRevision = Math.max(latestClearRevision, revision);
+    },
     hearAdmission: (next) => {
       if (admission !== null && next.admissionId <= admission.admissionId) {
         return;
@@ -1601,14 +1814,16 @@ export async function clearDesktopPreferences(): Promise<void> {
   if (desktopBridge === null) return;
   const requestId = newRequestId();
   const result = await desktopBridge.clear({ requestId });
+  // A confirmed wipe clears routed local copies, including edits made after startup.
+  for (const key of DEVICE_PREFERENCE_KEYS) removeFromLocalStorage(key);
   // The broadcasts say the same, but this window's copy must not wait on
-  // them: the steps after this one run before they need arrive. A window
-  // whose open failed has no device copy, only Local Storage, which the sweep
-  // empties. The clear's admission ends the account records either way.
+  // them: the steps after this one run before they need arrive.
+  // The clear's admission ends the account records either way.
   if (backend instanceof DesktopPreferences) {
     backend.receive({ kind: "cleared", requestId, revision: result.revision });
     backend.hearAdmission(result.admission);
   } else if (memoryAccount !== null) {
+    memoryAccount.hearClear(result.revision);
     memoryAccount.hearAdmission(result.admission);
   }
 }
@@ -1646,18 +1861,15 @@ function withSeenMark(
 ): PreferenceJson | null {
   return updateStateMap(record, mark.version, "seen", (map) => {
     if (Object.hasOwn(map, mark.markKey)) return;
-    const entries = Object.entries(map).filter(
-      (entry): entry is [string, number] => typeof entry[1] === "number",
-    );
-    const kept =
-      entries.length < mark.cap
-        ? entries
-        : entries
-            .toSorted((a, b) => a[1] - b[1])
-            .slice(entries.length - mark.cap + 1);
+    const entries: [string, number][] = [[mark.markKey, mark.seenAt]];
+    for (const [key, at] of Object.entries(map)) {
+      if (typeof at === "number") entries.push([key, at]);
+    }
+    const kept = entries
+      .toSorted((a, b) => a[1] - b[1])
+      .slice(Math.max(0, entries.length - mark.cap));
     for (const markKey of Object.keys(map)) delete map[markKey];
     for (const [markKey, at] of kept) map[markKey] = at;
-    map[mark.markKey] = mark.seenAt;
   });
 }
 
@@ -1703,6 +1915,7 @@ function updateStateMap(
   const state = asObject(record.state ?? null) ?? {};
   const before = asObject(state[field] ?? null) ?? {};
   const map: Record<string, PreferenceJson> = { ...before };
+  Object.setPrototypeOf(map, null);
   edit(map);
   if (JSON.stringify(map) === JSON.stringify(before)) return null;
   return { ...record, state: { ...state, [field]: map } };
@@ -1761,13 +1974,13 @@ function toPreferenceJson(value: unknown): PreferenceJson | undefined {
     return items;
   }
   if (typeof value === "object") {
-    const entries: Record<string, PreferenceJson> = {};
+    const entries: [string, PreferenceJson][] = [];
     for (const [key, item] of Object.entries(value)) {
       const parsed = toPreferenceJson(item);
       if (parsed === undefined) return undefined;
-      entries[key] = parsed;
+      entries.push([key, parsed]);
     }
-    return entries;
+    return Object.fromEntries(entries);
   }
   return undefined;
 }

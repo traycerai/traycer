@@ -1,3 +1,4 @@
+import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
@@ -67,6 +68,7 @@ import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { openCreatedChatWhenProjectedWithNavigation } from "@/lib/commands/actions/new-chat";
 import {
   pendingForkChatStagingKey,
+  applyWorktreeStagingWrite,
   type WorktreeStagingKey,
   useWorktreeIntentStagingStore,
   worktreeStagingKeyString,
@@ -915,6 +917,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     (staged: StagedSandbox, target: ChatForkDialogTarget): Promise<void> => {
       if (stagedSubmitAttempt.current !== null) return Promise.resolve();
       const attempt = Symbol();
+      const lifetime = captureAccountWriteLifetime();
       stagedSubmitAttempt.current = attempt;
       const account = signedInUserId();
       // The sign-in taken at the press.
@@ -971,7 +974,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
               now: Date.now(),
             });
             if (handed === null) return;
-            clearForkWorkspaces();
+            applyWorktreeStagingWrite(lifetime, () => clearForkWorkspaces());
             onOpenChange(false);
           };
           const stagedTeamId = stagedTeamToAttach(
@@ -1018,6 +1021,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   );
 
   const submit = useCallback(() => {
+    const lifetime = captureAccountWriteLifetime();
     if (!canSubmit || target === null) return;
     // The sign-in taken at the press.
     const operation = takeOperation === null ? null : takeOperation();
@@ -1119,7 +1123,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
                 { epicId, chatId: target.sourceChatId },
                 { epicId, chatId: result.chatId },
               );
-            clearForkWorkspaces();
+            applyWorktreeStagingWrite(lifetime, () => clearForkWorkspaces());
             const cancel = openCreatedChatWhenProjectedWithNavigation({
               intent: {
                 epicId,

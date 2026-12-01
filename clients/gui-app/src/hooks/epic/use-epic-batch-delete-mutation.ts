@@ -1,3 +1,8 @@
+import {
+  applyAccountWrite,
+  captureAccountWriteLifetime,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { useCallback, useMemo } from "react";
 import {
   useNavigate,
@@ -81,6 +86,7 @@ import {
 } from "@/stores/auth/auth-store";
 
 interface BatchDeleteEpicMutationContext {
+  readonly lifetime: AccountWriteLifetime;
   /** The active host: the scope the person deleted from. */
   readonly hostId: string | null;
   /** Where the call goes - the active host, or a live host standing in for it. */
@@ -557,6 +563,7 @@ export function useEpicBatchDelete(): UseMutationResult<
           { id: progressToastId, duration: Infinity },
         );
         return {
+          lifetime: captureAccountWriteLifetime(),
           hostId,
           destination,
           enactingHostId: destination.hostId,
@@ -583,6 +590,7 @@ export function useEpicBatchDelete(): UseMutationResult<
           destination: ctx.destination,
           windowHostId: ctx.hostId,
           userId: ctx.userId,
+          lifetime: ctx.lifetime,
           epicTitlesById: ctx.epicTitlesById,
         });
         const epicToast = withSkippedWorktreeCleanup(
@@ -735,6 +743,7 @@ function settleDeletedEpics(input: {
   /** The active host when the delete started: the scope it was asked from. */
   readonly windowHostId: string | null;
   readonly userId: string | null;
+  readonly lifetime: AccountWriteLifetime;
   readonly epicTitlesById: Readonly<Record<string, string>>;
 }): ReadonlyArray<string> {
   const { queryClient, userId } = input;
@@ -762,7 +771,7 @@ function settleDeletedEpics(input: {
     input.activePathname,
     new Set(lostIds),
   );
-  clearDeletedEpicRunSettings(scopes);
+  applyAccountWrite(input.lifetime, () => clearDeletedEpicRunSettings(scopes));
   tabCommandCoordinator.handleEpicAccessLoss(lostIds, userId);
   if (userId !== null) {
     // Tombstone each success in the scope its deletion actually had.
@@ -839,6 +848,7 @@ interface DiscardCreatedEpicVariables {
 }
 
 interface DiscardCreatedEpicContext {
+  readonly lifetime: AccountWriteLifetime;
   readonly windowHostId: string | null;
   readonly userId: string | null;
 }
@@ -949,6 +959,7 @@ export function useEpicDiscardCreatedIfEmpty(): (
     options: {
       mutationKey: epicMutationKeys.discardCreated(),
       onMutate: () => ({
+        lifetime: captureAccountWriteLifetime(),
         windowHostId: activeClient.getActiveHostId(),
         userId: activeClient.getRequestContextUserId(),
       }),
@@ -961,6 +972,7 @@ export function useEpicDiscardCreatedIfEmpty(): (
           destination: { kind: "direct", hostId: variables.hostId },
           windowHostId: ctx.windowHostId,
           userId: ctx.userId,
+          lifetime: ctx.lifetime,
           epicTitlesById: {},
         });
         if (!deletedIds.includes(variables.epicId)) {

@@ -12,6 +12,10 @@ import {
   setWorktreeIntentEntryBranchName,
   setWorktreeIntentEntryScripts,
 } from "@/components/home/host-workspace-selector/worktree-intent-merge";
+import {
+  applyAccountWrite,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { basePersistOptions, worktreeIntentStagingKey } from "@/lib/persist";
 import {
   worktreeFolderIntentReferencesRemoved,
@@ -24,7 +28,7 @@ import {
  * layer that sits above the host binding (`stagedEntry ?? binding`), so a
  * mid-setup "create worktree" shows before it is materialized at send.
  *
- * Persisted to localStorage (bucketed by the signed-in user's email) so a
+ * Persisted to localStorage (bucketed by the signed-in user's account ID) so a
  * pending pick survives a mid-setup reload before send - otherwise the row would
  * revert to the binding's mode. Cleared on send (the binding then owns it). The
  * transient launcher / fork scratch slots are NOT persisted: they back one-shot
@@ -1072,6 +1076,10 @@ function incrementStagingRevision(
   };
 }
 
+const stagingStorage = createJSONStorage<
+  Pick<WorktreeIntentStagingStore, "intentByKey">
+>(() => window.localStorage);
+
 export const useWorktreeIntentStagingStore =
   create<WorktreeIntentStagingStore>()(
     persist(
@@ -1565,7 +1573,17 @@ export const useWorktreeIntentStagingStore =
       {
         ...basePersistOptions(worktreeIntentStagingKey(null)),
         version: 2,
-        storage: createJSONStorage(() => window.localStorage),
+        storage: stagingStorage && {
+          ...stagingStorage,
+          setItem(name, value) {
+            // Transient metadata updates also reach persist. An empty staging
+            // slot has no record, including after a named retirement.
+            if (Object.keys(value.state.intentByKey).length === 0) {
+              return stagingStorage.removeItem(name);
+            }
+            return stagingStorage.setItem(name, value);
+          },
+        },
         partialize: (state) => ({
           intentByKey: persistableStagingEntries(state.intentByKey),
         }),
@@ -1580,6 +1598,22 @@ export const useWorktreeIntentStagingStore =
       },
     ),
   );
+
+/** Scope deferred staging edits to the admission and the physical bucket. */
+export function applyWorktreeStagingWrite(
+  lifetime: AccountWriteLifetime,
+  write: (staging: WorktreeIntentStagingStore) => void,
+): boolean {
+  if (
+    useWorktreeIntentStagingStore.persist.getOptions().name !==
+    worktreeIntentStagingKey(lifetime.accountId)
+  ) {
+    return false;
+  }
+  return applyAccountWrite(lifetime, () => {
+    write(useWorktreeIntentStagingStore.getState());
+  });
+}
 
 /** Non-hook read of the staged intent for a surface (for getState callers). */
 export function readStagedWorktreeIntent(
