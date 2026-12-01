@@ -1730,19 +1730,45 @@ const providerProfileProjectionSchemaV1010 = lazySchema(() =>
  * The four 10.11 keys live only here, so mutation echoes and released lines never carry them; each
  * falls back at its own field.
  */
+const providerProfileProjectionObjectSchemaV1011 = lazySchema(() =>
+  providerProfileProjectionObjectSchemaV1010.extend({
+    // The ids of its folded duplicates, so a chat, bot or interview pinned to one finds it.
+    aliases: z.array(z.string().min(1)).optional().catch(undefined),
+    personNotice: providerProfilePersonNoticeSchema
+      .nullable()
+      .optional()
+      .catch(undefined),
+    // Whether this computer's Terminal login is this row's account.
+    terminalOnThisComputer: z.boolean().optional().catch(undefined),
+    // Empty once a person has chosen one (`providers.answerProfileName`).
+    otherNames: z.array(z.string().min(1)).optional().catch(undefined),
+  }),
+);
+
+const providerProfileProjectionSchemaV1011 = lazySchema(() =>
+  providerProfileProjectionObjectSchemaV1011.catch((context) =>
+    unreadableProjectedProfile(context.input),
+  ),
+);
+
+export const environmentRecordProvenanceSchema = lazySchema(() =>
+  z.strictObject({
+    hostId: z.uuid(),
+    environmentId: z.string().min(1),
+    providerId: providerIdSchema,
+    profileId: z.string().min(1),
+  }),
+);
+export type EnvironmentRecordProvenance = z.infer<
+  typeof environmentRecordProvenanceSchema
+>;
+
 export const providerProfileProjectionSchema = lazySchema(() =>
-  providerProfileProjectionObjectSchemaV1010
+  providerProfileProjectionObjectSchemaV1011
     .extend({
-      // The ids of its folded duplicates, so a chat, bot or interview pinned to one finds it.
-      aliases: z.array(z.string().min(1)).optional().catch(undefined),
-      personNotice: providerProfilePersonNoticeSchema
-        .nullable()
+      environmentRecordProvenance: environmentRecordProvenanceSchema
         .optional()
         .catch(undefined),
-      // Whether this computer's Terminal login is this row's account.
-      terminalOnThisComputer: z.boolean().optional().catch(undefined),
-      // Empty once a person has chosen one (`providers.answerProfileName`).
-      otherNames: z.array(z.string().min(1)).optional().catch(undefined),
     })
     .catch((context) => unreadableProjectedProfile(context.input)),
 );
@@ -2795,7 +2821,7 @@ export const providersListResponseSchemaV1011Preimage = lazySchema(() =>
       providerCliStateSchemaV1012Preimage.extend({
         // Older hosts omit the key; current hosts report adapter capability.
         usageReporting: z.boolean().optional(),
-        profiles: z.array(providerProfileProjectionSchema).catch([]),
+        profiles: z.array(providerProfileProjectionSchemaV1011).catch([]),
       }),
     ),
     // The ids a person removed, never rows: the only source of "Was removed". An id in no
@@ -2820,6 +2846,18 @@ export const providersListResponseSchemaV1012Preimage = lazySchema(() =>
     offersSignIns: z.boolean().optional(),
   }),
 );
+/** Frozen 10.13 list before the live clone provenance on profile rows. */
+export const providersListResponseSchemaV1013Preimage = lazySchema(() =>
+  providersListResponseSchemaV1012Preimage.extend({
+    providers: z.array(
+      providerCliStateSchema.extend({
+        usageReporting: z.boolean().optional(),
+        profiles: z.array(providerProfileProjectionSchemaV1011).catch([]),
+      }),
+    ),
+  }),
+);
+
 /**
  * Canonical `providers.list` response. Classic callers receive `native: null`;
  * a native query carries its list/discover result or typed error there.
