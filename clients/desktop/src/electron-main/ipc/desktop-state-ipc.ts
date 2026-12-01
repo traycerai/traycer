@@ -484,9 +484,9 @@ export function registerDesktopStateIpc(
     (previous) => endRemovedCredential(previous, null, false),
   );
   const unsubscribeReceipts = bridge.authTokenStore?.onAccountRetirements?.(
-    (receipts) => {
+    (history) => {
       void service
-        .observeAccountRetirements(receipts)
+        .observeAccountRetirements(history)
         .catch(logRetirementFailure);
     },
   );

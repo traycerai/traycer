@@ -400,9 +400,9 @@ describe("main owns retirement: sign-out lifecycle", () => {
           shared.PROFILE_A,
         );
         pair.session.set(next);
-        const receipts = await pair.file.store.readAccountRetirements();
-        expect(receipts).toHaveLength(1);
-        await pair.main.service.observeAccountRetirements(receipts);
+        const history = await pair.file.store.readAccountRetirements();
+        expect(history.receipts).toHaveLength(1);
+        await pair.main.service.observeAccountRetirements(history);
         expect(shared.mountedStaging(pair.first)).toBeNull();
         expect(shared.mountedStaging(pair.second)).toBeNull();
         expect(await shared.stagedOnDisk(pair.main, "user-1")).toBe("null");
@@ -455,7 +455,10 @@ describe("main owns retirement: sign-out lifecycle", () => {
           await shared.readDirectorySurface(pair.main.directory, "user-1"),
         ).toEqual(shared.surfacePick("saved-a"));
 
-        await pair.main.service.observeAccountRetirements([]);
+        await pair.main.service.observeAccountRetirements({
+          receipts: [],
+          evictedThrough: 0,
+        });
         await vi.waitFor(() => {
           expect(firstSurface.getState().selections.surface).toBe("saved-a");
           expect(secondSurface.getState().selections.surface).toBe("saved-a");

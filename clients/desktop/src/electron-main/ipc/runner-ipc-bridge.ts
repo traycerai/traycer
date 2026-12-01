@@ -1,5 +1,5 @@
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
-import type { CredentialAccountRetirement } from "@traycer/protocol/config/credentials-wal";
+import type { CredentialRetirementHistory } from "@traycer/protocol/config/credentials-wal";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import {
   createHostTokenSource,
@@ -370,7 +370,7 @@ export interface IpcAuthTokenStore {
     listener: (previous: RemovedAccountCredentials) => void,
   ): () => void;
   onAccountRetirements?(
-    listener: (receipts: readonly CredentialAccountRetirement[] | null) => void,
+    listener: (history: CredentialRetirementHistory | null) => void,
   ): () => void;
   subscribe(listener: (change: TokenStoreChange) => void): () => void;
   migrateLegacyCredentials(

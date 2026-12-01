@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import {
   credentialAccountHash as accountHash,
   type CredentialAccountRetirement,
+  type CredentialRetirementHistory,
 } from "@traycer/protocol/config/credentials-wal";
 import type {
   RendererAccountRetirement,
@@ -226,9 +228,7 @@ export interface DesktopStateServiceOptions {
   readonly fs: DesktopStateFs;
   readonly clock: DesktopStateClock;
   readonly logger: DesktopStateLogger;
-  readonly readAccountRetirements?: () => Promise<
-    readonly CredentialAccountRetirement[]
-  >;
+  readonly readAccountRetirements?: () => Promise<CredentialRetirementHistory>;
 }
 
 /**
@@ -382,6 +382,18 @@ interface Cutoffs {
    * by every ledger write, so a clear's own rename carries it.
    */
   readonly draftImagesFrom: number;
+  /**
+   * Every WAL receipt through this epoch was judged, and the deletes it owed
+   * are in this ledger. A WAL that has dropped a receipt past it may have
+   * dropped a sign-out this directory never saw.
+   */
+  readonly receiptsJudgedThrough: number;
+}
+
+interface JudgedReceipts {
+  readonly pending: readonly CredentialAccountRetirement[];
+  /** The epoch every receipt is judged through once `pending`'s deletes are queued. */
+  readonly through: number;
 }
 
 interface LedgerRead {
@@ -423,6 +435,7 @@ const EMPTY_CUTOFFS: Cutoffs = {
   accountRetirements: new Map(),
   clearFiles: [],
   draftImagesFrom: 0,
+  receiptsJudgedThrough: 0,
 };
 
 type ReadResult =
@@ -512,9 +525,13 @@ export class DesktopStateService {
   private ledgerRead = false;
   /** The latest receipts read while the ledger was not known, judged once it is. */
   private deferredReceipts: {
-    readonly receipts: readonly CredentialAccountRetirement[];
+    readonly history: CredentialRetirementHistory;
     readonly observation: number;
   } | null = null;
+  /** Receipts judged with their deletes queued through this epoch; written once those commit. */
+  private receiptsJudgedThrough = 0;
+  /** The dropped-receipt watermark whose unproven accounts are already being retired. */
+  private unprovenRetiredThrough = 0;
   /** Credential removals naming a receipt while the ledger was not known, by account. */
   private readonly deferredNotices = new Map<
     string,
@@ -1442,6 +1459,7 @@ export class DesktopStateService {
           accountRetirements,
           clearFiles: files,
           draftImagesFrom: previous.draftImagesFrom,
+          receiptsJudgedThrough: previous.receiptsJudgedThrough,
         },
         () => {
           revision = this.nextRevision();
@@ -1459,7 +1477,7 @@ export class DesktopStateService {
       await this.finishClear();
       // A clear that read a blocked ledger has made it known.
       await this.judgeDeferredReceipts();
-      if (this.scopedDeletes.length > 0) await this.flushLedger();
+      if (this.ledgerOwed()) await this.flushLedger();
       return { requestId: request.requestId, revision };
     });
   }
@@ -1609,14 +1627,14 @@ export class DesktopStateService {
    * that followed it. The synchronous fences cover an already-bound window.
    */
   observeAccountRetirements(
-    receipts: readonly CredentialAccountRetirement[] | null,
+    history: CredentialRetirementHistory | null,
   ): Promise<void> {
     this.accountObservation += 1;
-    if (receipts === null) {
+    if (history === null) {
       this.holdAccountEvidence();
       return Promise.resolve();
     }
-    return this.reconcileAccountRetirements(receipts);
+    return this.reconcileAccountRetirements(history);
   }
 
   /** Admission also checks the WAL when the watcher has not delivered yet. */
@@ -1633,8 +1651,8 @@ export class DesktopStateService {
     const reading = Promise.resolve()
       .then(read)
       .then(
-        async (receipts) => {
-          if (current()) await this.reconcileAccountRetirements(receipts);
+        async (history) => {
+          if (current()) await this.reconcileAccountRetirements(history);
         },
         () => {
           if (!current()) return;
@@ -1675,7 +1693,7 @@ export class DesktopStateService {
   }
 
   private async reconcileAccountRetirements(
-    receipts: readonly CredentialAccountRetirement[],
+    history: CredentialRetirementHistory,
   ): Promise<void> {
     const observation = this.accountObservation;
     this.accountReadRetry?.cancel();
@@ -1683,15 +1701,25 @@ export class DesktopStateService {
     // A receipt is new only against the ledger's own receipts. Judged before
     // the ledger reads, every receipt looks new and retires its account again.
     if (!this.ledgerKnown()) {
-      this.deferredReceipts = { receipts, observation };
+      this.deferredReceipts = { history, observation };
       return;
     }
-    const pending = this.judgeReceipts(receipts);
-    if (pending.length === 0 && !this.accountEvidenceUnavailable) return;
+    const judged = this.judgeReceipts(history);
+    if (judged === null) {
+      this.holdAccountEvidence();
+      return;
+    }
+    if (
+      judged.pending.length === 0 &&
+      judged.through <= this.judgedThrough() &&
+      !this.accountEvidenceUnavailable
+    )
+      return;
     const loaded = this.load();
     await this.turn(async () => {
       await loaded;
-      await this.queueReceiptDeletes(pending);
+      await this.queueReceiptDeletes(judged.pending);
+      this.noteReceiptsJudged(judged.through);
       await this.flushLedger();
       await this.settleAccountEvidence(observation);
     });
@@ -1701,15 +1729,71 @@ export class DesktopStateService {
     return this.ledgerRead && !this.ledger.blocked;
   }
 
-  /** Fence and announce each receipt the ledger does not hold; answers those. */
+  /**
+   * Fence and announce each receipt the ledger does not hold, and each account
+   * the WAL can no longer prove was not signed out; answers those. `null`
+   * when that proof is owed but the folder's accounts cannot be listed.
+   */
   private judgeReceipts(
-    receipts: readonly CredentialAccountRetirement[],
-  ): readonly CredentialAccountRetirement[] {
+    history: CredentialRetirementHistory,
+  ): JudgedReceipts | null {
+    const unproven = this.unprovenAccounts(history);
+    if (unproven === null) return null;
     const firstRead = !this.accountEvidenceRead;
     this.accountEvidenceRead = true;
-    const pending = this.fenceNewReceipts(receipts);
+    const pending = this.fenceNewReceipts([...history.receipts, ...unproven]);
     if (firstRead && pending.length === 0) this.announceRetirementLifetime();
-    return pending;
+    return {
+      pending,
+      through: Math.max(
+        history.evictedThrough,
+        ...history.receipts.map((receipt) => receipt.epoch),
+      ),
+    };
+  }
+
+  /**
+   * The WAL keeps the newest sign-out of each account it keeps, and drops the
+   * oldest past its cap. Once it has dropped a receipt newer than every one
+   * judged here, any account no kept receipt names may have signed out
+   * unseen: each such account is retired under a receipt of its own.
+   */
+  private unprovenAccounts(
+    history: CredentialRetirementHistory,
+  ): readonly CredentialAccountRetirement[] | null {
+    if (
+      history.evictedThrough <=
+      Math.max(this.judgedThrough(), this.unprovenRetiredThrough)
+    )
+      return [];
+    if (this.accountsUndiscovered) return null;
+    this.unprovenRetiredThrough = history.evictedThrough;
+    const named = new Set(
+      history.receipts.map((receipt) => receipt.accountHash),
+    );
+    const hashes = new Set<string>();
+    for (const unit of this.records.values()) {
+      if (unit.route.scope !== "account") continue;
+      const hash = unit.stem.slice(unit.route.file.length + 1);
+      if (!named.has(hash)) hashes.add(hash);
+    }
+    return [...hashes].map((hash) => ({
+      accountHash: hash,
+      id: randomUUID(),
+      epoch: history.evictedThrough,
+    }));
+  }
+
+  private judgedThrough(): number {
+    return Math.max(
+      this.ledger.cutoffs.receiptsJudgedThrough,
+      this.receiptsJudgedThrough,
+    );
+  }
+
+  /** Runs in a turn, after the judged receipts' deletes are queued. */
+  private noteReceiptsJudged(through: number): void {
+    this.receiptsJudgedThrough = Math.max(this.receiptsJudgedThrough, through);
   }
 
   /** Fence and announce each receipt the ledger does not hold; answers those. */
@@ -1790,7 +1874,13 @@ export class DesktopStateService {
       await this.queueReceiptDeletes(this.fenceNewReceipts(notices));
       if (deferred === null || deferred.observation !== this.accountObservation)
         continue;
-      await this.queueReceiptDeletes(this.judgeReceipts(deferred.receipts));
+      const judged = this.judgeReceipts(deferred.history);
+      if (judged === null) {
+        this.holdAccountEvidence();
+        continue;
+      }
+      await this.queueReceiptDeletes(judged.pending);
+      this.noteReceiptsJudged(judged.through);
       await this.settleAccountEvidence(deferred.observation);
     }
   }
@@ -3002,6 +3092,7 @@ export class DesktopStateService {
           accountRetirements: Object.fromEntries(cutoffs.accountRetirements),
           clearFiles: cutoffs.clearFiles,
           draftImagesFrom: cutoffs.draftImagesFrom,
+          receiptsJudgedThrough: cutoffs.receiptsJudgedThrough,
         },
         null,
         2,
@@ -3058,17 +3149,28 @@ export class DesktopStateService {
     }
     if (!this.ledgerOwed()) return;
     const written = [...this.ledger.retired].toSorted();
-    const outcome = await this.writeLedger(written, this.ledger.cutoffs);
+    // Every judged receipt's delete has committed above, so the mark that
+    // says so lands with them.
+    const cutoffs: Cutoffs = {
+      ...this.ledger.cutoffs,
+      receiptsJudgedThrough: this.judgedThrough(),
+    };
+    const outcome = await this.writeLedger(written, cutoffs);
     this.noteOutcome(this.ledger, IMPORT_FILE_NAME, outcome, "retry");
     if (outcome.kind === "failed") {
       this.scheduleRetry(this.ledger, () => this.flushLedger());
       return;
     }
+    this.ledger.cutoffs = cutoffs;
     this.noteLedgerRename(written, outcome);
   }
 
   private ledgerOwed(): boolean {
-    if (this.ledger.syncOwed !== null || this.scopedDeletes.length > 0)
+    if (
+      this.ledger.syncOwed !== null ||
+      this.scopedDeletes.length > 0 ||
+      this.receiptsJudgedThrough > this.ledger.cutoffs.receiptsJudgedThrough
+    )
       return true;
     for (const key of this.ledger.retired) {
       if (!this.ledger.retiredOnDisk.has(key)) return true;
@@ -3969,6 +4071,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
   const files = fields.clearFiles;
   const receipts = fields.accountRetirements;
   const imagesFrom = fields.draftImagesFrom;
+  const judgedThrough = fields.receiptsJudgedThrough ?? 0;
   if (
     generation === undefined &&
     clear === undefined &&
@@ -4044,6 +4147,12 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
   ) {
     return null;
   }
+  if (
+    typeof judgedThrough !== "number" ||
+    !Number.isSafeInteger(judgedThrough) ||
+    judgedThrough < 0
+  )
+    return null;
   return {
     clearGeneration: generation,
     clearCutoff: clear,
@@ -4052,6 +4161,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     accountRetirements,
     clearFiles,
     draftImagesFrom,
+    receiptsJudgedThrough: judgedThrough,
   };
 }
 

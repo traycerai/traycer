@@ -237,6 +237,64 @@ describe("credentials WAL", () => {
     });
   });
 
+  it("records the newest receipt epoch its cap drops, and nothing for a superseded one", async () => {
+    let state = defaultSidecarState(0);
+    const signOut = async (accountId: string): Promise<SidecarState> => {
+      state = committed(
+        await commitMutation({
+          paths,
+          op: "signIn",
+          target: {
+            kind: "write",
+            credentials: { ...CREDS, user: { ...CREDS.user, id: accountId } },
+          },
+          currentState: state,
+        }),
+      ).state;
+      state = committed(
+        await commitMutation({
+          paths,
+          op: "signOut",
+          target: {
+            kind: "delete",
+            retirementAccountHash: credentialAccountHash(accountId),
+          },
+          currentState: state,
+        }),
+      ).state;
+      return state;
+    };
+    for (let index = 0; index < 64; index += 1) await signOut(`user-${index}`);
+    const first = state.accountRetirements?.[0];
+    // A second sign-out of a retained account replaces its receipt: no
+    // sign-out is lost, so nothing is recorded as dropped.
+    await signOut("user-1");
+    expect(state.accountRetirements).toHaveLength(64);
+    expect(state.retirementsEvictedThrough).toBeUndefined();
+
+    await signOut("user-64");
+    expect(state.accountRetirements).toHaveLength(64);
+    expect(state.accountRetirements?.[0]?.accountHash).not.toBe(
+      first?.accountHash,
+    );
+    const read = await readSidecar(paths.metaPath);
+    expect(read).toMatchObject({
+      kind: "present",
+      state: { retirementsEvictedThrough: first?.epoch },
+    });
+
+    // Carried by every later write, the one that is no sign-out included.
+    const signedIn = committed(
+      await commitMutation({
+        paths,
+        op: "signIn",
+        target: { kind: "write", credentials: CREDS },
+        currentState: state,
+      }),
+    ).state;
+    expect(signedIn.retirementsEvictedThrough).toBe(first?.epoch);
+  });
+
   describe("digestCredentials", () => {
     it("matches the exact bytes the write primitive lands", async () => {
       await writeCredentialsFile(paths.credentialsPath, CREDS, 0);

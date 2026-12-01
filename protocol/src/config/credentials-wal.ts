@@ -70,6 +70,31 @@ export interface SidecarState {
   // Identifies a conditional undo without retaining the bearer.
   readonly undoTokenDigest?: string;
   readonly accountRetirements?: readonly CredentialAccountRetirement[];
+  /**
+   * The newest epoch among receipts the cap has dropped. A reader that judged
+   * receipts only through an older epoch may have missed a sign-out.
+   */
+  readonly retirementsEvictedThrough?: number;
+}
+
+/** The sign-out receipts a WAL keeps, and how far its cap has dropped them. */
+export interface CredentialRetirementHistory {
+  readonly receipts: readonly CredentialAccountRetirement[];
+  readonly evictedThrough: number;
+}
+
+export const EMPTY_RETIREMENT_HISTORY: CredentialRetirementHistory = {
+  receipts: [],
+  evictedThrough: 0,
+};
+
+export function retirementHistoryOf(
+  state: SidecarState,
+): CredentialRetirementHistory {
+  return {
+    receipts: state.accountRetirements ?? [],
+    evictedThrough: state.retirementsEvictedThrough ?? 0,
+  };
 }
 
 export type SidecarReadResult =
@@ -384,19 +409,40 @@ export async function runInitGate(args: {
 function retirementHistory(
   state: SidecarState,
   added: CredentialAccountRetirement | undefined,
-): Pick<SidecarState, "accountRetirements"> {
+): Pick<SidecarState, "accountRetirements" | "retirementsEvictedThrough"> {
   const existing = state.accountRetirements;
-  if (added === undefined) {
-    return existing === undefined ? {} : { accountRetirements: existing };
-  }
+  const kept =
+    added === undefined
+      ? existing
+      : [
+          // A newer receipt for the same account supersedes, and loses nothing.
+          ...(existing ?? []).filter(
+            (receipt) => receipt.accountHash !== added.accountHash,
+          ),
+          added,
+        ];
   return {
-    accountRetirements: [
-      ...(existing ?? []).filter(
-        (receipt) => receipt.accountHash !== added.accountHash,
-      ),
-      added,
-    ].slice(-MAX_ACCOUNT_RETIREMENTS),
+    ...(kept === undefined
+      ? {}
+      : { accountRetirements: kept.slice(-MAX_ACCOUNT_RETIREMENTS) }),
+    ...evictionWatermark(state.retirementsEvictedThrough, kept ?? []),
   };
+}
+
+/** The watermark after the cap drops the oldest of `receipts`. */
+function evictionWatermark(
+  previous: number | undefined,
+  receipts: readonly CredentialAccountRetirement[],
+): Pick<SidecarState, "retirementsEvictedThrough"> {
+  const dropped = receipts.slice(
+    0,
+    Math.max(0, receipts.length - MAX_ACCOUNT_RETIREMENTS),
+  );
+  const through = Math.max(
+    previous ?? 0,
+    ...dropped.map((receipt) => receipt.epoch),
+  );
+  return through === 0 ? {} : { retirementsEvictedThrough: through };
 }
 
 /** Receipt in a committed removal or in an intent recovery will finish. */
@@ -448,22 +494,28 @@ function parseSidecar(raw: string): SidecarState | null {
   }
   const pending = parsePending(obj.pending);
   if (pending === "invalid") return null;
-  const accounts = Array.isArray(obj.accountRetirements)
-    ? obj.accountRetirements.slice(-MAX_ACCOUNT_RETIREMENTS)
-    : [];
-  const accountRetirements: CredentialAccountRetirement[] = [];
-  for (const entry of accounts) {
+  const parsedReceipts: CredentialAccountRetirement[] = [];
+  for (const entry of Array.isArray(obj.accountRetirements)
+    ? obj.accountRetirements
+    : []) {
     const receipt = parseAccountRetirement(entry);
     if (receipt !== undefined && receipt.epoch <= obj.epoch) {
-      accountRetirements.push(receipt);
+      parsedReceipts.push(receipt);
     }
   }
+  const accountRetirements = parsedReceipts.slice(-MAX_ACCOUNT_RETIREMENTS);
+  const recordedWatermark =
+    isEpoch(obj.retirementsEvictedThrough) &&
+    obj.retirementsEvictedThrough <= obj.epoch
+      ? obj.retirementsEvictedThrough
+      : undefined;
   return {
     epoch: obj.epoch,
     lastMutation: obj.lastMutation,
     mtimeFloorMs: obj.mtimeFloorMs,
     pending,
     ...(accountRetirements.length === 0 ? {} : { accountRetirements }),
+    ...evictionWatermark(recordedWatermark, parsedReceipts),
     ...(typeof obj.undoTokenDigest === "string" &&
     obj.lastMutation === "signOut"
       ? { undoTokenDigest: obj.undoTokenDigest }

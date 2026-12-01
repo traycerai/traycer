@@ -28,8 +28,10 @@ import { isDiskFullSignInError } from "@traycer-clients/shared/auth/sign-in-stor
 import {
   credentialAccountHash,
   readSidecar,
+  EMPTY_RETIREMENT_HISTORY,
+  retirementHistoryOf,
   runInitGate,
-  type CredentialAccountRetirement,
+  type CredentialRetirementHistory,
 } from "@traycer/protocol/config/credentials-wal";
 import { isCredentialsReserveComplete } from "@traycer/protocol/config/credentials-reserve";
 import { runLegacyCredentialsMigration } from "./credentials-migration";
@@ -132,7 +134,7 @@ export class FileTokenStore {
   private readonly removalListeners = new Set<RemovalListener>();
   private readonly absenceListeners = new Set<DiscardListener>();
   private readonly retirementListeners = new Set<
-    (receipts: readonly CredentialAccountRetirement[] | null) => void
+    (history: CredentialRetirementHistory | null) => void
   >();
   private readonly discardListeners = new Set<DiscardListener>();
   // In-process serialization of the owning-store mutations. The file lock is the
@@ -458,7 +460,7 @@ export class FileTokenStore {
           for (const listener of this.absenceListeners) listener(previous);
         }
       }
-      this.publishAccountRetirements(observation.accountRetirements, revision);
+      this.publishAccountRetirements(observation.retirementHistory, revision);
     }
     const file = observation.served;
     this.revision += 1;
@@ -502,10 +504,7 @@ export class FileTokenStore {
         observation.kind === "present" &&
         this.rememberFile(observation.file, revision)
       ) {
-        this.publishAccountRetirements(
-          observation.accountRetirements,
-          revision,
-        );
+        this.publishAccountRetirements(observation.retirementHistory, revision);
       }
       return observation.served;
     });
@@ -556,7 +555,7 @@ export class FileTokenStore {
             this.lastSignIn = change;
             const revision = ++this.nextObservation;
             this.rememberFile(change.saved, revision);
-            this.publishAccountRetirements(change.accountRetirements, revision);
+            this.publishAccountRetirements(change.retirementHistory, revision);
           },
         );
         this.applyDiskPressure(result.diskPressure);
@@ -733,20 +732,18 @@ export class FileTokenStore {
 
   async reconcileAccountRetirements(): Promise<void> {
     const revision = ++this.nextObservation;
-    const receipts = await this.readAccountRetirements().catch(() => undefined);
-    this.publishAccountRetirements(receipts, revision);
+    const history = await this.readAccountRetirements().catch(() => undefined);
+    this.publishAccountRetirements(history, revision);
   }
 
   /** Credential WAL evidence for preference cutoffs this directory may still owe. */
-  async readAccountRetirements(): Promise<
-    readonly CredentialAccountRetirement[]
-  > {
+  async readAccountRetirements(): Promise<CredentialRetirementHistory> {
     await this.recoveryGate;
     const sidecar = await readSidecar(`${this.credentialsPath}.meta.json`);
-    if (sidecar.kind === "missing") return [];
+    if (sidecar.kind === "missing") return EMPTY_RETIREMENT_HISTORY;
     if (sidecar.kind === "malformed")
       throw new Error("credentials WAL could not be read");
-    const history = sidecar.state.accountRetirements ?? [];
+    const history = retirementHistoryOf(sidecar.state);
     const pending = sidecar.state.pending?.accountRetirement;
     if (pending === undefined) return history;
 
@@ -760,7 +757,7 @@ export class FileTokenStore {
         (receipt) => receipt.id === pending.id,
       )
     ) {
-      return after.state.accountRetirements;
+      return retirementHistoryOf(after.state);
     }
     if (
       observed.kind !== "absent" ||
@@ -768,12 +765,15 @@ export class FileTokenStore {
       after.state.pending?.accountRetirement?.id !== pending.id
     )
       throw new Error("credentials sign-out is still pending");
-    return [
-      ...history.filter(
-        (receipt) => receipt.accountHash !== pending.accountHash,
-      ),
-      pending,
-    ];
+    return {
+      ...history,
+      receipts: [
+        ...history.receipts.filter(
+          (receipt) => receipt.accountHash !== pending.accountHash,
+        ),
+        pending,
+      ],
+    };
   }
 
   onCredentialRemoved(listener: RemovalListener): () => void {
@@ -784,12 +784,12 @@ export class FileTokenStore {
   }
 
   private publishAccountRetirements(
-    receipts: readonly CredentialAccountRetirement[] | undefined,
+    history: CredentialRetirementHistory | undefined,
     revision: number,
   ): void {
     if (revision <= this.latestRetirementObservation || this.disposed) return;
     this.latestRetirementObservation = revision;
-    for (const listener of this.retirementListeners) listener(receipts ?? null);
+    for (const listener of this.retirementListeners) listener(history ?? null);
   }
 
   onCredentialAbsent(listener: DiscardListener): () => void {
@@ -800,7 +800,7 @@ export class FileTokenStore {
   }
 
   onAccountRetirements(
-    listener: (receipts: readonly CredentialAccountRetirement[] | null) => void,
+    listener: (history: CredentialRetirementHistory | null) => void,
   ): () => void {
     this.retirementListeners.add(listener);
     return () => {

@@ -29,6 +29,7 @@ import {
   type StoredCredentials,
 } from "@traycer/protocol/config/credentials";
 import { acquireCredentialsLock } from "@traycer/protocol/config/credentials-lock";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import type { TokenStoreChange } from "@traycer-clients/shared/platform/runner-host";
 import { DesktopAuthSession } from "../desktop-auth-session";
 import { registerAuthSessionIpc } from "../../ipc/auth-session-ipc";
@@ -486,6 +487,137 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       );
     },
   );
+
+  describe("when the WAL has dropped sign-out receipts", () => {
+    const key = "traycer-gui-app:composer-run-settings";
+    const pick = { version: 1, state: { harness: "picked-before" } };
+    // One more than the WAL keeps, so the oldest receipt is always dropped.
+    const others = Array.from({ length: 65 }, (_, index) => ({
+      id: `other-${index}`,
+      name: "Other",
+      email: `other-${index}@example.com`,
+    }));
+
+    function openState(
+      store: InstanceType<typeof FileTokenStore>,
+    ): DesktopStateService {
+      return new DesktopStateService({
+        directory: join(homeDir, "desktop-state"),
+        routes: DESKTOP_STATE_ROUTES,
+        fs: nodeDesktopStateFs,
+        clock: new FakeClock(0),
+        logger: new RecordingLogger(),
+        readAccountRetirements: () => store.readAccountRetirements(),
+      });
+    }
+
+    async function savedPick(
+      state: DesktopStateService,
+      accountId: string,
+    ): Promise<unknown> {
+      const loaded = await state.loadAccount({
+        requestId: `read-${accountId}`,
+        accountId,
+        importReport: { kind: "complete", values: {} },
+        emailImport: null,
+        admit: () => true,
+        stillAdmitted: () => true,
+      });
+      return loaded?.records[key]?.value;
+    }
+
+    async function savePick(
+      state: DesktopStateService,
+      accountId: string,
+    ): Promise<void> {
+      await state.load();
+      await state.setItem({
+        requestId: `pick-${accountId}`,
+        id: { key, accountId },
+        value: pick,
+      });
+      await state.flush();
+    }
+
+    /** Each account signs in and out, the WAL's cap dropping the oldest receipt. */
+    async function signOthersInAndOut(
+      store: InstanceType<typeof FileTokenStore>,
+      afterEach: () => Promise<void>,
+    ): Promise<void> {
+      for (const [index, user] of others.entries()) {
+        await store.signIn(
+          { token: `other-token-${index}`, refreshToken: "other-refresh" },
+          user,
+        );
+        await store.deleteIfAccount(user.id);
+        await afterEach();
+      }
+    }
+
+    it("serves none of an account's records once its unseen sign-out was dropped", async () => {
+      const store = makeStore();
+      await store.signIn(
+        { token: "a-token", refreshToken: "a-refresh" },
+        IDENTITY,
+      );
+      const before = openState(store);
+      await savePick(before, IDENTITY.id);
+      // Its last view of the WAL; a read still in flight is superseded, so
+      // nothing it reads after A signs out is judged.
+      await before.observeAccountRetirements(
+        await store.readAccountRetirements(),
+      );
+      await before.flush();
+
+      // The desktop is closed while A signs out and 65 accounts follow.
+      await store.deleteIfAccount(IDENTITY.id);
+      await signOthersInAndOut(store, () => Promise.resolve());
+      const history = await store.readAccountRetirements();
+      expect(
+        history.receipts.some(
+          ({ accountHash }) =>
+            accountHash === credentialAccountHash(IDENTITY.id),
+        ),
+      ).toBe(false);
+
+      await store.signIn(
+        { token: "a-token-again", refreshToken: "a-refresh" },
+        IDENTITY,
+      );
+      // The restarted desktop judges the WAL as its watcher delivers it.
+      const restarted = openState(store);
+      await restarted.load();
+      await restarted.observeAccountRetirements(
+        await store.readAccountRetirements(),
+      );
+      await restarted.flush();
+      expect(await savedPick(restarted, IDENTITY.id)).toBeNull();
+    }, 60_000);
+
+    it("keeps an account's records when every dropped receipt was judged", async () => {
+      const store = makeStore();
+      await store.signIn(
+        { token: "a-token", refreshToken: "a-refresh" },
+        IDENTITY,
+      );
+      const state = openState(store);
+      await savePick(state, IDENTITY.id);
+
+      // The desktop is open and judges each sign-out as the WAL records it.
+      await signOthersInAndOut(store, async () => {
+        await state.observeAccountRetirements(
+          await store.readAccountRetirements(),
+        );
+        await state.flush();
+      });
+      expect(
+        (await store.readAccountRetirements()).evictedThrough,
+      ).toBeGreaterThan(0);
+
+      expect(await savedPick(state, IDENTITY.id)).toEqual(pick);
+      expect(await savedPick(openState(store), IDENTITY.id)).toEqual(pick);
+    }, 60_000);
+  });
 
   it("retires an unimported email bucket for a signed-out account while another account is mounted", async () => {
     const writer = makeStore();

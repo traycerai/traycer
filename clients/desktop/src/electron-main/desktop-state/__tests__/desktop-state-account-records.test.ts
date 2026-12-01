@@ -23,6 +23,7 @@ import {
   FsControl,
   holdFirstWrite,
   isStoreTemp,
+  keptReceipts,
   RecordingLogger,
   type TrackedFs,
 } from "./desktop-state-test-support";
@@ -2030,7 +2031,9 @@ describe("account records", () => {
         id: `signed-out-${accountId}`,
         epoch: receipts.length + 1,
       });
-      await first.service.observeAccountRetirements([...receipts]);
+      await first.service.observeAccountRetirements(
+        keptReceipts([...receipts]),
+      );
       await first.service.flush();
       await first.service.setItem({
         requestId: `saved-run-${accountId}`,
@@ -2116,7 +2119,7 @@ describe("account records", () => {
     };
     const first = start(dir, new FsControl());
     await first.service.load();
-    await first.service.observeAccountRetirements([receipt]);
+    await first.service.observeAccountRetirements(keptReceipts([receipt]));
     await first.service.flush();
     await first.service.setItem({
       requestId: "saved-after-sign-in",
@@ -2289,7 +2292,7 @@ describe("account records", () => {
       id: "sign-out-a",
       epoch: 1,
     });
-    await second.service.observeAccountRetirements([...receipts]);
+    await second.service.observeAccountRetirements(keptReceipts([...receipts]));
     // B is signed out while A's cutoff is being written.
     const writeFile = ledger.fs.writeFile;
     let observedB = false;
@@ -2301,7 +2304,9 @@ describe("account records", () => {
           id: "sign-out-b",
           epoch: 2,
         });
-        await second.service.observeAccountRetirements([...receipts]);
+        await second.service.observeAccountRetirements(
+          keptReceipts([...receipts]),
+        );
       }
       await writeFile(path, text);
     };
@@ -2436,9 +2441,11 @@ describe("worktree staging records", () => {
 
     const next = startWithRoutes(dir, new FsControl(), DESKTOP_STATE_ROUTES);
     await next.service.load();
-    await next.service.observeAccountRetirements([
-      { accountHash: accountHash(ACCOUNT_A), id: "cli-receipt-a", epoch: 1 },
-    ]);
+    await next.service.observeAccountRetirements(
+      keptReceipts([
+        { accountHash: accountHash(ACCOUNT_A), id: "cli-receipt-a", epoch: 1 },
+      ]),
+    );
     await clockAdvance(next.clock, next.fs);
 
     expect(await fileExists(accountPath(dir, STAGING_FILE, ACCOUNT_A))).toBe(
@@ -2453,9 +2460,11 @@ describe("worktree staging records", () => {
     // Storage: only the account's staging cutoff records that retirement.
     const before = startWithRoutes(dir, new FsControl(), routesWithoutStaging);
     await before.service.load();
-    await before.service.observeAccountRetirements([
-      { accountHash: accountHash(ACCOUNT_A), id: "cli-receipt-a", epoch: 1 },
-    ]);
+    await before.service.observeAccountRetirements(
+      keptReceipts([
+        { accountHash: accountHash(ACCOUNT_A), id: "cli-receipt-a", epoch: 1 },
+      ]),
+    );
     await clockAdvance(before.clock, before.fs);
 
     const upgraded = startWithRoutes(
@@ -2511,7 +2520,7 @@ function startReadingReceipts(
     fs,
     clock,
     logger: new RecordingLogger(),
-    readAccountRetirements: async () => [...receipts],
+    readAccountRetirements: async () => keptReceipts([...receipts]),
   });
   return { clock, fs, service };
 }

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { EMPTY_RETIREMENT_HISTORY } from "@traycer/protocol/config/credentials-wal";
 import {
   mkdtemp,
   readFile,
@@ -2252,7 +2253,7 @@ describe("DesktopStateService", () => {
         logger: new RecordingLogger(),
         readAccountRetirements: async () => {
           if (fault === "credentials") throw errno("EIO");
-          return [];
+          return EMPTY_RETIREMENT_HISTORY;
         },
       });
       const current = await blocked.open({

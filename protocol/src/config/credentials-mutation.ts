@@ -27,11 +27,14 @@ import {
   currentAccountRetirement,
   defaultSidecarState,
   digestCredentials,
+  EMPTY_RETIREMENT_HISTORY,
   hasTombstone,
   readSidecar,
   recoverPending,
+  retirementHistoryOf,
   type CommitPaths,
   type CredentialAccountRetirement,
+  type CredentialRetirementHistory,
   type SidecarReadResult,
   type SidecarState,
 } from "./credentials-wal";
@@ -306,13 +309,13 @@ export interface CredentialsStoreObservation {
   readonly file: StoredCredentials | null;
   readonly served: StoredCredentials | null;
   readonly accountRetirement?: CredentialAccountRetirement;
-  readonly accountRetirements?: readonly CredentialAccountRetirement[];
+  readonly retirementHistory?: CredentialRetirementHistory;
 }
 
 export interface SignInFileChange {
   readonly saved: StoredCredentials;
   readonly displaced: StoredCredentials | null;
-  readonly accountRetirements: readonly CredentialAccountRetirement[];
+  readonly retirementHistory: CredentialRetirementHistory;
 }
 
 export interface ObservableCredentialsMutationStore extends CredentialsMutationStore {
@@ -1051,26 +1054,29 @@ export function createCredentialsMutationStore(
       if (isDeepStrictEqual(before, after)) {
         if (after?.kind === "present") {
           const state = after.state;
-          const history = state.accountRetirements ?? [];
+          const history = retirementHistoryOf(state);
           const receipt =
             observed.kind === "absent"
               ? currentAccountRetirement(state)
               : undefined;
           return receipt === undefined
-            ? { ...observed, accountRetirements: history }
+            ? { ...observed, retirementHistory: history }
             : {
                 ...observed,
                 accountRetirement: receipt,
-                accountRetirements: [
-                  ...history.filter(
-                    (item) => item.accountHash !== receipt.accountHash,
-                  ),
-                  receipt,
-                ],
+                retirementHistory: {
+                  ...history,
+                  receipts: [
+                    ...history.receipts.filter(
+                      (item) => item.accountHash !== receipt.accountHash,
+                    ),
+                    receipt,
+                  ],
+                },
               };
         }
         if (after?.kind === "missing")
-          return { ...observed, accountRetirements: [] };
+          return { ...observed, retirementHistory: EMPTY_RETIREMENT_HISTORY };
         if (!absence || precedingToken === null) return observed;
         break;
       }
@@ -1322,7 +1328,7 @@ export function createCredentialsMutationStore(
           onSaved?.({
             saved: resolved,
             displaced,
-            accountRetirements: commit.state.accountRetirements ?? [],
+            retirementHistory: retirementHistoryOf(commit.state),
           });
           await clearSpentBaseMarker(paths.credentialsPath);
           return { outcome: "applied", credentials: resolved, rejection: null };
