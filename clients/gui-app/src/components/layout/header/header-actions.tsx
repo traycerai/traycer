@@ -16,7 +16,11 @@ import {
   barReadingForm,
   type StripReadingPlacement,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
-import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
+import {
+  admitsLocalPlane,
+  showsAccountMenu,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 
 /**
  * The readings placed in the tab strip, drawn before History.
@@ -193,8 +197,8 @@ export interface HeaderIdentityProps {
 
 export function HeaderIdentity(props: HeaderIdentityProps): ReactNode {
   const profile = useAuthStore((state) => state.profile);
-  const isSignedIn = useAuthStore((state) => state.status === "signed-in");
-  if (isSignedIn && profile !== null) {
+  const showAccount = useAuthStore(showsAccountMenu);
+  if (showAccount && profile !== null) {
     return (
       <>
         <UserMenu

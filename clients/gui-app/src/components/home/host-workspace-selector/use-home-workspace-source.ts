@@ -2,6 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  captureAccountWriteLifetime,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { worktreeIntentStagingKey } from "@/lib/persist/keys";
 import {
   worktreeStagingGeneration,
@@ -26,6 +30,7 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
+  applyWorktreeStagingWrite,
   useWorktreeIntentStagingStore,
   worktreeStagingKeyString,
   type WorktreeStagingKey,
@@ -190,6 +195,25 @@ export function useHomeWorkspaceSource(
   // way, or the two would disagree about which folder is primary.
   const primaryPath = source !== null ? source.primaryPath : globalPrimaryPath;
   const folders = source !== null ? source.folders : globalFolders;
+  // A restored folder keeps the lifetime it started with even when clearing
+  // the staged slot reruns the seeding effect. Newly added folders get fresh
+  // lifetimes while the same workspace remains mounted.
+  const [folderSeeds, setFolderSeeds] = useState(() => ({
+    folders,
+    lifetimes: new Map(
+      folders.map((path) => [path, captureAccountWriteLifetime()]),
+    ),
+  }));
+  let seedLifetimes = folderSeeds.lifetimes;
+  if (folderSeeds.folders !== folders) {
+    seedLifetimes = new Map(
+      folders.map((path) => [
+        path,
+        folderSeeds.lifetimes.get(path) ?? captureAccountWriteLifetime(),
+      ]),
+    );
+    setFolderSeeds({ folders, lifetimes: seedLifetimes });
+  }
   const primaryWorkspacePath = resolvePrimaryPath(folders, primaryPath);
   const sourceFolderInfoByPath =
     source !== null ? source.folderInfoByPath : globalFolderInfoByPath;
@@ -221,8 +245,7 @@ export function useHomeWorkspaceSource(
     const mayStage = (): boolean =>
       ownsBucket &&
       (useAuthStore.getState().profile?.userId ?? null) === seed.accountId &&
-      useWorktreeIntentStagingStore.persist.getOptions().name === bucket &&
-      worktreeStagingGeneration(seed.accountId) === generation;
+      useWorktreeIntentStagingStore.persist.getOptions().name === bucket;
     return {
       source,
       capturedIntent,
@@ -368,10 +391,13 @@ export function useHomeWorkspaceSource(
         }
       },
       seedEntry: (entry) => {
-        // A rerender caused by clearing the slot still holds the old seed.
-        if (seed.generation === generation && mayStage()) {
-          stageStoreEntry(stagingKey, entry);
-        }
+        const lifetime: AccountWriteLifetime | undefined = seedLifetimes.get(
+          entry.workspacePath,
+        );
+        if (lifetime === undefined) return;
+        applyWorktreeStagingWrite(lifetime, (staging) => {
+          staging.stageEntry(stagingKey, entry);
+        });
       },
       stageEntry: (entry) => {
         if (!mayStage()) return false;
@@ -386,7 +412,6 @@ export function useHomeWorkspaceSource(
     addModalResolvedFolders,
     bucket,
     capturedIntent,
-    generation,
     ownsBucket,
     seed,
     folders,
@@ -400,6 +425,7 @@ export function useHomeWorkspaceSource(
     removeGlobalFolder,
     removeModalFolder,
     seededWorkspaceState,
+    seedLifetimes,
     setDraftWorkspacePrimary,
     setGlobalPrimaryFolder,
     setModalPrimaryFolder,

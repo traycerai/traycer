@@ -1,19 +1,57 @@
 import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 import type { StoredCredentials } from "../../ipc-contracts/auth-types";
-import type { DesktopLocalAuthSessionRestoreResult } from "../../ipc-contracts/window-types";
+import type {
+  DesktopLocalAuthSessionRestoreResult,
+  DesktopProvisionalAvatar,
+} from "../../ipc-contracts/window-types";
 import { log } from "../app/logger";
 import { parseTokenRotateExpected } from "./ipc-parsers";
-import type { RunnerIpcBridge } from "./runner-ipc-bridge";
+import type { DesktopAuthSession } from "../auth/desktop-auth-session";
+import type { FileTokenStore } from "../auth/file-token-store";
 
 const MAX_LOCAL_RESTORE_READS = 3;
+
+function readProvisionalAvatar(
+  input: unknown,
+): DesktopProvisionalAvatar | undefined {
+  if (
+    input === null ||
+    typeof input !== "object" ||
+    !("provisionalAvatar" in input)
+  )
+    return undefined;
+  const avatar = input.provisionalAvatar;
+  if (
+    avatar === null ||
+    typeof avatar !== "object" ||
+    !("userName" in avatar) ||
+    typeof avatar.userName !== "string" ||
+    !("avatarUrl" in avatar) ||
+    (avatar.avatarUrl !== null && typeof avatar.avatarUrl !== "string")
+  )
+    return undefined;
+  return { userName: avatar.userName, avatarUrl: avatar.avatarUrl };
+}
+
+interface LocalAuthRestoreBridge {
+  readonly authSession: Pick<DesktopAuthSession, "beginSet" | "setLocal">;
+  readonly authTokenStore: Pick<FileTokenStore, "get" | "subscribe">;
+  readonly disposeFns: Array<() => void>;
+  handleInvoke(
+    channel: string,
+    handler: (event: unknown, ...args: unknown[]) => unknown,
+  ): void;
+}
 
 /**
  * An unverified renderer can use the local host, but cannot vouch for an
  * account to main. Restore from main's credentials store, requiring the pair
- * this window actually holds. This never verifies a cloud session or signs
- * sibling windows in; their auth services restore from the same file.
+ * this window actually holds. A cached avatar is display-only and travels
+ * with that exact pair. The local restore grants no cloud authorization.
  */
-export function registerLocalAuthSessionRestore(bridge: RunnerIpcBridge): void {
+export function registerLocalAuthSessionRestore(
+  bridge: LocalAuthRestoreBridge,
+): void {
   let storeRevision = 0;
   bridge.disposeFns.push(
     bridge.authTokenStore.subscribe(() => {
@@ -27,6 +65,7 @@ export function registerLocalAuthSessionRestore(bridge: RunnerIpcBridge): void {
       input: unknown,
     ): Promise<DesktopLocalAuthSessionRestoreResult> => {
       const expected = parseTokenRotateExpected(input);
+      const provisionalAvatar = readProvisionalAvatar(input);
       const generation = bridge.authSession.beginSet();
       for (let attempt = 0; attempt < MAX_LOCAL_RESTORE_READS; attempt += 1) {
         const revision = storeRevision;
@@ -58,6 +97,7 @@ export function registerLocalAuthSessionRestore(bridge: RunnerIpcBridge): void {
               userId: stored.user.id,
               userName: stored.user.name,
               email: stored.user.email,
+              ...(provisionalAvatar === undefined ? {} : { provisionalAvatar }),
             },
             credentialVersion: 0,
           },

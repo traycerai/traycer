@@ -8,6 +8,8 @@ import {
   EMAIL_BUCKETED_ACCOUNT_KEYS,
 } from "@/lib/persist/routed-preference-keys";
 
+import { worktreeStagingGeneration } from "@/lib/worktree/worktree-staging-lifetime";
+
 export type PreferenceJson =
   | string
   | number
@@ -446,7 +448,9 @@ interface AccountPreferenceBackend {
   readonly boundTarget: () => AccountPreferenceTarget | null;
   /** The account whose records are installed: the stores may show it. */
   readonly installedAccount: () => string | null;
+  readonly writeScope: () => object;
   readonly placementReadyFor: (accountId: string | null) => boolean;
+  readonly placementUnavailable?: (accountId: string) => void;
   readonly servedByMainProcess: boolean;
 }
 
@@ -477,6 +481,7 @@ function notifyAccountListeners(): void {
 }
 
 let localBoundTarget: AccountPreferenceTarget | null = null;
+let localWriteScope = {};
 
 const localStorageAccountBackend: AccountPreferenceBackend = {
   getItem: (name) => window.localStorage.getItem(name.name),
@@ -493,15 +498,56 @@ const localStorageAccountBackend: AccountPreferenceBackend = {
     const changed =
       (target?.accountId ?? null) !== (localBoundTarget?.accountId ?? null);
     localBoundTarget = target;
-    if (changed) notifyAccountListeners();
+    if (changed) {
+      localWriteScope = {};
+      notifyAccountListeners();
+    }
   },
   boundTarget: () => localBoundTarget,
+  writeScope: () => localWriteScope,
   installedAccount: () => localBoundTarget?.accountId ?? null,
   placementReadyFor: () => true,
   servedByMainProcess: false,
 };
 
 let accountBackend: AccountPreferenceBackend = localStorageAccountBackend;
+
+export interface AccountWriteLifetime {
+  readonly accountId: string | null;
+  readonly scope: object;
+  readonly stagingGeneration: number;
+}
+
+/** Capture when work starts, before a request, effect, or queue can outlive admission. */
+export function captureAccountWriteLifetime(): AccountWriteLifetime {
+  const accountId = accountBackend.boundTarget()?.accountId ?? null;
+  return {
+    accountId,
+    scope: accountBackend.writeScope(),
+    stagingGeneration: worktreeStagingGeneration(accountId),
+  };
+}
+
+export function accountWriteLifetimeCurrent(
+  lifetime: AccountWriteLifetime,
+): boolean {
+  const current = captureAccountWriteLifetime();
+  return (
+    lifetime.scope === current.scope &&
+    lifetime.accountId === current.accountId &&
+    lifetime.stagingGeneration === current.stagingGeneration
+  );
+}
+
+/** Apply a synchronous store action only while the work's account still owns it. */
+export function applyAccountWrite(
+  lifetime: AccountWriteLifetime,
+  write: () => void,
+): boolean {
+  if (!accountWriteLifetimeCurrent(lifetime)) return false;
+  write();
+  return true;
+}
 
 /** Set while the stores are put back to their defaults: that is no edit, so nothing is written. */
 let accountWritesHeld = false;
@@ -649,6 +695,11 @@ export function accountPlacementReady(accountId: string | null): boolean {
   return accountBackend.placementReadyFor(accountId);
 }
 
+/** A terminal local restore result means this binding may use fallback placement. */
+export function accountPlacementUnavailable(accountId: string): void {
+  accountBackend.placementUnavailable?.(accountId);
+}
+
 const ACCOUNT_LOAD_RETRY_DELAYS_MS = [250, 500, 1_000];
 
 /** The account load whose records are installed in this window. */
@@ -711,7 +762,8 @@ class DesktopPreferences implements PreferenceBackend {
   private resetting = false;
   /** The newest admission the main process has told this window about. */
   private admission: PreferenceAdmission | null = null;
-  private admissionReadPending = true;
+  private admissionReadUnavailable = false;
+  private unavailablePlacementOwner: AccountCopiesOwner | null = null;
   /** The account the auth store holds in this window. */
   private target: AccountPreferenceTarget | null = null;
   private owner: AccountCopiesOwner = { accountId: null, admissionId: null };
@@ -980,13 +1032,12 @@ class DesktopPreferences implements PreferenceBackend {
     ) {
       return;
     }
-    this.admissionReadPending = false;
     this.admission = admission;
     this.reconcile();
   }
 
   admissionReadFailed(): void {
-    this.admissionReadPending = false;
+    this.admissionReadUnavailable = true;
     notifyAccountPlacement();
   }
 
@@ -995,10 +1046,19 @@ class DesktopPreferences implements PreferenceBackend {
     return (
       accountId !== null &&
       this.target?.accountId === accountId &&
-      !this.admissionReadPending &&
+      (this.owner.admissionId !== null ||
+        this.unavailablePlacementOwner === this.owner ||
+        (this.admission === null && this.admissionReadUnavailable)) &&
       this.loading === null &&
       this.accountRetryTimer === null
     );
+  }
+
+  placementUnavailable(accountId: string): void {
+    if (this.owner.accountId !== accountId || this.owner.admissionId !== null)
+      return;
+    this.unavailablePlacementOwner = this.owner;
+    notifyAccountPlacement();
   }
 
   bindAccount(target: AccountPreferenceTarget | null): void {
@@ -1155,6 +1215,10 @@ class DesktopPreferences implements PreferenceBackend {
     }
     for (const change of load.early) this.receive(change);
     notifyAccountListeners();
+  }
+
+  writeScope(): object {
+    return this.owner;
   }
 
   boundTarget(): AccountPreferenceTarget | null {
@@ -1513,8 +1577,11 @@ function desktopAccountBackend(
       preferences.bindAccount(target);
     },
     boundTarget: () => preferences.boundTarget(),
+    writeScope: () => preferences.writeScope(),
     installedAccount: () => preferences.installedAccount(),
     placementReadyFor: (accountId) => preferences.placementReadyFor(accountId),
+    placementUnavailable: (accountId) =>
+      preferences.placementUnavailable(accountId),
     servedByMainProcess: true,
   };
 }
@@ -1597,6 +1664,7 @@ function memoryAccountPreferences(
       reconcile();
     },
     boundTarget: () => target,
+    writeScope: () => owner,
     installedAccount: () => null,
     placementReadyFor: () => true,
     servedByMainProcess: true,

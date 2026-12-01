@@ -204,6 +204,7 @@ import {
 import type {
   DesktopAccountRetirement,
   DesktopAuthAttempt,
+  DesktopProvisionalAvatar,
   DesktopAuthPresentation,
   DesktopCredentialEnd,
 } from "@/lib/windows/types";
@@ -386,6 +387,7 @@ export interface AuthSessionSnapshot {
    */
   readonly signedOutCause: SignedOutCause | null;
   readonly credentialEnd?: DesktopCredentialEnd;
+  readonly desktopAvatar?: DesktopProvisionalAvatar;
 }
 
 /**
@@ -1240,13 +1242,18 @@ export class AuthService
     }
     if (snapshot.status === "unverified") {
       if (holdsDiscardedToken) this.clearUiSession();
-      if (this.currentBearer === null && this.activeAttempt === null) {
+      if (
+        this.activeAttempt === null &&
+        (this.currentBearer === null ||
+          (this.currentBearer === snapshot.token &&
+            snapshot.desktopAvatar !== undefined))
+      ) {
         const { userId, userName, email } = snapshot.profile;
         this.applyUnverifiedSession({
           token: snapshot.token,
           user: { id: userId, name: userName, email },
+          desktopAvatar: snapshot.desktopAvatar,
         });
-        if (this.relayedAttempt !== null) this.startRelayedAttempt();
         this.scheduleSessionRecovery("desktop-local-session");
       }
       return;
@@ -1287,9 +1294,6 @@ export class AuthService
     }
 
     this.applySignedIn(inboundToken, outcome.user, snapshot.profile);
-    if (this.relayedAttempt !== null && this.activeAttempt === null) {
-      this.startRelayedAttempt();
-    }
   }
 
   private async ingestTerminalCredentialEnd(
@@ -2796,6 +2800,12 @@ export class AuthService
     const state = useAuthStore.getState();
     if (state.status === "signing-in") return;
     state.setSigningIn("device");
+  }
+
+  private restoreRelayedAttemptDisplay(): void {
+    if (this.relayedAttempt !== null && this.activeAttempt === null) {
+      this.startRelayedAttempt();
+    }
   }
 
   private endRelayedAttempt(): void {
@@ -4580,6 +4590,7 @@ export class AuthService
     this.commitLiveCredential(bearerToken, this.currentProfile);
     this.contextProvider.rotateCurrentBearer({ userId, bearerToken });
     this.emitSessionSnapshot();
+    this.restoreRelayedAttemptDisplay();
     this.refreshScheduler.start();
   }
 
@@ -5981,7 +5992,11 @@ export class AuthService
     this.setDeviceProgress(null);
     this.setLinkLoginProgress(null);
     const liveContext = this.contextProvider.current();
-    const profile = profileOverride ?? this.profileFromUser(user);
+    const sourceProfile = profileOverride ?? this.profileFromUser(user);
+    const profile: AuthProfile =
+      entitlement === "defer"
+        ? { ...sourceProfile, displayCachedAvatar: true }
+        : sourceProfile;
     const contextMetadata = this.contextMetadataFromUser(user);
     // COMMIT BEFORE EMIT — the ordering contract for this whole class of bug.
     //
@@ -6386,6 +6401,7 @@ export class AuthService
       current.profile.userName === profile.userName &&
       current.profile.email === profile.email &&
       current.profile.avatarUrl === profile.avatarUrl &&
+      current.profile.displayCachedAvatar !== true &&
       current.contextMetadata.userId === contextMetadata.userId &&
       current.contextMetadata.username === contextMetadata.username &&
       current.shareableTeams.length === shareableTeams.length &&
@@ -6463,6 +6479,7 @@ export class AuthService
   private applyUnverifiedSession(session: {
     readonly token: string;
     readonly user: StoredCredentials["user"];
+    readonly desktopAvatar?: DesktopProvisionalAvatar;
   }): boolean {
     // Never downgrade a live session. A network blip while signed in leaves
     // the signed-in projection alone (`applyReconciledOutcome` documents the
@@ -6711,9 +6728,34 @@ export class AuthService
     return true;
   }
 
+  private unverifiedProfile(
+    user: StoredCredentials["user"],
+    desktopAvatar: DesktopProvisionalAvatar | undefined,
+  ): AuthProfile {
+    if (desktopAvatar !== undefined) {
+      return {
+        userId: user.id,
+        userName: desktopAvatar.userName,
+        email: user.email,
+        avatarUrl: desktopAvatar.avatarUrl,
+        displayCachedAvatar: true,
+      };
+    }
+    // The credentials file carries no avatar and can omit the display name.
+    const verified = readVerifiedProfile(user.id);
+    return {
+      userId: user.id,
+      userName:
+        user.name.length > 0 ? user.name : (verified?.displayName ?? user.name),
+      email: user.email,
+      avatarUrl: verified?.avatarUrl ?? null,
+    };
+  }
+
   private projectUnverifiedSession(session: {
     readonly token: string;
     readonly user: StoredCredentials["user"];
+    readonly desktopAvatar?: DesktopProvisionalAvatar;
   }): boolean {
     if (this.disposed) {
       return false;
@@ -6725,22 +6767,13 @@ export class AuthService
     // step.
     if (
       this.currentBearer === session.token &&
-      useAuthStore.getState().status === "unverified"
+      this.committedPresentation?.status === "unverified" &&
+      (session.desktopAvatar === undefined ||
+        this.currentProfile?.displayCachedAvatar === true)
     ) {
       return false;
     }
-    // The credentials file carries no avatar, and may carry no name: both come
-    // from the last time this account was verified here, when it has been.
-    const verified = readVerifiedProfile(session.user.id);
-    const profile: AuthProfile = {
-      userId: session.user.id,
-      userName:
-        session.user.name.length > 0
-          ? session.user.name
-          : (verified?.displayName ?? session.user.name),
-      email: session.user.email,
-      avatarUrl: verified?.avatarUrl ?? null,
-    };
+    const profile = this.unverifiedProfile(session.user, session.desktopAvatar);
     const identity = {
       userId: session.user.id,
       username:
@@ -6837,6 +6870,7 @@ export class AuthService
     // cancelled sign-in) goes straight back to the sign-in page.
     this.noteHostRefusedHeldBearer();
     this.emitSessionSnapshot();
+    this.restoreRelayedAttemptDisplay();
     // THE WITHDRAWAL, ON THE WIRE. The in-place branch above deliberately does
     // not mint or abort a context, so nothing tears down and nothing redials -
     // which is what keeps local work alive across a demotion, and is also why

@@ -192,6 +192,30 @@ describe("installed desktop account consumers", () => {
     expect(mirror).toHaveBeenLastCalledWith("saved-host");
   });
 
+  it("waits for main to admit the provisional account before adopting a draft", async () => {
+    await openWithSavedPin(main);
+    main.setSignedOut();
+    useAuthStore.setState({ status: "unverified" });
+
+    vi.useFakeTimers();
+    render(
+      <AccountPreferencesGate>
+        <LandingDraftMirrorMount />
+        <div>runtime</div>
+      </AccountPreferencesGate>,
+    );
+
+    await act(async () => vi.advanceTimersByTimeAsync(ACCOUNT_LAUNCH_WAIT_MS));
+    expect(screen.getByText("runtime")).toBeTruthy();
+    expect(mirror).not.toHaveBeenCalledWith("effective-host");
+
+    await act(async () => {
+      main.setUnverified(ACCOUNT, "alice@example.com");
+      await nextInstalled();
+    });
+    expect(mirror).toHaveBeenLastCalledWith("saved-host");
+  });
+
   it("mirrors drafts to reachable hosts after desktop preferences fail to open", async () => {
     vi.spyOn(main.bridge, "open").mockRejectedValueOnce(
       new Error("desktop preferences unavailable"),

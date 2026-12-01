@@ -147,10 +147,22 @@ export type DesktopLocalAuthSessionRestoreResult =
   | "superseded"
   | "unavailable";
 
+export interface DesktopProvisionalAvatar {
+  readonly userName: string;
+  readonly avatarUrl: string | null;
+}
+
+export interface DesktopLocalAuthSessionExpected {
+  readonly userId: string;
+  readonly token: string;
+  readonly provisionalAvatar?: DesktopProvisionalAvatar;
+}
+
 export interface DesktopAuthSessionProfile {
   readonly userId: string;
   readonly userName: string;
   readonly email: string;
+  readonly provisionalAvatar?: DesktopProvisionalAvatar;
 }
 
 export interface DesktopAuthSessionSnapshot {

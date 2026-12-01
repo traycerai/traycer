@@ -1,9 +1,14 @@
+import { registerLocalAuthSessionRestore } from "../../../../../desktop/src/electron-main/ipc/local-auth-session";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type {
+  DesktopLocalAuthSessionExpected,
+  DesktopLocalAuthSessionRestoreResult,
+} from "@/lib/windows/types";
 import type { IpcMainInvokeEvent } from "electron";
 import { act, cleanup, render } from "@testing-library/react";
 import { createElement } from "react";
@@ -782,10 +787,18 @@ export function authSnapshot(
   ) {
     return null;
   }
+  const cached = objectField(profile, "provisionalAvatar");
+  const cachedName = objectField(cached, "userName");
+  const avatarUrl = objectField(cached, "avatarUrl");
+  const provisionalAvatar =
+    typeof cachedName === "string" &&
+    (avatarUrl === null || typeof avatarUrl === "string")
+      ? { userName: cachedName, avatarUrl }
+      : undefined;
   return {
     status,
     token,
-    profile: { userId, userName, email },
+    profile: { userId, userName, email, provisionalAvatar },
     credentialVersion,
   };
 }
@@ -1421,6 +1434,10 @@ export function registerAuthTokenStoreInvokes(pair: Pair): () => void {
 
 export interface MainAuthIpc {
   invoke(channel: string, ...args: unknown[]): Promise<unknown>;
+  restoreLocal(
+    expected: DesktopLocalAuthSessionExpected,
+  ): Promise<DesktopLocalAuthSessionRestoreResult>;
+  destroyOwner(): void;
   dispose(): void;
 }
 
@@ -1475,6 +1492,7 @@ export function registerMainAuthIpc(
   registerAuthSessionIpc(bridge, () => undefined);
   registerAuthTokenStoreIpc(bridge);
   if (withDeviceFlow) registerDeviceFlowIpc(bridge);
+  registerLocalAuthSessionRestore(bridge);
 
   pair.bus.useMainTransport(
     async () => {
@@ -1511,13 +1529,18 @@ export function registerMainAuthIpc(
       ),
     );
 
+  const sender = Object.assign(new EventEmitter(), {
+    id: 101,
+    isDestroyed: () => destroyed,
+  });
+  let destroyed = false;
   const invoke = (channel: string, ...args: unknown[]): Promise<unknown> =>
     Promise.resolve().then(() => {
       const handler = handlers.get(channel);
       if (handler === undefined) {
         throw new Error(`main auth IPC handler missing for ${channel}`);
       }
-      return handler(mainInvokeEvent(), ...args);
+      return handler({ sender }, ...args);
     });
   const dispose = (): void => {
     while (disposeFns.length > 0) {
@@ -1527,7 +1550,28 @@ export function registerMainAuthIpc(
     pair.host.tokenStore.deleteIfAccount = previousDeleteIfAccount;
     pair.host.tokenStore.cancelPendingSignIn = previousCancelPendingSignIn;
   };
-  return { invoke, dispose };
+  return {
+    invoke,
+    dispose,
+    destroyOwner: () => {
+      destroyed = true;
+      sender.emit("destroyed");
+    },
+    restoreLocal: async (expected) => {
+      const result = await invoke(
+        RunnerHostInvoke.authSessionRestoreLocal,
+        expected,
+      );
+      if (
+        result === "restored" ||
+        result === "superseded" ||
+        result === "unavailable"
+      ) {
+        return result;
+      }
+      throw new Error("invalid local auth restore result");
+    },
+  };
 }
 
 export function mainInvokeEvent(): DeviceFlowInvokeEvent {

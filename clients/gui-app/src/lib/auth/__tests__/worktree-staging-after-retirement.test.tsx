@@ -14,6 +14,7 @@ import * as shared from "./main-owns-retirement.fixture";
 const TOKEN = "account-a-token";
 const HOST_ID = "local-host-a";
 const WORKSPACE = "/repo/restored-draft";
+const ADDED_WORKSPACE = "/repo/fresh-folder";
 const INTENT = {
   kind: "worktree",
   workspacePath: WORKSPACE,
@@ -75,19 +76,44 @@ async function mountRestoredLandingWorkspace() {
       ) {
         workspace.seedEntry(INTENT);
       }
+      if (workspace.folders.includes(ADDED_WORKSPACE)) {
+        const entry = workspace.capturedIntent?.entries.find(
+          (entry) => entry.workspacePath === ADDED_WORKSPACE,
+        );
+        if (entry === undefined) {
+          workspace.seedEntry({ ...INTENT, workspacePath: ADDED_WORKSPACE });
+        }
+      }
     }, [workspace]);
     return (
-      <button
-        type="button"
-        onClick={() => {
-          workspace.stageEntry({
-            ...INTENT,
-            branch: { ...INTENT.branch, name: "fresh-branch" },
-          });
-        }}
-      >
-        Pick a branch
-      </button>
+      <>
+        <button
+          type="button"
+          onClick={() =>
+            workspace.addResolvedFolders([
+              {
+                path: ADDED_WORKSPACE,
+                name: "fresh-folder",
+                repoIdentifier: null,
+                hostId: HOST_ID,
+              },
+            ])
+          }
+        >
+          Add folder
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            workspace.stageEntry({
+              ...INTENT,
+              branch: { ...INTENT.branch, name: "fresh-branch" },
+            });
+          }}
+        >
+          Pick a branch
+        </button>
+      </>
     );
   }
   return render(<RestoredWorkspace />);
@@ -176,9 +202,7 @@ describe("mounted landing worktree staging at account retirement", () => {
         expect(shared.windowFace(first).status).toBe("signed-out");
         expect(shared.windowFace(second).status).toBe("signed-out");
         expect(localStorage.getItem(key)).toBeNull();
-        expect(
-          localStorage.getItem(worktreeIntentStagingKey(null)),
-        ).not.toContain(WORKSPACE);
+        expect(localStorage.getItem(worktreeIntentStagingKey(null))).toBeNull();
         await main.flush();
         const reopened = await freshAccountRecords(main, account.id);
         if (reopened === null)
@@ -233,6 +257,10 @@ describe("mounted landing worktree staging at account retirement", () => {
         admissionId,
       );
       expect(localStorage.getItem(key)).toBeNull();
+
+      fireEvent.click(workspace.getByRole("button", { name: "Add folder" }));
+      expect(localStorage.getItem(key)).toContain(ADDED_WORKSPACE);
+      expect(localStorage.getItem(key)).not.toContain(WORKSPACE);
 
       fireEvent.click(workspace.getByRole("button", { name: "Pick a branch" }));
       expect(localStorage.getItem(key)).toContain('"name":"fresh-branch"');

@@ -1,3 +1,8 @@
+import {
+  accountWriteLifetimeCurrent,
+  captureAccountWriteLifetime,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { useLandingDraftSandboxSurfaceKey } from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
@@ -81,6 +86,7 @@ import {
   readStagedWorktreeIntent,
   stagedWorktreeIntentIsSuspended,
   stagedWorktreeIntentRevision,
+  applyWorktreeStagingWrite,
   useWorktreeIntentStagingStore,
   worktreeStagingKeyString,
   type WorktreeStagingKey,
@@ -919,13 +925,18 @@ function HomeWorkspaceRows(props: {
     (
       folders: ReadonlyArray<PreparedWorkspaceFolder>,
       hostId: string,
+      lifetime: AccountWriteLifetime,
     ): Promise<ReadonlyArray<string>> => {
-      workspaceSource.addResolvedFolders(
-        folders.map((folder) =>
-          preparedWorkspaceFolderToWorkspaceFolderInfo(folder, hostId),
-        ),
+      const applied = applyWorktreeStagingWrite(lifetime, () => {
+        workspaceSource.addResolvedFolders(
+          folders.map((folder) =>
+            preparedWorkspaceFolderToWorkspaceFolderInfo(folder, hostId),
+          ),
+        );
+      });
+      return Promise.resolve(
+        applied ? folders.map((folder) => folder.workspacePath) : [],
       );
-      return Promise.resolve(folders.map((folder) => folder.workspacePath));
     },
     [workspaceSource],
   );
@@ -2106,6 +2117,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     readonly choice: TeardownCommitChoice;
     readonly holders: readonly WorktreeBusyHolder[];
     readonly capture: WorktreeCommitCapture;
+    readonly lifetime: AccountWriteLifetime;
     readonly failures: Readonly<Record<string, string>>;
     readonly restoreRemovalOnDismiss: string | null;
     readonly restoreDraftOnDismiss: WorktreeFolderIntent | null;
@@ -2239,9 +2251,6 @@ function InEpicSurface(props: InEpicSurfaceProps) {
   const clearStagedWorktreeIntent = useWorktreeIntentStagingStore(
     (s) => s.clear,
   );
-  const releaseIntentForDispatch = useWorktreeIntentStagingStore(
-    (s) => s.releaseIntentForDispatch,
-  );
   const queueEditItemId = surface.queueEdit?.queueItemId ?? null;
   const queueEditSessionId = surface.queueEdit?.editSessionId ?? null;
   const stagedKey = useMemo<WorktreeStagingKey>(
@@ -2338,7 +2347,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
   // off the working tree (or the user's remembered choice, unless that is Local)
   // once its disk metadata resolves, then dropped - so a later adjustment is
   // never re-clobbered. Established binding folders are untouched (binding wins).
-  const pendingDefaultPathsRef = useRef(new Set<string>());
+  const pendingDefaultPathsRef = useRef(
+    new Map<string, AccountWriteLifetime>(),
+  );
 
   // Terminal-agent "Update": apply every staged folder edit to the binding in a
   // single worktree.create (resolveIntent merges per-folder), then resume the
@@ -2388,11 +2399,15 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     surface.binding,
   ]);
   const applyStagedFoldersAndResume = useCallback(
-    (capture: WorktreeCommitCapture, isCancelled: () => boolean): void => {
+    (
+      capture: WorktreeCommitCapture,
+      isCancelled: () => boolean,
+      lifetime: AccountWriteLifetime,
+    ): void => {
       const settleRun = (): void => {
         setCommitRunPending(false);
       };
-      if (isCancelled()) {
+      if (isCancelled() || !accountWriteLifetimeCurrent(lifetime)) {
         settleRun();
         return;
       }
@@ -2433,7 +2448,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         // Cancellation may suppress further staged intent from this run, never
         // the acknowledgment of a host mutation that already committed.
         if (capture.draft !== null) {
-          releaseIntentForDispatch(stagedKey, capture.revision);
+          applyWorktreeStagingWrite(lifetime, (staging) => {
+            staging.releaseIntentForDispatch(stagedKey, capture.revision);
+          });
         }
         if (!isCancelled()) {
           dispatchEditor({ type: "resumed" });
@@ -2477,8 +2494,11 @@ function InEpicSurface(props: InEpicSurfaceProps) {
               perEntry: result.perEntry,
               actions: {
                 finishAndResume,
-                unstageEntry: (workspacePath) =>
-                  unstageWorktreeEntry(stagedKey, workspacePath),
+                unstageEntry: (workspacePath) => {
+                  applyWorktreeStagingWrite(lifetime, (staging) => {
+                    staging.unstageEntry(stagedKey, workspacePath);
+                  });
+                },
                 commitPaths: handleBindingCommitted,
                 showPartialFailure: (message) =>
                   reportableErrorToast(message, undefined, {
@@ -2505,6 +2525,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
             const blocked = snapshotOwnerTeardown(dropped);
             setTeardownDialog({
               choice: "blocked",
+              lifetime,
               holders: blocked.holders,
               capture: { ...live, stopTargets: blocked.stopTargets },
               failures: {},
@@ -2530,8 +2551,10 @@ function InEpicSurface(props: InEpicSurfaceProps) {
                   workspacePath,
                 })
                 .then(() => {
-                  pendingDefaultPathsRef.current.delete(workspacePath);
-                  unstageWorktreeEntry(stagedKey, workspacePath);
+                  applyWorktreeStagingWrite(lifetime, (staging) => {
+                    pendingDefaultPathsRef.current.delete(workspacePath);
+                    staging.unstageEntry(stagedKey, workspacePath);
+                  });
                   committedRemovalPaths.push(workspacePath);
                 });
             }),
@@ -2582,13 +2605,12 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       surface.ownerId,
       ownerKind,
       stagedKey,
-      releaseIntentForDispatch,
-      unstageWorktreeEntry,
       handleBindingCommitted,
       snapshotOwnerTeardown,
     ],
   );
   const requestStagedFolderCommit = useCallback((): void => {
+    const lifetime = captureAccountWriteLifetime();
     const capture = readLiveCommitCapture();
     const snapshot = snapshotOwnerTeardown(
       droppedRunDirectoriesFromDraft({
@@ -2602,11 +2624,13 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       applyStagedFoldersAndResume(
         capture,
         () => teardownRunIdRef.current !== runId,
+        lifetime,
       );
       return;
     }
     setTeardownDialog({
       choice: "commit",
+      lifetime,
       holders: snapshot.holders,
       capture: { ...capture, stopTargets: snapshot.stopTargets },
       failures: {},
@@ -2705,7 +2729,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       return;
     }
     setTeardownDialog(null);
-    applyStagedFoldersAndResume(dialog.capture, isCancelled);
+    applyStagedFoldersAndResume(dialog.capture, isCancelled, dialog.lifetime);
   }, [
     applyStagedFoldersAndResume,
     readLiveCommitCapture,
@@ -2722,6 +2746,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
   ]);
   const removeFolderNow = useCallback(
     (workspacePath: string): void => {
+      const lifetime = captureAccountWriteLifetime();
       removeBindingEntryMutation.mutate(
         {
           epicId: surface.epicId,
@@ -2731,8 +2756,10 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         },
         {
           onSuccess: () => {
-            pendingDefaultPathsRef.current.delete(workspacePath);
-            unstageWorktreeEntry(stagedKey, workspacePath);
+            applyWorktreeStagingWrite(lifetime, (staging) => {
+              pendingDefaultPathsRef.current.delete(workspacePath);
+              staging.unstageEntry(stagedKey, workspacePath);
+            });
             if (surface.kind === "terminal-agent") {
               markBindingDirtyWithoutResume([workspacePath]);
               return;
@@ -2751,7 +2778,6 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       surface.epicId,
       surface.kind,
       surface.ownerId,
-      unstageWorktreeEntry,
     ],
   );
   const requestChatFolderRemoval = useCallback(
@@ -2771,6 +2797,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       stageFolderRemoval(workspacePath);
       setTeardownDialog({
         choice: "remove",
+        lifetime: captureAccountWriteLifetime(),
         holders: snapshot.holders,
         capture: {
           draft: null,
@@ -2797,8 +2824,12 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     const pending = pendingDefaultPathsRef.current;
     // A new folder's default is the chat's, so it waits out a queued message's
     // edit rather than landing in that edit's slot.
-    if (pending.size === 0 || queueEditItemId !== null) return;
-    for (const path of [...pending]) {
+    if (queueEditItemId !== null) return;
+    for (const [path, lifetime] of pending) {
+      if (!accountWriteLifetimeCurrent(lifetime)) {
+        pending.delete(path);
+        continue;
+      }
       const summary = resolvedSummariesByPath.get(path) ?? null;
       if (summary === null) continue; // unresolved or not loaded yet - wait
       pending.delete(path);
@@ -2824,7 +2855,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
         // "Update" applies the staged set and resumes once (the add itself
         // already marked the binding dirty, so "Update" is enabled even before
         // this seeds).
-        stageWorktreeIntent(stagedKey, { entries: [intent] });
+        applyWorktreeStagingWrite(lifetime, (staging) => {
+          staging.stageIntent(stagedKey, { entries: [intent] });
+        });
       }
     }
   }, [
@@ -2833,7 +2866,6 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     surface.binding,
     getFolderIntent,
     defaultBranchByPath,
-    stageWorktreeIntent,
     stagedKey,
     queueEditItemId,
   ]);
@@ -2871,6 +2903,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
   const activatePreparedFoldersForOwner = useCallback(
     async (
       folders: ReadonlyArray<PreparedWorkspaceFolder>,
+      lifetime: AccountWriteLifetime,
     ): Promise<ReadonlyArray<string>> => {
       const activePaths = new Set(bindingWorkspacePaths);
       const activatedPaths: string[] = [];
@@ -2891,7 +2924,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
           .then(() => true)
           .catch(() => false);
         if (!added) continue;
-        pendingDefaultPathsRef.current.add(folder.workspacePath);
+        if (accountWriteLifetimeCurrent(lifetime)) {
+          pendingDefaultPathsRef.current.set(folder.workspacePath, lifetime);
+        }
         activatedPaths.push(folder.workspacePath);
         addedPaths.push(folder.workspacePath);
       }
@@ -2919,10 +2954,12 @@ function InEpicSurface(props: InEpicSurfaceProps) {
   // locals and are only invoked from event handlers / item onLocate, never
   // listed as memo deps that would thrash the items array.
   const addFoldersToOwnerBinding = async (): Promise<boolean> => {
+    const lifetime = captureAccountWriteLifetime();
     const result = await folderActions.pickAndPrepareFolders(false);
     if (result === null) return false;
     const activatedPaths = await activatePreparedFoldersForOwner(
       result.folders,
+      lifetime,
     );
     if (surface.kind === "chat") {
       for (const path of activatedPaths) {
@@ -3182,6 +3219,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
                     // delete-first (empty pick / all-adds-fail would drop the entry).
                     // Cancel and zero-success leave the binding untouched.
                     void (async (): Promise<void> => {
+                      const lifetime = captureAccountWriteLifetime();
                       const result =
                         await folderActions.pickAndPrepareFolders(false);
                       // The lock is read live before every write: a queued
@@ -3199,7 +3237,12 @@ function InEpicSurface(props: InEpicSurfaceProps) {
                               ownerKind,
                               workspacePath,
                             });
-                            pendingDefaultPathsRef.current.add(workspacePath);
+                            if (accountWriteLifetimeCurrent(lifetime)) {
+                              pendingDefaultPathsRef.current.set(
+                                workspacePath,
+                                lifetime,
+                              );
+                            }
                             return true;
                           } catch {
                             return false;
@@ -3217,7 +3260,9 @@ function InEpicSurface(props: InEpicSurfaceProps) {
                             pendingDefaultPathsRef.current.delete(
                               workspacePath,
                             );
-                            unstageWorktreeEntry(stagedKey, workspacePath);
+                            applyWorktreeStagingWrite(lifetime, (staging) => {
+                              staging.unstageEntry(stagedKey, workspacePath);
+                            });
                             return true;
                           } catch {
                             return false;
@@ -3337,7 +3382,6 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       requestChatFolderRemoval,
       stageFolderRemoval,
       stagedKey,
-      unstageWorktreeEntry,
       props.hostClient,
       props.hostLabel,
       removeBindingEntryMutation,
@@ -3354,7 +3398,8 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     client: props.hostClient,
     hostId: props.activeHostId,
     activePaths: bindingWorkspacePaths,
-    activatePreparedFolders: activatePreparedFoldersForOwner,
+    activatePreparedFolders: (folders, _hostId, lifetime) =>
+      activatePreparedFoldersForOwner(folders, lifetime),
     disabled:
       surface.kind !== "chat" || bindingLocked || !surface.bindingResolved,
     surface: stagedKey.surface,
@@ -3603,9 +3648,14 @@ function InEpicSurface(props: InEpicSurfaceProps) {
               workspacePath: restore,
             });
           }
-          const restoreDraft = teardownDialog?.restoreDraftOnDismiss;
-          if (restoreDraft !== null && restoreDraft !== undefined) {
-            stageWorktreeIntent(stagedKey, { entries: [restoreDraft] });
+          if (
+            teardownDialog !== null &&
+            teardownDialog.restoreDraftOnDismiss !== null
+          ) {
+            const entry = teardownDialog.restoreDraftOnDismiss;
+            applyWorktreeStagingWrite(teardownDialog.lifetime, (staging) => {
+              staging.stageIntent(stagedKey, { entries: [entry] });
+            });
           }
           setTeardownDialog(null);
         }}
@@ -3620,9 +3670,14 @@ function InEpicSurface(props: InEpicSurfaceProps) {
               workspacePath: restore,
             });
           }
-          const restoreDraft = teardownDialog?.restoreDraftOnDismiss;
-          if (restoreDraft !== null && restoreDraft !== undefined) {
-            stageWorktreeIntent(stagedKey, { entries: [restoreDraft] });
+          if (
+            teardownDialog !== null &&
+            teardownDialog.restoreDraftOnDismiss !== null
+          ) {
+            const entry = teardownDialog.restoreDraftOnDismiss;
+            applyWorktreeStagingWrite(teardownDialog.lifetime, (staging) => {
+              staging.stageIntent(stagedKey, { entries: [entry] });
+            });
           }
           setTeardownDialog(null);
         }}

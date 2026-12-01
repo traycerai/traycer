@@ -1,3 +1,4 @@
+import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
 import {
   useCallback,
   useEffect,
@@ -62,6 +63,7 @@ import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-worksp
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import {
   pendingForkTerminalAgentStagingKey,
+  applyWorktreeStagingWrite,
   useWorktreeIntentStagingStore,
   worktreeStagingKeyString,
   type WorktreeStagingKey,
@@ -566,6 +568,7 @@ function TerminalAgentForkDialogBody(props: TerminalAgentForkDialogProps) {
   );
 
   const submit = useCallback(() => {
+    const lifetime = captureAccountWriteLifetime();
     // `canSubmit` already implies `target !== null && sourceSessionId !== null`,
     // and TS narrows both from it for the rest of this callback.
     if (!canSubmit) return;
@@ -642,7 +645,9 @@ function TerminalAgentForkDialogBody(props: TerminalAgentForkDialogProps) {
               `Continuing under ${targetLabel} - TodoWrite history and rewind state from the original session won't carry over.`,
             );
           }
-          clearTerminalForkWorkspace(stagingKey);
+          applyWorktreeStagingWrite(lifetime, () =>
+            clearTerminalForkWorkspace(stagingKey),
+          );
           onOpenChange(false);
         }
       })
