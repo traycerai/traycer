@@ -952,11 +952,11 @@ export function registerBrowserViewIpc(
   );
 
   bridge.handleInvoke(
-    RunnerHostInvoke.browserViewGuestHeldKeysReport,
+    RunnerHostInvoke.browserViewGuestHeldInputReport,
     (event, payload) => {
-      manager.reportHeldGuestKeys(
+      manager.reportHeldGuestInput(
         readSenderWindowId(bridge, event),
-        browserViewIpcPayload.guestHeldKeysReport.parse(payload),
+        browserViewIpcPayload.guestHeldInputReport.parse(payload),
       );
     },
   );

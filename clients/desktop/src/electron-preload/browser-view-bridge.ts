@@ -22,7 +22,7 @@ import type {
   BrowserViewGuestViewportRequested,
   BrowserViewGuestDrawHoldRequested,
   BrowserViewGuestDrawHoldReleased,
-  BrowserViewGuestKeysHeld,
+  BrowserViewGuestInputHeld,
   LoginImportResult,
   LoginImportScan,
   LoginImportSource,
@@ -276,14 +276,14 @@ export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
           RunnerHostInvoke.browserViewGuestDrawHoldApplied,
           input,
         ) as Promise<void>,
-      onGuestKeysHeld: (handler) =>
-        subscribe<BrowserViewGuestKeysHeld>(
-          RunnerHostEvent.browserViewGuestKeysHeld,
+      onGuestInputHeld: (handler) =>
+        subscribe<BrowserViewGuestInputHeld>(
+          RunnerHostEvent.browserViewGuestInputHeld,
           handler,
         ),
-      reportGuestHeldKeys: (input) =>
+      reportGuestHeldInput: (input) =>
         ipcRenderer.invoke(
-          RunnerHostInvoke.browserViewGuestHeldKeysReport,
+          RunnerHostInvoke.browserViewGuestHeldInputReport,
           input,
         ) as Promise<void>,
       onAgentFocusSignal: (handler) =>

@@ -1,8 +1,10 @@
+import { createGuestKeyCatcher, isGuestKeyCatcher } from "./guest-key-catcher";
 import type {
   BrowserViewBridge,
   BrowserViewGuestDrawHoldReleased,
   BrowserViewGuestDrawHoldRequested,
-  BrowserViewGuestKeysHeld,
+  BrowserViewGuestHeldInputReport,
+  BrowserViewGuestInputHeld,
   BrowserViewGuestMountRequested,
   BrowserViewGuestReleaseRequested,
   BrowserViewGuestViewportRequested,
@@ -158,10 +160,10 @@ interface GuestRecord {
   retainedSize: { readonly width: number; readonly height: number } | null;
   /** Main's read in flight on this guest; while set, an unshown guest draws. */
   drawHoldId: string | null;
-  /** Chromium drops this guest's keys; `keyCatcher` takes them while it does. */
-  keysHeld: boolean;
-  /** Invisible, and focused only in place of the webview. */
-  readonly keyCatcher: HTMLElement;
+  /** Chromium drops this guest's keys and scrolls; they are taken here instead. */
+  inputHeld: boolean;
+  /** In the document only from a hold to the hand-back that ends it. */
+  keyCatcher: HTMLElement | null;
   readonly sizeObserver: ResizeObserver;
   readonly detachPressRelay: () => void;
 }
@@ -276,7 +278,7 @@ export function startPersistentBrowserGuestHost(
       .catch(() => undefined);
   });
   const drawReleaseSub = bridge.onGuestDrawHoldReleased(handleDrawHoldReleased);
-  const keysHeldSub = bridge.onGuestKeysHeld(handleKeysHeld);
+  const inputHeldSub = bridge.onGuestInputHeld(handleInputHeld);
   const viewportSub = bridge.onGuestViewportRequested((request) => {
     void applyViewportRequest(request)
       .then((applied) =>
@@ -289,6 +291,8 @@ export function startPersistentBrowserGuestHost(
       )
       .catch(() => undefined);
   });
+  // On the window, where stopping an app shortcut's key keeps it from no one.
+  window.addEventListener("keydown", handleCaughtKey, true);
   const host: RunningHost = { hostElement, bridge };
   running = host;
   return () => {
@@ -299,7 +303,8 @@ export function startPersistentBrowserGuestHost(
     releaseSub.dispose();
     drawHoldSub.dispose();
     drawReleaseSub.dispose();
-    keysHeldSub.dispose();
+    inputHeldSub.dispose();
+    window.removeEventListener("keydown", handleCaughtKey, true);
     viewportSub.dispose();
     for (const registrationId of [...guests.keys()]) {
       removeGuest(registrationId);
@@ -352,8 +357,6 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
   );
   const webview = createGuestWebview(request.registrationId, request.partition);
   wrapper.appendChild(webview);
-  const keyCatcher = createKeyCatcher(request.registrationId);
-  wrapper.appendChild(keyCatcher);
   const clipper = createGuestClipper(request.registrationId);
   clipper.appendChild(wrapper);
   const sheetClipper = document.createElement("div");
@@ -370,8 +373,8 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     pendingViewport: null,
     retainedSize: null,
     drawHoldId: null,
-    keysHeld: false,
-    keyCatcher,
+    inputHeld: false,
+    keyCatcher: null,
     // The size a hidden guest keeps is read while it is laid out in its tile.
     // By the time a hide reaches this host the tile has already left layout,
     // so a read then finds no anchor and measures the bare 300x150 webview.
@@ -401,9 +404,23 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     "focus",
     (event) => {
       handleGuestFocus(guest, event);
-      if (event.target === webview) catchHeldKeys(guest);
+      if (guest.inputHeld && event.target === webview) catchKeys(guest);
     },
     true,
+  );
+  wrapper.addEventListener("pointerdown", (event) => {
+    handleHeldPointerDown(guest, event);
+  });
+  wrapper.addEventListener("mousedown", (event) => {
+    // The catcher keeps the focus the press gave it.
+    if (isOverHeldPage(guest, event)) event.preventDefault();
+  });
+  wrapper.addEventListener(
+    "wheel",
+    (event) => {
+      handleHeldWheel(guest, event);
+    },
+    { passive: true },
   );
   applyGuestPresentation(
     guest,
@@ -411,49 +428,105 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
   );
 }
 
-function handleKeysHeld(change: BrowserViewGuestKeysHeld): void {
+function handleInputHeld(change: BrowserViewGuestInputHeld): void {
   const guest = guests.get(change.registrationId);
   if (guest === undefined) return;
-  guest.keysHeld = change.held;
-  if (change.held) {
-    catchHeldKeys(guest);
+  guest.inputHeld = change.held;
+  // Over a guest whose input is held, the wrapper gets the pointer.
+  guest.webview.style.pointerEvents = change.held ? "none" : "";
+  if (!change.held) {
+    releaseKeyCatcher(guest);
     return;
   }
-  if (document.activeElement !== guest.keyCatcher) return;
+  if (guest.keyCatcher === null) {
+    guest.keyCatcher = createGuestKeyCatcher();
+    guest.wrapper.appendChild(guest.keyCatcher);
+  }
+  if (document.activeElement === guest.webview) catchKeys(guest);
+}
+
+/** A held guest's page cannot be typed into: keys meant for it go to the catcher. */
+function catchKeys(guest: GuestRecord): void {
+  guest.keyCatcher?.focus({ preventScroll: true });
+}
+
+function releaseKeyCatcher(guest: GuestRecord): void {
+  const catcher = guest.keyCatcher;
+  if (catcher === null) return;
+  const remove = (): void => {
+    if (guest.inputHeld) return;
+    catcher.remove();
+    guest.keyCatcher = null;
+  };
+  if (document.activeElement !== catcher) {
+    remove();
+    return;
+  }
   // Main records the move as the person's before it happens. It happens only
   // if focus is still here then: someone who went elsewhere keeps their choice.
   void running?.bridge
-    .reportGuestHeldKeys({
+    .reportGuestHeldInput({
       kind: "handBack",
       registrationId: guest.registrationId,
     })
     .then(() => {
-      if (guest.keysHeld || document.activeElement !== guest.keyCatcher) return;
+      if (guest.inputHeld || document.activeElement !== catcher) return;
       guest.webview.focus();
     })
-    .catch(() => undefined);
+    .catch(() => undefined)
+    .finally(remove);
 }
 
-/**
- * A focused guest's page cannot be typed into while its keys are held, so its
- * focus moves to the catcher: a key there says someone is at this tab.
- */
-function catchHeldKeys(guest: GuestRecord): void {
-  if (!guest.keysHeld || document.activeElement !== guest.webview) return;
-  guest.keyCatcher.focus({ preventScroll: true });
+function reportHeldInput(report: BrowserViewGuestHeldInputReport): void {
+  void running?.bridge.reportGuestHeldInput(report).catch(() => undefined);
 }
 
-function handleCaughtKey(registrationId: string, event: KeyboardEvent): void {
-  // As the guest reports its own keys: one per press, modifiers included.
-  if (!event.repeat) {
-    void running?.bridge
-      .reportGuestHeldKeys({ kind: "key", registrationId })
-      .catch(() => undefined);
+function handleCaughtKey(event: KeyboardEvent): void {
+  if (!isGuestKeyCatcher(event.target)) return;
+  for (const guest of guests.values()) {
+    if (guest.keyCatcher !== event.target) continue;
+    reportHeldInput({
+      kind: "key",
+      registrationId: guest.registrationId,
+      input: {
+        key: event.key,
+        code: event.code,
+        control: event.ctrlKey,
+        meta: event.metaKey,
+        shift: event.shiftKey,
+        alt: event.altKey,
+        isAutoRepeat: event.repeat,
+      },
+    });
+    return;
   }
-  // Typed at the page, so it means nothing to the app; its shortcuts still do.
-  if (event.metaKey || event.ctrlKey || event.altKey) return;
-  event.preventDefault();
-  event.stopPropagation();
+}
+
+function handleHeldPointerDown(guest: GuestRecord, event: PointerEvent): void {
+  if (!isOverHeldPage(guest, event)) return;
+  reportHeldInput({
+    kind: "pointer",
+    registrationId: guest.registrationId,
+  });
+  // As the press would have done in the page.
+  catchKeys(guest);
+}
+
+function handleHeldWheel(guest: GuestRecord, event: WheelEvent): void {
+  if (!isOverHeldPage(guest, event)) return;
+  reportHeldInput({ kind: "wheel", registrationId: guest.registrationId });
+}
+
+/** A fixed viewport can leave part of the wrapper outside the page. */
+function isOverHeldPage(guest: GuestRecord, event: MouseEvent): boolean {
+  if (!guest.inputHeld || isRelayedGuestFramePress(event)) return false;
+  const page = guest.webview.getBoundingClientRect();
+  return (
+    event.clientX >= page.left &&
+    event.clientX < page.right &&
+    event.clientY >= page.top &&
+    event.clientY < page.bottom
+  );
 }
 
 function handleRelease(request: BrowserViewGuestReleaseRequested): void {
@@ -602,22 +675,6 @@ function createGuestWebview(
   webview.style.height = "100%";
   webview.style.border = "none";
   return webview;
-}
-
-function createKeyCatcher(registrationId: string): HTMLElement {
-  const catcher = document.createElement("div");
-  catcher.tabIndex = -1;
-  catcher.style.cssText = [
-    "position: absolute",
-    "width: 0",
-    "height: 0",
-    "outline: none",
-    "pointer-events: none",
-  ].join(";");
-  catcher.addEventListener("keydown", (event) => {
-    handleCaughtKey(registrationId, event);
-  });
-  return catcher;
 }
 
 function createGuestClipper(registrationId: string): HTMLElement {

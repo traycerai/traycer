@@ -1,8 +1,17 @@
 import { createElement } from "react";
 import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
+import { createGuestKeyCatcher } from "@/lib/browser-view/guest/guest-key-catcher";
 import { registerReservedBrowserChords } from "@/lib/browser-view/reserved-chords-registration";
 import type { KeybindingRouterSource } from "@/lib/keybindings/router-adapter";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
@@ -790,5 +799,87 @@ describe("KeybindingProvider screencast armed flag", () => {
       dispatchTargetKey(armedTileElement("peek-owner"), "keydown", chordInit);
     });
     expect(openHistory).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("KeybindingProvider on a key typed at a guest that gets none", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    useKeybindingStore.setState({ bindings: getDefaultBindings() });
+  });
+
+  afterEach(() => {
+    cleanup();
+    document.body.innerHTML = "";
+  });
+
+  /** A key in the catcher, and whether the app's own listeners heard it. */
+  function typeAtGuest(init: KeyboardEventInit): {
+    readonly prevented: boolean;
+    readonly heard: boolean;
+  } {
+    const catcher = createGuestKeyCatcher();
+    document.body.append(catcher);
+    let heard = false;
+    catcher.addEventListener("keydown", () => {
+      heard = true;
+    });
+    let prevented = false;
+    act(() => {
+      prevented = dispatchTargetKey(catcher, "keydown", init).defaultPrevented;
+    });
+    catcher.remove();
+    return { prevented, heard };
+  }
+
+  function renderWithActions() {
+    const run = {
+      palette: vi.fn(),
+      newTab: vi.fn(),
+      history: vi.fn(),
+    };
+    seedHistoryModal(run.history);
+    const unregister = [
+      registerDynamicActionHandler("app.palette.open", run.palette),
+      registerDynamicActionHandler("tab.new", run.newTab),
+    ];
+    const router = buildProviderRouterSource("/");
+    render(createElement(KeybindingProvider, { router, children: null }));
+    onTestFinished(() => {
+      for (const off of unregister) off();
+      setSystemTabModalApi(null);
+    });
+    return run;
+  }
+
+  it("runs a chord the app forwards from a guest", () => {
+    const run = renderWithActions();
+
+    const key = typeAtGuest({ code: "KeyK", key: "k", ...platformModKeys() });
+
+    expect(run.palette).toHaveBeenCalledTimes(1);
+    expect(key.prevented).toBe(true);
+  });
+
+  it.each([
+    { name: "the browser's new tab", code: "KeyT", key: "t", mod: true },
+    { name: "the browser's zoom", code: "Equal", key: "=", mod: true },
+    { name: "a letter", code: "KeyA", key: "a", mod: false },
+  ])("keeps $name from the app and its menus", ({ code, key, mod }) => {
+    const run = renderWithActions();
+
+    const typed = typeAtGuest({ code, key, ...(mod ? platformModKeys() : {}) });
+
+    expect(run.newTab).not.toHaveBeenCalled();
+    expect(typed).toEqual({ prevented: true, heard: false });
+  });
+
+  it("runs no other app chord, and leaves it to the menus", () => {
+    const run = renderWithActions();
+
+    const typed = typeAtGuest({ code: "KeyY", key: "y", ...platformModKeys() });
+
+    expect(run.history).not.toHaveBeenCalled();
+    expect(typed.prevented).toBe(false);
   });
 });

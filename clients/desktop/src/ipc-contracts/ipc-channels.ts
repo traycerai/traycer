@@ -471,7 +471,8 @@ export const RunnerHostInvoke = {
   browserViewGuestViewportResult: "runnerHost:browserView:guest:viewportResult",
   browserViewGuestDrawHoldApplied:
     "runnerHost:browserView:guest:drawHoldApplied",
-  browserViewGuestHeldKeysReport: "runnerHost:browserView:guest:heldKeysReport",
+  browserViewGuestHeldInputReport:
+    "runnerHost:browserView:guest:heldInputReport",
   browserViewAgentFocusReport: "runnerHost:browserView:agentFocus:report",
   browserViewSetReservedChords: "runnerHost:browserView:setReservedChords",
   browserViewFindInPage: "runnerHost:browserView:findInPage",
@@ -633,7 +634,7 @@ export const RunnerHostEvent = {
     "runnerHost:event:browserView:guest:drawHoldRequested",
   browserViewGuestDrawHoldReleased:
     "runnerHost:event:browserView:guest:drawHoldReleased",
-  browserViewGuestKeysHeld: "runnerHost:event:browserView:guest:keysHeld",
+  browserViewGuestInputHeld: "runnerHost:event:browserView:guest:inputHeld",
   browserViewAgentFocusSignal: "runnerHost:event:browserView:agentFocus:signal",
   browserViewNativeTabStatusChange:
     "runnerHost:event:browserView:nativeTab:statusChange",

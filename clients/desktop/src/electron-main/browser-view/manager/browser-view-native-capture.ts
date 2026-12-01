@@ -17,7 +17,6 @@ import {
   isDialogEventSource,
   type RelayedDialog,
 } from "../capture/native-dialog-relay";
-import type { BrowserCdpInputCommand } from "./browser-view-agent-focus";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
 import type { BrowserViewDrawHolds } from "./browser-view-draw-holds";
 import type { BrowserViewEntry } from "./browser-view-entry";
@@ -70,7 +69,7 @@ export interface BrowserViewNativeCaptureOptions {
   ) => Promise<boolean>;
   /**
    * A remote device holds one of the guest's dialogs, or none is held any
-   * more. While one is, Chromium drops every key sent to the guest.
+   * more. While one is, Chromium drops every key and scroll at the guest.
    */
   readonly remoteDialogHeldChanged: (
     entry: BrowserViewEntry,
@@ -98,11 +97,6 @@ interface NavigationState {
 interface InputState {
   /** Curated Input commands in flight, plus their grace. */
   injecting: number;
-  /**
-   * Curated presses, in flight or in their grace, that have not reached the
-   * guest's input listeners yet, oldest first.
-   */
-  readonly unseenPresses: BrowserCdpInputCommand[];
   lastInteractionAt: number | null;
 }
 
@@ -112,9 +106,9 @@ interface InputState {
  *
  * While at least one capture runs on a guest, its dialogs go through the
  * {@link NativeDialogRelay}, and a deliberate desktop gesture on it (a press,
- * a key, a scroll) is reported as a takeover. Input the host itself injected
- * through a curated Input command is fenced out: Chromium reports CDP mouse
- * and wheel input to the same listeners as the person's.
+ * a key, a scroll) is reported as a takeover. Scrolls the host itself injected
+ * through a curated Input command are fenced out here: Chromium reports them
+ * to the same listener as the person's.
  */
 export class BrowserViewNativeCapture {
   private readonly options: BrowserViewNativeCaptureOptions;
@@ -256,43 +250,39 @@ export class BrowserViewNativeCapture {
   }
 
   /**
-   * Runs one curated Input command with its own events fenced out, whether a
+   * Runs one curated Input command with its own scrolls fenced out, whether a
    * remote device or an agent sent it: neither is the person at this tile.
    */
   async withInjectedInput<T>(
     entry: BrowserViewEntry,
-    command: BrowserCdpInputCommand,
     run: () => Promise<T>,
   ): Promise<T> {
     const state = this.inputFor(entry);
     state.injecting += 1;
-    if (isPress(command)) state.unseenPresses.push(command);
     try {
       return await run();
     } finally {
       setTimeout(() => {
         state.injecting -= 1;
-        const unseen = state.unseenPresses.indexOf(command);
-        if (unseen !== -1) state.unseenPresses.splice(unseen, 1);
       }, INJECTED_INPUT_GRACE_MS);
     }
   }
 
-  /** A desktop input event reached the guest. */
+  /**
+   * The guest started to scroll: the person's doing, unless an injected
+   * command is in flight.
+   */
+  observeGuestScroll(entry: BrowserViewEntry): void {
+    if (this.inputFor(entry).injecting > 0) return;
+    this.observeDesktopInput(entry, "wheel");
+  }
+
+  /** The person at this desktop gave the guest input. */
   observeDesktopInput(
     entry: BrowserViewEntry,
     trigger: BrowserViewTakeoverTrigger,
   ): void {
     const state = this.inputFor(entry);
-    // Chromium reports injected mouse and wheel input to the same listeners
-    // as the person's; injected keys arrive marked and never get here, so a
-    // key the person types during an injection still counts. Each injected
-    // press arrives once: a command whose press opened a dialog or hung the
-    // page goes unanswered long after, and the person's press then is theirs.
-    if (trigger === "pointer" && state.unseenPresses.shift() !== undefined) {
-      return;
-    }
-    if (trigger === "wheel" && state.injecting > 0) return;
     const now = this.options.now();
     if (
       state.lastInteractionAt !== null &&
@@ -350,11 +340,7 @@ export class BrowserViewNativeCapture {
   private inputFor(entry: BrowserViewEntry): InputState {
     const existing = this.inputs.get(entry);
     if (existing !== undefined) return existing;
-    const state: InputState = {
-      injecting: 0,
-      unseenPresses: [],
-      lastInteractionAt: null,
-    };
+    const state: InputState = { injecting: 0, lastInteractionAt: null };
     this.inputs.set(entry, state);
     return state;
   }
@@ -410,14 +396,6 @@ export class BrowserViewNativeCapture {
   private emitDialog(event: BrowserViewNativeDialogEvent): void {
     for (const listener of Array.from(this.dialogListeners)) listener(event);
   }
-}
-
-function isPress(command: BrowserCdpInputCommand): boolean {
-  return (
-    (command.kind === "cdpDispatchMouseEvent" ||
-      command.kind === "cdpDispatchPointerEvent") &&
-    command.type === "mousePressed"
-  );
 }
 
 function captureKey(entry: BrowserViewEntry): BrowserViewNativeTabCapability {

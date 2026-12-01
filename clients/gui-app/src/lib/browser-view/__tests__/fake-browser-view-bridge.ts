@@ -19,8 +19,8 @@ import type {
   BrowserViewGuestDrawHoldApplied,
   BrowserViewGuestDrawHoldReleased,
   BrowserViewGuestDrawHoldRequested,
-  BrowserViewGuestHeldKeysReport,
-  BrowserViewGuestKeysHeld,
+  BrowserViewGuestHeldInputReport,
+  BrowserViewGuestInputHeld,
   BrowserViewGuestMountRequested,
   BrowserViewGuestReleaseRequested,
   BrowserViewGuestViewportRequested,
@@ -58,9 +58,9 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
   readonly sendSessionsFrameCalls: BrowserSessionsStreamSend[] = [];
   readonly guestViewportResultCalls: BrowserViewGuestViewportResult[] = [];
   readonly guestDrawHoldAppliedCalls: BrowserViewGuestDrawHoldApplied[] = [];
-  readonly guestHeldKeysReports: BrowserViewGuestHeldKeysReport[] = [];
-  private readonly guestKeysHeldHandlers = new Set<
-    (change: BrowserViewGuestKeysHeld) => void
+  readonly guestHeldInputReports: BrowserViewGuestHeldInputReport[] = [];
+  private readonly guestInputHeldHandlers = new Set<
+    (change: BrowserViewGuestInputHeld) => void
   >();
   private readonly guestDrawHoldRequestedHandlers = new Set<
     (request: BrowserViewGuestDrawHoldRequested) => void
@@ -441,24 +441,24 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
     return Promise.resolve();
   }
 
-  onGuestKeysHeld(handler: (change: BrowserViewGuestKeysHeld) => void): {
+  onGuestInputHeld(handler: (change: BrowserViewGuestInputHeld) => void): {
     dispose: () => void;
   } {
-    this.guestKeysHeldHandlers.add(handler);
+    this.guestInputHeldHandlers.add(handler);
     return {
       dispose: () => {
-        this.guestKeysHeldHandlers.delete(handler);
+        this.guestInputHeldHandlers.delete(handler);
       },
     };
   }
 
-  reportGuestHeldKeys(input: BrowserViewGuestHeldKeysReport): Promise<void> {
-    this.guestHeldKeysReports.push(input);
+  reportGuestHeldInput(input: BrowserViewGuestHeldInputReport): Promise<void> {
+    this.guestHeldInputReports.push(input);
     return Promise.resolve();
   }
 
-  emitGuestKeysHeld(change: BrowserViewGuestKeysHeld): void {
-    for (const handler of this.guestKeysHeldHandlers) handler(change);
+  emitGuestInputHeld(change: BrowserViewGuestInputHeld): void {
+    for (const handler of this.guestInputHeldHandlers) handler(change);
   }
 
   onAgentFocusSignal(handler: (signal: BrowserViewAgentFocusSignal) => void): {

@@ -350,6 +350,25 @@ describe("NativeDialogRelay", () => {
     expect(h.remoteHeld).toEqual([true, false]);
   });
 
+  it("reports a remote hold until the last of several dialogs leaves the remote owner", () => {
+    const h = setup(1);
+    h.relay.engage();
+    for (const message of ["first", "second", "third"]) {
+      emitDialog(h, "confirm", message, undefined);
+    }
+    const [first, second, third] = h.opened.map(({ dialogId }) => dialogId);
+
+    h.relay.setOwner(first, "remote");
+    h.relay.setOwner(second, "remote");
+    h.relay.setOwner(third, "desktop");
+    h.relay.answer(first, true, null);
+    h.presentations[0]?.resolve(true);
+    expect(h.remoteHeld).toEqual([true]);
+
+    h.relay.setOwner(second, "desktop");
+    expect(h.remoteHeld).toEqual([true, false]);
+  });
+
   it("reports nothing held remotely for a dialog the desktop owns from the start", () => {
     const h = setup(1);
     h.relay.engage();

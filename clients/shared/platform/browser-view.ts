@@ -68,23 +68,48 @@ export interface BrowserViewGuestDrawHoldReleased {
 }
 
 /**
- * Whether Chromium drops the keys sent to this guest because a remote device
- * holds its page's dialog. While it does, the renderer catches the keys of a
- * focused guest itself.
+ * Whether this guest gets no keys or scrolls because a remote device holds
+ * its page's dialog. While it does, the renderer takes the person's input
+ * there itself.
  */
-export interface BrowserViewGuestKeysHeld {
+export interface BrowserViewGuestInputHeld {
   readonly registrationId: string;
   readonly held: boolean;
 }
 
+/** A key the renderer took for a guest, in the fields Electron's `Input` has. */
+export interface BrowserViewGuestHeldKey {
+  readonly key: string;
+  readonly code: string;
+  readonly control: boolean;
+  readonly meta: boolean;
+  readonly shift: boolean;
+  readonly alt: boolean;
+  readonly isAutoRepeat: boolean;
+}
+
+/** What a browser tile's zoom key does with a modifier held; null for another key. */
+export function browserZoomStepForKey(key: string): 1 | -1 | 0 | null {
+  if (key === "+" || key === "=") return 1;
+  if (key === "-" || key === "_") return -1;
+  if (key === "0" || key === ")") return 0;
+  return null;
+}
+
 /**
- * `key`: the person typed at a guest whose keys are held. `handBack`: the
+ * The person's input at a guest whose input is held, or `handBack`: the
  * renderer is about to move keyboard focus back into that guest.
  */
-export interface BrowserViewGuestHeldKeysReport {
-  readonly kind: "key" | "handBack";
-  readonly registrationId: string;
-}
+export type BrowserViewGuestHeldInputReport =
+  | {
+      readonly kind: "pointer" | "wheel" | "handBack";
+      readonly registrationId: string;
+    }
+  | {
+      readonly kind: "key";
+      readonly registrationId: string;
+      readonly input: BrowserViewGuestHeldKey;
+    };
 
 /** The renderer has drawn the held guest, or does not know it (`applied: false`). */
 export interface BrowserViewGuestDrawHoldApplied {
@@ -1073,10 +1098,10 @@ export interface BrowserViewBridge {
   reportGuestDrawHoldApplied(
     input: BrowserViewGuestDrawHoldApplied,
   ): Promise<void>;
-  onGuestKeysHeld(handler: (change: BrowserViewGuestKeysHeld) => void): {
+  onGuestInputHeld(handler: (change: BrowserViewGuestInputHeld) => void): {
     dispose: () => void;
   };
-  reportGuestHeldKeys(input: BrowserViewGuestHeldKeysReport): Promise<void>;
+  reportGuestHeldInput(input: BrowserViewGuestHeldInputReport): Promise<void>;
   onAgentFocusSignal(handler: (signal: BrowserViewAgentFocusSignal) => void): {
     dispose: () => void;
   };

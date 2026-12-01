@@ -17,7 +17,7 @@ import type {
   BrowserViewNativeTabStatusChange,
   BrowserViewStatus,
   BrowserViewElectronTabControl,
-  BrowserViewGuestHeldKeysReport,
+  BrowserViewGuestHeldInputReport,
   BrowserViewElectronViewport,
   BrowserViewNativeTabCapability,
   BrowserViewTileKey,
@@ -283,7 +283,7 @@ export class BrowserViewManager {
       remoteDialogHeldChanged: (entry, held) => {
         this.send(
           entry.identity.lifecycleWindowId,
-          RunnerHostEvent.browserViewGuestKeysHeld,
+          RunnerHostEvent.browserViewGuestInputHeld,
           { registrationId: entry.identity.registrationId, held },
         );
       },
@@ -408,6 +408,9 @@ export class BrowserViewManager {
       },
       observeDesktopInput: (entry, trigger) => {
         this.nativeCapture.observeDesktopInput(entry, trigger);
+      },
+      observeGuestScroll: (entry) => {
+        this.nativeCapture.observeGuestScroll(entry);
       },
       observeNavigation: (entry, event) => {
         this.nativeCapture.observeNavigation(entry, event);
@@ -695,10 +698,10 @@ export class BrowserViewManager {
     return this.nativeCapture.answerDialog(entry, dialogId, accept, promptText);
   }
 
-  /** The app page's report on keys it caught for a guest that gets none. */
-  reportHeldGuestKeys(
+  /** The app page's report on input it took for a guest that gets none. */
+  reportHeldGuestInput(
     windowId: string,
-    report: BrowserViewGuestHeldKeysReport,
+    report: BrowserViewGuestHeldInputReport,
   ): void {
     for (const entry of this.entries.guestValues()) {
       if (
@@ -707,12 +710,18 @@ export class BrowserViewManager {
       ) {
         continue;
       }
-      if (report.kind === "key") {
-        this.nativeCapture.observeDesktopInput(entry, "keyboard");
-      } else {
-        this.agentFocus.personHandsFocus(entry);
+      switch (report.kind) {
+        case "key":
+          this.entryFactory.handleHeldKey(entry, report.input);
+          return;
+        case "handBack":
+          this.agentFocus.personHandsFocus(entry);
+          return;
+        case "pointer":
+        case "wheel":
+          this.nativeCapture.observeDesktopInput(entry, report.kind);
+          return;
       }
-      return;
     }
   }
 
@@ -820,9 +829,9 @@ export class BrowserViewManager {
     await entry.agentCdpLease.ready().catch(() => undefined);
     if (isBrowserCdpInputCommand(input.command)) {
       const command = input.command;
-      // Chromium reports this input to the guest's listeners as if the
-      // person made it; fenced, it is not read as a desktop takeover.
-      return this.nativeCapture.withInjectedInput(entry, command, () =>
+      // Chromium reports this input's scrolls to the guest's listener as if
+      // the person made them; fenced, none is read as a desktop takeover.
+      return this.nativeCapture.withInjectedInput(entry, () =>
         this.agentFocus.dispatchInput(
           entry,
           debugSession,

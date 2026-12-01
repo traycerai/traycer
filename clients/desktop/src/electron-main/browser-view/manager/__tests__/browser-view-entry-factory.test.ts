@@ -102,6 +102,7 @@ function createHarness() {
     emitFocus: () => undefined,
     closeEntry: () => undefined,
     observeDesktopInput: (_entry, trigger) => observed.push(trigger),
+    observeGuestScroll: () => observed.push("scroll"),
     observeNavigation: (_entry, event) => navigations.push(event),
   });
   const contents = new FakeWebContents();
@@ -124,6 +125,17 @@ describe("BrowserViewEntryFactory", () => {
     expect(deliver(contents, mouseDown("left"))).toBe(1);
     expect(deliver(contents, mouseDown("left"))).toBe(0);
     expect(handleGuestMouse).toHaveBeenCalledTimes(2);
+    expect(observed).toEqual(["pointer"]);
+  });
+
+  it("does not observe an injected press as desktop input", () => {
+    const { agentFocus, contents, observed } = createHarness();
+    vi.spyOn(agentFocus, "takeInjectedPress").mockReturnValueOnce(true);
+
+    expect(deliver(contents, mouseDown("left"))).toBe(0);
+    expect(observed).toEqual([]);
+
+    deliver(contents, mouseDown("left"));
     expect(observed).toEqual(["pointer"]);
   });
 
@@ -179,6 +191,7 @@ describe("BrowserViewEntryFactory", () => {
       emitFocus: () => undefined,
       closeEntry: () => undefined,
       observeDesktopInput: () => undefined,
+      observeGuestScroll: () => undefined,
       observeNavigation: () => undefined,
     });
     const contents = new FakeWebContents();

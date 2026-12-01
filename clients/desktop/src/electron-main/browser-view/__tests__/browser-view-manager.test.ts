@@ -33,7 +33,9 @@ import type {
   BrowserViewDownloadChange,
   BrowserViewFindChange,
   BrowserViewGuestDrawHoldRequested,
-  BrowserViewGuestKeysHeld,
+  BrowserViewGuestHeldInputReport,
+  BrowserViewGuestHeldKey,
+  BrowserViewGuestInputHeld,
   BrowserViewNativeTabCapability,
   BrowserViewOpenTileRequest,
   BrowserViewNativeTabStatusChange,
@@ -150,6 +152,16 @@ const BASE_TILE_KEY: BrowserViewTileKey = {
 const BASE_KEY = {
   ...BASE_TILE_KEY,
   theme: TEST_ANNOTATION_THEME,
+};
+
+const HELD_KEY: BrowserViewGuestHeldKey = {
+  key: "a",
+  code: "KeyA",
+  control: false,
+  meta: false,
+  shift: false,
+  alt: false,
+  isAutoRepeat: false,
 };
 
 const REMOTE_POINTER_PRESS = {
@@ -773,8 +785,8 @@ interface Harness {
   readonly focusedTiles: BrowserViewTileKey[];
   readonly interactedTiles: BrowserViewTileKey[];
   readonly interactionWindowIds: string[];
-  readonly guestKeysHeld: Array<
-    BrowserViewGuestKeysHeld & { readonly windowId: string }
+  readonly guestInputHeld: Array<
+    BrowserViewGuestInputHeld & { readonly windowId: string }
   >;
   /** The window each native capture asked to keep drawing, in order. */
   readonly heldDrawingWindowIds: string[];
@@ -870,7 +882,7 @@ function createHarnessWithOptions(
   const focusedTiles: BrowserViewTileKey[] = [];
   const interactedTiles: BrowserViewTileKey[] = [];
   const interactionWindowIds: string[] = [];
-  const guestKeysHeld: Harness["guestKeysHeld"] = [];
+  const guestInputHeld: Harness["guestInputHeld"] = [];
   const heldDrawingWindowIds: string[] = [];
   const finds: BrowserViewFindChange[] = [];
   const downloads: BrowserViewDownloadChange[] = [];
@@ -1083,10 +1095,10 @@ function createHarnessWithOptions(
           }
           return true;
         }
-        case RunnerHostEvent.browserViewGuestKeysHeld:
-          guestKeysHeld.push({
+        case RunnerHostEvent.browserViewGuestInputHeld:
+          guestInputHeld.push({
             windowId,
-            ...asPayload<BrowserViewGuestKeysHeld>(payload),
+            ...asPayload<BrowserViewGuestInputHeld>(payload),
           });
           return true;
         case RunnerHostEvent.browserViewGuestDrawHoldReleased:
@@ -1128,7 +1140,7 @@ function createHarnessWithOptions(
     focusedTiles,
     interactedTiles,
     interactionWindowIds,
-    guestKeysHeld,
+    guestInputHeld,
     heldDrawingWindowIds,
     finds,
     downloads,
@@ -1550,7 +1562,12 @@ describe("BrowserViewManager native tab lifecycle", () => {
     source.stop();
   });
 
-  it("tells the guest's window its keys are held while a remote device owns the dialog, and reads a key caught there as a takeover", async () => {
+  it("tells the guest's window its input is held while a remote device owns the dialog, and reads input taken there as a takeover", async () => {
+    let elapsed = 0;
+    const started = Date.now();
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => started + elapsed);
     const harness = createHarness();
     const { capability, view } = await attachNativeTab(
       harness,
@@ -1586,39 +1603,58 @@ describe("BrowserViewManager native tab lifecycle", () => {
       "remote",
     );
     const { registrationId } = capability;
-    expect(harness.guestKeysHeld).toEqual([
+    expect(harness.guestInputHeld).toEqual([
       { windowId: "window-1", registrationId, held: true },
     ]);
 
-    harness.manager.reportHeldGuestKeys("window-2", {
-      kind: "key",
-      registrationId,
-    });
+    for (const kind of ["pointer", "wheel"] as const) {
+      harness.manager.reportHeldGuestInput("window-2", {
+        kind,
+        registrationId,
+      });
+    }
     expect(takeovers).toEqual([]);
-    harness.manager.reportHeldGuestKeys("window-1", {
+    const reports: BrowserViewGuestHeldInputReport[] = [
+      { kind: "pointer", registrationId },
+      { kind: "wheel", registrationId },
+      { kind: "key", registrationId, input: HELD_KEY },
+    ];
+    for (const report of reports) {
+      harness.manager.reportHeldGuestInput("window-1", report);
+      elapsed += 500;
+    }
+    expect(takeovers).toEqual(
+      ["pointer", "wheel", "keyboard"].map((trigger) => ({
+        key: capability,
+        trigger,
+      })),
+    );
+    harness.manager.reportHeldGuestInput("window-1", {
       kind: "key",
       registrationId,
+      input: { ...HELD_KEY, isAutoRepeat: true },
     });
-    expect(takeovers).toEqual([{ key: capability, trigger: "keyboard" }]);
+    expect(takeovers).toHaveLength(3);
 
     harness.manager.setNativeTabDialogOwner(
       capability,
       opened.dialog.dialogId,
       "desktop",
     );
-    expect(harness.guestKeysHeld.at(-1)).toEqual({
+    expect(harness.guestInputHeld.at(-1)).toEqual({
       windowId: "window-1",
       registrationId,
       held: false,
     });
     const handed = vi.spyOn(harness.manager.agentFocus, "personHandsFocus");
-    harness.manager.reportHeldGuestKeys("window-1", {
+    harness.manager.reportHeldGuestInput("window-1", {
       kind: "handBack",
       registrationId,
     });
     expect(handed.mock.calls[0]?.[0].webContents).toBe(view);
-    expect(takeovers).toHaveLength(1);
+    expect(takeovers).toHaveLength(3);
     source.stop();
+    clock.mockRestore();
   });
 
   it("reads a press on a guest whose injected press is still unanswered as a takeover", async () => {
@@ -6370,6 +6406,42 @@ describe("reserved chords are matched against the guest's own window", () => {
     // the wrong one of them.
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs the browser's own chords for a key taken from a guest whose input is held, and leaves the app's to the app", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://one.example/",
+    );
+    harness.manager.chords.setReservedChords("window-1", [
+      { token: "mod+t", command: "newTab" },
+      { token: "mod+j", command: null },
+    ]);
+    const dispatch = vi
+      .spyOn(harness.manager.chords, "dispatch")
+      .mockImplementation(() => undefined);
+    const type = (input: Partial<BrowserViewGuestHeldKey>): void => {
+      harness.manager.reportHeldGuestInput("window-1", {
+        kind: "key",
+        registrationId: capability.registrationId,
+        input: { ...HELD_KEY, meta: true, ...input },
+      });
+    };
+
+    type({ key: "j", code: "KeyJ" });
+    type({ key: "t", code: "KeyT", isAutoRepeat: true });
+    expect(dispatch).not.toHaveBeenCalled();
+
+    type({ key: "t", code: "KeyT" });
+    expect(dispatch.mock.calls.map(([, chord]) => chord.command)).toEqual([
+      "newTab",
+    ]);
+
+    type({ key: "=", code: "Equal" });
+    expect(view.zoomFactor).toBe(1.1);
   });
 });
 
