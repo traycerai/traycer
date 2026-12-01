@@ -211,7 +211,6 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
           input,
           opts.profile !== null,
           target,
-          ids.taskId,
         );
         const outcome = await sendCreate(input, settings, ids, auth, target);
         if (outcome.kind !== "created") throw failureFor(outcome, ids, "");
@@ -439,7 +438,6 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
             input,
             opts.profile !== null,
             target,
-            ids.taskId,
           ).catch((error: unknown) => {
             if (sandboxPurchase === undefined) throw error;
             const failure = toCliError(error);
@@ -711,7 +709,6 @@ async function resolveTaskSettings(
   input: TaskCreateInput,
   profileNamed: boolean,
   target: TaskPlacement,
-  taskId: string,
 ): Promise<RequestSettings> {
   const settings = await withDefaultAccount(
     input.settings,
@@ -726,10 +723,7 @@ async function resolveTaskSettings(
       senderAgentId: null,
       harnessId: settings.harnessId,
       profileId: settings.profileId ?? undefined,
-      defaultModelFor: {
-        taskId,
-        workingDirectory: input.workspaces[0] ?? null,
-      },
+      defaultModelFor: { workingDirectory: input.workspaces[0] ?? null },
     },
     {
       ...PLAIN_DISPATCH,

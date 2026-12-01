@@ -367,10 +367,7 @@ describe("task create --host", () => {
       throw new Error("expected model lookup and Task create");
     }
     expect(lookup[1]).toMatchObject({
-      defaultModelFor: {
-        taskId: sentCreate(0).epic.id,
-        workingDirectory: null,
-      },
+      defaultModelFor: { workingDirectory: null },
     });
     expect(defaultModelCalls()).toHaveLength(1);
     expect(lookup[2]).toMatchObject({ hostId: "host-a" });

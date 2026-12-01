@@ -494,12 +494,7 @@ describe("host-v1.1.7 permission-mode downgrade protection", () => {
 describe("placed harness model lookup", () => {
   it.each([
     { targetHost: "Build box" },
-    {
-      defaultModelFor: {
-        taskId: "11111111-1111-4111-8111-111111111111",
-        workingDirectory: null,
-      },
-    },
+    { defaultModelFor: { workingDirectory: null } },
   ])("refuses %j before sending to a host at 2.2", async (query) => {
     const { client, sockets, authority } = createReleasedPeerClient(
       "token-placed-models-floor",
