@@ -81,6 +81,7 @@ const RESERVE_PIECE_BYTES = 64 * 1024;
 const diskWriteFault = vi.hoisted(() => ({
   metaTempPrefix: null as string | null,
   armed: false,
+  beforeRead: null as ((path: string) => void) | null,
   afterUnlink: null as ((path: string) => Promise<void>) | null,
   afterReadError: null as
     | ((path: string, error: unknown) => Promise<void>)
@@ -92,6 +93,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...actual,
     readFile: vi.fn(async (...args: Parameters<typeof actual.readFile>) => {
+      diskWriteFault.beforeRead?.(String(args[0]));
       try {
         return await actual.readFile(...args);
       } catch (error) {
@@ -222,12 +224,94 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     return store;
   }
 
+  async function registerAccountRetirement(
+    store: InstanceType<typeof FileTokenStore>,
+    adoptedToken: string | null,
+  ) {
+    const state = new DesktopStateService({
+      directory: join(homeDir, "desktop-state"),
+      routes: DESKTOP_STATE_ROUTES,
+      fs: nodeDesktopStateFs,
+      clock: systemDesktopStateClock,
+      logger: new RecordingLogger(),
+    });
+    await state.load();
+    const key = "traycer-gui-app:composer-run-settings";
+    const picks = { version: 1, state: { harness: "saved-a-pick" } };
+    await state.setItem({
+      requestId: "seed-a-picks",
+      id: { key, accountId: IDENTITY.id },
+      value: picks,
+    });
+    await state.flush();
+
+    const session = new DesktopAuthSession();
+    if (adoptedToken !== null) {
+      const adopted = {
+        status: "signed-in",
+        token: adoptedToken,
+        profile: {
+          userId: IDENTITY.id,
+          userName: IDENTITY.name,
+          email: IDENTITY.email,
+        },
+        credentialVersion: 0,
+      } as const;
+      expect(
+        session.setVerified(adopted, session.beginCredentialSet(adopted)),
+      ).toBe(true);
+    }
+    const admissions = new DesktopStateAdmissions(session);
+    const disposeFns: Array<() => void> = [];
+    registerDesktopStateIpc(
+      {
+        authSession: session,
+        authTokenStore: store,
+        disposeFns,
+        windowRegistry: {
+          getRecordById: () => null,
+          getRecordByWebContentsId: () => null,
+          on: () => undefined,
+          off: () => undefined,
+        },
+        handleInvoke: () => undefined,
+        fanOut: () => undefined,
+        safeSendToWindow: () => false,
+      },
+      state,
+      admissions,
+    );
+
+    return {
+      key,
+      picks,
+      session,
+      state,
+      readAccount() {
+        return state.loadAccount({
+          requestId: "read-a-picks",
+          accountId: IDENTITY.id,
+          importReport: { kind: "complete", values: {} },
+          emailImport: null,
+          admit: () => true,
+          stillAdmitted: () => true,
+        });
+      },
+      async dispose() {
+        for (const dispose of disposeFns) dispose();
+        admissions.dispose();
+        await state.flush();
+      },
+    };
+  }
+
   beforeEach(async () => {
     homeDir = mkdtempSync(join(tmpdir(), "traycer-file-token-store-"));
     previousHome = process.env.HOME;
     sandboxHome(homeDir);
     diskWriteFault.metaTempPrefix = null;
     diskWriteFault.armed = false;
+    diskWriteFault.beforeRead = null;
     diskWriteFault.afterUnlink = null;
     diskWriteFault.afterReadError = null;
     vi.resetModules();
@@ -651,43 +735,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       stores.push(watcher);
       expect((await watcher.get())?.token).toBe("undo-a");
 
-      const state = new DesktopStateService({
-        directory: join(homeDir, "desktop-state"),
-        routes: DESKTOP_STATE_ROUTES,
-        fs: nodeDesktopStateFs,
-        clock: systemDesktopStateClock,
-        logger: new RecordingLogger(),
-      });
-      await state.load();
-      const key = "traycer-gui-app:composer-run-settings";
-      const picks = { version: 1, state: { harness: "saved-a-pick" } };
-      await state.setItem({
-        requestId: "seed-a-picks",
-        id: { key, accountId: IDENTITY.id },
-        value: picks,
-      });
-      await state.flush();
-      const session = new DesktopAuthSession();
-      const admissions = new DesktopStateAdmissions(session);
-      const disposeFns: Array<() => void> = [];
-      registerDesktopStateIpc(
-        {
-          authSession: session,
-          authTokenStore: watcher,
-          disposeFns,
-          windowRegistry: {
-            getRecordById: () => null,
-            getRecordByWebContentsId: () => null,
-            on: () => undefined,
-            off: () => undefined,
-          },
-          handleInvoke: () => undefined,
-          fanOut: () => undefined,
-          safeSendToWindow: () => false,
-        },
-        state,
-        admissions,
-      );
+      const fixture = await registerAccountRetirement(watcher, null);
       const missingRead = Promise.withResolvers<void>();
       const continueRead = Promise.withResolvers<void>();
       const nextChange = Promise.withResolvers<TokenStoreChange>();
@@ -713,16 +761,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
 
         continueRead.resolve();
         const observed = await nextChange.promise;
-        await state.flush();
-        const saved = await state.loadAccount({
-          requestId: "read-a-picks",
-          accountId: IDENTITY.id,
-          importReport: { kind: "complete", values: {} },
-          emailImport: null,
-          admit: () => true,
-          stillAdmitted: () => true,
-        });
-        expect(saved?.records[key]?.value).toEqual(picks);
+        await fixture.state.flush();
+        const saved = await fixture.readAccount();
+        expect(saved?.records[fixture.key]?.value).toEqual(fixture.picks);
         expect(observed).toMatchObject({ present: true, userId });
         expect((await watcher.get())?.token).toBe(token);
       } finally {
@@ -730,9 +771,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         startObservation.resolve();
         continueRead.resolve();
         stopWatch();
-        for (const dispose of disposeFns) dispose();
-        admissions.dispose();
-        await state.flush();
+        await fixture.dispose();
       }
     },
     WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
@@ -1253,6 +1292,121 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         dispose();
       },
       2 * WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
+    );
+
+    it.each(["transient", "persistent"] as const)(
+      "handles a single real logout notice through a %s post-ENOENT WAL error",
+      async (fault) => {
+        const writer = new FileTokenStore({
+          environment: ENVIRONMENT,
+          authnBaseUrl: AUTHN_BASE_URL,
+          watchImpl: (directory) => watch(directory, () => undefined),
+        });
+        stores.push(writer);
+        const token = "cli-logout-token";
+        await writer.signIn(
+          { token, refreshToken: "cli-logout-refresh" },
+          IDENTITY,
+        );
+
+        const path = credentialsPath();
+        const metaPath = `${path}.meta.json`;
+        const notice = Promise.withResolvers<() => void>();
+        let captured = false;
+        const store = new FileTokenStore({
+          environment: ENVIRONMENT,
+          authnBaseUrl: AUTHN_BASE_URL,
+          watchImpl: (directory, listener) =>
+            watch(directory, (event, filename) => {
+              if (captured || filename !== basename(path) || existsSync(path))
+                return;
+              captured = true;
+              notice.resolve(() => listener(event, filename));
+            }),
+        });
+        stores.push(store);
+        expect((await store.get())?.token).toBe(token);
+
+        const fixture = await registerAccountRetirement(store, token);
+        const changes: TokenStoreChange[] = [];
+        const stopWatch = store.subscribe((change) => changes.push(change));
+        const readOrder: string[] = [];
+        const attempts: number[] = [];
+        let sawAbsence = false;
+        try {
+          expect(
+            (await fixture.readAccount())?.records[fixture.key]?.value,
+          ).toEqual(fixture.picks);
+          await writer.delete();
+          expect(existsSync(path)).toBe(false);
+          const deliver = await notice.promise;
+          vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+          diskWriteFault.afterReadError = (file, error) => {
+            if (file === path) {
+              expect(error).toMatchObject({ code: "ENOENT" });
+              readOrder.push("absence");
+              sawAbsence = true;
+            }
+            return Promise.resolve();
+          };
+          diskWriteFault.beforeRead = (file) => {
+            if (file !== metaPath) return;
+            readOrder.push("wal");
+            if (!sawAbsence) return;
+            sawAbsence = false;
+            attempts.push(Date.now());
+            if (fault === "persistent" || attempts.length === 1) {
+              throw Object.assign(new Error("WAL read failure"), {
+                code: "EIO",
+              });
+            }
+          };
+          deliver();
+          await vi.waitFor(() => expect(attempts).toHaveLength(1));
+          expect(readOrder).toEqual(["wal", "absence", "wal"]);
+          expect(changes).toEqual([]);
+          expect(fixture.session.get().token).toBe(token);
+
+          await vi.advanceTimersByTimeAsync(1_100);
+          await vi.waitFor(() => expect(attempts).toHaveLength(2));
+          expect(attempts[1] - attempts[0]).toBeGreaterThanOrEqual(1_000);
+          if (fault === "persistent") {
+            await vi.advanceTimersByTimeAsync(2_100);
+            await vi.waitFor(() => expect(attempts).toHaveLength(3));
+            expect(attempts[2] - attempts[1]).toBeGreaterThanOrEqual(2_000);
+            expect(changes).toEqual([]);
+            expect(fixture.session.get()).toMatchObject({
+              status: "signed-in",
+              token,
+            });
+            const saved = await fixture.readAccount();
+            expect(saved?.records[fixture.key]?.value).toEqual(fixture.picks);
+            expect(saved?.retiredKeys).not.toContain(fixture.key);
+          } else {
+            await vi.waitFor(() => {
+              expect(fixture.session.get()).toMatchObject({
+                status: "signed-out",
+                token: null,
+              });
+            });
+            await fixture.state.flush();
+            expect(changes).toEqual([
+              { present: false, userId: null, revision: expect.any(Number) },
+            ]);
+            const retired = await fixture.readAccount();
+            expect(retired?.records[fixture.key]?.value).toBeNull();
+            expect(retired?.retiredKeys).toContain(fixture.key);
+          }
+        } finally {
+          stopWatch();
+          store.dispose();
+          diskWriteFault.beforeRead = null;
+          diskWriteFault.afterReadError = null;
+          vi.useRealTimers();
+          await fixture.dispose();
+        }
+      },
+      WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
     );
 
     it(

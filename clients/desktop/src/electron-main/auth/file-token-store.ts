@@ -103,14 +103,10 @@ const WATCHER_REINSTALL_MAX_MS = 30_000;
 // install-ok/error-later FSEvents loop at the initial delay forever.)
 const WATCHER_STABILITY_MS = 30_000;
 
-// The reinstall's catch-up read is the ONLY delivery of everything written
-// while the watch was down - unlike an ordinary watch event, no further
-// filesystem event is coming to try again. A transient read fault (EIO,
-// EACCES, a briefly unavailable mount) would otherwise strand this process on
-// a stale session forever, so the catch-up alone retries on backoff until it
-// gets a snapshot or a real event supersedes it.
-const CATCH_UP_RETRY_INITIAL_MS = 1_000;
-const CATCH_UP_RETRY_MAX_MS = 30_000;
+// A watch event can be the last notice of a logout. Retry an unresolved
+// read on backoff, including the catch-up after a watcher reinstall.
+const WATCH_READ_RETRY_INITIAL_MS = 1_000;
+const WATCH_READ_RETRY_MAX_MS = 30_000;
 // §6 migration: overall abort deadline threaded through the probes, lock waits,
 // and the in-lock refresh. Set above one healthy probe + one refresh timeout
 // (~10s each is the inner bound) so a slow-but-alive rotate finishes on its own
@@ -158,9 +154,9 @@ export class FileTokenStore {
   private watcherReinstallDelayMs: number = WATCHER_REINSTALL_INITIAL_MS;
   private watcherWasInterrupted = false;
   private watcherInstalledAtMs = 0;
-  private catchUpPending = false;
-  private catchUpRetryTimer: NodeJS.Timeout | null = null;
-  private catchUpRetryDelayMs: number = CATCH_UP_RETRY_INITIAL_MS;
+  private watchReadPending = false;
+  private watchReadRetryTimer: NodeJS.Timeout | null = null;
+  private watchReadRetryDelayMs: number = WATCH_READ_RETRY_INITIAL_MS;
   // §6 single-flight: every window reads the same shared localStorage pair, so
   // the first migration call drives it and all concurrent/later calls adopt the
   // same result (retained for the process lifetime; a `retryable` outcome
@@ -331,13 +327,10 @@ export class FileTokenStore {
       if (this.watcherWasInterrupted) {
         this.watcherWasInterrupted = false;
         log.info("[file-token-store] credentials watcher reinstalled");
-        // Catch up on anything written while the watch was down - a change
-        // event is a hint and the reconcile re-reads the store, so a spurious
-        // one is harmless while a missed one is a stale-session hazard. Marked
-        // as the catch-up so a failed read retries: nothing else will redeliver
-        // it.
-        this.catchUpPending = true;
-        this.catchUpRetryDelayMs = CATCH_UP_RETRY_INITIAL_MS;
+        // Changes while the watch was down have no event to redeliver.
+        // Keep the catch-up pending until the file can be observed.
+        this.watchReadPending = true;
+        this.watchReadRetryDelayMs = WATCH_READ_RETRY_INITIAL_MS;
         this.scheduleWatchUpdate(true);
       }
     } catch (error) {
@@ -364,17 +357,15 @@ export class FileTokenStore {
     }, delayMs);
   }
 
-  private scheduleCatchUpRetry(): void {
-    if (this.disposed || this.catchUpRetryTimer !== null) {
-      return;
-    }
-    const delayMs = this.catchUpRetryDelayMs;
-    this.catchUpRetryDelayMs = Math.min(delayMs * 2, CATCH_UP_RETRY_MAX_MS);
-    this.catchUpRetryTimer = setTimeout(() => {
-      this.catchUpRetryTimer = null;
-      if (this.catchUpPending) {
-        this.scheduleWatchUpdate(true);
-      }
+  private scheduleWatchReadRetry(): void {
+    if (this.disposed) return;
+    this.watchReadPending = true;
+    if (this.watchReadRetryTimer !== null) return;
+    const delayMs = this.watchReadRetryDelayMs;
+    this.watchReadRetryDelayMs = Math.min(delayMs * 2, WATCH_READ_RETRY_MAX_MS);
+    this.watchReadRetryTimer = setTimeout(() => {
+      this.watchReadRetryTimer = null;
+      this.scheduleWatchUpdate(true);
     }, delayMs);
   }
 
@@ -418,15 +409,22 @@ export class FileTokenStore {
       log.warn("[file-token-store] credentials read after watch event failed", {
         error: describeLogError(error),
       });
-      if (this.catchUpPending) this.scheduleCatchUpRetry();
+      this.scheduleWatchReadRetry();
       return;
     }
     if (this.disposed) return;
-    this.catchUpPending = false;
-    this.catchUpRetryDelayMs = CATCH_UP_RETRY_INITIAL_MS;
-    if (this.catchUpRetryTimer !== null) {
-      clearTimeout(this.catchUpRetryTimer);
-      this.catchUpRetryTimer = null;
+    if (
+      observation.kind === "unresolved-absence" ||
+      (observation.kind === "unavailable" && this.watchReadPending)
+    ) {
+      this.scheduleWatchReadRetry();
+      return;
+    }
+    this.watchReadPending = false;
+    this.watchReadRetryDelayMs = WATCH_READ_RETRY_INITIAL_MS;
+    if (this.watchReadRetryTimer !== null) {
+      clearTimeout(this.watchReadRetryTimer);
+      this.watchReadRetryTimer = null;
     }
     const previous = this.fileIdentity;
     if (
@@ -469,7 +467,10 @@ export class FileTokenStore {
     return this.recoveryGate.then(async () => {
       const revision = ++this.nextObservation;
       const observation = await this.store.observe(null);
-      if (observation.kind === "unavailable") {
+      if (
+        observation.kind === "unavailable" ||
+        observation.kind === "unresolved-absence"
+      ) {
         throw new Error("credentials file is unavailable");
       }
       if (observation.kind === "present") {
@@ -811,9 +812,9 @@ export class FileTokenStore {
       clearTimeout(this.watcherReinstallTimer);
       this.watcherReinstallTimer = null;
     }
-    if (this.catchUpRetryTimer !== null) {
-      clearTimeout(this.catchUpRetryTimer);
-      this.catchUpRetryTimer = null;
+    if (this.watchReadRetryTimer !== null) {
+      clearTimeout(this.watchReadRetryTimer);
+      this.watchReadRetryTimer = null;
     }
     if (this.watcher !== null) {
       this.watcher.close();

@@ -280,7 +280,12 @@ export interface CredentialsMutationStore {
 }
 
 export interface CredentialsStoreObservation {
-  readonly kind: "absent" | "undo-absent" | "present" | "unavailable";
+  readonly kind:
+    | "absent"
+    | "undo-absent"
+    | "unresolved-absence"
+    | "present"
+    | "unavailable";
   readonly file: StoredCredentials | null;
   readonly served: StoredCredentials | null;
 }
@@ -1021,10 +1026,13 @@ export function createCredentialsMutationStore(
       // A save can replace an undo tombstone while the credentials read still
       // reports the old unlink. Only classify absence within one WAL revision.
       const after = await readSidecar(paths.metaPath);
-      if (isDeepStrictEqual(before, after)) return observed;
+      if (isDeepStrictEqual(before, after)) {
+        if (after.kind !== "malformed") return observed;
+        break;
+      }
       before = after;
     }
-    return { kind: "unavailable", file: null, served: null };
+    return { kind: "unresolved-absence", file: null, served: null };
   }
 
   async function observeFile(
