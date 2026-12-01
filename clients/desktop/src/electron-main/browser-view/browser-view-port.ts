@@ -40,6 +40,17 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
   readonly connectionId: string | null;
 }
 
+/**
+ * A release for a guest this stream holds no birth for: one a stream restart
+ * forgot, or one a restarted host cannot name. `registrationId` is the exact
+ * incarnation, or `null` for whichever guest holds the key, which spares a
+ * guest born or restored on `connectionId`.
+ */
+export interface BrowserViewOrphanTabRelease extends BrowserViewNativeTabKey {
+  readonly registrationId: string | null;
+  readonly connectionId: string | null;
+}
+
 export interface BrowserViewElectronTabCdpDispatch extends BrowserViewNativeTabCapability {
   readonly target: BrowserCdpTarget;
   readonly command: BrowserCdpCommand;

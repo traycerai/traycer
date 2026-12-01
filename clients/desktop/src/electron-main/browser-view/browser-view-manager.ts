@@ -49,6 +49,7 @@ import type {
   BrowserViewDevToolsWindow,
   BrowserViewNativeTabTransfer,
   BrowserViewNavigationHistory,
+  BrowserViewOrphanTabRelease,
   BrowserViewPopupCreateWindowOptions,
   BrowserViewPopupWebContents,
   BrowserViewPopupWindow,
@@ -630,6 +631,43 @@ export class BrowserViewManager {
     }
     await this.closeEntry(entry);
     return true;
+  }
+
+  /**
+   * Closes the guest a stream holds no birth for, and answers its
+   * registration, or `null` when it closed nothing. Only a guest in `windowId`
+   * goes. A key-scoped release (no registration) also spares a guest born or
+   * restored on `input.connectionId`, and every guest while an ensure for the
+   * key is in flight, so a create racing it keeps its fresh guest.
+   *
+   * The close starts before this returns: an ensure for the key that follows
+   * waits for it and births fresh instead of restoring the closing guest.
+   */
+  releaseOrphanTab(
+    windowId: string,
+    input: BrowserViewOrphanTabRelease,
+  ): Promise<string | null> {
+    const entry = this.entries.getGuest(nativeGuestKey(input));
+    if (
+      entry === undefined ||
+      entry.closePromise !== null ||
+      entry.identity.lifecycleWindowId !== windowId
+    ) {
+      return Promise.resolve(null);
+    }
+    if (input.registrationId === null) {
+      if (
+        (input.connectionId !== null &&
+          entry.identity.ensuredOnConnectionId === input.connectionId) ||
+        this.provisioning.hasEnsureInFlight(input)
+      ) {
+        return Promise.resolve(null);
+      }
+    } else if (entry.identity.registrationId !== input.registrationId) {
+      return Promise.resolve(null);
+    }
+    const registrationId = entry.identity.registrationId;
+    return this.closeEntry(entry).then(() => registrationId);
   }
 
   async controlElectronTab(

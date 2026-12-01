@@ -77,6 +77,7 @@ type PassedThroughClientFrameKind = Exclude<
   | "electronTabTakeover"
   | "electronDialogOpened"
   | "electronDialogClosed"
+  | "nativeGuestReleaseRouteCapability"
 >;
 
 /**
@@ -279,6 +280,7 @@ export function projectBrowserSessionsClientFrameToV10(
     case "electronTabTakeover":
     case "electronDialogOpened":
     case "electronDialogClosed":
+    case "nativeGuestReleaseRouteCapability":
       return { kind: "ignored" };
     case "setViewport":
     case "attachTab":

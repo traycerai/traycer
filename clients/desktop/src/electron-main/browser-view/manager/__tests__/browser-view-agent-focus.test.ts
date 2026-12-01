@@ -551,6 +551,7 @@ function createEntry(
       key: tabKey,
       registrationId,
       lifecycleWindowId: WINDOW_ID,
+      ensuredOnConnectionId: null,
       lifecycle,
     },
     profile: "primary",
