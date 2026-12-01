@@ -201,7 +201,11 @@ export class BrowserViewEntryFactory {
           processId: number,
           routingId: number,
         ): void => {
-          this.agentFocus.frameCommitted(entry, { processId, routingId });
+          this.agentFocus.frameCommitted(
+            entry,
+            { processId, routingId },
+            isMainFrame,
+          );
           if (isMainFrame) this.observeNavigation(entry, "commit");
         },
         "did-stop-loading": (): void => {
@@ -233,6 +237,8 @@ export class BrowserViewEntryFactory {
           isInPlace: boolean,
           isMainFrame: boolean,
         ): void => {
+          if (isMainFrame && !isInPlace)
+            this.agentFocus.navigationStarted(entry);
           this.handleViewStartNavigation(entry, isInPlace, isMainFrame);
           if (isMainFrame && !isInPlace) this.observeNavigation(entry, "start");
         },
@@ -247,7 +253,11 @@ export class BrowserViewEntryFactory {
           processId: number,
           routingId: number,
         ): void => {
-          this.agentFocus.frameCommitted(entry, { processId, routingId });
+          this.agentFocus.frameCommitted(
+            entry,
+            { processId, routingId },
+            isMainFrame,
+          );
           if (isMainFrame) this.observeNavigation(entry, "commit");
           this.handleFailedLoad(
             entry,

@@ -2036,9 +2036,7 @@ describe("CdpScreencastSource", () => {
     expect(h.debuggerPort.cast()).toBe(cast);
 
     h.frame(10.001);
-    expect(h.source.settledNavigationGeneration()).toBe(
-      h.generations.at(-1),
-    );
+    expect(h.source.settledNavigationGeneration()).toBe(h.generations.at(-1));
     h.source.stop();
   });
 
@@ -2359,7 +2357,9 @@ describe("CdpScreencastSource", () => {
           (command) => command.method === "Page.enable",
         ).length >= 1,
     );
-    expect(h.debuggerPort.commands.filter(({ method }) => method === "Page.enable")).toHaveLength(1);
+    expect(
+      h.debuggerPort.commands.filter(({ method }) => method === "Page.enable"),
+    ).toHaveLength(1);
     expect(h.states).toEqual(["blocked"]);
     expect(
       h.debuggerPort.commands.filter(
@@ -2482,7 +2482,9 @@ describe("CdpScreencastSource", () => {
           (command) => command.method === "Page.enable",
         ).length >= 1,
     );
-    expect(h.debuggerPort.commands.filter(({ method }) => method === "Page.enable")).toHaveLength(1);
+    expect(
+      h.debuggerPort.commands.filter(({ method }) => method === "Page.enable"),
+    ).toHaveLength(1);
     const replacing = gate();
     h.debuggerPort.enableGate = replacing.promise;
 
@@ -2498,7 +2500,9 @@ describe("CdpScreencastSource", () => {
           (command) => command.method === "Page.enable",
         ).length >= 2,
     );
-    expect(h.debuggerPort.commands.filter(({ method }) => method === "Page.enable")).toHaveLength(2);
+    expect(
+      h.debuggerPort.commands.filter(({ method }) => method === "Page.enable"),
+    ).toHaveLength(2);
     expect(h.states).toEqual(["blocked"]);
     expect(
       h.debuggerPort.commands.filter(
@@ -2524,7 +2528,9 @@ describe("CdpScreencastSource", () => {
           (command) => command.method === "Page.enable",
         ).length >= 1,
     );
-    expect(h.debuggerPort.commands.filter(({ method }) => method === "Page.enable")).toHaveLength(1);
+    expect(
+      h.debuggerPort.commands.filter(({ method }) => method === "Page.enable"),
+    ).toHaveLength(1);
 
     refusing.fail(new Error("enable refused"));
     await expect(h.waitForFailure()).resolves.toBe("capture_failed");
@@ -2544,7 +2550,9 @@ describe("CdpScreencastSource", () => {
           (command) => command.method === "Page.enable",
         ).length >= 1,
     );
-    expect(h.debuggerPort.commands.filter(({ method }) => method === "Page.enable")).toHaveLength(1);
+    expect(
+      h.debuggerPort.commands.filter(({ method }) => method === "Page.enable"),
+    ).toHaveLength(1);
     h.debuggerPort.enableGate = null;
     h.endSession("capture-1");
     await waitForScreencastStarts(h.debuggerPort, undefined);
@@ -2569,7 +2577,9 @@ describe("CdpScreencastSource", () => {
           (command) => command.method === "Page.enable",
         ).length >= 1,
     );
-    expect(h.debuggerPort.commands.filter(({ method }) => method === "Page.enable")).toHaveLength(1);
+    expect(
+      h.debuggerPort.commands.filter(({ method }) => method === "Page.enable"),
+    ).toHaveLength(1);
     h.debuggerPort.enableGate = null;
 
     // Electron rejects every command in flight when the renewal detaches.

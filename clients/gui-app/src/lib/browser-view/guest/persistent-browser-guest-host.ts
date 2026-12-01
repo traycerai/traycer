@@ -10,6 +10,7 @@ import type {
   BrowserViewBridge,
   BrowserViewGuestDrawHoldReleased,
   BrowserViewGuestDrawHoldRequested,
+  BrowserViewGuestFrameRehideRequested,
   BrowserViewGuestHeldInputReport,
   BrowserViewGuestInputHeld,
   BrowserViewGuestMountRequested,
@@ -17,7 +18,10 @@ import type {
   BrowserViewGuestViewportRequested,
 } from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
+import { cssEscape } from "@/lib/dom/css-escape";
 import { runPresentationLossBlur } from "@/components/epic-tabs/pane-visibility-context";
+import { rehideGuestFrame } from "@/lib/browser-view/guest/guest-frame-rehide";
+import { isWindowOnScreen } from "@/lib/dom/document-visibility";
 import {
   attachGuestFramePressRelay,
   isRelayedGuestFramePress,
@@ -31,16 +35,17 @@ import {
 const PERSISTENT_BROWSER_GUEST_HOST_TEST_ID = "persistent-browser-guest-host";
 const BROWSER_GUEST_REGISTRATION_ATTRIBUTE = "data-browser-guest-registration";
 const BROWSER_GUEST_STATE_ATTRIBUTE = "data-browser-guest-state";
+/** On the app element a guest is drawn over: its tile's surface. */
+const BROWSER_GUEST_TILE_ATTRIBUTE = "data-browser-guest-tile";
 
 export interface BrowserGuestActivateEvent {
   readonly defaultPrevented: boolean;
-  readonly scope: EventTarget | null;
-  readonly target: EventTarget | null;
   /**
-   * The guest's element that names its tile's owners. What the app draws over
-   * the page names none, so nothing else activates a tile from it.
+   * The guest's element that names its tile's owners, also for a press on what
+   * the app draws over the page, which names none.
    */
-  readonly owner: Element;
+  readonly scope: Element;
+  readonly target: EventTarget | null;
 }
 
 type BrowserGuestActivateHandler = (
@@ -77,6 +82,44 @@ export function browserGuestRegistrationOf(
   return (
     element.parentElement?.getAttribute(BROWSER_GUEST_REGISTRATION_ATTRIBUTE) ??
     null
+  );
+}
+
+/** Marks `surface` as the tile the guest is drawn over. */
+export function markBrowserGuestTile(
+  surface: HTMLElement,
+  registrationId: string,
+): void {
+  surface.setAttribute(BROWSER_GUEST_TILE_ATTRIBUTE, registrationId);
+}
+
+/** Clears the mark, unless another guest has since taken `surface`. */
+export function unmarkBrowserGuestTile(
+  surface: HTMLElement,
+  registrationId: string,
+): void {
+  if (surface.getAttribute(BROWSER_GUEST_TILE_ATTRIBUTE) === registrationId) {
+    surface.removeAttribute(BROWSER_GUEST_TILE_ATTRIBUTE);
+  }
+}
+
+/**
+ * The tile a presented guest's `<webview>` is drawn over. The `<webview>`
+ * lives in this window-level host, outside the DOM of the surface that shows
+ * it, so this is how a surface finds a page it owns. Null for any other
+ * element, and for a guest that is parked rather than shown.
+ */
+export function browserGuestTileOf(element: Element): HTMLElement | null {
+  const registrationId = browserGuestRegistrationOf(element);
+  if (
+    registrationId === null ||
+    element.parentElement?.getAttribute(BROWSER_GUEST_STATE_ATTRIBUTE) !==
+      "presented"
+  ) {
+    return null;
+  }
+  return document.querySelector<HTMLElement>(
+    `[${BROWSER_GUEST_TILE_ATTRIBUTE}="${cssEscape(registrationId)}"]`,
   );
 }
 
@@ -169,9 +212,11 @@ const PARKED_CSS_TEXT = [
 // well past the window is captured cropped. A transform changes neither the
 // captured resolution nor the layout sizes `retainedSize` reads.
 const DRAW_HELD_SCALE = 0.02;
-// An unshown guest main is reading (a screenshot, a PiP frame): a capture
-// completes only on a drawn frame, and filter:opacity(0) is drawn and shows
-// nothing.
+// An unshown guest main needs frames from (a screenshot, a PiP frame, an
+// agent's pointer move): its surface is copied, and its frames run, only while
+// it is in the compositor's drawn tree, and filter:opacity(0) keeps it there
+// while showing nothing. It need not reach the screen: the app's own UI may
+// cover it.
 const DRAW_HELD_CSS_TEXT = [
   "position: fixed",
   "inset-inline-start: 0",
@@ -337,6 +382,15 @@ export function startPersistentBrowserGuestHost(
       .catch(() => undefined);
   });
   const drawReleaseSub = bridge.onGuestDrawHoldReleased(handleDrawHoldReleased);
+  const rehideSub = bridge.onGuestFrameRehideRequested((request) => {
+    void bridge
+      .reportGuestFrameRehide({
+        requestId: request.requestId,
+        registrationId: request.registrationId,
+        rehidden: rehideRequestedGuest(request),
+      })
+      .catch(() => undefined);
+  });
   const inputHeldSub = bridge.onGuestInputHeld(handleInputHeld);
   const viewportSub = bridge.onGuestViewportRequested((request) => {
     void applyViewportRequest(request)
@@ -371,6 +425,7 @@ export function startPersistentBrowserGuestHost(
     releaseSub.dispose();
     drawHoldSub.dispose();
     drawReleaseSub.dispose();
+    rehideSub.dispose();
     inputHeldSub.dispose();
     window.removeEventListener("keydown", handleCaughtKey, true);
     window.removeEventListener("wheel", claimHeldPageWheel, true);
@@ -482,14 +537,14 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
   wrapper.addEventListener(
     "pointerdown",
     (event) => {
-      handleGuestPointerDown(guest, wrapper, event);
+      handleGuestPointerDown(guest, event);
     },
     true,
   );
   wrapper.addEventListener(
     "focus",
     (event) => {
-      handleGuestFocus(guest, wrapper, event);
+      handleGuestFocus(guest, event);
       if (guest.inputHeld && event.target === webview) catchKeys(guest);
     },
     true,
@@ -498,14 +553,14 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
   overlay.addEventListener(
     "pointerdown",
     (event) => {
-      handleGuestPointerDown(guest, overlay, event);
+      handleGuestPointerDown(guest, event);
     },
     true,
   );
   overlay.addEventListener(
     "focus",
     (event) => {
-      handleGuestFocus(guest, overlay, event);
+      handleGuestFocus(guest, event);
     },
     true,
   );
@@ -594,20 +649,9 @@ function reportCatchersFocus(): void {
 }
 
 function handKeysBack(guest: GuestRecord): void {
-  const catcher = guest.keyCatcher;
-  if (catcher === null || document.activeElement !== catcher) return;
-  // Main records the move as the person's before it happens. It happens only
-  // if focus is still here then: someone who went elsewhere keeps their choice.
-  void running?.bridge
-    .reportGuestHeldInput({
-      kind: "handBack",
-      registrationId: guest.registrationId,
-    })
-    .catch(() => undefined)
-    .then(() => {
-      if (guest.inputHeld || document.activeElement !== catcher) return;
-      guest.webview.focus();
-    });
+  if (guest.keyCatcher === null || document.activeElement !== guest.keyCatcher)
+    return;
+  guest.webview.focus();
 }
 
 function reportHeldInput(report: BrowserViewGuestHeldInputReport): void {
@@ -728,6 +772,21 @@ function handleDrawHoldReleased(
   reapplyUnshownPresentation(guest);
 }
 
+/**
+ * False, re-hiding nothing, when the window is on screen again by the time
+ * the request lands: main then resets the guest the way such a window needs.
+ * A guest that is gone, or drawn for another read, has nothing to re-hide.
+ */
+function rehideRequestedGuest(
+  request: BrowserViewGuestFrameRehideRequested,
+): boolean {
+  const guest = guests.get(request.registrationId);
+  if (guest === undefined || guest.drawHoldId !== null) return true;
+  if (isWindowOnScreen()) return false;
+  rehideGuestFrame(guest.wrapper);
+  return true;
+}
+
 /** A shown guest is drawn anyway, and its frame owns its own layout timing. */
 function reapplyUnshownPresentation(guest: GuestRecord): void {
   const placement = placements.get(guest.registrationId)?.placement ?? null;
@@ -796,36 +855,25 @@ function removeGuest(registrationId: string): void {
   notifyOverlayListeners();
 }
 
-/** `scope` is the page's wrapper, or the overlay over it: both are the guest's tile. */
-function handleGuestPointerDown(
-  guest: GuestRecord,
-  scope: HTMLElement,
-  event: Event,
-): void {
+function handleGuestPointerDown(guest: GuestRecord, event: Event): void {
   // The relayed press follows the guest's focus, which already activated.
   if (isRelayedGuestFramePress(event)) return;
   const placement = placements.get(guest.registrationId)?.placement;
   if (placement === undefined || !placement.presented) return;
   onActivate?.pointerDown(placement.viewTabId, placement.paneId, {
     defaultPrevented: event.defaultPrevented,
-    scope,
+    scope: guest.wrapper,
     target: event.target,
-    owner: guest.wrapper,
   });
 }
 
-function handleGuestFocus(
-  guest: GuestRecord,
-  scope: HTMLElement,
-  event: Event,
-): void {
+function handleGuestFocus(guest: GuestRecord, event: Event): void {
   const placement = placements.get(guest.registrationId)?.placement;
   if (placement === undefined || !placement.presented) return;
   onActivate?.focus(placement.viewTabId, placement.paneId, {
     defaultPrevented: event.defaultPrevented,
-    scope,
+    scope: guest.wrapper,
     target: event.target,
-    owner: guest.wrapper,
   });
 }
 
@@ -919,9 +967,10 @@ function applyGuestPresentation(
     applyGuestViewport(guest, placement);
     return;
   }
-  // A guest is captured (CDP and PiP) only while the compositor draws it.
+  // A guest's surface is copied only while the compositor draws it.
   // Independently composited <webview> can leak under visibility:hidden, and
-  // display:none stops it compositing altogether, so neither is used. Parked
+  // display:none stops it compositing altogether, so neither is used as a
+  // posture (`rehideGuestFrame` pulses visibility only within one task). Parked
   // is not drawn; a read in flight holds it drawn. Retained and unbound share
   // each posture - only the state attribute differs.
   applyGuestPosture(

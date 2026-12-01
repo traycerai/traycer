@@ -8,7 +8,11 @@ import type {
   HostTunnel,
   HostTunnelHandlers,
 } from "@traycer/protocol/host-transport/remote/tunnel-client";
-import type { StreamCloseReason } from "@traycer/protocol/host-transport/stream-session";
+import type {
+  StreamCloseReason,
+  StreamFrameEnvelope,
+} from "@traycer/protocol/host-transport/stream-session";
+import { TUNNEL_STREAM_WINDOW_FRAMES } from "@traycer/protocol/host-transport/remote/tunnel-stream";
 import {
   LOOPBACK_GRANT_GONE_CODE,
   LOOPBACK_NO_EDIT_ACCESS_CODE,
@@ -18,7 +22,7 @@ import {
   type LoopbackTunnelOpenRequest,
 } from "@traycer/protocol/host/loopback-tunnel";
 import { LOOPBACK_TUNNEL_OPEN_METHOD } from "@traycer/protocol/host/tunnel-stream";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   HostPageConnection,
   type HostPageConnectorDeps,
@@ -50,6 +54,20 @@ function idleHandlers(): HostTunnelHandlers {
     onFinished: () => undefined,
     onReset: () => undefined,
   };
+}
+
+function framesSentWhen(
+  session: FakeStreamSession,
+  reached: (frames: readonly StreamFrameEnvelope[]) => boolean,
+): Promise<void> {
+  if (reached(session.sentFrames)) return Promise.resolve();
+  const sent = new Deferred<void>();
+  const sendClientFrame = session.sendClientFrame.bind(session);
+  session.sendClientFrame = (frame, binaryPayload) => {
+    sendClientFrame(frame, binaryPayload);
+    if (reached(session.sentFrames)) sent.resolve(undefined);
+  };
+  return sent.promise;
 }
 
 class RecordingView implements HostPageViewHandle {
@@ -325,11 +343,12 @@ describe("HostPageConnection", () => {
     });
 
     await dial(connection, view);
-    await connection.release();
+    const releasing = connection.release();
     latestSession(client).emitFatalWithCode(
       LOOPBACK_NO_EDIT_ACCESS_CODE,
       "edit access ended",
     );
+    await releasing;
 
     expect(view.closes).toEqual([]);
     expect(connection.refusedByHost).toBe(false);
@@ -355,15 +374,86 @@ describe("HostPageConnection", () => {
     expect(created).toEqual(["grant-fixture-1"]);
   });
 
+  it("keeps a backpressured tunnel through dismissal, then resets and releases at the drain deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const created: string[] = [];
+      const { connection, client, releases, view } = harness({
+        createGrant: granted(created),
+      });
+      const accepted = new Deferred<void>();
+      const tunnel = await connection.connect(
+        LOCALHOST,
+        {
+          ...idleHandlers(),
+          onOpen: () => accepted.resolve(undefined),
+        },
+        view,
+      );
+      const session = latestSession(client);
+      session.emit({ kind: "accept", hasBinaryPayload: false }, null);
+      await accepted.promise;
+
+      const body = Uint8Array.of(1);
+      for (let frame = 0; frame < TUNNEL_STREAM_WINDOW_FRAMES; frame += 1) {
+        tunnel.write(body);
+      }
+      expect(tunnel.write(Uint8Array.of(2))).toBe(false);
+      tunnel.end();
+      expect(session.framesOfKind("data")).toHaveLength(
+        TUNNEL_STREAM_WINDOW_FRAMES,
+      );
+      expect(session.framesOfKind("end")).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(session.closed).toBe(false);
+      expect(releases).toEqual([]);
+
+      const framesDelivered = framesSentWhen(
+        session,
+        (frames) =>
+          frames.filter((frame) => frame.kind === "data").length ===
+            TUNNEL_STREAM_WINDOW_FRAMES + 1 && frames.at(-1)?.kind === "end",
+      );
+      session.emit(
+        { kind: "credit", hasBinaryPayload: false, credits: 1 },
+        null,
+      );
+      await framesDelivered;
+      expect(session.sentFrames.slice(-2).map((frame) => frame.kind)).toEqual([
+        "data",
+        "end",
+      ]);
+      expect(session.closed).toBe(false);
+
+      let releaseSettled = false;
+      const releasing = connection.release().then(() => {
+        releaseSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(session.closed).toBe(false);
+      expect(releases).toEqual([]);
+      expect(releaseSettled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await releasing;
+      expect(session.closed).toBe(true);
+      expect(releases).toEqual(["grant-fixture-1"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("releases a held grant and swallows a release error", async () => {
     const created: string[] = [];
-    const { connection, releases, view } = harness({
+    const { connection, client, releases, view } = harness({
       createGrant: granted(created),
       releaseGrant: () =>
         Promise.reject(new Error("the host dropped the release")),
     });
 
     await dial(connection, view);
+    latestSession(client).emitClosed(CALLER_CLOSED);
     await expect(connection.release()).resolves.toBeUndefined();
     expect(releases).toEqual(["grant-fixture-1"]);
   });

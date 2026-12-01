@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
 import { BrowserViewDrawHolds } from "../browser-view-draw-holds";
+import { BrowserViewGuestRest } from "../browser-view-guest-rest";
 import { BrowserViewGuestThrottling } from "../browser-view-guest-throttling";
+import { BrowserViewGuestDrawingHolds } from "../browser-view-guest-drawing";
 import type { BrowserViewEntry } from "../browser-view-entry";
 import { BrowserViewNativeCapture } from "../browser-view-native-capture";
 import { BrowserViewDebugSessions } from "../debug-session-for";
@@ -37,25 +39,37 @@ function setup() {
     onDetached: () => undefined,
     isOnScreen: () => false,
   });
+  const holdWindowDrawing = (held: BrowserViewEntry): { release(): void } => {
+    windowHolds.push(held);
+    let released = false;
+    return {
+      release: () => {
+        if (released) return;
+        released = true;
+        windowHolds.splice(windowHolds.indexOf(held), 1);
+      },
+    };
+  };
+  const drawHolds = new BrowserViewDrawHolds(() => false);
+  const throttling = new BrowserViewGuestThrottling();
   const capture = new BrowserViewNativeCapture({
     debugSessions,
-    drawHolds: new BrowserViewDrawHolds(() => false),
-    throttling: new BrowserViewGuestThrottling(),
+    drawing: new BrowserViewGuestDrawingHolds({
+      drawHolds,
+      throttling,
+      holdWindowDrawing,
+      now: () => Date.now(),
+      rest: new BrowserViewGuestRest({
+        drawHolds,
+        throttling,
+        holdWindowDrawing,
+        pickReset: () => "copy",
+      }),
+    }),
     drawSignal: { current: () => "drawing", subscribe: () => () => undefined },
     presentDialog: async () => ({ accepted: false, userInput: "" }),
     remoteDialogHeldChanged: () => undefined,
     devicePixelRatio: () => 1,
-    holdWindowDrawing: (held) => {
-      windowHolds.push(held);
-      let released = false;
-      return {
-        release: () => {
-          if (released) return;
-          released = true;
-          windowHolds.splice(windowHolds.indexOf(held), 1);
-        },
-      };
-    },
     now: () => Date.now(),
   });
   const takeovers: string[] = [];
@@ -81,13 +95,14 @@ afterEach(() => {
 describe("BrowserViewNativeCapture dialogs", () => {
   it("blocks an adopted capture behind an open Electron alert", async () => {
     const h = setup();
-    let builtinAnswer:
-      | ((accepted: boolean, userInput: string) => void)
-      | null = null;
+    // Set inside Electron's listener, where control flow cannot follow it.
+    const builtin: {
+      answer: ((accepted: boolean, userInput: string) => void) | null;
+    } = { answer: null };
     const pageAnswers: unknown[][] = [];
     h.contents.on("-run-dialog", (_info, callback) => {
       if (typeof callback !== "function") return;
-      builtinAnswer = (accepted, userInput) => {
+      builtin.answer = (accepted, userInput) => {
         callback(accepted, userInput);
       };
     });
@@ -101,7 +116,7 @@ describe("BrowserViewNativeCapture dialogs", () => {
         pageAnswers.push([accepted, userInput]);
       },
     );
-    expect(builtinAnswer).not.toBeNull();
+    expect(builtin.answer).not.toBeNull();
 
     h.contents.debugger.deferResponse("Page.enable", CAPTURE_SESSION);
     const source = h.capture.createSource(h.entry);
@@ -127,8 +142,9 @@ describe("BrowserViewNativeCapture dialogs", () => {
       expect(states).toEqual(["blocked"]);
       expect(h.contents.listenerCount("-run-dialog")).toBe(1);
 
-      const answer = builtinAnswer;
-      if (answer === null) throw new Error("expected Electron's alert callback");
+      const answer = builtin.answer;
+      if (answer === null)
+        throw new Error("expected Electron's alert callback");
       answer(true, "");
       expect(pageAnswers).toEqual([[true, ""]]);
       h.contents.debugger.resolveResponse("Page.enable", CAPTURE_SESSION, {});
@@ -140,7 +156,7 @@ describe("BrowserViewNativeCapture dialogs", () => {
       if (!pageEnableResolved) {
         h.contents.debugger.resolveResponse("Page.enable", CAPTURE_SESSION, {});
       }
-      const answer = builtinAnswer;
+      const answer = builtin.answer;
       if (answer !== null && pageAnswers.length === 0) answer(false, "");
       source.stop();
       h.capture.forget(h.entry);

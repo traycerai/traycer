@@ -383,11 +383,16 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     const browserDebugger = harness.webContents.debugger;
     const lease = harness.session.acquire();
     await lease.ready();
-    browserDebugger.deferResponse("Emulation.setDeviceMetricsOverride", undefined);
+    browserDebugger.deferResponse(
+      "Emulation.setDeviceMetricsOverride",
+      undefined,
+    );
     const sent = metricsSetSent(browserDebugger);
     const setting = harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
     await sent;
-    await expect(harness.session.clearDeviceMetricsOverride()).resolves.toBe(true);
+    await expect(harness.session.clearDeviceMetricsOverride()).resolves.toBe(
+      true,
+    );
     browserDebugger.resolveResponse(
       "Emulation.setDeviceMetricsOverride",
       undefined,
@@ -402,9 +407,11 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     harness.session.renewAttachment();
     await lease.ready();
     expect(
-      browserDebugger.commands.slice(renewalStart).some(
-        (command) => command.method === "Emulation.setDeviceMetricsOverride",
-      ),
+      browserDebugger.commands
+        .slice(renewalStart)
+        .some(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        ),
     ).toBe(false);
     lease.release();
   });
@@ -414,12 +421,17 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     const browserDebugger = harness.webContents.debugger;
     const lease = harness.session.acquire();
     await lease.ready();
-    browserDebugger.deferResponse("Emulation.setDeviceMetricsOverride", undefined);
+    browserDebugger.deferResponse(
+      "Emulation.setDeviceMetricsOverride",
+      undefined,
+    );
     const sentA = metricsSetSent(browserDebugger);
     const settingA = harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
     await sentA;
     const metricsB = { ...DEVICE_METRICS, width: 412 };
-    await expect(harness.session.dispatch(ROOT_TARGET, metricsB)).resolves.toEqual({
+    await expect(
+      harness.session.dispatch(ROOT_TARGET, metricsB),
+    ).resolves.toEqual({
       kind: "cdpSetDeviceMetricsOverride",
       ok: true,
     });
@@ -434,9 +446,11 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     harness.session.renewAttachment();
     await lease.ready();
     expect(
-      browserDebugger.commands.slice(renewalStart).filter(
-        (command) => command.method === "Emulation.setDeviceMetricsOverride",
-      ),
+      browserDebugger.commands
+        .slice(renewalStart)
+        .filter(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        ),
     ).toEqual([
       {
         method: "Emulation.setDeviceMetricsOverride",
@@ -452,7 +466,10 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     const browserDebugger = harness.webContents.debugger;
     const lease = harness.session.acquire();
     await lease.ready();
-    browserDebugger.deferResponse("Emulation.setDeviceMetricsOverride", undefined);
+    browserDebugger.deferResponse(
+      "Emulation.setDeviceMetricsOverride",
+      undefined,
+    );
     const sentA = metricsSetSent(browserDebugger);
     const settingA = harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
     await sentA;
@@ -512,7 +529,10 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     const bareLease = harness.session.acquireBare();
     const lease = harness.session.acquire();
     await lease.ready();
-    browserDebugger.deferResponse("Emulation.setDeviceMetricsOverride", undefined);
+    browserDebugger.deferResponse(
+      "Emulation.setDeviceMetricsOverride",
+      undefined,
+    );
     const sent = metricsSetSent(browserDebugger);
     const setting = harness.session.dispatch(ROOT_TARGET, DEVICE_METRICS);
     await sent;
@@ -533,9 +553,11 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     harness.session.renewAttachment();
     await nextLease.ready();
     expect(
-      browserDebugger.commands.slice(replayStart).some(
-        (command) => command.method === "Emulation.setDeviceMetricsOverride",
-      ),
+      browserDebugger.commands
+        .slice(replayStart)
+        .some(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        ),
     ).toBe(false);
     nextLease.release();
     bareLease.release();
@@ -552,9 +574,11 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     harness.session.renewAttachment();
     await lease.ready();
     expect(
-      browserDebugger.commands.slice(renewalStart).filter(
-        (command) => command.method === "Emulation.setDeviceMetricsOverride",
-      ),
+      browserDebugger.commands
+        .slice(renewalStart)
+        .filter(
+          (command) => command.method === "Emulation.setDeviceMetricsOverride",
+        ),
     ).toHaveLength(1);
     lease.release();
   });

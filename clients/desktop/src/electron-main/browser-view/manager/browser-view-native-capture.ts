@@ -19,9 +19,8 @@ import {
   type RelayedDialog,
 } from "../capture/native-dialog-relay";
 import type { BrowserViewDebugSessions } from "./debug-session-for";
-import type { BrowserViewDrawHolds } from "./browser-view-draw-holds";
 import type { BrowserViewEntry } from "./browser-view-entry";
-import type { BrowserViewGuestThrottling } from "./browser-view-guest-throttling";
+import type { BrowserViewGuestDrawingHolds } from "./browser-view-guest-drawing";
 
 /**
  * How long after a curated Input command settles its own events may still
@@ -59,8 +58,8 @@ export type BrowserViewNativeDialogEvent =
 
 export interface BrowserViewNativeCaptureOptions {
   readonly debugSessions: BrowserViewDebugSessions;
-  readonly drawHolds: BrowserViewDrawHolds;
-  readonly throttling: BrowserViewGuestThrottling;
+  /** Keeps the guest producing frames for as long as a capture runs. */
+  readonly drawing: BrowserViewGuestDrawingHolds;
   readonly drawSignal: NativeCaptureDrawSignal;
   /** The desktop's own box for a dialog, over the guest's window. */
   readonly presentDialog: (
@@ -77,13 +76,6 @@ export interface BrowserViewNativeCaptureOptions {
     held: boolean,
   ) => void;
   readonly devicePixelRatio: (entry: BrowserViewEntry) => number;
-  /**
-   * Keeps the guest's window drawing while unseen, locked or on another
-   * Space, until released.
-   */
-  readonly holdWindowDrawing: (entry: BrowserViewEntry) => {
-    release(): void;
-  };
   readonly now: () => number;
 }
 
@@ -177,18 +169,7 @@ export class BrowserViewNativeCapture {
         entry.webContents.isDestroyed() ? null : entry.webContents.debugger,
       acquireDebugger: () =>
         this.options.debugSessions.ensure(entry).acquireBare(),
-      holdDrawn: () => {
-        const drawn = this.options.drawHolds.hold(entry);
-        const unthrottled = this.options.throttling.hold(entry);
-        const window = this.options.holdWindowDrawing(entry);
-        return {
-          release: () => {
-            drawn.release();
-            unthrottled.release();
-            window.release();
-          },
-        };
-      },
+      holdDrawn: () => this.options.drawing.hold(entry),
       drawSignal: this.options.drawSignal,
       devicePixelRatio: () => this.options.devicePixelRatio(entry),
       pageZoom: () =>
@@ -318,10 +299,7 @@ export class BrowserViewNativeCapture {
       }
     }
     // Paced on its own: input before any capture ran took nothing over.
-    if (
-      !this.captures.has(entry) ||
-      paced(state.lastTakeoverAt)
-    ) {
+    if (!this.captures.has(entry) || paced(state.lastTakeoverAt)) {
       return;
     }
     state.lastTakeoverAt = now;

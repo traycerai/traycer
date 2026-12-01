@@ -309,7 +309,9 @@ describe("NativeDialogRelay", () => {
     emitDialog(h, "alert", "Remote-owned", undefined);
 
     expect(h.relay.ownsOpenDialogs).toBe(true);
-    expect(h.opened).toMatchObject([{ type: "alert", message: "Remote-owned" }]);
+    expect(h.opened).toMatchObject([
+      { type: "alert", message: "Remote-owned" },
+    ]);
     expect(h.builtinCalls).toEqual([]);
   });
 

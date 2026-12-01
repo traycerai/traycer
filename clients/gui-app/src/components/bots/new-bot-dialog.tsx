@@ -57,11 +57,15 @@ export function NewBotDialog(props: {
             dismissedRef.current = false;
           }}
           onCloseAutoFocus={(event) => {
+            // A success leaves focus to the channel it opens.
+            if (!dismissedRef.current) {
+              event.preventDefault();
+              return;
+            }
             // Opened through state, not a `DialogTrigger`: the primitive has
             // no trigger to return focus to.
             const opener = target.opener;
-            if (!dismissedRef.current || opener === null) return;
-            if (!opener.isConnected) return;
+            if (opener === null || !opener.isConnected) return;
             event.preventDefault();
             opener.focus();
           }}

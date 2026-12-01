@@ -22,6 +22,7 @@ import {
 } from "@/lib/browser-view/tiles/window-focus-restore";
 import { BrowserTileFindAdapterBridge } from "@/components/epic-canvas/renderers/browser-tile-find-adapter";
 import { BrowserTileCertificateInterstitial } from "@/components/epic-canvas/renderers/browser-tile-status-panels";
+import { OverGuestPage } from "@/components/browser-tile/over-guest-page";
 import { BrowserTileToolbar } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
 import { BrowserPromptCard } from "./browser-prompt-card";
 import { BrowserStartPage } from "./browser-start-page";
@@ -501,24 +502,9 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     attemptedNavigationRef.current = next;
   }, []);
   const { control } = props.binding;
-  // Main records the hand-off as the person's before focus moves, so its
-  // agent-focus guard does not read the move as stray. Focus moves only if it
-  // is still where they were, or was lost with that element: someone who went
-  // elsewhere while main answered keeps their choice.
-  const focusPage = useCallback(async (): Promise<void> => {
-    const handedFrom = document.activeElement;
-    try {
-      await control({ kind: "personFocusesPage" });
-    } catch {
-      return;
-    }
-    const lostWithIt =
-      handedFrom?.isConnected === false &&
-      (document.activeElement === null ||
-        document.activeElement === document.body);
-    if (document.activeElement !== handedFrom && !lostWithIt) return;
+  const focusPage = useCallback((): void => {
     focusBrowserGuest(registrationId);
-  }, [control, registrationId]);
+  }, [registrationId]);
   const chrome = useElectronTabChrome({
     profile: sessionProfile,
     control,
@@ -534,7 +520,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     zoomPercent,
     onAttemptedUrl: latchAttemptedUrl,
     focusPage: () => {
-      void focusPage();
+      focusPage();
     },
   });
 
@@ -739,11 +725,13 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
           registrationId={registrationId}
           focusPage={focusPage}
         />
-        <BrowserTileCertificateInterstitial
-          certificateError={certificateError}
-          proceeding={certificateProceeding}
-          onProceed={proceedCertificate}
-        />
+        <OverGuestPage registrationId={registrationId}>
+          <BrowserTileCertificateInterstitial
+            certificateError={certificateError}
+            proceeding={certificateProceeding}
+            onProceed={proceedCertificate}
+          />
+        </OverGuestPage>
       </BrowserViewportFrame>
     </div>
   );

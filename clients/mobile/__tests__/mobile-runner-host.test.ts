@@ -1004,6 +1004,106 @@ describe("MobileRunnerHost", () => {
     expect(closed).toBe(1);
   });
 
+  it("keeps the host page open for the same user and closes it when the user changes", async () => {
+    let closed = 0;
+    const hostPageView: HostPageViewBridge = {
+      support: async () => ({ localhostSubdomains: true }),
+      open: async () => "ended",
+      close: async () => {
+        closed += 1;
+      },
+    };
+    const host = runnerWithPage(null, hostPageView);
+
+    await host.tokenStore.signIn(
+      { token: "access-user-1", refreshToken: "refresh-user-1" },
+      { id: "user-1", email: "user-1@example.com", name: "User 1" },
+    );
+    await host.tokenStore.signIn(
+      {
+        token: "rotated-access-user-1",
+        refreshToken: "rotated-refresh-user-1",
+      },
+      { id: "user-1", email: "user-1@example.com", name: "User 1" },
+    );
+    expect(closed).toBe(0);
+
+    await host.tokenStore.signIn(
+      { token: "access-user-2", refreshToken: "refresh-user-2" },
+      { id: "user-2", email: "user-2@example.com", name: "User 2" },
+    );
+    expect(closed).toBe(1);
+  });
+
+  it("keeps the injected host page open when credential rotation succeeds", async () => {
+    let closed = 0;
+    const hostPageView: HostPageViewBridge = {
+      support: async () => ({ localhostSubdomains: true }),
+      open: async () => "ended",
+      close: async () => {
+        closed += 1;
+      },
+    };
+    const host = runnerWithPage(null, hostPageView);
+
+    await host.tokenStore.signIn(
+      {
+        token: "access-before-rotation",
+        refreshToken: "refresh-before-rotation",
+      },
+      { id: "user-1", email: "user-1@example.com", name: "User 1" },
+    );
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        token: "access-after-rotation",
+        refreshToken: "refresh-after-rotation",
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      host.tokenStore.rotate({
+        userId: "user-1",
+        token: "access-before-rotation",
+      }),
+    ).resolves.toMatchObject({
+      outcome: "applied",
+      pair: {
+        token: "access-after-rotation",
+        refreshToken: "refresh-after-rotation",
+      },
+    });
+    await expect(host.tokenStore.get()).resolves.toMatchObject({
+      token: "access-after-rotation",
+      refreshToken: "refresh-after-rotation",
+      user: { id: "user-1" },
+    });
+    expect(closed).toBe(0);
+  });
+
+  it("closes the host page when a write replaces the restored account", async () => {
+    nativeMocks.storage.set(
+      CREDENTIALS_KEY,
+      JSON.stringify(credentialsRecord("restored-user")),
+    );
+    let closed = 0;
+    const hostPageView: HostPageViewBridge = {
+      support: async () => ({ localhostSubdomains: true }),
+      open: async () => "ended",
+      close: async () => {
+        closed += 1;
+      },
+    };
+    const host = runnerWithPage(null, hostPageView);
+
+    await host.tokenStore.signIn(
+      { token: "access-new-user", refreshToken: "refresh-new-user" },
+      { id: "new-user", email: "new-user@example.com", name: "New User" },
+    );
+
+    expect(closed).toBe(1);
+  });
+
   it("keeps the sign-in event's user when the first stored read later resolves signed out", async () => {
     const gate = gateSecondCredentialsRead("{}", "hold");
     const host = runnerWithFleet(() => Promise.resolve([]));

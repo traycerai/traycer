@@ -72,11 +72,16 @@ type DataListener = (event: {
   readonly data: string;
 }) => void;
 type RefListener = (event: { readonly connectionId: number }) => void;
+type ConnectionClosedListener = (event: {
+  readonly connectionId: number;
+  readonly orderly: boolean;
+}) => void;
 type PluginListener =
   | ViewOpenedListener
   | ConnectionListener
   | DataListener
-  | RefListener;
+  | RefListener
+  | ConnectionClosedListener;
 
 function isViewOpened(
   eventName: string,
@@ -109,11 +114,13 @@ function isEnd(
 function isConnectionClosed(
   eventName: string,
   listener: PluginListener,
-): listener is RefListener {
+): listener is ConnectionClosedListener {
   return eventName === "connectionClosed";
 }
 
 class RecordingTunnel implements HostTunnel {
+  private readonly resetGate = new Deferred<void>();
+  readonly whenReset = this.resetGate.promise;
   readonly log: Array<
     | { readonly kind: "write"; readonly bytes: Uint8Array }
     | { readonly kind: "end" }
@@ -137,6 +144,7 @@ class RecordingTunnel implements HostTunnel {
 
   reset(): void {
     this.log.push({ kind: "reset" });
+    this.resetGate.resolve(undefined);
   }
 }
 
@@ -167,10 +175,12 @@ class FakeHostPagePlugin implements HostPageViewPluginSlice {
   private connectionListener: ConnectionListener | null = null;
   private dataListener: DataListener | null = null;
   private endListener: RefListener | null = null;
-  private connectionClosedListener: RefListener | null = null;
+  private connectionClosedListener: ConnectionClosedListener | null = null;
   private readonly openGates: Array<
     Deferred<{ readonly viewId: string; readonly reason: string }>
   > = [];
+  private readonly openDismissals: Deferred<void>[] = [];
+  private readonly openWaiters = new Map<number, Deferred<void>>();
 
   capabilities(): Promise<{
     readonly supported: boolean;
@@ -186,11 +196,30 @@ class FakeHostPagePlugin implements HostPageViewPluginSlice {
     readonly url: string;
   }): Promise<{ readonly viewId: string; readonly reason: string }> {
     this.opens.push(options.url);
+    this.openWaiters.get(this.opens.length)?.resolve(undefined);
+    this.openWaiters.delete(this.opens.length);
     const gate = new Deferred<{
       readonly viewId: string;
       readonly reason: string;
     }>();
     this.openGates.push(gate);
+    this.openDismissals.push(new Deferred<void>());
+    return gate.promise;
+  }
+
+  whenDismissed(count: number): Promise<void> {
+    const gate = this.openDismissals[count - 1];
+    if (gate === undefined)
+      throw new Error("no host page dismissal is waiting");
+    return gate.promise;
+  }
+
+  whenOpenCount(count: number): Promise<void> {
+    if (this.opens.length >= count) return Promise.resolve();
+    const existing = this.openWaiters.get(count);
+    if (existing !== undefined) return existing.promise;
+    const gate = new Deferred<void>();
+    this.openWaiters.set(count, gate);
     return gate.promise;
   }
 
@@ -256,8 +285,12 @@ class FakeHostPagePlugin implements HostPageViewPluginSlice {
     listener: DataListener,
   ): Promise<PluginListenerHandle>;
   addListener(
-    eventName: "end" | "connectionClosed",
+    eventName: "end",
     listener: RefListener,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: "connectionClosed",
+    listener: ConnectionClosedListener,
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName:
@@ -315,18 +348,25 @@ class FakeHostPagePlugin implements HostPageViewPluginSlice {
     listener({ connectionId });
   }
 
-  emitConnectionClosed(connectionId: number): void {
+  emitConnectionClosed(event: {
+    readonly connectionId: number;
+    readonly orderly: boolean;
+  }): void {
     const listener = this.connectionClosedListener;
     if (listener === null) {
       throw new Error("connectionClosed listener is not registered");
     }
-    listener({ connectionId });
+    listener(event);
   }
 
   finishOpen(viewId: string, reason: string): void {
     const gate = this.openGates.shift();
     if (gate === undefined) throw new Error("no host page open is waiting");
     gate.resolve({ viewId, reason });
+    const dismissal = this.openDismissals.shift();
+    if (dismissal === undefined)
+      throw new Error("no host page dismissal is waiting");
+    dismissal.resolve(undefined);
   }
 }
 
@@ -334,9 +374,8 @@ async function untilOpened(
   plugin: FakeHostPagePlugin,
   count: number,
 ): Promise<void> {
-  await vi.waitFor(() => {
-    expect(plugin.opens).toHaveLength(count);
-  });
+  await plugin.whenOpenCount(count);
+  expect(plugin.opens).toHaveLength(count);
 }
 
 /** Resolves the connector's tunnel and waits until production has attached it. */
@@ -525,14 +564,13 @@ describe("createHostPageViewBridge", () => {
     void opened;
   });
 
-  it("refuses a reset before and after the ack, and ignores one the page already closed", async () => {
+  it("refuses resets before and after the ack, and ignores one the page already closed", async () => {
     const plugin = new FakeHostPagePlugin();
     const bridge = createHostPageViewBridge(plugin);
-    const gate = new Deferred<HostTunnel>();
-    let handlers: HostTunnelHandlers | null = null;
-    const connect: HostPageConnector = (_target, nextHandlers) => {
-      handlers = nextHandlers;
-      return gate.promise;
+    const handlers: HostTunnelHandlers[] = [];
+    const connect: HostPageConnector = (_target, nextHandlers, _view) => {
+      handlers.push(nextHandlers);
+      return pendingTunnel();
     };
 
     const opened = bridge.open("http://localhost:5173/", connect);
@@ -544,19 +582,26 @@ describe("createHostPageViewBridge", () => {
       host: "localhost",
       port: 5173,
     });
-    const captured = requireHandlers(handlers);
-
-    captured.onReset(LINK_DROPPED);
+    const beforeAck = requireHandlers(handlers[0] ?? null);
+    beforeAck.onReset(LINK_DROPPED);
     expect(plugin.refuses).toEqual([5]);
+    plugin.emitConnectionClosed({ connectionId: 5, orderly: false });
 
-    captured.onOpen();
-    captured.onReset(LINK_DROPPED);
-    expect(plugin.accepts).toEqual([5]);
-    expect(plugin.refuses).toEqual([5, 5]);
+    plugin.emitConnection({
+      connectionId: 6,
+      viewId: "view-1",
+      host: "localhost",
+      port: 5173,
+    });
+    const afterAck = requireHandlers(handlers[1] ?? null);
+    afterAck.onOpen();
+    afterAck.onReset(LINK_DROPPED);
+    expect(plugin.accepts).toEqual([6]);
+    expect(plugin.refuses).toEqual([5, 6]);
 
-    plugin.emitConnectionClosed(5);
-    captured.onReset(LINK_DROPPED);
-    expect(plugin.refuses).toEqual([5, 5]);
+    plugin.emitConnectionClosed({ connectionId: 6, orderly: false });
+    afterAck.onReset(LINK_DROPPED);
+    expect(plugin.refuses).toEqual([5, 6]);
     void opened;
   });
 
@@ -722,9 +767,8 @@ describe("createHostPageViewBridge", () => {
     });
     await settleAttach(gate, tunnel);
     requireHandlers(handlers).onData(PAGE_BYTES);
-    await vi.waitFor(() => {
-      expect(tunnel.log).toEqual([{ kind: "reset" }]);
-    });
+    await tunnel.whenReset;
+    expect(tunnel.log).toEqual([{ kind: "reset" }]);
     void opened;
   });
 
@@ -745,7 +789,7 @@ describe("createHostPageViewBridge", () => {
       port: 5173,
     });
     await settleAttach(gate, tunnel);
-    plugin.emitConnectionClosed(13);
+    plugin.emitConnectionClosed({ connectionId: 13, orderly: false });
 
     expect(tunnel.log).toEqual([{ kind: "reset" }]);
     void opened;
@@ -767,11 +811,151 @@ describe("createHostPageViewBridge", () => {
       host: "localhost",
       port: 5173,
     });
-    plugin.emitConnectionClosed(14);
+    plugin.emitConnectionClosed({ connectionId: 14, orderly: false });
     await settleAttach(gate, tunnel);
 
     expect(tunnel.log).toEqual([{ kind: "reset" }]);
     void opened;
+  });
+
+  it("does not reset a tunnel on orderly close while the final page data drains", async () => {
+    const plugin = new FakeHostPagePlugin();
+    const bridge = createHostPageViewBridge(plugin);
+    const gate = new Deferred<HostTunnel>();
+    const tunnel = new RecordingTunnel();
+    let handlers: HostTunnelHandlers | null = null;
+    const connect: HostPageConnector = (_target, nextHandlers) => {
+      handlers = nextHandlers;
+      return gate.promise;
+    };
+
+    const trace: string[] = [];
+    const dismissed = bridge
+      .open("http://localhost:5173/", connect)
+      .then((result) => {
+        trace.push("open-settled");
+        return result;
+      });
+    await untilOpened(plugin, 1);
+    plugin.emitViewOpened("view-1", "http://localhost:5173/");
+    plugin.emitConnection({
+      connectionId: 15,
+      viewId: "view-1",
+      host: "localhost",
+      port: 5173,
+    });
+    await settleAttach(gate, tunnel);
+
+    tunnel.acceptWrite = false;
+    plugin.emitData(15, encodeBase64(PAGE_BYTES));
+    expect(plugin.consumedCalls).toEqual([]);
+    plugin.emitEnd(15);
+    const orderlyClose = { connectionId: 15, orderly: true };
+    const nativeDismissed = plugin.whenDismissed(1);
+    plugin.emitConnectionClosed(orderlyClose);
+    plugin.finishOpen("view-1", "ended");
+    await nativeDismissed;
+    trace.push("native-dismissed");
+
+    // A later native open is an observable checkpoint that the dismissed
+    // view's completion is independent of the tunnel's eventual drain.
+    const nextOpen = bridge.open("http://localhost:5173/next", () =>
+      pendingTunnel(),
+    );
+    await untilOpened(plugin, 2);
+    expect(trace).toEqual(["native-dismissed", "open-settled"]);
+
+    expect(tunnel.log).toEqual([
+      { kind: "write", bytes: PAGE_BYTES },
+      { kind: "end" },
+    ]);
+
+    const streamHandlers = requireHandlers(handlers);
+    streamHandlers.onDrain();
+    streamHandlers.onFinished();
+    trace.push("host-finished");
+    plugin.finishOpen("view-2", "ended");
+    await expect(nextOpen).resolves.toBe("ended");
+    await expect(dismissed).resolves.toBe("ended");
+    expect(trace).toEqual([
+      "native-dismissed",
+      "open-settled",
+      "host-finished",
+    ]);
+    expect(tunnel.log).toEqual([
+      { kind: "write", bytes: PAGE_BYTES },
+      { kind: "end" },
+    ]);
+  });
+
+  it("settles an orderly drain when the host resets the tunnel", async () => {
+    const plugin = new FakeHostPagePlugin();
+    const bridge = createHostPageViewBridge(plugin);
+    const gate = new Deferred<HostTunnel>();
+    const tunnel = new RecordingTunnel();
+    let handlers: HostTunnelHandlers | null = null;
+    const connect: HostPageConnector = (_target, nextHandlers) => {
+      handlers = nextHandlers;
+      return gate.promise;
+    };
+
+    const opened = bridge.open("http://localhost:5173/", connect);
+    await untilOpened(plugin, 1);
+    plugin.emitViewOpened("view-1", "http://localhost:5173/");
+    plugin.emitConnection({
+      connectionId: 17,
+      viewId: "view-1",
+      host: "localhost",
+      port: 5173,
+    });
+    await settleAttach(gate, tunnel);
+
+    plugin.emitEnd(17);
+    const orderlyClose = { connectionId: 17, orderly: true };
+    plugin.emitConnectionClosed(orderlyClose);
+    const nativeDismissed = plugin.whenDismissed(1);
+    plugin.finishOpen("view-1", "ended");
+    await nativeDismissed;
+
+    requireHandlers(handlers).onReset(LINK_DROPPED);
+    await expect(opened).resolves.toBe("ended");
+    expect(tunnel.log).toEqual([{ kind: "end" }]);
+  });
+
+  it("flushes buffered page data and end when orderly close precedes connector attach", async () => {
+    const plugin = new FakeHostPagePlugin();
+    const bridge = createHostPageViewBridge(plugin);
+    const gate = new Deferred<HostTunnel>();
+    const tunnel = new RecordingTunnel();
+    let handlers: HostTunnelHandlers | null = null;
+    const connect: HostPageConnector = (_target, nextHandlers) => {
+      handlers = nextHandlers;
+      return gate.promise;
+    };
+
+    const dismissed = bridge.open("http://localhost:5173/", connect);
+    await untilOpened(plugin, 1);
+    plugin.emitViewOpened("view-1", "http://localhost:5173/");
+    plugin.emitConnection({
+      connectionId: 16,
+      viewId: "view-1",
+      host: "localhost",
+      port: 5173,
+    });
+    plugin.emitData(16, encodeBase64(PAGE_BYTES));
+    plugin.emitEnd(16);
+    const orderlyClose = { connectionId: 16, orderly: true };
+    plugin.emitConnectionClosed(orderlyClose);
+    plugin.finishOpen("view-1", "ended");
+
+    await settleAttach(gate, tunnel);
+    requireHandlers(handlers).onFinished();
+    await expect(dismissed).resolves.toBe("ended");
+
+    expect(tunnel.log).toEqual([
+      { kind: "write", bytes: PAGE_BYTES },
+      { kind: "end" },
+    ]);
   });
 
   it("returns the native close reason, maps an unknown one to ended, and resets every connection", async () => {

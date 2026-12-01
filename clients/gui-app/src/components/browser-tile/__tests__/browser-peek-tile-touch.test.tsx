@@ -902,6 +902,7 @@ describe("BrowserPeekTile touch translation", () => {
     fireEvent(ime, insertTextEvent("z"));
     expect(clickAndTextOrder(stream)).toEqual([]);
     fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
     expect(keyboardFrames(stream)).toEqual([]);
 
     tapAt(button, 400, 150);
@@ -927,6 +928,7 @@ describe("BrowserPeekTile touch translation", () => {
       paintNextFrame(stream, 8);
     });
     fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
     pastePlain(ime, "z");
 
     expect(keyboardFrames(stream)).toEqual([]);

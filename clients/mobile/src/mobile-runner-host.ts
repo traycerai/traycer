@@ -617,9 +617,16 @@ export class MobileRunnerHost implements IRunnerHost {
     this.voiceAudio = options.voiceAudio;
     this.deviceDictation = options.deviceDictation;
     this.notifications = buildNotifications(options.pushRegistration);
+    const hostPageView = options.hostPageView;
+    this.hostPageView = hostPageView;
     this.tokenStore = new MobileTokenStore(
       this.secureStorage,
       options.authnBaseUrl,
+      hostPageView === null
+        ? null
+        : () => {
+            void hostPageView.close();
+          },
     );
     this.hostTokens = createHostTokenSource({
       persistence: createSecureStorageHostTokenPersistence(
@@ -632,14 +639,6 @@ export class MobileRunnerHost implements IRunnerHost {
       now: Date.now,
     });
     const tokenStore = this.tokenStore;
-    this.hostPageView = options.hostPageView;
-    const hostPageView = this.hostPageView;
-    if (hostPageView !== null) {
-      // A page opened through the signed-in session closes with it.
-      tokenStore.subscribe((change) => {
-        if (!change.present) void hostPageView.close();
-      });
-    }
     forgetHostTokensOnSignOut(
       {
         current: async () => (await tokenStore.get())?.user.id ?? null,
@@ -1988,6 +1987,7 @@ class MobileTokenStore implements ITokenStore {
   constructor(
     private readonly secureStorage: ISecureStorage,
     private readonly authnBaseUrl: string,
+    private readonly onSignInEnded: (() => void) | null,
   ) {}
 
   subscribeSignInStorageLow(): Disposable {
@@ -2133,6 +2133,7 @@ class MobileTokenStore implements ITokenStore {
         await this.prepareDestructiveChange(current);
       }
       await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
+      this.onSignInEnded?.();
       this.commit(null, true);
     });
   }
@@ -2147,6 +2148,7 @@ class MobileTokenStore implements ITokenStore {
       }
       await this.prepareDestructiveChange(stored);
       await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
+      this.onSignInEnded?.();
       this.commit(null, true);
       return "deleted";
     });
@@ -2262,6 +2264,9 @@ class MobileTokenStore implements ITokenStore {
         MOBILE_TOKEN_STORE_KEY,
         JSON.stringify(credentials),
       );
+      if (current !== null && current.user.id !== credentials.user.id) {
+        this.onSignInEnded?.();
+      }
       this.commit(credentials, true);
       return true;
     });

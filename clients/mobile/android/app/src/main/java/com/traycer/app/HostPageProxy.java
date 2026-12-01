@@ -20,6 +20,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -38,6 +39,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class HostPageProxy {
     static final String TAG = "HostPageView";
     private static final int MAX_HEAD_BYTES = 64 * 1024;
+    private static final int MAX_CHUNK_LINE_BYTES = 8192;
     private static final int HEAD_TIMEOUT_MS = 15_000;
     /** A connection must have sent its whole first head by then, however slowly. */
     private static final int HEAD_DEADLINE_MS = 15_000;
@@ -56,7 +58,7 @@ final class HostPageProxy {
     interface ConnectionEvents {
         void onData(Connection connection, byte[] bytes, int length);
         void onEnd(Connection connection);
-        void onClosed(Connection connection);
+        void onClosed(Connection connection, boolean orderly);
     }
 
     private final ServerSocket server;
@@ -342,7 +344,7 @@ final class HostPageProxy {
                     : (b == '\r' ? 1 : 0);
             }
             String text = new String(raw.toByteArray(), StandardCharsets.ISO_8859_1);
-            String[] lines = text.split("\r\n");
+            String[] lines = text.split("\r\n", -1);
             String[] requestLine = lines[0].split(" ");
             if (requestLine.length != 3) throw new IOException("malformed request line");
             List<String[]> headers = new ArrayList<>();
@@ -428,6 +430,8 @@ final class HostPageProxy {
         private final boolean connect;
         private final ExecutorService writer = Executors.newSingleThreadExecutor();
         private final Object windowLock = new Object();
+        /** Orders an EOF already being published before the terminal close event. */
+        private final Object endEvents = new Object();
         private int unacknowledged = 0;
         private final AtomicBoolean started = new AtomicBoolean(false);
         private final AtomicBoolean finished = new AtomicBoolean(false);
@@ -449,20 +453,24 @@ final class HostPageProxy {
 
         /** The tunnel to the host is open: answer a CONNECT and start reading. */
         void accept() {
-            if (!started.compareAndSet(false, true)) return;
+            if (finished.get() || !started.compareAndSet(false, true)) return;
             Thread reader = new Thread(this::readLoop, "host-page-proxy-read-" + id);
             reader.setDaemon(true);
             if (connect) {
-                writer.execute(() -> {
-                    try {
-                        OutputStream out = socket.getOutputStream();
-                        out.write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
-                        out.flush();
-                        reader.start();
-                    } catch (IOException e) {
-                        reset();
-                    }
-                });
+                try {
+                    writer.execute(() -> {
+                        try {
+                            OutputStream out = socket.getOutputStream();
+                            out.write("HTTP/1.1 200 Connection Established\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                            out.flush();
+                            reader.start();
+                        } catch (IOException e) {
+                            reset();
+                        }
+                    });
+                } catch (RejectedExecutionException ignored) {
+                    // Teardown shut down the writer after the finished check.
+                }
             } else {
                 reader.start();
             }
@@ -482,7 +490,7 @@ final class HostPageProxy {
                         reset();
                     }
                 });
-            } catch (RuntimeException e) {
+            } catch (RejectedExecutionException e) {
                 failed.run();
             }
         }
@@ -491,15 +499,17 @@ final class HostPageProxy {
         void endOutbound() {
             try {
                 writer.execute(() -> {
-                    outboundEnded = true;
+                    if (finished.get() || outboundEnded) return;
                     try {
                         socket.shutdownOutput();
-                    } catch (IOException ignored) {
-                        // Already closed.
+                    } catch (IOException e) {
+                        reset();
+                        return;
                     }
-                    if (inboundEnded) finish();
+                    outboundEnded = true;
+                    if (inboundEnded) finish(true);
                 });
-            } catch (RuntimeException ignored) {
+            } catch (RejectedExecutionException ignored) {
                 // Already finished.
             }
         }
@@ -513,19 +523,20 @@ final class HostPageProxy {
         }
 
         void reset() {
-            closeQuietly(socket);
-            finish();
+            finish(false);
         }
 
-        private void finish() {
-            if (!finished.compareAndSet(false, true)) return;
-            closeQuietly(socket);
-            writer.shutdown();
-            synchronized (windowLock) {
-                windowLock.notifyAll();
+        private void finish(boolean orderly) {
+            synchronized (endEvents) {
+                if (!finished.compareAndSet(false, true)) return;
+                closeQuietly(socket);
+                writer.shutdown();
+                synchronized (windowLock) {
+                    windowLock.notifyAll();
+                }
+                events.onClosed(this, orderly);
             }
             forget(this);
-            events.onClosed(this);
         }
 
         private void readLoop() {
@@ -538,7 +549,7 @@ final class HostPageProxy {
                         emit(head.toOriginForm());
                         if (head.upgrades()) {
                             pipeRaw();
-                            return;
+                            break;
                         }
                         if (head.chunked()) {
                             copyChunked();
@@ -556,9 +567,12 @@ final class HostPageProxy {
                         if (!target.sameAs(head.target())) throw new IOException("target changed mid-connection");
                     }
                 }
-                inboundEnded = true;
-                events.onEnd(this);
-                if (outboundEnded) finish();
+                synchronized (endEvents) {
+                    if (finished.get()) return;
+                    events.onEnd(this);
+                    inboundEnded = true;
+                }
+                if (outboundEnded) finish(true);
             } catch (IOException | InterruptedException e) {
                 reset();
             }
@@ -587,7 +601,6 @@ final class HostPageProxy {
         private void copyChunked() throws IOException, InterruptedException {
             while (true) {
                 String sizeLine = readLine();
-                emit((sizeLine + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
                 int semicolon = sizeLine.indexOf(';');
                 String sizeText = (semicolon < 0 ? sizeLine : sizeLine.substring(0, semicolon)).trim();
                 long size;
@@ -596,6 +609,8 @@ final class HostPageProxy {
                 } catch (NumberFormatException e) {
                     throw new IOException("bad chunk size");
                 }
+                if (size < 0 || size > Long.MAX_VALUE - 2) throw new IOException("bad chunk size");
+                emit((sizeLine + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
                 if (size == 0) {
                     while (true) {
                         String trailer = readLine();
@@ -612,9 +627,13 @@ final class HostPageProxy {
             while (true) {
                 int b = in.read();
                 if (b < 0) throw new IOException("chunked body cut short");
-                if (b == '\n') break;
-                if (b != '\r') line.write(b);
-                if (line.size() > 8192) throw new IOException("chunk line too long");
+                if (b == '\r') {
+                    if (in.read() != '\n') throw new IOException("bad chunk line ending");
+                    break;
+                }
+                if (b == '\n') throw new IOException("bad chunk line ending");
+                if (line.size() == MAX_CHUNK_LINE_BYTES - 2) throw new IOException("chunk line too long");
+                line.write(b);
             }
             return new String(line.toByteArray(), StandardCharsets.ISO_8859_1);
         }

@@ -88,7 +88,9 @@ export class BrowserViewAnnotationHost {
         getURL: () => guest.getURL(),
         getTitle: () => guest.getTitle(),
         capturePage: () =>
-          this.drawHolds.withHold(entry, () => guest.capturePage()),
+          this.drawHolds.withHold(entry, () =>
+            guest.capturePage(undefined, { stayHidden: false }),
+          ),
       },
       debugSession: this.debugSessions.ensure(entry),
       theme: input.theme,

@@ -34,6 +34,7 @@ import type {
   BrowserViewWindow,
 } from "../browser-view/browser-view-port";
 import { hostPlatformFromProcessPlatform } from "../browser-view/manager/browser-view-chords";
+import { pickGuestReset } from "../browser-view/manager/browser-view-guest-rest";
 import {
   BROWSER_VIEW_PARTITION,
   createBrowserViewWebPreferences,
@@ -377,15 +378,7 @@ export function registerBrowserViewIpc(
         bridge.windowRegistry.off("change", listener);
       };
     },
-    isWindowShown: (windowId) => {
-      const window = bridge.windowRegistry.getRecordById(windowId)?.window;
-      return (
-        isElectronBrowserWindow(window) &&
-        !window.isDestroyed() &&
-        window.isVisible() &&
-        !window.isMinimized()
-      );
-    },
+    isWindowShown: (windowId) => isRegisteredWindowShown(bridge, windowId),
     // The registry reports show and hide as `change`, minimize and restore as
     // `geometry`.
     onWindowShownChange: (listener) => {
@@ -406,6 +399,11 @@ export function registerBrowserViewIpc(
         isBackgroundRenderingRequired(window.webContents)
       );
     },
+    guestReset: (windowId) =>
+      pickGuestReset(
+        process.platform,
+        isRegisteredWindowShown(bridge, windowId),
+      ),
     holdWindowDrawing: (windowId) => {
       const window = bridge.windowRegistry.getRecordById(windowId)?.window;
       if (!isElectronBrowserWindow(window) || window.isDestroyed()) {
@@ -947,6 +945,16 @@ export function registerBrowserViewIpc(
       manager.drawHolds.reportApplied(
         readSenderWindowId(bridge, event),
         browserViewIpcPayload.guestDrawHoldApplied.parse(payload),
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.browserViewGuestFrameRehideResult,
+    (event, payload) => {
+      manager.drawHolds.reportRehide(
+        readSenderWindowId(bridge, event),
+        browserViewIpcPayload.guestFrameRehideResult.parse(payload),
       );
     },
   );
@@ -1550,4 +1558,18 @@ function readSenderWindowId(
     throw new Error("Browser view IPC sender window is not registered");
   }
   return windowId;
+}
+
+/** Shown and not minimised: covered still counts, as main cannot see it. */
+function isRegisteredWindowShown(
+  bridge: RunnerIpcBridge,
+  windowId: string,
+): boolean {
+  const window = bridge.windowRegistry.getRecordById(windowId)?.window;
+  return (
+    isElectronBrowserWindow(window) &&
+    !window.isDestroyed() &&
+    window.isVisible() &&
+    !window.isMinimized()
+  );
 }

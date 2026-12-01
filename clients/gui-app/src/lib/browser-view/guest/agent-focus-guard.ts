@@ -25,7 +25,7 @@ const FOCUS_EVENT_TYPES = ["blur", "focus", "focusin", "focusout"] as const;
  * app code: a focus event with `sourceCapabilities` came from the person's
  * mouse or keyboard, one inside `focus()` / `blur()` came from app code, and a
  * move into the tile of an agent input in flight came from that agent unless
- * main said the person pressed there (`personPress`).
+ * main said the person pressed there (`personPress`) or app code focused it.
  */
 export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
   let intent: Focusable | null = isFocusable(document.activeElement)
@@ -44,9 +44,9 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
    */
   const held = new Map<string, AbortController>();
   /**
-   * Tiles the person pressed into while an agent input there was in flight,
-   * until the move that press makes, or the person or app code puts focus on
-   * an element here.
+   * Tiles the person pressed into, or app code focused, while an agent input
+   * there was in flight, until focus moves there, or the person or app code
+   * puts focus on an element here.
    */
   const personPressed = new Set<string>();
 
@@ -134,6 +134,11 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
    * take-back leaves that focus alone, and says so.
    */
   let appFocusedSinceLoss = false;
+  /**
+   * The tile element the person or app code last put focus in, until focus
+   * leaves it: a take-back leaves that focus alone too.
+   */
+  let chosenTile: Element | null = null;
   /** The take-back this page last took focus for, until it next loses the window's focus. */
   let tookBackFor: string | null = null;
   // Inside a bracket main may have a hand-back on its way that would land
@@ -152,11 +157,24 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
       tell({ kind: "appFocused", reclaimId: tookBackFor });
     }
   };
+  // App code focusing a tile's page, a menu or dialog putting focus back
+  // included, makes the person's move, as their press there does. Main hears
+  // it ahead of the move, on its channel, and the window blur it makes is not
+  // the agent's.
+  const appFocusing = (element: Focusable): void => {
+    const registrationId = browserGuestRegistrationOf(element);
+    if (registrationId === null) return;
+    tell({ kind: "appFocusesTile", registrationId });
+    if (bracketOpenFor(registrationId)) personPressed.add(registrationId);
+    setIntent(null);
+    chosenTile = element;
+  };
   const restoreFocusMethods = wrapFocusMethods(
     () => restoring,
     (delta) => {
       scriptDepth += delta;
     },
+    appFocusing,
     ownFocus,
   );
 
@@ -241,13 +259,15 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
   // Focus this page's frame: Chromium moves the window's focus back for that
   // report, sent ahead of the answer on the same channel, whatever the tile
   // holding it has. Blurring the agent's tile does it when no element should
-  // get it, or the element can't take it now. A tile the person pressed into
-  // is theirs, and is left alone, as is focus app code put here meanwhile.
-  // Held like a bracket until main ends it, once focus has gone on from here:
-  // app code hears only the net change.
+  // get it, or the element can't take it now. Focus the person or app code
+  // put here meanwhile, or in a tile, is theirs, and is left alone. Held like
+  // a bracket until main ends it, once focus has gone on from here: app code
+  // hears only the net change.
   const reclaim = (reclaimId: string): void => {
     brackets.set(reclaimId, null);
-    const appFocused = appFocusedSinceLoss;
+    const appFocused =
+      appFocusedSinceLoss ||
+      (chosenTile !== null && document.activeElement === chosenTile);
     if (appFocused) {
       tell({ kind: "reclaimed", reclaimId, appFocused });
       return;
@@ -315,7 +335,8 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
     const registrationId = browserGuestRegistrationOf(document.activeElement);
     if (registrationId === null) return;
     // Into the tile of an agent input in flight: that agent took it, unless
-    // the person pressed there. Into any other tile: the person or app code.
+    // the person pressed there or app code focused it. Into any other tile:
+    // the person or app code.
     if (bracketOpenFor(registrationId) && !personPressed.has(registrationId)) {
       // Main learns here of a move Chromium made after the input's dispatch.
       tell({ kind: "tileTookFocus", registrationId });
@@ -328,6 +349,7 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
     }
     personPressed.delete(registrationId);
     setIntent(null);
+    chosenTile = document.activeElement;
   };
   const classify = (event: Event): void => {
     const target = event.target;
@@ -413,6 +435,7 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
       appFocusedSinceLoss = false;
       tookBackFor = null;
     }
+    if (event.type === "blur" && event.target === chosenTile) chosenTile = null;
     const announced = announcesPutBack(event);
     if (!restoring) classify(event);
     // Put back as page focus returns, and reported. Chromium announces the
@@ -515,47 +538,60 @@ function dispatchFocusEvent(
 /**
  * Counts app code's own `focus()` / `blur()` calls, so a focus change made
  * inside one is read as app code's intent, a blur to nothing included. The
- * guard's own restore is not counted.
+ * guard's own restore is not counted. `appFocusing` runs ahead of each
+ * `focus()`, `appFocused` after it.
  */
 function wrapFocusMethods(
   isRestoring: () => boolean,
   adjustDepth: (delta: 1 | -1) => void,
+  appFocusing: (element: Focusable) => void,
   appFocused: (element: Focusable) => void,
 ): () => void {
   const restores: Array<() => void> = [];
+  const wrap = (prototype: object, name: "focus" | "blur"): void => {
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
+    const original: unknown = descriptor?.value;
+    if (descriptor === undefined || typeof original !== "function") return;
+    Object.defineProperty(prototype, name, {
+      ...descriptor,
+      value: function callAsAppCode(this: unknown, ...args: unknown[]) {
+        if (isRestoring()) {
+          const restored: unknown = Reflect.apply(original, this, args);
+          return restored;
+        }
+        const element =
+          this instanceof HTMLElement || this instanceof SVGElement
+            ? this
+            : null;
+        if (name === "focus" && element !== null) appFocusing(element);
+        adjustDepth(1);
+        try {
+          const result: unknown = Reflect.apply(original, this, args);
+          if (name === "focus" && element !== null) appFocused(element);
+          return result;
+        } finally {
+          adjustDepth(-1);
+        }
+      },
+    });
+    restores.push(() => {
+      Object.defineProperty(prototype, name, descriptor);
+    });
+  };
   for (const prototype of [HTMLElement.prototype, SVGElement.prototype]) {
-    for (const name of ["focus", "blur"] as const) {
-      const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
-      const original: unknown = descriptor?.value;
-      if (descriptor === undefined || typeof original !== "function") continue;
-      Object.defineProperty(prototype, name, {
-        ...descriptor,
-        value: function callAsAppCode(this: unknown, ...args: unknown[]) {
-          if (isRestoring()) {
-            const restored: unknown = Reflect.apply(original, this, args);
-            return restored;
-          }
-          adjustDepth(1);
-          try {
-            const result: unknown = Reflect.apply(original, this, args);
-            if (
-              name === "focus" &&
-              (this instanceof HTMLElement || this instanceof SVGElement)
-            ) {
-              appFocused(this);
-            }
-            return result;
-          } finally {
-            adjustDepth(-1);
-          }
-        },
-      });
-      restores.push(() => {
-        Object.defineProperty(prototype, name, descriptor);
-      });
-    }
+    wrap(prototype, "focus");
+    wrap(prototype, "blur");
   }
+  // Electron's `<webview>` has a `focus()` of its own, which focuses its
+  // page's window and reaches neither of those. It is defined once the
+  // document has parsed.
+  let stopped = false;
+  void customElements.whenDefined("webview").then((webview) => {
+    const prototype: unknown = Reflect.get(webview, "prototype");
+    if (!stopped && prototype instanceof HTMLElement) wrap(prototype, "focus");
+  });
   return () => {
+    stopped = true;
     for (const restore of restores) restore();
   };
 }

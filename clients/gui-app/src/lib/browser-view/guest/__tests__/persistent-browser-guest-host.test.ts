@@ -29,6 +29,11 @@ import { getDefaultBindings } from "@/lib/keybindings/actions";
 import { isMac } from "@/lib/keybindings/platform";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
+import {
+  __resetDocumentVisibilitySubscribersForTests,
+  setDesktopWindowOnScreen,
+  setDesktopWindowOnScreenReporting,
+} from "@/lib/dom/document-visibility";
 import type {
   BrowserViewGuestHeldInputReport,
   BrowserViewGuestMountRequested,
@@ -238,6 +243,7 @@ afterEach(() => {
   guestResizeObservers.length = 0;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  __resetDocumentVisibilitySubscribersForTests();
 });
 
 /**
@@ -357,6 +363,109 @@ describe("a guest whose input is held", () => {
   function hold(bridge: FakeBrowserViewBridge, held: boolean): void {
     bridge.emitGuestInputHeld({ registrationId: REGISTRATION_A, held });
   }
+
+  it("restores a menu's held-guest focus into its bracket without reporting an agent move", async () => {
+    const bridge = new FakeBrowserViewBridge({});
+    const nativeFocus = Reflect.get(HTMLElement.prototype, "focus");
+    const guardHandlers = new Map<string, EventListener>();
+    const addEventListener = window.addEventListener;
+    const captureGuard = vi
+      .spyOn(window, "addEventListener")
+      .mockImplementation((type, listener, options) => {
+        if (
+          type === "blur" &&
+          options === true &&
+          typeof listener === "function"
+        ) {
+          guardHandlers.set(type, listener);
+        }
+        Reflect.apply(addEventListener, window, [type, listener, options]);
+      });
+    // Electron's own `focus()`: the page's window blur fires inside the call.
+    class TestWebviewElement extends HTMLElement {
+      focus(): void {
+        Reflect.apply(nativeFocus, this, []);
+        const blur = guardHandlers.get("blur");
+        if (blur === undefined) throw new Error("missing guard blur listener");
+        const trustedBlur = new Proxy(new Event("blur"), {
+          get: (event, property) => {
+            if (property === "isTrusted") return true;
+            if (property === "target") return window;
+            const value: unknown = Reflect.get(event, property);
+            return typeof value === "function"
+              ? (...args: unknown[]): unknown => {
+                  const result: unknown = Reflect.apply(value, event, args);
+                  return result;
+                }
+              : value;
+          },
+        });
+        blur(trustedBlur);
+      }
+    }
+    const whenDefined = vi
+      .spyOn(customElements, "whenDefined")
+      .mockResolvedValue(TestWebviewElement);
+    const stopGuard = startAgentFocusGuard(bridge);
+    captureGuard.mockRestore();
+    let menu: HTMLInputElement | null = null;
+    try {
+      await customElements.whenDefined("webview");
+      startHost(bridge, NOOP_ACTIVATE);
+      bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+      const webview = focusableGuestWebview(REGISTRATION_A);
+      Object.setPrototypeOf(webview, TestWebviewElement.prototype);
+      webview.focus();
+      expect(bridge.agentFocusReports).toContainEqual({
+        kind: "appFocusesTile",
+        registrationId: REGISTRATION_A,
+      });
+      hold(bridge, true);
+      const catcher = document.activeElement;
+      if (!(catcher instanceof HTMLElement)) {
+        throw new Error("expected key catcher");
+      }
+      menu = focusNotesField();
+      hold(bridge, false);
+      bridge.emitAgentFocusSignal({
+        kind: "begin",
+        bracketId: "b-menu-restore",
+        registrationId: REGISTRATION_A,
+        agentRegistrationIds: [REGISTRATION_A],
+      });
+      const reportsBeforeRestore = bridge.agentFocusReports.filter(
+        (report) => report.kind === "appFocusesTile",
+      ).length;
+      let reportPrecededFocus = false;
+      webview.addEventListener("focus", () => {
+        reportPrecededFocus =
+          bridge.agentFocusReports.filter(
+            (report) =>
+              report.kind === "appFocusesTile" &&
+              report.registrationId === REGISTRATION_A,
+          ).length > reportsBeforeRestore;
+      });
+      catcher.focus();
+
+      expect(document.activeElement).toBe(webview);
+      expect(reportPrecededFocus).toBe(true);
+      expect(bridge.agentFocusReports).toContainEqual({
+        kind: "appFocusesTile",
+        registrationId: REGISTRATION_A,
+      });
+      expect(
+        bridge.agentFocusReports.some(
+          (report) => report.kind === "tileTookFocus",
+        ),
+      ).toBe(false);
+      bridge.emitAgentFocusSignal({ kind: "end", bracketId: "b-menu-restore" });
+      expect(document.activeElement).toBe(webview);
+    } finally {
+      menu?.remove();
+      stopGuard();
+      whenDefined.mockRestore();
+    }
+  });
 
   /** A key where focus is, and whether the app's own listeners heard it. */
   function type(init: KeyboardEventInit): {
@@ -683,50 +792,15 @@ describe("a guest whose input is held", () => {
     }
   });
 
-  it("hands focus back to the guest, once main has recorded it as the person's", async () => {
+  it("focuses the guest synchronously when its held catcher still owns focus", () => {
     const { bridge, webview } = mountedGuest();
     webview.focus();
     hold(bridge, true);
-    const catcher = document.activeElement;
-    expect(catcher).not.toBe(webview);
+    expect(document.activeElement).not.toBe(webview);
 
     hold(bridge, false);
-    expect(inputReports(bridge)).toEqual([
-      { kind: "handBack", registrationId: REGISTRATION_A },
-    ]);
-    expect(document.activeElement).toBe(catcher);
-
-    await vi.waitFor(() => expect(document.activeElement).toBe(webview));
-  });
-
-  it("does not take focus from someone who went elsewhere before the hand-back", async () => {
-    const { bridge, webview } = mountedGuest();
-    const reported = Promise.withResolvers<void>();
-    vi.spyOn(bridge, "reportGuestHeldInput").mockReturnValue(reported.promise);
-    webview.focus();
-    hold(bridge, true);
-    hold(bridge, false);
-    const notes = focusNotesField();
-    try {
-      reported.resolve();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-
-      expect(document.activeElement).toBe(notes);
-    } finally {
-      notes.remove();
-    }
-  });
-
-  it("hands focus back when main does not answer", async () => {
-    const { bridge, webview } = mountedGuest();
-    webview.focus();
-    hold(bridge, true);
-    vi.spyOn(bridge, "reportGuestHeldInput").mockRejectedValue(
-      new Error("gone"),
-    );
-    hold(bridge, false);
-
-    await vi.waitFor(() => expect(document.activeElement).toBe(webview));
+    expect(inputReports(bridge)).toEqual([]);
+    expect(document.activeElement).toBe(webview);
   });
 
   it("gets the focus a menu puts back after the hold, as a held one keeps it", () => {
@@ -1854,6 +1928,110 @@ describe("persistent browser guest host", () => {
       expectParkedPosture(wrapper);
     });
 
+    /** The wrapper's own visibility at each style pass the host forces on it. */
+    function recordForcedVisibility(wrapper: HTMLElement): string[] {
+      const seen: string[] = [];
+      const real = window.getComputedStyle.bind(window);
+      vi.spyOn(window, "getComputedStyle").mockImplementation(
+        (element, pseudo) => {
+          if (element === wrapper) seen.push(wrapper.style.visibility);
+          return real(element, pseudo);
+        },
+      );
+      return seen;
+    }
+
+    /** The guest main asks about, mounted and shown in a tile or not. */
+    function mountGuestForRehide(presented: boolean): {
+      readonly bridge: FakeBrowserViewBridge;
+      readonly wrapper: HTMLElement;
+      readonly seen: string[];
+    } {
+      controlAnimationFrames();
+      const bridge = new FakeBrowserViewBridge({});
+      startHost(bridge, NOOP_ACTIVATE);
+      bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+      const { wrapper } = guestNodes(REGISTRATION_A);
+      if (presented) setOwnedPlacement(Symbol("tile"), placement(true));
+      return { bridge, wrapper, seen: recordForcedVisibility(wrapper) };
+    }
+
+    function windowOnScreen(onScreen: boolean): void {
+      setDesktopWindowOnScreenReporting(true);
+      setDesktopWindowOnScreen(onScreen);
+    }
+
+    const REHIDE_REQUEST = {
+      requestId: "rehide-1",
+      registrationId: REGISTRATION_A,
+    };
+
+    it.each([
+      ["an unshown guest", false],
+      ["a guest shown in a tile", true],
+    ])(
+      "re-hides %s main asks about while its window is off screen, for one forced style pass",
+      async (_label, presented) => {
+        windowOnScreen(false);
+        const { bridge, wrapper, seen } = mountGuestForRehide(presented);
+
+        bridge.emitGuestFrameRehideRequested(REHIDE_REQUEST);
+        await flushAcknowledgement();
+
+        expect(seen).toEqual(["hidden"]);
+        expect(wrapper.style.visibility).toBe("");
+        expect(bridge.guestFrameRehideCalls).toEqual([
+          { ...REHIDE_REQUEST, rehidden: true },
+        ]);
+      },
+    );
+
+    it("declines a re-hide once the window is on screen again, re-hiding nothing", async () => {
+      windowOnScreen(true);
+      const { bridge, seen } = mountGuestForRehide(true);
+
+      bridge.emitGuestFrameRehideRequested(REHIDE_REQUEST);
+      await flushAcknowledgement();
+
+      expect(seen).toEqual([]);
+      expect(bridge.guestFrameRehideCalls).toEqual([
+        { ...REHIDE_REQUEST, rehidden: false },
+      ]);
+    });
+
+    it("leaves a guest drawn for another read alone", async () => {
+      windowOnScreen(false);
+      const { bridge, seen } = mountGuestForRehide(false);
+      bridge.emitGuestDrawHoldRequested({
+        holdId: "hold-1",
+        registrationId: REGISTRATION_A,
+      });
+
+      bridge.emitGuestFrameRehideRequested(REHIDE_REQUEST);
+      await flushAcknowledgement();
+
+      expect(seen).toEqual([]);
+      expect(bridge.guestFrameRehideCalls).toEqual([
+        { ...REHIDE_REQUEST, rehidden: true },
+      ]);
+    });
+
+    it("re-hides nothing on a draw hold's release alone", () => {
+      windowOnScreen(false);
+      const { bridge, seen } = mountGuestForRehide(false);
+      bridge.emitGuestDrawHoldRequested({
+        holdId: "hold-1",
+        registrationId: REGISTRATION_A,
+      });
+
+      bridge.emitGuestDrawHoldReleased({
+        holdId: "hold-1",
+        registrationId: REGISTRATION_A,
+      });
+
+      expect(seen).toEqual([]);
+    });
+
     it("ignores a release carrying a stale holdId", () => {
       controlAnimationFrames();
       const bridge = new FakeBrowserViewBridge({});
@@ -2016,6 +2194,7 @@ describe("persistent browser guest host", () => {
       bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
       const overlay = browserGuestOverlay(REGISTRATION_A);
       if (overlay === null) throw new Error("no overlay");
+      const { wrapper } = guestNodes(REGISTRATION_A);
       const field = document.createElement("input");
       overlay.appendChild(field);
       setOwnedPlacement(Symbol("tile"), {
@@ -2038,7 +2217,7 @@ describe("persistent browser guest host", () => {
           event.scope,
           event.target,
         ]),
-      ).toEqual([["view-1", "pane-1", overlay, field]]);
+      ).toEqual([["view-1", "pane-1", wrapper, field]]);
       expect(
         recorded.focuses.map(({ viewTabId, paneId, event }) => [
           viewTabId,
@@ -2046,7 +2225,7 @@ describe("persistent browser guest host", () => {
           event.scope,
           event.target,
         ]),
-      ).toEqual([["view-1", "pane-1", overlay, field]]);
+      ).toEqual([["view-1", "pane-1", wrapper, field]]);
       // The page's held keys stay where they are: the field keeps its focus.
       expect(document.activeElement).toBe(field);
     });

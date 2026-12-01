@@ -471,6 +471,8 @@ export const RunnerHostInvoke = {
   browserViewGuestViewportResult: "runnerHost:browserView:guest:viewportResult",
   browserViewGuestDrawHoldApplied:
     "runnerHost:browserView:guest:drawHoldApplied",
+  browserViewGuestFrameRehideResult:
+    "runnerHost:browserView:guest:frameRehideResult",
   browserViewPagePromptAnswer: "runnerHost:browserView:pagePrompt:answer",
   browserViewGuestHeldInputReport:
     "runnerHost:browserView:guest:heldInputReport",
@@ -635,6 +637,8 @@ export const RunnerHostEvent = {
     "runnerHost:event:browserView:guest:drawHoldRequested",
   browserViewGuestDrawHoldReleased:
     "runnerHost:event:browserView:guest:drawHoldReleased",
+  browserViewGuestFrameRehideRequested:
+    "runnerHost:event:browserView:guest:frameRehideRequested",
   browserViewPagePromptChange: "runnerHost:event:browserView:pagePrompt:change",
   browserViewGuestInputHeld: "runnerHost:event:browserView:guest:inputHeld",
   browserViewAgentFocusSignal: "runnerHost:event:browserView:agentFocus:signal",

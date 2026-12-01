@@ -5,7 +5,9 @@ import {
   browserGuestCssClipAnchorName,
   browserGuestCssClipSizeAnchorName,
   clearBrowserGuestTilePlacement,
+  markBrowserGuestTile,
   setBrowserGuestTilePlacement,
+  unmarkBrowserGuestTile,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import {
   notifyTileRects,
@@ -70,6 +72,7 @@ export function usePublishBrowserGuestTile(input: {
     const surface = surfaceRef.current;
     if (surface !== null) {
       surface.style.setProperty("anchor-name", anchorName);
+      markBrowserGuestTile(surface, registrationId);
     }
     setBrowserGuestTilePlacement(owner, {
       registrationId,
@@ -105,6 +108,7 @@ export function usePublishBrowserGuestTile(input: {
     return () => {
       if (surface?.style.getPropertyValue("anchor-name") === anchorName)
         surface.style.removeProperty("anchor-name");
+      if (surface !== null) unmarkBrowserGuestTile(surface, registrationId);
       clearBrowserGuestTilePlacement(owner, registrationId);
     };
   }, [anchorName, owner, registrationId, surfaceRef]);

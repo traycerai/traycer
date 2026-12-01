@@ -20,11 +20,12 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  * (`gui-app/src/lib/browser-view/tiles/desktop-background-rendering.ts`) and
  * hands it back when the last one is disposed.
  *
- * The other exception is a remote capture of a guest in the window. Chromium
- * sends no screencast frame from a window whose compositor stopped, so while
- * a capture runs, main holds the window drawing itself
- * ({@link holdBackgroundRendering}), and the screen lock no longer stops the
- * picture.
+ * The other exception is a read of a guest in the window that needs one of its
+ * frames: a remote device's capture for as long as it runs, and an agent's
+ * screenshot, frame-aligned input or viewport change for that one command.
+ * Chromium draws no guest frame in a window whose compositor stopped, so main
+ * holds the window drawing itself ({@link holdBackgroundRendering}) for that
+ * long, and the screen lock no longer stops it.
  *
  * Why not leave throttling off for the whole window, as it was: Electron
  * implements `backgroundThrottling: false` by making
@@ -47,7 +48,22 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
  *   happened while the demand was on was swallowed. The window's display
  *   re-throttles at once, but the page stays `"visible"` - timers, rAF and
  *   frame production - until its next show, restore or occlusion change. That
- *   is a known ceiling of the exception, not of the default.
+ *   is a known ceiling of the exception, not of the default. An agent's
+ *   one-command hold shares it (owner ruling, 1 Dec 2026): after an agent's
+ *   screenshot, pointer move, wheel or viewport change on a tab while its
+ *   window is unseen, the window keeps drawing (measured at about the cost of
+ *   a shown window) until a person next shows, restores or uncovers it. No
+ *   public Electron API re-hides it. A viewport change holds only the window.
+ *   When the last reader of a guest (a screenshot, pointer move or wheel, its
+ *   deadline included, a remote device's capture or PiP) hands its throttling
+ *   back, the guest is put back to sleep the way Chromium holds the window:
+ *   the page makes its frame not rendered for one pass in a window Chromium
+ *   treats as hidden, and a copy that keeps it hidden recovers it in one it
+ *   treats as occluded (`browser-view/manager/browser-view-guest-rest.ts`).
+ *   Neither changes what a person sees. A copy still stuck half a second
+ *   after the hand-back in a window that wants a copy holds the window
+ *   drawing until it ends: at most once per hand-back, for at most two
+ *   seconds, so after a command's own 15 s the window draws at most two more.
  *
  * A document's demand belongs to the document that made it. Each new document
  * re-asserts its own demand when it installs (normally "not required"), and
@@ -142,10 +158,10 @@ export function isBackgroundRenderingRequired(
 
 /**
  * Keeps the window drawing until released, whatever its document asks for or
- * however it navigates. A remote capture of a guest in the window takes one:
- * Chromium sends no screencast frame from a window whose compositor stopped,
- * and a locked screen, another Space or a window never shown since launch all
- * stop it.
+ * however it navigates. Every read that needs a frame of a guest in the window
+ * takes one: Chromium draws no guest frame in a window whose compositor
+ * stopped, and a locked screen, another Space or a window never shown since
+ * launch all stop it.
  */
 export function holdBackgroundRendering(target: BackgroundRenderingTarget): {
   release(): void;
