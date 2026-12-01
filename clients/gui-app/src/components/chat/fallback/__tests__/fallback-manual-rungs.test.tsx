@@ -1561,7 +1561,7 @@ describe("FallbackManualRungActions", () => {
     harness.mutating = 1;
     renderActions(TURN_ID);
     expect(harness.mutatingArgs).toContainEqual({
-      mutationKey: chatFallbackMutationKeys.runManualRung(CHAT_ID),
+      mutationKey: chatFallbackMutationKeys.runManualRung(EPIC_ID, CHAT_ID),
     });
     expect(buttonNamed("Retry").disabled).toBe(true);
     expect(

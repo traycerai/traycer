@@ -21,7 +21,7 @@ describe("useAddressDraft", () => {
     expect(result.current.addressValue).toBe(URL_B);
   });
 
-  it("keeps a focused draft across a navigation and restores it on blur", () => {
+  it("keeps a focused draft across a navigation and after the field is left", () => {
     const { result, rerender } = renderHook(
       (liveUrl: string) => useAddressDraft(liveUrl),
       { initialProps: URL_A },
@@ -41,7 +41,7 @@ describe("useAddressDraft", () => {
     act(() => {
       result.current.onAddressFocusChange(false);
     });
-    expect(result.current.addressValue).toBe(URL_B);
+    expect(result.current.addressValue).toBe(TYPED);
   });
 
   it("holds a submitted draft until the next navigation lands", () => {
@@ -60,12 +60,10 @@ describe("useAddressDraft", () => {
     expect(result.current.addressValue).toBe(URL_B);
   });
 
-  it("drops the draft when the field is left", () => {
+  it("shows the live url when a submitted address is left", () => {
     const { result } = renderHook(
       (liveUrl: string) => useAddressDraft(liveUrl),
-      {
-        initialProps: URL_A,
-      },
+      { initialProps: URL_A },
     );
 
     act(() => {

@@ -43,17 +43,19 @@ describe("persist key builders — output-preserving against current source", ()
       "traycer-gui-app:command-palette",
     );
     // Source: src/stores/composer/composer-draft-store.ts (plural divergence)
-    expect(persistKey("composer-drafts")).toBe(
-      "traycer-gui-app:composer-drafts",
+    expect(persistKey("composer-drafts-by-task")).toBe(
+      "traycer-gui-app:composer-drafts-by-task",
     );
     // Source: src/stores/composer/interview-draft-store.ts — leaf prefix only;
-    // drafts persist as one key per (chatId, blockId) via interviewDraftKey.
-    expect(persistKey("interview-drafts")).toBe(
-      "traycer-gui-app:interview-drafts",
+    // drafts persist as one key per (task, chat, block) via interviewDraftKey.
+    expect(persistKey("interview-drafts-by-task")).toBe(
+      "traycer-gui-app:interview-drafts-by-task",
     );
-    expect(interviewDraftKeyPrefix()).toBe("traycer-gui-app:interview-drafts:");
-    expect(interviewDraftKey("chat/1", "block:2")).toBe(
-      "traycer-gui-app:interview-drafts:chat%2F1:block%3A2",
+    expect(interviewDraftKeyPrefix()).toBe(
+      "traycer-gui-app:interview-drafts-by-task:",
+    );
+    expect(interviewDraftKey("epic/1", "chat/1", "block:2")).toBe(
+      "traycer-gui-app:interview-drafts-by-task:epic%2F1:chat%2F1:block%3A2",
     );
     // Source: src/stores/epics/artifact-read-state-store.ts
     expect(persistKey("artifact-read-state")).toBe(
@@ -221,9 +223,10 @@ describe("persist key builders — output-preserving against current source", ()
       "traycer-gui-app:reading-position:u%2F1:",
     );
     // Source: src/lib/chats/delivery-restore-ack-persistence.ts
-    // (`deliveryRestoreAckKey`) - one marker per chat, percent-encoded.
-    expect(deliveryRestoreAckKey("chat/1")).toBe(
-      "traycer-gui-app:delivery-restore-ack:chat%2F1",
+    // (`deliveryRestoreAckKey`) - one marker per chat in its task,
+    // percent-encoded.
+    expect(deliveryRestoreAckKey("epic/1", "chat/1")).toBe(
+      "traycer-gui-app:delivery-restore-ack-by-task:epic%2F1:chat%2F1",
     );
   });
 
@@ -284,14 +287,16 @@ describe("persist key builders — output-preserving against current source", ()
     );
   });
 
-  it("keys interview drafts per (chatId, blockId), percent-encoding segments", () => {
-    expect(interviewDraftKeyPrefix()).toBe("traycer-gui-app:interview-drafts:");
-    expect(interviewDraftKey("chat-1", "block-1")).toBe(
-      "traycer-gui-app:interview-drafts:chat-1:block-1",
+  it("keys interview drafts per (task, chat, block), percent-encoding segments", () => {
+    expect(interviewDraftKeyPrefix()).toBe(
+      "traycer-gui-app:interview-drafts-by-task:",
+    );
+    expect(interviewDraftKey("epic-1", "chat-1", "block-1")).toBe(
+      "traycer-gui-app:interview-drafts-by-task:epic-1:chat-1:block-1",
     );
     // A `:` or `/` inside an id must be encoded so it can never split the key.
-    expect(interviewDraftKey("a:b", "c/d")).toBe(
-      "traycer-gui-app:interview-drafts:a%3Ab:c%2Fd",
+    expect(interviewDraftKey("e:f", "a:b", "c/d")).toBe(
+      "traycer-gui-app:interview-drafts-by-task:e%3Af:a%3Ab:c%2Fd",
     );
   });
 

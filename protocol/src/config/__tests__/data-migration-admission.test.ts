@@ -58,6 +58,9 @@ const breakStaleLockControl = vi.hoisted(() => ({ contended: false }));
 const hardLinkControl = vi.hoisted(() => ({
   refuseWith: null as string | null,
 }));
+const admissionOpenControl = vi.hoisted(() => ({
+  refuseWith: null as string | null,
+}));
 
 // Passes through to the real `link` unless a test makes the filesystem refuse
 // hard links (Android app storage answers EACCES).
@@ -65,6 +68,23 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    open: (...args: Parameters<typeof actual.open>) => {
+      const [path, flags] = args;
+      const code = admissionOpenControl.refuseWith;
+      if (
+        code !== null &&
+        flags === "wx" &&
+        /admission\.lock\.[^/]+\.tmp$/u.test(String(path))
+      ) {
+        return Promise.reject(
+          Object.assign(new Error(`${code}: admission temp open refused`), {
+            code,
+            syscall: "open",
+          }),
+        );
+      }
+      return actual.open(...args);
+    },
     link: (existing: string, created: string) => {
       const code = hardLinkControl.refuseWith;
       if (code === null) return actual.link(existing, created);
@@ -132,6 +152,7 @@ const locks: MigrationCoordinatorLock[] = [];
 afterEach(async () => {
   breakStaleLockControl.contended = false;
   hardLinkControl.refuseWith = null;
+  admissionOpenControl.refuseWith = null;
   for (const admission of admissions.splice(0)) await admission.release();
   for (const lock of locks.splice(0)) await lock.release();
   for (const home of homes.splice(0)) {
@@ -1046,6 +1067,29 @@ describe("withAdmissionMutex", () => {
       expect(readdirSync(f.bootstrapDir)).toEqual([]);
     },
   );
+
+  it("refuses as bootstrap-unusable when opening the admission temp file is denied", async () => {
+    const f = bootstrapFixture();
+    admissionOpenControl.refuseWith = "EPERM";
+    let ran = false;
+    const error = await withAdmissionMutex({
+      bootstrapDir: f.bootstrapDir,
+      probe: new FakeProbe(),
+      waitMs: 100,
+      fn: () => {
+        ran = true;
+        return Promise.resolve(null);
+      },
+    }).then(
+      () => null,
+      (rejection: unknown) => rejection,
+    );
+
+    expect(error).toBeInstanceOf(MigrationAdmissionError);
+    expect(error).toMatchObject({ code: "bootstrap-unusable" });
+    expect(ran).toBe(false);
+    expect(readdirSync(f.bootstrapDir)).toEqual([]);
+  });
 
   it("still surfaces a link failure that is not a refusal of hard links", async () => {
     const f = bootstrapFixture();

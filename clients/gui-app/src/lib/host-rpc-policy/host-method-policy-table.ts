@@ -2258,6 +2258,12 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "providers.claudeAgentLaunch.get": { ...LATEST_SCHEDULING, poll: null },
+  "providers.claudeAgentLaunch.set": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Hiding one OpenCode model provider: a per-provider write whose order
   // matters, scoped by `providerModelProviderVisibilityWriteScope` on the hook.
   "providers.setModelProviderHidden": {

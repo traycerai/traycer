@@ -74,12 +74,10 @@ the merge run once it reaches `main`. Pull requests from forks and bots, and
 into any other branch, run every check; watch them with
 `gh pr checks --watch` and fix what they report.
 
-**CI does not run on a branch by default.** Check what you can locally with
-the narrow checks above (one package's `build` for packaging); everything
-else runs on the merge. Dispatch a workflow on a branch
-(`gh workflow run <workflow> --ref <branch>`) sparingly: only when a check is
-actually needed before the merge and no local check covers it, and name the
-reason in the pull request.
+**Never manually trigger a CI test or check workflow, replay a CI shard, or
+rerun CI.** Use the narrow local checks above and watch the automatic runs on
+the merge to `main` and on pull requests where CI runs. Follow the existing
+rules for deploy and release workflows.
 
 **Every push to `main` starts a run of every workflow, and each runs what the
 push reaches.** `pre-commit.yml` narrows with `nx affected`;
@@ -170,6 +168,7 @@ ReturnType<typeof fn>          // name the concrete type
 | Export a module-only implementation with no external consumer.  | Keep it private; retain public and registered contracts.                              |
 | Require port members that no consumer reads or calls.           | Keep only the members consumers use; remove fixture no-ops.                           |
 | Repeat an assertion implied by an exact result check.           | Keep the exact check and assertions for distinct effects.                             |
+| Repeat identical bodies in cases of the same switch.            | Group the case labels above one shared body.                                          |
 | Assert only that a required field exists.                       | Exercise its effect through the real consumer.                                        |
 | Keep comments or test titles that describe a retired contract.  | Update or remove stale claims when the contract changes.                              |
 | Assert only a test double's implementation.                     | Assert production behavior through the real consumer.                                 |
