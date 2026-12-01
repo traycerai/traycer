@@ -169,6 +169,12 @@ import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { ComposerUploadProgressNotice } from "@/components/home/composer/composer-upload-progress-notice";
+import { HeldSendNotice } from "@/components/home/composer/held-send-notice";
+import {
+  selectHeldLandingSendForDraft,
+  useInitialChatHandoffStore,
+  type InitialChatHandoff,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { toggleActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -197,6 +203,18 @@ function useLandingDraftComposerMode(
       state.drafts.find((draft) => draft.id === draftId)?.composerMode ?? null
     );
   });
+}
+
+/**
+ * This draft is being sent: by this window's own create, or by a Send of it
+ * in any window that is still held.
+ */
+function landingDraftSubmitting(
+  runtimeSubmitting: boolean,
+  createPending: boolean,
+  heldSend: InitialChatHandoff | null,
+): boolean {
+  return runtimeSubmitting || createPending || heldSend !== null;
 }
 
 function landingComposerCanSubmit(args: {
@@ -584,7 +602,17 @@ export function LandingComposer(props: LandingComposerProps) {
   // re-pointed: they also cost two live mutation subscriptions for an answer
   // they could not give.
   const actions = useLandingComposerActions(submitTarget);
-  const isSubmitting = runtimeState.isSubmitting || actions.isPending;
+  // A Send of this draft still being delivered, from this window or another:
+  // the draft is not sent a second time meanwhile.
+  const heldSend = useInitialChatHandoffStore((state) =>
+    selectHeldLandingSendForDraft(state, draftId),
+  );
+  const heldSendViewer = useAuthStore((state) => state.profile?.userId ?? null);
+  const isSubmitting = landingDraftSubmitting(
+    runtimeState.isSubmitting,
+    actions.isPending,
+    heldSend,
+  );
   const mutationsDisabled = isSubmitting;
 
   const hasSubmittableContent = contentIsSubmittable(runtimeState.content);
@@ -1366,6 +1394,7 @@ export function LandingComposer(props: LandingComposerProps) {
             />
             <LandingTeamChatLine owner={owner} />
             <ComposerUploadProgressNotice progress={actions.attachmentUpload} />
+            <HeldSendNotice held={heldSend} signedInUserId={heldSendViewer} />
             {profileEligibility.disabled ? (
               <ProfileDisabledBanner
                 profileLabel={profileEligibility.profileLabel}

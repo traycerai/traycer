@@ -23,6 +23,7 @@ import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-sett
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   selectHasActiveInitialChatHandoffForEpic,
+  selectHeldLandingSendForDraft,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -68,7 +69,10 @@ import {
   recordCloudDraftImageSources,
   resetCloudDraftImageRecoveryForTests,
 } from "@/lib/drafts/cloud-draft-image-recovery";
-import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostTransportFailureError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { createOutcomeIsDecidable } from "@/lib/epics/epic-existence-poll";
 
 interface CapturedNavigation {
@@ -2604,11 +2608,11 @@ describe("useLandingComposerActions", () => {
     queryClient.clear();
   });
 
-  it("retires a REJECTED create at identity teardown without marking its handoff failed", async () => {
-    // The mirror of the test above on the failure arm. A late rejection after
-    // teardown must not write `failed` back onto the torn-down identity: the
-    // bridge has already moved on, so the next identity would inherit a
-    // failure banner for a submission it never made.
+  it("fails a create REJECTED after identity teardown, and opens nothing", async () => {
+    // The mirror of the test above on the failure arm. The handoff is the
+    // sending account's record, kept across the teardown; a rejection that
+    // answers the create settles it, so nothing sends it again for that
+    // account. Nothing opens for the next identity.
     const draftId = useLandingDraftStore
       .getState()
       .createDraftWithId("draft-retired-reject", null);
@@ -2664,9 +2668,95 @@ describe("useLandingComposerActions", () => {
     });
 
     expect(
-      Object.values(useInitialChatHandoffStore.getState().handoffs)[0].status,
-    ).toBe("pending");
+      Object.values(useInitialChatHandoffStore.getState().handoffs)[0],
+    ).toMatchObject({ status: "failed" });
+    expect(
+      Object.values(useInitialChatHandoffStore.getState().handoffs)[0].landing,
+    ).toBeUndefined();
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+    queryClient.clear();
+  });
+
+  it("keeps a create the host never answered held, not failed, with its draft", async () => {
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("draft-held", null);
+    const draftRef = { kind: "draft" as const, id: draftId };
+    useTabsStore.setState({
+      items: [{ kind: "tab", id: tabItemId(draftRef), ref: draftRef }],
+      activeItemId: tabItemId(draftRef),
+      systemTabs: { history: null, settings: null },
+      stripOrder: [draftRef],
+    });
+    const createGate = deferred<unknown>();
+    landingMocks.request.mockImplementation((method) =>
+      method === "epic.create" ? createGate.promise : Promise.resolve({}),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      {
+        wrapper: queryClientWrapper(queryClient),
+      },
+    );
+
+    act(() => {
+      result.current.submit({
+        draftId,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        teamSandboxHarnessBlocked: false,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() => {
+      expect(
+        landingMocks.request.mock.calls.some(
+          (call) => call[0] === "epic.create",
+        ),
+      ).toBe(true);
+    });
+    const sent = landingMocks.request.mock.calls.find(
+      (call) => call[0] === "epic.create",
+    )?.[1];
+    // The host was never reached in the whole retry episode (int21 U4b, a
+    // hold of 48 s that the composer's create gave up on at 90 s).
+    createGate.reject(
+      new RetryableTransportError({
+        code: "RPC_ERROR",
+        message: "connection refused",
+        requestId: "dial",
+        method: "epic.create",
+        fatalDetails: null,
+        replaySafetyFromKey: false,
+      }),
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const handoff = Object.values(
+      useInitialChatHandoffStore.getState().handoffs,
+    )[0];
+    expect(handoff).toMatchObject({
+      status: "pending",
+      landing: { draftId, landedAt: null, request: sent },
+    });
+    expect(
+      selectHeldLandingSendForDraft(
+        useInitialChatHandoffStore.getState(),
+        draftId,
+      ),
+    ).toBe(handoff);
+    expect(
+      useLandingDraftStore.getState().drafts.map(({ id }) => id),
+    ).toContain(draftId);
+    expect(toast.error).not.toHaveBeenCalled();
     queryClient.clear();
   });
 

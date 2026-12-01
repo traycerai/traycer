@@ -1,7 +1,9 @@
 import { create, type StoreApi } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { HostRpcRegistry } from "@/lib/host";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
@@ -60,6 +62,44 @@ export interface InitialChatHandoff {
   readonly failureReason: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
+  /**
+   * The landing composer's `epic.create` for this epic, from Send until the
+   * host answers it. Absent on every other handoff, and once a create
+   * failed.
+   */
+  readonly landing?: LandingCreateHold;
+}
+
+/** The `epic.create` params a landing Send dispatches. */
+export type LandingCreateRequest = RequestOfMethod<
+  HostRpcRegistry,
+  "epic.create"
+>;
+
+/**
+ * A landing Send's create, kept with its handoff until the host answers it.
+ *
+ * While `landedAt` is `null` the send is HELD: it was pressed, and no answer
+ * has said whether the epic exists. Any window of the sending account may
+ * then ask the host and send the same request again under the same
+ * `idempotencyKey` (the epic id), which the host dedupes. The draft it came
+ * from shows as sending in every window and cannot be sent a second time.
+ */
+export interface LandingCreateHold {
+  /** The landing draft the message was sent from, `null` for none. */
+  readonly draftId: string | null;
+  /**
+   * {@link landingDraftFingerprint} of that draft when it was sent: a draft
+   * edited since is the person's newer text and is kept when the epic lands.
+   */
+  readonly draftFingerprint: string;
+  /**
+   * The params exactly as dispatched, images by hash only. `null` until the
+   * create is built, which may wait on the owner read.
+   */
+  readonly request: LandingCreateRequest | null;
+  /** When an answer showed the epic exists; `null` while held. */
+  readonly landedAt: number | null;
 }
 
 export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope {
@@ -79,6 +119,8 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
   readonly messageId: string;
   readonly clientActionId: string;
   readonly createdAt: number;
+  /** Only the landing composer's create is held; see {@link LandingCreateHold}. */
+  readonly landing?: LandingCreateHold;
 }
 
 interface InitialChatHandoffStore {
@@ -110,6 +152,14 @@ interface InitialChatHandoffStore {
     reason: string,
   ) => boolean;
   consume: (scope: InitialChatHandoffScope) => void;
+  /** The held create's params, once built; only for that registration. */
+  setLandingRequest: (
+    scope: InitialChatHandoffScope,
+    clientActionId: string,
+    request: LandingCreateRequest,
+  ) => boolean;
+  /** An answer showed the held create's epic exists. */
+  markLanded: (scope: InitialChatHandoffScope, at: number) => boolean;
   resetForTests: () => void;
 }
 
@@ -232,13 +282,46 @@ export function migrateInitialChatHandoffState(
   for (const value of Object.values(persisted.handoffs)) {
     if (!isPersistedHandoff(value)) continue;
     const key = initialChatHandoffKey(value);
+    const { landing: _landing, ...rest } = value;
+    const landing = readPersistedLanding(value.landing);
     handoffs[key] = {
-      ...value,
+      ...rest,
       key,
       placement: readPersistedPlacement(value.placement),
+      ...(landing === null ? {} : { landing }),
     };
   }
   return { handoffs };
+}
+
+/**
+ * A held create read back, or `null` for none. One the shape does not match
+ * is dropped, and its handoff reads as an ordinary one: nothing re-sends a
+ * request it cannot read.
+ */
+function readPersistedLanding(value: unknown): LandingCreateHold | null {
+  if (!isRecord(value)) return null;
+  const { draftId, draftFingerprint, request, landedAt } = value;
+  if (draftId !== null && typeof draftId !== "string") return null;
+  if (typeof draftFingerprint !== "string") return null;
+  if (landedAt !== null && typeof landedAt !== "number") return null;
+  if (request !== null && !isPersistedLandingRequest(request)) return null;
+  return { draftId, draftFingerprint, request, landedAt };
+}
+
+/**
+ * Identified by the fields a re-send reads: the epic it mints and the chat
+ * it folds. The rest was written from {@link LandingCreateRequest} by this
+ * store, like `content`.
+ */
+function isPersistedLandingRequest(
+  value: unknown,
+): value is LandingCreateRequest {
+  if (!isRecord(value) || !isRecord(value.epic)) return false;
+  return (
+    typeof value.epic.id === "string" &&
+    (value.chat === null || isRecord(value.chat))
+  );
 }
 
 export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
@@ -266,6 +349,9 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
               failureReason: null,
               createdAt: input.createdAt,
               updatedAt: input.createdAt,
+              ...(input.landing === undefined
+                ? {}
+                : { landing: input.landing }),
             },
           },
         }));
@@ -323,9 +409,11 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
             updatedAt: Date.now(),
           };
         }),
+      // A failure ends a held create: nothing sends it again, and its draft
+      // is the person's to send.
       markFailed: (scope, reason) =>
         updateHandoff(set, scope, (handoff) => ({
-          ...handoff,
+          ...withoutLanding(handoff),
           status: "failed",
           failureReason: reason,
           updatedAt: Date.now(),
@@ -335,7 +423,7 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
           if (handoff.chatId !== chatId) return null;
           if (handoff.clientActionId !== clientActionId) return null;
           return {
-            ...handoff,
+            ...withoutLanding(handoff),
             status: "failed",
             failureReason: reason,
             updatedAt: Date.now(),
@@ -350,6 +438,27 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
           return { handoffs: next };
         });
       },
+      setLandingRequest: (scope, clientActionId, request) =>
+        updateHandoff(set, scope, (handoff) => {
+          const landing = handoff.landing;
+          if (landing === undefined || landing.landedAt !== null) return null;
+          if (handoff.clientActionId !== clientActionId) return null;
+          return {
+            ...handoff,
+            landing: { ...landing, request: hashOnlyRequest(request) },
+          };
+        }),
+      markLanded: (scope, at) =>
+        updateHandoff(set, scope, (handoff) => {
+          const landing = handoff.landing;
+          if (landing === undefined || landing.landedAt !== null) return null;
+          if (handoff.status === "failed") return null;
+          return {
+            ...handoff,
+            landing: { ...landing, landedAt: at },
+            updatedAt: at,
+          };
+        }),
       resetForTests: () => {
         set({ handoffs: {} });
       },
@@ -525,6 +634,124 @@ function updateHandoff(
     };
   });
   return updated;
+}
+
+function withoutLanding(handoff: InitialChatHandoff): InitialChatHandoff {
+  const { landing: _landing, ...rest } = handoff;
+  return rest;
+}
+
+/** A request with every image by hash: bytes are never kept with a send. */
+function hashOnlyRequest(request: LandingCreateRequest): LandingCreateRequest {
+  const chat = request.chat ?? null;
+  const message = chat?.initialMessage ?? null;
+  if (chat === null || message === null) return request;
+  return {
+    ...request,
+    chat: {
+      ...chat,
+      initialMessage: {
+        ...message,
+        content: stripBase64ImageNodes(message.content),
+      },
+    },
+  };
+}
+
+/** The held create a handoff carries, or `null` once it landed or failed. */
+export function heldLandingCreate(
+  handoff: InitialChatHandoff,
+): LandingCreateHold | null {
+  const landing = handoff.landing;
+  if (landing === undefined || landing.landedAt !== null) return null;
+  return handoff.status === "failed" ? null : landing;
+}
+
+/**
+ * The held send of `draftId`, whatever account sent it: its draft is not
+ * sent a second time while it is held.
+ */
+export function selectHeldLandingSendForDraft(
+  state: Pick<InitialChatHandoffStore, "handoffs">,
+  draftId: string | null,
+): InitialChatHandoff | null {
+  if (draftId === null) return null;
+  for (const handoff of Object.values(state.handoffs)) {
+    if (heldLandingCreate(handoff)?.draftId === draftId) return handoff;
+  }
+  return null;
+}
+
+/**
+ * A landing draft's content, compared across windows and launches: images
+ * by hash, keys in one order.
+ */
+export function landingDraftFingerprint(content: JsonContent): string {
+  const text = canonicalJson(stripBase64ImageNodes(content));
+  // FNV-1a, twice over with different offsets: a mismatch only keeps a draft.
+  let first = 0x811c9dc5;
+  let second = 0x01000193;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    first = Math.imul(first ^ code, 0x01000193) >>> 0;
+    second = Math.imul(second ^ code, 0x811c9dc5) >>> 0;
+  }
+  return `${text.length.toString(36)}-${first.toString(36)}-${second.toString(36)}`;
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  }
+  if (isRecord(value)) {
+    return `{${Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * Store the held create's params and answer whether they were saved. On the
+ * desktop main may refuse the write without an error, so the record is read
+ * back. A create whose params were not saved is not sent.
+ */
+export function saveLandingRequest(
+  scope: InitialChatHandoffScope,
+  clientActionId: string,
+  request: LandingCreateRequest,
+): boolean {
+  try {
+    if (
+      !useInitialChatHandoffStore
+        .getState()
+        .setLandingRequest(scope, clientActionId, request)
+    ) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  if (!desktopUndeliveredSends()) return true;
+  try {
+    const raw = readUndeliveredSend(
+      recordMapStorageKey(
+        persistKey(STORE_KEYS.initialChatHandoff),
+        initialChatHandoffKey(scope),
+      ),
+    );
+    const stored: unknown = raw === null ? null : JSON.parse(raw);
+    return (
+      isRecord(stored) &&
+      stored.clientActionId === clientActionId &&
+      isRecord(stored.landing) &&
+      isRecord(stored.landing.request)
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**

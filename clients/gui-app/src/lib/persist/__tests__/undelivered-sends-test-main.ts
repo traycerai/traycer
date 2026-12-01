@@ -17,7 +17,12 @@ import {
   registerUndeliveredSendsIpc,
   type UndeliveredSendsIpcBridge,
 } from "../../../../../desktop/src/electron-main/ipc/undelivered-sends-ipc";
+import { DesktopStateAdmissions } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions";
 import type { UndeliveredSendsResponse } from "@traycer-clients/shared/undelivered-sends-operations";
+import {
+  DesktopStateTestAuthSession,
+  DesktopStateTestBridge,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import type { UndeliveredSendsBridge } from "@/lib/persist/undelivered-sends-port";
 
 const quietLogger: DesktopStateLogger = {
@@ -221,4 +226,28 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
     await this.close();
     await rm(this.directory, { recursive: true, force: true });
   }
+}
+
+/** The preference bridge a window opens, on the same service as the sends. */
+export function connectUndeliveredSendsPreferences(
+  main: UndeliveredSendsTestMain,
+): DesktopStateTestBridge {
+  const session = new DesktopStateTestAuthSession();
+  const admissions = new DesktopStateAdmissions(session);
+  const bridge = new DesktopStateTestBridge(
+    main.service,
+    admissions,
+    "sends-window",
+    false,
+  );
+  const stop = main.service.onChange((change) => {
+    if (change.kind === "cleared") admissions.renew(change.revision);
+    bridge.receive(change);
+  });
+  main.disposeFns.push(() => {
+    stop();
+    bridge.close();
+    admissions.dispose();
+  });
+  return bridge;
 }

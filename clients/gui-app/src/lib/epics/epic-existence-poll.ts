@@ -114,6 +114,19 @@ export function createOutcomeIsDecidable(error: HostRpcError): boolean {
   );
 }
 
+/**
+ * Whether a rejected create may still be delivered: it went out with no
+ * answer, or never reached a host that was not there. Every other rejection
+ * is the host's answer. A landing Send left so is held and sent again
+ * (`held-landing-sends.ts`).
+ */
+export function createLeftNoAnswer(error: unknown): boolean {
+  return (
+    error instanceof HostRpcError &&
+    (isTransientHostRpcFailure(error) || createOutcomeIsDecidable(error))
+  );
+}
+
 /** How long the poll keeps asking before it answers with its last reading. */
 export const EPIC_EXISTENCE_POLL_BUDGET_MS = 60_000;
 
@@ -245,7 +258,7 @@ async function probeWithinDeadline(
     }, remaining);
   });
   try {
-    return await Promise.race([probe(client, epicId), expired]);
+    return await Promise.race([probeEpicExistence(client, epicId), expired]);
   } finally {
     window.clearTimeout(expiry);
   }
@@ -264,9 +277,9 @@ function backoffMs(attempt: number): number {
  * again cannot help. A host that does not carry `epic.getTaskContexts`
  * (`E_HOST_UNSUPPORTED`) or that refuses the call answers the same way on every
  * retry, so the loop stops and the caller gets `unknown` now rather than in a
- * minute.
+ * minute. Exported for a caller that keeps its own schedule.
  */
-async function probe(
+export async function probeEpicExistence(
   client: EpicExistenceClient,
   epicId: string,
 ): Promise<EpicExistenceVerdict | "give-up"> {

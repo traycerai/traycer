@@ -54,6 +54,7 @@ import {
   toastUnknownOutcomeWithRetryGuidance,
 } from "@/lib/host-error-toast";
 import {
+  createLeftNoAnswer,
   createOutcomeIsDecidable,
   pollEpicExistence,
 } from "@/lib/epics/epic-existence-poll";
@@ -293,6 +294,16 @@ export function useEpicCreateForClient(
               composerHostLabel(hostEntries, ctx?.hostId ?? null),
             ),
           );
+          return;
+        }
+        // A create with a first message and no answer is HELD, not failed:
+        // its draft shows it sending until the host answers, and it is sent
+        // again until then (`held-landing-sends.ts`). Saying it may or may
+        // not have gone through would be wrong for it.
+        if (
+          (variables.chat?.initialMessage ?? null) !== null &&
+          createLeftNoAnswer(error)
+        ) {
           return;
         }
         // NO LONGER UNCONDITIONAL. "May or may not have gone through" is the

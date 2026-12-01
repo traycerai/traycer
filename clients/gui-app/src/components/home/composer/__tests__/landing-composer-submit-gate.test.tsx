@@ -2,6 +2,8 @@ import type { QueryObserverResult } from "@tanstack/react-query";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import {
   userSubscription,
   userWith,
@@ -1260,6 +1262,76 @@ describe("LandingComposer direct submit gate", () => {
       />,
     );
     expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
+  });
+
+  it("shows a draft another window sent as sending, with Send off, until it lands", () => {
+    landingDrafts.drafts = [{ id: "draft-held", closed: false }];
+    const signedOut = useAuthStore.getState();
+    useAuthStore.setState({
+      profile: { userId: "user-1", userName: "one", email: "one@x.test" },
+    });
+    onTestFinished(() => {
+      landingDrafts.drafts = [];
+      useInitialChatHandoffStore.getState().resetForTests();
+      useAuthStore.setState({ profile: signedOut.profile });
+    });
+    const scope = { hostId: "host-test", userId: "user-1", epicId: "epic-1" };
+    // Another window pressed Send on this draft; its host has not answered.
+    useInitialChatHandoffStore.getState().register({
+      ...scope,
+      chatId: "chat-1",
+      content: DIRTY_CONTENT,
+      settings: {
+        ultracode: false,
+        harnessId: "codex",
+        model: "gpt-6.1-sol",
+        permissionMode: "supervised",
+        reasoningEffort: "high",
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: null,
+      },
+      worktreeIntent: null,
+      placement: null,
+      messageId: "message-1",
+      clientActionId: "action-1",
+      createdAt: 1,
+      landing: {
+        draftId: "draft-held",
+        draftFingerprint: "sent",
+        request: null,
+        landedAt: null,
+      },
+    });
+    const view = render(
+      <LandingComposer
+        draftId="draft-held"
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    testState.installEditor?.();
+    testState.snapshot?.();
+    view.rerender(
+      <LandingComposer
+        draftId="draft-held"
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+
+    const send = screen.getByRole("button", { name: "Submit landing" });
+    expect(send).toHaveProperty("disabled", true);
+    expect(
+      screen.getByText("Sending. It goes out as soon as the device answers."),
+    ).not.toBeNull();
+
+    act(() => {
+      useInitialChatHandoffStore.getState().markLanded(scope, 2);
+    });
+    expect(screen.queryByText(/Sending\./)).toBeNull();
   });
 
   it("keeps a send's handoff while its draft's page is away, and drops the send when the draft closes", async () => {
