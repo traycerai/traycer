@@ -3118,26 +3118,20 @@ describe("a setup draft's own stage once its draft is gone", () => {
       createElement(
         QueryClientProvider,
         { client: deps.queryClient },
-        createElement(
-          RunnerHostProvider,
-          {
-            runnerHost: createFakeRunnerHost({}),
-            children: createElement(
-              HostRuntimeProvider,
-              {
-                registry: hostRpcRegistry,
-                messengerFactory: null,
-                invalidator: null,
-                requestId: null,
-                remoteFetcher: null,
-                fallback: createElement("span", {
-                  "data-testid": "reopened-draft-starting",
-                }),
-                children: createElement(ReopenedLine),
-              },
-            ),
-          },
-        ),
+        createElement(RunnerHostProvider, {
+          runnerHost: createFakeRunnerHost({}),
+          children: createElement(HostRuntimeProvider, {
+            registry: hostRpcRegistry,
+            messengerFactory: null,
+            invalidator: null,
+            requestId: null,
+            remoteFetcher: null,
+            fallback: createElement("span", {
+              "data-testid": "reopened-draft-starting",
+            }),
+            children: createElement(ReopenedLine),
+          }),
+        }),
       ),
     );
     await screen.findByTestId(
