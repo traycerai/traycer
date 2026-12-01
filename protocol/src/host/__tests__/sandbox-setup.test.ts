@@ -547,20 +547,15 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
     return Object.hasOwn(block, "sandboxSetupProposal");
   }
 
-  function withoutProposalStamp(message: unknown): unknown {
+  function withoutIncompatibleProposalBlock(message: unknown): unknown {
     const row = z
-      .object({ blocks: z.array(z.record(z.string(), z.unknown())) })
+      .object({ blocks: z.array(z.unknown()) })
       .passthrough()
       .parse(message);
-    return {
-      ...row,
-      blocks: row.blocks.map(
-        ({ sandboxSetupProposal: _stamp, ...block }) => block,
-      ),
-    };
+    return { ...row, blocks: [] };
   }
 
-  it("keeps the proposal stamp on 1.48 and projects ordinary blocks on 1.47", () => {
+  it("keeps the proposal stamp on 1.48 and drops the stamped block on 1.47", () => {
     const liveSnapshot = projectedFrame(
       chatSubscribeV148.serverFrameSchema.parse(snapshotFrame()),
     );
@@ -620,10 +615,10 @@ describe("chat.subscribe@1.48 sandbox setup projection", () => {
       .parse(projectedSnapshot).snapshot.tail.messages;
     const projectedRangeMessages = messagesFromFrame(projectedRange);
     expect(projectedSnapshotMessages).toStrictEqual(
-      liveSnapshotMessages.map(withoutProposalStamp),
+      liveSnapshotMessages.map(withoutIncompatibleProposalBlock),
     );
     expect(projectedRangeMessages).toStrictEqual(
-      liveRangeMessages.map(withoutProposalStamp),
+      liveRangeMessages.map(withoutIncompatibleProposalBlock),
     );
     expect(
       chatSubscribeV147.serverFrameSchema.parse(projectedSnapshot),

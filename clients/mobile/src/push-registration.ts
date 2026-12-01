@@ -1443,18 +1443,23 @@ function readString(value: unknown): string | null {
  * so the focus bridge routes it exactly like a desktop native notification
  * click and acknowledges the correlated cloud feed row.
  *
- * The push data carries no route `kind`, so the mapping is by presence:
- * chat when both ids exist, epic when only the epic does. A chat that names
- * its bot carries the bot's row with it, which opens the bot's channel with
- * the thread beside it; without one it opens as a chat. Anything less
- * returns `{}`, which the bridge parses as `unknown` and answers by opening
- * the notification center - the honest fallback, never a dropped tap.
+ * The push data carries no route `kind`, so the mapping is by presence. A row
+ * that names its exact target - a browser tab that needs the person, an
+ * approval, an interview or a drafted feedback block, with the host it came
+ * from - opens that target, as the same row does from the notification
+ * center. Otherwise it is chat when both ids exist, epic when only the epic
+ * does. A chat that names its bot carries the bot's row with it, which opens
+ * the bot's channel with the thread beside it; without one it opens as a
+ * chat. Anything less returns `{}`, which the bridge parses as `unknown` and
+ * answers by opening the notification center - the honest fallback, never a
+ * dropped tap.
  */
 export function activationPayloadFromPushData(data: unknown): unknown {
   const record = isRecord(data) ? data : {};
   const entryId = readString(record.entryId);
   const epicId = readString(record.epicId);
   const chatId = readString(record.chatId);
+  const originHostId = readString(record.originHostId);
   const botId = readString(record.botId);
   const bot =
     botId === null
@@ -1464,18 +1469,48 @@ export function activationPayloadFromPushData(data: unknown): unknown {
           threadId: readString(record.threadId),
           messageId: readString(record.messageId),
         };
+  const target =
+    epicId !== null && originHostId !== null
+      ? exactPushTarget(record, epicId, chatId)
+      : null;
   const route =
-    epicId !== null && chatId !== null
+    target ??
+    (epicId !== null && chatId !== null
       ? { kind: "chat", epicId, chatId, ...bot }
       : epicId !== null
         ? { kind: "epic", epicId }
-        : null;
+        : null);
   if (entryId === null || route === null) return {};
   return {
     kind: "notificationActivation",
     version: 1,
     route,
     feed: { source: "cloud", id: entryId },
-    originHostId: null,
+    originHostId,
   };
+}
+
+/** The route a push's exact-target fields name, or `null` when it names none. */
+function exactPushTarget(
+  record: Record<string, unknown>,
+  epicId: string,
+  chatId: string | null,
+): Record<string, string> | null {
+  const sessionId = readString(record.browserSessionId);
+  const tabId = readString(record.browserTabId);
+  if (sessionId !== null && tabId !== null) {
+    return { kind: "browserSession", epicId, sessionId, tabId };
+  }
+  if (chatId === null) return null;
+  const approvalId = readString(record.approvalId);
+  if (approvalId !== null)
+    return { kind: "approval", epicId, chatId, approvalId };
+  const interviewBlockId = readString(record.interviewBlockId);
+  if (interviewBlockId !== null) {
+    return { kind: "interview", epicId, chatId, interviewBlockId };
+  }
+  const blockId = readString(record.feedbackBlockId);
+  if (blockId !== null)
+    return { kind: "feedbackDraft", epicId, chatId, blockId };
+  return null;
 }
