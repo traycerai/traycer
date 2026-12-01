@@ -585,9 +585,6 @@ export interface UseHostMutationOptions<
    * the identity, and omitting the option is the same thing.
    */
   readonly mapDispatchError?: (cause: unknown) => unknown;
-  readonly watchUpdateRestartFor?: (
-    variables: TVariables,
-  ) => (() => boolean) | undefined;
   /** Cancellation is read at the actual dispatch, including redispatch. */
   readonly signalFor?:
     | ((variables: TVariables) => AbortSignal | undefined)
@@ -693,8 +690,7 @@ export function useHostMutation<
           const dispatch = (): Promise<ResponseOfMethod<Registry, Method>> => {
             const signal = args.signalFor?.(variables) ?? undefined;
             signal?.throwIfAborted();
-            const watchUpdateRestart = args.watchUpdateRestartFor?.(variables);
-            if (idempotencyKey !== null || watchUpdateRestart !== undefined) {
+            if (idempotencyKey !== null) {
               return client.requestWithOptions(args.method, params, {
                 idempotencyKey,
                 // The method's own scheduling budget. A keyed create is a small
@@ -704,9 +700,6 @@ export function useHostMutation<
                 responseTimeoutMs: null,
                 requiredHostMethodVersion: requirement,
                 signal,
-                ...(watchUpdateRestart === undefined
-                  ? {}
-                  : { watchUpdateRestart }),
               });
             }
             if (requirement !== null)

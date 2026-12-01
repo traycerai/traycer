@@ -1,13 +1,11 @@
 import {
   NO_TRANSPORT_EVIDENCE,
-  TransportEvidenceRelay,
   type TransportEvidenceReporter,
 } from "@traycer-clients/shared/host-selection/transport-evidence";
 import type {
   SelectionIncompatibility,
   SelectionTransportKind,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import type { HostRestartCause } from "@traycer/protocol/framework/ws-protocol";
 import {
   afterEach,
   beforeEach,
@@ -60,7 +58,6 @@ import {
   SESSION_CAPABILITY_BODY_COMPRESSION,
   SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
   SESSION_CAPABILITY_CREDENTIAL_UPDATE,
-  SESSION_CAPABILITY_RESUME,
   OPEN_AUTHZ_SESSION_GRANT_VERSION,
   type EncodeMuxFrameInput,
   type MuxFrameTypeValue,
@@ -83,12 +80,7 @@ import {
   RetryableTransportError,
   type HostRequestOptions,
 } from "../../host-messenger";
-import {
-  createDoorAwareRetryingMessenger,
-  createRetryingMessenger,
-  HostUpdateRestartError,
-  type TransportRetryPolicy,
-} from "../../retrying-messenger";
+import { createRetryingMessenger } from "../../retrying-messenger";
 import {
   getNegotiatedHostMethodVersion,
   getNegotiatedHostMethods,
@@ -386,7 +378,6 @@ type RecordedEvidenceCall =
       readonly hostId: string;
       readonly tombstoneId: string;
       readonly expiresAt: number | null;
-      readonly cause?: HostRestartCause;
     };
 
 /**
@@ -526,14 +517,12 @@ class RecordingEvidence implements TransportEvidenceReporter {
     hostId: string,
     tombstoneId: string,
     expiresAt: number | null,
-    cause: HostRestartCause | undefined,
   ): void {
     this.calls.push({
       method: "reportRestartIntent",
       hostId,
       tombstoneId,
       expiresAt,
-      ...(cause === undefined ? {} : { cause }),
     });
   }
 }
@@ -719,166 +708,6 @@ function hostStatusRequests(relay: FakeRelayHost): typeof relay.unaryRequests {
     (request) => request.method === "host.status",
   );
 }
-
-function nextAvailabilityRecovered(
-  session: RemoteSession<VersionedRpcRegistry, VersionedStreamRpcRegistry>,
-): Promise<void> {
-  return new Promise((resolve) => {
-    let unsubscribe = (): void => undefined;
-    unsubscribe = session.subscribeAvailabilityRecovered(() => {
-      unsubscribe();
-      resolve();
-    });
-  });
-}
-
-function updatePickOptions(
-  hostId: string,
-  lease: MutableBearerLease,
-  idempotencyKey: string,
-): HostRequestOptions {
-  return {
-    idempotencyKey,
-    authority: {
-      endpoint: { hostId, websocketUrl: "wss://relay.test/attach" },
-      bearer: lease,
-      abortSignal: new AbortController().signal,
-    },
-    replayMustBeKeyed: false,
-    requiredHostMethodVersion: null,
-  };
-}
-
-interface EventBarrier {
-  readonly entered: Promise<void>;
-  readonly wait: Promise<void>;
-  enter(): void;
-  release(): void;
-}
-
-function eventBarrier(): EventBarrier {
-  let markEntered = (): void => undefined;
-  const entered = new Promise<void>((resolve) => {
-    markEntered = () => resolve();
-  });
-  let releaseWait = (): void => undefined;
-  const wait = new Promise<void>((resolve) => {
-    releaseWait = () => resolve();
-  });
-  return {
-    entered,
-    wait,
-    enter: markEntered,
-    release: releaseWait,
-  };
-}
-
-interface HeldNoiseSeal {
-  readonly entered: Promise<void>;
-  release(): void;
-  restore(): void;
-}
-
-function holdNextNoiseSeal(): HeldNoiseSeal {
-  const barrier = eventBarrier();
-  const original = NoiseChannel.prototype.encrypt;
-  const spy = vi
-    .spyOn(NoiseChannel.prototype, "encrypt")
-    .mockImplementationOnce(async function (
-      this: NoiseChannel,
-      frame: Uint8Array,
-    ): Promise<Uint8Array> {
-      barrier.enter();
-      await barrier.wait;
-      return original.call(this, frame);
-    });
-  return {
-    entered: barrier.entered,
-    release: barrier.release,
-    restore: () => spy.mockRestore(),
-  };
-}
-
-function configureUpdateRelay(
-  relay: FakeRelayHost,
-  capabilities: readonly string[],
-): void {
-  const peerManifests = splitConnectionManifest(
-    hostRpcRegistry,
-    RELEASED_FLOOR_METHOD_NAMES,
-    SERVES_EVERY_INSTALLED_MAJOR,
-  );
-  relay.floorRpcManifest = peerManifests.manifest;
-  relay.optionalRpcManifest = peerManifests.optionalManifest;
-  relay.openAckCapabilities = [...capabilities];
-  relay.unaryResult = { outcome: "accepted", attemptId: null };
-}
-
-function createUpdateSession(
-  hostId: string,
-  relay: FakeRelayHost,
-  lease: MutableBearerLease,
-  evidence: TransportEvidenceRelay,
-): RemoteSession<VersionedRpcRegistry, VersionedStreamRpcRegistry> {
-  return new RemoteSession({
-    ...buildSessionOptions(relay, lease, null),
-    hostId,
-    rpcRegistry: hostRpcRegistry,
-    evidence,
-  });
-}
-
-function updateRestartDetails(tombstoneId: string): FatalErrorDetails {
-  return {
-    code: HOST_RESTARTING_FATAL_CODE,
-    reason: "The remote host is restarting for an update",
-    incompatibleMethods: null,
-    upgradeGuidance: null,
-    retryable: true,
-    restartIntent: {
-      tombstoneId,
-      expiresAt: null,
-      cause: "update",
-    },
-  };
-}
-
-function updateRetryPolicy(
-  evidence: TransportEvidenceRelay,
-  sleep: TransportRetryPolicy["sleep"],
-): TransportRetryPolicy {
-  return {
-    maxRetries: 1,
-    initialDelayMs: 0,
-    maxDelayMs: 0,
-    sleep,
-    random: () => 0,
-    watchUpdateRestart: (requestedHostId) =>
-      evidence.watchUpdateRestart(requestedHostId),
-  };
-}
-
-function nextControlOpen(relay: FakeRelayHost): Promise<void> {
-  return relay.received.next(
-    (message) =>
-      message.type === MuxFrameType.OPEN &&
-      message.streamId === SESSION_CONTROL_STREAM_ID,
-  );
-}
-
-function nextInstallRequest(relay: FakeRelayHost): Promise<void> {
-  return relay.received.next(
-    (message) =>
-      message.type === MuxFrameType.REQUEST &&
-      message.json?.method === "host.update.install",
-  );
-}
-
-const UPDATE_PICK_PARAMS = {
-  version: "1.6.0",
-  force: false,
-  acceptStoreFormatLoss: false,
-};
 
 async function sendBindingUnary(
   session: RemoteSession<VersionedRpcRegistry, VersionedStreamRpcRegistry>,
@@ -8173,7 +8002,6 @@ describe("RemoteSession restart tombstone forwarding (P1.4 / D5 / M1)", () => {
           restartIntent: {
             tombstoneId: "tombstone-c1",
             expiresAt: 1_700_000_000_000,
-            cause: "update",
           },
         });
 
@@ -8189,7 +8017,6 @@ describe("RemoteSession restart tombstone forwarding (P1.4 / D5 / M1)", () => {
         expect(tombstones[0].hostId).toBe("host-1");
         expect(tombstones[0].tombstoneId).toBe("tombstone-c1");
         expect(tombstones[0].expiresAt).toBe(1_700_000_000_000);
-        expect(tombstones[0].cause).toBe("update");
 
         // The session must NOT go terminal - it reconnects, exactly like any
         // other retryable session-fatal.
@@ -8321,423 +8148,6 @@ describe("RemoteSession restart tombstone forwarding (P1.4 / D5 / M1)", () => {
       } finally {
         session.close();
       }
-    },
-    TEST_BUDGET_MS,
-  );
-});
-
-describe("RemoteSession update-pick incarnation and retained-frame behavior", () => {
-  // A RemoteSession retires its current connection before it authenticates a
-  // replacement. These real remote cases cover predecessor evidence arriving
-  // before the successor OPEN_ACK; the local two-wire fixture covers the
-  // inverse order.
-  it(
-    "keeps a cold install queued through a pre-ACK loss and dispatches once after same-host admission",
-    async () => {
-      const hostId = "remote-cold-update-pick-reconnect";
-      const relay = new FakeRelayHost();
-      relay.stallOpenIndex = 0;
-      configureUpdateRelay(relay, [UNARY_CAPABILITY_IDEMPOTENCY_KEY]);
-      const lease = new MutableBearerLease("valid-token", "user-1");
-      const evidence = new TransportEvidenceRelay();
-      const session = createUpdateSession(hostId, relay, lease, evidence);
-      const recovered = nextAvailabilityRecovered(session);
-      onTestFinished(() => {
-        session.close();
-        processReleasedHosts.forgetAll();
-      });
-
-      const messenger = createDoorAwareRetryingMessenger<VersionedRpcRegistry>(
-        new RemoteHostMessenger(session),
-        updateRetryPolicy(evidence, async () => undefined),
-        () => false,
-      );
-      const firstOpen = nextControlOpen(relay);
-      const acceptedRequest = nextInstallRequest(relay);
-      const click = messenger.request(
-        "host.update.install",
-        UPDATE_PICK_PARAMS,
-        updatePickOptions(hostId, lease, "cold-pick-after-pre-ack-loss"),
-      );
-
-      await firstOpen;
-      expect(session.isReady()).toBe(false);
-      expect(relay.openGrants).toHaveLength(1);
-      expect(relay.unaryRequests).toHaveLength(0);
-
-      const successorOpen = nextControlOpen(relay);
-      relay.dropCurrentConnection();
-      await successorOpen;
-      await recovered;
-      await acceptedRequest;
-      await relay.flushClientSends();
-
-      expect(await click).toEqual(relay.unaryResult);
-      expect(relay.openGrants).toHaveLength(2);
-      expect(relay.unaryRequests).toHaveLength(1);
-      expect(relay.unaryRequests[0]?.method).toBe("host.update.install");
-      expect(relay.unaryRequests[0]?.idempotencyKey).toBe(
-        "cold-pick-after-pre-ack-loss",
-      );
-      expect(relay.unaryRequestConnectionIds).toEqual([1]);
-      expect(
-        relay.clientFrames.filter(
-          (frame) => frame.type === MuxFrameType.RESUME,
-        ),
-      ).toHaveLength(0);
-      expect(relay.errors).toEqual([]);
-    },
-    TEST_BUDGET_MS,
-  );
-
-  it(
-    "refuses an admitted pick with predecessor update evidence without writing it on the successor",
-    async () => {
-      const hostId = "remote-sealed-update-pick-restart";
-      const relay = new FakeRelayHost();
-      configureUpdateRelay(relay, [UNARY_CAPABILITY_IDEMPOTENCY_KEY]);
-      const lease = new MutableBearerLease("valid-token", "user-1");
-      const evidence = new TransportEvidenceRelay();
-      const session = createUpdateSession(hostId, relay, lease, evidence);
-      const ready = nextAvailabilityRecovered(session);
-      session.start();
-      await ready;
-
-      const seal = holdNextNoiseSeal();
-      const retry = eventBarrier();
-      onTestFinished(() => {
-        seal.release();
-        retry.release();
-        seal.restore();
-        session.close();
-        processReleasedHosts.forgetAll();
-      });
-      const messenger = createDoorAwareRetryingMessenger<VersionedRpcRegistry>(
-        new RemoteHostMessenger(session),
-        updateRetryPolicy(evidence, async () => {
-          retry.enter();
-          await retry.wait;
-        }),
-        () => false,
-      );
-      const click = messenger
-        .request(
-          "host.update.install",
-          UPDATE_PICK_PARAMS,
-          updatePickOptions(hostId, lease, "pick-refused-by-predecessor"),
-        )
-        .then(
-          (value) => ({ kind: "resolved" as const, value }),
-          (error: unknown) => ({ kind: "rejected" as const, error }),
-        );
-
-      await seal.entered;
-      expect(relay.unaryRequests).toHaveLength(0);
-      const successorReady = nextAvailabilityRecovered(session);
-      const successorOpen = nextControlOpen(relay);
-      await relay.sendStreamFatal(
-        SESSION_CONTROL_STREAM_ID,
-        updateRestartDetails("update-before-successor-open-ack"),
-      );
-
-      const retryOrOutcome = await Promise.race([
-        retry.entered.then(() => ({ kind: "retry" as const })),
-        click.then((outcome) => ({ kind: "settled" as const, outcome })),
-      ]);
-      seal.release();
-      await successorOpen;
-      await successorReady;
-      expect(relay.openGrants).toHaveLength(2);
-      expect(relay.unaryRequests).toHaveLength(0);
-      expect(
-        relay.clientFrames.filter(
-          (frame) => frame.type === MuxFrameType.RESUME,
-        ),
-      ).toHaveLength(0);
-      if (retryOrOutcome.kind === "retry") retry.release();
-
-      const outcome = await click;
-      expect(outcome.kind).toBe("rejected");
-      if (outcome.kind !== "rejected") {
-        throw new Error("the old-origin pick unexpectedly resolved");
-      }
-      expect(outcome.error).toBeInstanceOf(HostUpdateRestartError);
-      expect(relay.unaryRequestConnectionIds).toEqual([]);
-      expect(relay.errors).toEqual([]);
-    },
-    TEST_BUDGET_MS,
-  );
-
-  it(
-    "retries an unwritten seal once on a fresh generation without RESUME when the predecessor has no update cause",
-    async () => {
-      const hostId = "remote-unwritten-update-pick-fresh-generation";
-      const relay = new FakeRelayHost();
-      configureUpdateRelay(relay, [UNARY_CAPABILITY_IDEMPOTENCY_KEY]);
-      const lease = new MutableBearerLease("valid-token", "user-1");
-      const evidence = new TransportEvidenceRelay();
-      const session = createUpdateSession(hostId, relay, lease, evidence);
-      const ready = nextAvailabilityRecovered(session);
-      session.start();
-      await ready;
-
-      const seal = holdNextNoiseSeal();
-      const retry = eventBarrier();
-      onTestFinished(() => {
-        seal.release();
-        retry.release();
-        seal.restore();
-        session.close();
-        processReleasedHosts.forgetAll();
-      });
-      const messenger = createDoorAwareRetryingMessenger<VersionedRpcRegistry>(
-        new RemoteHostMessenger(session),
-        updateRetryPolicy(evidence, async () => {
-          retry.enter();
-          await retry.wait;
-        }),
-        () => false,
-      );
-      const click = messenger
-        .request(
-          "host.update.install",
-          UPDATE_PICK_PARAMS,
-          updatePickOptions(hostId, lease, "pick-retried-after-unwritten-seal"),
-        )
-        .then(
-          (value) => ({ kind: "resolved" as const, value }),
-          (error: unknown) => ({ kind: "rejected" as const, error }),
-        );
-
-      await seal.entered;
-      expect(relay.unaryRequests).toHaveLength(0);
-      const successorReady = nextAvailabilityRecovered(session);
-      const successorOpen = nextControlOpen(relay);
-      relay.dropCurrentConnection();
-
-      const retryOrOutcome = await Promise.race([
-        retry.entered.then(() => ({ kind: "retry" as const })),
-        click.then((outcome) => ({ kind: "settled" as const, outcome })),
-      ]);
-      expect(retryOrOutcome.kind).toBe("retry");
-      if (retryOrOutcome.kind !== "retry") {
-        throw new Error("the unwritten pick settled before its fresh retry");
-      }
-      seal.release();
-      await successorOpen;
-      await successorReady;
-      expect(relay.openGrants).toHaveLength(2);
-      expect(relay.unaryRequests).toHaveLength(0);
-      expect(
-        relay.clientFrames.filter(
-          (frame) => frame.type === MuxFrameType.RESUME,
-        ),
-      ).toHaveLength(0);
-
-      const acceptedRequest = nextInstallRequest(relay);
-      retry.release();
-      await acceptedRequest;
-      await relay.flushClientSends();
-      const outcome = await click;
-      expect(outcome.kind).toBe("resolved");
-      if (outcome.kind !== "resolved") {
-        throw new Error("the fresh-generation pick did not receive its answer");
-      }
-      expect(outcome.value).toEqual(relay.unaryResult);
-      expect(relay.unaryRequests).toHaveLength(1);
-      expect(relay.unaryRequests[0]?.idempotencyKey).toBe(
-        "pick-retried-after-unwritten-seal",
-      );
-      expect(relay.unaryRequestConnectionIds).toEqual([1]);
-      expect(relay.errors).toEqual([]);
-    },
-    TEST_BUDGET_MS,
-  );
-
-  it(
-    "rejects a cold pick on a retryable typed update FATAL before OPEN_ACK without sending a REQUEST",
-    async () => {
-      const hostId = "remote-cold-update-pick-open-fatal";
-      const relay = new FakeRelayHost();
-      configureUpdateRelay(relay, [UNARY_CAPABILITY_IDEMPOTENCY_KEY]);
-      relay.decideOpen = () => ({
-        kind: "fatal",
-        details: updateRestartDetails("cold-open-update-refusal"),
-      });
-      const lease = new MutableBearerLease("valid-token", "user-1");
-      const evidence = new TransportEvidenceRelay();
-      const session = createUpdateSession(hostId, relay, lease, evidence);
-      onTestFinished(() => {
-        session.close();
-        processReleasedHosts.forgetAll();
-      });
-      const messenger = createDoorAwareRetryingMessenger<VersionedRpcRegistry>(
-        new RemoteHostMessenger(session),
-        updateRetryPolicy(evidence, async () => undefined),
-        () => false,
-      );
-      const firstOpen = nextControlOpen(relay);
-      const click = messenger
-        .request(
-          "host.update.install",
-          UPDATE_PICK_PARAMS,
-          updatePickOptions(hostId, lease, "cold-pick-typed-open-refusal"),
-        )
-        .then(
-          (value) => ({ kind: "resolved" as const, value }),
-          (error: unknown) => ({ kind: "rejected" as const, error }),
-        );
-
-      await firstOpen;
-      const outcome = await click;
-      expect(outcome.kind).toBe("rejected");
-      if (outcome.kind !== "rejected") {
-        throw new Error("the cold typed refusal unexpectedly resolved");
-      }
-      expect(outcome.error).toBeInstanceOf(HostUpdateRestartError);
-      expect(relay.unaryRequests).toHaveLength(0);
-      expect(
-        relay.clientFrames.filter(
-          (frame) => frame.type === MuxFrameType.REQUEST,
-        ),
-      ).toHaveLength(0);
-      expect(relay.errors).toEqual([]);
-    },
-    TEST_BUDGET_MS,
-  );
-
-  it(
-    "repairs a missing update request on its retained stream, then refuses an old-origin pick after the remote update fatal",
-    async () => {
-      const hostId = "remote-update-pick-resume";
-      const relay = new FakeRelayHost();
-      const lease = new MutableBearerLease("valid-token", "user-1");
-      const evidence = new TransportEvidenceRelay();
-      evidence.reportLocalRestartIntent(
-        hostId,
-        "local-route-update",
-        null,
-        "local-route-instance",
-      );
-      configureUpdateRelay(relay, [
-        SESSION_CAPABILITY_RESUME,
-        UNARY_CAPABILITY_IDEMPOTENCY_KEY,
-      ]);
-      const session = createUpdateSession(hostId, relay, lease, evidence);
-      onTestFinished(() => {
-        session.close();
-        processReleasedHosts.forgetAll();
-      });
-
-      const ready = nextAvailabilityRecovered(session);
-      session.start();
-      await ready;
-
-      const policy = updateRetryPolicy(evidence, async () => undefined);
-      const messenger = createDoorAwareRetryingMessenger<VersionedRpcRegistry>(
-        new RemoteHostMessenger(session),
-        policy,
-        () => false,
-      );
-
-      const firstDrop = relay.dropNextUnaryRequest("host.update.install");
-      const firstRequest = messenger.request(
-        "host.update.install",
-        UPDATE_PICK_PARAMS,
-        updatePickOptions(hostId, lease, "pick-repaired-on-resume"),
-      );
-      const firstAttempt = firstRequest.then(
-        (value) => ({ kind: "resolved" as const, value }),
-        (error: unknown) => ({ kind: "rejected" as const, error }),
-      );
-      const firstObservation = await Promise.race([
-        firstDrop.then((request) => ({ kind: "dropped" as const, request })),
-        firstAttempt.then((outcome) => ({ kind: "settled" as const, outcome })),
-      ]);
-      if (firstObservation.kind !== "dropped") {
-        const outcome = firstObservation.outcome;
-        const result =
-          outcome.kind === "resolved"
-            ? "resolved before the armed drop"
-            : outcome.error instanceof Error
-              ? `${outcome.error.name}: ${outcome.error.message}`
-              : String(outcome.error);
-        throw new Error(`the first pick settled before the drop: ${result}`);
-      }
-      expect(firstObservation.request.idempotencyKey).toBe(
-        "pick-repaired-on-resume",
-      );
-
-      relay.sendHostAttachment("host_detached");
-      relay.sendHostAttachment("host_attached");
-
-      const firstOutcome = await firstAttempt;
-      await relay.flushClientSends();
-      expect(firstOutcome.kind).toBe("resolved");
-      if (firstOutcome.kind !== "resolved") {
-        throw new Error("the repaired pick did not receive its host answer");
-      }
-      expect(firstOutcome.value).toEqual(relay.unaryResult);
-      expect(relay.unaryRequests).toHaveLength(1);
-      expect(relay.unaryRequests[0]?.method).toBe("host.update.install");
-      expect(relay.unaryRequests[0]?.streamId).toBe(
-        firstObservation.request.streamId,
-      );
-      expect(relay.unaryRequests[0]?.idempotencyKey).toBe(
-        "pick-repaired-on-resume",
-      );
-
-      const secondDrop = relay.dropNextUnaryRequest("host.update.install");
-      const secondRequest = messenger.request(
-        "host.update.install",
-        UPDATE_PICK_PARAMS,
-        updatePickOptions(hostId, lease, "pick-stopped-by-remote-update"),
-      );
-      const secondAttempt = secondRequest.then(
-        (value) => ({ kind: "resolved" as const, value }),
-        (error: unknown) => ({ kind: "rejected" as const, error }),
-      );
-      const secondObservation = await Promise.race([
-        secondDrop.then((request) => ({ kind: "dropped" as const, request })),
-        secondAttempt.then((outcome) => ({
-          kind: "settled" as const,
-          outcome,
-        })),
-      ]);
-      if (secondObservation.kind !== "dropped") {
-        const outcome = secondObservation.outcome;
-        const result =
-          outcome.kind === "resolved"
-            ? "resolved before the armed drop"
-            : outcome.error instanceof Error
-              ? `${outcome.error.name}: ${outcome.error.message}`
-              : String(outcome.error);
-        throw new Error(`the second pick settled before the drop: ${result}`);
-      }
-      expect(secondObservation.request.idempotencyKey).toBe(
-        "pick-stopped-by-remote-update",
-      );
-
-      const replacementReady = nextAvailabilityRecovered(session);
-      await relay.sendStreamFatal(
-        SESSION_CONTROL_STREAM_ID,
-        updateRestartDetails("remote-update-restart"),
-      );
-
-      const secondOutcome = await secondAttempt;
-      expect(secondOutcome.kind).toBe("rejected");
-      if (secondOutcome.kind !== "rejected") {
-        throw new Error("the old-origin pick unexpectedly resolved");
-      }
-      expect(secondOutcome.error).toBeInstanceOf(HostUpdateRestartError);
-      await replacementReady;
-
-      expect(relay.openBearers).toHaveLength(2);
-      expect(relay.unaryRequests).toHaveLength(1);
-      expect(
-        relay.unaryRequests.map((request) => request.idempotencyKey),
-      ).toEqual(["pick-repaired-on-resume"]);
-      expect(relay.errors).toEqual([]);
     },
     TEST_BUDGET_MS,
   );

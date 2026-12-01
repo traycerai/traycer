@@ -12,7 +12,6 @@ import {
   MockHostMessenger,
   type MockHandlerMap,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type {
   HostAvailableSnapshot,
@@ -164,10 +163,6 @@ export function buildOverviewHostFixture(options: {
    * update.
    */
   readonly overrideHandlers?: MockHandlerMap<HostRpcRegistry>;
-  /** A test can place a real transport wrapper around this in-memory host. */
-  readonly wrapMessenger?: (
-    messenger: IHostMessenger<HostRpcRegistry>,
-  ) => IHostMessenger<HostRpcRegistry>;
   /**
    * Wired into the fixture's `HostClient` so a test can fire
    * `notifyHostAvailabilityRecovered` against the real query-invalidation
@@ -280,11 +275,6 @@ export function buildOverviewHostFixture(options: {
     version: options.hostVersion ?? "1.5.0",
     transportDialability: "dialable",
   };
-  const mockMessenger = new MockHostMessenger<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    requestId: () => `req-${options.hostId}`,
-    handlers: { ...handlers, ...options.overrideHandlers },
-  });
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: options.invalidator ?? {
@@ -295,7 +285,11 @@ export function buildOverviewHostFixture(options: {
     // find. `bind()` used to satisfy that lookup through the client's own
     // slot-reading fallback.
     findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
-    messenger: options.wrapMessenger?.(mockMessenger) ?? mockMessenger,
+    messenger: new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => `req-${options.hostId}`,
+      handlers: { ...handlers, ...options.overrideHandlers },
+    }),
   });
 
   client.setRequestContext(

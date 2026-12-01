@@ -25,12 +25,7 @@ import {
   type QosClassValue,
 } from "@traycer/protocol/host-transport/mux";
 import {
-  encodeResumeFrame,
-  parseResumeFrame,
-} from "@traycer/protocol/host-transport/resume-ledger";
-import {
   ChunkReassembler,
-  decodeMuxMessageBody,
   nextSeqValue,
   OutboundChunkSource,
   type OutboundMessage,
@@ -94,8 +89,6 @@ interface FakeConnection {
    * (`SESSION_FRAME_SEQUENCE_MISMATCH`), so the fake fails into `errors` too.
    */
   readonly inboundSeqByStream: Map<number, number>;
-  /** Frames accepted from the client, excluding RESUME. */
-  acceptedClientFrameCount: number;
   /** As the host's `terminalStreamIds`: after a FATAL every later client frame for the id is dropped. */
   readonly terminalStreamIds: Set<number>;
   /** Serializes async frame handling so mux ordering matches the wire. */
@@ -234,14 +227,6 @@ export class FakeRelayHost {
   readonly cloudVerdictUpdates: boolean[] = [];
   readonly credentialUpdates: unknown[] = [];
   readonly errors: unknown[] = [];
-  private pendingUnaryDrop: {
-    readonly method: string;
-    readonly resolve: (request: {
-      readonly method: string;
-      readonly streamId: number;
-      readonly idempotencyKey: string | null;
-    }) => void;
-  } | null = null;
   decideOpen: (bearer: string, openIndex: number) => OpenDecision = () => ({
     kind: "ack",
   });
@@ -267,7 +252,6 @@ export class FakeRelayHost {
         reassembler: new ChunkReassembler(undefined),
         seqByStream: new Map(),
         inboundSeqByStream: new Map(),
-        acceptedClientFrameCount: 0,
         terminalStreamIds: new Set(),
         queue: Promise.resolve(),
         closed: false,
@@ -322,23 +306,6 @@ export class FakeRelayHost {
       reason: "server-drop",
       wasClean: false,
     });
-  }
-
-  dropNextUnaryRequest(method: string): Promise<{
-    readonly method: string;
-    readonly streamId: number;
-    readonly idempotencyKey: string | null;
-  }> {
-    if (this.pendingUnaryDrop !== null) {
-      throw new Error("a unary-request drop is already armed");
-    }
-    return new Promise((resolve) => {
-      this.pendingUnaryDrop = { method, resolve };
-    });
-  }
-
-  async flushClientSends(): Promise<void> {
-    await Promise.all(this.connections.map((connection) => connection.queue));
   }
 
   private liveConnection(): FakeConnection {
@@ -496,38 +463,8 @@ export class FakeRelayHost {
     }
     const muxBytes = await connection.noise.decrypt(data, EMPTY_AD);
     const frame = decodeMuxFrame(muxBytes);
-    if (frame.type === MuxFrameType.RESUME) {
-      this.clientFrames.push(frame);
-      await this.answerResume(connection, frame);
-      return;
-    }
-    const pendingDrop = this.pendingUnaryDrop;
-    const requestBody =
-      frame.type === MuxFrameType.REQUEST &&
-      !frame.chunked &&
-      !frame.compressed &&
-      frame.binary !== null
-        ? decodeMuxMessageBody(frame.binary)
-        : null;
-    const requestMethod =
-      typeof requestBody?.json?.method === "string"
-        ? requestBody.json.method
-        : null;
-    if (pendingDrop !== null && requestMethod === pendingDrop.method) {
-      this.pendingUnaryDrop = null;
-      pendingDrop.resolve({
-        method: pendingDrop.method,
-        streamId: frame.streamId,
-        idempotencyKey:
-          typeof requestBody?.json?.idempotencyKey === "string"
-            ? requestBody.json.idempotencyKey
-            : null,
-      });
-      return;
-    }
     // Recorded before the tombstone drop: a frame the host drops was still sent.
     this.clientFrames.push(frame);
-    connection.acceptedClientFrameCount += 1;
     // Before `accept()`, as the host's `feedInbound`: a tombstoned id must not seed a
     // reassembler or pass a SUBSCRIBE.
     if (connection.terminalStreamIds.has(frame.streamId)) {
@@ -555,23 +492,6 @@ export class FakeRelayHost {
       return;
     }
     await this.handleMuxMessage(connection, message);
-  }
-
-  private async answerResume(
-    connection: FakeConnection,
-    frame: MuxFrame,
-  ): Promise<void> {
-    const resume = parseResumeFrame(frame);
-    const noise = connection.noise;
-    if (resume === null || noise === null) {
-      throw new Error("the client sent an invalid resume frame");
-    }
-    const response = encodeResumeFrame(
-      connection.acceptedClientFrameCount,
-      resume.attempt,
-    );
-    const sealed = await noise.encrypt(response, EMPTY_AD);
-    this.deliverBinary(connection, sealed);
   }
 
   private async handleMuxMessage(

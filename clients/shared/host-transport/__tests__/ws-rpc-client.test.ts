@@ -1,21 +1,12 @@
 import {
   NO_TRANSPORT_EVIDENCE,
-  TransportEvidenceRelay,
   type TransportEvidenceReporter,
 } from "@traycer-clients/shared/host-selection/transport-evidence";
 import type {
   SelectionIncompatibility,
   SelectionTransportKind,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   defineFallbackMethodDegrade,
@@ -69,13 +60,7 @@ import {
   resetNegotiatedManifests,
 } from "../negotiated-manifest-registry";
 import { createAuthAwareMessenger } from "../auth-aware-messenger";
-import {
-  createDoorAwareRetryingMessenger,
-  createRetryingMessenger,
-  HostUpdateRestartError,
-  NO_RETRY_TRANSPORT_POLICY,
-} from "../retrying-messenger";
-import { UNARY_CAPABILITY_PERSISTENT_SESSION } from "@traycer/protocol/framework/ws-protocol";
+import { createRetryingMessenger } from "../retrying-messenger";
 import type {
   ClientFrame,
   ClientOpenFrame,
@@ -99,7 +84,6 @@ import {
 } from "@traycer-clients/shared/auth/host-token-lease";
 import {
   createReleasedHostMemory,
-  processReleasedHosts,
   heldTokenRefused,
   signInForLocalRow,
   type ReleasedSignOnRow,
@@ -2542,225 +2526,6 @@ describe("WsRpcClient", () => {
     );
     expect(sockets).toHaveLength(0);
   });
-
-  it.each(["update", "legacy", "credential", "replaced"] as const)(
-    "records only a typed update restart from the unary door (%s)",
-    async (kind) => {
-      const { factory, sockets, nextSocket } = makeFactory();
-      const evidence = new TransportEvidenceRelay();
-      const abort = new AbortController();
-      const picked = authorityForToken("token-abc");
-      const hostId =
-        kind === "replaced" ? "late-update-evidence" : picked.endpoint.hostId;
-      const authority = {
-        ...picked,
-        endpoint: { ...picked.endpoint, hostId },
-        abortSignal: abort.signal,
-      };
-      processReleasedHosts.observeInstance(hostId, "old");
-      onTestFinished(() => processReleasedHosts.forgetAll());
-      const client = new WsRpcClient<typeof testRegistry>({
-        clientIdentity: TEST_CLIENT_IDENTITY,
-        registry: testRegistry,
-        requestId: () => "request-at-restart",
-        webSocketFactory: factory,
-        dialTimeoutMs: 1000,
-        frameTimeoutMs: 1000,
-        hostAttestationWindowMs: 0,
-        evidence,
-        releasedHosts: processReleasedHosts,
-      });
-      const episode = evidence.watchUpdateRestart(authority.endpoint.hostId);
-      episode.bindIncarnation?.(
-        processReleasedHosts.currentInstance(hostId),
-        () => true,
-      );
-      const socketCreated = nextSocket();
-      const pending = client.request(
-        "host.echo",
-        { message: "hi" },
-        {
-          idempotencyKey: null,
-          authority,
-          replayMustBeKeyed: false,
-          requiredHostMethodVersion: null,
-        },
-      );
-      const rejected = expect(pending).rejects.toBeInstanceOf(HostRpcError);
-      await socketCreated;
-      const { socket } = sockets[0];
-      const openSent = socket.nextSend();
-      socket.fireOpen();
-      await openSent;
-      if (kind === "replaced")
-        processReleasedHosts.observeInstance(hostId, "new");
-      const successorPick = evidence.watchUpdateRestart(hostId);
-      successorPick.bindIncarnation?.(
-        processReleasedHosts.currentInstance(hostId),
-        () => true,
-      );
-      socket.fireMessage({
-        kind: "fatalError",
-        details: {
-          code: kind === "credential" ? "UNAUTHORIZED" : "HOST_RESTARTING",
-          reason: "Connection refused",
-          incompatibleMethods: null,
-          upgradeGuidance: null,
-          restartIntent: {
-            tombstoneId: "restart-1",
-            expiresAt: null,
-            ...(kind === "legacy" ? {} : { cause: "update" }),
-          },
-        },
-      });
-      if (kind === "replaced") abort.abort();
-      await rejected;
-      expect(episode()).toBe(kind === "update" || kind === "replaced");
-      expect(successorPick()).toBe(kind === "update");
-      expect(socket.sentFrames.map((frame) => frame.kind)).toEqual(["open"]);
-    },
-  );
-
-  it.each([
-    ["legacy", "before-send"],
-    ["persistent", "before-send"],
-    ["persistent", "after-send"],
-  ] as const)(
-    "does not replay a %s unary update pick interrupted %s",
-    async (mode, interruption) => {
-      const { factory, sockets, nextSocket } = makeFactory();
-      const evidence = new TransportEvidenceRelay();
-      const picked = authorityForToken("token-abc");
-      const hostId = `update-pick-${mode}-${interruption}`;
-      const authority = {
-        ...picked,
-        endpoint: { ...picked.endpoint, hostId },
-      };
-      processReleasedHosts.observeInstance(hostId, "predecessor");
-      onTestFinished(() => processReleasedHosts.forgetAll());
-      const raw = new WsRpcClient({
-        registry: hostRpcRegistry,
-        clientIdentity: TEST_CLIENT_IDENTITY,
-        requestId: () => "update-pick",
-        webSocketFactory: factory,
-        dialTimeoutMs: 1000,
-        frameTimeoutMs: 1000,
-        hostAttestationWindowMs: 0,
-        evidence,
-        releasedHosts: processReleasedHosts,
-      });
-      const messenger = createDoorAwareRetryingMessenger<
-        typeof hostRpcRegistry
-      >(
-        raw,
-        {
-          ...NO_RETRY_TRANSPORT_POLICY,
-          maxRetries: 1,
-          watchUpdateRestart: (pickedHostId) =>
-            evidence.watchUpdateRestart(pickedHostId),
-        },
-        () => false,
-      );
-      const dispatchPick = () =>
-        messenger.request(
-          "host.update.install",
-          { version: "1.6.0", force: false, acceptStoreFormatLoss: false },
-          {
-            authority,
-            idempotencyKey: "update-pick-key",
-            replayMustBeKeyed: false,
-            requiredHostMethodVersion: null,
-          },
-        );
-      const capabilities = [
-        "test-ready",
-        UNARY_CAPABILITY_IDEMPOTENCY_KEY,
-        ...(mode === "persistent" ? [UNARY_CAPABILITY_PERSISTENT_SESSION] : []),
-      ];
-      const acknowledge = (socket: StubWebSocket, open: ClientOpenFrame) =>
-        socket.fireMessage({
-          kind: "openAck",
-          manifest: open.manifest,
-          ...(open.optionalManifest === undefined
-            ? {}
-            : { optionalManifest: open.optionalManifest }),
-          capabilities,
-        });
-
-      const predecessorCreated = nextSocket();
-      const settledPick = dispatchPick().then(
-        () => null,
-        (error: unknown) => error,
-      );
-      await predecessorCreated;
-      const predecessor = await openRecordedSocket(sockets[0]);
-      const reportRestart = () =>
-        evidence.reportUpdateRestartIntent({
-          hostId,
-          owner: processReleasedHosts.currentInstance(hostId),
-          tombstoneId: "committed-update",
-          expiresAt: null,
-          localOrigin: "predecessor",
-        });
-      if (interruption === "after-send") {
-        const sent = predecessor.socket.nextSend();
-        acknowledge(predecessor.socket, predecessor.open);
-        await sent;
-        expect(expectRequestFrame(sockets[0].sent[1]).idempotencyKey).toBe(
-          "update-pick-key",
-        );
-        reportRestart();
-        const unexpectedRedial = nextSocket().then(() => "update was replayed");
-        predecessor.socket.fireClose(1006, "", false);
-        expect(
-          await Promise.race([settledPick, unexpectedRedial]),
-        ).toBeInstanceOf(HostUpdateRestartError);
-      } else {
-        reportRestart();
-        const unexpectedWrite = predecessor.socket
-          .nextSend()
-          .then(() => "request written to predecessor");
-        acknowledge(predecessor.socket, predecessor.open);
-        expect(
-          await Promise.race([settledPick, unexpectedWrite]),
-        ).toBeInstanceOf(HostUpdateRestartError);
-        expect(sockets[0].sent.map((frame) => frame.kind)).toEqual(["open"]);
-      }
-
-      processReleasedHosts.observeInstance(hostId, "successor");
-      const probeCreated = nextSocket();
-      const probe = raw.requireHostCapability(authority, "test-ready");
-      await probeCreated;
-      const readiness = await openRecordedSocket(sockets[1]);
-      acknowledge(readiness.socket, readiness.open);
-      await probe;
-
-      const successorCreated = nextSocket();
-      const fresh = dispatchPick();
-      await successorCreated;
-      const successor = await openRecordedSocket(sockets[2]);
-      const requestSent = successor.socket.nextSend();
-      acknowledge(successor.socket, successor.open);
-      await requestSent;
-      const request = expectRequestFrame(sockets[2].sent[1]);
-      expect(request.method).toBe("host.update.install");
-      const result = { outcome: "accepted", attemptId: "fresh-attempt" };
-      successor.socket.fireMessage({
-        kind: "response",
-        requestId: request.requestId,
-        method: request.method,
-        schemaVersion: request.schemaVersion,
-        result,
-        error: null,
-      });
-      await expect(fresh).resolves.toEqual(result);
-      expect(sockets[2].sent.map((frame) => frame.kind)).toEqual([
-        "open",
-        "request",
-      ]);
-      raw.releaseIdleLocalSessions();
-    },
-  );
 
   it("decodes a host INCOMPATIBLE fatalError frame into HostRpcError", async () => {
     const { factory, sockets } = makeFactory();

@@ -1,8 +1,4 @@
-import type { UpdateRestartConnection } from "@traycer/protocol/host-transport/remote/rpc-types";
-import {
-  HOST_RESTARTING_FATAL_CODE,
-  schemaVersionSchema,
-} from "@traycer/protocol/framework/ws-protocol";
+import { schemaVersionSchema } from "@traycer/protocol/framework/ws-protocol";
 import type { HostTransportEndpoint } from "./host-messenger";
 import {
   LocalOpenAuth,
@@ -2071,7 +2067,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    * from an owner no longer current makes none.
    */
   private socketOwner: HostInstance | null = null;
-  private restartEvidence: UpdateRestartConnection | undefined;
   /** Leaves the door's count of admitted connections, while this socket is in it. */
   private admissionRelease: DoorAdmissionRelease | null = null;
   /** The host instance this socket's invited sign-in was written to, until that open is answered or its socket ends. */
@@ -2761,11 +2756,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // The instance this dial is for, observed as the socket is committed to
     // it: an instance observed later never answered this connection.
     this.socketOwner = this.config.hosts.currentInstance(selected.hostId);
-    this.restartEvidence = this.config.evidence.trackUpdateRestartConnection?.(
-      selected.hostId,
-      this.socketOwner,
-      "local-ws",
-    );
     if (this.usesSessionGrant) this.openFrameToken = token;
     this.openAcknowledged = false;
     this.openFrameHostId = selected.hostId;
@@ -2913,39 +2903,12 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   private handleMessage(event: StreamWebSocketMessageEvent): void {
     // Every frame from an instance of the host that is no longer the one
     // observed ends here, before any dispatch: it marks, plans and spends
-    // nothing for the successor. A committed update is still evidence for a
-    // pick outstanding on this very instance. The socket is lost as usual, with
+    // nothing, and reaches no door, manifest, announcement, availability edge,
+    // credential report or consumer. Its socket is lost like any other, with
     // that loss's status and pacing, and the next dial asks the instance now
     // observed with no plan inherited.
     const owner = this.socketOwner;
     if (owner !== null && !this.config.hosts.isCurrent(owner)) {
-      const evidence = this.config.evidence;
-      if (
-        (this.openAcknowledged || this.phase === "awaitingOpenAck") &&
-        event.type === "text" &&
-        evidence.reportReplacedLocalUpdateRestart !== undefined
-      ) {
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(event.data);
-        } catch {
-          parsed = null;
-        }
-        const fatal = hostStreamFatalErrorFrameSchema.safeParse(parsed);
-        if (fatal.success) {
-          const { details } = fatal.data;
-          if (
-            details.code === HOST_RESTARTING_FATAL_CODE &&
-            details.restartIntent?.cause === "update" &&
-            !isCredentialRefusal(details)
-          ) {
-            evidence.reportReplacedLocalUpdateRestart(
-              owner,
-              details.restartIntent.tombstoneId,
-            );
-          }
-        }
-      }
       this.teardownSocket(1000, "earlier-host-instance");
       this.onTransportDrop();
       return;
@@ -3116,7 +3079,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       return;
     }
     this.openAcknowledged = true;
-    this.restartEvidence?.doorAnswered();
     this.answerInvitedSignIn();
     // `handleMessage` passed this ack only from the instance now observed.
     const owner = this.socketOwner;
@@ -3416,16 +3378,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     streamSessionSeq += 1;
     const sessionId = `local-stream:s${streamSessionSeq}`;
     this.announcedSession = { hostId, sessionId };
-    const evidence = this.config.evidence;
-    if (evidence.pendingSessionEstablished === undefined) {
-      evidence.sessionEstablished(hostId, sessionId, "local-ws");
-    } else {
-      evidence.pendingSessionEstablished(hostId, sessionId, "local-ws");
-      evidence.restartHostAdmitted?.(
-        hostId,
-        this.socketOwner?.observed ?? null,
-      );
-    }
+    this.config.evidence.sessionEstablished(hostId, sessionId, "local-ws");
   }
 
   /**
@@ -3586,45 +3539,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       // lease, and a fatal this early means nothing was serving anyway.
       return;
     }
-    const cause =
-      (this.openAcknowledged || this.phase === "awaitingOpenAck") &&
-      details.code === HOST_RESTARTING_FATAL_CODE &&
-      !isCredentialRefusal(details)
-        ? restartIntent.cause
-        : undefined;
-    const evidence = this.config.evidence;
-    if (
-      cause === "update" &&
-      this.socketOwner !== null &&
-      this.activeSocket !== null &&
-      evidence.reportUpdateRestartIntent !== undefined
-    ) {
-      evidence.reportUpdateRestartIntent({
-        hostId,
-        owner:
-          this.socketOwner.observed === null
-            ? this.activeSocket
-            : this.socketOwner,
-        tombstoneId: restartIntent.tombstoneId,
-        expiresAt: restartIntent.expiresAt,
-        localOrigin: this.socketOwner.observed,
-      });
-      return;
-    }
-    if (cause === "update" && evidence.reportLocalRestartIntent !== undefined) {
-      evidence.reportLocalRestartIntent(
-        hostId,
-        restartIntent.tombstoneId,
-        restartIntent.expiresAt,
-        this.socketOwner?.observed ?? null,
-      );
-      return;
-    }
-    evidence.reportRestartIntent(
+    this.config.evidence.reportRestartIntent(
       hostId,
       restartIntent.tombstoneId,
       restartIntent.expiresAt,
-      cause,
     );
   }
 
@@ -3652,8 +3570,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // provider may already point somewhere else, and a tombstone filed
     // against the wrong host would hold the wrong lease.
     this.reportRestartIntentIfPresent(details);
-    if (this.phase === "awaitingOpenAck") this.restartEvidence?.doorAnswered();
-    this.endRestartEvidence();
     // `retryable` marks a transient host-side rejection. The stable subscribe-
     // timeout code is checked too because hosts through 1.1.9 emitted it without
     // the additive flag; a new client must still recover when paired with one of
@@ -4679,13 +4595,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.connect();
   }
 
-  private endRestartEvidence(): void {
-    this.restartEvidence?.terminal();
-    this.restartEvidence = undefined;
-  }
-
   private resetConnection(): void {
-    this.endRestartEvidence();
     this.negotiatedSchemaVersion = null;
     this.config.onTransportReconnect(this.config.method);
     this.clearHeartbeat();
@@ -4768,7 +4678,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
 
   private teardownSocket(code: number, reason: string): void {
     const socket = this.activeSocket;
-    this.endRestartEvidence();
     // Same ordering rule as the drop path: retract while the announced host is
     // still known. `teardownSocket` is the caller-`close()` and fatal-error
     // leg, so between the two of them no announced session outlives its socket.

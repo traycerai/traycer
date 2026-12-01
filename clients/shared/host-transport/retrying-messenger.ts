@@ -1,10 +1,13 @@
+import {
+  markUpdateRestartRefusedBeforeEntry,
+  wasUpdateRestartRefusedBeforeEntry,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import {
   HostAuthoritySupersededError,
   HostRequestAbortedError,
   HostRpcError,
   HostTransportFailureError,
-  mayHaveReachedHost,
   RetryableTransportError,
   type HostRequestAuthority,
   type HostRequestOptions,
@@ -12,14 +15,7 @@ import {
   type RequestOfMethod,
   type ResponseOfMethod,
 } from "./host-messenger";
-import { hostRefusalOf, isAdmittingAnswer } from "./host-door-state";
 import { jitteredBackoffFor } from "./backoff";
-import { isCredentialRefusal } from "@traycer/protocol/host-transport/door-refusal";
-import {
-  transportFailureBeforeSend,
-  type UpdateRestartWatch,
-} from "@traycer/protocol/host-transport/remote/rpc-types";
-import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
 
 /**
  * Bounded retry schedule for the unary transport. `maxRetries` is the number of
@@ -33,52 +29,6 @@ export interface TransportRetryPolicy {
   readonly maxDelayMs: number;
   readonly sleep: (ms: number) => Promise<void>;
   readonly random: () => number;
-  readonly watchUpdateRestart?: (hostId: string) => UpdateRestartWatch;
-}
-
-export class HostUpdateRestartError extends HostRpcError {
-  constructor(method: string, requestId: string) {
-    super({
-      code: "RPC_ERROR",
-      message: "The host is restarting for an update",
-      requestId,
-      method,
-      fatalDetails: null,
-    });
-    this.name = "HostUpdateRestartError";
-  }
-}
-
-function isSettingsUpdateMethod(method: string): boolean {
-  return (
-    method === "host.update.install" ||
-    method === "host.update.continue" ||
-    method === "host.update.activate"
-  );
-}
-
-/** Only outage-shaped failures can be resolved by the restart episode. */
-function updateRestartFailure(cause: unknown): "proved" | "unproved" | null {
-  if (
-    !(cause instanceof HostRpcError) ||
-    cause instanceof HostRequestAbortedError ||
-    cause instanceof HostUpdateRestartError ||
-    cause.code === "UNAUTHORIZED" ||
-    isAdmittingAnswer(cause)
-  ) {
-    return null;
-  }
-  const refusal = hostRefusalOf(cause);
-  if (refusal === null) {
-    return cause instanceof HostTransportFailureError ? "unproved" : null;
-  }
-  if (
-    isCredentialRefusal(refusal) ||
-    refusal.code !== HOST_RESTARTING_FATAL_CODE
-  ) {
-    return null;
-  }
-  return refusal.restartIntent?.cause === "update" ? "proved" : "unproved";
 }
 
 export const DEFAULT_TRANSPORT_RETRY_POLICY: TransportRetryPolicy = {
@@ -152,111 +102,37 @@ export function createDoorAwareRetryingMessenger<
   const runWithRetries = async <Response>(
     authority: HostRequestAuthority,
     method: string,
-    options: HostRequestOptions,
-    attemptCall: (options: HostRequestOptions) => Promise<Response>,
+    attemptCall: (replayMustBeKeyed: boolean) => Promise<Response>,
   ): Promise<Response> => {
-    const isUpdate = isSettingsUpdateMethod(method);
-    const updateRestart = isUpdate
-      ? (options.watchUpdateRestart ??
-        policy.watchUpdateRestart?.(authority.endpoint.hostId))
-      : undefined;
-    let written = false;
-    const throwIfUpdateRestart = (requestId: string): void => {
-      if (updateRestart?.() === true) {
-        throw new HostUpdateRestartError(method, requestId);
-      }
-    };
-    const settleUpdateFailure = async (
-      cause: unknown,
-      sentEarlier: boolean,
-    ): Promise<void> => {
-      if (!isUpdate || !(cause instanceof HostRpcError)) return;
-      const failure = updateRestartFailure(cause);
-      if (failure === null) return;
-      const mayHaveDispatched =
-        sentEarlier ||
-        written ||
-        mayHaveReachedHost(cause) ||
-        (cause instanceof RetryableTransportError && cause.replaySafetyFromKey);
-      const unbound = updateRestart?.hasIncarnation?.() !== true;
-      const proved =
-        (failure === "proved" && (unbound || updateRestart?.() === true)) ||
-        (updateRestart?.waitForEvidence === undefined
-          ? updateRestart?.() === true
-          : await updateRestart.waitForEvidence(authority.abortSignal));
-      throwIfAuthorityAborted(authority, method, mayHaveDispatched);
-      if (proved) throw new HostUpdateRestartError(method, cause.requestId);
-      if (failure === "proved" && !unbound && !written) {
-        throw transportFailureBeforeSend({
-          message: "Host connection closed before the request was sent",
-          requestId: cause.requestId,
-          method,
-        });
-      }
-    };
     // Carried across attempts, and it only ever LATCHES on. Once any attempt
     // has failed on ground that only a negotiated key made safe, every later
     // attempt in this episode is a replay of a call that may already have
     // committed - including one whose own immediate predecessor happened to
     // fail pre-dispatch. Recomputing it per attempt would forget that.
     let replayMustBeKeyed = false;
-    const dispatchAttempt = (): Promise<Response> => {
-      throwIfUpdateRestart("update-restart");
-      return attemptCall({
-        ...options,
-        replayMustBeKeyed,
-        ...(isUpdate
-          ? {
-              updatePickWriteFence: {
-                isWritten: () => written,
-                markWritten: () => {
-                  written = true;
-                },
-              },
-            }
-          : {}),
-        ...(updateRestart === undefined
-          ? {}
-          : {
-              watchUpdateRestart: updateRestart,
-              beforeDispatch: (requestId) => {
-                throwIfAuthorityAborted(authority, method, replayMustBeKeyed);
-                options.beforeDispatch?.(requestId);
-                throwIfUpdateRestart(requestId);
-                if (updateRestart.allowsCurrentIncarnation?.() === false) {
-                  throw new RetryableTransportError({
-                    code: "RPC_ERROR",
-                    message:
-                      "Host connection closed before the request was sent",
-                    requestId,
-                    method,
-                    fatalDetails: null,
-                    replaySafetyFromKey: false,
-                  });
-                }
-              },
-            }),
-      });
+    let updateRestartRefused = false;
+    const noteRefusal = (cause: unknown): void => {
+      updateRestartRefused ||= wasUpdateRestartRefusedBeforeEntry(cause);
     };
+    const carryRefusal = (cause: unknown): unknown =>
+      updateRestartRefused && cause instanceof HostRpcError
+        ? markUpdateRestartRefusedBeforeEntry(cause)
+        : cause;
     for (let attempt = 0; attempt < policy.maxRetries; attempt += 1) {
       throwIfAuthorityAborted(authority, method, replayMustBeKeyed);
       try {
-        return await dispatchAttempt();
+        return await attemptCall(replayMustBeKeyed);
       } catch (cause) {
-        if (
-          !(cause instanceof RetryableTransportError) ||
-          (isUpdate &&
-            (written || cause.replaySafetyFromKey || mayHaveReachedHost(cause)))
-        ) {
-          if (isUpdate) await settleUpdateFailure(cause, replayMustBeKeyed);
-          throw withEpisodeDispatch(cause, method, replayMustBeKeyed);
+        noteRefusal(cause);
+        if (!(cause instanceof RetryableTransportError)) {
+          throw carryRefusal(
+            withEpisodeDispatch(cause, method, replayMustBeKeyed),
+          );
         }
         if (refusesForGood(authority.endpoint.hostId)) {
-          if (isUpdate) await settleUpdateFailure(cause, replayMustBeKeyed);
-          throw withEarlierAttemptDispatch(cause, method, replayMustBeKeyed);
-        }
-        if (updateRestart?.() === true) {
-          await settleUpdateFailure(cause, replayMustBeKeyed);
+          throw carryRefusal(
+            withEarlierAttemptDispatch(cause, method, replayMustBeKeyed),
+          );
         }
         replayMustBeKeyed = replayMustBeKeyed || cause.replaySafetyFromKey;
         await waitForRetryDelay(
@@ -274,12 +150,18 @@ export function createDoorAwareRetryingMessenger<
         );
       }
     }
+    // Final attempt: out of the retry budget, so whatever it throws -
+    // retryable or not - propagates to the caller, with the episode's earlier
+    // send restored (`withEarlierAttemptDispatch`). Still carries the requirement: being the last
+    // attempt does not make an unkeyed replay any safer.
     throwIfAuthorityAborted(authority, method, replayMustBeKeyed);
     try {
-      return await dispatchAttempt();
+      return await attemptCall(replayMustBeKeyed);
     } catch (cause) {
-      if (isUpdate) await settleUpdateFailure(cause, replayMustBeKeyed);
-      throw withEarlierAttemptDispatch(cause, method, replayMustBeKeyed);
+      noteRefusal(cause);
+      throw carryRefusal(
+        withEarlierAttemptDispatch(cause, method, replayMustBeKeyed),
+      );
     }
   };
 
@@ -289,11 +171,8 @@ export function createDoorAwareRetryingMessenger<
       params: RequestOfMethod<Registry, Method>,
       options: HostRequestOptions,
     ): Promise<ResponseOfMethod<Registry, Method>> {
-      return runWithRetries(
-        options.authority,
-        method,
-        options,
-        (attemptOptions) => inner.request(method, params, attemptOptions),
+      return runWithRetries(options.authority, method, (replayMustBeKeyed) =>
+        inner.request(method, params, { ...options, replayMustBeKeyed }),
       );
     },
     requestWithResponseTimeout<Method extends keyof Registry & string>(
@@ -302,17 +181,11 @@ export function createDoorAwareRetryingMessenger<
       responseTimeoutMs: number,
       options: HostRequestOptions,
     ): Promise<ResponseOfMethod<Registry, Method>> {
-      return runWithRetries(
-        options.authority,
-        method,
-        options,
-        (attemptOptions) =>
-          inner.requestWithResponseTimeout(
-            method,
-            params,
-            responseTimeoutMs,
-            attemptOptions,
-          ),
+      return runWithRetries(options.authority, method, (replayMustBeKeyed) =>
+        inner.requestWithResponseTimeout(method, params, responseTimeoutMs, {
+          ...options,
+          replayMustBeKeyed,
+        }),
       );
     },
   };
@@ -414,7 +287,7 @@ export function withEpisodeDispatch(
   method: string,
   sentEarlier: boolean,
 ): unknown {
-  if (!sentEarlier || cause instanceof HostUpdateRestartError) return cause;
+  if (!sentEarlier) return cause;
   if (cause instanceof HostAuthoritySupersededError) {
     return new HostTransportFailureError({
       code: "RPC_ERROR",

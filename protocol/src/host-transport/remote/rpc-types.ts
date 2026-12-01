@@ -67,51 +67,7 @@ export interface UnaryCallerContract<
   readonly fallbackWireVersions: readonly SchemaVersion[];
 }
 
-/** A renderer's observer for one update pick. Callable for a synchronous proof. */
-export interface UpdateRestartWatch {
-  (): boolean;
-  readonly allowsCurrentIncarnation?: () => boolean;
-  readonly hasIncarnation?: () => boolean;
-  readonly bindIncarnation?: (owner: object, isCurrent: () => boolean) => void;
-  readonly admitIncarnation?: (
-    owner: object,
-    isCurrent: () => boolean,
-    signal: AbortSignal,
-  ) => Promise<void> | undefined;
-  readonly waitForEvidence?: (signal: AbortSignal) => Promise<boolean>;
-}
-
-/** The evidence-producing lifetime of one authenticated transport connection. */
-export interface UpdateRestartConnection {
-  readonly doorAnswered: () => void;
-  readonly isAwaitingEvidence: () => boolean;
-  readonly terminal: () => void;
-}
-
-export interface UpdateRestartOriginReport {
-  readonly hostId: string;
-  readonly owner: object;
-  readonly tombstoneId: string;
-  readonly expiresAt: number | null;
-  readonly localOrigin: string | null;
-}
-
-export interface UnaryDispatchGuard {
-  readonly watchUpdateRestart: UpdateRestartWatch | undefined;
-  readonly beforeDispatch: ((requestId: string) => void) | undefined;
-  readonly writeFence: UpdatePickWriteFence | undefined;
-}
-
-export interface UpdatePickWriteFence {
-  readonly isWritten: () => boolean;
-  readonly markWritten: () => void;
-}
-
 export type UnaryRequestVersionSelection =
-  | UnaryVersionSelection
-  | ({ readonly version: UnaryVersionSelection } & UnaryDispatchGuard);
-
-type UnaryVersionSelection =
   | RequiredHostMethodVersion
   | (UnaryCallerContract & {
       readonly requiredHostMethodVersion: RequiredHostMethodVersion | null;
@@ -458,6 +414,27 @@ export class HostRequestAbortedError extends HostTransportFailureError {
  * and a site that re-wraps or copies an error must carry the mark itself.
  */
 const reachedHostFailures = new WeakSet<HostRpcError>();
+
+/** A typed update refusal for an attempt of this request, before any request write. */
+export function wasUpdateRestartRefusedBeforeEntry(error: unknown): boolean {
+  return (
+    error instanceof HostRpcError &&
+    "updateRestartRefusedBeforeEntry" in error &&
+    error.updateRestartRefusedBeforeEntry === true
+  );
+}
+
+/** Adds an observation without changing the error classification. */
+export function markUpdateRestartRefusedBeforeEntry<
+  Failure extends HostRpcError,
+>(error: Failure): Failure {
+  if (!wasUpdateRestartRefusedBeforeEntry(error)) {
+    Object.defineProperty(error, "updateRestartRefusedBeforeEntry", {
+      value: true,
+    });
+  }
+  return error;
+}
 
 /**
  * Records that `error` ended a request that had already been sent, for the

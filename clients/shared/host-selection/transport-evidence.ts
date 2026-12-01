@@ -32,30 +32,11 @@ import type {
   SelectionIncompatibility,
   SelectionTransportKind,
 } from "./selection-authority-contract";
-import type {
-  UpdateRestartConnection,
-  UpdateRestartOriginReport,
-  UpdateRestartWatch,
-} from "@traycer/protocol/host-transport/remote/rpc-types";
-import type { HostRestartCause } from "@traycer/protocol/framework/ws-protocol";
-
-interface RetainedRestartIntent {
-  readonly tombstoneId: string;
-  readonly expiresAt: number | null;
-  readonly cause: HostRestartCause | undefined;
-  readonly localOrigin: string | null;
-}
-
-interface UpdateEvidenceIncarnation {
-  open: number;
-  issued: number;
-  latestDoorAnswer: number;
-  updateId: string | undefined;
-  readonly changes: Set<() => void>;
-}
 
 /**
- * Evidence from the transports, consumed by the selection kernel.
+ * What a transport reports. Structurally identical to the matching methods of
+ * `SelectionEvidenceKernel`, which declares `implements` against it so a
+ * signature drift is a compile error rather than a silently dead producer.
  */
 export interface TransportEvidenceReporter {
   /**
@@ -70,25 +51,6 @@ export interface TransportEvidenceReporter {
     sessionId: string,
     transportKind: SelectionTransportKind,
   ): void;
-  pendingSessionEstablished?(
-    hostId: string,
-    sessionId: string,
-    transportKind: SelectionTransportKind,
-  ): void;
-  trackUpdateRestartConnection?(
-    hostId: string,
-    owner: object,
-    transport: "local-ws" | "remote-relay",
-  ): UpdateRestartConnection;
-  reportUpdateRestartIntent?(input: UpdateRestartOriginReport): void;
-  restartHostAdmitted?(hostId: string, observedProcess: string | null): void;
-  reportLocalRestartIntent?(
-    hostId: string,
-    tombstoneId: string,
-    expiresAt: number | null,
-    observedProcess: string | null,
-  ): void;
-  reportReplacedLocalUpdateRestart?(owner: object, tombstoneId: string): void;
   sessionLost(
     hostId: string,
     sessionId: string,
@@ -164,7 +126,6 @@ export interface TransportEvidenceReporter {
     hostId: string,
     tombstoneId: string,
     expiresAt: number | null,
-    cause: HostRestartCause | undefined,
   ): void;
 }
 
@@ -272,145 +233,25 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
    */
   private readonly currentSessionIds = new Map<string, string>();
   /**
-   * The most recent restart episode per host, including its delivery state.
+   * Restart tombstones observed while no kernel was bound, keyed by host.
    *
    * A tombstone looks like an EVENT, and replaying events is where
    * phantom-liveness bugs come from - so it is worth being exact about why
    * this one is STATE. The host is not reporting that something happened; it
    * is announcing an ONGOING condition - going down deliberately, coming back
    * - and that condition stops being true at a knowable moment. The two
-   * retention rules below stop a report from replaying across a ready
-   * successor or reopening an episode already delivered to the kernel.
+   * retention rules below are what convert it back into state, and neither
+   * needs a clock this relay does not have.
    *
    * `expiresAt` is retained for the report but NEVER consulted here: the
-   * host's clock is display-only. The request follows connection evidence.
+   * contract is explicit that it is the HOST's clock and display-only, and the
+   * authority bounds episodes with its own ceiling. Reading it would be the
+   * second opinion the contract forbids.
    */
   private readonly retainedRestartIntents = new Map<
     string,
-    RetainedRestartIntent
+    { readonly tombstoneId: string; readonly expiresAt: number | null }
   >();
-
-  reportReplacedLocalUpdateRestart(owner: object, tombstoneId: string): void {
-    this.recordIncarnationUpdate(owner, tombstoneId);
-  }
-
-  private readonly updateIncarnations = new WeakMap<
-    object,
-    UpdateEvidenceIncarnation
-  >();
-
-  private recordIncarnationUpdate(owner: object, tombstoneId: string): void {
-    this.incarnationFor(owner).updateId = tombstoneId;
-  }
-
-  private incarnationFor(owner: object): UpdateEvidenceIncarnation {
-    const existing = this.updateIncarnations.get(owner);
-    if (existing !== undefined) return existing;
-    const incarnation: UpdateEvidenceIncarnation = {
-      open: 0,
-      issued: 0,
-      latestDoorAnswer: 0,
-      updateId: undefined,
-      changes: new Set(),
-    };
-    this.updateIncarnations.set(owner, incarnation);
-    return incarnation;
-  }
-
-  trackUpdateRestartConnection(
-    _hostId: string,
-    owner: object,
-    _transport: "local-ws" | "remote-relay",
-  ): UpdateRestartConnection {
-    const incarnation = this.incarnationFor(owner);
-    incarnation.open += 1;
-    const door = ++incarnation.issued;
-    let ended = false;
-    return {
-      doorAnswered: () => {
-        if (ended) return;
-        incarnation.latestDoorAnswer = Math.max(
-          incarnation.latestDoorAnswer,
-          door,
-        );
-        for (const changed of incarnation.changes) changed();
-      },
-      isAwaitingEvidence: () => incarnation.changes.size > 0,
-      terminal: () => {
-        if (ended) return;
-        ended = true;
-        incarnation.open -= 1;
-        for (const changed of incarnation.changes) changed();
-      },
-    };
-  }
-
-  watchUpdateRestart(_hostId: string): UpdateRestartWatch {
-    let owner: object | undefined;
-    let isCurrent: () => boolean = () => true;
-    const read = (): boolean =>
-      owner !== undefined &&
-      this.updateIncarnations.get(owner)?.updateId !== undefined;
-    const bind = (
-      addressedOwner: object,
-      remainsCurrent: () => boolean,
-    ): void => {
-      owner = addressedOwner;
-      isCurrent = remainsCurrent;
-    };
-    const waitForEvidence = (signal: AbortSignal): Promise<boolean> => {
-      if (owner === undefined) return Promise.resolve(false);
-      const incarnation = this.incarnationFor(owner);
-      const issuedBeforeLoss = incarnation.issued;
-      const complete = (): boolean =>
-        incarnation.open === 0 ||
-        incarnation.latestDoorAnswer > issuedBeforeLoss;
-      if (complete() || signal.aborted) return Promise.resolve(read());
-      return new Promise((resolve) => {
-        const unsubscribe = (): void => {
-          incarnation.changes.delete(onChange);
-          signal.removeEventListener("abort", onAbort);
-        };
-        const onAbort = (): void => {
-          unsubscribe();
-          resolve(false);
-        };
-        const onChange = (): void => {
-          if (!complete()) return;
-          unsubscribe();
-          resolve(read());
-        };
-        incarnation.changes.add(onChange);
-        signal.addEventListener("abort", onAbort, { once: true });
-      });
-    };
-    return Object.assign(read, {
-      hasIncarnation: (): boolean => owner !== undefined,
-      bindIncarnation: (
-        addressedOwner: object,
-        remainsCurrent: () => boolean,
-      ): void => {
-        if (owner === undefined) bind(addressedOwner, remainsCurrent);
-      },
-      admitIncarnation: (
-        admittedOwner: object,
-        remainsCurrent: () => boolean,
-        signal: AbortSignal,
-      ): Promise<void> | undefined => {
-        if (owner === undefined || owner === admittedOwner) {
-          bind(admittedOwner, remainsCurrent);
-          return;
-        }
-        return waitForEvidence(signal).then((update) => {
-          if (!update && !signal.aborted && remainsCurrent()) {
-            bind(admittedOwner, remainsCurrent);
-          }
-        });
-      },
-      allowsCurrentIncarnation: (): boolean => isCurrent(),
-      waitForEvidence,
-    });
-  }
 
   /**
    * Points the relay at `target`, REPLAYS what it already knows, and returns
@@ -448,14 +289,10 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     // (hostId, tombstoneId) and a duplicate can never extend an episode - but
     // relying on the consumer's dedup to bound our own re-announcement would
     // be the relay asserting something it does not know.
-    for (const [hostId, intent] of this.retainedRestartIntents) {
-      this.retainedRestartIntents.delete(hostId);
-      target.reportRestartIntent(
-        hostId,
-        intent.tombstoneId,
-        intent.expiresAt,
-        intent.cause,
-      );
+    const intents = Array.from(this.retainedRestartIntents);
+    this.retainedRestartIntents.clear();
+    for (const [hostId, intent] of intents) {
+      target.reportRestartIntent(hostId, intent.tombstoneId, intent.expiresAt);
     }
     return () => {
       if (this.target === target) {
@@ -469,35 +306,18 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     sessionId: string,
     transportKind: SelectionTransportKind,
   ): void {
-    if (!this.liveSessions.has(sessionId))
-      this.restartHostAdmitted(hostId, null);
-    this.pendingSessionEstablished(hostId, sessionId, transportKind);
-  }
-
-  pendingSessionEstablished(
-    hostId: string,
-    sessionId: string,
-    transportKind: SelectionTransportKind,
-  ): void {
-    const intent = this.retainedRestartIntents.get(hostId);
-    if (intent?.cause === undefined) this.retainedRestartIntents.delete(hostId);
     this.liveSessions.set(sessionId, { hostId, transportKind });
     // Newest established wins outright: a host that opens a second session
     // while the first is still up is a host whose CURRENT session is the new
     // one, and a verdict produced from here on names it.
     this.currentSessionIds.set(hostId, sessionId);
+    // RETENTION RULE 1: the host is back, so the restart it announced is over.
+    // This agrees with the engine by construction rather than by coincidence -
+    // the same evidence drives `onHostProvedAlive`, which closes the episode
+    // there - which is what makes this copy incapable of disagreeing with the
+    // authority's.
+    this.retainedRestartIntents.delete(hostId);
     this.target?.sessionEstablished(hostId, sessionId, transportKind);
-  }
-
-  restartHostAdmitted(hostId: string, observedProcess: string | null): void {
-    const intent = this.retainedRestartIntents.get(hostId);
-    if (
-      intent !== undefined &&
-      (intent.localOrigin === null ||
-        (observedProcess !== null && observedProcess !== intent.localOrigin))
-    ) {
-      this.retainedRestartIntents.delete(hostId);
-    }
   }
 
   sessionLost(
@@ -629,62 +449,21 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     hostId: string,
     tombstoneId: string,
     expiresAt: number | null,
-    cause: HostRestartCause | undefined,
   ): void {
-    this.retainRestartIntent({
-      hostId,
-      tombstoneId,
-      expiresAt,
-      cause,
-      localOrigin: null,
-      owner: null,
-    });
-  }
-
-  reportLocalRestartIntent(
-    hostId: string,
-    tombstoneId: string,
-    expiresAt: number | null,
-    observedProcess: string | null,
-  ): void {
-    this.retainRestartIntent({
-      hostId,
-      tombstoneId,
-      expiresAt,
-      cause: "update",
-      localOrigin: observedProcess,
-      owner: null,
-    });
-  }
-
-  reportUpdateRestartIntent(input: UpdateRestartOriginReport): void {
-    this.retainRestartIntent({ ...input, cause: "update" });
-  }
-
-  private retainRestartIntent(input: {
-    readonly hostId: string;
-    readonly tombstoneId: string;
-    readonly expiresAt: number | null;
-    readonly cause: HostRestartCause | undefined;
-    readonly localOrigin: string | null;
-    readonly owner: object | null;
-  }): void {
-    const { hostId, tombstoneId, expiresAt, cause, localOrigin, owner } = input;
-    if (cause === "update" && owner !== null) {
-      this.recordIncarnationUpdate(owner, tombstoneId);
-    }
-    const target = this.target;
-    if (target !== null) {
-      target.reportRestartIntent(hostId, tombstoneId, expiresAt, cause);
+    // RETAINED ONLY WHILE UNBOUND. With a kernel bound the report reaches it
+    // now and there is nothing to hold; retaining anyway would mean replaying
+    // it again at the next bind, re-opening an episode the authority already
+    // knows about. The unbound window is precisely a host-runtime remount or
+    // an account switch - and a restart observed during one is the case a
+    // tombstone exists for, so dropping it there (the `?.` this replaces) is
+    // the one loss that costs the exemption its whole purpose.
+    if (this.target === null) {
+      // Last write wins per host: a newer tombstone describes the restart that
+      // is actually in progress, and the engine would ignore the older id as a
+      // duplicate episode anyway.
+      this.retainedRestartIntents.set(hostId, { tombstoneId, expiresAt });
       return;
     }
-    if (this.retainedRestartIntents.get(hostId)?.tombstoneId === tombstoneId)
-      return;
-    this.retainedRestartIntents.set(hostId, {
-      tombstoneId,
-      expiresAt,
-      cause,
-      localOrigin,
-    });
+    this.target.reportRestartIntent(hostId, tombstoneId, expiresAt);
   }
 }

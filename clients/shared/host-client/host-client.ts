@@ -111,8 +111,8 @@ export type HostClientUnsubscribe = () => void;
  * are thin wrappers over it so there is exactly one place the messenger is
  * called.
  *
- * Dispatch policy fields are required, including `null` or `undefined`.
- * Defaulting a dispatch policy would be silent: a caller that forgot the key would still dispatch,
+ * EVERY FIELD IS REQUIRED, `null`/`undefined` included. A defaulted option here
+ * would be a silent policy: a caller that forgot the key would still dispatch,
  * and the difference between "this call is replay-safe" and "nobody thought
  * about it" is precisely what must not be inferred from an absent property.
  */
@@ -138,8 +138,6 @@ export interface HostRequestDispatchOptions {
    * have always passed; the version-floor one threads a real signal.
    */
   readonly signal: AbortSignal | undefined;
-  /** Optional episode observation captured before this update pick was queued. */
-  readonly watchUpdateRestart?: () => boolean;
 }
 
 export interface HostClientChangeEvent {
@@ -1078,9 +1076,6 @@ export class HostClient<
           idempotencyKey,
           authority,
           ...(callerContract === undefined ? {} : { callerContract }),
-          ...(options.watchUpdateRestart === undefined
-            ? {}
-            : { watchUpdateRestart: options.watchUpdateRestart }),
           // Every dispatch this client originates is a caller's FIRST attempt.
           // The replay requirement is raised one layer down, by
           // `createRetryingMessenger`, and only for the attempts that follow a
