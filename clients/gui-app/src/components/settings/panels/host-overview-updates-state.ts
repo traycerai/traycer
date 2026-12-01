@@ -65,6 +65,7 @@ import {
 } from "@/hooks/host/use-host-negotiated-method-version";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
+  isUnknownOutcomeTransportFailure,
   toastFromHostError,
   toastFromHostErrorWithDetail,
 } from "@/lib/host-error-toast";
@@ -369,8 +370,17 @@ export function useHostOverviewUpdates(input: {
         // (`deferred`, `busy`) arrives as a plain `RPC_ERROR` whose message IS
         // the reason - a host started in a terminal, say - and the bare
         // fallback sentence would drop it.
-        onError: (error) =>
-          toastFromHostErrorWithDetail(error, "Couldn't start the update."),
+        onError: (error) => {
+          if (isUnknownOutcomeTransportFailure(error)) {
+            presentIndeterminateDispatch({
+              reason: null,
+              hostName,
+              onAccepted: () => setInstallFailure(null),
+            });
+            return;
+          }
+          toastFromHostErrorWithDetail(error, "Couldn't start the update.");
+        },
       },
     );
   };
@@ -988,8 +998,17 @@ function useBoundUpdateDispatches(input: {
             onAccepted: input.onAccepted,
           });
         },
-        onError: (error) =>
-          toastFromHostError(error, "Couldn't start the update."),
+        onError: (error) => {
+          if (isUnknownOutcomeTransportFailure(error)) {
+            presentIndeterminateDispatch({
+              reason: null,
+              hostName: input.hostName,
+              onAccepted: input.onAccepted,
+            });
+            return;
+          }
+          toastFromHostError(error, "Couldn't start the update.");
+        },
       },
     );
   };
@@ -1883,6 +1902,29 @@ function stickyDegradeFor(
   return null;
 }
 
+/**
+ * A dispatch that may or may not have started: the host spawned a detached CLI
+ * and cannot attribute a durable attempt to this call, or no reply came back.
+ *
+ * NOT a success and NOT a failure. An update may well be running, so this must
+ * not read as "nothing happened"; equally it may not read as "updating", because
+ * nothing here can name what would be updating.
+ *
+ * `onAccepted()` clears the transient CLI-failure state, which is correct: no
+ * CLI failure was reported. The accepted latch is the mutation hook's to decide.
+ *
+ * The live answer comes from `host.status.updateOperation`, which is the
+ * negotiated route for progress.
+ */
+function presentIndeterminateDispatch(input: {
+  readonly reason: string | null;
+  readonly hostName: string;
+  readonly onAccepted: () => void;
+}): void {
+  input.onAccepted();
+  toast.info(describeIndeterminateDispatch(input.reason, input.hostName));
+}
+
 function handleInstallOutcome(input: {
   readonly outcome:
     | "accepted"
@@ -1925,23 +1967,11 @@ function handleInstallOutcome(input: {
     return;
   }
   if (input.outcome === "dispatch-indeterminate") {
-    // NOT a success and NOT a failure — the host spawned a detached CLI and
-    // cannot attribute a durable attempt to this call. An update may well be
-    // running, so this must not read as "nothing happened"; equally it may not
-    // read as "updating", because nothing here can name what would be updating.
-    //
-    // `onAccepted()` clears the transient CLI-failure state, which is correct:
-    // the CLI did not fail to run. It does NOT arm the accepted latch — that
-    // lives in `useHostUpdateInstall` and is deliberately reserved for
-    // `accepted`, since a 60s lockout over an outcome nobody can attribute
-    // would freeze the very controls a person would use to find out.
-    //
-    // The live answer comes from `host.status.updateOperation`, which is the
-    // negotiated route for progress and is unaffected by this arm.
-    input.onAccepted();
-    toast.info(
-      describeIndeterminateDispatch(input.indeterminateReason, input.hostName),
-    );
+    presentIndeterminateDispatch({
+      reason: input.indeterminateReason,
+      hostName: input.hostName,
+      onAccepted: input.onAccepted,
+    });
     return;
   }
   if (
@@ -2147,8 +2177,11 @@ function handleBoundDispatchOutcome(input: {
     return;
   }
   if (input.response.outcome === "dispatch-indeterminate") {
-    input.onAccepted();
-    toast.info(describeIndeterminateDispatch(input.response.reason, hostName));
+    presentIndeterminateDispatch({
+      reason: input.response.reason,
+      hostName,
+      onAccepted: input.onAccepted,
+    });
     return;
   }
   // `cli-failed`, whose `reason` is non-nullable on this schema — the whole
