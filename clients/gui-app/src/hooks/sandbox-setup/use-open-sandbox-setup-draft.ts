@@ -24,7 +24,6 @@ import {
   type SandboxSetupDraftOrigin,
   type SandboxSetupDraftStage,
 } from "@/stores/home/landing-draft-store";
-import { useAuthStore } from "@/stores/auth/auth-store";
 
 type OfferOrigin = Omit<SandboxSetupDraftOrigin, "environmentId">;
 
@@ -84,7 +83,7 @@ export function useOpenSandboxSetupDraft(
     const provider = stageProviderForShape(catalogue, shape);
     if (provider === null) return null;
 
-    const target: SandboxSetupDraftStage["target"] = {
+    const target: SandboxSetupDraftStage = {
       kind: "new",
       configuration,
       shape,
@@ -123,6 +122,7 @@ export function useOpenSandboxSetupDraft(
         closed: false,
         returnedSandbox: null,
         namedHostId: null,
+        sandboxSetupStage: target,
         ...(attachment === null
           ? {}
           : { sandboxSetupFixFile: attachment.source }),
@@ -132,10 +132,6 @@ export function useOpenSandboxSetupDraft(
               sandboxSetupOrigin: {
                 ...origin,
                 environmentId: environment.environmentId,
-              },
-              sandboxSetupStage: {
-                target,
-                userId: useAuthStore.getState().contextMetadata?.userId ?? null,
               },
             }),
         durability: "in-memory",

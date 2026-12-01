@@ -125,7 +125,10 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { ComposerModeSwitcher } from "@/components/home/composer/composer-mode-switcher";
 import { useComposerPlacement } from "@/hooks/host/use-composer-placement";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
-import { useLandingDraftSandboxSurfaceKey } from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
+import {
+  useLandingDraftSandboxSurfaceKey,
+  useSandboxSetupDraftStage,
+} from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
 import {
   useStagedSandboxHandoff,
   useStagedSandboxSend,
@@ -448,6 +451,7 @@ export function LandingComposer(props: LandingComposerProps) {
   );
   const windowSurfaceKey = useComposerSurfaceHostKey();
   useLandingReturnedSandbox(composerSurfaceKey, draftId, activityEnabled);
+  useSandboxSetupDraftStage(draftId, activityEnabled);
   const settingsSeed = useMemo(
     () =>
       landingComposerSettingsSeedForDraft(
