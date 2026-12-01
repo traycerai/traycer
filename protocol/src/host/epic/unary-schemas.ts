@@ -2004,7 +2004,7 @@ export const epicArtifactLightSchema = lazySchema(() =>
     updatedAt: z.number(),
     createdBy: z.string(),
     assignee: z.string().optional(),
-    status: TicketStatusSchemaPreCancelled.optional(),
+    status: z.optional(TicketStatusSchemaPreCancelled),
   }),
 );
 export type EpicArtifactLight = z.infer<typeof epicArtifactLightSchema>;
@@ -2017,7 +2017,7 @@ export const epicArtifactLightDeltaSchema = lazySchema(() =>
     title: z.string().optional(),
     updatedAt: z.number().optional(),
     assignee: z.string().optional(),
-    status: TicketStatusSchemaPreCancelled.optional(),
+    status: z.optional(TicketStatusSchemaPreCancelled),
   }),
 );
 export type EpicArtifactLightDelta = z.infer<

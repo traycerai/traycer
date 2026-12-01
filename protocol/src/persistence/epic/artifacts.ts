@@ -244,9 +244,9 @@ export type ReviewArtifact = z.infer<typeof reviewArtifactSchema>;
  */
 const markdownHeadFieldsPreCancelled = {
   head: lazySchema(() =>
-    markdownArtifactHeadWith(
-      markdownRevisionScalarsSchemaPreCancelled,
-    ).optional(),
+    z.optional(
+      markdownArtifactHeadWith(markdownRevisionScalarsSchemaPreCancelled),
+    ),
   ),
 } as const;
 export const specArtifactSchemaPreCancelled = lazySchema(() =>
@@ -526,7 +526,7 @@ export type DeletedReviewArtifact = z.infer<typeof deletedReviewArtifactSchema>;
  * tombstone has a status slot, so every kind's is pinned.
  */
 const deletedStatusFieldPreCancelled = {
-  status: lazySchema(() => TicketStatusSchemaPreCancelled.nullish()),
+  status: lazySchema(() => z.nullish(TicketStatusSchemaPreCancelled)),
 } as const;
 export const deletedSpecArtifactSchemaPreCancelled = lazySchema(() =>
   deletedSpecArtifactSchema.extend(deletedStatusFieldPreCancelled),
