@@ -36,6 +36,30 @@ function press(overlay: HTMLElement): void {
   firePointerPress(overlay, { clientX: 200, clientY: 300 });
 }
 
+interface EngageTarget {
+  readonly overlay: HTMLElement;
+  readonly imeInput: HTMLElement;
+}
+
+const LETTERBOX_POINT = { clientX: 900, clientY: 300 } as const;
+
+/** Gestures that engage an acked pre-arm but build no pointer `down`. */
+const SILENT_ENGAGES: ReadonlyArray<
+  readonly [string, number | null, (target: EngageTarget) => void]
+> = [
+  [
+    "a press while the tile is still loading",
+    null,
+    ({ overlay }) => press(overlay),
+  ],
+  [
+    "a press in the letterbox",
+    7,
+    ({ overlay }) => firePointerPress(overlay, LETTERBOX_POINT),
+  ],
+  ["keyboard focus", 7, ({ imeInput }) => fireEvent.focus(imeInput)],
+];
+
 describe("screencast arm path", () => {
   it("pre-arms once on hover and stays idempotent across a storm", () => {
     const { controller, overlay, sent } = mountController(undefined);
@@ -120,8 +144,49 @@ describe("screencast arm path", () => {
     // The press engages control with no further round trip - the claim was
     // already granted - and moves flow from there.
     expect(engaged).toEqual([1]);
-    expect(armFrames(sent)).toEqual([{ kind: "preArm", armEpoch: 1 }]);
+    expect(armFrames(sent)).toEqual([
+      { kind: "preArm", armEpoch: 1 },
+      { kind: "arm", armEpoch: 1 },
+    ]);
     expect(pointerTypes(sent)).toEqual(["down", "up", "move", "down", "up"]);
+  });
+
+  it.each(SILENT_ENGAGES)(
+    "tells the host an acked pre-arm is deliberate on %s",
+    (_gesture, presentedSequence, engage) => {
+      const { controller, overlay, imeInput, sent, engaged } =
+        mountController(undefined);
+      if (presentedSequence !== null)
+        controller.notePresentedSequence(presentedSequence);
+
+      fireEvent.pointerEnter(overlay);
+      controller.noteArmed(1);
+      engage({ overlay, imeInput });
+
+      expect(pointerTypes(sent)).toEqual([]);
+      expect(armFrames(sent)).toEqual([
+        { kind: "preArm", armEpoch: 1 },
+        { kind: "arm", armEpoch: 1 },
+      ]);
+      expect(engaged).toEqual([1]);
+    },
+  );
+
+  it("sends one same-epoch arm for focus then a press", () => {
+    const { controller, overlay, imeInput, sent, engaged } =
+      mountController(undefined);
+    controller.notePresentedSequence(7);
+
+    fireEvent.pointerEnter(overlay);
+    controller.noteArmed(1);
+    fireEvent.focus(imeInput);
+    press(overlay);
+
+    expect(armFrames(sent)).toEqual([
+      { kind: "preArm", armEpoch: 1 },
+      { kind: "arm", armEpoch: 1 },
+    ]);
+    expect(engaged).toEqual([1]);
   });
 
   it("keeps the arm across a focus exit", () => {

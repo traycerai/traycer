@@ -540,14 +540,24 @@ export function createScreencastController(options: {
   };
 
   /**
-   * Promote the claim this tile already holds into control. A pre-armed tile
-   * is already armed at the host, so there is no frame to send and nothing to
-   * wait for - only the render (and the move forwarding) to catch up.
+   * Promote the claim this tile already holds into control. The host holds a
+   * pre-arm as a hover, which owns no dialog, and a press that builds no frame
+   * (a tile still loading, the letterbox) or focus from the keyboard sends it
+   * no input that would say otherwise. So the claim goes out again as an `arm`
+   * on the same epoch: the host keeps that epoch's route and input sequence
+   * and records the claim as deliberate. Nothing waits on the `armed` that
+   * answers it.
    */
   const engageControl = (): void => {
     if (gestureArmed) return;
     gestureArmed = true;
-    if (activeArmEpoch !== null) listeners.onControlEngaged(activeArmEpoch);
+    if (activeArmEpoch === null) return;
+    sendFrame({
+      kind: "arm",
+      hasBinaryPayload: false,
+      armEpoch: activeArmEpoch,
+    });
+    listeners.onControlEngaged(activeArmEpoch);
   };
 
   const preArm = (): void => {
@@ -655,8 +665,12 @@ export function createScreencastController(options: {
   };
 
   const noteArmed = (armEpoch: number): void => {
-    // The host resets its `lastSeq` on every arm, so this epoch starts with an
-    // empty mux by definition.
+    // The answer to `engageControl`'s same-epoch arm: the host kept this
+    // epoch's `lastSeq`, so input already on the mux is still owed and the
+    // pending transport must not be adopted ahead of it.
+    if (activeArmEpoch === armEpoch) return;
+    // The host resets its `lastSeq` on every new epoch's arm, so this epoch
+    // starts with an empty mux by definition.
     lastMuxInputSeq = null;
     preArmDenied = false;
     adoptPendingTransport();

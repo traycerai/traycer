@@ -10,6 +10,7 @@ import {
   firePointerMove,
   firePointerUp,
   mountController,
+  pointerFrames,
   type MountedController,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import type { ScreencastInputTransport } from "@/lib/browser-view/sessions/screencast-controller";
@@ -231,6 +232,34 @@ describe("screencast input transport", () => {
 
     expect(kinds(channels.sends.map((send) => send.frame))).toEqual([
       "pointer:up",
+    ]);
+  });
+
+  it("holds a pending channel across the repeat armed that answers an engage", () => {
+    const mounted = mountController(undefined);
+    const channels = channelRecorder();
+    mounted.controller.setCaptureMode("video");
+    mounted.controller.noteViewportEpoch(4);
+    fireEvent.pointerEnter(mounted.overlay);
+    mounted.controller.noteArmed(1);
+    pointerDown(mounted.overlay);
+    mounted.controller.setInputTransport(channels.transport);
+
+    // The host answers the engage's same-epoch arm with `armed` again, but it
+    // kept this epoch's `lastSeq`: the press is still owed on the mux, and a
+    // channel frame adopted now would overtake it.
+    mounted.controller.noteArmed(1);
+    pointerUp(mounted.overlay);
+
+    expect(channels.sends).toEqual([]);
+    expect(kinds(mounted.sent)).toEqual([
+      "preArm",
+      "arm",
+      "pointer:down",
+      "pointer:up",
+    ]);
+    expect(pointerFrames(mounted.sent).map((frame) => frame.seq)).toEqual([
+      0, 1,
     ]);
   });
 
