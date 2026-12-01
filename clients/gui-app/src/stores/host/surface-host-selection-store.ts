@@ -17,7 +17,7 @@ import {
 import {
   accountPreferenceStorage,
   desktopPreferencesBridged,
-  withAccountPreferenceOperation,
+  withPreferenceOperation,
   withPreferenceBaseline,
   type PreferencePinChange,
 } from "@/lib/persist/preference-storage";
@@ -438,7 +438,7 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
           version: value.version,
         });
         base = { ...own };
-        return withPreferenceBaseline(name, before, () =>
+        return withPreferenceBaseline(name, before, false, () =>
           inner.setItem(name, value),
         );
       }
@@ -494,14 +494,14 @@ export const useSurfaceHostSelectionStore =
             if (existing === undefined) return;
             const next = { ...current };
             delete next[surfaceKey];
-            withAccountPreferenceOperation(
+            withPreferenceOperation(
               { kind: "pin-set", surfaceKey, hostId: null },
               () => set({ selections: next }),
             );
             return;
           }
           if (existing === selection) return;
-          withAccountPreferenceOperation(
+          withPreferenceOperation(
             { kind: "pin-set", surfaceKey, hostId: selection },
             () => set({ selections: { ...current, [surfaceKey]: selection } }),
           );
@@ -518,7 +518,7 @@ export const useSurfaceHostSelectionStore =
           const next = { ...current };
           delete next[fromKey];
           if (current[toKey] === undefined) next[toKey] = moving;
-          withAccountPreferenceOperation(
+          withPreferenceOperation(
             { kind: "pin-move", fromKey, toKey, hostId: moving },
             () => set({ selections: next }),
           );
@@ -527,7 +527,7 @@ export const useSurfaceHostSelectionStore =
           if (resolvedHostId.length === 0) return;
           const current = get().selections;
           if (current[surfaceKey] !== undefined) return;
-          withAccountPreferenceOperation(
+          withPreferenceOperation(
             { kind: "pin-latch", surfaceKey, hostId: resolvedHostId },
             () =>
               set({ selections: { ...current, [surfaceKey]: resolvedHostId } }),
@@ -549,7 +549,7 @@ export const useSurfaceHostSelectionStore =
           // No-op writes would notify every subscribed surface on every fleet
           // publish, which is most of them, most of the time.
           if (!removed) return;
-          withAccountPreferenceOperation({ kind: "pin-prune", hostId }, () =>
+          withPreferenceOperation({ kind: "pin-prune", hostId }, () =>
             set({ selections: next }),
           );
         },

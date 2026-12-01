@@ -7,13 +7,17 @@ import type {
   RendererAccountRetirementStatus,
 } from "@traycer-clients/shared/auth/account-retirement";
 import {
-  applyPreferenceEdit,
   type PreferenceEdit,
   type StagingCutoffs,
 } from "@traycer-clients/shared/preference-field-edits";
 import { migratePreferenceState } from "@/lib/persist/preference-migrations";
-import { accountPreferenceOperationRoute } from "@traycer-clients/shared/account-preference-operations";
-import { applyAccountPreferenceOperation } from "@/lib/persist/apply-account-preference-operation";
+import {
+  accountPreferenceOperationRoute,
+  isAccountPreferenceOperation,
+} from "@traycer-clients/shared/account-preference-operations";
+import { devicePreferenceOperationKey } from "@traycer-clients/shared/device-preference-operations";
+import type { PreferenceOperationOutcome } from "@traycer-clients/shared/preference-field-edits";
+import { preferenceEditOutcome } from "@/lib/persist/apply-preference-operation";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type {
@@ -45,8 +49,12 @@ import type {
 import { parseJsonValue } from "../../ipc-contracts/window-state-parsers";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
 import { DRAFT_IMAGES_DIRECTORY_NAME } from "../draft-images/draft-image-store";
+import { UNDELIVERED_SENDS_CLEARED_BY_STORE } from "./undelivered-sends-store";
 
 export const DESKTOP_STATE_DIRECTORY_NAME = "desktop-state";
+
+/** A confirmed operation begun before the current clear. */
+const CONFIRMED_CLEARED = "cleared";
 
 const IMPORT_FILE_NAME = "import.json";
 const ACCOUNT_RETIREMENT_CUTOFF_PREFIX = "staging-account.";
@@ -703,25 +711,32 @@ export class DesktopStateService {
     return this.turn(async () => {
       admit(request.id);
       const unit = this.writableRecord(request.id);
-      requireRouteRecord(unit.route, request.value);
+      const { edit, value } = request;
+      if (edit === undefined) {
+        if (value === undefined) throw new Error("a write needs an edit");
+        requireRouteRecord(unit.route, value);
+      }
       if (
         request.clearRevision !== undefined &&
         request.clearRevision < this.clearRevision
       ) {
         return this.refuseStale(unit, request.requestId);
       }
-      const { edit } = request;
       return this.editRecord(
         unit,
         (record) => {
-          if (edit === undefined) return { kind: "set", value: request.value };
-          if (
-            edit.operation?.kind === "pin-prune" &&
-            pinHostAbsent?.(edit.operation.hostId) !== true
-          )
-            return { kind: "unchanged" };
-          const next = this.patchPersistRecord(unit, record, edit);
-          return next === record ? { kind: "unchanged" } : editResult(next);
+          if (edit !== undefined) {
+            if (
+              edit.operation?.kind === "pin-prune" &&
+              pinHostAbsent?.(edit.operation.hostId) !== true
+            ) {
+              return { kind: "unchanged" };
+            }
+            return recordEditResult(this.editOutcome(unit, record, edit));
+          }
+          return value === undefined
+            ? { kind: "unchanged" }
+            : { kind: "set", value };
         },
         request.requestId,
         () => admit(request.id),
@@ -748,39 +763,66 @@ export class DesktopStateService {
     };
   }
 
-  private patchPersistRecord(
+  /**
+   * What `edit` does to the live record, after migrating a record of an older
+   * version. An operation for another route is refused, and so is a result
+   * that is not the route's record.
+   */
+  private editOutcome(
     unit: RecordUnit,
     record: DesktopStateRecordValue | null,
     edit: PreferenceEdit,
-  ): DesktopStateRecordValue | null {
-    if (unit.route.record !== "persist") return null;
-    if (edit.operation !== undefined) {
-      if (accountPreferenceOperationRoute(edit.operation) !== unit.route.file)
-        return null;
-      return applyAccountPreferenceOperation(record, edit);
+  ): PreferenceOperationOutcome {
+    const { operation } = edit;
+    if (operation !== undefined) {
+      const ownRoute = isAccountPreferenceOperation(operation)
+        ? accountPreferenceOperationRoute(operation) === unit.route.file
+        : devicePreferenceOperationKey(operation) === unit.route.key;
+      if (!ownRoute) return { kind: "refused", reason: "wrong-route" };
+    } else if (unit.route.record !== "persist") {
+      return { kind: "refused", reason: "wrong-route" };
     }
-    let live = record;
+    // An account operation migrates the record itself.
+    const live =
+      operation !== undefined && isAccountPreferenceOperation(operation)
+        ? record
+        : this.migrated(unit, record, edit.version);
+    const outcome = preferenceEditOutcome(live, edit);
     if (
-      record !== null &&
-      typeof record.version === "number" &&
-      record.version < edit.version
+      outcome.kind === "applied" &&
+      asRouteRecord(unit.route, outcome.record) === null
     ) {
-      const settings = asRecordValue(
-        this.records.get("settings")?.current.value?.state ?? null,
-      );
-      const leftPanel = asRecordValue(
-        this.records.get("left-panel")?.current.value?.state ?? null,
-      );
-      const migrated = migratePreferenceState(
-        unit.route.file,
-        record.state,
-        { from: record.version, to: edit.version },
-        { settings, leftPanel },
-      );
-      const state = asRecordValue(parseJsonValue(migrated) ?? null);
-      if (state !== null) live = { ...record, state };
+      return { kind: "refused", reason: "invalid-record" };
     }
-    return applyPreferenceEdit(live, edit);
+    return outcome;
+  }
+
+  private migrated(
+    unit: RecordUnit,
+    record: DesktopStateRecordValue | null,
+    version: number,
+  ): DesktopStateRecordValue | null {
+    if (
+      unit.route.record !== "persist" ||
+      record === null ||
+      typeof record.version !== "number" ||
+      record.version >= version
+    )
+      return record;
+    const settings = asRecordValue(
+      this.records.get("settings")?.current.value?.state ?? null,
+    );
+    const leftPanel = asRecordValue(
+      this.records.get("left-panel")?.current.value?.state ?? null,
+    );
+    const migrated = migratePreferenceState(
+      unit.route.file,
+      record.state,
+      { from: record.version, to: version },
+      { settings, leftPanel },
+    );
+    const state = asRecordValue(parseJsonValue(migrated) ?? null);
+    return state === null ? record : { ...record, state };
   }
 
   setPins(
@@ -920,23 +962,50 @@ export class DesktopStateService {
     return this.turn(async () => {
       admit(request.id);
       const unit = this.writableRecord(request.id);
-      requireRouteRecord(unit.route, request.value);
-      if (this.recordHeld(unit) || unit.blocked) {
+      if (this.holdsEdits(unit) || unit.blocked) {
         return {
           requestId: request.requestId,
           saved: false,
+          held: true,
           record: unit.current,
         };
       }
-      if (unit.current.revision !== request.baseRevision) {
+      // Begun under an earlier clear: the record it was meant for is gone.
+      if (request.clearRevision < this.clearRevision) {
         return {
           requestId: request.requestId,
           saved: false,
           record: unit.current,
-          ...(request.baseRevision >= this.clearRevision &&
-          request.baseRevision < unit.current.revision
-            ? { revisionConflict: true }
-            : {}),
+          refusal: CONFIRMED_CLEARED,
+        };
+      }
+      const applied = this.editOutcome(unit, unit.current.value, {
+        version: request.version,
+        fields: [],
+        operation: request.operation,
+      });
+      if (applied.kind === "refused") {
+        return {
+          requestId: request.requestId,
+          saved: false,
+          record: unit.current,
+          refusal: applied.reason,
+        };
+      }
+      if (applied.kind === "unchanged" && unit.current === unit.durable) {
+        return {
+          requestId: request.requestId,
+          saved: true,
+          record: unit.current,
+        };
+      }
+      const value =
+        applied.kind === "applied" ? applied.record : unit.current.value;
+      if (value === null) {
+        return {
+          requestId: request.requestId,
+          saved: true,
+          record: unit.current,
         };
       }
       const path = this.pathOf(unit.stem);
@@ -956,7 +1025,7 @@ export class DesktopStateService {
       }
       const marked = this.marks(unit);
       const text = envelopeText(
-        request.value,
+        value,
         marked,
         unit.emailSource,
         this.ledger.cutoffs.clearGeneration,
@@ -1021,7 +1090,7 @@ export class DesktopStateService {
           },
         );
       }
-      unit.current = { value: request.value, revision: this.nextRevision() };
+      unit.current = { value: value, revision: this.nextRevision() };
       unit.durable = unit.current;
       unit.dirty = false;
       unit.unlinkOwed = false;
@@ -1648,6 +1717,40 @@ export class DesktopStateService {
     return () => {
       this.changeListeners.delete(listener);
     };
+  }
+
+  /**
+   * The ledger's clear state for a store kept outside the routes: the live
+   * clear revision, the generation a file is written under and the cutoff
+   * below which a file is cleared. `null` until the ledger is read.
+   */
+  clearFence(): {
+    readonly revision: number;
+    readonly generation: number;
+    readonly cutoff: number;
+  } | null {
+    if (!this.loadDone || this.ledger.blocked) return null;
+    return {
+      revision: this.clearRevision,
+      generation: this.ledger.cutoffs.clearGeneration,
+      cutoff: this.ledger.cutoffs.clearCutoff,
+    };
+  }
+
+  /**
+   * Retire the import key of a store kept outside the routes, once its own
+   * file holds the import: the ledger then answers that store's import once,
+   * across a clear and a lost file, as it does a route's.
+   */
+  retireImportKey(key: string): void {
+    if (this.ledger.retired.has(key)) return;
+    this.retireInMemory([key]);
+    this.runTurn(() => this.flushLedger());
+  }
+
+  /** Retired in memory, owed or not; the store's own file mark covers owed. */
+  importKeyRetired(key: string): boolean {
+    return this.ledger.retired.has(key);
   }
 
   /** A routed key's route, or `null` for a key that is not routed. */
@@ -2328,10 +2431,13 @@ export class DesktopStateService {
         cause: error,
       });
     }
-    // The draft image folder is not a record and has its own clear.
+    // The draft image folder and the undelivered sends are not records here;
+    // each has its own clear.
     return names.filter(
       (name) =>
-        name !== IMPORT_FILE_NAME && name !== DRAFT_IMAGES_DIRECTORY_NAME,
+        name !== IMPORT_FILE_NAME &&
+        name !== DRAFT_IMAGES_DIRECTORY_NAME &&
+        !UNDELIVERED_SENDS_CLEARED_BY_STORE.has(name),
     );
   }
 
@@ -3259,6 +3365,20 @@ function everyAccountRetireKey(route: DesktopStateRoute): string {
 /** A record edit as what it makes of the record: a value, or no change. */
 function editResult(value: DesktopStateRecordValue | null): RecordEditResult {
   return value === null ? { kind: "unchanged" } : { kind: "set", value };
+}
+
+/** What an edit's outcome does to the record, as the write path takes it. */
+function recordEditResult(
+  outcome: PreferenceOperationOutcome,
+): RecordEditResult {
+  switch (outcome.kind) {
+    case "applied":
+      return { kind: "set", value: outcome.record };
+    case "unchanged":
+      return { kind: "unchanged" };
+    case "refused":
+      return { kind: "refused", refusal: outcome.reason };
+  }
 }
 
 function settlePending(pending: PendingImport): void {

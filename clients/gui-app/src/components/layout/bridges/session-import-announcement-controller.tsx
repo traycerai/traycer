@@ -118,6 +118,20 @@ export function SessionImportAnnouncementController(): ReactNode {
   // for it: the claim flips it the moment the toast shows, and another
   // window's claim flips it with no toast here at all.
   const shownRef = useRef(false);
+  // A claim is out: main answers it, and only one window is told it won.
+  const claimingRef = useRef(false);
+  // Whether the gates still hold when the claim's answer arrives.
+  const openRef = useRef(false);
+  const open =
+    available &&
+    signedIn &&
+    onboardingComplete &&
+    !tourOpen &&
+    !guideActive &&
+    !held;
+  useEffect(() => {
+    openRef.current = open;
+  }, [open]);
 
   useEffect(() => {
     // The toast is permanent, so a gate that closes after it is up takes it
@@ -136,43 +150,37 @@ export function SessionImportAnnouncementController(): ReactNode {
       toast.dismiss(SESSION_IMPORT_ANNOUNCEMENT_TOAST_ID);
       return;
     }
-    if (consumed || !available || !signedIn || !onboardingComplete) return;
-    if (tourOpen || guideActive || held) return;
+    if (consumed || !open || claimingRef.current) return;
     // A claim, not a consume: `consumed` above is this window's copy, and a
-    // second window restored alongside this one holds its own. The claim
-    // re-reads the install's record, so of two windows that both get here
-    // exactly one shows the toast.
-    if (!claim("session-import")) return;
-    shownRef.current = true;
-    toast(
-      <ActionToastContent
-        toastId={SESSION_IMPORT_ANNOUNCEMENT_TOAST_ID}
-        eyebrow="New in this release"
-        title="Import chats from other coding agents"
-        description="Import work you started in other coding agents and keep going within Traycer."
-        actionLabel="Import work…"
-        onAction={() => {
-          setDialogOpen(true);
-        }}
-        onLater={null}
-      />,
-      {
-        id: SESSION_IMPORT_ANNOUNCEMENT_TOAST_ID,
-        description: null,
-        duration: Infinity,
-        cancel: null,
-      },
-    );
-  }, [
-    available,
-    claim,
-    consumed,
-    guideActive,
-    held,
-    onboardingComplete,
-    signedIn,
-    tourOpen,
-  ]);
+    // second window restored alongside this one holds its own. The main
+    // process decides the claim against the install's record, so of two
+    // windows that both get here exactly one shows the toast.
+    claimingRef.current = true;
+    void claim("session-import").then((won) => {
+      claimingRef.current = false;
+      if (!won || !openRef.current) return;
+      shownRef.current = true;
+      toast(
+        <ActionToastContent
+          toastId={SESSION_IMPORT_ANNOUNCEMENT_TOAST_ID}
+          eyebrow="New in this release"
+          title="Import chats from other coding agents"
+          description="Import work you started in other coding agents and keep going within Traycer."
+          actionLabel="Import work…"
+          onAction={() => {
+            setDialogOpen(true);
+          }}
+          onLater={null}
+        />,
+        {
+          id: SESSION_IMPORT_ANNOUNCEMENT_TOAST_ID,
+          description: null,
+          duration: Infinity,
+          cancel: null,
+        },
+      );
+    });
+  }, [available, claim, consumed, guideActive, open, signedIn, tourOpen]);
 
   if (!dialogOpen) return null;
   return (

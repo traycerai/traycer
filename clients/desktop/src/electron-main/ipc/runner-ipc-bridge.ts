@@ -143,6 +143,8 @@ import {
 import { SessionRecordings } from "../soundtrack/session-recordings";
 import { registerAppUpdateIpc } from "./app-update-ipc";
 import { registerGlobalShortcutsIpc } from "./global-shortcuts-ipc";
+import { registerUndeliveredSendsIpc } from "./undelivered-sends-ipc";
+import type { UndeliveredSendsStore } from "../desktop-state/undelivered-sends-store";
 import { registerDesktopStateIpc } from "./desktop-state-ipc";
 import { registerDraftImagesIpc } from "./draft-images-ipc";
 import type { DraftImageStore } from "../draft-images/draft-image-store";
@@ -850,6 +852,10 @@ export class RunnerIpcBridge {
    */
   installDraftImages(store: DraftImageStore): void {
     registerDraftImagesIpc(this, store);
+  }
+
+  installUndeliveredSends(store: UndeliveredSendsStore): void {
+    registerUndeliveredSendsIpc(this, store);
   }
 
   install(): void {

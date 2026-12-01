@@ -11,6 +11,7 @@
  * records and across windows.
  */
 import type { JsonValue } from "./window-types";
+import type { DevicePreferenceOperation } from "@traycer-clients/shared/device-preference-operations";
 import type {
   PreferenceEdit,
   StagingCutoffs,
@@ -194,10 +195,14 @@ export interface DesktopStateWriteAdmission {
   readonly admissionId: number | null;
 }
 
+/**
+ * An edit of one record. With `edit`, main applies it to the live record and
+ * `value` is ignored; a whole `value` alone is the seed and import path only.
+ */
 export interface DesktopStateSetItemRequest {
   readonly requestId: string;
   readonly id: DesktopStateRecordId;
-  readonly value: DesktopStateRecordValue;
+  readonly value?: DesktopStateRecordValue;
   readonly edit?: PreferenceEdit;
   readonly clearRevision?: number;
 }
@@ -209,11 +214,18 @@ export interface DesktopStateRemoveItemRequest {
   readonly clearRevision: number;
 }
 
+/**
+ * A confirmed operation: main applies it to the live record and answers once
+ * the result is on disk. `clearRevision` is the clear the operation began
+ * under; an older one is refused.
+ */
 export interface DesktopStateSaveConfirmedRequest {
   readonly requestId: string;
   readonly id: DesktopStateRecordId;
-  readonly value: DesktopStateRecordValue;
-  readonly baseRevision: number;
+  readonly operation: DevicePreferenceOperation;
+  /** The store's persist version, used only when no record exists yet. */
+  readonly version: number;
+  readonly clearRevision: number;
 }
 
 export interface DesktopStatePinChange {
@@ -330,18 +342,22 @@ export interface DesktopStateRemoveResult {
 }
 
 /**
- * The answer to `saveConfirmed`. `saved: true` only when the record was still
- * at `baseRevision` and exactly this value is on disk; `record` is then the
+ * The answer to `saveConfirmed`. `saved: true` only when the operation applied
+ * to the live record and the result is on disk; `record` is then the
  * committed record. Otherwise `record` is the current record, unchanged, and
  * the main process puts it back on disk if the refused value may be there.
+ * `refusal`: why the operation does not apply to the live record, or
+ * `cleared` when it began before the current clear. `saved: false` without a
+ * refusal means nothing was applied (`held`: an index hold or an unreadable
+ * file; otherwise the write failed) and the caller sends the operation again.
  * Nothing is broadcast for a confirmed value before it is on disk.
  */
 export interface DesktopStateSaveConfirmedResult {
   readonly requestId: string;
   readonly saved: boolean;
   readonly record: DesktopStateRecord;
-  /** A newer record in the same clear lifetime can be used to retry an edit. */
-  readonly revisionConflict?: true;
+  readonly held?: true;
+  readonly refusal?: string;
 }
 
 export interface DesktopStateClearResult {

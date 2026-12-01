@@ -159,6 +159,10 @@ import {
   systemDesktopStateClock,
 } from "../desktop-state/desktop-state-service";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state/desktop-state-routes";
+import {
+  nodeUndeliveredSendsFs,
+  UndeliveredSendsStore,
+} from "../desktop-state/undelivered-sends-store";
 import { QUIT_STATE_FLUSH_TIMEOUT_MS, QuitGate } from "./quit-gate";
 import { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
 import {
@@ -743,6 +747,18 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   await draftImageStore.load().catch((error: unknown) => {
     log.warn("[draft-images] could not load the store", { error });
   });
+  const undeliveredSends = new UndeliveredSendsStore({
+    directory: join(app.getPath("userData"), DESKTOP_STATE_DIRECTORY_NAME),
+    fs: nodeUndeliveredSendsFs,
+    clock: systemDesktopStateClock,
+    logger: log,
+    ledger: desktopStateService,
+  });
+  undeliveredSends.load();
+  // A send not yet delivered keeps its images; unread or held, collection holds.
+  draftImageStore.registerPersistedImageRootSource(() =>
+    undeliveredSends.rootHashes(),
+  );
 
   const launchDisplay =
     readResolutionTestDisplay(process.env) ??
@@ -1084,6 +1100,10 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   });
   bridge.installDesktopState(desktopStateService, desktopStateAdmissions);
   bridge.installDraftImages(draftImageStore);
+  bridge.installUndeliveredSends(undeliveredSends);
+  bridge.disposeFns.push(() => {
+    undeliveredSends.dispose();
+  });
   // Before any window loads: the preload reads `localHostCapability`
   // synchronously at load.
   bridge.installHostLifecycle(hostLifecycle, localHostCapability);

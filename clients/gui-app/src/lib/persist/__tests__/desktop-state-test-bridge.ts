@@ -106,6 +106,8 @@ interface ConfirmedSaveAnswer {
   readonly requestId: string;
   readonly saved: boolean;
   readonly record: PreferenceRecord;
+  readonly held?: true;
+  readonly refusal?: string;
 }
 
 type PreferenceAccountLoad =
@@ -350,7 +352,9 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
         .setItem({
           requestId: request.requestId,
           id: request.id,
-          value: preferenceToRecord(request.value),
+          ...(request.value === undefined
+            ? {}
+            : { value: preferenceToRecord(request.value) }),
           ...(request.edit === undefined ? {} : { edit: request.edit }),
           ...(request.clearRevision === undefined
             ? {}
@@ -359,6 +363,8 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
         .then((result) => ({
           requestId: result.requestId,
           record: toPreferenceRecord(result.record),
+          outcome: result.outcome,
+          ...(result.refusal === undefined ? {} : { refusal: result.refusal }),
         })),
     );
   };
@@ -390,17 +396,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
     );
   }
 
-  saveConfirmed(request: {
-    readonly requestId: string;
-    readonly id: { readonly key: string; readonly accountId: string | null };
-    readonly value: PreferenceRecordValue;
-    readonly admissionId: number | null;
-    readonly baseRevision: number;
-  }): Promise<{
-    readonly requestId: string;
-    readonly record: PreferenceRecord;
-    readonly saved: boolean;
-  }> {
+  saveConfirmed: DesktopPreferenceBridge["saveConfirmed"] = (request) => {
     if (!this.canWrite(request.id.accountId, request.admissionId)) {
       return Promise.reject(new Error("window cannot write this admission"));
     }
@@ -408,19 +404,22 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
       .saveConfirmed({
         requestId: request.requestId,
         id: request.id,
-        value: preferenceToRecord(request.value),
-        baseRevision: request.baseRevision,
+        operation: request.operation,
+        version: request.version,
+        clearRevision: request.clearRevision,
       })
       .then((result) => {
         const answer: ConfirmedSaveAnswer = {
           requestId: result.requestId,
           record: toPreferenceRecord(result.record),
           saved: result.saved,
+          ...(result.held === undefined ? {} : { held: result.held }),
+          ...(result.refusal === undefined ? {} : { refusal: result.refusal }),
         };
         this.confirmedSaves.push(answer);
         return this.deliver(Promise.resolve(answer));
       });
-  }
+  };
 
   setClearTime(request: {
     readonly requestId: string;

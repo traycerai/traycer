@@ -6,6 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ScriptedPreferenceRecords } from "@/lib/persist/__tests__/scripted-preference-records";
 import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
 import type {
   DesktopPreferenceBridge,
@@ -47,6 +48,9 @@ function answered(
 
 /** Holds each confirmed theme save until the test releases it. */
 class HeldBridge implements DesktopPreferenceBridge {
+  private readonly records = new ScriptedPreferenceRecords(themeSnapshot());
+  /** Main's revision counter: each saved answer is newer than the last. */
+  private revision = 1;
   private readonly waiting: Array<(saved: boolean) => void> = [];
   private readonly arrived: Array<() => void> = [];
 
@@ -54,7 +58,9 @@ class HeldBridge implements DesktopPreferenceBridge {
     Promise.resolve(themeSnapshot());
 
   setItem: DesktopPreferenceBridge["setItem"] = (request) =>
-    Promise.resolve(answered(request.requestId, request.value, 2));
+    Promise.resolve(
+      answered(request.requestId, this.records.write(request), 2),
+    );
 
   removeItem: DesktopPreferenceBridge["removeItem"] = (request) =>
     Promise.resolve({
@@ -70,10 +76,14 @@ class HeldBridge implements DesktopPreferenceBridge {
         resolve({
           requestId: request.requestId,
           saved,
-          record: {
-            value: request.value,
-            revision: saved ? request.baseRevision + 1 : request.baseRevision,
-          },
+          // A save main does not apply names why; one with no reason is retried.
+          ...(saved ? {} : { refusal: "theme-invalid" }),
+          record: saved
+            ? {
+                value: this.records.confirm(request),
+                revision: (this.revision += 1),
+              }
+            : { value: null, revision: 1 },
         });
       });
     });
@@ -169,8 +179,12 @@ describe("contrast slider", () => {
     expect(slider().value).toBe("103");
     expect(contrast()).toBe(100);
 
+    // Each step is its own change, applied in order.
     bridge.release(true);
     await bridge.untilHeld();
+    bridge.release(true);
+    await bridge.untilHeld();
+    expect(slider().value).toBe("103");
     bridge.release(true);
     await waitFor(() => {
       expect(contrast()).toBe(103);

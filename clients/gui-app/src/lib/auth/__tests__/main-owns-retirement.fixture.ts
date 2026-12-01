@@ -1703,12 +1703,11 @@ export async function runQueuedRetirement(): Promise<LaneObservation> {
   const built = await openHeldLane();
   try {
     const oldAdmissionId = built.admissions.current().admissionId;
-    const blocking = built.bridge.saveConfirmed({
+    const blocking = built.bridge.setItem({
       requestId: "lane-hold",
       id: { key: SURFACE, accountId: "user-1" },
       value: surfacePick("lane-hold"),
       admissionId: oldAdmissionId,
-      baseRevision: built.revision,
     });
     await vi.waitFor(() => {
       expect(built.hold.held).toBe(1);
@@ -2436,12 +2435,11 @@ export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> 
   const previousAdmissionId = built.admissions.current().admissionId;
   built.bus.holdTokens.add("account-a2-token");
   built.hold.left = 1;
-  const blocking = built.bridge.saveConfirmed({
+  const blocking = built.bridge.setItem({
     requestId: "hold-before-pending-a2",
     id: { key: SURFACE, accountId: "user-1" },
     value: surfacePick("old-a1-write"),
     admissionId: previousAdmissionId,
-    baseRevision: built.revision,
   });
   try {
     await vi.waitFor(() => {

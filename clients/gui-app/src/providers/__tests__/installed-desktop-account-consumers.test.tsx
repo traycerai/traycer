@@ -219,6 +219,48 @@ describe("installed desktop account consumers", () => {
     );
   });
 
+  it("restores the mounted pin when main leaves an automatic prune unchanged", async () => {
+    await openWithSavedPin(main);
+    render(
+      <AccountPreferencesGate>
+        <div />
+      </AccountPreferencesGate>,
+    );
+    await act(nextInstalled);
+
+    const release = Promise.withResolvers<void>();
+    const setItem = main.bridge.setItem.bind(main.bridge);
+    const write = vi
+      .spyOn(main.bridge, "setItem")
+      .mockImplementation(async (request) => {
+        await release.promise;
+        return setItem(request);
+      });
+    try {
+      act(() =>
+        useSurfaceHostSelectionStore.getState().clearPinsForHost("saved-host"),
+      );
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[LANDING],
+      ).toBeUndefined();
+      expect(write.mock.calls[0]?.[0].edit?.operation).toEqual({
+        kind: "pin-prune",
+        hostId: "saved-host",
+      });
+      await act(async () => {
+        release.resolve();
+        await vi.waitFor(() => {
+          expect(
+            useSurfaceHostSelectionStore.getState().selections[LANDING],
+          ).toBe("saved-host");
+        });
+      });
+    } finally {
+      release.resolve();
+      write.mockRestore();
+    }
+  });
+
   it("keeps draft adoption idle past the launch timeout until the restored pin installs", async () => {
     await openWithSavedPin(main);
     const release = holdLoads(main.bridge);
@@ -679,7 +721,7 @@ describe("installed desktop account consumers", () => {
     });
   });
 
-  it("installs the saved pick when a slow first load succeeds normally", async () => {
+  it("keeps a pick made while a slow first load is out when the load succeeds", async () => {
     await openWithSavedPin(main);
     const release = holdLoads(main.bridge);
     vi.useFakeTimers();
@@ -699,8 +741,9 @@ describe("installed desktop account consumers", () => {
       release();
       await nextInstalled();
     });
+    // The pick is replayed over the saved record, not replaced by it.
     expect(useSurfaceHostSelectionStore.getState().selections[LANDING]).toBe(
-      "saved-host",
+      "speculative-pick",
     );
     await main.flush();
     const reopened = await main.reopen();
@@ -713,7 +756,7 @@ describe("installed desktop account consumers", () => {
       stillAdmitted: () => true,
     });
     expect(result?.records[PIN_KEY]?.value).toMatchObject({
-      state: { selections: { [LANDING]: "saved-host" } },
+      state: { selections: { [LANDING]: "speculative-pick" } },
     });
   });
 
