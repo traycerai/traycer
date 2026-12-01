@@ -25,6 +25,25 @@ function dropRetiredStaging(key: string): void {
   }
 }
 
+function finishMountedRetirement(accountId: string): void {
+  const store = useWorktreeIntentStagingStore;
+  const anonymousName = worktreeIntentStagingKey(null);
+  const mountedName = store.persist.getOptions().name;
+  if (mountedName === anonymousName) return;
+
+  // The landing workspace can stage again between the named notice and
+  // the committed sign-out. Retarget before removing that account's key.
+  store.persist.setOptions({ name: anonymousName });
+  try {
+    store.setState(store.getInitialState());
+  } catch (error) {
+    console.error("could not reset the signed-out staging bucket", error);
+  } finally {
+    const retiredName = worktreeIntentStagingKey(accountId);
+    if (mountedName === retiredName) dropRetiredStaging(retiredName);
+  }
+}
+
 export function WorktreeIntentStagingPersistLifecycleBridge(
   props: WorktreeIntentStagingPersistLifecycleBridgeProps,
 ): ReactNode {
@@ -61,41 +80,45 @@ export function WorktreeIntentStagingPersistLifecycleBridge(
         if (startsEmpty) dropRetiredStaging(name);
         return;
       }
-      // The named retirement clears its own bucket. The mounted key can
-      // still belong to a different account if React batched the switch.
-      const store = useWorktreeIntentStagingStore;
-      store.persist.setOptions({ name: worktreeIntentStagingKey(null) });
-      try {
-        store.setState(store.getInitialState());
-      } catch (error) {
-        console.error("could not reset the signed-out staging bucket", error);
-      }
+      const accountId = useAuthStore.getState().namedRetirementAccountId;
+      if (accountId !== null) finishMountedRetirement(accountId);
     },
     [legacyEmail],
   );
 
   useAuthIdentityTransition(status, userId, onTransition);
 
-  useEffect(
-    () =>
-      subscribeNamedAccountRetirement((accountId) => {
-        const key = worktreeIntentStagingKey(accountId);
-        const store = useWorktreeIntentStagingStore;
-        // The mounted bucket stays bound while a relayed attempt is showing.
-        if (store.persist.getOptions().name === key) {
-          store.setState(store.getInitialState());
-          return;
-        }
-        const state = useAuthStore.getState();
-        if (
-          state.profile?.userId === accountId &&
-          admitsLocalPlane(state.status)
-        ) {
-          pendingRetargetReset.current = key;
-        }
-      }),
-    [],
-  );
+  useEffect(() => {
+    const stopAuth = useAuthStore.subscribe((state, previous) => {
+      const accountId = state.namedRetirementAccountId;
+      if (
+        accountId !== null &&
+        accountId !== previous.namedRetirementAccountId
+      ) {
+        finishMountedRetirement(accountId);
+      }
+    });
+    const stopRetirement = subscribeNamedAccountRetirement((accountId) => {
+      const key = worktreeIntentStagingKey(accountId);
+      const store = useWorktreeIntentStagingStore;
+      // The mounted bucket stays bound while a relayed attempt is showing.
+      if (store.persist.getOptions().name === key) {
+        store.setState(store.getInitialState());
+        return;
+      }
+      const state = useAuthStore.getState();
+      if (
+        state.profile?.userId === accountId &&
+        admitsLocalPlane(state.status)
+      ) {
+        pendingRetargetReset.current = key;
+      }
+    });
+    return () => {
+      stopAuth();
+      stopRetirement();
+    };
+  }, []);
 
   return <>{props.children}</>;
 }

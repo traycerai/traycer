@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { DesktopAuthSession } from "../../../../../desktop/src/electron-main/auth/desktop-auth-session";
 import { parseDesktopAuthSession } from "../../../../../desktop/src/electron-main/ipc/ipc-parsers";
-import type { AuthService } from "@/lib/auth/auth-service";
+import {
+  AUTH_ERROR_SIGN_IN_FAILED,
+  type AuthService,
+} from "@/lib/auth/auth-service";
 import { worktreeIntentStagingKey } from "@/lib/persist";
 import { ACCOUNT_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
 import {
@@ -656,7 +659,7 @@ describe("named account retirement", () => {
     await expectAccount(pending.main, "user-2", true);
   });
 
-  it("keeps the sibling signed in through a failed attempt, then both move to B", async () => {
+  it("keeps both windows signed in through a failed attempt, then both move to B", async () => {
     const pair = await bootPair(true);
     pairs.push(pair);
     const stagingKey = stage("user-1", "staged-attempt");
@@ -667,9 +670,8 @@ describe("named account retirement", () => {
     await pair.first.service.signIn();
     pair.host.deviceFlow.emitResult({ kind: "error" });
     await vi.waitFor(() => {
-      expect(pair.first.auth.useAuthStore.getState().signedOutCause).toBe(
-        "attempt-failed",
-      );
+      expect(pair.first.service.getLastError()).toBe(AUTH_ERROR_SIGN_IN_FAILED);
+      expectWindows(pair, "signed-in", "user-1");
     });
     expect(siblingStatuses).not.toContain("signed-out");
     expect(pair.second.auth.useAuthStore.getState().status).toBe("signed-in");
@@ -681,15 +683,6 @@ describe("named account retirement", () => {
     await expectAccount(pair.main, "user-2", true);
     expect(principal(pair.session)).toBe("user-1");
 
-    await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => {
-      expect(pair.first.auth.useAuthStore.getState().status).toBe("signed-in");
-      expect(pair.first.auth.useAuthStore.getState().profile?.userId).toBe(
-        "user-1",
-      );
-    });
-    expect(pair.second.auth.useAuthStore.getState().status).toBe("signed-in");
-    await expectAccount(pair.main, "user-1", true);
     stopSibling();
 
     await signInAs(pair.first, pair.host, "account-b-token");

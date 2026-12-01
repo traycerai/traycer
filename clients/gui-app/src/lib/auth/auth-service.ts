@@ -780,7 +780,6 @@ export class AuthService
     new Set<AuthSessionSnapshotListener>();
   private localPreferenceAccount: AccountPreferenceTarget | null = null;
   /** Status to restore when a relayed attempt fails over a live session. */
-  private presentationReturn: AuthStatus | null = null;
   private relayedAttempt: DesktopAuthAttempt | null = null;
   /**
    * The sign-in save still in flight, plus the pair it displaced. Sign-out
@@ -790,8 +789,9 @@ export class AuthService
     readonly token: string;
     readonly accountId: string;
   } | null = null;
-  /** Last committed signed-in projection, for a joiner whose store was cleared. */
+  /** Account presentation to resume when a sign-in attempt ends. */
   private committedPresentation: {
+    readonly status: "signed-in" | "unverified";
     readonly profile: AuthProfile;
     readonly contextMetadata: AuthContextMetadata;
     readonly shareableTeams: ReadonlyArray<EpicShareableTeam>;
@@ -2653,19 +2653,38 @@ export class AuthService
     if (
       committed === null ||
       this.currentBearer === null ||
-      this.currentProfile === null
+      this.currentProfile?.userId !== committed.profile.userId
     ) {
       return false;
     }
-    this.presentationReturn = null;
-    useAuthStore
-      .getState()
-      .setSignedIn(
+    const state = useAuthStore.getState();
+    if (committed.status === "unverified") {
+      state.setUnverifiedSession(committed.profile, committed.contextMetadata);
+      this.noteHostRefusedHeldBearer();
+    } else {
+      state.setSignedIn(
         committed.profile,
         committed.contextMetadata,
         committed.shareableTeams,
       );
+    }
     return true;
+  }
+
+  private projectSignedInPresentation(
+    profile: AuthProfile,
+    contextMetadata: AuthContextMetadata,
+    shareableTeams: ReadonlyArray<EpicShareableTeam>,
+  ): void {
+    this.committedPresentation = {
+      status: "signed-in",
+      profile,
+      contextMetadata,
+      shareableTeams,
+    };
+    useAuthStore
+      .getState()
+      .setSignedIn(profile, contextMetadata, shareableTeams);
   }
 
   /**
@@ -2776,31 +2795,11 @@ export class AuthService
   private startRelayedAttempt(): void {
     const state = useAuthStore.getState();
     if (state.status === "signing-in") return;
-    this.presentationReturn = state.status;
     state.setSigningIn("device");
   }
 
   private endRelayedAttempt(): void {
-    const back = this.presentationReturn;
-    this.presentationReturn = null;
-    const state = useAuthStore.getState();
-    if (state.status !== "signing-in") return;
-    if (
-      state.profile !== null &&
-      state.contextMetadata !== null &&
-      this.currentBearer !== null
-    ) {
-      if (back === "unverified") {
-        state.setUnverifiedSession(state.profile, state.contextMetadata);
-      } else {
-        state.setSignedIn(
-          state.profile,
-          state.contextMetadata,
-          state.shareableTeams,
-        );
-      }
-      return;
-    }
+    if (useAuthStore.getState().status !== "signing-in") return;
     if (this.restoreCommittedPresentation()) return;
     this.applySignedOut("attempt-failed", false);
     this.scheduleSessionRecovery("interactive-failure");
@@ -2909,13 +2908,11 @@ export class AuthService
       const contextMetadata =
         useAuthStore.getState().contextMetadata ??
         this.contextMetadataFromUser(session.user);
-      useAuthStore
-        .getState()
-        .setSignedIn(
-          session.profile,
-          contextMetadata,
-          projectShareableTeams(session.user),
-        );
+      this.projectSignedInPresentation(
+        session.profile,
+        contextMetadata,
+        projectShareableTeams(session.user),
+      );
       this.emitSessionSnapshot();
       this.refreshScheduler.start();
       // The post-commit verdict announcement, exactly as `applySignedIn`
@@ -6062,10 +6059,7 @@ export class AuthService
       });
     }
     const shareableTeams = projectShareableTeams(user);
-    this.committedPresentation = { profile, contextMetadata, shareableTeams };
-    useAuthStore
-      .getState()
-      .setSignedIn(profile, contextMetadata, shareableTeams);
+    this.projectSignedInPresentation(profile, contextMetadata, shareableTeams);
     // A server-confirmed session clears the terminal-rejection latch: whatever
     // authn refused before, it has just accepted something now, so wake
     // recovery is meaningful again.
@@ -6303,6 +6297,14 @@ export class AuthService
     Analytics.getInstance().track(AnalyticsEvent.SignInFailed, {
       blocker: SIGN_IN_FAILURE_BLOCKERS[error] ?? "unknown",
     });
+    this.setDeviceProgress(null);
+    this.setLinkLoginProgress(null);
+    if (this.restoreCommittedPresentation()) {
+      if (this.committedPresentation?.status === "unverified") {
+        this.scheduleSessionRecovery("interactive-failure");
+      }
+      return;
+    }
     this.applySignedOut("attempt-failed", false);
     // A failed interactive attempt says nothing about the SHARED file - a
     // recoverable stored session may still be sitting there (the entry to
@@ -6411,9 +6413,7 @@ export class AuthService
     // identity, it does not mint a token, and the pair must be written
     // together rather than one field at a time.
     this.commitLiveCredential(this.currentBearer, profile);
-    useAuthStore
-      .getState()
-      .setSignedIn(profile, contextMetadata, shareableTeams);
+    this.projectSignedInPresentation(profile, contextMetadata, shareableTeams);
     // The windows bridge holds a PUSHED copy of the same snapshot, so fixing
     // only the pull-side read would leave every other window on the old
     // identity. Reached only past the gate above, so an unchanged identity
@@ -6821,10 +6821,17 @@ export class AuthService
       });
     }
     this.rememberLocalPreferenceAccount(identity.userId, profile.email);
-    useAuthStore.getState().setUnverifiedSession(profile, {
+    const contextMetadata = {
       userId: identity.userId,
       username: identity.username,
-    });
+    };
+    this.committedPresentation = {
+      status: "unverified",
+      profile,
+      contextMetadata,
+      shareableTeams: [],
+    };
+    useAuthStore.getState().setUnverifiedSession(profile, contextMetadata);
     // The projection reset the refusal; re-derive it for the bearer just
     // projected, so re-admitting an expired, refused bearer (recovery after a
     // cancelled sign-in) goes straight back to the sign-in page.
