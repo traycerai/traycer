@@ -3,6 +3,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
+import type { CredentialAccountRetirement } from "@traycer/protocol/config/credentials-wal";
 import type { IpcMainInvokeEvent } from "electron";
 import { describe, expect, it } from "vitest";
 import type {
@@ -121,7 +122,21 @@ class RecordingBridge {
     (removed: RemovedAccountCredentials, cancelled: string | null) => void
   >();
 
+  private readonly retirementListeners = new Set<
+    (receipts: readonly CredentialAccountRetirement[] | null) => void
+  >();
+
   readonly authTokenStore = {
+    onAccountRetirements: (
+      listener: (
+        receipts: readonly CredentialAccountRetirement[] | null,
+      ) => void,
+    ): (() => void) => {
+      this.retirementListeners.add(listener);
+      return () => {
+        this.retirementListeners.delete(listener);
+      };
+    },
     onCredentialRemoved: (
       listener: (
         removed: RemovedAccountCredentials,
@@ -134,6 +149,10 @@ class RecordingBridge {
       };
     },
   };
+
+  accountEvidenceFailed(): void {
+    for (const listener of this.retirementListeners) listener(null);
+  }
 
   credentialRemoved(removed: RemovedAccountCredentials): void {
     for (const listener of this.removals) listener(removed, null);
@@ -201,13 +220,16 @@ async function withHarness(
   control: FsControl,
   run: (harness: Harness) => Promise<void>,
 ): Promise<void> {
-  await withHarnessUsingRoutes(control, routes, run);
+  await withHarnessUsingRoutes(control, routes, run, undefined);
 }
 
 async function withHarnessUsingRoutes(
   control: FsControl,
   serviceRoutes: readonly DesktopStateRoute[],
   run: (harness: Harness) => Promise<void>,
+  readAccountRetirements:
+    | (() => Promise<readonly CredentialAccountRetirement[]>)
+    | undefined,
 ): Promise<void> {
   const directory = await mkdtemp(
     join(tmpdir(), "traycer-desktop-state-admissions-"),
@@ -222,6 +244,7 @@ async function withHarnessUsingRoutes(
     fs,
     clock,
     logger: new RecordingLogger(),
+    ...(readAccountRetirements === undefined ? {} : { readAccountRetirements }),
   });
   const bridge = new RecordingBridge(session);
   registerDesktopStateIpc(bridge, service, accounts);
@@ -764,6 +787,113 @@ describe("desktop state account ipc", () => {
       await service.flush();
       expect(await reopenedLabel(directory, ACCOUNT_A)).toBeNull();
     });
+  });
+
+  it("resets an installed account and owns a fresh retry despite an older WAL read", async () => {
+    const olderRead =
+      Promise.withResolvers<readonly CredentialAccountRetirement[]>();
+    const started = Promise.withResolvers<void>();
+    let holdNext = false;
+    let recoveryReads = 0;
+    const readRetirements = (): Promise<
+      readonly CredentialAccountRetirement[]
+    > => {
+      if (holdNext) {
+        holdNext = false;
+        started.resolve();
+        return olderRead.promise;
+      }
+      recoveryReads += 1;
+      return Promise.resolve([]);
+    };
+    await withHarnessUsingRoutes(
+      new FsControl(),
+      DESKTOP_STATE_ROUTES,
+      async (harness) => {
+        const { bridge, clock, accounts, session, service } = harness;
+        try {
+          session.set(signedIn(ACCOUNT_A, EMAIL_A));
+          await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "before-wal-fault");
+          const oldAdmission = accounts.current().admissionId;
+          await invoke(
+            bridge,
+            RunnerHostInvoke.desktopStateSetItem,
+            CONTENTS_2,
+            {
+              id: { key: RUN_KEY, accountId: ACCOUNT_A },
+              requestId: "seed-before-fault",
+              admissionId: oldAdmission,
+              value: record("mounted-picks"),
+            },
+          );
+          await service.flush();
+
+          holdNext = true;
+          const supersededLoad = invoke(
+            bridge,
+            RunnerHostInvoke.desktopStateLoadAccount,
+            CONTENTS_2,
+            {
+              accountId: ACCOUNT_A,
+              admissionId: oldAdmission,
+              requestId: "superseded-read",
+              importReport: EMPTY_SCAN,
+              emailImport: null,
+            },
+          );
+          await started.promise;
+          bridge.accountEvidenceFailed();
+          expect(admissionFans(bridge).at(-1)).toEqual({
+            accountId: ACCOUNT_A,
+            admissionId: oldAdmission + 1,
+          });
+
+          const count = recoveryReads;
+          clock.advance(1_000);
+          const device = await invoke(
+            bridge,
+            RunnerHostInvoke.desktopStateOpen,
+            CONTENTS_2,
+            {
+              requestId: "device-during-account-fault",
+              importReport: EMPTY_SCAN,
+            },
+          );
+          const deviceKey = "traycer-gui-app:settings";
+          expect(device).toMatchObject({
+            records: { [deviceKey]: { value: null } },
+          });
+          await expect(
+            invoke(
+              bridge,
+              RunnerHostInvoke.desktopStateSaveConfirmed,
+              CONTENTS_2,
+              {
+                requestId: "device-confirm",
+                admissionId: null,
+                id: { key: deviceKey, accountId: null },
+                value: record("device-during-retry"),
+                baseRevision: 0,
+              },
+            ),
+          ).resolves.toMatchObject({ saved: true });
+          expect(recoveryReads).toBeGreaterThan(count);
+
+          // The retry returns before the first read is released.
+          await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "after-owned-retry");
+          olderRead.resolve([]);
+          await expect(supersededLoad).resolves.toMatchObject({
+            kind: "stale",
+          });
+          expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
+            "mounted-picks",
+          );
+        } finally {
+          olderRead.resolve([]);
+        }
+      },
+      readRetirements,
+    );
   });
 
   it("a loadAccount for an admission that is not current writes nothing", async () => {

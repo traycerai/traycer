@@ -65,8 +65,11 @@ export const composerHarnessMemoryKey = (identity: string | null): string =>
 export const worktreeIntentMemoryKey = (identity: string | null): string =>
   scopedPersistKey("worktree-intent-memory", scopeBucket(identity));
 
+export const worktreeIntentStagingKeyPrefix = (): string =>
+  scopedPersistKey("worktree-intent-staging", "");
+
 export const worktreeIntentStagingKey = (identity: string | null): string =>
-  scopedPersistKey("worktree-intent-staging", scopeBucket(identity));
+  `${worktreeIntentStagingKeyPrefix()}${scopeBucket(identity)}`;
 
 export const epicCanvasKey = (identity: string | null): string =>
   scopedPersistKey("epic-canvas", scopeBucket(identity));

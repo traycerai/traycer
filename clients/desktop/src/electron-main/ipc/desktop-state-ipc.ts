@@ -281,7 +281,7 @@ export function registerDesktopStateIpc(
   );
 
   const endRemovedCredential = (
-    { accountId, token, legacyEmail }: RemovedAccountCredentials,
+    { accountId, token }: RemovedAccountCredentials,
     cancelledToken: string | null,
     retired: boolean,
   ): void => {
@@ -289,12 +289,6 @@ export function registerDesktopStateIpc(
     if (cancelledToken !== null)
       bridge.authSession.fenceRemovedToken(cancelledToken);
     const live = bridge.authSession.get();
-    if (retired) {
-      bridge.fanOut(RunnerHostEvent.authAccountRetired, {
-        accountId,
-        legacyEmail,
-      });
-    }
     const committedToken =
       live.profile?.userId === accountId &&
       bridge.authSession.get().credentialVersion === live.credentialVersion
@@ -328,7 +322,14 @@ export function registerDesktopStateIpc(
           requestId: receipt?.id ?? randomUUID(),
           accountId: removed.accountId,
           retirementId: receipt?.id,
-          accepted: () => endRemovedCredential(removed, cancelledToken, true),
+          accepted: (firstNotice) => {
+            if (firstNotice)
+              bridge.fanOut(RunnerHostEvent.authAccountRetired, {
+                accountId: removed.accountId,
+                legacyEmail: removed.legacyEmail,
+              });
+            endRemovedCredential(removed, cancelledToken, true);
+          },
         })
         .catch(logRetirementFailure);
     },
@@ -351,9 +352,18 @@ export function registerDesktopStateIpc(
     if (unsubscribe !== undefined) bridge.disposeFns.push(unsubscribe);
   }
   bridge.disposeFns.push(
-    service.onAccountRetirement((hash) => {
+    service.onAccountFence((fence) => {
+      if (fence.kind === "retirement") {
+        bridge.fanOut(RunnerHostEvent.authAccountRetired, {
+          accountHash: fence.accountHash,
+        });
+      }
       const accountId = accounts.current().accountId;
-      if (accountId !== null && credentialAccountHash(accountId) === hash)
+      if (
+        accountId !== null &&
+        (fence.kind !== "retirement" ||
+          credentialAccountHash(accountId) === fence.accountHash)
+      )
         accounts.renew();
     }),
   );

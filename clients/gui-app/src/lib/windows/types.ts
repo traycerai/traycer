@@ -175,10 +175,9 @@ export interface DesktopAuthProjection extends DesktopAuthSessionSnapshot {
 }
 
 /** Local buckets to remove after main retires a credential. */
-export interface DesktopAccountRetirement {
-  readonly accountId: string;
-  readonly legacyEmail: string | null;
-}
+export type DesktopAccountRetirement =
+  | { readonly accountId: string; readonly legacyEmail: string | null }
+  | { readonly accountHash: string };
 
 /**
  * Why main refused to adopt a renderer-pushed auth session. Every value is a

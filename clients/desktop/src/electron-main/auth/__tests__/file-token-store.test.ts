@@ -31,6 +31,12 @@ import {
 import { acquireCredentialsLock } from "@traycer/protocol/config/credentials-lock";
 import type { TokenStoreChange } from "@traycer-clients/shared/platform/runner-host";
 import { DesktopAuthSession } from "../desktop-auth-session";
+import { registerAuthSessionIpc } from "../../ipc/auth-session-ipc";
+import {
+  createSigningKey,
+  jwksResponse,
+  userBearerClaims,
+} from "./jws-fixture";
 import { registerAuthTokenStoreIpc } from "../../ipc/auth-token-store-ipc";
 import { registerDesktopStateIpc } from "../../ipc/desktop-state-ipc";
 import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
@@ -299,6 +305,21 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       admissions,
     );
 
+    const authBridge = {
+      options: { authnBaseUrl: AUTHN_BASE_URL },
+      authSession: session,
+      authTokenStore: store,
+      disposeFns,
+      handleInvoke: (
+        channel: string,
+        handler: (event: unknown, ...args: unknown[]) => unknown,
+      ) => invokes.set(channel, handler),
+      fanOut: (channel: string, payload: unknown) =>
+        fanOuts.push({ channel, payload }),
+    };
+    registerAuthSessionIpc(authBridge, () => undefined);
+    registerAuthTokenStoreIpc(authBridge);
+
     return {
       key,
       picks,
@@ -306,11 +327,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       state,
       fanOuts,
       admissions,
-      invoke(channel: string, payload: unknown) {
+      invoke(channel: string, ...payload: unknown[]) {
         const handle = invokes.get(channel);
         if (handle === undefined) throw new Error(`missing handler ${channel}`);
         const event = { sender: { id: 1 } } as IpcMainInvokeEvent;
-        return handle(event, payload);
+        return handle(event, ...payload);
       },
       readAccount() {
         return state.loadAccount({
@@ -386,23 +407,13 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           return nodeDesktopStateFs.writeFile(path, data);
         },
       });
-      const authInvokes = new Map<
-        string,
-        (event: unknown, ...args: unknown[]) => unknown
-      >();
-      registerAuthTokenStoreIpc({
-        authTokenStore: store,
-        authSession: fixture.session,
-        disposeFns: [],
-        fanOut: () => undefined,
-        handleInvoke: (channel, handler) => authInvokes.set(channel, handler),
-      });
-      const signOut = authInvokes.get(
-        RunnerHostInvoke.authTokenStoreDeleteIfAccount,
-      );
-      if (signOut === undefined) throw new Error("sign-out IPC not registered");
       failCutoff = true;
-      await expect(signOut(null, IDENTITY.id)).resolves.toMatchObject({
+      await expect(
+        fixture.invoke(
+          RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+          IDENTITY.id,
+        ),
+      ).resolves.toMatchObject({
         kind: "deleted",
       });
       expect(existsSync(credentialsPath())).toBe(false);
@@ -467,7 +478,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   it.each([
     "switch and logout",
     "replacement observed",
-    "replacement load first",
+    "local sign-in save",
+    "replacement verified first",
   ] as const)(
     "reconciles a coalesced credential history (%s)",
     async (scenario) => {
@@ -496,6 +508,17 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect((await watcher.get())?.token).toBe(a1);
       const fixture = await registerAccountRetirement(watcher, a1, undefined);
       try {
+        const signingKey = createSigningKey(
+          "retirement-verification",
+          "bearer",
+        );
+        const replacementToken = signingKey.sign(
+          userBearerClaims(IDENTITY.id, Date.now() + 60_000),
+        );
+        restoreFetch();
+        restoreFetch = installFetch(() =>
+          Promise.resolve(jwksResponse([signingKey.publicJwk])),
+        );
         const oldAdmission = fixture.admissions.current().admissionId;
         const initialLoad = await fixture.invoke(
           RunnerHostInvoke.desktopStateLoadAccount,
@@ -533,12 +556,29 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           await writer.delete();
         } else {
           await writer.delete();
-          await writer.signIn(
-            { token: "watch-history-a2", refreshToken: "new-refresh" },
-            IDENTITY,
-          );
+          const tokens = {
+            token: replacementToken,
+            refreshToken: "new-refresh",
+          };
+          if (scenario === "local sign-in save") {
+            await expect(
+              fixture.invoke(
+                RunnerHostInvoke.authTokenStoreSignIn,
+                tokens,
+                IDENTITY,
+              ),
+            ).resolves.toBe("saved");
+            expect(fixture.admissions.current().admissionId).toBeGreaterThan(
+              oldAdmission,
+            );
+          } else {
+            await writer.signIn(tokens, IDENTITY);
+          }
         }
-        if (scenario !== "replacement load first") {
+        if (
+          scenario === "switch and logout" ||
+          scenario === "replacement observed"
+        ) {
           const next = Promise.withResolvers<TokenStoreChange>();
           const stop = watcher.subscribe(next.resolve);
           try {
@@ -558,10 +598,20 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           expect(existsSync(path(IDENTITY.id))).toBe(true);
           expect(existsSync(path(b.id))).toBe(false);
           expect(
-            fixture.fanOuts.some(
+            fixture.fanOuts.filter(
               (event) => event.channel === RunnerHostEvent.authAccountRetired,
             ),
-          ).toBe(false);
+          ).toEqual([
+            {
+              channel: RunnerHostEvent.authAccountRetired,
+              payload: {
+                accountHash: createHash("sha256")
+                  .update(b.id)
+                  .digest("hex")
+                  .slice(0, 16),
+              },
+            },
+          ]);
           expect(
             (await fixture.readAccount())?.records[fixture.key]?.value,
           ).toEqual(fixture.picks);
@@ -572,7 +622,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         }
         const replacement = {
           status: "signed-in",
-          token: "watch-history-a2",
+          token: replacementToken,
           profile: {
             userId: IDENTITY.id,
             userName: IDENTITY.name,
@@ -580,12 +630,28 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           },
           credentialVersion: 0,
         } as const;
+        await expect(
+          fixture.invoke(RunnerHostInvoke.authSessionSet, replacement),
+        ).resolves.toMatchObject({ outcome: "accepted" });
+        expect(fixture.admissions.current().admissionId).toBeGreaterThan(
+          oldAdmission,
+        );
+        expect(fixture.session.get().token).toBe(replacementToken);
         expect(
-          fixture.session.setVerified(
-            replacement,
-            fixture.session.beginCredentialSet(replacement),
+          fixture.fanOuts.filter(
+            (event) => event.channel === RunnerHostEvent.authAccountRetired,
           ),
-        ).toBe(true);
+        ).toEqual([
+          {
+            channel: RunnerHostEvent.authAccountRetired,
+            payload: {
+              accountHash: createHash("sha256")
+                .update(IDENTITY.id)
+                .digest("hex")
+                .slice(0, 16),
+            },
+          },
+        ]);
         const load = async (): Promise<unknown> =>
           await fixture.invoke(RunnerHostInvoke.desktopStateLoadAccount, {
             requestId: "replacement-load",

@@ -1303,6 +1303,19 @@ export interface DesktopStateRemovalRegistration {
   onAccountRetired(retirement: DesktopAccountRetirement): void;
 }
 
+function accountRetirementEvent(
+  payload: unknown,
+): DesktopAccountRetirement | null {
+  const accountHash = objectField(payload, "accountHash");
+  if (typeof accountHash === "string") return { accountHash };
+  const accountId = objectField(payload, "accountId");
+  const legacyEmail = objectField(payload, "legacyEmail");
+  return typeof accountId === "string" &&
+    (legacyEmail === null || typeof legacyEmail === "string")
+    ? { accountId, legacyEmail }
+    : null;
+}
+
 export function registerDesktopStateRemovalIpcFor(
   args: DesktopStateRemovalRegistration,
 ): () => void {
@@ -1329,22 +1342,8 @@ export function registerDesktopStateRemovalIpcFor(
     },
     fanOut: (channel, payload) => {
       if (channel === RunnerHostEvent.authAccountRetired) {
-        if (
-          payload === null ||
-          typeof payload !== "object" ||
-          Array.isArray(payload)
-        ) {
-          return;
-        }
-        const accountId = objectField(payload, "accountId");
-        const legacyEmail = objectField(payload, "legacyEmail");
-        if (
-          typeof accountId !== "string" ||
-          (legacyEmail !== null && typeof legacyEmail !== "string")
-        ) {
-          return;
-        }
-        args.onAccountRetired({ accountId, legacyEmail });
+        const retirement = accountRetirementEvent(payload);
+        if (retirement !== null) args.onAccountRetired(retirement);
         return;
       }
       if (channel === RunnerHostEvent.authSessionChange) {
@@ -1459,14 +1458,8 @@ export function registerMainAuthIpc(
         return;
       }
       if (channel === RunnerHostEvent.authAccountRetired) {
-        const accountId = objectField(payload, "accountId");
-        const legacyEmail = objectField(payload, "legacyEmail");
-        if (
-          typeof accountId === "string" &&
-          (legacyEmail === null || typeof legacyEmail === "string")
-        ) {
-          pair.bus.emitAccountRetired({ accountId, legacyEmail });
-        }
+        const retirement = accountRetirementEvent(payload);
+        if (retirement !== null) pair.bus.emitAccountRetired(retirement);
       }
     },
     resolveSenderWindowId: () => "window-1",

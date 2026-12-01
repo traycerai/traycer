@@ -332,6 +332,7 @@ export interface IpcDesktopAuthSession {
 export interface IpcAuthTokenStore {
   get(): Promise<StoredCredentials | null>;
   getSignInStorageLow(): boolean;
+  reconcileAccountRetirements?(): Promise<void>;
   subscribeSignInStorageLow(listener: (low: boolean) => void): () => void;
   signIn(
     tokens: StoredAuthTokens,

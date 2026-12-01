@@ -102,8 +102,8 @@ export interface DesktopStateAccountRetirement {
   readonly requestId: string;
   readonly accountId: string;
   readonly retirementId?: string | undefined;
-  /** The in-memory account fence is live. Credential end never waits on preferences. */
-  readonly accepted: () => void;
+  /** The in-memory fence is live. The first notice also clears renderer buckets. */
+  readonly accepted: (firstNotice: boolean) => void;
 }
 
 export interface DesktopStateAccountRecords {
@@ -308,6 +308,10 @@ interface ClearWork extends WriteStreak {
   files: readonly string[];
 }
 
+export type AccountPreferenceFence =
+  | { readonly kind: "retirement"; readonly accountHash: string }
+  | { readonly kind: "evidence-changed" };
+
 interface ScopedDelete {
   readonly units: readonly RecordUnit[];
   readonly requestId: string;
@@ -401,9 +405,14 @@ export class DesktopStateService {
   private readonly accountFences = new Map<string, string>();
   private accountEvidenceUnavailable = false;
   private accountObservation = 0;
-  private accountRead: Promise<void> | null = null;
+  private accountRead: {
+    readonly observation: number;
+    readonly promise: Promise<void>;
+  } | null = null;
   private accountReadRetry: DesktopStateTimer | null = null;
-  private readonly retirementListeners = new Set<(hash: string) => void>();
+  private readonly accountFenceListeners = new Set<
+    (fence: AccountPreferenceFence) => void
+  >();
   private heldDeviceScan: {
     readonly values: Readonly<Record<string, string>>;
     readonly requestId: string;
@@ -456,7 +465,7 @@ export class DesktopStateService {
         await this.loadFiles();
         this.loadDone = true;
       });
-      void this.refreshAccountRetirements().catch((error: unknown) => {
+      void this.refreshAccountRetirements("join").catch((error: unknown) => {
         this.options.logger.warn(
           "[desktop-state] could not reconcile account retirements",
           { error },
@@ -543,7 +552,7 @@ export class DesktopStateService {
   ): Promise<DesktopStateAccountRecords | null> {
     const arrivedAt = this.options.clock.now();
     await this.load();
-    await this.refreshAccountRetirements();
+    await this.refreshAccountRetirements("join");
     const decided = Promise.withResolvers<boolean>();
     const discovered = Promise.withResolvers<void>();
     discovered.promise.catch(() => undefined);
@@ -988,11 +997,13 @@ export class DesktopStateService {
       this.releaseAccountFence(deletion);
   }
 
-  /** A newly observed receipt invalidates any admission that could predate it. */
-  onAccountRetirement(listener: (hash: string) => void): () => void {
-    this.retirementListeners.add(listener);
+  /** Renew account admissions as credential evidence changes what may be served. */
+  onAccountFence(
+    listener: (fence: AccountPreferenceFence) => void,
+  ): () => void {
+    this.accountFenceListeners.add(listener);
     return () => {
-      this.retirementListeners.delete(listener);
+      this.accountFenceListeners.delete(listener);
     };
   }
 
@@ -1012,44 +1023,50 @@ export class DesktopStateService {
   }
 
   /** Admission also checks the WAL when the watcher has not delivered yet. */
-  private refreshAccountRetirements(): Promise<void> {
+  private refreshAccountRetirements(mode: "join" | "retry"): Promise<void> {
     const read = this.options.readAccountRetirements;
     if (read === undefined) return Promise.resolve();
-    if (this.accountRead !== null) return this.accountRead;
     const observation = this.accountObservation;
-    this.accountRead = Promise.resolve()
+    if (mode === "join" && this.accountRead?.observation === observation) {
+      return this.accountRead.promise;
+    }
+    const current = (): boolean =>
+      this.accountRead?.promise === reading &&
+      observation === this.accountObservation;
+    const reading = Promise.resolve()
       .then(read)
       .then(
         async (receipts) => {
-          if (observation === this.accountObservation) {
-            await this.reconcileAccountRetirements(receipts);
-          }
+          if (current()) await this.reconcileAccountRetirements(receipts);
         },
         () => {
-          if (observation !== this.accountObservation) return;
+          if (!current()) return;
           this.accountObservation += 1;
           this.holdAccountEvidence();
         },
       )
       .finally(() => {
-        this.accountRead = null;
+        if (this.accountRead?.promise === reading) this.accountRead = null;
       });
-    return this.accountRead;
+    this.accountRead = { observation, promise: reading };
+    return reading;
   }
 
   private holdAccountEvidence(): void {
     if (!this.accountEvidenceUnavailable) {
+      this.accountEvidenceUnavailable = true;
+      for (const listener of this.accountFenceListeners)
+        listener({ kind: "evidence-changed" });
       this.options.logger.warn(
         "[desktop-state] could not read account retirements; using account defaults",
         null,
       );
     }
-    this.accountEvidenceUnavailable = true;
     this.accountReadRetry ??= this.options.clock.schedule(
       RETRY_DELAYS_MS[0] ?? 1_000,
       () => {
         this.accountReadRetry = null;
-        void this.refreshAccountRetirements().catch((error: unknown) => {
+        void this.refreshAccountRetirements("retry").catch((error: unknown) => {
           this.options.logger.warn(
             "[desktop-state] could not reconcile account retirements",
             { error },
@@ -1068,7 +1085,9 @@ export class DesktopStateService {
     const pending = receipts.filter(({ accountHash: hash, id }) => {
       if (this.knownReceipt(hash, id)) return false;
       this.accountFences.set(hash, id);
-      for (const listener of this.retirementListeners) listener(hash);
+      for (const listener of this.accountFenceListeners) {
+        listener({ kind: "retirement", accountHash: hash });
+      }
       return true;
     });
     if (pending.length === 0 && !this.accountEvidenceUnavailable) return;
@@ -1106,6 +1125,10 @@ export class DesktopStateService {
       if (!this.ledger.blocked) {
         await this.publishRecoveredAccounts();
       }
+      if (observation === this.accountObservation) {
+        for (const listener of this.accountFenceListeners)
+          listener({ kind: "evidence-changed" });
+      }
     });
   }
 
@@ -1137,7 +1160,7 @@ export class DesktopStateService {
       request.retirementId !== undefined &&
       this.knownReceipt(hash, request.retirementId)
     ) {
-      request.accepted();
+      request.accepted(false);
       return Promise.resolve();
     }
     this.accountFences.set(hash, request.requestId);
@@ -1161,7 +1184,7 @@ export class DesktopStateService {
       this.queueDelete(deletion);
       await this.flushLedger();
     });
-    request.accepted();
+    request.accepted(true);
     return retired;
   }
 

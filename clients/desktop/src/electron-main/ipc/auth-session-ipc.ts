@@ -13,6 +13,11 @@ import type {
 import { parseDesktopAuthSession } from "./ipc-parsers";
 
 interface AuthSessionIpcBridge {
+  readonly authTokenStore?:
+    | {
+        reconcileAccountRetirements?(): Promise<void>;
+      }
+    | undefined;
   readonly options: { readonly authnBaseUrl: string };
   readonly authSession: Pick<
     DesktopAuthSession,
@@ -80,6 +85,9 @@ export function registerAuthSessionIpc(
         bridge.authSession.discardCredentialSet(generation);
         log.warn("[auth] refused an unverifiable auth session", { reason });
         return { outcome: "refused", reason };
+      }
+      if (bridge.authSession.get().token !== parsed.token) {
+        await bridge.authTokenStore?.reconcileAccountRetirements?.();
       }
       // Reported, not swallowed: an `accepted` for a set main did not install
       // would leave the sender believing main holds what it sent.

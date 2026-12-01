@@ -1,3 +1,4 @@
+import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
 import {
   composerHarnessMemoryKey,
   composerRunSettingsKey,
@@ -6,6 +7,7 @@ import {
   worktreeIntentMemoryKey,
   worktreeIntentStagingKey,
 } from "@/lib/persist";
+import { worktreeIntentStagingKeyPrefix } from "@/lib/persist/keys";
 import { retargetAccountPreferenceStore } from "@/lib/persist/account-preference-lifecycle";
 import {
   accountPreferencesServedByMainProcess,
@@ -35,6 +37,7 @@ import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-sett
 import { useGithubMentionFilterStore } from "@/stores/composer/github-mention-filter-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
+import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 
 interface AccountStore {
   /** Point the store at the account's record, or at the signed-out bucket. */
@@ -232,6 +235,65 @@ export function startAccountPreferenceEdge(input: {
   };
 }
 
+function discardRetiredLocalBuckets(
+  accountId: string,
+  legacyEmail: string | null,
+): void {
+  forgetDepartingBuckets({ accountId, legacyEmail });
+  emitNamedAccountRetirement(accountId);
+  const stagingKeys = [worktreeIntentStagingKey(accountId)];
+  if (legacyEmail !== null && legacyEmail !== accountId) {
+    stagingKeys.push(worktreeIntentStagingKey(legacyEmail));
+  }
+  for (const key of stagingKeys) {
+    try {
+      deleteNamedPersistedBucket(key);
+    } catch (error) {
+      console.error("could not delete the retired staging bucket", error);
+    }
+  }
+}
+
+/** A receipt names the same local buckets without making an auth transition. */
+export function releaseRetiredAccountByHash(hash: string): void {
+  const bound = boundAccountPreferences();
+  const profile = useAuthStore.getState().profile;
+  if (bound !== null && accountBucketHash(bound.accountId) === hash) {
+    discardRetiredLocalBuckets(bound.accountId, bound.legacyEmail);
+    return;
+  }
+  if (profile !== null && accountBucketHash(profile.userId) === hash) {
+    discardRetiredLocalBuckets(profile.userId, profile.email);
+    return;
+  }
+
+  const prefix = worktreeIntentStagingKeyPrefix();
+  const matches = (key: string | null | undefined): string | null => {
+    if (key === null || key === undefined || !key.startsWith(prefix))
+      return null;
+    const id = key.slice(prefix.length);
+    return id !== "anon" && accountBucketHash(id) === hash ? id : null;
+  };
+  const mounted = matches(
+    useWorktreeIntentStagingStore.persist.getOptions().name,
+  );
+  if (mounted !== null) {
+    discardRetiredLocalBuckets(mounted, null);
+    return;
+  }
+  try {
+    const storage = window.localStorage;
+    for (let i = 0; i < storage.length; i += 1) {
+      const id = matches(storage.key(i));
+      if (id === null) continue;
+      discardRetiredLocalBuckets(id, null);
+      return;
+    }
+  } catch (error) {
+    console.error("could not locate the retired staging bucket", error);
+  }
+}
+
 /**
  * Local half of a named retirement. Deletes that account's staging bucket
  * whether or not it is the mounted one. When this window is still on the
@@ -246,19 +308,7 @@ export function releaseRetiredAccountLocally(
   const sameAccount = bound?.accountId === accountId;
   const legacyEmail =
     target.legacyEmail ?? (sameAccount ? bound.legacyEmail : null);
-  forgetDepartingBuckets({ accountId, legacyEmail });
-  emitNamedAccountRetirement(accountId);
-  const stagingKeys = [worktreeIntentStagingKey(accountId)];
-  if (legacyEmail !== null && legacyEmail !== accountId) {
-    stagingKeys.push(worktreeIntentStagingKey(legacyEmail));
-  }
-  for (const key of stagingKeys) {
-    try {
-      deleteNamedPersistedBucket(key);
-    } catch (error) {
-      console.error("could not delete the retired staging bucket", error);
-    }
-  }
+  discardRetiredLocalBuckets(accountId, legacyEmail);
   if (!sameAccount) return;
   const state = useAuthStore.getState();
   const still =

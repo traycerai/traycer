@@ -15,6 +15,107 @@ describe("main owns retirement: sign-out lifecycle", () => {
   shared.setupMainRetirementSuite();
 
   it(
+    "clears A's mounted staging on a receipt-only retirement and keeps B's staging",
+    async () => {
+      const pair = await shared.bootPair(
+        "account-a-token",
+        shared.ACCOUNT_A,
+        shared.PROFILE_A,
+        {
+          realWatcher: false,
+        },
+      );
+      const disposer = shared.registerDesktopStateRemovalIpc(pair);
+      const otherStore = await shared.openFileStore(
+        pair.file.environment,
+        false,
+      );
+      try {
+        const stagingKey = worktreeIntentStagingKey("user-1");
+        const otherKey = shared.stage("user-2", "keep-other-staging");
+        shared.stageMounted(pair.first, "/coalesced-a1-staging");
+        shared.stageMounted(pair.second, "/coalesced-a1-staging");
+        await vi.waitFor(() => {
+          expect(shared.mountedStaging(pair.first)).not.toBeNull();
+          expect(shared.mountedStaging(pair.second)).not.toBeNull();
+          expect(localStorage.getItem(stagingKey)).toContain(
+            "/coalesced-a1-staging",
+          );
+        });
+        await otherStore.delete();
+        const next = shared.signedInSnapshot(
+          "account-a2-token",
+          shared.PROFILE_A,
+        );
+        pair.session.set(next);
+        const receipts = await pair.file.store.readAccountRetirements();
+        expect(receipts).toHaveLength(1);
+        await pair.main.service.observeAccountRetirements(receipts);
+        expect(shared.mountedStaging(pair.first)).toBeNull();
+        expect(shared.mountedStaging(pair.second)).toBeNull();
+        expect(localStorage.getItem(stagingKey)).toBeNull();
+        expect(localStorage.getItem(otherKey)).toBe("keep-other-staging");
+        expect(pair.session.get().token).toBe(next.token);
+
+        await otherStore.signIn(
+          { token: "other-token", refreshToken: "other-refresh" },
+          shared.ACCOUNT_B,
+        );
+        await otherStore.delete();
+        await pair.main.service.observeAccountRetirements(
+          await otherStore.readAccountRetirements(),
+        );
+        expect(localStorage.getItem(otherKey)).toBeNull();
+        expect(pair.session.get().token).toBe(next.token);
+      } finally {
+        disposer();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "resets mounted account preferences while the WAL is held and restores them on recovery",
+    async () => {
+      const pair = await shared.bootPair(
+        "account-a-token",
+        shared.ACCOUNT_A,
+        shared.PROFILE_A,
+        {
+          realWatcher: false,
+        },
+      );
+      const disposer = shared.registerDesktopStateRemovalIpc(pair);
+      try {
+        const firstSurface = pair.first.surface.useSurfaceHostSelectionStore;
+        const secondSurface = pair.second.surface.useSurfaceHostSelectionStore;
+        await vi.waitFor(() => {
+          expect(firstSurface.getState().selections.surface).toBe("saved-a");
+          expect(secondSurface.getState().selections.surface).toBe("saved-a");
+        });
+        await pair.main.service.observeAccountRetirements(null);
+        await vi.waitFor(() => {
+          expect(firstSurface.getState().selections).toEqual({});
+          expect(secondSurface.getState().selections).toEqual({});
+        });
+        expect(pair.session.get().token).toBe("account-a-token");
+        expect(
+          await shared.readDirectorySurface(pair.main.directory, "user-1"),
+        ).toEqual(shared.surfacePick("saved-a"));
+
+        await pair.main.service.observeAccountRetirements([]);
+        await vi.waitFor(() => {
+          expect(firstSurface.getState().selections.surface).toBe("saved-a");
+          expect(secondSurface.getState().selections.surface).toBe("saved-a");
+        });
+      } finally {
+        disposer();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
     "3. sign-out removes a pending first device credential",
     async () => {
       const pair = await shared.bootPair(null, null, null, {

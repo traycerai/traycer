@@ -191,10 +191,9 @@ export interface DesktopAuthProjection extends DesktopAuthSessionSnapshot {
 }
 
 /** Local buckets to remove after main retires a credential. */
-export interface DesktopAccountRetirement {
-  readonly accountId: string;
-  readonly legacyEmail: string | null;
-}
+export type DesktopAccountRetirement =
+  | { readonly accountId: string; readonly legacyEmail: string | null }
+  | { readonly accountHash: string };
 
 /**
  * The payload of the verdict-loss fan-out (`authVerificationRevoked`): the

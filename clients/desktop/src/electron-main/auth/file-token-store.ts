@@ -148,6 +148,7 @@ export class FileTokenStore {
   private revision = 0;
   private nextObservation = 0;
   private latestObservation = 0;
+  private latestRetirementObservation = 0;
   private fileIdentity: RemovedAccountCredentials | null = null;
   // Another save can supersede the rollback pair while the original window
   // still has an outstanding cancellation for its own saved bearer.
@@ -440,7 +441,6 @@ export class FileTokenStore {
       observation.kind !== "unavailable" &&
       this.rememberFile(observation.file, revision)
     ) {
-      this.publishAccountRetirements(observation.accountRetirements);
       if (observation.kind === "absent" && previous !== null) {
         const receipt = observation.accountRetirement;
         if (receipt === undefined) {
@@ -458,6 +458,7 @@ export class FileTokenStore {
           for (const listener of this.absenceListeners) listener(previous);
         }
       }
+      this.publishAccountRetirements(observation.accountRetirements, revision);
     }
     const file = observation.served;
     this.revision += 1;
@@ -501,7 +502,10 @@ export class FileTokenStore {
         observation.kind === "present" &&
         this.rememberFile(observation.file, revision)
       ) {
-        this.publishAccountRetirements(observation.accountRetirements);
+        this.publishAccountRetirements(
+          observation.accountRetirements,
+          revision,
+        );
       }
       return observation.served;
     });
@@ -550,7 +554,9 @@ export class FileTokenStore {
           (change) => {
             this.signInOwners.set(change.saved.token, change.saved.user);
             this.lastSignIn = change;
-            this.rememberFile(change.saved, ++this.nextObservation);
+            const revision = ++this.nextObservation;
+            this.rememberFile(change.saved, revision);
+            this.publishAccountRetirements(change.accountRetirements, revision);
           },
         );
         this.applyDiskPressure(result.diskPressure);
@@ -596,7 +602,14 @@ export class FileTokenStore {
         result.outcome === "superseded" ||
         result.outcome === "user-mismatch"
       ) {
+        const previousToken = this.fileIdentity?.token;
         this.rememberFile(result.credentials, ++this.nextObservation);
+        if (
+          result.credentials !== null &&
+          result.credentials.token !== previousToken
+        ) {
+          await this.reconcileAccountRetirements();
+        }
       }
       return {
         diskPressure: result.diskPressure,
@@ -687,7 +700,9 @@ export class FileTokenStore {
       cancellation,
       signal: null,
       onRemoved: (removed) => {
-        this.rememberFile(null, ++this.nextObservation);
+        const revision = ++this.nextObservation;
+        this.rememberFile(null, revision);
+        this.latestRetirementObservation = revision;
         // A rotation may have replaced the bearer the window is cancelling.
         this.publishRemoval(removed, cancellation?.token ?? null);
       },
@@ -714,6 +729,12 @@ export class FileTokenStore {
     return () => {
       this.discardListeners.delete(listener);
     };
+  }
+
+  async reconcileAccountRetirements(): Promise<void> {
+    const revision = ++this.nextObservation;
+    const receipts = await this.readAccountRetirements().catch(() => undefined);
+    this.publishAccountRetirements(receipts, revision);
   }
 
   /** Credential WAL evidence for preference cutoffs this directory may still owe. */
@@ -764,7 +785,10 @@ export class FileTokenStore {
 
   private publishAccountRetirements(
     receipts: readonly CredentialAccountRetirement[] | undefined,
+    revision: number,
   ): void {
+    if (revision <= this.latestRetirementObservation || this.disposed) return;
+    this.latestRetirementObservation = revision;
     for (const listener of this.retirementListeners) listener(receipts ?? null);
   }
 

@@ -298,6 +298,7 @@ export interface CredentialsStoreObservation {
 export interface SignInFileChange {
   readonly saved: StoredCredentials;
   readonly displaced: StoredCredentials | null;
+  readonly accountRetirements: readonly CredentialAccountRetirement[];
 }
 
 export interface ObservableCredentialsMutationStore extends CredentialsMutationStore {
@@ -1304,7 +1305,11 @@ export function createCredentialsMutationStore(
         // session wholesale, so any spent-base marker is an orphan - clear it
         // rather than leave it to lazy cleanup.
         if (commit.kind === "committed") {
-          onSaved?.({ saved: resolved, displaced });
+          onSaved?.({
+            saved: resolved,
+            displaced,
+            accountRetirements: commit.state.accountRetirements ?? [],
+          });
           await clearSpentBaseMarker(paths.credentialsPath);
           return { outcome: "applied", credentials: resolved, rejection: null };
         }
