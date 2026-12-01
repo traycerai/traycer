@@ -35,30 +35,20 @@ import {
 } from "@traycer/protocol/auth/registry";
 import { loadRecord } from "@traycer/protocol/framework/index";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
-import {
-  hostStreamRpcRegistry,
-  type HostStreamRpcRegistry,
-} from "@traycer/protocol/host/registry";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { SESSION_CAPABILITY_CREDENTIAL_UPDATE } from "@traycer/protocol/host-transport/mux";
 import { QueryClient } from "@tanstack/react-query";
-import {
-  hostTokenBearer,
-  trackHostTokenMints,
-} from "@traycer-clients/shared/auth/host-token-lease";
-import { createReleasedHostMemory } from "@traycer-clients/shared/host-transport/released-sign-on";
-import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
-import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
 import {
   FakeNativeWebSocket,
   sentFramesOfKind,
 } from "@traycer-clients/shared/test-fixtures/dial-gate-harness";
-import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
+import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
-import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { AuthService, type ExternalSession } from "@/lib/auth/auth-service";
 import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
+import { buildHostStreamClient } from "@/hooks/host/use-host-stream-client-for";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -738,9 +728,8 @@ describe("HostRuntime proactively renews live host credentials", () => {
     });
 
     const composition = buildComposition();
-    let streamClient: WsStreamClient<HostStreamRpcRegistry> | null = null;
+    let streamClient: IHostStreamClient<HostStreamRpcRegistry> | null = null;
     let streamSession: IStreamSession | null = null;
-    let stopWatchingTokens: (() => void) | null = null;
     try {
       await startSignedInAs(composition, TOKEN_A, "user-a");
       const tokens = composition.runnerHost.hostTokens;
@@ -755,40 +744,29 @@ describe("HostRuntime proactively renews live host credentials", () => {
         () => true,
       );
 
-      streamClient = new WsStreamClient({
-        clientIdentity: TEST_CLIENT_IDENTITY,
-        registry: hostStreamRpcRegistry,
-        endpoint: () => ({ ...mockLocalHostEntry, hostId: RENEWAL_HOST_ID }),
-        hostId: RENEWAL_HOST_ID,
-        bearer: hostTokenBearer(
-          trackHostTokenMints(tokens, createReleasedHostMemory()),
-          () =>
-            composition.auth.getRequestContextProvider().current()
-              ?.credentials ?? null,
-          RENEWAL_HOST_ID,
-          () => undefined,
-        ),
-        userId: "user-a",
+      const target = { ...mockLocalHostEntry, hostId: RENEWAL_HOST_ID };
+      streamClient = buildHostStreamClient({
+        target,
+        endpoint: () =>
+          target.websocketUrl === null
+            ? null
+            : { hostId: RENEWAL_HOST_ID, websocketUrl: target.websocketUrl },
+        bearer: () =>
+          composition.auth.getRequestContextProvider().current()?.credentials ??
+          null,
+        cloudAuthorized: () => true,
+        authnBaseUrl: AUTHN_BASE_URL,
         auth: null,
-        clock: null,
-        hostCredentialMint: null,
-        onHostCredentialState: null,
-        evidence: NO_TRANSPORT_EVIDENCE,
-        webSocketFactory: createWhatwgStreamWebSocketFactory(),
-        dialTimeoutMs: 1_000,
-        openAckTimeoutMs: 1_000,
-        pingIntervalMs: 25_000,
-        pongTimeoutMs: 50_000,
-        initialBackoffMs: 10,
-        maxBackoffMs: 1_000,
+        hostTokens: tokens,
+        userId: "user-a",
+        proactiveWakeEligible: false,
+        autoStart: false,
+        watchHostTokens: true,
       });
+      if (streamClient === null)
+        throw new Error("local host stream client did not build");
       streamSession = streamClient.subscribe("epic.subscribe", {
         epicId: "epic-a",
-      });
-      stopWatchingTokens = tokens.subscribe((change) => {
-        if (change.userId === "user-a" && change.hostId === RENEWAL_HOST_ID) {
-          streamClient?.notifyBearerRotated();
-        }
       });
 
       const streamStates: string[] = [];
@@ -819,6 +797,7 @@ describe("HostRuntime proactively renews live host credentials", () => {
       expect(sentFramesOfKind(socket, "open")).toHaveLength(1);
       const openFrame = sentFramesOfKind(socket, "open").at(0);
       if (openFrame === undefined) throw new Error("stream open frame missing");
+      expect(openFrame.token).toBe("host-token-near-expiry");
       socket.fireMessage(
         JSON.stringify({
           kind: "openAck",
@@ -877,7 +856,6 @@ describe("HostRuntime proactively renews live host credentials", () => {
       expect(sentFramesOfKind(socket, "open")).toHaveLength(1);
       expect(streamStates).not.toContain("reconnecting");
     } finally {
-      stopWatchingTokens?.();
       streamSession?.close();
       streamClient?.close("test complete");
       for (const socket of FakeNativeWebSocket.instances)
