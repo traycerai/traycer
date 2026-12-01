@@ -311,13 +311,20 @@ function resetAuth(
     return;
   }
   if (status === "signed-out") {
-    // Since #4438 only a sign-out that names its account retires it. A bare
-    // `status: "signed-out"` write is a held sign-out that retires nothing,
-    // so go through the store's own retirement reducer.
-    useAuthStore.getState().setSignedOut();
+    // The launch default: signed out, naming no account. A case starts from it
+    // whatever the case before it did.
+    useAuthStore.getState().setSignedOutUnclassified();
     return;
   }
   useAuthStore.setState({ status, profile: null, contextMetadata: null });
+}
+
+/**
+ * A sign-out retires only the account it names; a signed-out status with no
+ * name is held and retires nothing. `setSignedOut` names the profile's account.
+ */
+function signOut(): void {
+  useAuthStore.getState().setSignedOut();
 }
 
 /** Whether the handoff's durable destination holds a draft carrying `text`. */
@@ -389,7 +396,7 @@ describe("R6F1: the cross-account identity teardown drops the outgoing account's
     vi.useFakeTimers();
     try {
       act(() => {
-        resetAuth("signed-out", null, null);
+        signOut();
       });
 
       // Immediately after the transition: not present.
@@ -521,7 +528,7 @@ describe("R7F1: a capture already in flight when the account changes is fenced b
 
       // The account changes while that read is still outstanding.
       act(() => {
-        resetAuth("signed-out", null, null);
+        signOut();
       });
 
       // Only now does the read return, and the save would run under the NEW

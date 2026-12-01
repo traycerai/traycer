@@ -123,8 +123,8 @@ describe("useVoiceAvailabilityQuery", () => {
     expect(fake.getVoiceAvailability).toHaveBeenCalledTimes(1);
     held.unmount();
 
-    // Since #4438 only a sign-out that names its account retires it, so
-    // sign out through the store's own retirement reducer.
+    // A sign-out retires only the account it names; `setSignedOut` names the
+    // profile's account.
     act(() => useAuthStore.getState().setSignedOut());
     bindFreshAuth(HOST_ID);
     act(() =>

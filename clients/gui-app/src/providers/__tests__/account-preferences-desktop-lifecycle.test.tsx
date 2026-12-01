@@ -855,21 +855,27 @@ function emailRetireKey(key: string, email: string): string {
   return `${key}@email.${hash}`;
 }
 
-function runRecord(model: string): PreferenceRecordValue {
-  const settings: PreferenceRecordValue = {
-    ultracode: false,
-    harnessId: SETTINGS.harnessId,
-    model,
-    permissionMode: SETTINGS.permissionMode,
-    reasoningEffort: null,
-    serviceTier: null,
-    agentMode: SETTINGS.agentMode,
-    profileId: null,
+/** The `globalLastRunSettingsByHostId` field of {@link runRecord}. */
+function runGlobalSettings(model: string): PreferenceRecordValue {
+  return {
+    [HOST_ID]: {
+      ultracode: false,
+      harnessId: SETTINGS.harnessId,
+      model,
+      permissionMode: SETTINGS.permissionMode,
+      reasoningEffort: null,
+      serviceTier: null,
+      agentMode: SETTINGS.agentMode,
+      profileId: null,
+    },
   };
+}
+
+function runRecord(model: string): PreferenceRecordValue {
   return {
     version: 2,
     state: {
-      globalLastRunSettingsByHostId: { [HOST_ID]: settings },
+      globalLastRunSettingsByHostId: runGlobalSettings(model),
       epicRunSettingsByEpicHost: {},
       legacyGlobalLastRunSettings: null,
       legacyEpicRunSettingsByEpicId: {},
@@ -3073,9 +3079,17 @@ describe("account preferences on the desktop", () => {
     await main.flush();
     expect(modelOf(session)).toBe("model-after-retirement");
     const reopened = await reopenedAccount(main, ALICE_ID);
-    expect(reopened?.records[RUN_KEY]?.value).toEqual(
-      runRecord("model-after-retirement"),
-    );
+    // The edit reaches main as a `run-global` operation, applied to the record
+    // main holds. The retirement left none, so the record holds exactly the
+    // field the operation names, and a reload reads the rest as defaults.
+    expect(reopened?.records[RUN_KEY]?.value).toEqual({
+      version: 2,
+      state: {
+        globalLastRunSettingsByHostId: runGlobalSettings(
+          "model-after-retirement",
+        ),
+      },
+    });
   });
 
   it("keeps the retired records absent while W2 still displays A", async () => {

@@ -5,6 +5,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { gitDiffPanelSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { surfaceHostSelectionKey } from "@/lib/persist";
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 
 const GIT_KEY = gitDiffPanelSurfaceKey("tab-1");
 
@@ -33,13 +34,22 @@ function resetAuth(
     return;
   }
   if (status === "signed-out") {
-    // Since #4438 only a sign-out that names its account retires it. A bare
-    // `status: "signed-out"` write is a held sign-out that retires nothing,
-    // so go through the store's own retirement reducer.
-    useAuthStore.getState().setSignedOut();
+    // The launch default: signed out, naming no account, and no account bound
+    // to the preference backend. A case starts from it whatever the case
+    // before it did.
+    useAuthStore.getState().setSignedOutUnclassified();
+    bindAccountPreferences(null);
     return;
   }
   useAuthStore.setState({ status, profile: null, contextMetadata: null });
+}
+
+/**
+ * A sign-out retires only the account it names; a signed-out status with no
+ * name is held and retires nothing. `setSignedOut` names the profile's account.
+ */
+function signOut(): void {
+  useAuthStore.getState().setSignedOut();
 }
 
 function resetStore(): void {
@@ -110,7 +120,7 @@ describe("<AccountPreferencesGate />", () => {
     });
 
     act(() => {
-      resetAuth("signed-out", null);
+      signOut();
     });
 
     await waitFor(() => {

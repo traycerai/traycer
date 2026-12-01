@@ -6,6 +6,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useGithubMentionFilterStore } from "@/stores/composer/github-mention-filter-store";
 import type { GithubMentionFilter } from "@/lib/composer/mentions/github-mention-rows";
 import { githubMentionFiltersKey } from "@/lib/persist";
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 
 /**
  * Mirrors ComposerRunSettingsPersistLifecycleBridge's own test harness
@@ -68,13 +69,22 @@ function resetAuth(
     return;
   }
   if (status === "signed-out") {
-    // Since #4438 only a sign-out that names its account retires it. A bare
-    // `status: "signed-out"` write is a held sign-out that retires nothing,
-    // so go through the store's own retirement reducer.
-    useAuthStore.getState().setSignedOut();
+    // The launch default: signed out, naming no account, and no account bound
+    // to the preference backend. A case starts from it whatever the case
+    // before it did.
+    useAuthStore.getState().setSignedOutUnclassified();
+    bindAccountPreferences(null);
     return;
   }
   useAuthStore.setState({ status, profile: null, contextMetadata: null });
+}
+
+/**
+ * A sign-out retires only the account it names; a signed-out status with no
+ * name is held and retires nothing. `setSignedOut` names the profile's account.
+ */
+function signOut(): void {
+  useAuthStore.getState().setSignedOut();
 }
 
 function resetGithubMentionFilterStore(): void {
@@ -216,7 +226,7 @@ describe("<AccountPreferencesGate />", () => {
     clearStorageSpy.mockClear();
 
     act(() => {
-      resetAuth("signed-out", null);
+      signOut();
     });
 
     await waitFor(() => {

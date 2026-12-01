@@ -49,10 +49,19 @@ function persistSnapshot(
   );
 }
 
-function resetAuthSignedOut(): void {
-  // Since #4438 only a sign-out that names its account retires it. A bare
-  // `status: "signed-out"` write is a held sign-out that retires nothing,
-  // so go through the store's own retirement reducer.
+/**
+ * The launch default: signed out, naming no account. A case starts from it
+ * whatever the case before it did.
+ */
+function resetAuthToLaunchDefault(): void {
+  useAuthStore.getState().setSignedOutUnclassified();
+}
+
+/**
+ * A sign-out retires only the account it names; a signed-out status with no
+ * name is held and retires nothing. `setSignedOut` names the profile's account.
+ */
+function signOut(): void {
   useAuthStore.getState().setSignedOut();
 }
 
@@ -70,14 +79,14 @@ function resetAuthSignedIn(userId: string, email: string): void {
 describe("<AppLocalNotificationsPersistLifecycleBridge />", () => {
   beforeEach(() => {
     window.localStorage.clear();
-    resetAuthSignedOut();
+    resetAuthToLaunchDefault();
     __resetAppLocalNotificationsStoreForTests();
   });
 
   afterEach(() => {
     cleanup();
     window.localStorage.clear();
-    resetAuthSignedOut();
+    resetAuthToLaunchDefault();
     __resetAppLocalNotificationsStoreForTests();
   });
 
@@ -218,7 +227,7 @@ describe("<AppLocalNotificationsPersistLifecycleBridge />", () => {
     });
 
     act(() => {
-      resetAuthSignedOut();
+      signOut();
     });
 
     await waitFor(() => {

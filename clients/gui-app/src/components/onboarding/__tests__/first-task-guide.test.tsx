@@ -843,8 +843,8 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       act(() => hideGuide());
       expect(toastState.dismiss).not.toHaveBeenCalled();
 
-      // Since #4438 only a sign-out that names its account retires it, so
-      // sign out through the store's own retirement reducer.
+      // A sign-out retires only the account it names; `setSignedOut` names
+      // the profile's account.
       act(() => {
         useAuthStore.getState().setSignedOut();
       });
@@ -883,8 +883,8 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       });
       const { view } = mountGuideWithLifecycleBridge();
       await expectMoveInvitation();
-      // Since #4438 only a sign-out that names its account retires it, so
-      // sign out through the store's own retirement reducer.
+      // A sign-out retires only the account it names; `setSignedOut` names
+      // the profile's account.
       act(() => {
         useAuthStore.getState().setSignedOut();
       });

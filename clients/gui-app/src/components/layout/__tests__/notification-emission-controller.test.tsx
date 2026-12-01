@@ -234,10 +234,11 @@ function resetAuthSignedIn(userId: string, email: string): void {
   });
 }
 
-function resetAuthSignedOut(): void {
-  // Since #4438 only a sign-out that names its account retires it. A bare
-  // `status: "signed-out"` write is a held sign-out that retires nothing,
-  // so go through the store's own retirement reducer.
+/**
+ * A sign-out retires only the account it names; a signed-out status with no
+ * name is held and retires nothing. `setSignedOut` names the profile's account.
+ */
+function signOut(): void {
   useAuthStore.getState().setSignedOut();
 }
 
@@ -685,7 +686,7 @@ describe("NotificationEmissionController", () => {
       expect(showNotification).toHaveBeenCalledOnce();
     });
     act(() => {
-      resetAuthSignedOut();
+      signOut();
     });
     await waitFor(() => {
       expect(useAppLocalNotificationsStore.getState().activeUserId).toBeNull();
