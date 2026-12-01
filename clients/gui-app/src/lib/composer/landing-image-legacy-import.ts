@@ -177,6 +177,8 @@ export async function importLegacyLandingImages(
     family: "images",
     scan: { kind: "status" },
   });
+  // Nothing is copied or deleted until main's ledger is proven.
+  if (status.kind === "unsettled") return;
   let partitions: ReadonlyArray<string>;
   try {
     partitions = await legacyPartitions(factory);

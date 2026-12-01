@@ -483,6 +483,12 @@ const EMPTY_CUTOFFS: Cutoffs = {
 };
 
 const DRAFT_RECORD_KEY_SET: ReadonlySet<string> = new Set(DRAFT_RECORD_KEYS);
+/** The families whose data an earlier build kept can name a legacy image. */
+const LEGACY_IMAGE_NAMERS: readonly LegacyFamily[] = [
+  "drafts",
+  "stash",
+  "sends",
+];
 
 /** A complete scan that found nothing to take in: no proof the source is empty (#4404). */
 function legacyBatchEmpty(request: LegacyImportRequest): boolean {
@@ -573,6 +579,17 @@ export class DesktopStateService {
   private pendingTurns = 0;
   private revisionCounter = 0;
   private clearRevision = 0;
+  /**
+   * A Clear main accepted whose ledger is not yet proven on disk. Until it
+   * is, `clearFence()` is `null`, no `cleared` change is sent, and the
+   * Clear's reply waits.
+   */
+  private clearProofOwed: {
+    readonly requestId: string;
+    readonly revision: number;
+  } | null = null;
+  private provenClearRevision = 0;
+  private readonly clearProofWaiters: Array<() => void> = [];
   private lane: Promise<void> = Promise.resolve();
   private loaded: Promise<void> | null = null;
   private loadDone = false;
@@ -1491,76 +1508,111 @@ export class DesktopStateService {
    * defaults for every record ("cleared"), and owe the deletion of every file
    * the folder lists now, set-aside and blocked ones included.
    *
-   * The ledger rename accepts the clear. Directory sync and checked unlinks
-   * stay owed and retry independently of the accepted reply.
+   * The ledger rename accepts the clear in main: writes from before it are
+   * refused from then on. The reply, and the `cleared` change every store
+   * and window acts on, wait until the ledger is proven on disk. Checked
+   * unlinks stay owed and retry independently of the reply.
    */
-  clear(request: DesktopStateClearRequest): Promise<DesktopStateClearDone> {
-    return this.turn(async () => {
-      this.requireLoaded();
-      const files = await this.listClearedFiles();
-      const recovered = this.ledger.blocked ? await this.readLedger() : null;
-      if (this.ledger.blocked && recovered === null) {
-        throw new Error("desktop state cannot save retired keys; not cleared");
-      }
-      const keys = this.options.routes.map((route) =>
-        route.scope === "device" ? route.key : everyAccountRetireKey(route),
-      );
-      for (const unit of this.records.values()) {
-        keys.push(unit.retireKey, ...emailSourceKeys(unit));
-      }
-      for (const deletion of this.scopedDeletes) {
-        for (const unit of deletion.units) keys.push(unit.retireKey);
-      }
-      const previous = recovered?.cutoffs ?? this.ledger.cutoffs;
-      const generation = previous.clearGeneration + 1;
-      const accountRetirements = new Map(previous.accountRetirements);
-      const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
-      for (const { account } of this.scopedDeletes) {
-        if (account === null) continue;
-        // As at `commitScopedDeletes`: a receipt the ledger holds is retired.
-        if (
-          account.receipt !== undefined &&
-          previous.accountRetirements.get(account.hash) === account.receipt
-        )
-          continue;
-        accountChoiceCutoffs.set(account.hash, generation);
-        if (account.receipt !== undefined)
-          accountRetirements.set(account.hash, account.receipt);
-      }
-      let revision = 0;
-      const outcome = await this.commitCutoff(
-        [...keys, ...(recovered?.keys ?? [])],
+  async clear(
+    request: DesktopStateClearRequest,
+  ): Promise<DesktopStateClearDone> {
+    const done = await this.turn(() => this.clearInTurn(request));
+    // The reply is the Clear's proof: nothing acts on a Clear before it.
+    await this.clearProven(done.revision);
+    return done;
+  }
+
+  private async clearInTurn(
+    request: DesktopStateClearRequest,
+  ): Promise<DesktopStateClearDone> {
+    this.requireLoaded();
+    const files = await this.listClearedFiles();
+    const recovered = this.ledger.blocked ? await this.readLedger() : null;
+    if (this.ledger.blocked && recovered === null) {
+      throw new Error("desktop state cannot save retired keys; not cleared");
+    }
+    const keys = this.options.routes.map((route) =>
+      route.scope === "device" ? route.key : everyAccountRetireKey(route),
+    );
+    for (const unit of this.records.values()) {
+      keys.push(unit.retireKey, ...emailSourceKeys(unit));
+    }
+    for (const deletion of this.scopedDeletes) {
+      for (const unit of deletion.units) keys.push(unit.retireKey);
+    }
+    const previous = recovered?.cutoffs ?? this.ledger.cutoffs;
+    const generation = previous.clearGeneration + 1;
+    const accountRetirements = new Map(previous.accountRetirements);
+    const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
+    for (const { account } of this.scopedDeletes) {
+      if (account === null) continue;
+      // As at `commitScopedDeletes`: a receipt the ledger holds is retired.
+      if (
+        account.receipt !== undefined &&
+        previous.accountRetirements.get(account.hash) === account.receipt
+      )
+        continue;
+      accountChoiceCutoffs.set(account.hash, generation);
+      if (account.receipt !== undefined)
+        accountRetirements.set(account.hash, account.receipt);
+    }
+    let revision = 0;
+    const outcome = await this.commitCutoff(
+      [...keys, ...(recovered?.keys ?? [])],
+      {
+        clearGeneration: generation,
+        clearCutoff: generation,
+        recordCutoffs: new Map(),
+        accountChoiceCutoffs,
+        accountRetirements,
+        clearFiles: files,
+        draftImagesFrom: previous.draftImagesFrom,
+        legacyMarks: this.retiredUndecided(previous.legacyMarks, generation),
+      },
+      () => {
+        revision = this.nextRevision();
+        this.legacyPending.clear();
+        cancelRetry(this.legacyWork);
+        this.acceptClear(request.requestId, revision, files);
+      },
+    );
+    if (outcome.kind === "failed") {
+      throw new Error(
+        "desktop state could not save the retired keys; not cleared",
         {
-          clearGeneration: generation,
-          clearCutoff: generation,
-          recordCutoffs: new Map(),
-          accountChoiceCutoffs,
-          accountRetirements,
-          clearFiles: files,
-          draftImagesFrom: previous.draftImagesFrom,
-          legacyMarks: this.retiredUndecided(previous.legacyMarks, generation),
-        },
-        () => {
-          revision = this.nextRevision();
-          this.legacyPending.clear();
-          cancelRetry(this.legacyWork);
-          this.acceptClear(request.requestId, revision, files);
+          cause: outcome.error,
         },
       );
-      if (outcome.kind === "failed") {
-        throw new Error(
-          "desktop state could not save the retired keys; not cleared",
-          {
-            cause: outcome.error,
-          },
-        );
-      }
-      await this.finishClear();
-      // A clear that read a blocked ledger has made it known.
-      await this.judgeDeferredReceipts();
-      if (this.scopedDeletes.length > 0) await this.flushLedger();
-      return { requestId: request.requestId, revision };
+    }
+    await this.finishClear();
+    // A clear that read a blocked ledger has made it known.
+    await this.judgeDeferredReceipts();
+    if (this.scopedDeletes.length > 0) await this.flushLedger();
+    return { requestId: request.requestId, revision };
+  }
+
+  /** Resolves once the ledger holding the Clear at `revision` is proven on disk. */
+  private clearProven(revision: number): Promise<void> {
+    if (this.clearProofOwed === null || this.provenClearRevision >= revision) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      this.clearProofWaiters.push(resolve);
     });
+  }
+
+  /** The ledger is proven on disk: an accepted Clear is proven with it. */
+  private proveClear(): void {
+    const proven = this.clearProofOwed;
+    if (proven === null) return;
+    this.clearProofOwed = null;
+    this.provenClearRevision = proven.revision;
+    this.emit({
+      kind: "cleared",
+      requestId: proven.requestId,
+      revision: proven.revision,
+    });
+    for (const resolve of this.clearProofWaiters.splice(0)) resolve();
   }
 
   private acceptClear(
@@ -1582,7 +1634,8 @@ export class DesktopStateService {
       unit.checkUnlink = false;
     }
     this.clearWork.files = files;
-    this.emit({ kind: "cleared", requestId, revision });
+    // Sent once the ledger is proven on disk (`proveClear`), not before.
+    this.clearProofOwed = { requestId, revision };
     for (const deletion of this.scopedDeletes.splice(0))
       this.releaseAccountFence(deletion);
   }
@@ -2156,7 +2209,9 @@ export class DesktopStateService {
   /**
    * The ledger's clear state for a store kept outside the routes: the live
    * clear revision, the generation a file is written under and the cutoff
-   * below which a file is cleared. `null` until the ledger is read.
+   * below which a file is cleared. `null` until the ledger is read, while it
+   * is blocked, and while an accepted Clear is not yet proven on disk: no
+   * store acts on a Clear before its proof.
    */
   clearFence(): {
     readonly revision: number;
@@ -2164,7 +2219,8 @@ export class DesktopStateService {
     readonly cutoff: number;
     readonly imagesFrom: number;
   } | null {
-    if (!this.loadDone || this.ledger.blocked) return null;
+    if (!this.loadDone || this.ledger.blocked || this.clearProofOwed !== null)
+      return null;
     return {
       revision: this.clearRevision,
       generation: this.ledger.cutoffs.clearGeneration,
@@ -2214,7 +2270,15 @@ export class DesktopStateService {
   }
 
   /**
-   * The one way legacy data is taken in, for every family, in this lane:
+   * The one way legacy data is taken in, for every family, in this lane.
+   *
+   * Invariant: no answer gives a window authority before main's ledger is
+   * proven on disk. `done` (delete the source) needs a proven mark;
+   * `kept` with a revision (copy images under it) needs a readable ledger
+   * and no Clear awaiting its proof; otherwise the answer is `unsettled`.
+   * Nothing a status request does takes a mark back or applies a stage:
+   * that is recovery's work, at load and on its retries.
+   *
    *
    * 1. A family the ledger holds a proven mark for is decided: `done`, its
    *    source is deleted unread. A status request, a source that could not
@@ -2237,19 +2301,15 @@ export class DesktopStateService {
   ): Promise<LegacyImportAnswer> {
     await this.load();
     return this.turn(async () => {
+      const fence = this.clearFence();
+      if (fence === null) return { kind: "unsettled" };
       const kept: LegacyImportAnswer = {
         kind: "kept",
-        revision: this.clearRevision,
+        revision: fence.revision,
       };
-      if (this.ledger.blocked) return kept;
       const { family, scan } = request;
       if (this.ledger.cutoffs.legacyMarks.has(family)) {
-        if (this.legacyPending.has(family)) await this.finishPendingLegacy();
-        // A mark, or a clear's retirement, whose sync is unproven can still
-        // be lost with the folder: the source stays until it is proven.
-        return this.legacyPending.has(family) || this.ledger.syncOwed !== null
-          ? kept
-          : { kind: "done" };
+        return this.legacyDone(family) ? { kind: "done" } : kept;
       }
       if (scan.kind === "unavailable") this.legacyScanUnavailable = true;
       if (scan.kind !== "complete" || legacyBatchEmpty(request)) return kept;
@@ -2304,7 +2364,7 @@ export class DesktopStateService {
           stage: { kind: "read", batch },
           generation,
         });
-        if (family === "drafts") this.oweDraftApply(batch, generation);
+        if (family === "drafts") this.oweDraftApply(batch);
       },
     );
     if (outcome.kind === "failed") {
@@ -2313,7 +2373,16 @@ export class DesktopStateService {
     }
     // An unproven mark is finished once the ledger's sync is proven.
     await this.finishPendingLegacy();
-    return !this.legacyPending.has(family) && this.ledger.syncOwed === null;
+    return this.legacyDone(family);
+  }
+
+  /** The family's mark is on disk, proven, and nothing of it is owed. */
+  private legacyDone(family: LegacyFamily): boolean {
+    return (
+      this.ledger.cutoffs.legacyMarks.has(family) &&
+      !this.legacyPending.has(family) &&
+      this.ledger.syncOwed === null
+    );
   }
 
   /** Apply each pending family and unlink its stage, retrying what is owed. */
@@ -2401,7 +2470,7 @@ export class DesktopStateService {
     };
     this.legacyPending.set(family, next);
     if (family === "drafts" && next.stage.kind === "read") {
-      this.oweDraftApply(next.stage.batch, pending.generation);
+      this.oweDraftApply(next.stage.batch);
     }
     return next;
   }
@@ -2440,10 +2509,10 @@ export class DesktopStateService {
   /**
    * Hold the edits of every draft record the drafts batch names until it
    * reaches it with its receipt. One whose file holds the receipt already,
-   * or that a delete removed after the import's mark, owes nothing. With the
-   * batch unread, every draft record waits.
+   * or that a delete removed whole, owes nothing. With the batch unread,
+   * every draft record waits.
    */
-  private oweDraftApply(batch: JsonValue | null, generation: number): void {
+  private oweDraftApply(batch: JsonValue | null): void {
     const keys =
       batch === null
         ? null
@@ -2456,20 +2525,19 @@ export class DesktopStateService {
       if (!DRAFT_RECORD_KEY_SET.has(unit.route.key)) continue;
       unit.legacyApplyOwed =
         (keys === null || keys.has(unit.route.key)) &&
-        !this.legacyDraftReceipt(unit, generation);
+        !this.legacyDraftReceipt(unit);
     }
   }
 
   /**
-   * The draft record took the import of `generation` already: its file
-   * carries the mark, or a delete after it removed the record. A record
-   * whose file could not be read is not known to.
+   * The draft record takes no import: its file carries the mark, or a
+   * delete removed the whole record. A record whose file could not be read
+   * is not known to.
    */
-  private legacyDraftReceipt(unit: RecordUnit, generation: number): boolean {
-    // A delete at or after the publication's generation removed the whole
-    // record: one before its mark came after the scan it holds.
-    const cutoff = this.ledger.cutoffs.recordCutoffs.get(unit.retireKey);
-    if (cutoff !== undefined && cutoff >= generation) return true;
+  private legacyDraftReceipt(unit: RecordUnit): boolean {
+    // A whole-record delete since the last Clear, before or after the
+    // publication: nothing an earlier build left comes back into it.
+    if (this.ledger.cutoffs.recordCutoffs.has(unit.retireKey)) return true;
     return (
       unit.marked &&
       !unit.blocked &&
@@ -2535,8 +2603,8 @@ export class DesktopStateService {
 
   /**
    * What image collection may do: `held` while a legacy source this launch
-   * could not be read whole may name any image; `pinLegacy` while the drafts
-   * or the stash, the only families that name legacy images, are undecided.
+   * could not be read whole may name any image; `pinLegacy` while a family
+   * that names legacy images is undecided or still owes its apply.
    */
   legacyImageCollection(): {
     readonly held: boolean;
@@ -2545,11 +2613,9 @@ export class DesktopStateService {
     const marks = this.ledger.cutoffs.legacyMarks;
     return {
       held: this.legacyScanUnavailable,
-      pinLegacy:
-        !marks.has("drafts") ||
-        !marks.has("stash") ||
-        this.legacyPending.has("drafts") ||
-        this.legacyPending.has("stash"),
+      pinLegacy: LEGACY_IMAGE_NAMERS.some(
+        (family) => !marks.has(family) || this.legacyPending.has(family),
+      ),
     };
   }
 
@@ -2592,10 +2658,7 @@ export class DesktopStateService {
           : decodedStage(family, read, mark.generation);
       this.legacyPending.set(family, { stage, generation: mark.generation });
       if (family === "drafts") {
-        this.oweDraftApply(
-          stage.kind === "read" ? stage.batch : null,
-          mark.generation,
-        );
+        this.oweDraftApply(stage.kind === "read" ? stage.batch : null);
       }
     }
   }
@@ -3519,6 +3582,7 @@ export class DesktopStateService {
 
   private noteLedgerSynced(keys: readonly string[]): void {
     cancelRetry(this.ledger);
+    this.proveClear();
     const newlyRetired = keys.filter(
       (key) => !this.ledger.retiredOnDisk.has(key),
     );

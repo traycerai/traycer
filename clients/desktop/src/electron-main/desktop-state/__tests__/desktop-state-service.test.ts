@@ -1891,13 +1891,21 @@ describe("DesktopStateService", () => {
           /could not save the retired keys/,
         );
       } else {
-        await expect(clearing).resolves.toMatchObject({
-          requestId: "faulted-clear",
-        });
+        // Accepted in main, not proven on disk: no reply yet.
+        let replied = false;
+        void clearing.then(
+          () => {
+            replied = true;
+          },
+          () => {
+            replied = true;
+          },
+        );
+        await service.flush();
+        expect(replied).toBe(false);
       }
-      expect(changes.some((change) => change.kind === "cleared")).toBe(
-        phase === "sync",
-      );
+      // Nothing acts on a Clear before its proof.
+      expect(changes.some((change) => change.kind === "cleared")).toBe(false);
 
       if (phase === "sync") {
         const bootFault = new FsControl();

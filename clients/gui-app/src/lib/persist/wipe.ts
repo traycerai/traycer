@@ -240,7 +240,9 @@ export async function clearAllPersistedStores(args: {
       // 2. Preference files. The main process can refuse the clear before
       //    accepting it (its ledger unreadable, its folder unlistable), so it
       //    runs before every destructive step below: a refused clear deletes
-      //    nothing. A clear it accepted has already reset every window's
+      //    nothing. Main replies only once its ledger holding the clear is
+      //    proven on disk, so nothing below deletes before that. A clear it
+      //    replied to has already reset every window's
       //    choices; if a later step then fails, Settings reports it and a
       //    second Clear finishes the rest. Main retries file cleanup
       //    independently of the renderer sweep.

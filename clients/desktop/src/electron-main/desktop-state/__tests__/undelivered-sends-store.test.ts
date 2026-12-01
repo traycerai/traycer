@@ -743,8 +743,7 @@ describe("UndeliveredSendsStore", () => {
       const second = await launch();
       const legacy = send("s1", {});
       expect(await importSends(second, { [sendKey("s1")]: legacy })).toEqual({
-        kind: "kept",
-        revision: 0,
+        kind: "unsettled",
       });
       expect(listed(second, SENDS)).toEqual({});
 

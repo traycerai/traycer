@@ -9,7 +9,10 @@ import type {
 } from "@traycer-clients/shared/legacy-import";
 import { parseJsonValue } from "../../../ipc-contracts/window-state-parsers";
 import { DesktopStateStore } from "../../windows/desktop-state-store";
-import { PerWindowState } from "../../windows/per-window-state";
+import {
+  PerWindowState,
+  type PerWindowStateChange,
+} from "../../windows/per-window-state";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
 import { stashLegacyApplier } from "../legacy-appliers";
 import {
@@ -72,6 +75,7 @@ async function launch(): Promise<DesktopStateService> {
 interface WindowsLaunch {
   readonly service: DesktopStateService;
   readonly windows: DesktopStateStore;
+  readonly perWindow: PerWindowState;
 }
 
 /** As desktop startup builds it: the service, then the windows' file and the stash's applier. */
@@ -89,12 +93,10 @@ async function launchWithWindows(): Promise<WindowsLaunch> {
     logger: new RecordingLogger(),
   });
   await windows.load();
-  service.registerLegacyFamily(
-    "stash",
-    stashLegacyApplier(new PerWindowState(windows)),
-  );
+  const perWindow = new PerWindowState(windows);
+  service.registerLegacyFamily("stash", stashLegacyApplier(perWindow));
   await service.recoverLegacy();
-  return { service, windows };
+  return { service, windows, perWindow };
 }
 
 type StashRow = LegacyBatch<"stash">["rows"][number];
@@ -267,13 +269,15 @@ describe("the legacy import's publication", () => {
     expect(await readdir(directory)).toContain(STAGE);
 
     faults.sync = true;
-    await service.clear({ requestId: "clear" });
+    const clearing = service.clear({ requestId: "clear" });
+    await service.flush();
     // The Clear's rename landed, unproven: the stage stays.
     expect(await readdir(directory)).toContain(STAGE);
 
     faults.sync = false;
     faults.write = null;
     await passTime(service);
+    await clearing;
     expect(await readdir(directory)).not.toContain(STAGE);
     expect((await marks()).drafts).toMatchObject({ state: "retired" });
     expect(composerDrafts(service)).toBeNull();
@@ -290,7 +294,8 @@ describe("the legacy import's publication", () => {
     faults.write = /^composer-drafts/u;
     await service.importLegacy(drafts("1.5.x"));
     faults.sync = true;
-    await service.clear({ requestId: "clear" });
+    void service.clear({ requestId: "clear" });
+    await service.flush();
     // Main stops here.
     faults.sync = false;
     faults.write = null;
@@ -317,15 +322,25 @@ describe("the legacy import's publication", () => {
 });
 
 describe("the legacy import's destinations and cutoffs", () => {
-  it("keeps the source of a family a Clear retired until the Clear's sync is proven, so a power loss before it loses nothing", async () => {
+  it("gives no window authority over a Clear until its sync is proven, so a power loss before it loses nothing", async () => {
     const service = await launch();
     // A first launch: no ledger yet.
     expect(await readdir(directory)).not.toContain("import.json");
     // The Clear's ledger rename lands; its folder sync fails.
     faults.syncAfter = /^import\./u;
-    await service.clear({ requestId: "clear" });
-    expect(await service.importLegacy(status("drafts"))).toMatchObject({
-      kind: "kept",
+    const clearing = service.clear({ requestId: "clear" });
+    let replied = false;
+    void clearing.then(() => {
+      replied = true;
+    });
+    await service.flush();
+    // The reply is what lets Settings sweep Chromium: it waits.
+    expect(replied).toBe(false);
+    expect(await service.importLegacy(status("drafts"))).toEqual({
+      kind: "unsettled",
+    });
+    expect(await service.importLegacy(drafts("1.5.x"))).toEqual({
+      kind: "unsettled",
     });
 
     // Power is lost: the folder is as it was before the Clear, with no ledger.
@@ -412,5 +427,68 @@ describe("the legacy import's destinations and cutoffs", () => {
     });
     expect(await next.importLegacy(drafts("1.5.x"))).toEqual({ kind: "done" });
     expect(composerDrafts(next)).toEqual({ drafts: { "epic:chat": "1.5.x" } });
+  });
+
+  it("answers no status from a stage recovery has not finished, and never takes a mark back inside one", async () => {
+    const service = await launch();
+    faults.write = /^composer-drafts/u;
+    await service.importLegacy(drafts("1.5.x"));
+    faults.write = null;
+    const mark = (await marks()).drafts as { generation: number };
+    await writeLegacyStage(directory, "drafts", mark.generation, {
+      records: "not records",
+    });
+    // The next launch cannot write the ledger that takes the mark back.
+    faults.write = /^import\./u;
+    const next = await launch();
+    faults.write = null;
+
+    expect(await next.importLegacy(status("drafts"))).toMatchObject({
+      kind: "kept",
+    });
+    await passTime(next);
+    expect(await next.importLegacy(drafts("1.5.x"))).toEqual({ kind: "done" });
+    expect(composerDrafts(next)).toEqual({ drafts: { "epic:chat": "1.5.x" } });
+  });
+
+  it("keeps a record removed whole before the publication out of it, whatever scoped delete came after", async () => {
+    const service = await launch();
+    const scanned = drafts("1.5.x");
+    await service.removeItem({
+      requestId: "remove-composer",
+      id: { key: COMPOSER_KEY, accountId: null },
+      clearRevision: service.acceptedClearRevision(),
+    });
+    await service.removeItem({
+      requestId: "remove-interviews",
+      id: { key: "traycer-gui-app:interview-drafts-by-task", accountId: null },
+      clearRevision: service.acceptedClearRevision(),
+    });
+    expect(await service.importLegacy(scanned)).toEqual({ kind: "done" });
+    expect(composerDrafts(service)).toBeNull();
+  });
+
+  it("tells the window of stash rows another write saved after the apply's own write failed", async () => {
+    const { service, perWindow } = await launchWithWindows();
+    const changes: PerWindowStateChange[] = [];
+    perWindow.on("change", (change) => changes.push(change));
+    await chmod(windowsDirectory, 0o500);
+    await service.importLegacy(stash([landingRow("stash-a", { type: "doc" })]));
+    await chmod(windowsDirectory, 0o700);
+    // Another window's write saves the file, the stash's rows and receipt with it.
+    await perWindow.update("w2", { activeRoute: "/settings/general" });
+
+    await passTime(service);
+    expect(
+      changes
+        .filter(({ origin }) => origin === "landing-restore")
+        .map(({ windowId, snapshot }) => [
+          windowId,
+          snapshot.landingDraftsRestored,
+        ]),
+    ).toEqual([["w1", ["stash-a"]]]);
+    expect(await service.importLegacy(status("stash"))).toEqual({
+      kind: "done",
+    });
   });
 });

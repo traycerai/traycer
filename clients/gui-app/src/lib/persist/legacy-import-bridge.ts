@@ -23,6 +23,8 @@ export function desktopLegacyImport(): LegacyImportBridge | null {
         request,
       ]);
       if (isRecord(answer) && answer.kind === "done") return { kind: "done" };
+      if (isRecord(answer) && answer.kind === "unsettled")
+        return { kind: "unsettled" };
       if (
         isRecord(answer) &&
         answer.kind === "kept" &&

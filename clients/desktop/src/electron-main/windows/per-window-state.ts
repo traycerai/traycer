@@ -338,7 +338,12 @@ export class PerWindowState {
     if (store !== null && !store.loadedAuthoritatively()) {
       throw new Error("the window file has not been read");
     }
-    if (store?.getDurableLegacyStash() === generation) return;
+    if (store?.getDurableLegacyStash() === generation) {
+      // Another write saved it after this apply's own write failed, before
+      // the window heard the rows: they are announced now.
+      this.announceRestored(windowId, rows);
+      return;
+    }
     const current = this.get(windowId);
     const present = new Set(current.landingDrafts.map(({ id }) => id));
     const added = rows.filter(
@@ -356,8 +361,18 @@ export class PerWindowState {
     }
     // Rows an attempt whose write failed put are announced by the one that
     // saves them.
+    this.announceRestored(windowId, rows);
+  }
+
+  /** Tell `windowId` of the stash rows its saved landing drafts hold. */
+  private announceRestored(
+    windowId: string,
+    rows: readonly PerWindowLandingDraft[],
+  ): void {
     const ids = new Set(rows.map(({ id }) => id));
-    const restored = next.landingDrafts.filter(({ id }) => ids.has(id));
+    const restored = this.get(windowId).landingDrafts.filter(({ id }) =>
+      ids.has(id),
+    );
     if (restored.length === 0) return;
     this.events.emit("change", {
       windowId,

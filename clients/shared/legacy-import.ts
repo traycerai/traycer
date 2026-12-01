@@ -110,8 +110,10 @@ export const legacyBatchSchemas = {
  * `done`: the family is decided (taken in, or retired by a clear), and its
  * source is deleted unread. `kept`: nothing is decided, and the source stays
  * for a later launch; `revision` is the clear revision an image put of this
- * pass is made under.
+ * pass is made under. `unsettled`: main's ledger is not proven on disk or
+ * cannot be read; the source stays and nothing of it is copied.
  */
 export type LegacyImportAnswer =
   | { readonly kind: "done" }
-  | { readonly kind: "kept"; readonly revision: number };
+  | { readonly kind: "kept"; readonly revision: number }
+  | { readonly kind: "unsettled" };

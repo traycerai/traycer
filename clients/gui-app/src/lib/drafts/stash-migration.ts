@@ -495,6 +495,8 @@ async function migrateLocalStashToMain(
     await deleteStashDb();
     return;
   }
+  // Nothing is copied or deleted until main's ledger is proven.
+  if (status.kind === "unsettled") return;
   const windowId = desktopWindowId();
   if (windowId === null) return;
   let db: IDBDatabase | null;

@@ -87,10 +87,12 @@ async function importFamily<B>(
 ): Promise<void> {
   try {
     // After the mark, nothing reads a source except to delete it.
-    if ((await ask({ kind: "status" })).kind === "done") {
+    const status = await ask({ kind: "status" });
+    if (status.kind === "done") {
       removeKeys(local, isSource);
       return;
     }
+    if (status.kind === "unsettled") return;
     let batch: B;
     try {
       batch = read(local);

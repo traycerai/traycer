@@ -20,8 +20,15 @@ import {
   RecordingLogger,
   writeLegacyStage,
 } from "../../desktop-state/__tests__/desktop-state-test-support";
-import type { LegacyImportAnswer } from "@traycer-clients/shared/legacy-import";
-import { imagesLegacyApplier } from "../../desktop-state/legacy-appliers";
+import type {
+  LegacyImportAnswer,
+  LegacyImportRequest,
+} from "@traycer-clients/shared/legacy-import";
+import {
+  imagesLegacyApplier,
+  stashLegacyApplier,
+} from "../../desktop-state/legacy-appliers";
+import { PerWindowState } from "../../windows/per-window-state";
 import { DraftImageStore } from "../draft-image-store";
 
 /** The store's own file operations, which a test can hold or fail. */
@@ -477,8 +484,7 @@ describe("draft images across a Clear", () => {
     const second = await launch();
     expect(second.service.clearFence()).toBeNull();
     expect(await importImages(second.service, [legacy.hash])).toEqual({
-      kind: "kept",
-      revision: 0,
+      kind: "unsettled",
     });
 
     control.readFileError = () => null;
@@ -584,5 +590,61 @@ describe("legacy images between their put and their import", () => {
         scan: { kind: "status" },
       }),
     ).toEqual({ kind: "done" });
+  });
+
+  it("keeps a legacy image while the sends naming it are still staged, after the drafts and the stash are done", async () => {
+    const legacy = image("a 1.5.x handoff's only copy");
+    const { service, images } = await launch();
+    service.registerLegacyFamily(
+      "stash",
+      stashLegacyApplier(new PerWindowState(null)),
+    );
+    // The sends file cannot take the batch: it stays staged.
+    service.registerLegacyFamily("sends", {
+      admit: () => Promise.resolve(true),
+      apply: () => Promise.reject(new Error("the sends file is not writable")),
+    });
+    await images.put(legacy.hash, legacy.bytes, revisionOf(service));
+    expect(await importImages(service, [legacy.hash])).toEqual({
+      kind: "done",
+    });
+    const decided: LegacyImportRequest[] = [
+      {
+        family: "drafts",
+        scan: {
+          kind: "complete",
+          batch: {
+            records: [
+              {
+                key: "traycer-gui-app:composer-drafts-by-task",
+                record: { version: 1, state: { drafts: { "e:c": "1.5.x" } } },
+                entries: [{ path: ["drafts", "e:c"], value: "1.5.x" }],
+              },
+            ],
+          },
+        },
+      },
+      {
+        family: "stash",
+        scan: { kind: "complete", batch: { windowId: "w1", rows: [{}] } },
+      },
+    ];
+    for (const request of decided) {
+      expect(await service.importLegacy(request)).toEqual({ kind: "done" });
+    }
+    expect(
+      await service.importLegacy({
+        family: "sends",
+        scan: {
+          kind: "complete",
+          batch: { entries: { "traycer-gui-app:pending-sandbox-sends": "{}" } },
+        },
+      }),
+    ).toMatchObject({ kind: "kept" });
+
+    expect(await images.collect(() => Promise.resolve(ROOTS_NOTHING))).toEqual({
+      kind: "collected",
+      hashes: [],
+    });
   });
 });
