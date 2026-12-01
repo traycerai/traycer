@@ -498,6 +498,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
     "a hand-back without a newer staging operation",
     "a sibling's replacement pick before a hand-back",
     "a new local pick while a rejected hand-back waits",
+    "a new local workspace merged over a pending hand-back",
     "clear with an un-reloaded sibling",
     "reopen after a committed cutoff before the renderer sweep",
     "a replacement account admission while receipt cleanup is held",
@@ -620,6 +621,11 @@ describe("main owns retirement: sign-out lifecycle", () => {
         );
         return window;
       };
+      const mergesOverHandBack =
+        scenario === "a new local workspace merged over a pending hand-back";
+      const holdsLocalHandBack =
+        mergesOverHandBack ||
+        scenario === "a new local pick while a rejected hand-back waits";
       try {
         const second = await open("lifetime-w2", writer);
         let firstAuth = live;
@@ -639,9 +645,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
             readAccountRetirements: () =>
               unavailable ? Promise.resolve(null) : read(),
           };
-        } else if (
-          scenario === "a new local pick while a rejected hand-back waits"
-        ) {
+        } else if (holdsLocalHandBack) {
           firstAuth = {
             ...live,
             readAccountRetirements: writer.readAccountRetirements,
@@ -873,6 +877,33 @@ describe("main owns retirement: sign-out lifecycle", () => {
           }
           return false;
         };
+        const stageDuringHandBack = async (
+          pick: WorktreeIntent,
+        ): Promise<number | null> => {
+          if (!holdsLocalHandBack) return null;
+          await entered.promise;
+          expect(
+            first.staging.readStagedWorktreeIntent(DISPATCH_SLOT),
+          ).toBeNull();
+          const staging =
+            first.staging.useWorktreeIntentStagingStore.getState();
+          if (mergesOverHandBack) {
+            const raw = localStorage.getItem(key);
+            expect(
+              persistedKeys(JSON.parse(raw ?? "null"), [
+                "state",
+                "consumeIdBySlot",
+              ]),
+            ).toEqual([first.staging.worktreeStagingKeyString(DISPATCH_SLOT)]);
+            staging.stageEntry(DISPATCH_SLOT, pick.entries[0]);
+          } else {
+            staging.setIntent(DISPATCH_SLOT, pick);
+          }
+          const revision =
+            first.staging.stagedWorktreeIntentRevision(DISPATCH_SLOT);
+          held.resolve();
+          return revision;
+        };
         const verifyDispatchHandBack = async (): Promise<boolean> => {
           switch (scenario) {
             case "a single-host clear of a consumed slot":
@@ -880,6 +911,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
             case "a hand-back without a newer staging operation":
             case "a sibling's replacement pick before a hand-back":
             case "a new local pick while a rejected hand-back waits":
+            case "a new local workspace merged over a pending hand-back":
               break;
             default:
               return false;
@@ -923,8 +955,6 @@ describe("main owns retirement: sign-out lifecycle", () => {
               ),
             );
             let beforeHandBack: WorktreeIntent | null = null;
-            const holdHandBack =
-              scenario === "a new local pick while a rejected hand-back waits";
             switch (scenario) {
               case "a single-host clear of a consumed slot":
               case "a new local pick while a rejected hand-back waits":
@@ -947,21 +977,9 @@ describe("main owns retirement: sign-out lifecycle", () => {
             expect(
               cleared.staging.readStagedWorktreeIntent(DISPATCH_SLOT),
             ).toEqual(beforeHandBack);
-            holdNext = holdHandBack;
+            holdNext = holdsLocalHandBack;
             chat.reject(sent.clientActionId);
-            let laterRevision: number | null = null;
-            if (holdHandBack) {
-              await entered.promise;
-              expect(
-                first.staging.readStagedWorktreeIntent(DISPATCH_SLOT),
-              ).toBeNull();
-              first.staging.useWorktreeIntentStagingStore
-                .getState()
-                .setIntent(DISPATCH_SLOT, laterPick);
-              laterRevision =
-                first.staging.stagedWorktreeIntentRevision(DISPATCH_SLOT);
-              held.resolve();
-            }
+            const laterRevision = await stageDuringHandBack(laterPick);
             const reopened = await open("cleared-hand-back-reopen", live);
             await vi.waitFor(() =>
               expect(
@@ -971,10 +989,10 @@ describe("main owns retirement: sign-out lifecycle", () => {
             let expected = beforeHandBack;
             if (scenario === "a hand-back without a newer staging operation")
               expected = pick;
-            if (holdHandBack) expected = laterPick;
-            expect(
-              reopened.staging.readStagedWorktreeIntent(DISPATCH_SLOT),
-            ).toEqual(expected);
+            if (holdsLocalHandBack) expected = laterPick;
+            expect
+              .soft(reopened.staging.readStagedWorktreeIntent(DISPATCH_SLOT))
+              .toEqual(expected);
             expect
               .soft(first.staging.readStagedWorktreeIntent(DISPATCH_SLOT))
               .toEqual(expected);
@@ -983,6 +1001,12 @@ describe("main owns retirement: sign-out lifecycle", () => {
                 first.staging.stagedWorktreeIntentRevision(DISPATCH_SLOT),
               ).toBe(laterRevision);
             expect(chat.send().worktreeIntent).toEqual(expected);
+            if (mergesOverHandBack) {
+              const afterSend = await open("after-newer-pick-dispatch", live);
+              expect(
+                afterSend.staging.readStagedWorktreeIntent(DISPATCH_SLOT),
+              ).toBeNull();
+            }
           } finally {
             chat.dispose();
           }

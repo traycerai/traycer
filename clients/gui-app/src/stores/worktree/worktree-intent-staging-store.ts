@@ -1338,9 +1338,11 @@ function guardedStagingSet(
 function queueStagingOperation(operation: StagingOperation): boolean {
   const name = useWorktreeIntentStagingStore.persist.getOptions().name;
   if (
+    !reloadingStaging &&
     name !== undefined &&
     (!("slot" in operation) || isPersistableStagingKey(operation.slot))
   ) {
+    cancelSupersededMountedRestores(name, operation);
     return persistStagingWrite(name, "edit", undefined, operation);
   }
   return false;
@@ -1357,6 +1359,52 @@ interface PendingStagingWrite {
 }
 
 const pendingStagingWrites = new Map<string, PendingStagingWrite[]>();
+
+function operationSupersedesRestore(
+  operation: StagingOperation,
+  restore: GuardedStagingSet,
+): boolean {
+  const { slot, intent } = restore;
+  if ("slot" in operation) return slot === operation.slot;
+  switch (operation.kind) {
+    case "clear-hosts":
+      return hostAgnosticStagingId(slot) === operation.identity;
+    case "move-hosts": {
+      const identity = hostAgnosticStagingId(slot);
+      return (
+        identity === operation.from ||
+        identity === hostAgnosticStagingId(operation.to)
+      );
+    }
+    case "purge": {
+      const host = serializedStagingKeyHostSegment(slot);
+      return (
+        (host === "" || host === stagingKeyHostSegment(operation.hostId)) &&
+        intent?.entries.some((entry) =>
+          worktreeFolderIntentReferencesRemoved(entry, operation.removed),
+        ) === true
+      );
+    }
+  }
+}
+
+/** The later local operation owns the slot even if its mounted update is a no-op. */
+function cancelSupersededMountedRestores(
+  name: string,
+  operation: StagingOperation,
+): void {
+  for (const job of pendingStagingWrites.get(`edit:${name}`) ?? []) {
+    for (const queued of job.operations) {
+      if (
+        queued.kind === "guarded-set" &&
+        queued.mounted !== undefined &&
+        operationSupersedesRestore(operation, queued)
+      ) {
+        queued.mounted.cancelled = true;
+      }
+    }
+  }
+}
 
 function pendingMountedRestore(slot: string): MountedRestore | undefined {
   const name = useWorktreeIntentStagingStore.persist.getOptions().name;
@@ -1947,7 +1995,6 @@ export const useWorktreeIntentStagingStore =
           const slot = worktreeStagingKeyString(key);
           if ((get().revisionByKey[slot] ?? 0) !== expectedRevision) return;
           const pending = pendingMountedRestore(slot);
-          if (pending !== undefined) pending.cancelled = true;
           queueStagingOperation(guardedStagingSet(get(), slot, null, null));
           set((state) => {
             if (pending !== undefined) return clearStagingSlots(state, [slot]);
