@@ -508,6 +508,44 @@ describe("NotificationFocusBridge", () => {
     expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
   });
 
+  it("sends a failure answered after a reconnect that kept the session again at once", async () => {
+    notificationFeedModeRef.value = "cloud";
+    setSignedInUser("user-a");
+    let answerFirst: (outcome: "applied" | "failed") => void = () => {
+      throw new Error("expected the first mark to be in flight");
+    };
+    markCloudEntryRead.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answerFirst = resolve;
+        }),
+    );
+    renderBridge();
+    recordSuccessfulCloudClick("same-epoch-row");
+    serveCloudLane("user-a", []);
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+    const epoch = useCloudNotificationsStore.getState().sessionEpoch;
+
+    act(() =>
+      useCloudNotificationsStore.getState().setConnectionState("reconnecting"),
+    );
+    act(() =>
+      useCloudNotificationsStore.getState().setConnectionState("connected"),
+    );
+    expect(useCloudNotificationsStore.getState().sessionEpoch).toBe(epoch);
+    expect(markCloudEntryRead).toHaveBeenCalledOnce();
+
+    answerFirst("failed");
+    await settleMarks();
+
+    expect(markCloudEntryRead).toHaveBeenCalledTimes(2);
+    expect(markCloudEntryRead).toHaveBeenLastCalledWith(
+      "same-epoch-row",
+      "user-a",
+    );
+    expect(useCloudNotificationsStore.getState().occurrenceReads).toEqual({});
+  });
+
   it("queues a painted replica row's mark instead of writing the row before the lane serves", async () => {
     notificationFeedModeRef.value = "cloud";
     setSignedInUser("user-a");

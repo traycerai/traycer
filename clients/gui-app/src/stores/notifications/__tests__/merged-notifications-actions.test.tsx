@@ -1898,6 +1898,52 @@ describe("useMergedNotificationsActions indicator invalidation", () => {
     await expect(outcome).resolves.toBe("failed");
   });
 
+  it("leaves a lane that served again untouched by a failure sent before it", async () => {
+    bindHostClient();
+    notificationFeedMode.value = "cloud";
+    let answerMark: (answer: unknown) => void = () => {
+      throw new Error("expected the mark to be in flight");
+    };
+    hostRequestMock.mockImplementation((method: string) =>
+      method === "host.notifications.cloudFeed.markRead"
+        ? new Promise((resolve) => {
+            answerMark = resolve;
+          })
+        : defaultHostRequest(method),
+    );
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [],
+      summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+      version: 10,
+    });
+    const epoch = useCloudNotificationsStore.getState().sessionEpoch;
+    const { result } = renderHook(() => useMergedNotificationsActions(), {
+      wrapper: createWrapper(),
+    });
+
+    let outcome: Promise<"applied" | "failed"> | null = null;
+    act(() => {
+      outcome = result.current.markCloudEntryRead("push-entry", "user-actions");
+    });
+    await waitFor(() => {
+      expect(hostRequestMock).toHaveBeenCalledWith(
+        "host.notifications.cloudFeed.markRead",
+        { entryId: "push-entry" },
+      );
+    });
+    act(() => {
+      useCloudNotificationsStore.getState().setConnectionState("reconnecting");
+      useCloudNotificationsStore.getState().setConnectionState("connected");
+    });
+    answerMark({ status: "unavailable", version: null });
+
+    await expect(outcome).resolves.toBe("failed");
+    expect(useCloudNotificationsStore.getState()).toMatchObject({
+      sessionEpoch: epoch,
+      connectionState: "connected",
+    });
+  });
+
   it("does not mark an absent cloud entry for a different account", async () => {
     bindHostClient();
     notificationFeedMode.value = "cloud";

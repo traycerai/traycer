@@ -251,6 +251,9 @@ interface HostNotificationMutationContext {
 interface CloudFeedMutationContext {
   readonly hostId: string | null;
   readonly sessionEpoch: number;
+  /** A lane that went down and served again since the write is not the one
+   * its answer describes. */
+  readonly servingGeneration: number;
   /**
    * The account the write was made as: feed versions are per account, so a
    * result that resolves after a switch is not the new account's.
@@ -1502,6 +1505,8 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     (): CloudFeedMutationContext => ({
       hostId: client?.getActiveHostId() ?? null,
       sessionEpoch: useCloudNotificationsStore.getState().sessionEpoch,
+      servingGeneration:
+        useCloudNotificationsStore.getState().servingGeneration,
       accountId: useAuthStore.getState().contextMetadata?.userId ?? null,
     }),
     [client],
@@ -1514,6 +1519,8 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       client?.getActiveHostId() === context.hostId &&
       useCloudNotificationsStore.getState().sessionEpoch ===
         context.sessionEpoch &&
+      useCloudNotificationsStore.getState().servingGeneration ===
+        context.servingGeneration &&
       (useAuthStore.getState().contextMetadata?.userId ?? null) ===
         context.accountId,
     [client],

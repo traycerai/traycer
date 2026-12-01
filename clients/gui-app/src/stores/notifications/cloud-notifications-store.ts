@@ -87,6 +87,13 @@ export interface CloudNotificationsState {
   /** Increments whenever ownership changes, so a late command from an old
    * host/session cannot change the replacement session's presentation. */
   readonly sessionEpoch: number;
+  /**
+   * Counts each time the lane starts serving (`selectCloudLaneServing` turns
+   * true) by any path, a reconnect that keeps `sessionEpoch` included. Never
+   * reused, so an answer to a write sent while the lane served one generation
+   * cannot be mistaken for the next.
+   */
+  readonly servingGeneration: number;
   /** The account that owns this session's rows, including a replica seed.
    * Auth may switch before the provider tears the old session down. */
   readonly accountId: string | null;
@@ -282,17 +289,22 @@ export function selectCloudEntityReadRetries(
  * still holds the rows it last received, and the host serves its own origin.
  */
 /**
- * Which generation the lane serves: the account and relay session, `null`
- * while it does not serve. Any change is the lane serving anew.
+ * Which generation the lane serves: the account, relay session and serving
+ * generation, `null` while it does not serve. Any change is the lane serving
+ * anew.
  */
 export function selectCloudServingKey(
   state: Pick<
     CloudNotificationsState,
-    "hasSnapshot" | "connectionState" | "accountId" | "sessionEpoch"
+    | "hasSnapshot"
+    | "connectionState"
+    | "accountId"
+    | "sessionEpoch"
+    | "servingGeneration"
   >,
 ): string | null {
   if (!selectCloudLaneServing(state) || state.accountId === null) return null;
-  return `${state.accountId}:${String(state.sessionEpoch)}`;
+  return `${state.accountId}:${String(state.sessionEpoch)}:${String(state.servingGeneration)}`;
 }
 
 export function selectCloudLaneServing(
@@ -377,6 +389,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     hasSnapshot: false,
     paintedFrom: "none",
     sessionEpoch: 0,
+    servingGeneration: 0,
     accountId: null,
     entityReadSucceeded: new Set<string>(),
     entityReadRetries: {},
@@ -632,6 +645,16 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     },
   }),
 );
+
+let servingGenerationSequence = 0;
+useCloudNotificationsStore.subscribe((state, previous) => {
+  if (selectCloudLaneServing(state) && !selectCloudLaneServing(previous)) {
+    servingGenerationSequence += 1;
+    useCloudNotificationsStore.setState({
+      servingGeneration: servingGenerationSequence,
+    });
+  }
+});
 
 /** Opens the distinct cloud-feed stream. It deliberately owns a fresh-session
  * retry loop: a terminal stream close is otherwise permanent in the shared
