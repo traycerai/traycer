@@ -138,6 +138,17 @@ export function negotiatedVersionMeetsRequirement(
   );
 }
 
+/** Preserve the codes the compatibility probe classifies when a mux request
+ * is rejected before dispatch or from a cached session verdict. Other
+ * terminal codes are still transport failures on those paths. */
+export function remoteTerminalRpcErrorCode(
+  code: string | undefined,
+): RpcErrorCode {
+  return code === "INCOMPATIBLE" || code === "DOWNGRADE_UNSUPPORTED"
+    ? code
+    : "RPC_ERROR";
+}
+
 export class HostRpcError extends Error {
   readonly code: RpcErrorCode;
   readonly requestId: string;

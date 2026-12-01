@@ -1182,9 +1182,14 @@ describe("RuntimeHostMessenger availability forwarding", () => {
         (reason: unknown) => reason,
       );
       expect(error).toBeInstanceOf(HostTransportFailureError);
-      expect((error as HostTransportFailureError).fatalDetails).toEqual(
-        incompatibleFatal(),
-      );
+      const verdict = {
+        code: "INCOMPATIBLE",
+        fatalDetails: incompatibleFatal(),
+      };
+      expect(error).toMatchObject(verdict);
+      await expect(
+        h.requestRemoteWithTimeoutAndSignal(new AbortController().signal),
+      ).rejects.toMatchObject(verdict);
       expect(mocks.createRemoteHostTransport).toHaveBeenCalledTimes(1);
 
       // Terminal described the SESSION, not the host: after the TTL the next
