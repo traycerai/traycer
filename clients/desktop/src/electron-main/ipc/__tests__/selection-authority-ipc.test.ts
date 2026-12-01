@@ -103,6 +103,21 @@ vi.mock(
   },
 );
 
+const preferredHostPath = vi.hoisted(() => ({
+  override: null as string | null,
+}));
+vi.mock("../../selection/preferred-host-store", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../selection/preferred-host-store")
+    >();
+  return {
+    ...actual,
+    resolvePreferredHostFilePath: () =>
+      preferredHostPath.override ?? actual.resolvePreferredHostFilePath(),
+  };
+});
+
 const featureSettings = vi.hoisted(() => ({ agentRoles: false }));
 vi.mock("@traycer/protocol/config/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@traycer/protocol/config/store")>()),
@@ -918,6 +933,134 @@ describe("local auth-session restore", () => {
       bridge.dispose();
       await rm(directory, { recursive: true, force: true });
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the active remote computer across a cached-session restart", async () => {
+    const { host, directory } = await runningLocalHost();
+    const remote = "preferred-remote";
+    const stored = buildStoredCredentials("user-a", "stored-token");
+    const tokenStore = new FakeAuthTokenStore(async () => stored);
+    preferredHostPath.override = join(directory, "desktop-preferred-host.json");
+    fetchRegisteredHostsMock.mockResolvedValue({
+      kind: "ok",
+      response: { hosts: [buildHostListItem(remote)] },
+    });
+    const first = buildBridge({
+      signedIn: { userId: "user-a", token: stored.token },
+      host,
+    });
+    const second = buildBridge({ authTokenStore: tokenStore, host });
+    const windowBefore = buildWindow();
+    const windowAfter = buildWindow();
+    first.registry.add("before", 101, windowBefore);
+    second.registry.add("after", 202, windowAfter);
+    const attachWindow = (contentsId: number) =>
+      attachOk(
+        attachHandler(),
+        contentsId,
+        invokeSyncWithSender(RunnerHostSync.selectionAttachSeq, contentsId),
+        [],
+      );
+    try {
+      first.bridge.install();
+      try {
+        await awaitFleetMembership(windowBefore, remote);
+        const attached = await attachWindow(101);
+        await expect(
+          activateHandler()(sender(101), attached.incarnationId, remote),
+        ).resolves.toEqual({ ok: true });
+      } finally {
+        first.bridge.dispose();
+      }
+
+      second.bridge.install();
+      await expect(
+        restoreLocalHandler()(sender(202), {
+          userId: "user-a",
+          token: stored.token,
+          provisionalAvatar: { userName: "Local User", avatarUrl: null },
+        }),
+      ).resolves.toBe("restored");
+      await awaitFleetMembership(windowAfter, "local-host");
+      expect((await attachWindow(202)).snapshot.effectiveHostId).toBe(
+        "local-host",
+      );
+
+      setVerifiedSession(
+        second.authSession,
+        signedInSnapshot("user-a", stored.token),
+      );
+      await expect(refreshFleetHandler()(sender(202))).resolves.toEqual({
+        kind: "published",
+      });
+      const resumed = await attachWindow(202);
+      expect(resumed.snapshot).toMatchObject({
+        preferredHostId: remote,
+        targetHostId: remote,
+      });
+
+      fetchRegisteredHostsMock.mockResolvedValue({
+        kind: "ok",
+        response: { hosts: [] },
+      });
+      await refreshFleetHandler()(sender(202));
+      const afterRemoval = await attachWindow(202);
+      expect(afterRemoval.snapshot).toMatchObject({
+        preferredHostId: null,
+        targetHostId: "local-host",
+      });
+    } finally {
+      second.bridge.dispose();
+      preferredHostPath.override = null;
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("clears the preferred computer when its removal leaves the verified fleet empty", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-preferred-host-"));
+    preferredHostPath.override = join(directory, "desktop-preferred-host.json");
+    const remote = "only-remote";
+    fetchRegisteredHostsMock.mockResolvedValue({
+      kind: "ok",
+      response: { hosts: [buildHostListItem(remote)] },
+    });
+    const { bridge, registry } = buildBridge({
+      signedIn: { userId: "user-a", token: "stored-token" },
+    });
+    const window = buildWindow();
+    registry.add("window-a", 101, window);
+    bridge.install();
+    const attachWindow = () =>
+      attachOk(
+        attachHandler(),
+        101,
+        invokeSyncWithSender(RunnerHostSync.selectionAttachSeq, 101),
+        [],
+      );
+    try {
+      await awaitFleetMembership(window, remote);
+      const first = await attachWindow();
+      await expect(
+        activateHandler()(sender(101), first.incarnationId, remote),
+      ).resolves.toEqual({ ok: true });
+      expect((await attachWindow()).snapshot.preferredHostId).toBe(remote);
+
+      fetchRegisteredHostsMock.mockResolvedValue({
+        kind: "ok",
+        response: { hosts: [] },
+      });
+      await expect(refreshFleetHandler()(sender(101))).resolves.toEqual({
+        kind: "published",
+      });
+      expect((await attachWindow()).snapshot).toMatchObject({
+        preferredHostId: null,
+        targetHostId: null,
+      });
+    } finally {
+      bridge.dispose();
+      preferredHostPath.override = null;
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
