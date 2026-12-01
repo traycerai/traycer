@@ -2063,11 +2063,18 @@ class DesktopPreferences implements PreferenceBackend {
         copy.held = null;
       }
       this.dropHeldEdits(copy);
+      // Every own write still unanswered was made under an earlier clear, so
+      // main refuses it: none stays on what this window shows.
+      copy.sentEdits.clear();
       if (revision > copy.revision) {
         copy.revision = revision;
         copy.value = null;
         copy.served = null;
         advanced.push(key);
+      } else {
+        // A record written after the clear reached this window first: it
+        // shows that record as main served it, before any store reads it.
+        copy.value = copy.served;
       }
     }
     return advanced;

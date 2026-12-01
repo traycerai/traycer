@@ -1916,11 +1916,23 @@ describe("Clear local app state", () => {
   });
 
   /**
+   * Where the typing window's write is when the late notice comes: still
+   * waiting on its timer, or sent and refused by main before or after it.
+   */
+  type StaleBoxTimer =
+    | "waiting"
+    | "refused-before-notice"
+    | "refused-after-notice";
+
+  /**
    * A window types into a bot box, its write still waiting, while main
    * accepts a clear whose notice to that window is late, and another
    * window's box written after the clear reaches it first.
    */
-  async function typedBeforeALateClear(readNewerBeforeNotice: boolean) {
+  async function typedBeforeALateClear(
+    readNewerBeforeNotice: boolean,
+    timer: StaleBoxTimer,
+  ) {
     const main = await launchMain();
     const late = await openDraftWindowLateAttach(
       main,
@@ -1971,12 +1983,31 @@ describe("Clear local app state", () => {
       const boxes = await readAccountBoxes(writer, ACCOUNT_A);
       expect(boxes[BOT]?.after?.text).toBe("after Clear");
     }
-    late.bridge.releaseCleared();
+    if (timer === "waiting") {
+      late.bridge.releaseCleared();
+      return { main, writer };
+    }
+    const setItem = vi.spyOn(late.bridge, "setItem");
+    late.bridge.holdReplies = timer === "refused-after-notice";
+    await vi.advanceTimersByTimeAsync(
+      writer.storage.BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS,
+    );
+    expect(setItem).toHaveBeenCalledTimes(1);
+    const refusal: unknown = setItem.mock.results[0]?.value;
+    if (timer === "refused-before-notice") {
+      await expect(refusal).resolves.toMatchObject({ outcome: "refused" });
+      late.bridge.releaseCleared();
+    } else {
+      late.bridge.releaseCleared();
+      late.bridge.holdReplies = false;
+      late.bridge.releaseReplies();
+      await expect(refusal).resolves.toMatchObject({ outcome: "refused" });
+    }
     return { main, writer };
   }
 
   it("refuses a queued bot draft from before the clear when the notice arrives after a newer record", async () => {
-    const { main, writer } = await typedBeforeALateClear(false);
+    const { main, writer } = await typedBeforeALateClear(false, "waiting");
     await vi.advanceTimersByTimeAsync(
       writer.storage.BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS,
     );
@@ -2047,8 +2078,22 @@ describe("Clear local app state", () => {
     expect(request?.[0].clearRevision).toBe(before);
   });
 
+  it.each(["refused-before-notice", "refused-after-notice"] as const)(
+    "reads back only the post-Clear bot drafts when main's refusal of a stale timer is %s",
+    async (timer) => {
+      const { writer } = await typedBeforeALateClear(false, timer);
+      const store = writer.bots.useBotDraftsStore;
+      await vi.waitFor(() => {
+        expect(store.getState().threadBoxes[BOT]?.after?.text).toBe(
+          "after Clear",
+        );
+        expect(store.getState().threadBoxes[BOT]?.[ANCHOR]).toBeUndefined();
+      });
+    },
+  );
+
   it("keeps showing the post-Clear bot box already hydrated before the Clear notice", async () => {
-    const { writer } = await typedBeforeALateClear(true);
+    const { writer } = await typedBeforeALateClear(true, "waiting");
     const store = writer.bots.useBotDraftsStore;
     await vi.waitFor(() => {
       expect(store.getState().threadBoxes[BOT]?.[ANCHOR]).toBeUndefined();
@@ -2059,7 +2104,7 @@ describe("Clear local app state", () => {
   });
 
   it("empties a window's bot boxes on a late clear notice, though a newer record reached it first", async () => {
-    const { writer } = await typedBeforeALateClear(false);
+    const { writer } = await typedBeforeALateClear(false, "waiting");
 
     expect(
       writer.bots.useBotDraftsStore.getState().threadBoxes[BOT]?.[ANCHOR],
