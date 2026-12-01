@@ -52,6 +52,7 @@ import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-re
 import { isHostTransportFailure } from "@/lib/host-error-toast";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { answerCount } from "@/components/settings/move/answered-this-opening";
 import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
@@ -302,11 +303,6 @@ function statusReadError(
   if (!isError) return null;
   const error = queryClient.getQueryCache().get(hash)?.state.error ?? null;
   return error instanceof HostRpcError ? error : null;
-}
-
-/** The answers a cache entry has taken; 0 for none. A refusal is not one: the entry keeps the data it held before it. */
-function answerCount(queryClient: QueryClient, hash: string): number {
-  return queryClient.getQueryCache().get(hash)?.state.dataUpdateCount ?? 0;
 }
 
 /** `data`, once the entry `hash` names has answered since this component first read it; null before. */
