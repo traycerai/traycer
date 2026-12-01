@@ -1731,6 +1731,40 @@ describe("releasing a guest the stream holds no birth for", () => {
     ).toEqual([]);
   });
 
+  it("holds demand while a released birth's guest is closing", async () => {
+    const recorder = createTabRecorder();
+    const closing = deferred<boolean>();
+    const { electronTabs } = setup(
+      { ...recorder.port, releaseTab: () => closing.promise },
+      () => "connection-1",
+    );
+    electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    electronTabs.handleFrame(acceptedFrame("registration-1"));
+    await vi.waitFor(() => expect(recorder.accepted).toHaveLength(1));
+
+    electronTabs.handleFrame({ ...release, registrationId: "registration-1" });
+    expect(electronTabs.hasDemand()).toBe(true);
+
+    closing.resolve(true);
+    await vi.waitFor(() => expect(electronTabs.hasDemand()).toBe(false));
+  });
+
+  it("holds demand while a stale guest with no birth is closing", async () => {
+    const recorder = createTabRecorder();
+    const closing = deferred<string | null>();
+    const { electronTabs } = setup(
+      { ...recorder.port, releaseOrphanTab: () => closing.promise },
+      () => "connection-1",
+    );
+
+    electronTabs.handleFrame(stale);
+    expect(electronTabs.hasDemand()).toBe(true);
+
+    closing.resolve("registration-3");
+    await vi.waitFor(() => expect(electronTabs.hasDemand()).toBe(false));
+  });
+
   it("retires a birth from before a reconnect, announcing it once, so a later create for the key is accepted", async () => {
     const recorder = createTabRecorder();
     const { sent, released, electronTabs } = setup(

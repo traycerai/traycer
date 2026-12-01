@@ -241,6 +241,19 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
   const birthByRequestId = new Map<string, ElectronTabBirth>();
   const requestIdByTabKey = new Map<string, string>();
   const releaseByIncarnation = new Map<string, Promise<void>>();
+  /**
+   * Releases still closing a guest. Each counts as demand, so the stream
+   * stays up for a create the host sends behind a release, however many
+   * tasks later it arrives.
+   */
+  let releasesInFlight = 0;
+  const holdingDemand = <T>(release: Promise<T>): Promise<T> => {
+    releasesInFlight += 1;
+    return release.finally(() => {
+      releasesInFlight -= 1;
+      options.onDemandChanged();
+    });
+  };
   let disposeStatusSubscription: (() => void) | null = null;
   let disposeTransferSubscription: (() => void) | null = null;
   let disposeCaptureSubscriptions: (() => void) | null = null;
@@ -417,23 +430,24 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     const existing = releaseByIncarnation.get(incarnationKey);
     if (existing !== undefined) return existing;
     retireCapture(birth);
-    const pending = options.tabs
-      .releaseTab(capability)
-      .then(() => {
-        options.onTabReleased(capability);
-        if (birthByRequestId.get(birth.create.requestId) === birth) {
-          birthByRequestId.delete(birth.create.requestId);
-        }
-        if (requestIdByTabKey.get(tabKey) === birth.create.requestId) {
-          requestIdByTabKey.delete(tabKey);
-        }
-        releaseByIncarnation.delete(incarnationKey);
-        options.onDemandChanged();
-      })
-      .catch((cause: unknown) => {
-        releaseByIncarnation.delete(incarnationKey);
-        throw cause;
-      });
+    const pending = holdingDemand(
+      options.tabs
+        .releaseTab(capability)
+        .then(() => {
+          options.onTabReleased(capability);
+          if (birthByRequestId.get(birth.create.requestId) === birth) {
+            birthByRequestId.delete(birth.create.requestId);
+          }
+          if (requestIdByTabKey.get(tabKey) === birth.create.requestId) {
+            requestIdByTabKey.delete(tabKey);
+          }
+          releaseByIncarnation.delete(incarnationKey);
+        })
+        .catch((cause: unknown) => {
+          releaseByIncarnation.delete(incarnationKey);
+          throw cause;
+        }),
+    );
     releaseByIncarnation.set(incarnationKey, pending);
     return pending;
   }
@@ -739,25 +753,27 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     tabId: string,
     registrationId: string | null,
   ): Promise<string | null> =>
-    options.tabs
-      .releaseOrphanTab(options.windowId, {
-        hostId: options.hostId,
-        sessionId,
-        tabId,
-        registrationId,
-        connectionId: options.connectionId(),
-      })
-      .then((released) => {
-        if (released !== null) {
-          options.onTabReleased({
-            hostId: options.hostId,
-            sessionId,
-            tabId,
-            registrationId: released,
-          });
-        }
-        return released;
-      });
+    holdingDemand(
+      options.tabs
+        .releaseOrphanTab(options.windowId, {
+          hostId: options.hostId,
+          sessionId,
+          tabId,
+          registrationId,
+          connectionId: options.connectionId(),
+        })
+        .then((released) => {
+          if (released !== null) {
+            options.onTabReleased({
+              hostId: options.hostId,
+              sessionId,
+              tabId,
+              registrationId: released,
+            });
+          }
+          return released;
+        }),
+    );
 
   /**
    * A restarted host's release by key. A birth this connection created is
@@ -962,7 +978,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
   };
 
   return {
-    hasDemand: () => birthByRequestId.size > 0,
+    hasDemand: () => birthByRequestId.size > 0 || releasesInFlight > 0,
     replayBindings: () => {
       for (const birth of birthByRequestId.values()) {
         const provisioned = acceptedProvisioning(birth);
