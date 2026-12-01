@@ -1301,6 +1301,7 @@ class BrowserSessionsStream {
       case "electronDialogOwner":
       case "answerElectronDialog":
       case "resetNativeInput":
+      case "releaseStaleElectronGuest":
         this.electronTabs?.handleFrame(frame);
         return;
       case "capturePrimaryProfile":
@@ -1426,6 +1427,13 @@ class BrowserSessionsStream {
         },
       });
     }
+    // Still inside the burst, so ahead of the identity attest, where the host
+    // registers this route and decides which stale guests to release on it.
+    // The stream client withholds it from a host below 2.3.
+    this.sendClientFrame({
+      kind: "nativeGuestReleaseRouteCapability",
+      hasBinaryPayload: false,
+    });
   }
 
   /**

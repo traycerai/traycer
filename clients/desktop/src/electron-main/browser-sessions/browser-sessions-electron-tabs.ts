@@ -20,6 +20,7 @@ import type {
   BrowserViewElectronTabCdpDispatch,
   BrowserViewEnsureTab,
   BrowserViewNativeTabTransfer,
+  BrowserViewOrphanTabRelease,
 } from "../browser-view/browser-view-port";
 import { describeLogError, log } from "../app/logger";
 import type { NativeCaptureSource } from "../browser-view/capture/native-capture-source";
@@ -47,6 +48,10 @@ type ReleaseElectronTabFrame = Extract<
   BrowserSessionsServerFrame,
   { readonly kind: "releaseElectronTab" }
 >;
+type ReleaseStaleElectronGuestFrame = Extract<
+  BrowserSessionsServerFrame,
+  { readonly kind: "releaseStaleElectronGuest" }
+>;
 type CdpRequestFrame = Extract<
   BrowserSessionsServerFrame,
   { readonly kind: "cdpRequest" }
@@ -72,6 +77,10 @@ export interface BrowserSessionsTabPort {
   ): Promise<BrowserViewNativeTabCapability>;
   acceptTab(input: BrowserViewNativeTabCapability): Promise<void>;
   releaseTab(input: BrowserViewNativeTabCapability): Promise<boolean>;
+  releaseOrphanTab(
+    windowId: string,
+    input: BrowserViewOrphanTabRelease,
+  ): Promise<string | null>;
   dispatchElectronTabCdp(
     input: BrowserViewElectronTabCdpDispatch,
   ): Promise<BrowserCdpResult>;
@@ -153,6 +162,8 @@ export interface ElectronTabsOptions {
 
 interface ElectronTabBirth {
   readonly create: CreateElectronTabFrame;
+  /** The connection generation the create arrived on. */
+  readonly connectionGeneration: number;
   readonly settled: Promise<void>;
   provisioned: BrowserViewNativeTabCapability | null;
   accepted: ElectronTabAcceptedFrame | null;
@@ -230,6 +241,19 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
   const birthByRequestId = new Map<string, ElectronTabBirth>();
   const requestIdByTabKey = new Map<string, string>();
   const releaseByIncarnation = new Map<string, Promise<void>>();
+  /**
+   * Releases still closing a guest. Each counts as demand, so the stream
+   * stays up for a create the host sends behind a release, however many
+   * tasks later it arrives.
+   */
+  let releasesInFlight = 0;
+  const holdingDemand = <T>(release: Promise<T>): Promise<T> => {
+    releasesInFlight += 1;
+    return release.finally(() => {
+      releasesInFlight -= 1;
+      options.onDemandChanged();
+    });
+  };
   let disposeStatusSubscription: (() => void) | null = null;
   let disposeTransferSubscription: (() => void) | null = null;
   let disposeCaptureSubscriptions: (() => void) | null = null;
@@ -406,23 +430,24 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     const existing = releaseByIncarnation.get(incarnationKey);
     if (existing !== undefined) return existing;
     retireCapture(birth);
-    const pending = options.tabs
-      .releaseTab(capability)
-      .then(() => {
-        options.onTabReleased(capability);
-        if (birthByRequestId.get(birth.create.requestId) === birth) {
-          birthByRequestId.delete(birth.create.requestId);
-        }
-        if (requestIdByTabKey.get(tabKey) === birth.create.requestId) {
-          requestIdByTabKey.delete(tabKey);
-        }
-        releaseByIncarnation.delete(incarnationKey);
-        options.onDemandChanged();
-      })
-      .catch((cause: unknown) => {
-        releaseByIncarnation.delete(incarnationKey);
-        throw cause;
-      });
+    const pending = holdingDemand(
+      options.tabs
+        .releaseTab(capability)
+        .then(() => {
+          options.onTabReleased(capability);
+          if (birthByRequestId.get(birth.create.requestId) === birth) {
+            birthByRequestId.delete(birth.create.requestId);
+          }
+          if (requestIdByTabKey.get(tabKey) === birth.create.requestId) {
+            requestIdByTabKey.delete(tabKey);
+          }
+          releaseByIncarnation.delete(incarnationKey);
+        })
+        .catch((cause: unknown) => {
+          releaseByIncarnation.delete(incarnationKey);
+          throw cause;
+        }),
+    );
     releaseByIncarnation.set(incarnationKey, pending);
     return pending;
   }
@@ -666,6 +691,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           );
           retireBirth(birth, true);
         }),
+      connectionGeneration: generation,
       provisioned: null,
       accepted: null,
       cancelled: false,
@@ -680,19 +706,116 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     return birth.settled;
   };
 
-  const release = async (frame: ReleaseElectronTabFrame): Promise<void> => {
+  /**
+   * The host's release of one registration. A birth already provisioned is
+   * retired and its close started before this returns, as is a guest with no
+   * birth: a create for the key right behind the release then waits for the
+   * close and births fresh, rather than restoring the guest being released.
+   */
+  const release = (frame: ReleaseElectronTabFrame): Promise<void> => {
     const tabKey = browserViewNativeTabKeyId({
       hostId: options.hostId,
       sessionId: frame.sessionId,
       tabId: frame.tabId,
     });
     const createRequestId = requestIdByTabKey.get(tabKey);
-    if (createRequestId === undefined) return;
-    const birth = birthByRequestId.get(createRequestId);
-    if (birth === undefined) return;
-    await birth.settled;
-    if (birth.provisioned?.registrationId !== frame.registrationId) return;
-    return releaseBirth(birth);
+    const birth =
+      createRequestId === undefined
+        ? undefined
+        : birthByRequestId.get(createRequestId);
+    if (birth === undefined) {
+      return releaseOrphan(
+        frame.sessionId,
+        frame.tabId,
+        frame.registrationId,
+      ).then(() => undefined);
+    }
+    const releaseProvisioned = (): Promise<void> => {
+      if (birth.provisioned?.registrationId !== frame.registrationId) {
+        return Promise.resolve();
+      }
+      retireBirth(birth, false);
+      return releaseBirth(birth);
+    };
+    return birth.provisioned === null
+      ? birth.settled.then(releaseProvisioned)
+      : releaseProvisioned();
+  };
+
+  /**
+   * Releases the guest at the key that this stream holds no birth for, in
+   * this window, and answers the registration it closed. Called synchronously
+   * on the frame, so the close is under way before any later frame - a create
+   * for the key waits for it.
+   */
+  const releaseOrphan = (
+    sessionId: string,
+    tabId: string,
+    registrationId: string | null,
+  ): Promise<string | null> =>
+    holdingDemand(
+      options.tabs
+        .releaseOrphanTab(options.windowId, {
+          hostId: options.hostId,
+          sessionId,
+          tabId,
+          registrationId,
+          connectionId: options.connectionId(),
+        })
+        .then((released) => {
+          if (released !== null) {
+            options.onTabReleased({
+              hostId: options.hostId,
+              sessionId,
+              tabId,
+              registrationId: released,
+            });
+          }
+          return released;
+        }),
+    );
+
+  /**
+   * A restarted host's release by key. A birth this connection created is
+   * the host's own fresh guest and is kept; one from an earlier connection is
+   * retired, and its guest released with any other orphan at the key.
+   */
+  const releaseStale = (frame: ReleaseStaleElectronGuestFrame): void => {
+    const tabKey = browserViewNativeTabKeyId({
+      hostId: options.hostId,
+      sessionId: frame.sessionId,
+      tabId: frame.tabId,
+    });
+    const createRequestId = requestIdByTabKey.get(tabKey);
+    const birth =
+      createRequestId === undefined
+        ? undefined
+        : birthByRequestId.get(createRequestId);
+    let retired: BrowserViewNativeTabCapability | null = null;
+    if (birth !== undefined) {
+      if (birth.connectionGeneration === connectionGeneration) return;
+      retired =
+        birth.provisioned === null
+          ? null
+          : nativeKeyFor(birth, birth.provisioned.registrationId);
+      retireBirth(birth, false);
+    }
+    void releaseOrphan(frame.sessionId, frame.tabId, null)
+      .catch((cause: unknown) => {
+        log.warn("[browser-sessions] stale electron guest release failed", {
+          error: describeLogError(cause),
+          sessionId: frame.sessionId,
+          tabId: frame.tabId,
+        });
+        return null;
+      })
+      .then((released) => {
+        // The retired birth's guest may already be gone; its registration is
+        // still announced once, as `releaseBirth` would have.
+        if (retired !== null && released !== retired.registrationId) {
+          options.onTabReleased(retired);
+        }
+      });
   };
 
   const handleCdpFrame = (frame: CdpRequestFrame): void => {
@@ -855,7 +978,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
   };
 
   return {
-    hasDemand: () => birthByRequestId.size > 0,
+    hasDemand: () => birthByRequestId.size > 0 || releasesInFlight > 0,
     replayBindings: () => {
       for (const birth of birthByRequestId.values()) {
         const provisioned = acceptedProvisioning(birth);
@@ -870,6 +993,9 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           return;
         case "releaseElectronTab":
           if (connected && !disposed) void release(frame);
+          return;
+        case "releaseStaleElectronGuest":
+          if (connected && !disposed) releaseStale(frame);
           return;
         case "electronTabAccepted":
           if (connected && !disposed) handleAccepted(frame);

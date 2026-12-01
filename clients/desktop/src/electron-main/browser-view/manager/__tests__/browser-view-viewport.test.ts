@@ -68,6 +68,7 @@ function createEntry(webContents: BrowserViewWebContents): BrowserViewEntry {
       key: capability,
       ...capability,
       lifecycleWindowId: "window-1",
+      ensuredOnConnectionId: null,
       lifecycle,
     },
     profile: "primary",

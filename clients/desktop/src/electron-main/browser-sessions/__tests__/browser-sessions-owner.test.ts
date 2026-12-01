@@ -1425,6 +1425,7 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(kinds).toEqual([
       "electronTabLifecycleReady",
       "primaryProfileForgetLedger",
+      "nativeGuestReleaseRouteCapability",
     ]);
     // Readiness declares two things: locality, and which window this stream
     // speaks for. The window travels again because native routes are elected
@@ -1433,6 +1434,46 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(session.sentFrames[0]?.coLocatedHostId).toBe("host-1");
     expect(session.sentFrames[0]?.desktopWindowId).toBe("window-1");
     expect(session.sentFrames[1]?.revision).toBe(7);
+  });
+
+  it("declares the stale-guest release route after readiness and ahead of the identity attest", async () => {
+    const session = await openLiveStream(harness, registry, "window-1");
+    session.emit(desktopIdentityChallenge("challenge-1"), null);
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("desktopIdentityAttest")).toHaveLength(1),
+    );
+
+    const kinds = session.sentFrames.map((frame) => frame.kind);
+    const capability = kinds.indexOf("nativeGuestReleaseRouteCapability");
+    expect(capability).toBeGreaterThan(
+      kinds.indexOf("electronTabLifecycleReady"),
+    );
+    expect(capability).toBeLessThan(kinds.indexOf("desktopIdentityAttest"));
+  });
+
+  it("routes a releaseStaleElectronGuest frame to the native tab port", async () => {
+    const session = await openLiveStream(harness, registry, "window-1");
+    session.negotiatedSchemaVersion = { major: 2, minor: 3 };
+    session.emit(
+      {
+        kind: "releaseStaleElectronGuest",
+        hasBinaryPayload: false,
+        sessionId: "session-1",
+        tabId: "tab-1",
+      },
+      null,
+    );
+
+    expect(harness.tabs.orphanReleases).toHaveLength(1);
+    expect(harness.tabs.orphanReleases[0]).toMatchObject({
+      windowId: "window-1",
+      input: {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        registrationId: null,
+      },
+    });
   });
 
   it("sends the attach burst once this machine's host appears, not only on a reconnect", async () => {
@@ -1447,6 +1488,7 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(session.sentFrames.map((frame) => frame.kind)).toEqual([
       "electronTabLifecycleReady",
       "primaryProfileForgetLedger",
+      "nativeGuestReleaseRouteCapability",
     ]);
   });
 

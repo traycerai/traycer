@@ -29,6 +29,7 @@ export function createNativeCaptureEntry(
       key: capability,
       ...capability,
       lifecycleWindowId: "window",
+      ensuredOnConnectionId: null,
       lifecycle,
     },
     profile: "primary",

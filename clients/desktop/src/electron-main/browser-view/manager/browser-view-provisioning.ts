@@ -1,4 +1,7 @@
-import type { BrowserViewNativeTabCapability } from "@traycer-clients/shared/platform/browser-view";
+import type {
+  BrowserViewNativeTabCapability,
+  BrowserViewNativeTabKey,
+} from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserStorageState } from "@traycer/protocol/host/browser/contracts";
 import { describeLogError, log } from "../../app/logger";
 import {
@@ -353,6 +356,11 @@ export class BrowserViewProvisioning {
     return true;
   }
 
+  /** Is a guest for this tab being ensured, in any window? */
+  hasEnsureInFlight(key: BrowserViewNativeTabKey): boolean {
+    return this.inFlightEnsures.has(nativeGuestKey(key));
+  }
+
   /** Is any guest of this session still being born? */
   private hasEnsureForSession(sessionKey: string): boolean {
     for (const record of this.inFlightEnsures.values()) {
@@ -419,6 +427,7 @@ export class BrowserViewProvisioning {
           key,
           registrationId: mount.registrationId,
           lifecycleWindowId: windowId,
+          ensuredOnConnectionId: input.connectionId,
           lifecycle,
         };
         const entry = this.createEntryFromWebContents(
@@ -517,6 +526,9 @@ export class BrowserViewProvisioning {
     input: BrowserViewEnsureTab,
     entry: BrowserViewEntry,
   ): Promise<BrowserViewNativeTabCapability> {
+    // Before the first await: a key-scoped release handled right behind this
+    // create must already see the guest as this connection's.
+    entry.identity.ensuredOnConnectionId = input.connectionId;
     await entry.identity.lifecycle.provisioned;
     if (!isNativeTabAvailable(this.entries, entry)) {
       await this.closeEntry(entry);

@@ -32,6 +32,7 @@ function identity(registrationId: string): BrowserViewNativeIdentity {
     key,
     registrationId,
     lifecycleWindowId: "window-1",
+    ensuredOnConnectionId: null,
     lifecycle,
   };
 }

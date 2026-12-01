@@ -8371,3 +8371,182 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     ]);
   });
 });
+
+describe("BrowserViewManager orphan release", () => {
+  const ensureInput = (connectionId: string | null) => ({
+    hostId: "host-1",
+    sessionId: "session-1",
+    tabId: BASE_TILE_KEY.pageSessionId,
+    requestedUrl: "https://example.com/",
+    profile: "primary" as const,
+    seedStorageState: null,
+    connectionId,
+  });
+
+  async function ensureOn(connectionId: string | null) {
+    const harness = createHarness();
+    const capability = await harness.manager.ensureTab(
+      "window-1",
+      ensureInput(connectionId),
+    );
+    await harness.manager.acceptTab(capability);
+    const key = {
+      hostId: capability.hostId,
+      sessionId: capability.sessionId,
+      tabId: capability.tabId,
+    };
+    return { harness, capability, key };
+  }
+
+  it("spares a guest ensured on the releasing connection when released by key", async () => {
+    const { harness, key } = await ensureOn("connection-1");
+
+    await expect(
+      harness.manager.releaseOrphanTab("window-1", {
+        ...key,
+        registrationId: null,
+        connectionId: "connection-1",
+      }),
+    ).resolves.toBeNull();
+  });
+
+  it("closes a guest ensured on another connection when released by key", async () => {
+    const { harness, capability, key } = await ensureOn("connection-1");
+
+    await expect(
+      harness.manager.releaseOrphanTab("window-1", {
+        ...key,
+        registrationId: null,
+        connectionId: "connection-2",
+      }),
+    ).resolves.toBe(capability.registrationId);
+    await expect(
+      harness.manager.releaseOrphanTab("window-1", {
+        ...key,
+        registrationId: null,
+        connectionId: "connection-2",
+      }),
+    ).resolves.toBeNull();
+  });
+
+  it("spares a guest a later connection restored", async () => {
+    const { harness, capability, key } = await ensureOn("connection-1");
+    const restored = await harness.manager.ensureTab(
+      "window-1",
+      ensureInput("connection-2"),
+    );
+    expect(restored.registrationId).toBe(capability.registrationId);
+
+    await expect(
+      harness.manager.releaseOrphanTab("window-1", {
+        ...key,
+        registrationId: null,
+        connectionId: "connection-2",
+      }),
+    ).resolves.toBeNull();
+  });
+
+  it("keeps the relocated guest when a key-scoped release races the relocation", async () => {
+    const { harness, key } = await ensureOn("connection-1");
+    const relocated = harness.manager.ensureTab(
+      "window-2",
+      ensureInput("connection-3"),
+    );
+
+    await expect(
+      harness.manager.releaseOrphanTab("window-1", {
+        ...key,
+        registrationId: null,
+        connectionId: "connection-2",
+      }),
+    ).resolves.toBeNull();
+    const moved = await relocated;
+    await expect(
+      harness.manager.releaseOrphanTab("window-2", {
+        ...key,
+        registrationId: moved.registrationId,
+        connectionId: "connection-3",
+      }),
+    ).resolves.toBe(moved.registrationId);
+  });
+
+  it("starts the close before returning, so an ensure behind it births a fresh guest", async () => {
+    const { harness, capability, key } = await ensureOn("connection-1");
+    const release = {
+      ...key,
+      registrationId: null,
+      connectionId: "connection-2",
+    };
+    const released = harness.manager.releaseOrphanTab("window-1", release);
+    const repeated = harness.manager.releaseOrphanTab("window-1", release);
+    const fresh = await harness.manager.ensureTab(
+      "window-1",
+      ensureInput("connection-2"),
+    );
+
+    await expect(released).resolves.toBe(capability.registrationId);
+    await expect(repeated).resolves.toBeNull();
+    expect(fresh.registrationId).not.toBe(capability.registrationId);
+  });
+
+  it("spares a guest still being born when released by key from a later connection", async () => {
+    const harness = createHarness();
+    // Seeded, so the birth attaches a debugger and its CDP can be held open.
+    const birth = harness.manager.ensureTab("window-1", {
+      ...ensureInput("connection-1"),
+      seedStorageState: {
+        cookies: [],
+        origins: [
+          {
+            origin: "https://example.com",
+            localStorage: [{ name: "token", value: "carried" }],
+          },
+        ],
+      },
+    });
+    const view = harness.guests[0];
+    if (view === undefined) throw new Error("expected native guest");
+    const debug = view.debugger;
+    debug.deferCommands = true;
+    await debug.until(() => debug.commands.length > 0);
+
+    await expect(
+      harness.manager.releaseOrphanTab("window-1", {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: BASE_TILE_KEY.pageSessionId,
+        registrationId: null,
+        connectionId: "connection-2",
+      }),
+    ).resolves.toBeNull();
+    expect(view.closeCalls).toBe(0);
+
+    debug.deferCommands = false;
+    for (const resolve of debug.commandResolvers.splice(0)) resolve(null);
+    await birth;
+  });
+
+  it("starts an exact release's close before returning, so an ensure behind it births a fresh guest", async () => {
+    const { harness, capability } = await ensureOn("connection-1");
+    const released = harness.manager.releaseTab(capability);
+    const fresh = await harness.manager.ensureTab(
+      "window-1",
+      ensureInput("connection-1"),
+    );
+
+    await expect(released).resolves.toBe(true);
+    expect(fresh.registrationId).not.toBe(capability.registrationId);
+  });
+
+  it("leaves another window's guest alone", async () => {
+    const { harness, key } = await ensureOn("connection-1");
+
+    await expect(
+      harness.manager.releaseOrphanTab("window-2", {
+        ...key,
+        registrationId: null,
+        connectionId: "connection-2",
+      }),
+    ).resolves.toBeNull();
+  });
+});

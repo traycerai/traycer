@@ -807,6 +807,7 @@ describe("createElectronTabs", () => {
         }),
       acceptTab: () => Promise.resolve(),
       releaseTab: () => Promise.resolve(true),
+      releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: () => Promise.reject(new Error("not used")),
       applyElectronTabViewport: () =>
         Promise.resolve({ width: 1, height: 1, dpr: 1 }),
@@ -916,6 +917,7 @@ describe("createElectronTabs", () => {
         released.push(input);
         return Promise.resolve(true);
       },
+      releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: () => Promise.reject(new Error("not used")),
       applyElectronTabViewport: () =>
         Promise.resolve({ width: 1, height: 1, dpr: 1 }),
@@ -957,6 +959,7 @@ describe("createElectronTabs", () => {
         released.push(input);
         return Promise.resolve(true);
       },
+      releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: () => Promise.reject(new Error("not used")),
       applyElectronTabViewport: () =>
         Promise.resolve({ width: 1, height: 1, dpr: 1 }),
@@ -1006,6 +1009,7 @@ describe("createElectronTabs", () => {
       ensureTab: () => ready.promise,
       acceptTab: () => Promise.resolve(),
       releaseTab: () => Promise.resolve(true),
+      releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: () => Promise.reject(new Error("not used")),
       applyElectronTabViewport: () =>
         Promise.resolve({ width: 1, height: 1, dpr: 1 }),
@@ -1069,6 +1073,7 @@ describe("createElectronTabs", () => {
         }),
       acceptTab: () => Promise.resolve(),
       releaseTab: () => Promise.resolve(true),
+      releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: (input) => {
         dispatched.push({
           registrationId: input.registrationId,
@@ -1418,6 +1423,7 @@ describe("createElectronTabs", () => {
         }),
       acceptTab: () => Promise.resolve(),
       releaseTab: () => Promise.resolve(true),
+      releaseOrphanTab: () => Promise.resolve(null),
       dispatchElectronTabCdp: () => dispatch.promise,
       applyElectronTabViewport: () =>
         Promise.resolve({ width: 1, height: 1, dpr: 1 }),
@@ -1552,5 +1558,244 @@ describe("createElectronTabs", () => {
         viewed: true,
       }),
     ]);
+  });
+});
+
+describe("releasing a guest the stream holds no birth for", () => {
+  afterEach(() => {
+    for (const tabs of activeElectronTabs) tabs.dispose();
+    activeElectronTabs.clear();
+  });
+
+  const release: ReleaseElectronTabFrame = {
+    kind: "releaseElectronTab",
+    hasBinaryPayload: false,
+    sessionId: "session-1",
+    tabId: "tab-1",
+    registrationId: "registration-9",
+  };
+  const stale: Extract<
+    BrowserSessionsServerFrame,
+    { readonly kind: "releaseStaleElectronGuest" }
+  > = {
+    kind: "releaseStaleElectronGuest",
+    hasBinaryPayload: false,
+    sessionId: "session-1",
+    tabId: "tab-1",
+  };
+
+  it("releases the named registration with no birth, and announces it", async () => {
+    const recorder = createTabRecorder();
+    recorder.orphanAnswer = "registration-9";
+    const { released, electronTabs } = setup(
+      recorder.port,
+      () => "connection-1",
+    );
+    electronTabs.handleFrame(release);
+
+    expect(recorder.orphanReleases).toEqual([
+      {
+        windowId: "window-1",
+        input: {
+          hostId: "host-1",
+          sessionId: "session-1",
+          tabId: "tab-1",
+          registrationId: "registration-9",
+          connectionId: "connection-1",
+        },
+      },
+    ]);
+    await vi.waitFor(() => expect(released).toHaveLength(1));
+    expect(released[0]?.registrationId).toBe("registration-9");
+  });
+
+  it("announces nothing when the port closed no guest", async () => {
+    const recorder = createTabRecorder();
+    let answered: Promise<string | null> | null = null;
+    const { released, electronTabs } = setup(
+      {
+        ...recorder.port,
+        releaseOrphanTab: (windowId, input) => {
+          answered = recorder.port.releaseOrphanTab(windowId, input);
+          return answered;
+        },
+      },
+      () => "connection-1",
+    );
+    electronTabs.handleFrame(release);
+    await expect(answered).resolves.toBeNull();
+
+    expect(released).toEqual([]);
+  });
+
+  it("releases by key, sparing this connection, on a stale-guest frame with no birth", async () => {
+    const recorder = createTabRecorder();
+    recorder.orphanAnswer = "registration-3";
+    const { released, electronTabs } = setup(
+      recorder.port,
+      () => "connection-1",
+    );
+    electronTabs.handleFrame(stale);
+
+    expect(recorder.orphanReleases).toEqual([
+      {
+        windowId: "window-1",
+        input: {
+          hostId: "host-1",
+          sessionId: "session-1",
+          tabId: "tab-1",
+          registrationId: null,
+          connectionId: "connection-1",
+        },
+      },
+    ]);
+    await vi.waitFor(() => expect(released).toHaveLength(1));
+  });
+
+  it("keeps a guest this connection created when a stale-guest frame follows", async () => {
+    const recorder = createTabRecorder();
+    const { electronTabs } = setup(recorder.port, () => "connection-1");
+    electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    electronTabs.handleFrame(stale);
+
+    expect(recorder.orphanReleases).toEqual([]);
+    expect(recorder.released).toEqual([]);
+  });
+
+  it("closes the stale guest before a create for the same key provisions", async () => {
+    const recorder = createTabRecorder();
+    const order: string[] = [];
+    const port: BrowserSessionsTabPort = {
+      ...recorder.port,
+      releaseOrphanTab: (windowId, input) => {
+        order.push("releaseOrphanTab");
+        return recorder.port.releaseOrphanTab(windowId, input);
+      },
+      ensureTab: (windowId, input) => {
+        order.push("ensureTab");
+        return recorder.port.ensureTab(windowId, input);
+      },
+    };
+    const ordered = setup(port, () => "connection-1");
+    ordered.electronTabs.handleFrame(stale);
+    ordered.electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() =>
+      expect(
+        ordered.sent.some((frame) => frame.kind === "electronTabProvisioned"),
+      ).toBe(true),
+    );
+    ordered.electronTabs.handleFrame(acceptedFrame("registration-1"));
+    await vi.waitFor(() => expect(recorder.accepted).toHaveLength(1));
+
+    expect(order).toEqual(["releaseOrphanTab", "ensureTab"]);
+    expect(recorder.released).toEqual([]);
+  });
+
+  it("starts the close of a released accepted birth before a create for the key right behind it", async () => {
+    const recorder = createTabRecorder();
+    const order: string[] = [];
+    const port: BrowserSessionsTabPort = {
+      ...recorder.port,
+      releaseTab: (input) => {
+        order.push("releaseTab");
+        return recorder.port.releaseTab(input);
+      },
+      ensureTab: (windowId, input) => {
+        order.push("ensureTab");
+        return recorder.port.ensureTab(windowId, input);
+      },
+    };
+    const { sent, electronTabs } = setup(port, () => "connection-1");
+    electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    electronTabs.handleFrame(acceptedFrame("registration-1"));
+    await vi.waitFor(() => expect(recorder.accepted).toHaveLength(1));
+    order.length = 0;
+
+    electronTabs.handleFrame({ ...release, registrationId: "registration-1" });
+    electronTabs.handleFrame({
+      ...CREATE,
+      requestId: "request-2",
+      reason: "restore",
+    });
+
+    expect(order).toEqual(["releaseTab", "ensureTab"]);
+    await vi.waitFor(() =>
+      expect(
+        sent.filter((frame) => frame.kind === "electronTabProvisioned"),
+      ).toHaveLength(2),
+    );
+    expect(
+      sent.filter((frame) => frame.kind === "electronTabCreateFailed"),
+    ).toEqual([]);
+  });
+
+  it("holds demand while a released birth's guest is closing", async () => {
+    const recorder = createTabRecorder();
+    const closing = deferred<boolean>();
+    const { electronTabs } = setup(
+      { ...recorder.port, releaseTab: () => closing.promise },
+      () => "connection-1",
+    );
+    electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    electronTabs.handleFrame(acceptedFrame("registration-1"));
+    await vi.waitFor(() => expect(recorder.accepted).toHaveLength(1));
+
+    electronTabs.handleFrame({ ...release, registrationId: "registration-1" });
+    expect(electronTabs.hasDemand()).toBe(true);
+
+    closing.resolve(true);
+    await vi.waitFor(() => expect(electronTabs.hasDemand()).toBe(false));
+  });
+
+  it("holds demand while a stale guest with no birth is closing", async () => {
+    const recorder = createTabRecorder();
+    const closing = deferred<string | null>();
+    const { electronTabs } = setup(
+      { ...recorder.port, releaseOrphanTab: () => closing.promise },
+      () => "connection-1",
+    );
+
+    electronTabs.handleFrame(stale);
+    expect(electronTabs.hasDemand()).toBe(true);
+
+    closing.resolve("registration-3");
+    await vi.waitFor(() => expect(electronTabs.hasDemand()).toBe(false));
+  });
+
+  it("retires a birth from before a reconnect, announcing it once, so a later create for the key is accepted", async () => {
+    const recorder = createTabRecorder();
+    const { sent, released, electronTabs } = setup(
+      recorder.port,
+      () => "connection-1",
+    );
+    electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    electronTabs.handleFrame(acceptedFrame("registration-1"));
+    await vi.waitFor(() => expect(recorder.accepted).toHaveLength(1));
+    electronTabs.disconnect();
+    electronTabs.connect();
+
+    electronTabs.handleFrame(stale);
+    expect(recorder.orphanReleases).toHaveLength(1);
+    expect(recorder.orphanReleases[0]?.input.registrationId).toBeNull();
+    // The port closed nothing, so the retired birth's own id is announced.
+    await vi.waitFor(() =>
+      expect(released.map((key) => key.registrationId)).toEqual([
+        "registration-1",
+      ]),
+    );
+
+    electronTabs.handleFrame({
+      ...CREATE,
+      requestId: "request-2",
+      reason: "agent-open",
+    });
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(2));
+    expect(
+      sent.filter((frame) => frame.kind === "electronTabCreateFailed"),
+    ).toEqual([]);
   });
 });
