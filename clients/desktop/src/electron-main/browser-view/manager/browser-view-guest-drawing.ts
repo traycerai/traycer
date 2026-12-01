@@ -48,6 +48,8 @@ const FRAME_FENCE_SCRIPT =
 export interface BrowserViewGuestDrawing {
   /** Settles once the renderer has drawn the guest, or its ready deadline passed. */
   readonly ready: Promise<void>;
+  /** False once released, by its reader or by its deadline. */
+  isHeld(): boolean;
   /** Idempotent. */
   release(): void;
 }
@@ -93,46 +95,75 @@ export class BrowserViewGuestDrawingHolds {
    * `null` when no frame came (the machine is asleep, or the guest is wedged).
    */
   readFrame(entry: BrowserViewEntry): Promise<BrowserViewCapturedImage | null> {
-    return this.drawWhile(entry, (ready) =>
-      settleWithin(
-        ready
-          .then(() =>
-            entry.webContents.executeJavaScriptInIsolatedWorld(
-              FRAME_FENCE_WORLD_ID,
-              [{ code: FRAME_FENCE_SCRIPT }],
-              false,
-            ),
-          )
-          .then(() => entry.webContents.capturePage(undefined)),
-        GUEST_READ_ABANDON_MS,
-      ),
-    );
+    return this.drawWhile(entry, async (drawing) => {
+      let timer: NodeJS.Timeout | undefined;
+      const abandoned = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), GUEST_READ_ABANDON_MS);
+      });
+      // Past the drawing deadline the guest is no longer held, so nothing may
+      // copy it; the answer then waits for the abandon time.
+      const copy = (async (): Promise<BrowserViewCapturedImage | null> => {
+        await drawing.ready;
+        if (!drawing.isHeld()) return abandoned;
+        await entry.webContents.executeJavaScriptInIsolatedWorld(
+          FRAME_FENCE_WORLD_ID,
+          [{ code: FRAME_FENCE_SCRIPT }],
+          false,
+        );
+        if (!drawing.isHeld()) return abandoned;
+        return entry.webContents.capturePage(undefined);
+      })();
+      // A copy the abandon time outran may still reject; nobody is waiting.
+      copy.catch(() => undefined);
+      try {
+        return await Promise.race([copy, abandoned]);
+      } finally {
+        clearTimeout(timer);
+      }
+    });
   }
 
   /**
    * Holds the guest drawing while `command` is outstanding, and no longer
-   * than the deadline. `ready` settles once the guest is drawn; a command that
-   * waits on the guest's next frame can be sent before it.
+   * than the deadline, handing back included. `drawing.ready` settles once the
+   * guest is drawn; a command that waits on the guest's next frame can be sent
+   * before it.
    */
   async drawWhile<T>(
     entry: BrowserViewEntry,
-    command: (ready: Promise<void>) => Promise<T>,
+    command: (drawing: BrowserViewGuestDrawing) => Promise<T>,
   ): Promise<T> {
-    const drawing = this.hold(entry);
+    const endsAt = Date.now() + GUEST_DRAWING_DEADLINE_MS;
+    const drawing = this.take(entry, () => endsAt);
     const timer = setTimeout(
       () => drawing.release(),
       GUEST_DRAWING_DEADLINE_MS,
     );
     try {
-      return await command(drawing.ready);
+      return await command(drawing);
     } finally {
       clearTimeout(timer);
       drawing.release();
     }
   }
 
-  /** Throws, holding nothing, when any of the three cannot be taken. */
+  /**
+   * Holds the guest drawing until released, with no deadline of its own: a
+   * remote device's capture holds it for its whole run.
+   */
   hold(entry: BrowserViewEntry): BrowserViewGuestDrawing {
+    return this.take(entry, () => Date.now() + GUEST_SETTLE_DEADLINE_MS);
+  }
+
+  /**
+   * Throws, holding nothing, when any of the three cannot be taken.
+   * `handBackEndsAt` is when, at the latest, the hand-back must have returned
+   * every hold, read at release.
+   */
+  private take(
+    entry: BrowserViewEntry,
+    handBackEndsAt: () => number,
+  ): BrowserViewGuestDrawing {
     if (entry.webContents.isDestroyed()) {
       throw new Error("The tab is closed.");
     }
@@ -148,10 +179,15 @@ export class BrowserViewGuestDrawingHolds {
       let released = false;
       return {
         ready: drawn.ready,
+        isHeld: () => !released,
         release: () => {
           if (released) return;
           released = true;
-          handBack(entry, drawn, unthrottled, window);
+          const settleMs = Math.min(
+            GUEST_SETTLE_DEADLINE_MS,
+            handBackEndsAt() - Date.now(),
+          );
+          handBack(entry, drawn, unthrottled, window, settleMs);
         },
       };
     } catch (error) {
@@ -174,7 +210,9 @@ function takeInto<T extends Releasable>(taken: Releasable[], take: () => T): T {
  * hidden window would keep producing frames after the hold. The copy ends
  * with Chromium recomputing the guest's visibility, which hides it again; a
  * copy is answered only by a drawn frame, so the posture and the window are
- * handed back after it.
+ * handed back after it, and no later than `settleMs`. With no time left (a
+ * command at its deadline) there is no copy, and the guest stays awake until
+ * its next visibility change.
  *
  * The window itself has no such reset: a window hidden while held keeps
  * drawing until its next show, restore or occlusion change
@@ -185,6 +223,7 @@ function handBack(
   drawn: BrowserViewDrawHold,
   unthrottled: BrowserViewGuestThrottlingHold,
   window: Releasable,
+  settleMs: number,
 ): void {
   const rest = (): void => releaseEach([drawn, window]);
   let handedBack = false;
@@ -193,7 +232,7 @@ function handBack(
   } catch (error) {
     logHandBackFailure(error);
   }
-  if (!handedBack || entry.webContents.isDestroyed()) {
+  if (!handedBack || settleMs <= 0 || entry.webContents.isDestroyed()) {
     rest();
     return;
   }
@@ -205,7 +244,7 @@ function handBack(
     rest();
     return;
   }
-  void settleWithin(settle, GUEST_SETTLE_DEADLINE_MS)
+  void settleWithin(settle, settleMs)
     .catch(() => null)
     .finally(rest);
 }

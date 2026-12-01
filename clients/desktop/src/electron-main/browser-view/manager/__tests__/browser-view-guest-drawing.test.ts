@@ -4,7 +4,10 @@ import { RunnerHostEvent } from "../../../../ipc-contracts/ipc-channels";
 import { FakeWebContents } from "../../debug/__tests__/browser-debug-session-test-support";
 import { BrowserViewDrawHolds } from "../browser-view-draw-holds";
 import type { BrowserViewEntry } from "../browser-view-entry";
-import { BrowserViewGuestDrawingHolds } from "../browser-view-guest-drawing";
+import {
+  BrowserViewGuestDrawingHolds,
+  GUEST_DRAWING_DEADLINE_MS,
+} from "../browser-view-guest-drawing";
 import { BrowserViewGuestThrottling } from "../browser-view-guest-throttling";
 import { createNativeCaptureEntry } from "./native-capture-test-fixtures";
 
@@ -39,6 +42,7 @@ function setup(input: { readonly windowHoldFails: boolean }) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -85,6 +89,37 @@ describe("BrowserViewGuestDrawingHolds", () => {
       "[browser-view] guest drawing hand-back failed",
       expect.anything(),
     );
+  });
+
+  it("hands every hold back at a command's deadline, with no settling copy", async () => {
+    vi.useFakeTimers();
+    const h = setup({ windowHoldFails: false });
+    h.contents.deferCaptures = true;
+
+    void h.drawing.drawWhile(h.entry, () => new Promise<void>(() => undefined));
+    await vi.advanceTimersByTimeAsync(GUEST_DRAWING_DEADLINE_MS);
+
+    expect(h.windowHolds).toEqual([]);
+    expect(h.sent).toContain(RunnerHostEvent.browserViewGuestDrawHoldReleased);
+    expect(h.throttlingStates).toEqual([false, true]);
+    expect(h.contents.captureCount).toBe(0);
+  });
+
+  it("keeps a command's hand-back inside its deadline when the settling copy stalls", async () => {
+    vi.useFakeTimers();
+    const h = setup({ windowHoldFails: false });
+    h.contents.deferCaptures = true;
+    const { promise: command, resolve: finish } = Promise.withResolvers<void>();
+
+    const done = h.drawing.drawWhile(h.entry, () => command);
+    await vi.advanceTimersByTimeAsync(GUEST_DRAWING_DEADLINE_MS - 400);
+    finish();
+    await done;
+    expect(h.contents.captureCount).toBe(1);
+    expect(h.windowHolds).toEqual([h.entry]);
+
+    await vi.advanceTimersByTimeAsync(400);
+    expect(h.windowHolds).toEqual([]);
   });
 
   it("copies the guest once before handing back its window, only when throttling went back", async () => {

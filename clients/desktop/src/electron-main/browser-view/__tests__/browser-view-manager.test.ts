@@ -7042,6 +7042,44 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     );
   });
 
+  it("copies nothing once a CDP screenshot's frame fence settles past the drawing deadline", async () => {
+    const deadlineMs = await guestDrawingDeadlineMs();
+    vi.useFakeTimers();
+    try {
+      const harness = createHarness();
+      const { capability, view } = await attach(harness);
+      view.deferFrameFences = true;
+
+      const dispatch = harness.manager.dispatchElectronTabCdp(
+        screenshotDispatch(capability, {
+          kind: "cdpCaptureScreenshot",
+          format: "png",
+          quality: null,
+        }),
+      );
+      let answered = false;
+      void dispatch.then(() => {
+        answered = true;
+      });
+      await vi.advanceTimersByTimeAsync(deadlineMs + 1_000);
+      expect(harness.windowDrawingReleases).toEqual(["window-1"]);
+
+      view.resolveNextFrameFence();
+      await flushCloseEntry();
+      expect(view.lifecycle).not.toContain("capturePage");
+      expect(answered).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(4_000);
+      await expect(dispatch).resolves.toMatchObject({
+        ok: false,
+        error: { kind: "cdp_error", message: "The tab produced no frame." },
+      });
+      expect(view.lifecycle).not.toContain("capturePage");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("takes no drawing hold for input whose tab closed while its debugger attached", async () => {
     const harness = createHarness();
     const { capability, view } = await attach(harness);
