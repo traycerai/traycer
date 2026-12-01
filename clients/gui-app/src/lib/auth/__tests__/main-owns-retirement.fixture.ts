@@ -211,6 +211,7 @@ export const quietLogger: DesktopStateLogger = {
 
 export interface NotifyGate {
   open: boolean;
+  acceptNotice: ((change: TokenStoreChange) => boolean) | null;
 }
 
 export interface WriteHold {
@@ -682,7 +683,7 @@ export function attachFileStore(
   Object.assign(host.tokenStore, { retiresAccountsInMain: true });
   host.tokenStore.subscribe = (listener) => {
     const stop = store.subscribe((change) => {
-      if (gate.open) listener(change);
+      if (gate.open && gate.acceptNotice?.(change) !== false) listener(change);
     });
     return { dispose: stop };
   };
@@ -693,7 +694,7 @@ export async function bindFile(
   realWatcher: boolean,
 ): Promise<FileBinding> {
   const environment = nextEnvironment();
-  const gate: NotifyGate = { open: true };
+  const gate: NotifyGate = { open: true, acceptNotice: null };
   const store = await openFileStore(environment, realWatcher);
   attachFileStore(host, store, gate);
   return { environment, store, gate };

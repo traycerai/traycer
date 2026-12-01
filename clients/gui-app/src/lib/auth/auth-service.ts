@@ -1301,33 +1301,41 @@ export class AuthService
     // Even a window that has no local bearer can be validating an older
     // projection. Fence that continuation before checking the local session.
     const inbound = ++this.inboundSnapshotGeneration;
+    const rerunReconcile = this.currentReconcile !== null;
     this.reconcileGeneration += 1;
-    this.clearPendingSignIn(end.token);
-    if (end.cancelledToken !== undefined)
-      this.clearPendingSignIn(end.cancelledToken);
-    if (!holdsEndedToken) {
-      if (
-        !end.retired ||
-        heldToken === null ||
-        heldAccountId !== end.accountId
-      ) {
-        return;
+    try {
+      this.clearPendingSignIn(end.token);
+      if (end.cancelledToken !== undefined)
+        this.clearPendingSignIn(end.cancelledToken);
+      if (!holdsEndedToken) {
+        if (
+          !end.retired ||
+          heldToken === null ||
+          heldAccountId !== end.accountId
+        ) {
+          return;
+        }
+        // A window can still hold A1 when main retires A2. A same-account
+        // replacement already on disk or adopted during this read takes precedence.
+        const generation = this.identityGeneration;
+        if (
+          (await this.storedSessionStillOnDisk(heldToken)) ||
+          !this.isIdentityCurrent(generation) ||
+          inbound !== this.inboundSnapshotGeneration ||
+          heldToken !==
+            (this.currentBearer ?? this.pendingSignIn?.token ?? null)
+        ) {
+          return;
+        }
       }
-      // A window can still hold A1 when main retires A2. A same-account
-      // replacement already on disk or adopted during this read takes precedence.
-      const generation = this.identityGeneration;
-      if (
-        (await this.storedSessionStillOnDisk(heldToken)) ||
-        !this.isIdentityCurrent(generation) ||
-        inbound !== this.inboundSnapshotGeneration ||
-        heldToken !== (this.currentBearer ?? this.pendingSignIn?.token ?? null)
-      ) {
-        return;
-      }
+      if (useAuthStore.getState().status === "signed-out") return;
+      if (end.retired) this.applySignedOut("retired", true);
+      else this.clearUiSession();
+    } finally {
+      // The fenced read may have been validating a replacement that already
+      // delivered its only file notice. Re-read after settling the old bearer.
+      if (rerunReconcile) void this.requestReconcile();
     }
-    if (useAuthStore.getState().status === "signed-out") return;
-    if (end.retired) this.applySignedOut("retired", true);
-    else this.clearUiSession();
   }
 
   private async initializeSignInStorageStatus(): Promise<void> {

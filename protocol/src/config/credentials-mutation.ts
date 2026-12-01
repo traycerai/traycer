@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
   inspectCredentialsFile,
   readCredentialsFile,
@@ -28,6 +29,7 @@ import {
   readSidecar,
   recoverPending,
   type CommitPaths,
+  type SidecarReadResult,
   type SidecarState,
 } from "./credentials-wal";
 
@@ -164,6 +166,7 @@ interface MutationBodyResult {
  * here rather than running away.
  */
 const QUARANTINE_RETRY_MAX_MS = 30_000;
+const WATCH_OBSERVATION_ATTEMPTS = 3;
 
 export interface CredentialsMutationStoreOptions {
   /** Also reports saves landed by the background continuation. */
@@ -1007,6 +1010,27 @@ export function createCredentialsMutationStore(
   async function observe(
     precedingToken: string | null,
   ): Promise<CredentialsStoreObservation> {
+    if (precedingToken === null) return observeFile(null, null);
+    // A present pair can still be observed when its WAL is unreadable.
+    let before = await readSidecar(paths.metaPath).catch(() => null);
+    for (let attempt = 0; attempt < WATCH_OBSERVATION_ATTEMPTS; attempt += 1) {
+      const observed = await observeFile(precedingToken, before);
+      if (observed.kind !== "absent" && observed.kind !== "undo-absent") {
+        return observed;
+      }
+      // A save can replace an undo tombstone while the credentials read still
+      // reports the old unlink. Only classify absence within one WAL revision.
+      const after = await readSidecar(paths.metaPath);
+      if (isDeepStrictEqual(before, after)) return observed;
+      before = after;
+    }
+    return { kind: "unavailable", file: null, served: null };
+  }
+
+  async function observeFile(
+    precedingToken: string | null,
+    meta: SidecarReadResult | null,
+  ): Promise<CredentialsStoreObservation> {
     const contents = await inspectCredentialsFile(paths.credentialsPath);
     if (contents.kind === "malformed") {
       return { kind: "unavailable", file: null, served: null };
@@ -1022,10 +1046,7 @@ export function createCredentialsMutationStore(
     }
     if (contents.kind === "absent" && precedingToken !== null) {
       const digest = digestToken(precedingToken);
-      const meta = await readSidecar(paths.metaPath);
-      const state = meta.kind === "present" ? meta.state : null;
-      // Undo provenance follows the deletion from WAL prepare through
-      // finalization, including recovery by a different process.
+      const state = meta?.kind === "present" ? meta.state : null;
       const undoDigest =
         state?.pending?.op === "signOut"
           ? state.pending.undoTokenDigest

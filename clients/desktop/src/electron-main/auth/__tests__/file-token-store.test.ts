@@ -31,6 +31,15 @@ import { acquireCredentialsLock } from "@traycer/protocol/config/credentials-loc
 import type { TokenStoreChange } from "@traycer-clients/shared/platform/runner-host";
 import { DesktopAuthSession } from "../desktop-auth-session";
 import { registerAuthTokenStoreIpc } from "../../ipc/auth-token-store-ipc";
+import { registerDesktopStateIpc } from "../../ipc/desktop-state-ipc";
+import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
+import { DESKTOP_STATE_ROUTES } from "../../desktop-state/desktop-state-routes";
+import {
+  DesktopStateService,
+  nodeDesktopStateFs,
+  systemDesktopStateClock,
+} from "../../desktop-state/desktop-state-service";
+import { RecordingLogger } from "../../desktop-state/__tests__/desktop-state-test-support";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 
 const AUTHN_BASE_URL = "http://authn.file-token-store.test";
@@ -73,12 +82,23 @@ const diskWriteFault = vi.hoisted(() => ({
   metaTempPrefix: null as string | null,
   armed: false,
   afterUnlink: null as ((path: string) => Promise<void>) | null,
+  afterReadError: null as
+    | ((path: string, error: unknown) => Promise<void>)
+    | null,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    readFile: vi.fn(async (...args: Parameters<typeof actual.readFile>) => {
+      try {
+        return await actual.readFile(...args);
+      } catch (error) {
+        await diskWriteFault.afterReadError?.(String(args[0]), error);
+        throw error;
+      }
+    }),
     unlink: vi.fn(async (path: Parameters<typeof actual.unlink>[0]) => {
       await actual.unlink(path);
       await diskWriteFault.afterUnlink?.(String(path));
@@ -209,6 +229,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     diskWriteFault.metaTempPrefix = null;
     diskWriteFault.armed = false;
     diskWriteFault.afterUnlink = null;
+    diskWriteFault.afterReadError = null;
     vi.resetModules();
     ({ FileTokenStore } = await import("../file-token-store"));
     // Default: any refresh mints a deterministic rotated pair.
@@ -593,6 +614,125 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         await undo;
         stopWatch();
         stopRemoval();
+      }
+    },
+    WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
+  );
+
+  it.each([
+    { token: "next-b", userId: "u2" },
+    { token: "next-a", userId: IDENTITY.id },
+  ])(
+    "a newer credential $token overtakes a held undo observation without retiring A",
+    async ({ token, userId }) => {
+      const writer = new FileTokenStore({
+        environment: ENVIRONMENT,
+        authnBaseUrl: AUTHN_BASE_URL,
+        watchImpl: (directory) => watch(directory, () => undefined),
+      });
+      stores.push(writer);
+      await writer.signIn(
+        { token: "undo-a", refreshToken: "undo-a-refresh" },
+        IDENTITY,
+      );
+      const startObservation = Promise.withResolvers<void>();
+      let allowEvent = true;
+      const watcher = new FileTokenStore({
+        environment: ENVIRONMENT,
+        authnBaseUrl: AUTHN_BASE_URL,
+        watchImpl: (directory, listener) =>
+          watch(directory, (event, filename) => {
+            if (allowEvent)
+              void startObservation.promise.then(() =>
+                listener(event, filename),
+              );
+          }),
+      });
+      stores.push(watcher);
+      expect((await watcher.get())?.token).toBe("undo-a");
+
+      const state = new DesktopStateService({
+        directory: join(homeDir, "desktop-state"),
+        routes: DESKTOP_STATE_ROUTES,
+        fs: nodeDesktopStateFs,
+        clock: systemDesktopStateClock,
+        logger: new RecordingLogger(),
+      });
+      await state.load();
+      const key = "traycer-gui-app:composer-run-settings";
+      const picks = { version: 1, state: { harness: "saved-a-pick" } };
+      await state.setItem({
+        requestId: "seed-a-picks",
+        id: { key, accountId: IDENTITY.id },
+        value: picks,
+      });
+      await state.flush();
+      const session = new DesktopAuthSession();
+      const admissions = new DesktopStateAdmissions(session);
+      const disposeFns: Array<() => void> = [];
+      registerDesktopStateIpc(
+        {
+          authSession: session,
+          authTokenStore: watcher,
+          disposeFns,
+          windowRegistry: {
+            getRecordById: () => null,
+            getRecordByWebContentsId: () => null,
+            on: () => undefined,
+            off: () => undefined,
+          },
+          handleInvoke: () => undefined,
+          fanOut: () => undefined,
+          safeSendToWindow: () => false,
+        },
+        state,
+        admissions,
+      );
+      const missingRead = Promise.withResolvers<void>();
+      const continueRead = Promise.withResolvers<void>();
+      const nextChange = Promise.withResolvers<TokenStoreChange>();
+      const stopWatch = watcher.subscribe(nextChange.resolve);
+      try {
+        await expect(writer.deleteIfToken("undo-a")).resolves.toBe("deleted");
+        diskWriteFault.afterReadError = async (file, error) => {
+          if (file !== credentialsPath()) return;
+          expect(error).toMatchObject({ code: "ENOENT" });
+          diskWriteFault.afterReadError = null;
+          allowEvent = false;
+          missingRead.resolve();
+          await continueRead.promise;
+        };
+        startObservation.resolve();
+        await missingRead.promise;
+        await expect(
+          writer.signIn(
+            { token, refreshToken: "next-refresh" },
+            { ...IDENTITY, id: userId },
+          ),
+        ).resolves.toBe("saved");
+
+        continueRead.resolve();
+        const observed = await nextChange.promise;
+        await state.flush();
+        const saved = await state.loadAccount({
+          requestId: "read-a-picks",
+          accountId: IDENTITY.id,
+          importReport: { kind: "complete", values: {} },
+          emailImport: null,
+          admit: () => true,
+          stillAdmitted: () => true,
+        });
+        expect(saved?.records[key]?.value).toEqual(picks);
+        expect(observed).toMatchObject({ present: true, userId });
+        expect((await watcher.get())?.token).toBe(token);
+      } finally {
+        diskWriteFault.afterReadError = null;
+        startObservation.resolve();
+        continueRead.resolve();
+        stopWatch();
+        for (const dispose of disposeFns) dispose();
+        admissions.dispose();
+        await state.flush();
       }
     },
     WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
