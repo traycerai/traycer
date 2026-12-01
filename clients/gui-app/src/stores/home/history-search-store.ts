@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   DEFAULT_HISTORY_SEARCH,
@@ -33,7 +34,7 @@ interface HistorySearchStoreState {
 const HISTORY_SEARCH_PERSIST_KEY = persistKey(STORE_KEYS.historySearch);
 
 export const useHistorySearchStore = create<HistorySearchStoreState>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       search: DEFAULT_HISTORY_SEARCH,
       update: (patch) => {

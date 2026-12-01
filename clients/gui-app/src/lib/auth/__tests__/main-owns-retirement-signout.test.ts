@@ -196,6 +196,10 @@ describe("main owns retirement: sign-out lifecycle", () => {
     "raw retirement",
     "unknown evidence",
     "different receipt",
+    "two healthy writers",
+    "clear with an un-reloaded sibling",
+    "reopen after a committed cutoff before the renderer sweep",
+    "a replacement account admission while receipt cleanup is held",
   ] as const)(
     "rechecks an outstanding account staging write after %s",
     async (scenario) => {
@@ -243,14 +247,28 @@ describe("main owns retirement: sign-out lifecycle", () => {
       const held = Promise.withResolvers<void>();
       let holdNext = false;
       let unavailable = false;
+      let holdCleanup = false;
+      const cleanupStarted = Promise.withResolvers<void>();
       const delayed: Array<() => void> = [];
       const writer = {
         ...live,
         onChange: (hear: Parameters<typeof live.onChange>[0]) =>
           live.onChange((value) => delayed.push(() => hear(value))),
         onAccountRetired: (hear: Parameters<typeof live.onAccountRetired>[0]) =>
-          live.onAccountRetired((value) => delayed.push(() => hear(value))),
+          live.onAccountRetired((value) => {
+            if (
+              scenario ===
+              "a replacement account admission while receipt cleanup is held"
+            ) {
+              holdCleanup = true;
+              hear(value);
+            } else delayed.push(() => hear(value));
+          }),
         readAccountRetirements: async () => {
+          if (holdCleanup) {
+            cleanupStarted.resolve();
+            await held.promise;
+          }
           if (holdNext) {
             holdNext = false;
             const snapshot = await read();
@@ -297,104 +315,287 @@ describe("main owns retirement: sign-out lifecycle", () => {
       };
       try {
         const second = await open("lifetime-w2", writer);
-        const first = await open(
-          "lifetime-w1",
-          scenario === "raw retirement"
-            ? {
-                ...live,
-                onChange: (hear) =>
-                  live.onChange((value) => {
-                    if (value.credentialEnd?.retired === true)
-                      delayed.push(() => hear(value));
-                    else hear(value);
-                  }),
-              }
-            : live,
-        );
+        let firstAuth = live;
+        if (scenario === "raw retirement") {
+          firstAuth = {
+            ...live,
+            onChange: (hear) =>
+              live.onChange((value) => {
+                if (value.credentialEnd?.retired === true)
+                  delayed.push(() => hear(value));
+                else hear(value);
+              }),
+          };
+        } else if (scenario === "unknown evidence") {
+          firstAuth = {
+            ...live,
+            readAccountRetirements: () =>
+              unavailable ? Promise.resolve(null) : read(),
+          };
+        }
+        const first = await open("lifetime-w1", firstAuth);
         const queuedPick =
           scenario === "unknown evidence"
             ? "queued-branch"
             : "/queued-worktree";
         const worktrees = second.staging.useWorktreeIntentStagingStore;
-        if (scenario === "unknown evidence") {
-          worktrees.getState().stageEntry(shared.MOUNTED_STAGING_SLOT, {
-            kind: "worktree",
-            workspacePath: "/last-committed",
-            repoIdentifier: null,
-            isPrimary: true,
-            branch: {
-              type: "new",
-              name: "old-branch",
-              source: "main",
-              carryUncommittedChanges: false,
-            },
-            scripts: null,
-          });
-        } else {
-          shared.stageMounted(second, "/last-committed");
-        }
-        await vi.waitFor(() =>
-          expect(localStorage.getItem(key)).toContain("/last-committed"),
-        );
-        holdNext = true;
-        if (scenario === "unknown evidence") {
-          worktrees
+        const siblingSlot = {
+          ...shared.MOUNTED_STAGING_SLOT,
+          draftId: "sibling-draft",
+        };
+        const stageSibling = (): void => {
+          first.staging.useWorktreeIntentStagingStore
             .getState()
-            .stageBranchName(
-              shared.MOUNTED_STAGING_SLOT,
-              "/last-committed",
+            .stageEntry(siblingSlot, {
+              kind: "local",
+              workspacePath: "/sibling-draft",
+              repoIdentifier: null,
+              isPrimary: true,
+            });
+        };
+        if (
+          scenario ===
+          "a replacement account admission while receipt cleanup is held"
+        ) {
+          shared.stageMounted(second, "/old-admission");
+          await vi.waitFor(() =>
+            expect(localStorage.getItem(key)).toContain("/old-admission"),
+          );
+          const other = await shared.openFileStore(
+            pair.file.environment,
+            false,
+          );
+          await other.delete();
+          const receipts = await other.readAccountRetirements();
+          await pair.main.service.observeAccountRetirements(receipts);
+          await cleanupStarted.promise;
+          shared.stageMounted(second, "/new-admission");
+          expect(JSON.stringify(shared.mountedStaging(second))).toContain(
+            "/new-admission",
+          );
+          expect(localStorage.getItem(key)).not.toContain("/new-admission");
+          held.resolve();
+          await vi.waitFor(() =>
+            expect(localStorage.getItem(key)).toContain("/new-admission"),
+          );
+          expect(JSON.stringify(shared.mountedStaging(second))).toContain(
+            "/new-admission",
+          );
+          const reopened = await open("renewed-admission-reopen", live);
+          const storage = JSON.stringify(shared.mountedStaging(reopened));
+          expect(storage).toContain("/new-admission");
+          expect(storage).not.toContain("/old-admission");
+          return;
+        }
+        if (
+          scenario === "clear with an un-reloaded sibling" ||
+          scenario ===
+            "reopen after a committed cutoff before the renderer sweep"
+        ) {
+          shared.stageMounted(second, "/before-clear");
+          await vi.waitFor(() =>
+            expect(localStorage.getItem(key)).toContain("/before-clear"),
+          );
+          if (scenario === "clear with an un-reloaded sibling") {
+            const { clearAllPersistedStores } =
+              await import("@/lib/persist/wipe");
+            await clearAllPersistedStores({ hostClear: null });
+            shared.stageMounted(second, "/after-clear");
+            await vi.waitFor(() =>
+              expect(localStorage.getItem(key)).toContain("/after-clear"),
+            );
+            const reopened = await open("sibling-clear-reopen", live);
+            const stored = JSON.stringify(shared.mountedStaging(reopened));
+            expect(stored).toContain("/after-clear");
+            expect(stored).not.toContain("/before-clear");
+            return;
+          }
+          await pair.main.service.clear({
+            requestId: "clear-before-renderer-exits",
+          });
+          expect(localStorage.getItem(key)).toContain("/before-clear");
+          for (const mounted of windows.splice(0)) mounted.unmount();
+          const restarted = await pair.main.reopen();
+          const admissions = new DesktopStateAdmissions(pair.session);
+          const registered =
+            Promise.withResolvers<
+              (channel: string, ...args: unknown[]) => Promise<unknown>
+            >();
+          const dispose = shared.registerDesktopStateRemovalIpcFor({
+            session: pair.session,
+            service: restarted,
+            admissions,
+            fileStore: pair.file.store,
+            bus: pair.bus,
+            onAccountRetired: (retirement) =>
+              pair.bus.emitAccountRetired(retirement),
+            captureInvoke: registered.resolve,
+          });
+          const freshInvoke = await registered.promise;
+          const afterRestart = {
+            ...live,
+            readAccountRetirements: async () =>
+              (await freshInvoke(
+                RunnerHostInvoke.authSessionReadAccountRetirements,
+              )) as readonly RendererAccountRetirementStatus[] | null,
+          };
+          const reopen = async (id: string): Promise<shared.OpenedWindow> => {
+            const mounted = await shared.openWindow(
+              pair.host,
+              new DesktopStateTestBridge(restarted, admissions, id, true),
+              afterRestart,
+            );
+            windows.push(mounted);
+            await vi.waitFor(() =>
+              expect(
+                mounted.staging.useWorktreeIntentStagingStore.persist.getOptions()
+                  .name,
+              ).toBe(key),
+            );
+            return mounted;
+          };
+          try {
+            const mounted = await reopen("after-cutoff");
+            expect(shared.mountedStaging(mounted)).toBeNull();
+            expect(localStorage.getItem(key)).toBeNull();
+            shared.stageMounted(mounted, "/fresh-after-cutoff");
+            await vi.waitFor(() =>
+              expect(localStorage.getItem(key)).toContain(
+                "/fresh-after-cutoff",
+              ),
+            );
+            const fresh = await reopen("fresh-after-cutoff");
+            expect(JSON.stringify(shared.mountedStaging(fresh))).toContain(
+              "/fresh-after-cutoff",
+            );
+          } finally {
+            dispose();
+            admissions.dispose();
+          }
+          return;
+        }
+        if (scenario === "two healthy writers") {
+          const sent = Promise.withResolvers<void>();
+          const write = localStorage.setItem.bind(localStorage);
+          const observed = vi
+            .spyOn(Storage.prototype, "setItem")
+            .mockImplementation((name, value) => {
+              if (name === key && value.includes("/second-draft"))
+                sent.resolve();
+              write(name, value);
+            });
+          try {
+            stageSibling();
+            shared.stageMounted(second, "/second-draft");
+            await sent.promise;
+            await navigator.locks.request(
+              "traycer-account-retirement",
+              () => undefined,
+            );
+          } finally {
+            observed.mockRestore();
+          }
+          const reopened = await open("healthy-staging-reopen", live);
+          expect(JSON.stringify(shared.mountedStaging(reopened))).toContain(
+            "/second-draft",
+          );
+          expect(
+            JSON.stringify(
+              reopened.staging.readStagedWorktreeIntent(siblingSlot),
+            ),
+          ).toContain("/sibling-draft");
+          return;
+        }
+        const verifyFault = async (): Promise<void> => {
+          if (scenario === "unknown evidence") {
+            worktrees.getState().stageEntry(shared.MOUNTED_STAGING_SLOT, {
+              kind: "worktree",
+              workspacePath: "/last-committed",
+              repoIdentifier: null,
+              isPrimary: true,
+              branch: {
+                type: "new",
+                name: "old-branch",
+                source: "main",
+                carryUncommittedChanges: false,
+              },
+              scripts: null,
+            });
+          } else {
+            shared.stageMounted(second, "/last-committed");
+          }
+          await vi.waitFor(() =>
+            expect(localStorage.getItem(key)).toContain("/last-committed"),
+          );
+          holdNext = true;
+          if (scenario === "unknown evidence") {
+            worktrees
+              .getState()
+              .stageBranchName(
+                shared.MOUNTED_STAGING_SLOT,
+                "/last-committed",
+                queuedPick,
+              );
+          } else {
+            shared.stageMounted(second, queuedPick);
+          }
+          await entered.promise;
+
+          if (scenario === "clear") {
+            const { clearAllPersistedStores } =
+              await import("@/lib/persist/wipe");
+            await clearAllPersistedStores({ hostClear: null });
+            expect(localStorage.getItem(key)).toBeNull();
+          } else if (scenario === "raw retirement") {
+            pair.file.gate.open = false;
+            await shared.removeOutside(pair);
+            expect(await read()).toEqual([]);
+            await vi.waitFor(() =>
+              expect(localStorage.getItem(key)).toBeNull(),
+            );
+          } else if (scenario === "unknown evidence") {
+            unavailable = true;
+            stageSibling();
+          }
+
+          held.resolve();
+          await navigator.locks.request(
+            "traycer-account-retirement",
+            () => undefined,
+          );
+          if (scenario === "unknown evidence") {
+            expect(localStorage.getItem(key)).not.toContain(queuedPick);
+            unavailable = false;
+            await vi.waitFor(
+              () => expect(localStorage.getItem(key)).toContain(queuedPick),
+              { timeout: 3_000 },
+            );
+          } else if (scenario === "different receipt") {
+            expect(localStorage.getItem(key)).not.toContain(queuedPick);
+          } else {
+            expect(localStorage.getItem(key)).toBeNull();
+          }
+          if (scenario === "raw retirement")
+            await shared.signInAs(first, pair.host, "after-raw-retirement");
+          const reopened = await open("lifetime-reopen", live);
+          if (scenario === "unknown evidence") {
+            expect(JSON.stringify(shared.mountedStaging(reopened))).toContain(
               queuedPick,
             );
-        } else {
-          shared.stageMounted(second, queuedPick);
-        }
-        await entered.promise;
-
-        if (scenario === "clear") {
-          const { clearAllPersistedStores } =
-            await import("@/lib/persist/wipe");
-          await clearAllPersistedStores({ hostClear: null });
-          expect(localStorage.getItem(key)).toBeNull();
-        } else if (scenario === "raw retirement") {
-          pair.file.gate.open = false;
-          await shared.removeOutside(pair);
-          expect(await read()).toEqual([]);
-          await vi.waitFor(() => expect(localStorage.getItem(key)).toBeNull());
-        } else if (scenario === "unknown evidence") {
-          unavailable = true;
-        }
-
-        held.resolve();
-        await navigator.locks.request(
-          "traycer-account-retirement",
-          () => undefined,
-        );
-        if (scenario === "unknown evidence") {
-          expect(localStorage.getItem(key)).not.toContain(queuedPick);
-          unavailable = false;
-          await vi.waitFor(
-            () => expect(localStorage.getItem(key)).toContain(queuedPick),
-            { timeout: 3_000 },
-          );
-        } else if (scenario === "different receipt") {
-          expect(localStorage.getItem(key)).not.toContain(queuedPick);
-        } else {
-          expect(localStorage.getItem(key)).toBeNull();
-        }
-        if (scenario === "raw retirement")
-          await shared.signInAs(first, pair.host, "after-raw-retirement");
-        const reopened = await open("lifetime-reopen", live);
-        if (scenario === "unknown evidence") {
-          expect(JSON.stringify(shared.mountedStaging(reopened))).toContain(
-            queuedPick,
-          );
-        } else if (scenario === "different receipt") {
-          expect(JSON.stringify(shared.mountedStaging(reopened))).not.toContain(
-            queuedPick,
-          );
-        } else {
-          expect(shared.mountedStaging(reopened)).toBeNull();
-        }
+            expect(
+              JSON.stringify(
+                reopened.staging.readStagedWorktreeIntent(siblingSlot),
+              ),
+            ).toContain("/sibling-draft");
+          } else if (scenario === "different receipt") {
+            expect(
+              JSON.stringify(shared.mountedStaging(reopened)),
+            ).not.toContain(queuedPick);
+          } else {
+            expect(shared.mountedStaging(reopened)).toBeNull();
+          }
+        };
+        await verifyFault();
       } finally {
         held.resolve();
         for (const window of windows) window.unmount();

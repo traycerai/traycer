@@ -12,7 +12,10 @@ import {
   useWorktreeIntentStagingStore,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { worktreeIntentStagingKey } from "@/lib/persist";
-import { onDesktopAccountClear } from "@/lib/persist/preference-storage";
+import {
+  onDesktopAccountClear,
+  onDesktopReceiptFence,
+} from "@/lib/persist/preference-storage";
 import { publishWorktreeStagingScope } from "@/lib/worktree/worktree-staging-lifetime";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -103,6 +106,15 @@ export function WorktreeIntentStagingPersistLifecycleBridge(
   );
 
   useEffect(() => {
+    const stopFence = onDesktopReceiptFence((accountId) => {
+      if (
+        useWorktreeIntentStagingStore.persist.getOptions().name !==
+        worktreeIntentStagingKey(accountId)
+      )
+        return;
+      publishWorktreeStagingScope(accountId);
+      resetMountedStaging();
+    });
     const stopClear = onDesktopAccountClear(() => {
       const account = useAuthStore.getState().profile?.userId ?? null;
       publishWorktreeStagingScope(account);
@@ -134,6 +146,7 @@ export function WorktreeIntentStagingPersistLifecycleBridge(
       }
     });
     return () => {
+      stopFence();
       stopAuth();
       stopRetirement();
       stopClear();

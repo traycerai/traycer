@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   basePersistOptions,
   installCrossWindowRehydrate,
@@ -116,7 +117,7 @@ function persistedLayout(persistedState: unknown): BotColumnLayout {
 }
 
 export const useBotColumnLayoutStore = create<BotColumnLayoutState>()(
-  persist(
+  persistRouted(
     (set) => ({
       ...EMPTY_LAYOUT,
       setSectionOrder: (order, model) => {

@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 
@@ -16,7 +17,7 @@ interface ProvidersWorkspaceSelectionStore {
 
 export const useProvidersWorkspaceSelectionStore =
   create<ProvidersWorkspaceSelectionStore>()(
-    persist(
+    persistRouted(
       (set) => ({
         selectedByHostId: {},
         setSelected: (hostId, workspaceRoot) => {

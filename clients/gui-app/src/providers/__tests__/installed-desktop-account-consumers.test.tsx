@@ -22,6 +22,8 @@ import {
   composerSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { LandingDraftMirrorMount } from "@/hooks/drafts/use-landing-draft-mirror";
 
 const { mirror } = vi.hoisted(() => ({
@@ -423,6 +425,108 @@ describe("installed desktop account consumers", () => {
     expect(mirror).toHaveBeenLastCalledWith("picked-host");
   });
 
+  it.each([1, 2])(
+    "applies a run setting edited during a failed account load over saved settings at version %s",
+    async (version) => {
+      await openWithSavedPin(main);
+      const key = "traycer-gui-app:composer-run-settings";
+      const saved: ChatRunSettings = {
+        ultracode: false,
+        harnessId: "codex",
+        model: "saved-model",
+        permissionMode: "supervised",
+        reasoningEffort: null,
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: null,
+      };
+      const untouched = { ...saved, model: "untouched-host-model" };
+      const changed = { ...saved, model: "picked-during-fault" };
+      await main.writeRecord(
+        ACCOUNT,
+        key,
+        version === 1
+          ? {
+              version,
+              state: {
+                globalLastRunSettings: saved,
+                epicRunSettingsByEpicId: {
+                  "old-epic": { settings: untouched, updatedAt: 10 },
+                },
+              },
+            }
+          : {
+              version,
+              state: {
+                globalLastRunSettingsByHostId: {
+                  "edited-host": saved,
+                  "other-host": untouched,
+                },
+                epicRunSettingsByEpicHost: {
+                  "epic saved-host": { settings: untouched, updatedAt: 10 },
+                },
+                legacyGlobalLastRunSettings: null,
+                legacyEpicRunSettingsByEpicId: {},
+              },
+            },
+      );
+      const load = vi
+        .spyOn(main.bridge, "loadAccount")
+        .mockRejectedValue(new Error("unreadable"));
+      vi.useFakeTimers();
+      render(
+        <AccountPreferencesGate>
+          <div>runtime</div>
+        </AccountPreferencesGate>,
+      );
+      await act(async () => vi.advanceTimersByTimeAsync(2_000));
+      expect(installedAccountPreferences()).toBeNull();
+      expect(
+        useComposerRunSettingsStore.getState().globalLastRunSettingsByHostId,
+      ).toEqual({});
+      act(() =>
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings("edited-host", changed, 20),
+      );
+
+      load.mockRestore();
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      expect(installedAccountPreferences()).toBe(ACCOUNT);
+      await main.flush();
+      const reopened = await main.reopen();
+      const result = await reopened.loadAccount({
+        requestId: "read-recovered-settings",
+        accountId: ACCOUNT,
+        importReport: { kind: "failed" },
+        emailImport: null,
+        admit: () => true,
+        stillAdmitted: () => true,
+      });
+      expect(result?.records[key]?.value).toMatchObject({
+        version: 2,
+        state:
+          version === 1
+            ? {
+                globalLastRunSettingsByHostId: { "edited-host": changed },
+                legacyGlobalLastRunSettings: saved,
+                legacyEpicRunSettingsByEpicId: {
+                  "old-epic": { settings: untouched, updatedAt: 10 },
+                },
+              }
+            : {
+                globalLastRunSettingsByHostId: {
+                  "edited-host": changed,
+                  "other-host": untouched,
+                },
+                epicRunSettingsByEpicHost: {
+                  "epic saved-host": { settings: untouched, updatedAt: 10 },
+                },
+              },
+      });
+    },
+  );
+
   it("mirrors while account load retries continue and saves a pick after recovery", async () => {
     await openWithSavedPin(main);
     const load = vi
@@ -466,6 +570,111 @@ describe("installed desktop account consumers", () => {
     });
     expect(saved?.records[PIN_KEY]?.value).toMatchObject({
       state: { selections: { [LANDING]: "picked-while-unavailable" } },
+    });
+  });
+
+  it("keeps a pick made before the replacement account's first load rejects", async () => {
+    await openWithSavedPin(main);
+    const sibling = composerSurfaceKey("other-draft");
+    const bob = { userId: "bob", userName: "Bob", email: "bob@example.com" };
+    await main.writeRecord(bob.userId, PIN_KEY, {
+      version: 1,
+      state: { selections: { [sibling]: "saved-bob-host" } },
+    });
+    render(
+      <AccountPreferencesGate>
+        <div>runtime</div>
+      </AccountPreferencesGate>,
+    );
+    await act(nextInstalled);
+    const started = Promise.withResolvers<void>();
+    const first = Promise.withResolvers<never>();
+    vi.spyOn(main.bridge, "loadAccount").mockImplementationOnce(() => {
+      started.resolve();
+      return first.promise;
+    });
+    vi.useFakeTimers();
+    act(() => {
+      main.setSignedIn(bob.userId, bob.email);
+      useAuthStore.setState({ status: "signed-in", profile: bob });
+    });
+    await started.promise;
+    act(() =>
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(LANDING, "first-load-pick"),
+    );
+    await act(async () => {
+      first.reject(new Error("first account read failed"));
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(installedAccountPreferences()).toBe(bob.userId);
+    expect(useSurfaceHostSelectionStore.getState().selections).toEqual({
+      [LANDING]: "first-load-pick",
+      [sibling]: "saved-bob-host",
+    });
+    await main.flush();
+    const reopened = await main.reopen();
+    const saved = await reopened.loadAccount({
+      requestId: "verify-first-load-pick",
+      accountId: bob.userId,
+      importReport: { kind: "failed" },
+      emailImport: null,
+      admit: () => true,
+      stillAdmitted: () => true,
+    });
+    expect(saved?.records[PIN_KEY]?.value).toMatchObject({
+      state: {
+        selections: {
+          [LANDING]: "first-load-pick",
+          [sibling]: "saved-bob-host",
+        },
+      },
+    });
+  });
+
+  it("retries the initial admission query and replays a pick for that binding", async () => {
+    const sibling = composerSurfaceKey("saved-draft");
+    await main.writeRecord(ACCOUNT, PIN_KEY, {
+      version: 1,
+      state: { selections: { [sibling]: "saved-host" } },
+    });
+    const admission = vi.spyOn(main.bridge, "admission");
+    admission.mockRejectedValueOnce(new Error("initial admission unavailable"));
+    vi.useFakeTimers();
+    await openDesktopPreferences(main.bridge);
+    render(
+      <AccountPreferencesGate>
+        <div>runtime</div>
+      </AccountPreferencesGate>,
+    );
+    expect(installedAccountPreferences()).toBeNull();
+    act(() =>
+      useSurfaceHostSelectionStore
+        .getState()
+        .setSelection(LANDING, "before-admission"),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(admission).toHaveBeenCalledTimes(2);
+    expect(installedAccountPreferences()).toBe(ACCOUNT);
+    expect(useSurfaceHostSelectionStore.getState().selections).toEqual({
+      [sibling]: "saved-host",
+      [LANDING]: "before-admission",
+    });
+    await main.flush();
+    const reopened = await main.reopen();
+    const saved = await reopened.loadAccount({
+      requestId: "verify-retried-admission",
+      accountId: ACCOUNT,
+      importReport: { kind: "failed" },
+      emailImport: null,
+      admit: () => true,
+      stillAdmitted: () => true,
+    });
+    expect(saved?.records[PIN_KEY]?.value).toMatchObject({
+      state: {
+        selections: { [sibling]: "saved-host", [LANDING]: "before-admission" },
+      },
     });
   });
 });

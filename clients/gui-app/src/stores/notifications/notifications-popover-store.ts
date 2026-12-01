@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   ALL_NOTIFICATION_CATEGORIES,
@@ -72,7 +73,7 @@ function restorePersistedFilters(persisted: unknown): {
 }
 
 export const useNotificationsPopoverStore = create<NotificationsPopoverState>()(
-  persist(
+  persistRouted(
     (set) => ({
       open: false,
       originUnavailable: false,

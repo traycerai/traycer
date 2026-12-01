@@ -5,7 +5,8 @@ import {
 import { create } from "zustand";
 import { retainLegacyLayoutFields } from "@/lib/layout/legacy-layout-records";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
   basePersistOptions,
@@ -617,7 +618,7 @@ function partializeSettingsState(state: SettingsState): PersistedSettingsState {
 }
 
 export const useSettingsStore = create<SettingsState>()(
-  persist(
+  persistRouted(
     (set) => ({
       startPageWallpaper: null,
       showGreeting: true,

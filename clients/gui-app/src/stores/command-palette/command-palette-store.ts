@@ -9,7 +9,8 @@
  * zustand discard the old blob and reboot from initial state.
  */
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 
@@ -30,7 +31,7 @@ export interface CommandPaletteState {
 }
 
 export const useCommandPaletteStore = create<CommandPaletteState>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       open: false,
       query: "",

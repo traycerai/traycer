@@ -1,7 +1,11 @@
 import { create } from "zustand";
 import { z } from "zod";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  onPreferenceLedgerReady,
+  preferenceLedgerHeld,
+  preferenceStorage,
+} from "@/lib/persist/preference-storage";
 import {
   ensureVisibleThemeBorders,
   themeDefinitionSchema,
@@ -227,7 +231,7 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
   };
   const drain = async (): Promise<void> => {
     saving = true;
-    while (pending.length > 0) {
+    while (pending.length > 0 && !preferenceLedgerHeld()) {
       await saveBatch(takeBatch());
     }
     saving = false;
@@ -242,6 +246,9 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
       if (!saving) void drain();
     });
   if (typeof window !== "undefined") {
+    onPreferenceLedgerReady(() => {
+      if (!saving) void drain();
+    });
     preferenceStorage.subscribe(key, (notice) => {
       if (notice === "reset") {
         const discarded = pending;

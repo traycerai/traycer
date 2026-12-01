@@ -4,6 +4,7 @@ import {
   DEVICE_PREFERENCE_KEYS,
 } from "@/lib/persist/routed-preference-keys";
 import type { ThemeDefinition } from "@/lib/themes/theme-definition";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   DesktopPreferenceBridge,
   PreferenceChange,
@@ -479,6 +480,10 @@ function forwardChange(
   change: DesktopStateChange,
   handler: (next: PreferenceChange) => void,
 ): void {
+  if (change.kind === "ledger-ready") {
+    handler(change);
+    return;
+  }
   if (change.kind === "record") {
     handler({
       kind: "record",
@@ -519,6 +524,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
       records[key] = toPreferenceRecord(record);
     }
     return {
+      ...snapshot,
       requestId: snapshot.requestId,
       revision: snapshot.revision,
       records,
@@ -540,6 +546,10 @@ class ServiceBridge implements DesktopPreferenceBridge {
           requestId: request.requestId,
           id: { key: request.id.key, accountId: request.id.accountId },
           value: recordBody(request.value),
+          ...(request.edit === undefined ? {} : { edit: request.edit }),
+          ...(request.clearRevision === undefined
+            ? {}
+            : { clearRevision: request.clearRevision }),
         }),
       );
       return {
@@ -1588,6 +1598,145 @@ describe("desktop preference import", () => {
     expect(recordState(written)).toBeNull();
   });
 
+  it.each(["saved", "missing", "cleared"] as const)(
+    "holds a theme edit across an unreadable ledger with a %s library",
+    async (scenario) => {
+      const fs = new MemoryFs();
+      if (scenario !== "missing") {
+        const themes = await import("@/stores/settings/theme-library-store");
+        await themes.useThemeLibraryStore.getState().saveTheme(theme(THEME_ID));
+        await openWindow(createService(fs, new FakeClock()), new SaveGate());
+        vi.resetModules();
+      }
+      fs.unreadableFile = "import.json";
+      const clock = new FakeClock();
+      const service = createService(fs, clock);
+      await openWindow(service, new SaveGate());
+      const { useThemeLibraryStore } =
+        await import("@/stores/settings/theme-library-store");
+      expect(useThemeLibraryStore.getState().contrast).toBe(100);
+      const change = useThemeLibraryStore
+        .getState()
+        .setAppearancePreference({ contrast: 114 });
+      fs.unreadableFile = null;
+      if (scenario === "cleared") {
+        await service.clear({ requestId: "clear-held-theme-edit" });
+      } else {
+        clock.advance(1_000);
+      }
+      expect(await change).toBe(scenario !== "cleared");
+      expect(useThemeLibraryStore.getState()).toMatchObject({
+        error: null,
+        contrast: scenario === "cleared" ? 100 : 114,
+      });
+      vi.resetModules();
+      await openWindow(createService(fs, new FakeClock()), new SaveGate());
+      const reopened = await import("@/stores/settings/theme-library-store");
+      expect(reopened.useThemeLibraryStore.getState()).toMatchObject({
+        contrast: scenario === "cleared" ? 100 : 114,
+        selected: { dark: scenario === "saved" ? THEME_ID : null },
+      });
+    },
+  );
+
+  it("serves an announcement consumed during a held read in both mounted windows and on reopen", async () => {
+    const fs = new MemoryFs();
+    const clock = new FakeClock();
+    const key = deviceKey("feature-announcements");
+    await plant(fs, "import.json", recordEnvelope([key], false));
+    await plant(
+      fs,
+      "feature-announcements.json",
+      recordEnvelope(
+        {
+          version: 0,
+          state: { consumed: { "login-import": 123 } },
+        },
+        true,
+      ),
+    );
+    fs.unreadableFile = "import.json";
+    const service = createService(fs, clock);
+    await openWindow(service, new SaveGate());
+    const first = await import("@/stores/settings/feature-announcements-store");
+    vi.resetModules();
+    await openWindow(service, new SaveGate());
+    const second =
+      await import("@/stores/settings/feature-announcements-store");
+    expect(
+      first.useFeatureAnnouncementsStore.getState().claim("session-import"),
+    ).toBe(true);
+    expect(second.useFeatureAnnouncementsStore.getState().consumed).toEqual({});
+    fs.unreadableFile = null;
+    clock.advance(1_000);
+    await service.flush();
+    const expectConsumed = (
+      consumed: Readonly<
+        Partial<Record<"login-import" | "session-import", number>>
+      >,
+    ): void => {
+      expect(consumed).toMatchObject({
+        "login-import": 123,
+        "session-import": expect.any(Number),
+      });
+    };
+    await vi.waitFor(() => {
+      expectConsumed(first.useFeatureAnnouncementsStore.getState().consumed);
+      expectConsumed(second.useFeatureAnnouncementsStore.getState().consumed);
+    });
+    vi.resetModules();
+    await openWindow(createService(fs, new FakeClock()), new SaveGate());
+    const reopened =
+      await import("@/stores/settings/feature-announcements-store");
+    expectConsumed(reopened.useFeatureAnnouncementsStore.getState().consumed);
+  });
+
+  it.each(["already held", "delivered late"] as const)(
+    "discards an announcement dismissal %s across an accepted clear",
+    async (scenario) => {
+      const fs = new MemoryFs();
+      const clock = new FakeClock();
+      const key = deviceKey("feature-announcements");
+      await plant(fs, "import.json", recordEnvelope([key], false));
+      fs.unreadableFile = "import.json";
+      const service = createService(fs, clock);
+      const bridge = await openWindow(service, new SaveGate());
+      const announcements =
+        await import("@/stores/settings/feature-announcements-store");
+      const started = Promise.withResolvers<void>();
+      const deliver = Promise.withResolvers<void>();
+      const sent = Promise.withResolvers<void>();
+      const setItem = bridge.setItem;
+      vi.spyOn(bridge, "setItem").mockImplementationOnce(async (request) => {
+        started.resolve();
+        if (scenario === "delivered late") await deliver.promise;
+        const result = await setItem(request);
+        sent.resolve();
+        return result;
+      });
+      announcements.useFeatureAnnouncementsStore
+        .getState()
+        .consume("session-import");
+      await started.promise;
+      if (scenario === "already held") await sent.promise;
+      fs.unreadableFile = null;
+      await service.clear({ requestId: "clear-announcement-dismissal" });
+      deliver.resolve();
+      await sent.promise;
+      await service.flush();
+      expect(
+        announcements.useFeatureAnnouncementsStore.getState().consumed,
+      ).toEqual({});
+      vi.resetModules();
+      await openWindow(createService(fs, new FakeClock()), new SaveGate());
+      const reopened =
+        await import("@/stores/settings/feature-announcements-store");
+      expect(reopened.useFeatureAnnouncementsStore.getState().consumed).toEqual(
+        {},
+      );
+    },
+  );
+
   it("lists the same device and account keys as the renderer", () => {
     const keysOf = (scope: "device" | "account"): string[] =>
       DESKTOP_STATE_ROUTES.filter((route) => route.scope === scope)
@@ -1622,7 +1771,7 @@ describe("desktop preference import", () => {
     expect(await ledgerKeys(fs)).toContain(ONBOARDING_KEY);
   });
 
-  it("holds edits of a marked record until the next launch can read the ledger", async () => {
+  it("holds settings and theme edits until the same launch can read the ledger", async () => {
     await seedInstall();
     vi.resetModules();
     const fs = new MemoryFs();
@@ -1650,20 +1799,15 @@ describe("desktop preference import", () => {
     expect(await fileImported(fs, "settings")).toBe(true);
 
     const themes = await import("@/stores/settings/theme-library-store");
-    expect(
-      await themes.useThemeLibraryStore.getState().setAppearancePreference({
-        contrast: 80,
-      }),
-    ).toBe(false);
+    const pending = themes.useThemeLibraryStore
+      .getState()
+      .setAppearancePreference({ contrast: 80 });
+    expect(themes.useThemeLibraryStore.getState().error).toBeNull();
     expect(contrastOf(await fileBody(fs, "theme-library"))).not.toBe(80);
 
     fs.unreadableFile = null;
     await degraded.flush();
-    expect(
-      await themes.useThemeLibraryStore.getState().setAppearancePreference({
-        contrast: 80,
-      }),
-    ).toBe(true);
+    expect(await pending).toBe(true);
     const settingsRenames = fs.renameCount("settings");
     const themeRenames = fs.renameCount("theme-library");
     vi.resetModules();
@@ -2042,6 +2186,94 @@ describe("desktop preference import", () => {
     expect(window.localStorage.getItem(SETTINGS_KEY)).toBe(light);
   });
 
+  it("migrates the saved run settings before applying edits held by the ledger", async () => {
+    const fs = new MemoryFs();
+    const clock = new FakeClock();
+    const key = "traycer-gui-app:composer-run-settings";
+    const accountId = "account-with-v1-settings";
+    const saved: ChatRunSettings = {
+      harnessId: "codex",
+      model: "old-model",
+      reasoningEffort: null,
+      serviceTier: null,
+      profileId: null,
+      permissionMode: "supervised",
+      agentMode: "regular",
+      ultracode: false,
+    };
+    const oldEpic = { settings: saved, updatedAt: 10 };
+    const first = createService(fs, clock);
+    await first.load();
+    await first.setItem({
+      requestId: "seed-v1-run-settings",
+      id: { key, accountId },
+      value: {
+        version: 1,
+        state: {
+          globalLastRunSettings: saved,
+          epicRunSettingsByEpicId: { kept: oldEpic, removed: oldEpic },
+        },
+      },
+    });
+    await first.flush();
+    await plant(fs, "import.json", recordEnvelope([], false));
+    fs.unreadableFile = "import.json";
+    const service = createService(fs, clock);
+    const bridge = new ServiceBridge(service, new SaveGate(), []);
+    bridge.admission = () => Promise.resolve({ admissionId: 1, accountId });
+    bridge.loadAccount = async (request) => {
+      const value = await service.loadAccount({
+        ...request,
+        admit: () => true,
+        stillAdmitted: () => true,
+      });
+      if (value === null) throw new Error("test account was not admitted");
+      return { kind: "loaded", ...request, ...value };
+    };
+    const preferences = await import("@/lib/persist/preference-storage");
+    await preferences.openDesktopPreferences(bridge);
+    preferences.bindAccountPreferences({ accountId, legacyEmail: null });
+    await vi.waitFor(() =>
+      expect(preferences.installedAccountPreferences()).toBe(accountId),
+    );
+    const { useComposerRunSettingsStore } =
+      await import("@/stores/composer/composer-run-settings-store");
+    const { composerRunSettingsKey } = await import("@/lib/persist/keys");
+    useComposerRunSettingsStore.persist.setOptions({
+      name: composerRunSettingsKey(accountId),
+    });
+    await useComposerRunSettingsStore.persist.rehydrate();
+    const edits = useComposerRunSettingsStore.getState();
+    expect(edits.legacyGlobalLastRunSettings).toBeNull();
+    const picked = { ...saved, model: "new-host-model" };
+    edits.setGlobalRunSettings("recovered-host", picked, 20);
+    edits.clearEpicRunSettings(["removed"]);
+    await Promise.all(bridge.writeSettled);
+    fs.unreadableFile = null;
+    await service.flush();
+    const reopened = createService(fs, new FakeClock());
+    await reopened.load();
+    const record = await reopened.loadAccount({
+      requestId: "reopen-migrated-run-settings",
+      accountId,
+      emailImport: null,
+      importReport: { kind: "failed" },
+      admit: () => true,
+      stillAdmitted: () => true,
+    });
+    expect(record?.records[key]?.value).toMatchObject({
+      version: 2,
+      state: {
+        globalLastRunSettingsByHostId: { "recovered-host": picked },
+        legacyGlobalLastRunSettings: saved,
+        legacyEpicRunSettingsByEpicId: { kept: oldEpic },
+      },
+    });
+    expect(record?.records[key]?.value).not.toHaveProperty(
+      "state.legacyEpicRunSettingsByEpicId.removed",
+    );
+  });
+
   it("serves a held edit to both windows after the ledger recovers", async () => {
     const fs = new MemoryFs();
     const clock = new FakeClock();
@@ -2051,6 +2283,17 @@ describe("desktop preference import", () => {
       recordEnvelope({ version: 1, state: { kept: "marked-layout" } }, true),
     );
     await plant(fs, "import.json", recordEnvelope([SETTINGS_KEY], false));
+    await plant(
+      fs,
+      "settings.json",
+      recordEnvelope(
+        {
+          version: 1,
+          state: { theme: "dark", quoteReplyEnabled: false, uiFontSize: 19 },
+        },
+        true,
+      ),
+    );
     fs.unreadableFile = "import.json";
     window.localStorage.setItem(
       SETTINGS_KEY,
@@ -2064,7 +2307,10 @@ describe("desktop preference import", () => {
     expect(
       preferencesA.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
     ).toBe(false);
-    expect(settingsA.useSettingsStore.getState().theme).toBe("system");
+    expect(settingsA.useSettingsStore.getState()).toMatchObject({
+      theme: "system",
+      quoteReplyEnabled: true,
+    });
     settingsA.useSettingsStore.getState().setTheme("light");
     expect(window.localStorage.getItem(SETTINGS_KEY)).toContain("dark");
     expect(
@@ -2090,7 +2336,8 @@ describe("desktop preference import", () => {
     expect(await ledgerKeys(fs)).toContain(LAYOUT_KEY);
 
     vi.resetModules();
-    await openWindow(service, new SaveGate());
+    const reopened = createService(fs, new FakeClock());
+    await openWindow(reopened, new SaveGate());
     const preferencesB = await import("@/lib/persist/preference-storage");
     const settingsB = await import("@/stores/settings/settings-store");
     await settingsB.useSettingsStore.persist.rehydrate();
@@ -2108,12 +2355,15 @@ describe("desktop preference import", () => {
       preferencesB.preferenceStorage.servesFromLocalStorage(SETTINGS_KEY),
     ).toBe(false);
     expect(settingsA.useSettingsStore.getState().theme).toBe("light");
-    expect(settingsB.useSettingsStore.getState().theme).toBe("light");
+    expect(settingsB.useSettingsStore.getState()).toMatchObject({
+      theme: "light",
+      quoteReplyEnabled: false,
+      uiFontSize: 19,
+    });
 
-    await preferencesB.clearDesktopPreferences();
+    await preferencesA.clearDesktopPreferences();
     expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
     expect(preferencesA.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
-    expect(preferencesB.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
-    expect(settingsB.useSettingsStore.getState().theme).toBe("system");
+    expect(settingsA.useSettingsStore.getState().theme).toBe("system");
   });
 });

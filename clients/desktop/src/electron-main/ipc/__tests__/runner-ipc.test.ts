@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { DesktopStateStore } from "../../windows/desktop-state-store";
 import { join } from "node:path";
 import log from "electron-log";
 import { ipcRenderer } from "electron";
@@ -4772,6 +4773,10 @@ describe("RunnerIpcBridge", () => {
     const windowB = buildWindow();
     registry.add("window-a", 101, windowA);
     registry.add("window-b", 202, windowB);
+    const dir = await mkdtemp(join(tmpdir(), "traycer-window-restore-"));
+    const filePath = join(dir, "desktop-windows.json");
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const store = new DesktopStateStore({ filePath, logger });
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
       hostController: new FakeHostController(),
@@ -4782,7 +4787,7 @@ describe("RunnerIpcBridge", () => {
       authTokenStore: undefined,
       windowRegistry: registry,
       ownership: new EpicWindowOwnership(null),
-      perWindowState: new PerWindowState(null),
+      perWindowState: new PerWindowState(store),
       authSession: new DesktopAuthSession(),
       quitState: undefined,
     });
@@ -4859,16 +4864,13 @@ describe("RunnerIpcBridge", () => {
     expect(windowA.sentMessages).toEqual([]);
     expect(windowB.sentMessages).toEqual([]);
 
-    // clear by sender: removes window-a's snapshot but does NOT forward the empty
-    // snapshot to any renderer. A `clear` is a window-teardown wipe; pushing its
-    // empty snapshot could clobber a still-alive window that transiently dropped
-    // from the registry (reload / re-registration), and the "Clear local app
-    // state" path reloads the window rather than relying on the echo. Window-b is
-    // likewise untouched.
+    // Clear local app state leaves both native windows restorable even if the
+    // process exits before the initiating renderer reloads.
+    await updateHandler(sender(202), { activeRoute: "/sibling" });
     windowA.sentMessages.length = 0;
     windowB.sentMessages.length = 0;
     const empty = {
-      revision: 0,
+      revision: 2,
       epicTabs: [],
       activeTabId: null,
       canvasByTabId: {},
@@ -4878,6 +4880,18 @@ describe("RunnerIpcBridge", () => {
       activeRoute: null,
     };
     await clearHandler(sender(101));
+    try {
+      await store.flush();
+      const reopened = new DesktopStateStore({ filePath, logger });
+      await reopened.load();
+      expect(reopened.getRestorableWindowEntries()).toMatchObject([
+        { windowId: "window-a", snapshot: empty },
+        { windowId: "window-b", snapshot: { activeRoute: "/sibling" } },
+      ]);
+    } finally {
+      await store.flush();
+      await rm(dir, { recursive: true, force: true });
+    }
     expect(await getHandler(sender(101))).toEqual(empty);
     expect(windowA.sentMessages).toEqual([]);
     expect(windowB.sentMessages).toEqual([]);

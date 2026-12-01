@@ -1,3 +1,4 @@
+import type { StagingCutoffs } from "@traycer-clients/shared/preference-field-edits";
 import { createContext } from "react";
 import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
 import type {
@@ -13,7 +14,12 @@ import {
   EMAIL_BUCKETED_ACCOUNT_KEYS,
 } from "@/lib/persist/routed-preference-keys";
 import { emitNamedAccountRetirement } from "@/lib/persist/named-account-retirement";
-import { publishWorktreeStagingScope } from "@/lib/worktree/worktree-staging-lifetime";
+import {
+  publishWorktreeStagingScope,
+  savedStagingGeneration,
+  stagingCutoff,
+} from "@/lib/worktree/worktree-staging-lifetime";
+import { readDesktopWriteAdmission } from "@/lib/persist/preference-storage";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -80,6 +86,28 @@ function refreshMountedBucket(hash: string): void {
   }
 }
 
+function sweepObsoleteStaging(cutoffs: StagingCutoffs | undefined): void {
+  if (
+    cutoffs === undefined ||
+    (cutoffs.global === 0 && Object.keys(cutoffs.accounts).length === 0)
+  )
+    return;
+  const storage = window.localStorage;
+  const stagingNames = Array.from({ length: storage.length }, (_, index) =>
+    storage.key(index),
+  );
+  for (const name of stagingNames) {
+    if (name === null || !name.startsWith(stagingPrefix)) continue;
+    const hash = accountBucketHash(name.slice(stagingPrefix.length));
+    if (
+      savedStagingGeneration(storage.getItem(name)) <
+      stagingCutoff(cutoffs, hash)
+    ) {
+      storage.removeItem(name);
+    }
+  }
+}
+
 /** One origin lock protects shared buckets. Each window refreshes its own mounted copy. */
 export function startDesktopAccountRetirements(options: {
   readonly read: () => Promise<
@@ -103,12 +131,18 @@ export function startDesktopAccountRetirements(options: {
     },
   });
   let disposed = false;
+  const isDisposed = (): boolean => disposed;
   let inFlight = false;
   let revision = 0;
   let retry: number | null = null;
-  const sync = async (): Promise<boolean> => {
+  const sync = async (): Promise<
+    readonly RendererAccountRetirement[] | null
+  > => {
     const receipts = await options.read();
-    if (disposed || receipts === null) return false;
+    if (disposed || receipts === null) return null;
+    const admission = await readDesktopWriteAdmission();
+    if (isDisposed() || admission?.stagingCutoffs === null) return null;
+    sweepObsoleteStaging(admission?.stagingCutoffs);
     const completed: RendererAccountRetirement[] = [];
     for (const receipt of receipts) {
       if (receipt.pending) {
@@ -124,8 +158,7 @@ export function startDesktopAccountRetirements(options: {
         seen.set(receipt.accountHash, receipt.id);
       }
     }
-    if (completed.length > 0) await options.acknowledge(completed);
-    return true;
+    return completed;
   };
   const run = (): void => {
     if (disposed || inFlight) return;
@@ -135,6 +168,11 @@ export function startDesktopAccountRetirements(options: {
     const startedAt = revision;
     const pending = Promise.resolve(withAccountStorageLock(sync));
     void pending
+      .then(async (completed) => {
+        if (completed === null) return false;
+        if (completed.length > 0) await options.acknowledge(completed);
+        return true;
+      })
       .catch((error: unknown) => {
         if (!disposed) options.failed(error);
         return false;

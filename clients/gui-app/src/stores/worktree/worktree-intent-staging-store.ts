@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
+import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import {
   type WorktreeBindingOwnerKind,
   type WorktreeEntryScripts,
@@ -18,14 +20,20 @@ import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
   desktopWriteAdmission,
+  preferenceBaseline,
   readDesktopWriteAdmission,
   type AccountWriteLifetime,
+  type PreferenceAdmission,
 } from "@/lib/persist/preference-storage";
 import { basePersistOptions, worktreeIntentStagingKey } from "@/lib/persist";
-import { worktreeIntentStagingKeyPrefix } from "@/lib/persist/keys";
+import {
+  rendererAccountRetirementKey,
+  worktreeIntentStagingKeyPrefix,
+} from "@/lib/persist/keys";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { retargetPersistedStore } from "@/lib/persist/zustand-persist-lifecycle";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
+import { stagingCutoff } from "@/lib/worktree/worktree-staging-lifetime";
 import {
   worktreeFolderIntentReferencesRemoved,
   type RemovedBranchRepo,
@@ -1093,7 +1101,19 @@ interface StagingReceiptFence {
 }
 let stagingReceipts: StagingReceiptFence | null | undefined;
 let reloadingStaging = false;
-const pendingStagingWrites = new Map<string, object>();
+type StagingIntents = WorktreeIntentStagingStore["intentByKey"];
+type StagingEdit = (intents: StagingIntents) => StagingIntents;
+
+interface PendingStagingWrite {
+  readonly admissionId: number;
+  readonly clearRevision: number;
+  readonly receipt: string | null;
+  readonly lifetime: AccountWriteLifetime;
+  readonly edits: StagingEdit[];
+  readonly write: (receipt: string | null) => void;
+}
+
+const pendingStagingWrites = new Map<string, PendingStagingWrite>();
 
 export function trackStagingRetirements(
   receipts: StagingReceiptFence,
@@ -1112,9 +1132,14 @@ export function discardStagingOnAuthEnd(
   name: string,
   discard: () => void,
 ): void {
-  persistStagingWrite(name, "retirement", (receipt) => {
-    if (receipt === null) discard();
-  });
+  persistStagingWrite(
+    name,
+    "retirement",
+    (receipt) => {
+      if (receipt === null) discard();
+    },
+    [],
+  );
 }
 
 export function holdStagingAccount(hash: string): void {
@@ -1145,6 +1170,25 @@ export function reloadMountedStaging(reset: () => void): void {
   withoutStagingPersistence(() => {
     reset();
     void useWorktreeIntentStagingStore.persist.rehydrate();
+    const name = useWorktreeIntentStagingStore.persist.getOptions().name;
+    const current = desktopWriteAdmission();
+    const pending =
+      name === undefined ? undefined : pendingStagingWrites.get(`edit:${name}`);
+    if (
+      pending !== undefined &&
+      current !== null &&
+      pending.admissionId ===
+        (current.writeAdmissionId ?? current.admissionId) &&
+      pending.receipt === current.retirementReceipt
+    ) {
+      const store = useWorktreeIntentStagingStore;
+      store.setState({
+        intentByKey: pending.edits.reduce(
+          (intents, edit) => edit(intents),
+          store.getState().intentByKey,
+        ),
+      });
+    }
   });
 }
 
@@ -1165,80 +1209,169 @@ export function retargetWorktreeStaging(
   if (legacyName === null || window.localStorage.getItem(legacyName) === null)
     return;
   const intents = store.getState().intentByKey;
-  persistStagingWrite(name, "migration", (receipt) => {
-    if (
-      receipt === null &&
-      store.persist.getOptions().name === name &&
-      store.getState().intentByKey === intents
-    ) {
-      withoutStagingPersistence(() =>
-        retargetPersistedStore({ store, name, legacyName }),
-      );
-    }
-  });
+  persistStagingWrite(
+    name,
+    "migration",
+    (receipt) => {
+      if (
+        receipt === null &&
+        store.persist.getOptions().name === name &&
+        store.getState().intentByKey === intents
+      ) {
+        withoutStagingPersistence(() =>
+          retargetPersistedStore({ store, name, legacyName }),
+        );
+      }
+    },
+    [],
+  );
 }
 
-const stagingStorage = createJSONStorage<
-  Pick<WorktreeIntentStagingStore, "intentByKey">
->(() => window.localStorage);
+interface StagingProjection {
+  readonly intentByKey: StagingIntents;
+  readonly stagingGeneration?: number;
+}
+
+const stagingStorage = createJSONStorage<StagingProjection>(
+  () => window.localStorage,
+);
+
+function sameStagingStamp(
+  existing: PendingStagingWrite,
+  next: PendingStagingWrite,
+): boolean {
+  return (
+    existing.admissionId === next.admissionId &&
+    existing.clearRevision === next.clearRevision &&
+    existing.receipt === next.receipt &&
+    existing.lifetime.scope === next.lifetime.scope &&
+    existing.lifetime.clearRevision === next.lifetime.clearRevision &&
+    existing.lifetime.stagingGeneration === next.lifetime.stagingGeneration
+  );
+}
+
+function stagingAdmissionMatches(
+  current: PreferenceAdmission,
+  job: PendingStagingWrite,
+): boolean {
+  const lifetime = job.lifetime;
+  return (
+    current.accountId === lifetime.accountId &&
+    (current.writeAdmissionId ?? current.admissionId) === job.admissionId &&
+    (current.clearRevision ?? 0) === job.clearRevision &&
+    captureAccountWriteLifetime().scope === lifetime.scope &&
+    (job.receipt !== null || accountWriteLifetimeCurrent(lifetime))
+  );
+}
+
+function stagingCleanupPending(hash: string, receipt: string | null): boolean {
+  return receipt === null
+    ? heldStagingAccounts.has(hash)
+    : window.localStorage.getItem(rendererAccountRetirementKey(hash)) !==
+        receipt;
+}
+
+function writeStagingBucket(
+  name: string,
+  job: PendingStagingWrite,
+  cutoff: number,
+): void {
+  if (job.edits.length === 0) {
+    job.write(job.receipt);
+    return;
+  }
+  if (stagingStorage === undefined) return;
+  const stored = stagingStorage.getItem(name);
+  const before =
+    stored instanceof Promise ||
+    stored?.version !== 2 ||
+    (stored.state.stagingGeneration ?? 0) < cutoff
+      ? {}
+      : stored.state.intentByKey;
+  const intentByKey = job.edits.reduce(
+    (intents, apply) => apply(intents),
+    before,
+  );
+  if (Object.keys(intentByKey).length === 0) stagingStorage.removeItem(name);
+  else
+    stagingStorage.setItem(name, {
+      state: { intentByKey, stagingGeneration: cutoff },
+      version: 2,
+    });
+}
 
 function persistStagingWrite(
   name: string,
   kind: "edit" | "migration" | "retirement",
   write: (receipt: string | null) => void,
+  edits: StagingEdit[],
 ): void {
   if (reloadingStaging) return;
   const receipts = stagingReceipts;
-  if (receipts === undefined || name === worktreeIntentStagingKey(null)) {
+  if (receipts === undefined) {
     write(null);
     return;
   }
   if (receipts === null) return;
-  const accountId = name.slice(worktreeIntentStagingKeyPrefix().length);
-  const hash = accountBucketHash(accountId);
-  if (heldStagingAccounts.has(hash)) return;
+  const accountId =
+    name === worktreeIntentStagingKey(null)
+      ? null
+      : name.slice(worktreeIntentStagingKeyPrefix().length);
   const admission = desktopWriteAdmission();
   const lifetime = captureAccountWriteLifetime();
   if (admission?.accountId !== accountId || lifetime.accountId !== accountId)
     return;
-  const admissionId = admission.writeAdmissionId ?? admission.admissionId;
-  const clearRevision = admission.clearRevision ?? 0;
-  const receipt = receipts.mounted.get(hash) ?? null;
+  const hash = accountBucketHash(accountId ?? "anon");
+  const receipt =
+    admission.retirementReceipt === undefined
+      ? (receipts.mounted.get(hash) ?? null)
+      : admission.retirementReceipt;
+  const job: PendingStagingWrite = {
+    admissionId: admission.writeAdmissionId ?? admission.admissionId,
+    clearRevision: admission.clearRevision ?? 0,
+    receipt,
+    lifetime,
+    edits,
+    write,
+  };
+  const key = `${kind}:${name}`;
+  const existing = pendingStagingWrites.get(key);
+  if (
+    edits.length > 0 &&
+    existing !== undefined &&
+    sameStagingStamp(existing, job)
+  ) {
+    existing.edits.push(...edits);
+    return;
+  }
+  pendingStagingWrites.set(key, job);
+  const isPending = (): boolean =>
+    stagingReceipts === receipts && pendingStagingWrites.get(key) === job;
   let evidenceView = admission.admissionId;
   let retryDelay = 250;
-  const key = `${kind}:${name}`;
-  const marker = {};
-  pendingStagingWrites.set(key, marker);
-  const isPending = (): boolean =>
-    stagingReceipts === receipts && pendingStagingWrites.get(key) === marker;
-  const finish = (): void => {
-    if (isPending()) pendingStagingWrites.delete(key);
-  };
   const tryWrite = async (): Promise<void> => {
     if (!isPending()) return;
     try {
-      // Evidence can take arbitrarily long. Let a sweep acquire the lock
-      // while this read waits, then recheck the authority inside the lock.
-      const latestReceipt = await receipts.current(hash).catch(() => undefined);
+      // Clear and retirement may take the lock while this evidence is pending.
+      const latestReceipt =
+        accountId === null
+          ? null
+          : await receipts.current(hash).catch(() => undefined);
       const retry = await withAccountStorageLock(async () => {
-        if (!isPending()) return false;
         const current = await readDesktopWriteAdmission().catch(() => null);
         if (!isPending()) return false;
-        if (current === null) return true;
-        if (
-          current.accountId !== accountId ||
-          (current.writeAdmissionId ?? current.admissionId) !== admissionId ||
-          (current.clearRevision ?? 0) !== clearRevision ||
-          !accountWriteLifetimeCurrent(lifetime) ||
-          heldStagingAccounts.has(hash)
-        )
-          return false;
+        if (current === null || current.stagingCutoffs === null) return true;
+        if (!stagingAdmissionMatches(current, job)) return false;
         if (current.admissionId !== evidenceView) {
           evidenceView = current.admissionId;
           return true;
         }
         if (latestReceipt === undefined) return true;
-        if (latestReceipt === receipt) write(receipt);
+        if (latestReceipt !== job.receipt) return false;
+        if (stagingCleanupPending(hash, job.receipt)) return true;
+        const cutoffs = current.stagingCutoffs;
+        if (cutoffs?.pendingAccounts?.includes(hash) === true) return true;
+        writeStagingBucket(name, job, stagingCutoff(cutoffs, hash));
         return false;
       });
       if (retry && isPending()) {
@@ -1246,22 +1379,21 @@ function persistStagingWrite(
           void tryWrite();
         }, retryDelay);
         retryDelay = Math.min(retryDelay * 2, 1_000);
-      } else {
-        finish();
+        return;
       }
     } catch (error: unknown) {
-      finish();
       appLogger.warn("[preferences] could not save worktree staging", {
         error: describeLogError(error),
       });
     }
+    if (isPending()) pendingStagingWrites.delete(key);
   };
   void tryWrite();
 }
 
 export const useWorktreeIntentStagingStore =
   create<WorktreeIntentStagingStore>()(
-    persist(
+    persistRouted<WorktreeIntentStagingStore, [], [], StagingProjection>(
       (set) => ({
         intentByKey: {},
         suspendedWorkspacePathsByKey: {},
@@ -1755,15 +1887,48 @@ export const useWorktreeIntentStagingStore =
         storage: stagingStorage && {
           ...stagingStorage,
           setItem(name, value) {
-            persistStagingWrite(name, "edit", () => {
-              // Transient metadata updates also reach persist. An empty staging
-              // slot has no record, including after a named retirement.
-              if (Object.keys(value.state.intentByKey).length === 0) {
-                stagingStorage.removeItem(name);
-              } else {
-                stagingStorage.setItem(name, value);
-              }
-            });
+            const prior = preferenceBaseline(name)?.intentByKey;
+            const before = isFieldRecord(prior) ? prior : {};
+            const after = value.state.intentByKey;
+            const changed = new Set([
+              ...Object.keys(before),
+              ...Object.keys(after),
+            ]);
+            const edits = [...changed].filter(
+              (key) =>
+                JSON.stringify(before[key]) !== JSON.stringify(after[key]),
+            );
+            if (edits.length === 0) return;
+            persistStagingWrite(
+              name,
+              "edit",
+              () => {
+                // Transient metadata updates also reach persist. An empty staging
+                // slot has no record, including after a named retirement.
+                if (Object.keys(value.state.intentByKey).length === 0) {
+                  stagingStorage.removeItem(name);
+                } else {
+                  stagingStorage.setItem(name, value);
+                }
+              },
+              [
+                (intents) => {
+                  const next = { ...intents };
+                  for (const key of edits) {
+                    const intent = after[key];
+                    if (intent === undefined) delete next[key];
+                    else
+                      Object.defineProperty(next, key, {
+                        value: intent,
+                        enumerable: true,
+                        writable: true,
+                        configurable: true,
+                      });
+                  }
+                  return next;
+                },
+              ],
+            );
           },
         },
         partialize: (state) => ({

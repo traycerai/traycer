@@ -96,6 +96,32 @@ const writeSchema = z.strictObject({
   id: recordIdSchema,
   admissionId: writeAdmissionSchema,
   value: z.unknown(),
+  clearRevision: revisionSchema.optional(),
+  edit: z
+    .strictObject({
+      version: revisionSchema,
+      initialize: z.unknown().optional(),
+      clearRunSettings: z
+        .strictObject({
+          epicIds: z.array(z.string()),
+          hostId: z.string().nullable(),
+        })
+        .optional(),
+      fields: z.array(
+        z.discriminatedUnion("kind", [
+          z.strictObject({
+            kind: z.literal("delete"),
+            path: z.array(z.string()).min(1).max(32),
+          }),
+          z.strictObject({
+            kind: z.literal("set"),
+            path: z.array(z.string()).min(1).max(32),
+            value: z.unknown(),
+          }),
+        ]),
+      ),
+    })
+    .optional(),
 });
 const removeSchema = z.strictObject({
   requestId: requestIdSchema,
@@ -149,6 +175,10 @@ export function registerDesktopStateIpc(
   service: DesktopStateService,
   accounts: DesktopStateAdmissions,
 ): void {
+  accounts.trackRetirementReceipts(
+    (accountId) => service.accountRetirementReceipt(accountId),
+    () => service.stagingCutoffs(),
+  );
   const windowOf = (event: IpcMainInvokeEvent): string | null =>
     bridge.windowRegistry.getRecordByWebContentsId(event.sender.id)?.windowId ??
     null;
@@ -247,6 +277,29 @@ export function registerDesktopStateIpc(
       requestId: request.requestId,
       id: request.id,
       value: parseRecordValue(request.value),
+      ...(request.clearRevision === undefined
+        ? {}
+        : { clearRevision: request.clearRevision }),
+      ...(request.edit === undefined
+        ? {}
+        : {
+            edit: {
+              version: request.edit.version,
+              ...(request.edit.initialize === undefined
+                ? {}
+                : { initialize: parseRecordValue(request.edit.initialize) }),
+              ...(request.edit.clearRunSettings === undefined
+                ? {}
+                : { clearRunSettings: request.edit.clearRunSettings }),
+              fields: request.edit.fields.map((field) => {
+                if (field.kind === "delete") return field;
+                const value = parseJsonValue(field.value);
+                if (value === undefined)
+                  throw new Error("invalid preference field value");
+                return { ...field, value };
+              }),
+            },
+          }),
     });
   });
 

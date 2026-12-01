@@ -6,6 +6,16 @@ import type {
   RendererAccountRetirement,
   RendererAccountRetirementStatus,
 } from "@traycer-clients/shared/auth/account-retirement";
+import {
+  applyPreferenceEdit,
+  isFieldRecord,
+  type PreferenceEdit,
+  type StagingCutoffs,
+} from "@traycer-clients/shared/preference-field-edits";
+import {
+  finishComposerRunSettingsEdit,
+  migratePreferenceState,
+} from "@/lib/persist/preference-migrations";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type {
@@ -117,6 +127,7 @@ export interface DesktopStateAccountRecords {
   readonly records: Readonly<Record<string, DesktopStateRecord>>;
   readonly retiredKeys: readonly string[];
   readonly retiredEmailKeys: readonly string[];
+  readonly held?: boolean;
 }
 
 /** The file operations the service performs; tests wrap it to fail one. */
@@ -402,6 +413,7 @@ export class DesktopStateService {
   /** Turns queued or running. */
   private pendingTurns = 0;
   private revisionCounter = 0;
+  private clearRevision = 0;
   private lane: Promise<void> = Promise.resolve();
   private loaded: Promise<void> | null = null;
   private loadDone = false;
@@ -639,14 +651,70 @@ export class DesktopStateService {
       admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       requireRouteRecord(unit.route, request.value);
+      if (
+        request.clearRevision !== undefined &&
+        request.clearRevision < this.clearRevision
+      ) {
+        return { requestId: request.requestId, record: unit.current };
+      }
+      const { edit } = request;
       this.editRecord(
         unit,
-        () => request.value,
+        (record) =>
+          edit === undefined
+            ? request.value
+            : this.patchPersistRecord(unit, record, edit),
         request.requestId,
         () => admit(request.id, "write"),
       );
       return { requestId: request.requestId, record: unit.current };
     });
+  }
+
+  private patchPersistRecord(
+    unit: RecordUnit,
+    record: DesktopStateRecordValue | null,
+    edit: PreferenceEdit,
+  ): DesktopStateRecordValue | null {
+    if (unit.route.record !== "persist") return null;
+    if (
+      edit.clearRunSettings !== undefined &&
+      unit.route.file !== "composer-run-settings"
+    )
+      return null;
+    let live = record;
+    if (
+      record !== null &&
+      typeof record.version === "number" &&
+      record.version < edit.version
+    ) {
+      const settings = asRecordValue(
+        this.records.get("settings")?.current.value?.state ?? null,
+      );
+      const leftPanel = asRecordValue(
+        this.records.get("left-panel")?.current.value?.state ?? null,
+      );
+      const migrated = migratePreferenceState(
+        unit.route.file,
+        record.state,
+        { from: record.version, to: edit.version },
+        { settings, leftPanel },
+      );
+      const state = asRecordValue(parseJsonValue(migrated) ?? null);
+      if (state !== null) live = { ...record, state };
+    }
+    const result = applyPreferenceEdit(live, edit);
+    if (
+      result !== null &&
+      unit.route.file === "composer-run-settings" &&
+      isFieldRecord(result.state)
+    ) {
+      return {
+        ...result,
+        state: finishComposerRunSettingsEdit(result.state, edit),
+      };
+    }
+    return result;
   }
 
   setPins(
@@ -989,6 +1057,7 @@ export class DesktopStateService {
     revision: number,
     files: readonly string[],
   ): void {
+    this.clearRevision = revision;
     this.ledger.blocked = false;
     this.startupNames = [];
     this.heldAccountScans.length = 0;
@@ -1038,6 +1107,32 @@ export class DesktopStateService {
         rendererReceiptKey({ accountHash, id }),
       ),
     }));
+  }
+
+  accountRetirementReceipt(accountId: string): string | null {
+    const hash = accountHash(accountId);
+    return (
+      this.rendererReceipts.get(hash) ??
+      this.ledger.cutoffs.accountRetirements.get(hash) ??
+      null
+    );
+  }
+
+  stagingCutoffs(): StagingCutoffs | null {
+    if (this.ledger.blocked || !this.loadDone) return null;
+    const { clearCutoff, recordCutoffs } = this.ledger.cutoffs;
+    const prefix = "staging-account.";
+    const accounts = Object.fromEntries(
+      [...recordCutoffs].flatMap(([key, cutoff]) =>
+        key.startsWith(prefix) ? [[key.slice(prefix.length), cutoff]] : [],
+      ),
+    );
+    const pendingAccounts = [...this.accountFences.keys()];
+    return {
+      global: clearCutoff,
+      accounts,
+      ...(pendingAccounts.length === 0 ? {} : { pendingAccounts }),
+    };
   }
 
   acknowledgeRendererRetirements(
@@ -1313,6 +1408,10 @@ export class DesktopStateService {
         keys.push(unit.retireKey, ...emailSourceKeys(unit));
       }
       if (deletion.account !== null) {
+        recordCutoffs.set(
+          `staging-account.${deletion.account.hash}`,
+          generation,
+        );
         for (const hash of this.accountEmailHashes(deletion.account.hash)) {
           for (const { route } of deletion.units)
             keys.push(emailRetireKey(route, hash));
@@ -1499,7 +1598,7 @@ export class DesktopStateService {
   private async finishLedgerRecovery(): Promise<void> {
     await this.replayAccountScans();
     for (const unit of this.records.values()) {
-      if (this.recordHeld(unit)) continue;
+      if (this.recordHeld(unit) || unit.heldEdits.length > 0) continue;
       unit.current = {
         value: unit.current.value,
         revision: this.nextRevision(),
@@ -1511,10 +1610,24 @@ export class DesktopStateService {
     if (scan !== null) await this.applyScan(scan.values, scan.requestId);
     for (const unit of this.records.values()) {
       if (unit.unlinkOwed || unit.heldEdits.length > 0) {
+        const hadEdits = unit.heldEdits.length > 0;
+        const revision = unit.current.revision;
         await this.writeRecord(unit);
+        if (
+          hadEdits &&
+          unit.heldEdits.length === 0 &&
+          unit.current.revision === revision
+        ) {
+          unit.current = {
+            value: unit.current.value,
+            revision: this.nextRevision(),
+          };
+          this.emitRecord(null, unit);
+        }
       }
     }
     await this.finishClear();
+    this.emit({ kind: "ledger-ready" });
   }
 
   private async replayAccountScans(): Promise<void> {
@@ -2401,6 +2514,8 @@ export class DesktopStateService {
       records,
       localStorageKeys,
       retiredKeys,
+      clearRevision: this.clearRevision,
+      ledgerHeld: this.ledger.blocked,
     };
   }
 
@@ -2439,6 +2554,7 @@ export class DesktopStateService {
       records,
       retiredKeys,
       retiredEmailKeys,
+      held,
     };
   }
 

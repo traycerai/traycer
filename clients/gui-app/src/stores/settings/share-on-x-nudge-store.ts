@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   basePersistOptions,
   installCrossWindowRehydrate,
@@ -106,7 +107,7 @@ function persistedRecord(persistedState: unknown): ShareOnXNudgeRecord {
 }
 
 export const useShareOnXNudgeStore = create<ShareOnXNudgeState>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       ...INITIAL_RECORD,
       noteSeen: (now) => {

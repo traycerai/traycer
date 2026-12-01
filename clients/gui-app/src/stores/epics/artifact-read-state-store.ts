@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 
@@ -51,7 +52,7 @@ export const ARTIFACT_READ_STATE_PERSIST_KEY = persistKey(
 );
 
 export const useArtifactReadStateStore = create<ArtifactReadState>()(
-  persist(
+  persistRouted(
     (set) => ({
       seedAtByEpic: {},
       lastSeenByArtifact: {},

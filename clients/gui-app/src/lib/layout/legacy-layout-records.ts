@@ -11,8 +11,11 @@ import {
   preferenceStorage,
 } from "@/lib/persist/preference-storage";
 
-export const MISSING_LAYOUT_VERSION = 0;
-export const SHIPPED_LAYOUT_VERSION = 1;
+import {
+  MISSING_LAYOUT_VERSION,
+  SHIPPED_LAYOUT_VERSION,
+} from "@/lib/persist/layout-record-versions";
+export { MISSING_LAYOUT_VERSION } from "@/lib/persist/layout-record-versions";
 
 const LEGACY_FIELDS = {
   settings: [

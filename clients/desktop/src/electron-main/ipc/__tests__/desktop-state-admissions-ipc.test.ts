@@ -934,20 +934,24 @@ describe("desktop state account ipc", () => {
       expect(afterClear).toMatchObject({ clearRevision: expect.any(Number) });
       expect(cleared).toMatchObject({ revision: afterClear.clearRevision });
 
-      await service.observeAccountRetirements([
-        {
-          accountHash: createHash("sha256")
-            .update(ACCOUNT_A)
-            .digest("hex")
-            .slice(0, 16),
-          id: "8b5fd151-a0a6-4c44-b7f8-fefa61ed8bbb",
-          epoch: 1,
-        },
-      ]);
+      const receipt = {
+        accountHash: createHash("sha256")
+          .update(ACCOUNT_A)
+          .digest("hex")
+          .slice(0, 16),
+        id: "8b5fd151-a0a6-4c44-b7f8-fefa61ed8bbb",
+        epoch: 1,
+      };
+      await service.observeAccountRetirements([receipt]);
 
-      expect(admissionFans(bridge).at(-1)).toEqual({
-        ...afterClear,
+      expect(admissionFans(bridge).at(-1)).toMatchObject({
+        accountId: afterClear.accountId,
+        clearRevision: afterClear.clearRevision,
         admissionId: afterClear.admissionId + 1,
+        retirementReceipt: receipt.id,
+      });
+      expect(accounts.current().stagingCutoffs).toMatchObject({
+        accounts: { [receipt.accountHash]: expect.any(Number) },
       });
     });
   });

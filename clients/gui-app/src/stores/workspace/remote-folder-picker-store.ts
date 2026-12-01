@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
@@ -47,7 +48,7 @@ const FOLDER_PICKER_PERSIST_KEY = persistKey(
 );
 
 export const useRemoteFolderPickerStore = create<RemoteFolderPickerState>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       open: false,
       client: null,

@@ -1,6 +1,7 @@
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 
@@ -33,7 +34,7 @@ export function accountContextsEqual(
 }
 
 export const useAccountContextStore = create<AccountContextStoreState>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       accountContext: { type: "PERSONAL" },
       setAccountContext: (accountContext) => {

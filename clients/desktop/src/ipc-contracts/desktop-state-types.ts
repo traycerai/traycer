@@ -11,13 +11,15 @@
  * records and across windows.
  */
 import type { JsonValue } from "./window-types";
+import type {
+  PreferenceEdit,
+  StagingCutoffs,
+} from "@traycer-clients/shared/preference-field-edits";
 
 export type { JsonValue };
 
 /**
- * The member operations a routed store writes by. A store with `null`
- * writes whole records only; the others also accept the one member
- * operation named here, and no generic diff exists.
+ * Additional member operations for routed stores.
  *
  * - `surface-host-selection`: set or delete pins in `state.selections`.
  * - `local-snapshot-clears`: set a clear time in `state.clearedAtByScope`.
@@ -100,6 +102,8 @@ export interface DesktopStateOpenRequest {
 export interface DesktopStateSnapshot {
   readonly requestId: string;
   readonly revision: number;
+  readonly clearRevision?: number;
+  readonly ledgerHeld?: boolean;
   readonly records: Readonly<Record<string, DesktopStateRecord>>;
   readonly localStorageKeys: readonly string[];
   readonly retiredKeys: readonly string[];
@@ -120,6 +124,9 @@ export interface DesktopStateAdmission {
   readonly writeAdmissionId?: number;
   /** The latest clear this admission follows, even before its notice arrives. */
   readonly clearRevision?: number;
+  /** The receipt this write admission follows. */
+  readonly retirementReceipt?: string | null;
+  readonly stagingCutoffs?: StagingCutoffs | null;
 }
 
 export interface DesktopStateLoadAccountRequest {
@@ -168,6 +175,7 @@ export type DesktopStateLoadAccountResult =
       readonly retiredKeys: readonly string[];
       /** The keys whose email-named bucket, under the request's email, is decided on disk. */
       readonly retiredEmailKeys: readonly string[];
+      readonly held?: boolean;
     }
   | {
       readonly kind: "stale";
@@ -190,6 +198,8 @@ export interface DesktopStateSetItemRequest {
   readonly requestId: string;
   readonly id: DesktopStateRecordId;
   readonly value: DesktopStateRecordValue;
+  readonly edit?: PreferenceEdit;
+  readonly clearRevision?: number;
 }
 
 export interface DesktopStateRemoveItemRequest {
@@ -304,4 +314,7 @@ export type DesktopStateChange =
   | {
       readonly kind: "retired";
       readonly keys: readonly string[];
+    }
+  | {
+      readonly kind: "ledger-ready";
     };

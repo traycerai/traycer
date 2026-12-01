@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   basePersistOptions,
   persistKey,
@@ -89,7 +90,7 @@ seedPersistedStateFromLegacyKeys({
 });
 
 export const useWatchHostStore = create<WatchHostStoreState>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       scopedHostId: null,
       scopedHostName: null,

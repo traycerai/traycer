@@ -1,5 +1,6 @@
 import type { DesktopStateAdmission } from "../../ipc-contracts/desktop-state-types";
 import type { DesktopAuthSessionSnapshot } from "../../ipc-contracts/window-types";
+import type { StagingCutoffs } from "@traycer-clients/shared/preference-field-edits";
 
 /** The part of the main process's auth session admissions follow. */
 export interface DesktopStateAdmissionSession {
@@ -46,6 +47,8 @@ interface WindowBinding {
 export class DesktopStateAdmissions {
   private readonly session: DesktopStateAdmissionSession;
   private admission: DesktopStateAdmission;
+  private receiptFor: ((accountId: string) => string | null) | null = null;
+  private readStagingCutoffs: (() => StagingCutoffs | null) | null = null;
   private readonly bindings = new Map<string, WindowBinding>();
   private readonly listeners = new Set<
     (admission: DesktopStateAdmission) => void
@@ -67,6 +70,14 @@ export class DesktopStateAdmissions {
       this.advance({ accountId });
     };
     session.on("change", this.onSessionChange);
+  }
+
+  trackRetirementReceipts(
+    read: (accountId: string) => string | null,
+    readStagingCutoffs: () => StagingCutoffs | null,
+  ): void {
+    this.receiptFor = read;
+    this.readStagingCutoffs = readStagingCutoffs;
   }
 
   /** Advance the current account's admission and keep its last clear revision. */
@@ -99,19 +110,38 @@ export class DesktopStateAdmissions {
   }
 
   private advance(fields: Omit<DesktopStateAdmission, "admissionId">): void {
+    const receipt =
+      fields.accountId === null ? null : this.receiptFor?.(fields.accountId);
     this.admission = {
       ...(this.admission.clearRevision === undefined
         ? {}
         : { clearRevision: this.admission.clearRevision }),
       ...fields,
+      ...(typeof receipt === "string" ? { retirementReceipt: receipt } : {}),
       admissionId: this.admission.admissionId + 1,
     };
-    const admission = this.admission;
+    const admission = this.current();
     for (const listener of [...this.listeners]) listener(admission);
   }
 
   current(): DesktopStateAdmission {
-    return this.admission;
+    const { accountId, retirementReceipt } = this.admission;
+    const receipt =
+      accountId === null || retirementReceipt !== undefined
+        ? null
+        : this.receiptFor?.(accountId);
+    const stamped =
+      typeof receipt === "string"
+        ? { ...this.admission, retirementReceipt: receipt }
+        : this.admission;
+    if (this.readStagingCutoffs === null) return stamped;
+    const cutoffs = this.readStagingCutoffs();
+    return cutoffs !== null &&
+      cutoffs.global === 0 &&
+      Object.keys(cutoffs.accounts).length === 0 &&
+      cutoffs.pendingAccounts === undefined
+      ? stamped
+      : { ...stamped, stagingCutoffs: cutoffs };
   }
 
   private writeAdmissionId(): number {

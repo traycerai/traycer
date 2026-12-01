@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   providerIdSchema,
   type ProviderId,
@@ -85,7 +86,7 @@ function persistedSize(persistedState: unknown): RateLimitPopoverSize | null {
 }
 
 export const useRateLimitPopoverStore = create<RateLimitPopoverStoreState>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       activeTab: "overview",
       size: null,
