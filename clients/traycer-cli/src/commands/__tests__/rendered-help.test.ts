@@ -978,6 +978,7 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
       { flags: "--quiet", mandatory: false },
       { flags: "--reasoning-effort <effort>", mandatory: false },
       { flags: "--service-tier <id>", mandatory: false },
+      { flags: "--host <name-or-id>", mandatory: false },
       { flags: "--surface <surface>", mandatory: false },
       { flags: "--workspace-entry <workspace=path>", mandatory: false },
       { flags: "--workspace-path <path>", mandatory: false },

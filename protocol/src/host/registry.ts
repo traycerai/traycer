@@ -81,10 +81,12 @@ import {
   agentCreateV30,
   agentCreateV31,
   agentCreateV32,
+  agentCreateV33,
+  agentCreateUpgradeV32ToV33,
   agentCreateUpgradeV31ToV32,
   agentCreateDowngradeV20ToV10,
-  agentCreateDowngradeV32ToV10,
-  agentCreateDowngradeV32ToV20,
+  agentCreateDowngradeV33ToV10,
+  agentCreateDowngradeV33ToV20,
   agentCreateUpgradeV10ToV20,
   agentCreateUpgradeV20ToV30,
   agentCreateUpgradeV30ToV31,
@@ -5566,6 +5568,12 @@ export const AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION: RequiredHo
     version: { major: 2, minor: 1 },
   };
 
+export const AGENT_CREATE_TARGET_HOST_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
+  {
+    method: "agent.create",
+    version: { major: 3, minor: 3 },
+  };
+
 export const AGENT_CREATE_SERVICE_TIER_REQUIRED_HOST_VERSION: RequiredHostMethodVersion =
   {
     method: "agent.create",
@@ -8899,7 +8907,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: { 1: agentCreateDowngradeV20ToV10 },
     },
     3: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: agentCreateV30,
@@ -8913,10 +8921,14 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: agentCreateV32,
           upgradeFromPreviousVersion: agentCreateUpgradeV31ToV32,
         },
+        3: {
+          contract: agentCreateV33,
+          upgradeFromPreviousVersion: agentCreateUpgradeV32ToV33,
+        },
       },
       downgradePathsFromLatest: {
-        1: agentCreateDowngradeV32ToV10,
-        2: agentCreateDowngradeV32ToV20,
+        1: agentCreateDowngradeV33ToV10,
+        2: agentCreateDowngradeV33ToV20,
       },
     },
   },
