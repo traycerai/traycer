@@ -106,7 +106,7 @@ const PROVENANCE_LABELS: Readonly<
   Record<ArtifactVersionObservationEntry["provenance"]["kind"], string>
 > = {
   agent: "Agent edit",
-  user_session: "Your edit",
+  user_session: "User edit",
   multiple_agents: "Several agents",
   external: "External edit",
   system: "System capture",
@@ -726,9 +726,7 @@ function ArtifactVersionHistoryPanel(props: {
               </div>
             ) : null}
             {!history.isLoading && !history.isError && entries.length === 0 ? (
-              <p className="p-4 text-muted-foreground">
-                No versions captured yet.
-              </p>
+              <p className="p-4 text-muted-foreground">No versions yet.</p>
             ) : null}
             <VersionObservationList
               entries={availableEntries}
@@ -765,11 +763,11 @@ function ArtifactVersionHistoryPanel(props: {
               <p className="border-t p-3 text-ui-xs text-muted-foreground">
                 {unavailableCount} older{" "}
                 {unavailableCount === 1 ? "version is" : "versions are"}{" "}
-                unavailable from this computer.
+                unavailable.
               </p>
             ) : null}
           </div>
-          {showDetail ? (
+          {showDetail && selected !== null ? (
             <VersionDiffView
               artifactId={props.artifactId}
               selected={selected}
@@ -789,9 +787,7 @@ function ArtifactVersionHistoryPanel(props: {
               failed={selectedBlob.isError || comparisonBlob.isError}
               canRestore={canRestore}
               outcome={
-                outcome !== null &&
-                selected !== null &&
-                outcome.observationId === selected.observationId
+                outcome?.observationId === selected.observationId
                   ? outcome.status
                   : null
               }
@@ -801,9 +797,7 @@ function ArtifactVersionHistoryPanel(props: {
                 if (selectedBlob.isError) void selectedBlob.refetch();
                 if (comparisonBlob.isError) void comparisonBlob.refetch();
               }}
-              onRestore={() => {
-                if (selected !== null) requestPreflight(selected, false);
-              }}
+              onRestore={() => requestPreflight(selected, false)}
               onBack={phone ? () => setDetailOpen(false) : null}
             />
           ) : null}
@@ -1058,7 +1052,7 @@ function VersionObservationList(props: {
 
 function VersionDiffView(props: {
   readonly artifactId: string;
-  readonly selected: ArtifactVersionObservationEntry | null;
+  readonly selected: ArtifactVersionObservationEntry;
   readonly comparisonKind: VersionComparison["kind"] | null;
   readonly comparisonObservationId: string | null;
   readonly beforeMarkdown: string | null;
@@ -1086,13 +1080,6 @@ function VersionDiffView(props: {
           afterContent: props.afterMarkdown,
           ignoreWhitespace: false,
         });
-  if (props.selected === null) {
-    return (
-      <p className="p-5 text-muted-foreground">
-        Select a version to inspect it.
-      </p>
-    );
-  }
   return (
     <div className="flex min-h-0 flex-col overflow-hidden">
       {props.outcome === "clean" ? (

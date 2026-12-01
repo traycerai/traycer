@@ -480,6 +480,28 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(screen.queryByText("Older")).toBeNull();
   });
 
+  it("says there are no versions yet and offers no restore on an empty history", () => {
+    openHistory();
+
+    expect(screen.getByText("No versions yet.")).toBeTruthy();
+    expect(screen.queryByText("Select a version to inspect it.")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Restore this version" }),
+    ).toBeNull();
+  });
+
+  it("counts the older versions that are unavailable instead of listing them", () => {
+    state.historyEntries = [
+      observation("observation-kept", "Kept snapshot"),
+      { ...observation("observation-gone", "Gone snapshot"), available: false },
+    ];
+
+    openHistory();
+
+    expect(screen.getByText("1 older version is unavailable.")).toBeTruthy();
+    expect(screen.queryByText("Gone snapshot")).toBeNull();
+  });
+
   it("shows a retry control when history loading fails", () => {
     state.historyIsError = true;
     openHistory();
@@ -958,6 +980,9 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(historyText).not.toContain("private-user-value");
     expect(historyText).not.toContain("named-host");
     expect(historyText).not.toContain("unnamed-host");
+    expect(
+      screen.getAllByRole("button", { name: /^User edit, / }),
+    ).toHaveLength(3);
   });
 
   it("keeps frozen versions browsable below the off-state explanation", () => {
