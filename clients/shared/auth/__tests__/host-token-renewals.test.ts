@@ -161,19 +161,24 @@ describe("host token renewal timing", () => {
     }
   });
 
-  it("waits the retry floor after an unavailable renewal attempt", async () => {
+  it("keeps cooldown on elapsed timer time when the wall clock moves backward", async () => {
     let attempts = 0;
-    const attemptTimes: number[] = [];
     const tokens = makeTokens(() => {
       attempts += 1;
-      attemptTimes.push(Date.now());
       return Promise.resolve({ kind: "unavailable", detail: "offline" });
     });
-    await holdToken(
-      tokens,
+    let expiresAtMs = NOW + DEFAULT_REFRESH_LEAD_MS - 30_000;
+    await tokens.adopt(
+      USER_ID,
       LOCAL_HOST_ID,
-      NOW + DEFAULT_REFRESH_LEAD_MS - 30_000,
-      undefined,
+      {
+        token: "held-through-clock-correction",
+        get expiresAtMs() {
+          return expiresAtMs;
+        },
+      },
+      tokens.era(USER_ID),
+      () => true,
     );
     const runtime = renewalDeps(tokens, () => LOCAL_HOST_ID);
     const stop = startHostTokenRenewals(runtime.deps);
@@ -181,9 +186,14 @@ describe("host token renewal timing", () => {
     try {
       await vi.advanceTimersByTimeAsync(1);
       expect(attempts).toBe(1);
-      const nextAttemptAt =
-        (attemptTimes[0] ?? Date.now()) + DEFAULT_REFRESH_MIN_DELAY_MS;
-      await vi.advanceTimersByTimeAsync(nextAttemptAt - Date.now() - 1);
+
+      vi.setSystemTime(Date.now() - 3_600_000);
+      expiresAtMs = Date.now() + DEFAULT_REFRESH_LEAD_MS - 30_000;
+      runtime.notifyResumed();
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(attempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(DEFAULT_REFRESH_MIN_DELAY_MS - 1);
       expect(attempts).toBe(1);
       await vi.advanceTimersByTimeAsync(1);
       expect(attempts).toBe(2);

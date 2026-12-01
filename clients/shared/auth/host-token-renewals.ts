@@ -12,7 +12,9 @@
  *
  * The due time is the wall-clock `exp` minus the lead, read afresh on every
  * change, so an unrelated change never pushes it back. A host is tried again
- * no sooner than `DEFAULT_REFRESH_MIN_DELAY_MS` after its own last attempt.
+ * no sooner than `DEFAULT_REFRESH_MIN_DELAY_MS` after its own last attempt,
+ * counted by a timer (elapsed time), so a wall clock set back does not
+ * stretch it.
  * A token already past its end is left to the reactive recovery: the host has
  * closed its connections, so a renewal here would only retry forever.
  */
@@ -43,30 +45,31 @@ export interface HostTokenRenewalDeps {
 /** Starts renewing; returns the stop. Every change of who or what is open re-arms. */
 export function startHostTokenRenewals(deps: HostTokenRenewalDeps): () => void {
   const { tokens } = deps;
-  // Per person and host id, when its last renewal was asked for.
-  const attemptedAt = new Map<string, number>();
+  // Per person and host id, after an attempt: the token it was to replace,
+  // and the cancel of its cooldown. A host cools only while it still holds
+  // that token; a renewed one is due by its own end.
+  const cooling = new Map<
+    string,
+    { readonly token: string; readonly cancel: () => void }
+  >();
   const keyOf = (userId: string, hostId: string): string =>
     `${userId}\u0000${hostId}`;
-  // Each open host with a live held token, and when it may next be renewed:
-  // its due time, held back by the floor after its own last attempt.
+  // Each open host with a live held token that is not cooling down, and its
+  // due time.
   const renewableAt = (userId: string, now: number): Map<string, number> => {
     const hostIds = [...liveRemoteSessionHostIds(userId)];
     const localHostId = deps.localHostId();
     if (localHostId !== null) hostIds.push(localHostId);
     const at = new Map<string, number>();
     for (const hostId of hostIds) {
-      const end = tokens.current(userId, hostId)?.expiresAtMs ?? null;
-      if (end === null || end <= now) continue;
-      const attempted = attemptedAt.get(keyOf(userId, hostId));
-      at.set(
-        hostId,
-        Math.max(
-          end - DEFAULT_REFRESH_LEAD_MS,
-          attempted === undefined
-            ? -Infinity
-            : attempted + DEFAULT_REFRESH_MIN_DELAY_MS,
-        ),
-      );
+      const held = tokens.current(userId, hostId);
+      if (
+        held === null ||
+        held.expiresAtMs <= now ||
+        cooling.get(keyOf(userId, hostId))?.token === held.token
+      )
+        continue;
+      at.set(hostId, held.expiresAtMs - DEFAULT_REFRESH_LEAD_MS);
     }
     return at;
   };
@@ -96,10 +99,25 @@ export function startHostTokenRenewals(deps: HostTokenRenewalDeps): () => void {
     const due = Array.from(renewableAt(userId, now))
       .filter(([, at]) => at <= now)
       .map(([hostId]) => hostId);
-    for (const hostId of due) attemptedAt.set(keyOf(userId, hostId), now);
+    for (const hostId of due) {
+      const key = keyOf(userId, hostId);
+      const token = tokens.current(userId, hostId)?.token;
+      if (token === undefined) continue;
+      cooling.get(key)?.cancel();
+      const handle = setTimeout(() => {
+        cooling.delete(key);
+        arm();
+      }, DEFAULT_REFRESH_MIN_DELAY_MS);
+      cooling.set(key, {
+        token,
+        cancel: () => {
+          clearTimeout(handle);
+        },
+      });
+    }
     // No owner: a renewal is for the person and host id, and joins any mint
     // already running for the pair. A renewed token re-arms through its
-    // change; a failed one through the floor set above.
+    // change; a failed one when its cooldown ends.
     void Promise.allSettled(
       due.map((hostId) =>
         tokens.obtain(userId, hostId, true, { signal: null, owner: null }),
@@ -122,5 +140,7 @@ export function startHostTokenRenewals(deps: HostTokenRenewalDeps): () => void {
     for (const stop of stops) stop();
     cancelTimer?.();
     cancelTimer = null;
+    for (const { cancel } of cooling.values()) cancel();
+    cooling.clear();
   };
 }
