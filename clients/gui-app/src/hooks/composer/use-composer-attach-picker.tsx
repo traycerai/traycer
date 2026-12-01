@@ -1,6 +1,6 @@
 import { useCallback, useRef, type ChangeEvent, type ReactNode } from "react";
 import { isImageFile } from "@/hooks/composer/use-composer-paste";
-import { appliedClearRevision } from "@/lib/persist/preference-storage";
+import { appliedClearCount } from "@/lib/persist/preference-storage";
 
 /**
  * The hidden file input behind an Attach control and the function that opens
@@ -28,13 +28,13 @@ export function useComposerAttachPicker(options: {
 }): { readonly input: ReactNode; readonly open: () => void } {
   const { accept, onAttachImages, onAttachFiles } = options;
   const inputRef = useRef<HTMLInputElement>(null);
-  const openedAtClearRef = useRef(appliedClearRevision());
+  const openedAtClearRef = useRef(appliedClearCount());
 
   const open = useCallback(() => {
     const input = inputRef.current;
     if (input === null) return;
     input.value = "";
-    openedAtClearRef.current = appliedClearRevision();
+    openedAtClearRef.current = appliedClearCount();
     input.click();
   }, []);
 
@@ -43,7 +43,7 @@ export function useComposerAttachPicker(options: {
       const files = Array.from(event.currentTarget.files ?? []);
       event.currentTarget.value = "";
       if (files.length === 0) return;
-      if (appliedClearRevision() !== openedAtClearRef.current) return;
+      if (appliedClearCount() !== openedAtClearRef.current) return;
       const images = files.filter(isImageFile);
       const others = files.filter((file) => !isImageFile(file));
       if (images.length > 0) onAttachImages(images);

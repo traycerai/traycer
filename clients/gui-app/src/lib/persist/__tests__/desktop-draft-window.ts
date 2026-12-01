@@ -3,7 +3,10 @@ import {
   installRealDraftImages,
   type RealDraftImagesMain,
 } from "@/lib/composer/__tests__/real-draft-images-main";
-import type { DesktopStateTestMain } from "./desktop-state-test-bridge";
+import type {
+  DesktopStateTestBridge,
+  DesktopStateTestMain,
+} from "./desktop-state-test-bridge";
 
 /**
  * One desktop window's launch through the desktop entry: fold the Local
@@ -27,4 +30,56 @@ export async function launchDesktopDraftWindow(
   const folded = entry.foldDraftsForDesktopImport(window.localStorage);
   await entry.openDesktopPreferences(main.openWindow(windowId));
   await entry.adoptFoldedDraftSources(window.localStorage, folded);
+}
+
+/** A window from {@link launchDesktopDraftWindowAttachingLate}. */
+export interface LateAttachingDraftWindow {
+  readonly bridge: DesktopStateTestBridge;
+  /**
+   * Answers once the preferences' retried open attached, the record `key`
+   * known then.
+   */
+  readonly attach: (key: string) => Promise<void>;
+}
+
+/**
+ * {@link launchDesktopDraftWindow} whose opens of the preferences main does
+ * not answer until `attach`: the window starts all the same, as the desktop
+ * entry does, and its preferences attach on the retry after it, with what
+ * the caller mounted meanwhile open. `prepare` sets up its bridge before the
+ * window's first open reaches it.
+ */
+export async function launchDesktopDraftWindowAttachingLate(
+  main: DesktopStateTestMain,
+  windowId: string,
+  prepare: (bridge: DesktopStateTestBridge) => void,
+): Promise<LateAttachingDraftWindow> {
+  vi.resetModules();
+  Reflect.set(globalThis, "runnerHost", { windows: { windowId } });
+  const entry = await import("../../../../preferences");
+  const folded = entry.foldDraftsForDesktopImport(window.localStorage);
+  const bridge = main.openWindow(windowId);
+  prepare(bridge);
+  const open = bridge.open.bind(bridge);
+  // Every open goes unanswered until `attach`: the retry that attaches is
+  // the first after it, whatever the timers did before.
+  let answering = false;
+  bridge.open = (request) => {
+    if (answering) return open(request);
+    return Promise.reject(new Error("main did not answer"));
+  };
+  await entry.openDesktopPreferences(bridge);
+  void entry.adoptFoldedDraftSources(window.localStorage, folded);
+  const { preferenceStorage } =
+    await import("@/lib/persist/preference-storage");
+  return {
+    bridge,
+    attach: async (key) => {
+      answering = true;
+      // The retry is on a timer, run at once where the caller fakes timers;
+      // the record is known once it attaches.
+      if (vi.isFakeTimers()) await vi.runOnlyPendingTimersAsync();
+      await preferenceStorage.whenServed(key);
+    },
+  };
 }

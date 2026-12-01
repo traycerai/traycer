@@ -15,9 +15,13 @@ import type {
   BotConversationSendResponse,
 } from "@traycer/protocol/host/bot/conversation-schemas";
 import type { ImagePreparationSession } from "@/lib/composer/composer-image-preparation";
+import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/bot-box-draft-operations";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
-import { launchDesktopDraftWindow } from "@/lib/persist/__tests__/desktop-draft-window";
+import {
+  launchDesktopDraftWindow,
+  launchDesktopDraftWindowAttachingLate,
+} from "@/lib/persist/__tests__/desktop-draft-window";
 import {
   BOT_ID,
   CHANNEL,
@@ -104,14 +108,37 @@ afterEach(async () => {
 type Owner = typeof import("@/components/bots/__tests__/bot-box-draft-owner");
 
 /** The box `render` mounts, in a desktop window over a main process. */
-async function openBox(render: (owner: Owner) => ReactNode) {
+function openBox(render: (owner: Owner) => ReactNode) {
+  return openBoxFrom(render, "preferences-open");
+}
+
+/**
+ * The box `render` mounts in a desktop window over a main process, with the
+ * window's preferences open, or attaching only on the retry of a first open
+ * main did not answer (`attachPreferences`).
+ */
+async function openBoxFrom(
+  render: (owner: Owner) => ReactNode,
+  mountAt: "preferences-open" | "before-preferences-attach",
+) {
   const clearing = await DesktopStateTestMain.create();
   main = clearing;
-  await launchDesktopDraftWindow(clearing, "w2", null);
+  let attachLate: (key: string) => Promise<void> = async () => {};
+  if (mountAt === "preferences-open") {
+    await launchDesktopDraftWindow(clearing, "w2", null);
+  } else {
+    ({ attach: attachLate } = await launchDesktopDraftWindowAttachingLate(
+      clearing,
+      "w2",
+      () => undefined,
+    ));
+  }
   const { useBotDraftsStore } = await import("@/stores/bots/bot-drafts-store");
   const { botBoxDraftsKey } = await import("@/lib/persist");
   useBotDraftsStore.persist.setOptions({ name: botBoxDraftsKey(TEST_USER_ID) });
-  await useBotDraftsStore.persist.rehydrate();
+  if (mountAt === "preferences-open") {
+    await useBotDraftsStore.persist.rehydrate();
+  }
   const rtl = await import("@testing-library/react");
   const owner = await import("@/components/bots/__tests__/bot-box-draft-owner");
   const box = await import("@/components/bots/__tests__/bot-box-test-support");
@@ -148,6 +175,10 @@ async function openBox(render: (owner: Owner) => ReactNode) {
       rtl.fireEvent.change(input, { target: { files: [image] } });
       return rtl.act(() => vi.advanceTimersByTimeAsync(1_000));
     },
+    attachPreferences: () =>
+      rtl.act(async () => {
+        await attachLate(BOT_BOX_DRAFTS_ROUTE_KEY);
+      }),
     clearInAnotherWindow: () =>
       rtl.act(async () => {
         await clearing.service.clear({ requestId: "clear" });
@@ -400,4 +431,56 @@ it("holds nothing a reading box's picker opened before its window heard another 
   box.rtl.fireEvent.click(box.rtl.screen.getByTestId("slot-attach"));
   await box.pick(input);
   expect(box.document()).toContain("imageAttachment");
+});
+
+it("leaves the box's typing, a paste being read and an open Attach picker alone when its window's preferences first attach", async () => {
+  const gate = Promise.withResolvers<void>();
+  mocks.preparationGate = gate.promise;
+  const box = await openBoxFrom(
+    ({ OwnerBoxTakingImages }) => <OwnerBoxTakingImages initial={CHANNEL} />,
+    "before-preferences-attach",
+  );
+  box.type("typed before the preferences open");
+  const bytes = Uint8Array.from(atob(IMAGE_B64), (char) => char.charCodeAt(0));
+  const pasted = new File([bytes], "pasted.png", { type: "image/png" });
+  box.rtl.fireEvent.paste(box.input(), {
+    clipboardData: {
+      files: [pasted],
+      types: ["Files"],
+      items: [{ kind: "file", type: pasted.type, getAsFile: () => pasted }],
+      getData: () => "",
+    },
+  });
+  const input = document.querySelector('input[type="file"]');
+  if (input === null) throw new Error("the box has no picker input");
+  box.rtl.fireEvent.click(
+    box.rtl.screen.getByTestId("bot-channel-composer-attach"),
+  );
+
+  await box.attachPreferences();
+  box.rtl.act(() => {
+    gate.resolve();
+  });
+  await box.pick(input);
+
+  expect(box.text()).toBe("typed before the preferences open");
+  // The pasted image and the picked one.
+  expect(box.document().split("imageAttachment")).toHaveLength(3);
+});
+
+it("puts back a send refused after its window's preferences first attached, when the send began before", async () => {
+  const box = await openBoxFrom(
+    ({ OwnerBox }) => <OwnerBox initial={CHANNEL} />,
+    "before-preferences-attach",
+  );
+  box.type("sent before the preferences open{Enter}");
+  expect(mocks.sends).toHaveLength(1);
+
+  await box.attachPreferences();
+  box.rtl.act(() => {
+    mocks.sends[0].reject(new Error("refused after the preferences opened"));
+  });
+  await box.rtl.act(() => vi.advanceTimersByTimeAsync(1_000));
+
+  expect(box.text()).toBe("sent before the preferences open");
 });

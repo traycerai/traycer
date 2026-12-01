@@ -84,7 +84,10 @@ import type { UseMutationResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
 import { usePutFileBlob } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
-import { subscribeAppliedClear } from "@/lib/persist/preference-storage";
+import {
+  appliedClearCount,
+  subscribeAppliedClear,
+} from "@/lib/persist/preference-storage";
 
 export const IMAGE_MIME_PREFIX = "image/";
 /**
@@ -1016,10 +1019,15 @@ export function useComposerPasteEvents<Attrs>(args: {
 
   // A clear in any window removed the draft every image job here was
   // filling: each ends at once, so none places what it read into the draft
-  // that replaced it.
+  // that replaced it. The window's preferences opening is no clear, and
+  // leaves them.
+  const clearsRef = useRef(appliedClearCount());
   useEffect(
     () =>
       subscribeAppliedClear(() => {
+        const clears = appliedClearCount();
+        if (clears === clearsRef.current) return;
+        clearsRef.current = clears;
         controllersRef.current.forEach((controller) => controller.abort());
       }),
     [],

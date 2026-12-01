@@ -93,8 +93,8 @@ import {
   EMPTY_BOT_BOX,
 } from "@/lib/bots/bot-box-content";
 import type { ComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
-import { appliedClearRevision } from "@/lib/persist/preference-storage";
-import { useAppliedClearRevision } from "@/lib/persist/use-applied-clear-revision";
+import { appliedClearCount } from "@/lib/persist/preference-storage";
+import { useAppliedClearCount } from "@/lib/persist/use-applied-clear-count";
 import {
   collectImageAtoms,
   type ComposerImageAtom,
@@ -516,7 +516,7 @@ export function BotMessageComposer(props: {
       replyTo: edit === null ? replying.kept : null,
     };
     const replyTo = replying.sentTo;
-    const clearAtSend = appliedClearRevision();
+    const clearAtSend = appliedClearCount();
     // The send carries the moves the box holds: the store keeps them, added
     // to no box, until the send went or failed.
     keptDraft?.carry(held, "out");
@@ -557,7 +557,7 @@ export function BotMessageComposer(props: {
           // A clear in any window since the send began removed the draft it
           // carried: none of it comes back, to the box, offered or kept, and
           // the moves it held go with it. The failure is still said.
-          if (appliedClearRevision() !== clearAtSend) {
+          if (appliedClearCount() !== clearAtSend) {
             keptDraft?.carry(unsent.held, "went");
             if (mountedRef.current) failure.fail(null);
             return;
@@ -1242,7 +1242,7 @@ function useLetGoOnClear(
   onEditEnd: () => void,
   clearFailure: () => void,
 ): void {
-  const applied = useAppliedClearRevision();
+  const applied = useAppliedClearCount();
   const endedRef = useRef(applied);
   useEffect(() => {
     if (applied === endedRef.current) return;
@@ -1260,7 +1260,7 @@ function useLetGoOnClear(
  * draft back.
  */
 function useClearArrived(): boolean {
-  const applied = useAppliedClearRevision();
+  const applied = useAppliedClearCount();
   const [loaded, setLoaded] = useState(applied);
   if (applied === loaded) return false;
   setLoaded(applied);

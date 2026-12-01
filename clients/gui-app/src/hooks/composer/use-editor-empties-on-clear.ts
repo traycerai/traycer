@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, type RefObject } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
-import { appliedClearRevision } from "@/lib/persist/preference-storage";
-import { useAppliedClearRevision } from "@/lib/persist/use-applied-clear-revision";
+import { appliedClearCount } from "@/lib/persist/preference-storage";
+import { useAppliedClearCount } from "@/lib/persist/use-applied-clear-count";
 
 /** What an editor shows once a clear has emptied its draft. */
 export interface ClearedEditorContent {
@@ -27,14 +27,14 @@ export function useEditorEmptiesOnClear(
   editorRef: RefObject<ComposerPromptEditorHandle | null>,
   afterClear: () => ClearedEditorContent,
 ): () => void {
-  const appliedClear = useAppliedClearRevision();
+  const appliedClear = useAppliedClearCount();
   const resetClearRef = useRef(appliedClear);
   const afterClearRef = useRef(afterClear);
   useEffect(() => {
     afterClearRef.current = afterClear;
   });
   const catchUp = useCallback(() => {
-    const applied = appliedClearRevision();
+    const applied = appliedClearCount();
     if (applied === resetClearRef.current) return;
     const editor = editorRef.current;
     if (editor === null || !editor.isReady()) return;
