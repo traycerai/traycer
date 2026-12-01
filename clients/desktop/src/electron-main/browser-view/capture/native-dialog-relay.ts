@@ -30,6 +30,9 @@ const RENDERER_GONE_EVENT = "render-process-gone";
 /** Electron's own is `async`, so what it returns may reject. */
 type RunDialogListener = (...args: unknown[]) => unknown;
 
+/** Listeners the relay adds to its source, by event. */
+type ListenerTable = ReadonlyArray<readonly [string, RunDialogListener]>;
+
 /** Gives the page its dialog's answer. */
 type DialogAnswerer = (accepted: boolean, userInput: string) => void;
 
@@ -143,6 +146,11 @@ interface PassedThroughDialog {
    * that a box it closed answered nothing and hold the dialog in its place.
    */
   endObserved: boolean;
+  /**
+   * Once the relay is gone, the page cancelled its dialogs or navigated
+   * away: a box that ends unanswered shows it nowhere again.
+   */
+  abandoned: boolean;
 }
 
 /** A box Electron's own listener shows for the guest, from its start until it is gone. */
@@ -199,6 +207,11 @@ export class NativeDialogRelay {
    * there is one at most, since it takes Electron's box slot.
    */
   private passedThrough: PassedThroughDialog | null = null;
+  /**
+   * Disposed with a passed-through dialog still open: the listeners that
+   * mark it abandoned, until its box ends.
+   */
+  private abandonFence: ListenerTable = [];
   /** The guest's one Electron box slot (see `presentWithElectron`). */
   private electronBox: ElectronBox | null = null;
   private remoteHeld = false;
@@ -237,9 +250,7 @@ export class NativeDialogRelay {
     if (isMainFrame === true) this.commitWaiting = false;
   };
   /** Every listener the relay adds besides its `-run-dialog` one. */
-  private readonly pageListeners: ReadonlyArray<
-    readonly [string, RunDialogListener]
-  > = [
+  private readonly pageListeners: ListenerTable = [
     [CANCEL_DIALOGS_EVENT, this.onCancelDialogs],
     [NAVIGATION_STARTED_EVENT, this.onNavigationStarted],
     [READY_TO_COMMIT_EVENT, this.onReadyToCommit],
@@ -287,9 +298,7 @@ export class NativeDialogRelay {
     this.builtin = builtin;
     this.source.removeListener(RUN_DIALOG_EVENT, builtin);
     this.source.on(RUN_DIALOG_EVENT, this.onRunDialog);
-    for (const [event, listener] of this.pageListeners) {
-      this.source.on(event, listener);
-    }
+    this.listen(this.pageListeners);
     relayedSources.add(this.source);
     return true;
   }
@@ -367,10 +376,39 @@ export class NativeDialogRelay {
     this.builtin = null;
     if (this.source.isDestroyed()) return;
     this.source.removeListener(RUN_DIALOG_EVENT, this.onRunDialog);
-    for (const [event, listener] of this.pageListeners) {
+    this.unlisten(this.pageListeners);
+    this.source.on(RUN_DIALOG_EVENT, builtin);
+    const { passedThrough } = this;
+    // Only a box whose end Electron reports can show it again.
+    if (passedThrough === null || !passedThrough.endObserved) return;
+    const abandon = (): void => {
+      passedThrough.abandoned = true;
+    };
+    const onNavigation = (...args: unknown[]): void => {
+      if (leavesPage(args)) abandon();
+    };
+    this.abandonFence = [
+      [CANCEL_DIALOGS_EVENT, abandon],
+      [NAVIGATION_STARTED_EVENT, onNavigation],
+      [READY_TO_COMMIT_EVENT, onNavigation],
+    ];
+    this.listen(this.abandonFence);
+  }
+
+  private liftAbandonFence(): void {
+    const fence = this.abandonFence;
+    this.abandonFence = [];
+    if (!this.source.isDestroyed()) this.unlisten(fence);
+  }
+
+  private listen(listeners: ListenerTable): void {
+    for (const [event, listener] of listeners) this.source.on(event, listener);
+  }
+
+  private unlisten(listeners: ListenerTable): void {
+    for (const [event, listener] of listeners) {
       this.source.removeListener(event, listener);
     }
-    this.source.on(RUN_DIALOG_EVENT, builtin);
   }
 
   private handleRunDialog(args: readonly unknown[]): void {
@@ -385,7 +423,13 @@ export class NativeDialogRelay {
       return;
     }
     if (!this.engaged && type !== "prompt" && this.electronBox === null) {
-      this.passToElectron({ type, info, answer, endObserved: false });
+      this.passToElectron({
+        type,
+        info,
+        answer,
+        endObserved: false,
+        abandoned: false,
+      });
       return;
     }
     this.hold(type, info, answer);
@@ -470,6 +514,7 @@ export class NativeDialogRelay {
   ): void {
     if (this.passedThrough !== passedThrough) return;
     this.passedThrough = null;
+    this.liftAbandonFence();
     if (!this.source.isDestroyed()) passedThrough.answer(accepted, userInput);
   }
 
@@ -477,12 +522,14 @@ export class NativeDialogRelay {
    * Electron's box ended. One that answered nothing was closed by the relay
    * (a page's cancel forgets its dialogs first): the page still waits, so
    * the relay holds the dialog in the box's place - or, once the relay is
-   * gone, whatever listens for the guest's dialogs now shows it again.
+   * gone, whatever listens for the guest's dialogs now shows it again,
+   * unless the page cancelled its dialogs or left meanwhile.
    */
   private passedThroughEnded(passedThrough: PassedThroughDialog): void {
     if (this.passedThrough !== passedThrough) return;
     this.passedThrough = null;
-    if (this.source.isDestroyed()) return;
+    this.liftAbandonFence();
+    if (this.source.isDestroyed() || passedThrough.abandoned) return;
     if (this.builtin === null) {
       const shown = this.source.emit(
         RUN_DIALOG_EVENT,
