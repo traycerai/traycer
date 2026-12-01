@@ -105,7 +105,7 @@ export function createProactiveRefreshScheduler<THandle>(
   });
 }
 
-export interface ExpiryRefreshSchedulerOptions<THandle> {
+interface ExpiryRefreshSchedulerOptions<THandle> {
   /**
    * Wall-clock epoch ms the credential stops being accepted, or `null` when
    * there is nothing to refresh (disarms until the next `start()`).
@@ -130,7 +130,7 @@ export interface ExpiryRefreshSchedulerOptions<THandle> {
  * already), refresh, re-arm off what the refresh settled on, and re-evaluate
  * at once on wake.
  */
-export function createExpiryRefreshScheduler<THandle>(
+function createExpiryRefreshScheduler<THandle>(
   options: ExpiryRefreshSchedulerOptions<THandle>,
 ): ProactiveRefreshScheduler {
   let handle: THandle | null = null;
