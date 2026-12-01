@@ -526,17 +526,13 @@ export function createScreencastController(options: {
     (readVideoPainting() ? refs.videoRef.current : null) ??
     refs.imageRef.current;
 
-  /**
-   * The one place the display plane decides anything on this side: which token
-   * the pointer frames (and the arm buffer) correlate against. `captureMode`
-   * is the host telling us whether a JPEG frame is coming at all - `video`
-   * covers the whole time its cast is stopped, live track or not - so the
-   * epoch is the only token that exists in that window.
-   */
-  const correlationToken = (): number | null =>
-    captureMode === "video"
-      ? viewportEpoch
-      : (presentedFrame?.sequence ?? null);
+  /** An epoch can only address the decoded video that the viewer sees. */
+  const correlationToken = (): number | null => {
+    if (captureMode === "video") {
+      return readVideoPainting() ? viewportEpoch : null;
+    }
+    return presentedFrame?.sequence ?? null;
+  };
 
   const currentSurface = (): PressSurface => ({
     token: correlationToken(),

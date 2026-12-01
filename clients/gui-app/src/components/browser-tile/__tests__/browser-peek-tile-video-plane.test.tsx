@@ -540,18 +540,34 @@ describe("BrowserPeekTile video plane", () => {
     expect(planeStates(stream)).toHaveLength(1);
   });
 
-  it("keeps the JPEG visible if the host announces video before a frame decodes", async () => {
+  it("keeps the JPEG visible without sending video input before a frame decodes", async () => {
     renderTile();
     paintJpeg(7, [1, 2, 3]);
 
     await offer(1, "video");
-    expect(screencastImage()?.hidden).toBe(false);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the JPEG cover");
+    expect(image.hidden).toBe(false);
     expect(loaderShown()).toBe(false);
 
+    const button = armTile();
+    giveSurfaceABox(button);
+    giveSurfaceABox(image);
+    clickTile(button);
+    expect(pointerFrames()).toEqual([]);
+
     const video = attachTrack(0);
+    giveSurfaceABox(video);
+    markDecodedSize(video, 800, 600);
+    act(() => {
+      fireEvent.loadedMetadata(video);
+    });
     decodeFrame(video);
-    expect(screencastImage()?.hidden).toBe(true);
+    expect(image.hidden).toBe(true);
     expect(video.className).not.toContain("opacity-0");
+    clickTile(button);
+    expect(pointerFrames().map((frame) => frame.type)).toEqual(["down", "up"]);
+    expect(pointerFrames()[0]?.viewportEpoch).toBe(9);
   });
 
   it("falls back to the loader, then to JPEG once frames actually arrive", async () => {
@@ -885,6 +901,12 @@ describe("BrowserPeekTile video plane", () => {
         imageHidden: false,
         connecting: false,
       });
+
+    const button = armTile();
+    giveSurfaceABox(button);
+    giveSurfaceABox(initialImage);
+    clickTile(button);
+    expect(pointerFrames().map((frame) => frame.castSequence)).toEqual([1, 1]);
 
     attachTrack(0);
     act(() => {
