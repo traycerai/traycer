@@ -1,4 +1,5 @@
 import type { DesktopJsonValue } from "@/lib/windows/types";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
   parseStagedTarget,
   stagedTargetToJson,
@@ -96,8 +97,4 @@ export function parseSandboxSetupStage(
     opened,
     picked: target === null ? null : { target, userId: picked.userId },
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

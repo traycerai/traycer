@@ -24,10 +24,9 @@ function setupTransitionProbe(initial: Props): {
   readonly transitions: AuthIdentityTransition[];
   readonly rerender: (props: Props) => void;
   /**
-   * Re-render at `signed-out` with the cause the service would have written
-   * beside it: `attempt-failed` from `applyInteractiveFailure`, `retired` from
-   * every other projection. The hook reads the cause from the store, so the
-   * store is written first, as the reducers do.
+   * Re-render at `signed-out` with the cause the service writes beside it.
+   * The hook reads the cause from the store, so the store is written first,
+   * as the reducers do.
    */
   readonly rerenderSignedOut: (cause: SignedOutCause) => void;
 } {
@@ -98,6 +97,20 @@ describe("useAuthIdentityTransition", () => {
     // Recovery re-admits the same on-disk identity; still no transition.
     rerender({ status: "unverified", userId: "user-a" });
     expect(transitions).toEqual([]);
+  });
+
+  it("keeps A's local identity through a temporary read-fault projection until sign-out is confirmed", () => {
+    const { transitions, rerenderSignedOut } = setupTransitionProbe({
+      status: "signed-in",
+      userId: "user-a",
+    });
+    transitions.length = 0;
+
+    rerenderSignedOut("attempt-failed");
+    expect(transitions).toEqual([]);
+
+    rerenderSignedOut("retired");
+    expect(transitions).toEqual([{ kind: "signedOut" }]);
   });
 
   it("still emits signedOut for an explicit sign-out that never passes through signing-in", () => {

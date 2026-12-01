@@ -292,4 +292,51 @@ describe("the epic state stream client across host minors", () => {
         : null,
     ).toBe("object");
   });
+
+  it("delivers a @1.7 snapshot and delta carrying a cancelled ticket", () => {
+    const client = open();
+    const ticketRow = {
+      kind: "ticket",
+      id: "ticket-1",
+      folderName: "ticket-1",
+      title: "A ticket",
+      createdAt: 1,
+      updatedAt: 1,
+      createdManually: false,
+      parentId: null,
+      assignee: "",
+      status: 3,
+      revision: 1,
+    };
+    const ticketTombstone = {
+      kind: "ticket",
+      id: "ticket-2",
+      title: "A deleted ticket",
+      artifactRoomId: null,
+      deletedAt: "2026-10-18T00:00:00.000Z",
+      assignee: "",
+      status: 3,
+      revision: 2,
+    };
+
+    client.emit({
+      ...SNAPSHOT_V11,
+      artifactRecords: [ticketRow],
+      deletedArtifacts: [ticketTombstone],
+    });
+    client.emit({
+      ...DELTA_V11,
+      roleClaims: null,
+      artifactUpserts: [ticketRow],
+      artifactTombstones: [ticketTombstone],
+    });
+
+    const cancelled = [{ status: 3 }];
+    expect(client.snapshots).toMatchObject([
+      { artifactRecords: cancelled, deletedArtifacts: cancelled },
+    ]);
+    expect(client.deltas).toMatchObject([
+      { artifactUpserts: cancelled, artifactTombstones: cancelled },
+    ]);
+  });
 });
