@@ -8,7 +8,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  credentialsSignOutGenerationPath,
+  recordCredentialsSignOut,
+} from "../credentials-sign-out";
 import {
   readCredentialsFile,
   writeCredentialsFile,
@@ -28,6 +32,31 @@ import {
   type PendingRecord,
   type SidecarState,
 } from "../credentials-wal";
+
+const renameFault = vi.hoisted(() => ({
+  path: "",
+  failuresRemaining: 0,
+  code: "EIO",
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      if (
+        String(args[1]) === renameFault.path &&
+        renameFault.failuresRemaining > 0
+      ) {
+        renameFault.failuresRemaining -= 1;
+        throw Object.assign(new Error("simulated credential rename failure"), {
+          code: renameFault.code,
+        });
+      }
+      await actual.rename(...args);
+    },
+  };
+});
 
 const CREDS: StoredCredentials = {
   token: "access-token",
@@ -53,6 +82,9 @@ describe("credentials WAL", () => {
 
   beforeEach(() => {
     workDir = mkdtempSync(join(tmpdir(), "traycer-cred-wal-test-"));
+    renameFault.path = "";
+    renameFault.failuresRemaining = 0;
+    renameFault.code = "EIO";
     paths = {
       credentialsPath: join(workDir, "credentials"),
       metaPath: join(workDir, "credentials.meta.json"),
@@ -376,7 +408,12 @@ describe("credentials WAL", () => {
       expect(await readCredentialsFile(paths.credentialsPath)).toEqual(CREDS);
     });
 
-    it("rolls back a pending write whose apply never landed (F absent)", async () => {
+    it("publishes the tombstone when rolling back an absent pending write", async () => {
+      await recordCredentialsSignOut(paths.credentialsPath);
+      const markerPath = credentialsSignOutGenerationPath(
+        paths.credentialsPath,
+      );
+      const previousMarker = readFileSync(markerPath, "utf8");
       const state: SidecarState = {
         epoch: 2,
         lastMutation: "signOut",
@@ -394,6 +431,7 @@ describe("credentials WAL", () => {
       expect(recovered.epoch).toBe(2);
       expect(recovered.lastMutation).toBe("signOut");
       expect(recovered.pending).toBeNull();
+      expect(readFileSync(markerPath, "utf8")).not.toBe(previousMarker);
     });
 
     it("rolls back a pending write whose F holds different bytes (digest mismatch)", async () => {
@@ -427,7 +465,6 @@ describe("credentials WAL", () => {
         { ...CREDS, token: "stray" },
         0,
       );
-      const strayMtime = statSync(paths.credentialsPath).mtimeMs;
       const state: SidecarState = {
         epoch: 5,
         lastMutation: "signOut",
@@ -444,9 +481,65 @@ describe("credentials WAL", () => {
       expect(recovered.epoch).toBe(5); // committed base kept, not nextEpoch
       expect(recovered.pending).toBeNull();
       expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
-      // The floor is carried above the stray file's mtime so a later sign-in
-      // still outranks it for the host owner cache.
-      expect(recovered.mtimeFloorMs).toBeGreaterThanOrEqual(strayMtime);
+    });
+
+    it("recovers when a rollback deletes future-dated credentials before a disk-full write", async () => {
+      const committedFloor = Date.now() + 60_000;
+      const state: SidecarState = {
+        epoch: 5,
+        lastMutation: "signOut",
+        mtimeFloorMs: committedFloor,
+        pending: {
+          op: "signIn",
+          nextEpoch: 6,
+          targetDigest: digestCredentials(CREDS),
+          floorCandidate: committedFloor,
+        },
+      };
+      await writeSidecarState(paths.metaPath, state);
+      await recordCredentialsSignOut(paths.credentialsPath);
+      const markerPath = credentialsSignOutGenerationPath(
+        paths.credentialsPath,
+      );
+      const previousMarker = readFileSync(markerPath, "utf8");
+      const stray = await writeCredentialsFile(
+        paths.credentialsPath,
+        { ...CREDS, token: "stray" },
+        committedFloor + 86_400_000,
+      );
+      renameFault.path = markerPath;
+      renameFault.failuresRemaining = 1;
+      renameFault.code = "ENOSPC";
+
+      await expect(recoverPending({ paths, state })).rejects.toMatchObject({
+        code: "ENOSPC",
+      });
+      expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
+      expect(readFileSync(markerPath, "utf8")).toBe(previousMarker);
+
+      const pendingAfterFailure = await readSidecar(paths.metaPath);
+      if (pendingAfterFailure.kind !== "present") {
+        throw new Error("the committed sign-out tombstone did not survive");
+      }
+      expect(pendingAfterFailure.state).toEqual(state);
+      const recovered = await recoverPending({
+        paths,
+        state: pendingAfterFailure.state,
+      });
+      expect(readFileSync(markerPath, "utf8")).not.toBe(previousMarker);
+
+      committed(
+        await commitMutation({
+          paths,
+          op: "signIn",
+          target: { kind: "write", credentials: CREDS },
+          currentState: recovered,
+        }),
+      );
+      expect(await readCredentialsFile(paths.credentialsPath)).toEqual(CREDS);
+      const signedInMtime = statSync(paths.credentialsPath).mtimeMs;
+      expect(signedInMtime).toBeGreaterThan(committedFloor);
+      expect(signedInMtime).toBeLessThan(stray.mtimeMs);
     });
   });
 
