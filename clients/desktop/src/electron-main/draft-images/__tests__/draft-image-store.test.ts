@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +19,12 @@ import {
 const storeFs = vi.hoisted(() => ({
   holdReaddir: null as ((path: string) => Promise<void> | null) | null,
   holdRename: null as ((from: string) => Promise<void> | null) | null,
+  /**
+   * Answers a rename with this promise itself, while the file moves in the
+   * background and `moved` is called once it has.
+   */
+  holdRenamed: null as ((from: string) => Promise<void> | null) | null,
+  moved: null as (() => void) | null,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -29,10 +36,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       if (held !== null) await held;
       return actual.readdir(...args);
     },
-    rename: async (from: string, to: string) => {
+    rename: (from: string, to: string): Promise<void> => {
+      const answered = storeFs.holdRenamed?.(String(from)) ?? null;
+      if (answered !== null) {
+        void actual.rename(from, to).then(() => storeFs.moved?.());
+        return answered;
+      }
       const held = storeFs.holdRename?.(String(from)) ?? null;
-      if (held !== null) await held;
-      return actual.rename(from, to);
+      return held === null
+        ? actual.rename(from, to)
+        : held.then(() => actual.rename(from, to));
     },
   };
 });
@@ -107,11 +120,53 @@ beforeEach(async () => {
   ledger = new StillLedger();
   storeFs.holdReaddir = null;
   storeFs.holdRename = null;
+  storeFs.holdRenamed = null;
+  storeFs.moved = null;
 });
 
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
+
+/**
+ * A pass over one orphan whose rename has moved the file aside and not yet
+ * answered; `during` runs in the microtask queued just before that answer,
+ * so the pass's own continuation runs right after it.
+ */
+async function decideAroundRename(
+  during: (
+    store: DraftImageStore,
+    orphan: { hash: string; bytes: Uint8Array },
+    invalidate: () => void,
+  ) => Promise<void>,
+): Promise<{ outcome: unknown; folder: string[] }> {
+  const orphan = image("orphan");
+  const store = await openStore(noRoots);
+  await store.put(orphan.hash, orphan.bytes, 0);
+  const renamed = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  storeFs.holdRenamed = (from) =>
+    from === join(directory, orphan.hash) ? answer.promise : null;
+  storeFs.moved = () => renamed.resolve();
+  let current = true;
+  const pass = store.collect(() =>
+    Promise.resolve({ rooted: new Set<string>(), current: () => current }),
+  );
+  await renamed.promise;
+  const operation = Promise.withResolvers<void>();
+  queueMicrotask(() => {
+    operation.resolve(
+      during(store, orphan, () => {
+        current = false;
+      }),
+    );
+  });
+  answer.resolve();
+  const outcome = await pass;
+  await operation.promise;
+  storeFs.holdRenamed = null;
+  return { outcome, folder: (await readdir(directory)).sort() };
+}
 
 describe("DraftImageStore", () => {
   it("serves an acknowledged put to a fresh store, whatever Chromium lost", async () => {
@@ -353,22 +408,58 @@ describe("DraftImageStore", () => {
     });
   });
 
+  it("keeps an image a read asks for as the rename moving it aside answers", async () => {
+    let read: DraftImageRead | null = null;
+    const { outcome, folder } = await decideAroundRename(
+      async (store, orphan) => {
+        read = await store.get(orphan.hash);
+      },
+    );
+
+    expect(outcome).toEqual({ kind: "collected", hashes: [] });
+    expect(read).toEqual({ revision: 0, bytes: expect.anything() });
+    expect(folder).toContain(image("orphan").hash);
+  });
+
+  it("keeps an image put again as the rename moving it aside answers", async () => {
+    let stored: unknown = null;
+    const { outcome, folder } = await decideAroundRename(
+      async (store, orphan) => {
+        stored = await store.put(orphan.hash, orphan.bytes, 0);
+      },
+    );
+
+    expect(outcome).toEqual({ kind: "collected", hashes: [] });
+    expect(stored).toEqual({ kind: "stored" });
+    expect(folder).toContain(image("orphan").hash);
+  });
+
+  it("puts back the image it was moving when a document it did not ask appears during the rename", async () => {
+    const { outcome, folder } = await decideAroundRename(
+      async (_store, _orphan, invalidate) => {
+        invalidate();
+      },
+    );
+
+    expect(outcome).toEqual({ kind: "collected", hashes: [] });
+    expect(folder).toEqual(["cleared.json", image("orphan").hash].sort());
+  });
+
   it("stops deciding once a document it did not ask appears", async () => {
     const first = image("first");
     const second = image("second");
     const store = await openStore(noRoots);
     await store.put(first.hash, first.bytes, 0);
     await store.put(second.hash, second.bytes, 0);
-    let decisions = 0;
+    const deleted = (hash: string): boolean =>
+      !existsSync(join(directory, hash)) &&
+      !existsSync(join(directory, `${hash}.collecting`));
 
     const outcome = await store.collect(() =>
       Promise.resolve({
         rooted: new Set<string>(),
-        // A window registers after the first rename.
-        current: () => {
-          decisions += 1;
-          return decisions === 1;
-        },
+        // A window registers once the first image is deleted.
+        current: () => !deleted(first.hash) && !deleted(second.hash),
       }),
     );
 

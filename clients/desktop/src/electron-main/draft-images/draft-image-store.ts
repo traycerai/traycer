@@ -268,9 +268,10 @@ export class DraftImageStore {
     if (sha256Hex(bytes) !== hash) {
       throw new Error("draft image bytes do not match their hash");
     }
+    // At once, for a pass deciding now, and again in this put's turn, for a
+    // pass that claimed while it waited.
+    this.touch(hash);
     return this.serialized(async (fence) => {
-      // In the turn a collection decides in, so whichever pass holds the
-      // slot by then sees it.
       this.touch(hash);
       if (clearRevision !== fence.revision) {
         return { kind: "fenced", revision: fence.revision };
@@ -293,11 +294,13 @@ export class DraftImageStore {
    */
   async get(hash: unknown): Promise<DraftImageRead> {
     assertHash(hash);
+    // At once, for a pass deciding now, and again before each read, for a
+    // pass that claimed while this one waited.
+    this.touch(hash);
     for (;;) {
       await this.ready();
       const fence = this.ledger.clearFence();
       const clears = this.clears;
-      // Before each read: a pass that began while this one waited sees it.
       this.touch(hash);
       const fast = fence === null ? null : await this.read(hash);
       if (fast !== null && fence !== null && this.stillServing(fence, clears)) {
@@ -467,10 +470,13 @@ export class DraftImageStore {
       } catch {
         continue;
       }
-      // A get that arrived during the rename read it, or will wait for this
-      // decision: either way it is kept.
-      if (collecting.touched.has(hash)) {
+      // A get or put that arrived during the rename read it, or will wait
+      // for this decision: either way it is kept. A document that appeared
+      // during it may root it, so it is kept, and nothing more is decided.
+      const current = answer.current();
+      if (collecting.touched.has(hash) || !current) {
         await this.restore(aside, path);
+        if (!current) break;
         continue;
       }
       try {
