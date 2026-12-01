@@ -38,9 +38,17 @@ import {
   DesktopStateService,
   nodeDesktopStateFs,
   systemDesktopStateClock,
+  type DesktopStateFs,
 } from "../../desktop-state/desktop-state-service";
-import { RecordingLogger } from "../../desktop-state/__tests__/desktop-state-test-support";
-import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
+import {
+  FakeClock,
+  isStoreTemp,
+  RecordingLogger,
+} from "../../desktop-state/__tests__/desktop-state-test-support";
+import {
+  RunnerHostEvent,
+  RunnerHostInvoke,
+} from "../../../ipc-contracts/ipc-channels";
 
 const AUTHN_BASE_URL = "http://authn.file-token-store.test";
 const ENVIRONMENT = "development";
@@ -227,12 +235,14 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   async function registerAccountRetirement(
     store: InstanceType<typeof FileTokenStore>,
     adoptedToken: string | null,
+    fs: DesktopStateFs | undefined,
   ) {
     const state = new DesktopStateService({
       directory: join(homeDir, "desktop-state"),
       routes: DESKTOP_STATE_ROUTES,
-      fs: nodeDesktopStateFs,
-      clock: systemDesktopStateClock,
+      fs: fs ?? nodeDesktopStateFs,
+      clock: fs === undefined ? systemDesktopStateClock : new FakeClock(0),
+      readAccountRetirements: () => store.readAccountRetirements(),
       logger: new RecordingLogger(),
     });
     await state.load();
@@ -263,6 +273,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
     const admissions = new DesktopStateAdmissions(session);
     const disposeFns: Array<() => void> = [];
+    const fanOuts: Array<{ channel: string; payload: unknown }> = [];
     registerDesktopStateIpc(
       {
         authSession: session,
@@ -275,7 +286,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           off: () => undefined,
         },
         handleInvoke: () => undefined,
-        fanOut: () => undefined,
+        fanOut: (channel, payload) => fanOuts.push({ channel, payload }),
         safeSendToWindow: () => false,
       },
       state,
@@ -287,6 +298,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       picks,
       session,
       state,
+      fanOuts,
       readAccount() {
         return state.loadAccount({
           requestId: "read-a-picks",
@@ -341,6 +353,103 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
     rmSync(homeDir, { recursive: true, force: true });
   });
+
+  it.each(["sign-out", "restart"] as const)(
+    "ends a real credential removal independently of the preference cutoff (%s)",
+    async (check) => {
+      const store = makeStore();
+      const token = "before-sign-out";
+      await store.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
+
+      let failCutoff = false;
+      const fixture = await registerAccountRetirement(store, token, {
+        ...nodeDesktopStateFs,
+        writeFile: (path, data) => {
+          if (failCutoff && isStoreTemp(path, "import")) {
+            return Promise.reject(
+              Object.assign(new Error("cutoff EIO"), { code: "EIO" }),
+            );
+          }
+          return nodeDesktopStateFs.writeFile(path, data);
+        },
+      });
+      const authInvokes = new Map<
+        string,
+        (event: unknown, ...args: unknown[]) => unknown
+      >();
+      registerAuthTokenStoreIpc({
+        authTokenStore: store,
+        authSession: fixture.session,
+        disposeFns: [],
+        fanOut: () => undefined,
+        handleInvoke: (channel, handler) => authInvokes.set(channel, handler),
+      });
+      const signOut = authInvokes.get(
+        RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+      );
+      if (signOut === undefined) throw new Error("sign-out IPC not registered");
+      failCutoff = true;
+      await expect(signOut(null, IDENTITY.id)).resolves.toMatchObject({
+        kind: "deleted",
+      });
+      expect(existsSync(credentialsPath())).toBe(false);
+      if (check === "sign-out") {
+        expect(fixture.session.get().status).toBe("signed-out");
+        expect(fixture.fanOuts).toContainEqual({
+          channel: RunnerHostEvent.authAccountRetired,
+          payload: { accountId: IDENTITY.id, legacyEmail: IDENTITY.email },
+        });
+        expect(fixture.fanOuts).toContainEqual({
+          channel: RunnerHostEvent.desktopStateAdmission,
+          payload: expect.objectContaining({ accountId: null }),
+        });
+        await fixture.dispose();
+        return;
+      }
+      // Even a quit flush fails. A later sign-in must preserve the owed receipt.
+      await fixture.dispose();
+      store.dispose();
+      const restartedStore = makeStore();
+      await restartedStore.signIn(
+        { token: "after-sign-out", refreshToken: "new-refresh" },
+        IDENTITY,
+      );
+      const directory = join(homeDir, "desktop-state");
+      const reopened = () =>
+        new DesktopStateService({
+          directory,
+          routes: DESKTOP_STATE_ROUTES,
+          fs: nodeDesktopStateFs,
+          clock: new FakeClock(0),
+          logger: new RecordingLogger(),
+          readAccountRetirements: () => restartedStore.readAccountRetirements(),
+        });
+      const read = (service: DesktopStateService) =>
+        service.loadAccount({
+          requestId: "read-after-sign-in",
+          accountId: IDENTITY.id,
+          importReport: {
+            kind: "complete",
+            values: { [fixture.key]: JSON.stringify(fixture.picks) },
+          },
+          emailImport: null,
+          admit: () => true,
+          stillAdmitted: () => true,
+        });
+      const fresh = reopened();
+      expect((await read(fresh))?.records[fixture.key]?.value).toBeNull();
+      const nextPick = { version: 1, state: { harness: "new-pick" } };
+      await fresh.setItem({
+        requestId: "edit-after-sign-in",
+        id: { key: fixture.key, accountId: IDENTITY.id },
+        value: nextPick,
+      });
+      await fresh.flush();
+      expect((await read(reopened()))?.records[fixture.key]?.value).toEqual(
+        nextPick,
+      );
+    },
+  );
 
   it("resolves the env-scoped cliCredentialsPath (never slot-scoped)", () => {
     const path = credentialsPath();
@@ -735,7 +844,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       stores.push(watcher);
       expect((await watcher.get())?.token).toBe("undo-a");
 
-      const fixture = await registerAccountRetirement(watcher, null);
+      const fixture = await registerAccountRetirement(watcher, null, undefined);
       const missingRead = Promise.withResolvers<void>();
       const continueRead = Promise.withResolvers<void>();
       const nextChange = Promise.withResolvers<TokenStoreChange>();
@@ -1327,7 +1436,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         stores.push(store);
         expect((await store.get())?.token).toBe(token);
 
-        const fixture = await registerAccountRetirement(store, token);
+        const fixture = await registerAccountRetirement(
+          store,
+          token,
+          undefined,
+        );
         const changes: TokenStoreChange[] = [];
         const stopWatch = store.subscribe((change) => changes.push(change));
         const readOrder: string[] = [];

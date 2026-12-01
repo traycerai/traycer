@@ -1,4 +1,7 @@
-import { createHash } from "node:crypto";
+import {
+  credentialAccountHash as accountHash,
+  type CredentialAccountRetirement,
+} from "@traycer/protocol/config/credentials-wal";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type {
@@ -98,7 +101,8 @@ export interface DesktopStateClearDone {
 export interface DesktopStateAccountRetirement {
   readonly requestId: string;
   readonly accountId: string;
-  /** Run in the same turn the deletes are accepted, before any later operation. */
+  readonly retirementId?: string | undefined;
+  /** The in-memory account fence is live. Credential end never waits on preferences. */
   readonly accepted: () => void;
 }
 
@@ -169,6 +173,9 @@ export interface DesktopStateServiceOptions {
   readonly fs: DesktopStateFs;
   readonly clock: DesktopStateClock;
   readonly logger: DesktopStateLogger;
+  readonly readAccountRetirements?: () => Promise<
+    readonly CredentialAccountRetirement[]
+  >;
 }
 
 /**
@@ -214,6 +221,7 @@ type RecordEdit = (
 interface HeldEdit {
   readonly edit: RecordEdit;
   readonly requestId: string;
+  readonly admit: () => void;
 }
 
 interface RecordUnit extends WriteStreak {
@@ -237,6 +245,8 @@ interface RecordUnit extends WriteStreak {
   blocked: boolean;
   /** An accepted scoped cutoff still has a file to unlink. */
   unlinkOwed: boolean;
+  /** A startup read fault hid the envelope to compare before cleanup. */
+  checkUnlink: boolean;
   /**
    * Named while the folder could not be listed, and not yet read by name by
    * a load of its account: memory only until then, whatever a clear does.
@@ -275,6 +285,7 @@ interface Cutoffs {
   readonly clearGeneration: number;
   readonly clearCutoff: number;
   readonly recordCutoffs: ReadonlyMap<string, number>;
+  readonly accountRetirements: ReadonlyMap<string, string>;
   /** Names captured by clear so even set-aside and unopened files are swept. */
   readonly clearFiles: readonly string[];
 }
@@ -300,18 +311,17 @@ interface ClearWork extends WriteStreak {
 interface ScopedDelete {
   readonly units: readonly RecordUnit[];
   readonly requestId: string;
-  readonly accepted: (() => void) | null;
-}
-
-interface HeldEmailDecline {
-  readonly unit: RecordUnit;
-  readonly retireKey: string;
+  readonly account: {
+    readonly hash: string;
+    readonly receipt: string | undefined;
+  } | null;
 }
 
 const EMPTY_CUTOFFS: Cutoffs = {
   clearGeneration: 0,
   clearCutoff: 0,
   recordCutoffs: new Map(),
+  accountRetirements: new Map(),
   clearFiles: [],
 };
 
@@ -332,7 +342,11 @@ type ReadResult =
       readonly fields: DesktopStateRecordValue;
     }
   | { readonly kind: "unreadable"; readonly reason: string }
-  | { readonly kind: "newer"; readonly formatVersion: number }
+  | {
+      readonly kind: "newer";
+      readonly formatVersion: number;
+      readonly generation: number;
+    }
   | { readonly kind: "error"; readonly error: unknown };
 
 /**
@@ -383,7 +397,10 @@ export class DesktopStateService {
   private loadDone = false;
   private tmpCounter = 0;
   private readonly scopedDeletes: ScopedDelete[] = [];
-  private readonly heldEmailDeclines: HeldEmailDecline[] = [];
+  private heldAccountScans: DesktopStateAccountLoad[] = [];
+  private readonly accountFences = new Map<string, string>();
+  private startupRetirements: readonly CredentialAccountRetirement[] | null =
+    null;
   private heldDeviceScan: {
     readonly values: Readonly<Record<string, string>>;
     readonly requestId: string;
@@ -531,7 +548,7 @@ export class DesktopStateService {
       discovered.resolve();
       // The ledger and the scan stay inside the open import budget.
       if (retiredByName) await this.flushLedger();
-      await this.applyAccountScan(request);
+      await this.applyAccountScan(request, false);
     });
     applied.catch((error: unknown) => {
       decided.reject(error);
@@ -587,7 +604,12 @@ export class DesktopStateService {
       admit(request.id, "write");
       const unit = this.writableRecord(request.id);
       requireRouteRecord(unit.route, request.value);
-      this.editRecord(unit, () => request.value, request.requestId);
+      this.editRecord(
+        unit,
+        () => request.value,
+        request.requestId,
+        () => admit(request.id, "write"),
+      );
       return { requestId: request.requestId, record: unit.current };
     });
   }
@@ -619,6 +641,7 @@ export class DesktopStateService {
             }
           }),
         request.requestId,
+        () => admit(request.id, "write"),
       );
       return { requestId: request.requestId, record: unit.current };
     });
@@ -645,6 +668,7 @@ export class DesktopStateService {
             map[request.scopeKey] = request.clearedAt;
           }),
         request.requestId,
+        () => admit(request.id, "write"),
       );
       return { requestId: request.requestId, record: unit.current };
     });
@@ -693,6 +717,7 @@ export class DesktopStateService {
             for (const [key, at] of kept) map[key] = at;
           }),
         request.requestId,
+        () => admit(request.id, "write"),
       );
       return { requestId: request.requestId, record: unit.current };
     });
@@ -714,8 +739,7 @@ export class DesktopStateService {
       const unit = this.writableRecord(request.id);
       requireRouteRecord(unit.route, request.value);
       if (
-        this.ledger.blocked ||
-        this.hasPendingDelete(unit) ||
+        this.recordHeld(unit) ||
         unit.blocked ||
         unit.current.revision !== request.baseRevision
       ) {
@@ -777,6 +801,7 @@ export class DesktopStateService {
             unit.heldEdits.push({
               edit: () => held,
               requestId: request.requestId,
+              admit: () => admit(request.id, "write"),
             });
           }
           const changed =
@@ -840,7 +865,7 @@ export class DesktopStateService {
       const deletion: ScopedDelete = {
         units: [unit],
         requestId: request.requestId,
-        accepted: null,
+        account: null,
       };
       this.queueDelete(deletion);
       await this.flushLedger();
@@ -891,6 +916,14 @@ export class DesktopStateService {
         for (const unit of deletion.units) keys.push(unit.retireKey);
       }
       const previous = recovered?.cutoffs ?? this.ledger.cutoffs;
+      const accountRetirements = new Map(previous.accountRetirements);
+      for (const receipt of this.startupRetirements ?? []) {
+        accountRetirements.set(receipt.accountHash, receipt.id);
+      }
+      for (const { account } of this.scopedDeletes) {
+        if (account?.receipt !== undefined)
+          accountRetirements.set(account.hash, account.receipt);
+      }
       const generation = previous.clearGeneration + 1;
       let revision = 0;
       const outcome = await this.commitCutoff(
@@ -899,6 +932,7 @@ export class DesktopStateService {
           clearGeneration: generation,
           clearCutoff: generation,
           recordCutoffs: new Map(),
+          accountRetirements,
           clearFiles: files,
         },
         () => {
@@ -929,7 +963,8 @@ export class DesktopStateService {
   ): void {
     this.ledger.blocked = false;
     this.startupNames = [];
-    this.heldEmailDeclines.length = 0;
+    this.heldAccountScans.length = 0;
+    this.startupRetirements = [];
     this.heldDeviceScan = null;
     for (const unit of this.records.values()) {
       // Until a by-name read, an unlisted bucket still owns no file.
@@ -937,33 +972,74 @@ export class DesktopStateService {
       unit.heldEdits.length = 0;
       this.acceptDelete(unit, revision);
       unit.unlinkOwed = false;
+      unit.checkUnlink = false;
     }
     this.clearWork.files = files;
     this.emit({ kind: "cleared", requestId, revision });
-    for (const deletion of this.scopedDeletes.splice(0)) deletion.accepted?.();
+    for (const deletion of this.scopedDeletes.splice(0))
+      this.releaseAccountFence(deletion);
   }
 
-  /** Accept sign-out with a cutoff for this account, then retry any unlinks. */
-  async retireAccount(request: DesktopStateAccountRetirement): Promise<void> {
-    await this.load();
-    return this.turn(async () => {
+  /** Fence the departing account synchronously and persist its cutoff in the lane. */
+  retireAccount(request: DesktopStateAccountRetirement): Promise<void> {
+    const hash = accountHash(request.accountId);
+    this.accountFences.set(hash, request.requestId);
+    const loaded = this.load();
+    const retired = this.turn(async () => {
+      await loaded;
       await this.readUndiscoveredRecords(request.accountId);
-      this.queueDelete({
+      const deletion: ScopedDelete = {
         units: this.accountRecords(request.accountId),
         requestId: request.requestId,
-        accepted: request.accepted,
-      });
+        account: { hash, receipt: request.retirementId },
+      };
+      if (
+        request.retirementId !== undefined &&
+        this.ledger.cutoffs.accountRetirements.get(hash) ===
+          request.retirementId
+      ) {
+        this.releaseAccountFence(deletion);
+        return;
+      }
+      this.queueDelete(deletion);
       await this.flushLedger();
     });
+    request.accepted();
+    return retired;
+  }
+
+  private releaseAccountFence(deletion: ScopedDelete): void {
+    const hash = deletion.account?.hash;
+    if (
+      hash !== undefined &&
+      this.accountFences.get(hash) === deletion.requestId
+    ) {
+      this.accountFences.delete(hash);
+    }
   }
 
   private queueDelete(deletion: ScopedDelete): void {
     for (const unit of deletion.units) unit.heldEdits.length = 0;
+    const hash = deletion.account?.hash;
+    if (hash !== undefined) {
+      this.heldAccountScans = this.heldAccountScans.filter(
+        (report) => accountHash(report.accountId) !== hash,
+      );
+    }
     this.scopedDeletes.push(deletion);
   }
 
   private hasPendingDelete(unit: RecordUnit): boolean {
     return this.scopedDeletes.some((deletion) => deletion.units.includes(unit));
+  }
+
+  private recordHeld(unit: RecordUnit): boolean {
+    return (
+      this.ledger.blocked ||
+      this.hasPendingDelete(unit) ||
+      (unit.route.scope === "account" &&
+        this.accountFences.has(unit.stem.slice(unit.route.file.length + 1)))
+    );
   }
 
   private async commitScopedDeletes(): Promise<boolean> {
@@ -972,29 +1048,38 @@ export class DesktopStateService {
       const previous = this.ledger.cutoffs;
       const generation = previous.clearGeneration + 1;
       const recordCutoffs = new Map(previous.recordCutoffs);
+      const accountRetirements = new Map(previous.accountRetirements);
       const keys: string[] = [];
+      if (deletion.account?.receipt !== undefined) {
+        accountRetirements.set(deletion.account.hash, deletion.account.receipt);
+      }
       for (const unit of deletion.units) {
         recordCutoffs.set(unit.retireKey, generation);
         keys.push(unit.retireKey, ...emailSourceKeys(unit));
       }
       const outcome = await this.commitCutoff(
         keys,
-        { ...previous, clearGeneration: generation, recordCutoffs },
+        {
+          ...previous,
+          clearGeneration: generation,
+          recordCutoffs,
+          accountRetirements,
+        },
         () => {
           this.scopedDeletes.shift();
+          this.releaseAccountFence(deletion);
           const revision = this.nextRevision();
           for (const unit of deletion.units) {
             this.acceptDelete(unit, revision);
-            unit.unlinkOwed = deletion.accepted !== null || !unit.blocked;
+            unit.unlinkOwed = deletion.account !== null || !unit.blocked;
             this.emitRecord(deletion.requestId, unit);
           }
-          deletion.accepted?.();
         },
       );
       if (outcome.kind === "failed") return false;
       if (!this.ledger.blocked) {
         for (const unit of deletion.units) {
-          if (deletion.accepted !== null) {
+          if (deletion.account !== null) {
             this.runTurn(() => this.writeRecord(unit));
           } else {
             await this.writeRecord(unit);
@@ -1129,6 +1214,23 @@ export class DesktopStateService {
     }
     this.startupNames = [];
 
+    for (const receipt of this.startupRetirements ?? []) {
+      if (
+        read.cutoffs.accountRetirements.get(receipt.accountHash) ===
+          receipt.id ||
+        this.accountFences.has(receipt.accountHash)
+      )
+        continue;
+      const requestId = receipt.id;
+      this.accountFences.set(receipt.accountHash, requestId);
+      this.queueDelete({
+        units: this.hashedAccountRecords(receipt.accountHash),
+        requestId,
+        account: { hash: receipt.accountHash, receipt: receipt.id },
+      });
+    }
+    this.startupRetirements = [];
+
     for (const unit of this.records.values()) {
       unit.blocked = false;
       unit.undiscovered = false;
@@ -1137,12 +1239,6 @@ export class DesktopStateService {
         this.retireInMemory([unit.retireKey, ...emailSourceKeys(unit)]);
       }
     }
-    for (const { unit, retireKey } of this.heldEmailDeclines.splice(0)) {
-      if (unit.durable.value === null || this.hasPendingDelete(unit)) continue;
-      unit.scanned = true;
-      this.retireInMemory([unit.retireKey, retireKey]);
-    }
-
     if (phase === "retry") await this.commitScopedDeletes();
     this.ledger.blocked = false;
     if (phase === "retry") {
@@ -1157,8 +1253,12 @@ export class DesktopStateService {
 
   /** Publish the reconciled files, then drain deferred edits and cleanup. */
   private async finishLedgerRecovery(): Promise<void> {
+    for (const request of this.heldAccountScans.splice(0)) {
+      await this.applyAccountScan(request, true);
+    }
+
     for (const unit of this.records.values()) {
-      if (this.hasPendingDelete(unit)) continue;
+      if (this.recordHeld(unit)) continue;
       unit.current = {
         value: unit.current.value,
         revision: this.nextRevision(),
@@ -1178,6 +1278,19 @@ export class DesktopStateService {
 
   /** Read older ledgers without cutoffs as generation zero. */
   private async readLedger(): Promise<LedgerRead | null> {
+    if (this.startupRetirements === null) {
+      try {
+        this.startupRetirements =
+          (await this.options.readAccountRetirements?.()) ?? [];
+      } catch {
+        this.options.logger.warn(
+          "[desktop-state] could not read account retirements; using defaults",
+          null,
+        );
+        return null;
+      }
+    }
+
     const result = await this.readEnvelope(this.pathOf(IMPORT_STEM));
     if (result.kind === "missing") return { keys: [], cutoffs: EMPTY_CUTOFFS };
     if (result.kind === "ok") {
@@ -1238,6 +1351,13 @@ export class DesktopStateService {
       case "newer":
       case "error":
         unit.blocked = true;
+        if (
+          result.kind === "error" &&
+          this.ledger.cutoffs.recordCutoffs.has(unit.retireKey)
+        ) {
+          unit.unlinkOwed = true;
+          unit.checkUnlink = true;
+        }
         this.warnBlocked(unit.route.key, result);
     }
   }
@@ -1387,26 +1507,30 @@ export class DesktopStateService {
   /** `applyScan` for one account's own buckets. */
   private async applyAccountScan(
     request: DesktopStateAccountLoad,
+    replayed: boolean,
   ): Promise<void> {
     const report = request.importReport;
     const units = this.accountRecords(request.accountId);
-    if (report.kind !== "complete") return;
+    if (
+      report.kind !== "complete" ||
+      (replayed && !request.stillAdmitted()) ||
+      this.accountFences.has(accountHash(request.accountId))
+    )
+      return;
+    if (this.ledger.blocked) {
+      this.heldAccountScans.push(request);
+      return;
+    }
     const imported: RecordUnit[] = [];
     const declined: string[] = [];
     for (const unit of units) {
+      if (unit.undiscovered || this.hasPendingDelete(unit)) continue;
       const email = this.emailCandidate(unit, request.emailImport);
-      if (this.ledger.blocked) {
-        if (
-          email !== null &&
-          !this.heldEmailDeclines.some(
-            (held) => held.unit === unit && held.retireKey === email.retireKey,
-          )
-        ) {
-          this.heldEmailDeclines.push({ unit, retireKey: email.retireKey });
-        }
+      if (replayed && email !== null && unit.durable.value !== null) {
+        unit.scanned = true;
+        declined.push(unit.retireKey, email.retireKey);
         continue;
       }
-      if (unit.undiscovered || this.hasPendingDelete(unit)) continue;
       const own = Object.hasOwn(report.values, unit.route.key)
         ? report.values[unit.route.key]
         : undefined;
@@ -1565,7 +1689,11 @@ export class DesktopStateService {
 
   /** Write the latest edit, or finish an accepted unlink. */
   private async writeRecord(unit: RecordUnit): Promise<void> {
-    if (this.ledger.blocked || this.hasPendingDelete(unit)) return;
+    if (this.recordHeld(unit)) return;
+    if (unit.checkUnlink) {
+      if (!(await this.checkScopedUnlink(unit)) || this.recordHeld(unit))
+        return;
+    }
     this.applyHeldEdits(unit);
     if (!unit.dirty && !unit.unlinkOwed) return;
     const write = unit.current;
@@ -1601,8 +1729,39 @@ export class DesktopStateService {
       : write;
     unit.dirty = false;
     unit.unlinkOwed = false;
+    unit.checkUnlink = false;
     if (write.value !== null && !unit.blocked)
       await this.retireAfterCommit(unit, marked);
+  }
+
+  /** Retry a read that obscured a scoped cutoff's leftover file on startup. */
+  private async checkScopedUnlink(unit: RecordUnit): Promise<boolean> {
+    const result = await this.readEnvelope(this.pathOf(unit.stem));
+    if (result.kind === "error") {
+      this.scheduleRetry(unit, () => this.writeRecord(unit));
+      return false;
+    }
+    unit.blocked = result.kind === "newer";
+    const later =
+      (result.kind === "ok" || result.kind === "newer") &&
+      result.generation >= this.cutoffFor(unit);
+    if (later || result.kind === "missing") {
+      unit.checkUnlink = false;
+      unit.unlinkOwed = false;
+      cancelRetry(unit);
+      if (result.kind === "ok") {
+        const value = asRouteRecord(unit.route, result.body);
+        if (value !== null) {
+          unit.current = { value, revision: this.nextRevision() };
+          unit.durable = unit.current;
+          unit.marked = result.imported;
+          unit.emailSource = result.importedFrom;
+          this.emitRecord(null, unit);
+          await this.retireAfterCommit(unit, result.imported);
+        }
+      }
+    }
+    return true;
   }
 
   /** List the files a clear accepts, including set-aside copies. */
@@ -1631,9 +1790,9 @@ export class DesktopStateService {
     for (const name of work.files) {
       const path = join(this.options.directory, name);
       const result = await this.readEnvelope(path);
-      if (result.kind === "missing" || result.kind === "newer") continue;
+      if (result.kind === "missing") continue;
       if (
-        result.kind === "ok" &&
+        (result.kind === "ok" || result.kind === "newer") &&
         result.generation >= this.ledger.cutoffs.clearCutoff
       ) {
         continue;
@@ -1766,6 +1925,7 @@ export class DesktopStateService {
           clearGeneration: cutoffs.clearGeneration,
           clearCutoff: cutoffs.clearCutoff,
           recordCutoffs: Object.fromEntries(cutoffs.recordCutoffs),
+          accountRetirements: Object.fromEntries(cutoffs.accountRetirements),
           clearFiles: cutoffs.clearFiles,
         },
         null,
@@ -1858,9 +2018,10 @@ export class DesktopStateService {
     unit: RecordUnit,
     edit: RecordEdit,
     requestId: string,
+    admit: () => void,
   ): void {
-    if (this.ledger.blocked || this.hasPendingDelete(unit)) {
-      unit.heldEdits.push({ edit, requestId });
+    if (this.recordHeld(unit) || unit.checkUnlink) {
+      unit.heldEdits.push({ edit, requestId, admit });
       return;
     }
     this.applyHeldEdits(unit);
@@ -1869,7 +2030,12 @@ export class DesktopStateService {
   }
 
   private applyHeldEdits(unit: RecordUnit): void {
-    for (const { edit, requestId } of unit.heldEdits.splice(0)) {
+    for (const { edit, requestId, admit } of unit.heldEdits.splice(0)) {
+      try {
+        admit();
+      } catch {
+        continue;
+      }
       const value = edit(unit.current.value);
       if (value !== null) this.applyOrdinary(unit, value, requestId);
     }
@@ -2003,8 +2169,10 @@ export class DesktopStateService {
     const records: Record<string, DesktopStateRecord> = {};
     const retiredKeys: string[] = [];
     const retiredEmailKeys: string[] = [];
+    const held =
+      this.ledger.blocked || this.accountFences.has(accountHash(accountId));
     for (const unit of this.accountRecords(accountId)) {
-      if (this.ledger.blocked) {
+      if (held) {
         records[unit.route.key] = DEFAULT_RECORD;
         continue;
       }
@@ -2136,6 +2304,19 @@ export class DesktopStateService {
       .map((route) => this.loadedRecord({ key: route.key, accountId }));
   }
 
+  private hashedAccountRecords(hash: string): RecordUnit[] {
+    return this.options.routes
+      .filter((route) => route.scope === "account")
+      .map((route) => {
+        const stem = `${route.file}.${hash}`;
+        const existing = this.records.get(stem);
+        if (existing !== undefined) return existing;
+        const unit = newRecordUnit(route, null, stem);
+        this.records.set(stem, unit);
+        return unit;
+      });
+  }
+
   private deviceRecords(): RecordUnit[] {
     return [...this.records.values()].filter(
       (unit) => unit.route.scope === "device",
@@ -2226,13 +2407,6 @@ export class DesktopStateService {
   }
 }
 
-function accountHash(accountId: string): string {
-  return createHash("sha256")
-    .update(accountId, "utf8")
-    .digest("hex")
-    .slice(0, ACCOUNT_HASH_LENGTH);
-}
-
 function newRecordUnit(
   route: DesktopStateRoute,
   accountId: string | null,
@@ -2252,6 +2426,7 @@ function newRecordUnit(
     dirty: false,
     blocked: false,
     unlinkOwed: false,
+    checkUnlink: false,
     batch: null,
     retry: null,
     retryAttempt: 0,
@@ -2321,7 +2496,11 @@ function parseEnvelope(raw: string): ReadResult {
     return { kind: "unreadable", reason: "no format version" };
   }
   if (formatVersion > FORMAT_VERSION) {
-    return { kind: "newer", formatVersion };
+    return {
+      kind: "newer",
+      formatVersion,
+      generation: envelopeGeneration(envelope),
+    };
   }
   const body = envelope.body;
   if (formatVersion !== FORMAT_VERSION || body === undefined) {
@@ -2424,6 +2603,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
   const clear = fields.clearCutoff;
   const scoped = fields.recordCutoffs;
   const files = fields.clearFiles;
+  const receipts = fields.accountRetirements;
   if (
     generation === undefined &&
     clear === undefined &&
@@ -2458,6 +2638,16 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     }
     recordCutoffs.set(key, cutoff);
   }
+  const accountRetirements = new Map<string, string>();
+  if (receipts !== undefined) {
+    const map = asRecordValue(receipts);
+    if (map === null) return null;
+    for (const [hash, id] of Object.entries(map)) {
+      if (!ACCOUNT_HASH_PATTERN.test(hash) || typeof id !== "string")
+        return null;
+      accountRetirements.set(hash, id);
+    }
+  }
   const clearFiles: string[] = [];
   for (const name of files) {
     if (
@@ -2476,6 +2666,7 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     clearGeneration: generation,
     clearCutoff: clear,
     recordCutoffs,
+    accountRetirements,
     clearFiles,
   };
 }

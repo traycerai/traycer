@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import type { IpcMainInvokeEvent } from "electron";
 import { describe, expect, it } from "vitest";
 import type {
@@ -116,6 +117,28 @@ class RecordingBridge {
     this.windows.set(CONTENTS_2, WINDOW_2);
   }
 
+  private readonly removals = new Set<
+    (removed: RemovedAccountCredentials, cancelled: string | null) => void
+  >();
+
+  readonly authTokenStore = {
+    onCredentialRemoved: (
+      listener: (
+        removed: RemovedAccountCredentials,
+        cancelled: string | null,
+      ) => void,
+    ): (() => void) => {
+      this.removals.add(listener);
+      return () => {
+        this.removals.delete(listener);
+      };
+    },
+  };
+
+  credentialRemoved(removed: RemovedAccountCredentials): void {
+    for (const listener of this.removals) listener(removed, null);
+  }
+
   private readonly registryListeners = new Set<() => void>();
 
   readonly windowRegistry = {
@@ -211,6 +234,22 @@ async function withHarnessUsingRoutes(
     await fs.settled();
     await rm(directory, { recursive: true, force: true });
   }
+}
+
+async function withHeldLedger(
+  run: (harness: Harness, recover: () => void) => Promise<void>,
+): Promise<void> {
+  const control = new FsControl();
+  let failRead = true;
+  control.readFileError = (path) =>
+    failRead && basename(path) === "import.json"
+      ? Object.assign(new Error("ledger EIO"), { code: "EIO" })
+      : null;
+  await withHarness(control, (harness) =>
+    run(harness, () => {
+      failRead = false;
+    }),
+  );
 }
 
 function signedIn(userId: string, email: string): DesktopAuthSessionSnapshot {
@@ -598,6 +637,135 @@ describe("desktop state admissions", () => {
 });
 
 describe("desktop state account ipc", () => {
+  it.each(["canonical", "email", "departed"] as const)(
+    "checks admission when replaying a held account scan (%s)",
+    async (source) => {
+      await withHeldLedger(
+        async ({ bridge, session, accounts, service, directory }, recover) => {
+          session.set(signedIn(ACCOUNT_A, EMAIL_A));
+          const legacy = record(source);
+          const loaded = loadResult(
+            await invoke(
+              bridge,
+              RunnerHostInvoke.desktopStateLoadAccount,
+              CONTENTS_2,
+              {
+                requestId: "held-account-scan",
+                admissionId: accounts.current().admissionId,
+                accountId: ACCOUNT_A,
+                importReport:
+                  source === "email" ? EMPTY_SCAN : importing(source),
+                emailImport:
+                  source === "email"
+                    ? {
+                        email: EMAIL_A,
+                        values: { [RUN_KEY]: JSON.stringify(legacy) },
+                      }
+                    : null,
+              },
+            ),
+          );
+          expect(loaded.kind).toBe("loaded");
+          if (loaded.kind === "loaded")
+            expect(loaded.records[RUN_KEY]?.value).toBeNull();
+
+          if (source === "departed") bridge.closeWindow(CONTENTS_2);
+          recover();
+          await service.flush();
+          if (source === "departed") {
+            expect(await reopenedLabel(directory, ACCOUNT_A)).toBeNull();
+            return;
+          }
+          expect(bridge.sent).toContainEqual({
+            windowId: WINDOW_2,
+            channel: RunnerHostEvent.desktopStateChange,
+            payload: expect.objectContaining({
+              id: { key: RUN_KEY, accountId: ACCOUNT_A },
+              record: expect.objectContaining({ value: legacy }),
+            }),
+          });
+          expect(await reopenedLabel(directory, ACCOUNT_A)).toBe(source);
+        },
+      );
+    },
+  );
+
+  it("does not replay a held edit after its window's binding is gone", async () => {
+    await withHeldLedger(async (harness, recover) => {
+      const { bridge, session, accounts, service, directory } = harness;
+      session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "hold-edit-window");
+      await invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_2, {
+        requestId: "held-departed-edit",
+        admissionId: accounts.current().admissionId,
+        id: { key: RUN_KEY, accountId: ACCOUNT_A },
+        value: record("departed-edit"),
+      });
+      bridge.closeWindow(CONTENTS_2);
+      recover();
+      await service.flush();
+      expect(await reopenedLabel(directory, ACCOUNT_A)).toBeNull();
+    });
+  });
+
+  it("refuses W2's departing admission while the sign-out cutoff waits for retry", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      const { bridge, session, accounts, service, fs, directory } = harness;
+      const signedInA = signedIn(ACCOUNT_A, EMAIL_A);
+      session.set(signedInA);
+      await bindWindow(
+        harness,
+        CONTENTS_1,
+        ACCOUNT_A,
+        "bind-w1-before-sign-out",
+      );
+      await bindWindow(
+        harness,
+        CONTENTS_2,
+        ACCOUNT_A,
+        "bind-w2-before-sign-out",
+      );
+      const admissionId = accounts.current().admissionId;
+      await invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_1, {
+        requestId: "pick-before-sign-out",
+        admissionId,
+        id: { key: RUN_KEY, accountId: ACCOUNT_A },
+        value: record("old-pick"),
+      });
+      await service.flush();
+
+      const writeFile = fs.writeFile;
+      let failCutoff = true;
+      fs.writeFile = async (path, data) => {
+        if (failCutoff && isStoreTemp(path, "import"))
+          throw Object.assign(new Error("cutoff EIO"), { code: "EIO" });
+        await writeFile(path, data);
+      };
+      bridge.credentialRemoved({
+        accountId: ACCOUNT_A,
+        token: `token-${ACCOUNT_A}`,
+        legacyEmail: EMAIL_A,
+      });
+      await service.flush();
+      const lateEdit = invoke(
+        bridge,
+        RunnerHostInvoke.desktopStateSetItem,
+        CONTENTS_2,
+        {
+          requestId: "late-w2-edit",
+          admissionId,
+          id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          value: record("late-departing-pick"),
+        },
+      );
+      await expect(lateEdit).rejects.toThrow(/not bound under this admission/);
+
+      failCutoff = false;
+      await service.flush();
+      expect(await reopenedLabel(directory, ACCOUNT_A)).toBeNull();
+    });
+  });
+
   it("a loadAccount for an admission that is not current writes nothing", async () => {
     await withHarness(
       new FsControl(),

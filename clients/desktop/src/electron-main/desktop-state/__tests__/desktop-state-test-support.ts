@@ -122,10 +122,12 @@ export class WriteHold {
 export class FsControl {
   hold: WriteHold | null;
   holdWhen: (path: string) => boolean;
+  readFileError: (path: string) => NodeJS.ErrnoException | null;
 
   constructor() {
     this.hold = null;
     this.holdWhen = () => false;
+    this.readFileError = () => null;
   }
 }
 
@@ -188,7 +190,12 @@ export function createTrackedFs(control: FsControl): TrackedFs {
   return {
     mkdir: (path) => activity.wrap(() => nodeDesktopStateFs.mkdir(path)),
     readdir: (path) => activity.wrap(() => nodeDesktopStateFs.readdir(path)),
-    readFile: (path) => activity.wrap(() => nodeDesktopStateFs.readFile(path)),
+    readFile: (path) =>
+      activity.wrap(async () => {
+        const error = control.readFileError(path);
+        if (error !== null) throw error;
+        return nodeDesktopStateFs.readFile(path);
+      }),
     writeFile: (path, data) =>
       activity.wrap(async () => {
         const hold = control.hold;

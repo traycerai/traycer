@@ -497,14 +497,13 @@ describe("account records", () => {
         accepted = true;
       },
     });
-    expect(accepted).toBe(false);
+    expect(accepted).toBe(true);
     await service.flush();
     expect(await fileExists(accountPath(dir, RUN_FILE, ACCOUNT_A))).toBe(true);
 
     folderUnavailable = false;
     ledgerUnavailable = false;
     await service.flush();
-    expect(accepted).toBe(true);
     expect(await retiredList(dir)).toEqual(
       expect.arrayContaining(
         accountRoutes.map((route) => `${route.key}@${accountHash(ACCOUNT_A)}`),
@@ -940,7 +939,7 @@ describe("account records", () => {
     const retired = await retiredList(dir);
     expect(retired).toContain(`${RUN_KEY}@${accountHash(ACCOUNT_A)}`);
     expect(retired).toContain(emailRetireKey(RUN_KEY, EMAIL_E));
-    expect(retired).not.toContain(emailRetireKey(PINS_KEY, EMAIL_E));
+    expect(retired).toContain(emailRetireKey(PINS_KEY, EMAIL_E));
 
     const reopened = await loadWithEmail(
       fresh.service,
@@ -1761,7 +1760,7 @@ describe("account records", () => {
         accepted = true;
       },
     });
-    expect(accepted).toBe(false);
+    expect(accepted).toBe(true);
     await service.flush();
     expect(await fileExists(path)).toBe(true);
     expect(await readFile(path, "utf8")).toContain(

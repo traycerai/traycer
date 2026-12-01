@@ -190,7 +190,11 @@ export function registerDesktopStateIpc(
                 bridge.windowRegistry.getRecordById(windowId) !== null &&
                 accounts.bind(windowId, request.admissionId, request.accountId),
               stillAdmitted: () =>
-                accounts.isCurrent(request.admissionId, request.accountId),
+                accounts.canWrite(
+                  windowId,
+                  request.accountId,
+                  request.admissionId,
+                ),
             });
       if (loaded === null) {
         return {
@@ -273,7 +277,12 @@ export function registerDesktopStateIpc(
   );
 
   const retireRemovedCredential = (
-    { accountId, token, legacyEmail }: RemovedAccountCredentials,
+    {
+      accountId,
+      token,
+      legacyEmail,
+      accountRetirement,
+    }: RemovedAccountCredentials,
     cancelledToken: string | null,
   ): Promise<void> => {
     bridge.authSession.fenceRemovedToken(token);
@@ -284,6 +293,7 @@ export function registerDesktopStateIpc(
     return service.retireAccount({
       requestId: randomUUID(),
       accountId,
+      retirementId: accountRetirement?.id,
       accepted: () => {
         bridge.fanOut(RunnerHostEvent.authAccountRetired, {
           accountId,

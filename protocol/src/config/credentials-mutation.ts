@@ -23,12 +23,15 @@ import {
 } from "./credentials-lock";
 import {
   commitMutation,
+  credentialAccountHash,
+  currentAccountRetirement,
   defaultSidecarState,
   digestCredentials,
   hasTombstone,
   readSidecar,
   recoverPending,
   type CommitPaths,
+  type CredentialAccountRetirement,
   type SidecarReadResult,
   type SidecarState,
 } from "./credentials-wal";
@@ -288,6 +291,7 @@ export interface CredentialsStoreObservation {
     | "unavailable";
   readonly file: StoredCredentials | null;
   readonly served: StoredCredentials | null;
+  readonly accountRetirement?: CredentialAccountRetirement;
 }
 
 export interface SignInFileChange {
@@ -320,6 +324,7 @@ export interface RemovedAccountCredentials {
   readonly accountId: string;
   readonly token: string;
   readonly legacyEmail: string;
+  readonly accountRetirement?: CredentialAccountRetirement;
 }
 
 /**
@@ -1027,7 +1032,15 @@ export function createCredentialsMutationStore(
       // reports the old unlink. Only classify absence within one WAL revision.
       const after = await readSidecar(paths.metaPath);
       if (isDeepStrictEqual(before, after)) {
-        if (after.kind !== "malformed") return observed;
+        if (after.kind !== "malformed") {
+          const receipt =
+            observed.kind === "absent" && after.kind === "present"
+              ? currentAccountRetirement(after.state)
+              : undefined;
+          return receipt === undefined
+            ? observed
+            : { ...observed, accountRetirement: receipt };
+        }
         break;
       }
       before = after;
@@ -1301,11 +1314,16 @@ export function createCredentialsMutationStore(
       true,
       false,
       false,
-      async ({ state }): Promise<MutationBodyResult> => {
+      async ({ state, file }): Promise<MutationBodyResult> => {
         const commit = await commitMutation({
           paths: commitPaths,
           op: "signOut",
-          target: { kind: "delete" },
+          target: {
+            kind: "delete",
+            ...(file === null
+              ? {}
+              : { retirementAccountHash: credentialAccountHash(file.user.id) }),
+          },
           currentState: state,
         });
         // A failed explicit sign-out must surface and stay signed in (§5), never
@@ -1427,7 +1445,16 @@ export function createCredentialsMutationStore(
           op: restored === null ? "signOut" : "signIn",
           target:
             restored === null
-              ? { kind: "delete" }
+              ? {
+                  kind: "delete",
+                  ...(file === null
+                    ? {}
+                    : {
+                        retirementAccountHash: credentialAccountHash(
+                          file.user.id,
+                        ),
+                      }),
+                }
               : { kind: "write", credentials: restored },
           currentState: state,
         });
@@ -1442,10 +1469,12 @@ export function createCredentialsMutationStore(
         if (file === null) {
           captured.decision = { kind: "absent" };
         } else {
+          const accountRetirement = currentAccountRetirement(commit.state);
           const removed: RemovedAccountCredentials = {
             accountId: file.user.id,
             token: file.token,
             legacyEmail: file.user.email,
+            ...(accountRetirement === undefined ? {} : { accountRetirement }),
           };
           if (restored === null) {
             captured.decision = { kind: "deleted", ...removed };

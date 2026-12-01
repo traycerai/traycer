@@ -704,6 +704,18 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     logger: log,
   });
   await desktopStateStore.load();
+  const authSession = new DesktopAuthSession();
+  // A released computer main remembered was the person's who signed out.
+  authSession.on("change", (session) => {
+    if (session.status !== "signed-in") processReleasedHosts.forgetAll();
+  });
+  // Owner of the single machine-local credentials file (tech plan §3). ENV-scoped
+  // (shared across dev slots + the CLI), never slot-scoped. The bridge disposes it.
+  const authTokenStore = new FileTokenStore({
+    environment: config.environment,
+    authnBaseUrl: config.authnBaseUrl,
+    watchImpl: undefined,
+  });
   // Before any window exists: every window's first read is this snapshot.
   const desktopStateService = new DesktopStateService({
     directory: join(app.getPath("userData"), DESKTOP_STATE_DIRECTORY_NAME),
@@ -711,6 +723,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     fs: nodeDesktopStateFs,
     clock: systemDesktopStateClock,
     logger: log,
+    readAccountRetirements: () => authTokenStore.readAccountRetirements(),
   });
   await desktopStateService.load();
 
@@ -849,18 +862,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
 
   const ownership = new EpicWindowOwnership(desktopStateStore);
   const perWindowState = new PerWindowState(desktopStateStore);
-  const authSession = new DesktopAuthSession();
-  // A released computer main remembered was the person's who signed out.
-  authSession.on("change", (session) => {
-    if (session.status !== "signed-in") processReleasedHosts.forgetAll();
-  });
-  // Owner of the single machine-local credentials file (tech plan §3). ENV-scoped
-  // (shared across dev slots + the CLI), never slot-scoped. The bridge disposes it.
-  const authTokenStore = new FileTokenStore({
-    environment: config.environment,
-    authnBaseUrl: config.authnBaseUrl,
-    watchImpl: undefined,
-  });
   // The person's host-only tokens, in the file beside the credentials file and
   // written under its lock. Main is the only writer on this machine's desktop.
   const hostTokens = createHostTokenSource({

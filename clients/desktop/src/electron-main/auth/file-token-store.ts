@@ -25,7 +25,12 @@ import {
   type SignInFileChange,
 } from "@traycer/protocol/config/credentials-mutation";
 import { isDiskFullSignInError } from "@traycer-clients/shared/auth/sign-in-storage";
-import { runInitGate } from "@traycer/protocol/config/credentials-wal";
+import {
+  credentialAccountHash,
+  readSidecar,
+  runInitGate,
+  type CredentialAccountRetirement,
+} from "@traycer/protocol/config/credentials-wal";
 import { isCredentialsReserveComplete } from "@traycer/protocol/config/credentials-reserve";
 import { runLegacyCredentialsMigration } from "./credentials-migration";
 import { describeLogError, log } from "../app/logger";
@@ -433,7 +438,13 @@ export class FileTokenStore {
       observation.kind === "absent" &&
       previous !== null
     ) {
-      this.publishRemoval(previous, null);
+      const receipt = observation.accountRetirement;
+      this.publishRemoval(
+        receipt?.accountHash === credentialAccountHash(previous.accountId)
+          ? { ...previous, accountRetirement: receipt }
+          : previous,
+        null,
+      );
     }
     const file = observation.served;
     this.revision += 1;
@@ -687,6 +698,45 @@ export class FileTokenStore {
     return () => {
       this.discardListeners.delete(listener);
     };
+  }
+
+  /** Credential WAL evidence for preference cutoffs this directory may still owe. */
+  async readAccountRetirements(): Promise<
+    readonly CredentialAccountRetirement[]
+  > {
+    await this.recoveryGate;
+    const sidecar = await readSidecar(`${this.credentialsPath}.meta.json`);
+    if (sidecar.kind === "missing") return [];
+    if (sidecar.kind === "malformed")
+      throw new Error("credentials WAL could not be read");
+    const history = sidecar.state.accountRetirements ?? [];
+    const pending = sidecar.state.pending?.accountRetirement;
+    if (pending === undefined) return history;
+
+    // A deferred init gate may still leave the intent on disk. Observe the
+    // unlink within the same WAL revision before calling it a removal.
+    const observed = await this.store.observe(null);
+    const after = await readSidecar(`${this.credentialsPath}.meta.json`);
+    if (
+      after.kind === "present" &&
+      after.state.accountRetirements?.some(
+        (receipt) => receipt.id === pending.id,
+      )
+    ) {
+      return after.state.accountRetirements;
+    }
+    if (
+      observed.kind !== "absent" ||
+      after.kind !== "present" ||
+      after.state.pending?.accountRetirement?.id !== pending.id
+    )
+      throw new Error("credentials sign-out is still pending");
+    return [
+      ...history.filter(
+        (receipt) => receipt.accountHash !== pending.accountHash,
+      ),
+      pending,
+    ];
   }
 
   onCredentialRemoved(listener: RemovalListener): () => void {

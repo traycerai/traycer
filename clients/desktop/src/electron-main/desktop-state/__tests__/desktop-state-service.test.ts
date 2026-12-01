@@ -2052,6 +2052,128 @@ describe("DesktopStateService", () => {
     },
   );
 
+  it.each(["stale", "later edit"] as const)(
+    "retries a scoped cleanup after a startup read fault (%s)",
+    async (live) => {
+      const dir = requireDirectory();
+      const control = new FsControl();
+      const first = start(dir, control);
+      const accountId = "account-a";
+      const stem = `surface-host-selection.${accountHash(accountId)}.json`;
+      await first.service.load();
+      await first.service.setItem({
+        requestId: "seed-scoped-cleanup",
+        id: { key: PINS_KEY, accountId },
+        value: pinRecord("stale"),
+      });
+      await first.service.flush();
+      control.unlinkError = (path) =>
+        basename(path) === stem ? errno("EIO") : null;
+      await first.service.retireAccount({
+        requestId: "retire-before-restart",
+        accountId,
+        accepted: () => undefined,
+      });
+      await first.service.flush();
+
+      const boot = new FsControl();
+      let unreadable = true;
+      boot.readFileError = (path) =>
+        unreadable && basename(path) === stem ? errno("EIO") : null;
+      const recovered = start(dir, boot);
+      await recovered.service.load();
+      expect(
+        await shownPins(recovered.service, "before-read-recovers", accountId),
+      ).toBeNull();
+      expect(await fileExists(join(dir, stem))).toBe(true);
+
+      const later =
+        live === "later edit" ? pinRecord("after-accepted-cutoff") : null;
+      if (later !== null) {
+        const editor = start(dir, new FsControl());
+        await editor.service.load();
+        await editor.service.setItem({
+          requestId: "edit-after-cutoff",
+          id: { key: PINS_KEY, accountId },
+          value: later,
+        });
+        await editor.service.flush();
+      }
+      unreadable = false;
+      await advanceSettled(recovered.clock, recovered.fs, 1_000);
+      expect(await fileExists(join(dir, stem))).toBe(later !== null);
+      expect(
+        await shownPins(recovered.service, "after-recovery", accountId),
+      ).toEqual(later);
+      expect(
+        await shownPins(
+          start(dir, new FsControl()).service,
+          "after-retry",
+          accountId,
+        ),
+      ).toEqual(later);
+    },
+  );
+
+  it.each(["before", "after"] as const)(
+    "compares a listed newer-format file to the clear (%s)",
+    async (when) => {
+      const dir = requireDirectory();
+      const writer = start(dir, new FsControl());
+      const writeFile = writer.fs.writeFile;
+      writer.fs.writeFile = async (path, data) => {
+        const content = isLayoutTemp(path)
+          ? data.replace('"formatVersion": 1', '"formatVersion": 2')
+          : data;
+        await writeFile(path, content);
+      };
+      await writer.service.load();
+      await scanEmpty(writer.service);
+      await writer.service.setItem({
+        requestId: "newer-build-write",
+        id: layoutId,
+        value: themeRecord("newer-layout"),
+      });
+      await writer.service.flush();
+      const path = join(dir, "layout.json");
+      expect((await readEnvelope(path)).formatVersion).toBe(2);
+
+      const control = new FsControl();
+      const older = start(dir, control);
+      await older.service.load();
+      const clear = { requestId: "clear-from-older-build" };
+      const newerPick = themeRecord("newer-edit-after-clear");
+      if (when === "before") {
+        await older.service.clear(clear);
+      } else {
+        control.unlinkError = (file) => (file === path ? errno("EIO") : null);
+        await expect(older.service.clear(clear)).rejects.toThrow(
+          /could not finish the clear/,
+        );
+        const olderWrite = older.fs.writeFile;
+        older.fs.writeFile = async (file, data) => {
+          const content = isLayoutTemp(file)
+            ? data.replace('"formatVersion": 1', '"formatVersion": 2')
+            : data;
+          await olderWrite(file, content);
+        };
+        await older.service.setItem({
+          requestId: "newer-build-edit-after-clear",
+          id: layoutId,
+          value: newerPick,
+        });
+        await older.service.flush();
+      }
+      const fresh = start(dir, new FsControl());
+      await fresh.service.load();
+      if (when === "before") {
+        expect(await fileExists(path)).toBe(false);
+      } else {
+        expect((await readEnvelope(path)).body).toEqual(newerPick);
+      }
+    },
+  );
+
   it("holds reads and member edits until the ledger cutoff can be reconciled", async () => {
     const dir = requireDirectory();
     const control = new FsControl();
@@ -2223,11 +2345,10 @@ describe("DesktopStateService", () => {
         accepted = true;
       },
     });
-    expect(accepted).toBe(false);
+    expect(accepted).toBe(true);
 
     failLedgerRead = false;
     await service.clear({ requestId: "clear-recovers-pending-retirement" });
-    expect(accepted).toBe(true);
     expect(service.unsavedStores()).toEqual([]);
     expect(await retiredKeys(dir)).toContain(
       `${PINS_KEY}@${accountHash(accountId)}`,
