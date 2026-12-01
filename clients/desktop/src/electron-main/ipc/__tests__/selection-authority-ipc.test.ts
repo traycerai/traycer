@@ -7,7 +7,7 @@ import {
   it,
   vi,
 } from "vitest";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DEFAULT_INITIAL_BACKOFF_MS } from "@traycer-clients/shared/host-transport/transport-config";
@@ -57,7 +57,10 @@ import type {
   ServiceRegistrationOk,
   UninstallOk,
 } from "../../host/host-controller-types";
-import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
+import {
+  credentialAccountHash,
+  type CredentialAccountRetirement,
+} from "@traycer/protocol/config/credentials-wal";
 import {
   DesktopStateService,
   nodeDesktopStateFs,
@@ -1172,6 +1175,106 @@ describe("local auth-session restore", () => {
       }
     },
   );
+
+  it("deletes a signed-out account's host choice from the file, and keeps the choice it makes after", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-preferred-host-"));
+    const preferredPath = join(directory, "desktop-preferred-host.json");
+    preferredHostPath.override = preferredPath;
+    const receipts: CredentialAccountRetirement[] = [];
+    const remote = "remote-host";
+    const open = async () => {
+      const desktopState = new DesktopStateService({
+        directory: join(directory, "preferences"),
+        routes: [],
+        fs: nodeDesktopStateFs,
+        clock: systemDesktopStateClock,
+        logger: {
+          info: () => undefined,
+          warn: () => undefined,
+          error: () => undefined,
+        },
+        readAccountRetirements: () => Promise.resolve([...receipts]),
+      });
+      await desktopState.load();
+      const { bridge, registry, authSession } = buildBridge({
+        signedIn: { userId: "user-a", token: "stored-token" },
+        desktopState,
+      });
+      const window = buildWindow();
+      registry.add("window-a", 101, window);
+      const admissions = new DesktopStateAdmissions(authSession);
+      bridge.install();
+      bridge.installDesktopState(desktopState, admissions);
+      bridge.disposeFns.push(() => admissions.dispose());
+      await awaitFleetMembership(window, remote);
+      return { bridge, desktopState };
+    };
+    const attach = () =>
+      attachOk(
+        attachHandler(),
+        101,
+        invokeSyncWithSender(RunnerHostSync.selectionAttachSeq, 101),
+        [],
+      );
+    const savedIdentities = async () =>
+      Object.keys(JSON.parse(await readFile(preferredPath, "utf8")).byIdentity);
+    try {
+      await writeFile(
+        preferredPath,
+        JSON.stringify({
+          version: 1,
+          byIdentity: { "user-a": remote, "user-b": "host-of-b" },
+        }),
+      );
+      fetchRegisteredHostsMock.mockResolvedValue({
+        kind: "ok",
+        response: { hosts: [buildHostListItem(remote)] },
+      });
+      const first = await open();
+      try {
+        receipts.push({
+          accountHash: credentialAccountHash("user-a"),
+          id: "signed-out-a",
+          epoch: 1,
+        });
+        await first.desktopState.observeAccountRetirements(receipts);
+        await vi.waitFor(async () =>
+          expect(await savedIdentities()).toEqual(["user-b"]),
+        );
+      } finally {
+        first.bridge.dispose();
+      }
+
+      const second = await open();
+      try {
+        expect(await savedIdentities()).toEqual(["user-b"]);
+        const signedInAgain = await attach();
+        expect(signedInAgain.snapshot.preferredHostId).toBeNull();
+        await expect(
+          activateHandler()(sender(101), signedInAgain.incarnationId, remote),
+        ).resolves.toEqual({ ok: true });
+        const clear = ipcMainState.handlers.get(
+          RunnerHostInvoke.desktopStateClear,
+        );
+        if (clear === undefined) throw new Error("clear handler missing");
+        await clear(sender(101), { requestId: "clear" });
+        expect(await savedIdentities()).toEqual(["user-b", "user-a"]);
+      } finally {
+        second.bridge.dispose();
+      }
+
+      const third = await open();
+      try {
+        expect((await attach()).snapshot.preferredHostId).toBe(remote);
+        expect(await savedIdentities()).toEqual(["user-b", "user-a"]);
+      } finally {
+        third.bridge.dispose();
+      }
+    } finally {
+      preferredHostPath.override = null;
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 
   it("restores a saved preferred host after an outside A to B to A switch", async () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-preferred-host-"));

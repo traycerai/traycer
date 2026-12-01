@@ -139,10 +139,18 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
   });
 
   if (desktopState !== undefined) {
+    // Every account, not just the current one: a sign-out deletes the
+    // account's choice from the file, not only from what is served.
+    const pruneRetiredChoices = (): void =>
+      preferredStore.pruneRetired((accountId) =>
+        desktopState.accountChoiceRetirementCutoff(accountId),
+      );
+    pruneRetiredChoices();
     bridge.disposeFns.push(
-      desktopState.onRetirementLifetimeChanged(() =>
-        engine.reloadPreferredHost(),
-      ),
+      desktopState.onRetirementLifetimeChanged(() => {
+        pruneRetiredChoices();
+        engine.reloadPreferredHost();
+      }),
       desktopState.onChange((change) => {
         if (change.kind === "ledger-ready") engine.reloadPreferredHost();
       }),
