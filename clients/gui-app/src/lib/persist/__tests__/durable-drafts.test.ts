@@ -994,7 +994,7 @@ describe("drafts an earlier build left in Local Storage", () => {
     await main.service.removeItem({
       requestId: "remove-bot-boxes",
       id: { key: "traycer-gui-app:bot-box-drafts-by-account", accountId: null },
-      clearRevision: main.service.acceptedClearRevision(),
+      clearRevision: main.service.publishedClearRevision(),
     });
     await main.quit();
     // The batch the import staged, still there after the crash.
@@ -1572,7 +1572,7 @@ describe("Clear local app state", () => {
     const preferences = await import("@/lib/persist/preference-storage");
 
     await act(async () => {
-      await preferences.clearDesktopPreferences();
+      preferences.applyDesktopClear(await preferences.requestDesktopClear());
     });
 
     expect(preferences.appliedClearCount()).toBe(1);

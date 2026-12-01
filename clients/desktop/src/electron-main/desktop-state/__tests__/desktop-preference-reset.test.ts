@@ -392,7 +392,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
   ) {}
 
   get noticeFrom(): number {
-    return this.service.acceptedClearRevision();
+    return this.service.publishedClearRevision();
   }
 
   open: DesktopPreferenceBridge["open"] = async (request) => {

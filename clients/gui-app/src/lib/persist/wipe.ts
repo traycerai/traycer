@@ -33,7 +33,11 @@ import {
 //      state without racing a pending write.
 
 import { PERSIST_PREFIX, persistKey } from "@/lib/persist/keys";
-import { clearDesktopPreferences } from "@/lib/persist/preference-storage";
+import {
+  applyDesktopClear,
+  requestDesktopClear,
+  type ProvenDesktopClear,
+} from "@/lib/persist/preference-storage";
 import {
   APPEARANCE_DB_NAME,
   clearAppearanceCache,
@@ -235,27 +239,30 @@ export async function clearAllPersistedStores(args: {
       error: describeLogError(error),
     });
   });
+  // 2. Preference files. The main process can refuse the clear before
+  //    accepting it (its ledger unreadable, its folder unlistable), so it
+  //    runs before every destructive step below: a refused clear deletes
+  //    nothing. Main replies only once its ledger holding the clear is
+  //    proven on disk, so nothing below deletes before that; the wait holds
+  //    no lock, so an account retirement in another window is not held
+  //    behind it. A clear it replied to has already reset every window's
+  //    choices; if a later step then fails, Settings reports it and a second
+  //    Clear finishes the rest. Main retries file cleanup independently of
+  //    the renderer sweep.
+  let cleared: ProvenDesktopClear | null;
+  try {
+    cleared = await requestDesktopClear();
+  } catch (error) {
+    appLogger.warn("[persist] preference files clear failed", {
+      error: describeLogError(error),
+    });
+    // The main process's reason is for the log; the person is told only
+    // that local app state was not cleared.
+    throw new Error("", { cause: error });
+  }
   const { localStorageCount, sessionStorageCount } =
     await withAccountStorageLock(async () => {
-      // 2. Preference files. The main process can refuse the clear before
-      //    accepting it (its ledger unreadable, its folder unlistable), so it
-      //    runs before every destructive step below: a refused clear deletes
-      //    nothing. Main replies only once its ledger holding the clear is
-      //    proven on disk, so nothing below deletes before that. A clear it
-      //    replied to has already reset every window's
-      //    choices; if a later step then fails, Settings reports it and a
-      //    second Clear finishes the rest. Main retries file cleanup
-      //    independently of the renderer sweep.
-      try {
-        await clearDesktopPreferences();
-      } catch (error) {
-        appLogger.warn("[persist] preference files clear failed", {
-          error: describeLogError(error),
-        });
-        // The main process's reason is for the log; the person is told only
-        // that local app state was not cleared.
-        throw new Error("", { cause: error });
-      }
+      applyDesktopClear(cleared);
 
       // 3. The authoritative host clear when the RPC exists. On a shell
       //    without it (older preload) the drain above is the degraded

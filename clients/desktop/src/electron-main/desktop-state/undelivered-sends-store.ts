@@ -120,6 +120,8 @@ export interface UndeliveredSendsLedger {
   removeOnClear(names: () => readonly string[]): () => void;
   /** The live clear revision, known before the ledger is read. */
   liveClearRevision(): number;
+  /** An accepted Clear is not yet proven on disk. */
+  clearAwaitingProof(): boolean;
   /** An accepted clear has yet to remove this file. */
   clearOwes(name: string): boolean;
   /** The sends' legacy import is marked and not yet proven applied. */
@@ -406,6 +408,11 @@ export class UndeliveredSendsStore {
   }
 
   call(request: UndeliveredSendsRequest): UndeliveredSendsAnswer {
+    // Nothing is read or written under a Clear before its proof, journal
+    // included: the Clear's proven change empties the store and its journal.
+    if (this.options.ledger.clearAwaitingProof()) {
+      return unavailable("a clear is not yet saved");
+    }
     // Until the legacy sends and the receipt are on disk, nothing changes
     // the store: a replay of their stage puts back only what is not there.
     if (

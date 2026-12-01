@@ -2201,9 +2201,18 @@ export class DesktopStateService {
     };
   }
 
-  /** The newest clear accepted this launch, readable while the ledger is held. */
-  acceptedClearRevision(): number {
-    return this.clearRevision;
+  /**
+   * The newest clear proven on disk this launch, readable while the ledger
+   * is held: the only clear revision a window is told. One accepted and not
+   * yet proven refuses writes from before it, and is told to no one.
+   */
+  publishedClearRevision(): number {
+    return this.provenClearRevision;
+  }
+
+  /** An accepted Clear is not yet proven on disk: nothing may act under it. */
+  clearAwaitingProof(): boolean {
+    return this.clearProofOwed !== null;
   }
 
   /**
@@ -2273,8 +2282,9 @@ export class DesktopStateService {
    * The one way legacy data is taken in, for every family, in this lane.
    *
    * Invariant: no answer gives a window authority before main's ledger is
-   * proven on disk. `done` (delete the source) needs a proven mark;
-   * `kept` with a revision (copy images under it) needs a readable ledger
+   * proven on disk. `done` (delete the source) needs a proven mark, and no
+   * other ledger write unproven; `kept` with a revision (copy images under
+   * it) is only for a family no mark has decided, with a readable ledger
    * and no Clear awaiting its proof; otherwise the answer is `unsettled`.
    * Nothing a status request does takes a mark back or applies a stage:
    * that is recovery's work, at load and on its retries.
@@ -2308,16 +2318,23 @@ export class DesktopStateService {
         revision: fence.revision,
       };
       const { family, scan } = request;
+      // A marked family is never scanned or copied again: its source is
+      // deleted once the mark is proven, and kept until then.
       if (this.ledger.cutoffs.legacyMarks.has(family)) {
-        return this.legacyDone(family) ? { kind: "done" } : kept;
+        return this.legacyDone(family)
+          ? { kind: "done" }
+          : { kind: "unsettled" };
       }
       if (scan.kind === "unavailable") this.legacyScanUnavailable = true;
       if (scan.kind !== "complete" || legacyBatchEmpty(request)) return kept;
       const batch = parseJsonValue(scan.batch) ?? null;
       const applier = this.legacyAppliers.get(family);
       if (batch === null || applier === undefined) return kept;
-      return (await this.publishLegacy(family, batch, applier))
-        ? { kind: "done" }
+      if (await this.publishLegacy(family, batch, applier)) {
+        return { kind: "done" };
+      }
+      return this.ledger.cutoffs.legacyMarks.has(family)
+        ? { kind: "unsettled" }
         : kept;
     });
   }
@@ -4001,7 +4018,7 @@ export class DesktopStateService {
       records,
       localStorageKeys,
       retiredKeys,
-      clearRevision: this.clearRevision,
+      clearRevision: this.provenClearRevision,
       ledgerHeld: this.ledger.blocked,
     };
   }

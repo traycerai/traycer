@@ -416,12 +416,7 @@ export interface DesktopPreferenceBridge {
     readonly importReport: PreferenceImportReport;
     readonly emailImport: PreferenceEmailImport | null;
   }): Promise<PreferenceAccountLoadResult>;
-  clear(request: { readonly requestId: string }): Promise<{
-    readonly requestId: string;
-    readonly revision: number;
-    /** The admission current once the clear was accepted. */
-    readonly admission: PreferenceAdmission;
-  }>;
+  clear(request: { readonly requestId: string }): Promise<ProvenDesktopClear>;
   onChange(handler: (change: PreferenceChange) => void): {
     dispose(): void;
   };
@@ -2958,17 +2953,32 @@ function scanAccount(
   }
 }
 
+/** Main's answer to a Clear, sent once its ledger is proven on disk. */
+export interface ProvenDesktopClear {
+  readonly requestId: string;
+  readonly revision: number;
+  /** The admission current once the clear was accepted. */
+  readonly admission: PreferenceAdmission;
+}
+
 /**
- * Delete every preference file and retire every routed key, so no Local
- * Storage value is imported afterwards. Rejects when a file could not be
- * deleted. Every window, this one included, then holds no record and drops
- * any answer to a write sent before the clear. Nothing to do where there is
- * no main process.
+ * Ask main to delete every preference file and retire every routed key, so
+ * no Local Storage value is imported afterwards. Resolves once the Clear is
+ * proven on disk; rejects when main refused it. Nothing to ask where there
+ * is no main process.
  */
-export async function clearDesktopPreferences(): Promise<void> {
-  if (desktopBridge === null) return;
-  const requestId = newRequestId();
-  const result = await desktopBridge.clear({ requestId });
+export function requestDesktopClear(): Promise<ProvenDesktopClear | null> {
+  if (desktopBridge === null) return Promise.resolve(null);
+  return desktopBridge.clear({ requestId: newRequestId() });
+}
+
+/**
+ * A proven Clear's effect on this window: it holds no record and drops any
+ * answer to a write sent before the clear.
+ */
+export function applyDesktopClear(result: ProvenDesktopClear | null): void {
+  if (result === null) return;
+  const { requestId } = result;
   observeDesktopAdmission(result.admission);
   // A confirmed wipe clears routed local copies, including edits made after startup.
   for (const key of DEVICE_PREFERENCE_KEYS) removeFromLocalStorage(key);

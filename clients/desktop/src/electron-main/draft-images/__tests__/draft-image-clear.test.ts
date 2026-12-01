@@ -640,7 +640,7 @@ describe("legacy images between their put and their import", () => {
           batch: { entries: { "traycer-gui-app:pending-sandbox-sends": "{}" } },
         },
       }),
-    ).toMatchObject({ kind: "kept" });
+    ).toEqual({ kind: "unsettled" });
 
     expect(await images.collect(() => Promise.resolve(ROOTS_NOTHING))).toEqual({
       kind: "collected",

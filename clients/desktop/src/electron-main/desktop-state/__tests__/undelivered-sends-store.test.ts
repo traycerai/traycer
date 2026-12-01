@@ -413,6 +413,7 @@ describe("UndeliveredSendsStore", () => {
       ledger: {
         clearFence: () => first.service.clearFence(),
         liveClearRevision: () => first.service.liveClearRevision(),
+        clearAwaitingProof: () => first.service.clearAwaitingProof(),
         clearOwes: (name) => first.service.clearOwes(name),
         removeOnClear: (names) => first.service.removeOnClear(names),
         onChange: (listener) => first.service.onChange(listener),
@@ -735,6 +736,54 @@ describe("UndeliveredSendsStore", () => {
       const third = await launch();
       expect(read(third, sendKey("held"))).toBe(held);
       expect(await heldJournals()).toEqual([]);
+    });
+
+    it("journals no send under a Clear awaiting its proof", async () => {
+      await launch();
+      let unreadable = true;
+      let failSync = false;
+      serviceFs = {
+        ...nodeDesktopStateFs,
+        readFile: async (path) => {
+          if (unreadable && basename(path) === "import.json")
+            throw ioError("EIO");
+          return nodeDesktopStateFs.readFile(path);
+        },
+        syncDirectory: async (path) => {
+          if (failSync) throw ioError("EIO");
+          return nodeDesktopStateFs.syncDirectory(path);
+        },
+      };
+      const second = await launch();
+      // The ledger reads now; the Clear's rename lands and its sync fails.
+      unreadable = false;
+      failSync = true;
+      const clearing = second.service.clear({ requestId: "clear" });
+      await second.service.flush();
+
+      expect(
+        second.call({
+          kind: "write",
+          clearRevision: second.service.liveClearRevision(),
+          writes: [
+            {
+              kind: "put",
+              key: sendKey("s1"),
+              value: send("s1", {}),
+              expected: null,
+            },
+          ],
+        }),
+      ).toMatchObject({ kind: "unavailable" });
+      expect(await heldJournals()).toEqual([]);
+
+      failSync = false;
+      for (let step = 0; step < 5; step += 1) {
+        second.clock.advance(60_000);
+        await second.service.flush();
+      }
+      await clearing;
+      expect(listed(second, SENDS)).toEqual({});
     });
 
     it("takes no legacy send in while it reads, and takes them once it does", async () => {

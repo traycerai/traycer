@@ -323,7 +323,7 @@ export function registerDesktopStateIpc(
   );
 
   bridge.handleSync(RunnerHostSync.desktopStateNoticeFrom, () =>
-    service.acceptedClearRevision(),
+    service.publishedClearRevision(),
   );
 
   bridge.handleInvoke(RunnerHostInvoke.desktopStateOpen, (_event, raw) => {

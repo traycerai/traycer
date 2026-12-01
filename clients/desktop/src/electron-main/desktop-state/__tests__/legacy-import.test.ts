@@ -37,6 +37,8 @@ const faults = {
   syncAfter: null as RegExp | null,
   /** A write to a file whose name matches fails before its rename. */
   write: null as RegExp | null,
+  /** An unlink of a file whose name matches fails. */
+  unlink: null as RegExp | null,
 };
 
 let lastWritten = "";
@@ -52,6 +54,10 @@ const fs: DesktopStateFs = {
     if (faults.sync || faults.syncAfter?.test(lastWritten) === true)
       throw new Error("EIO");
     await nodeDesktopStateFs.syncDirectory(path);
+  },
+  unlink: async (path) => {
+    if (faults.unlink?.test(basename(path)) === true) throw new Error("EBUSY");
+    await nodeDesktopStateFs.unlink(path);
   },
 };
 
@@ -193,6 +199,7 @@ beforeEach(async () => {
   faults.sync = false;
   faults.syncAfter = null;
   faults.write = null;
+  faults.unlink = null;
 });
 
 afterEach(async () => {
@@ -218,8 +225,7 @@ describe("the legacy import's publication", () => {
     // The stage is proven; the ledger's rename lands unproven.
     faults.syncAfter = /^import\./u;
     expect(await service.importLegacy(drafts("1.5.x"))).toEqual({
-      kind: "kept",
-      revision: 0,
+      kind: "unsettled",
     });
     expect(composerDrafts(service)).toBeNull();
     expect(await readdir(directory)).toContain(STAGE);
@@ -263,8 +269,8 @@ describe("the legacy import's publication", () => {
     const service = await launch();
     // The record cannot be written: the mark is on disk, the apply owed.
     faults.write = /^composer-drafts/u;
-    expect(await service.importLegacy(drafts("1.5.x"))).toMatchObject({
-      kind: "kept",
+    expect(await service.importLegacy(drafts("1.5.x"))).toEqual({
+      kind: "unsettled",
     });
     expect(await readdir(directory)).toContain(STAGE);
 
@@ -359,7 +365,7 @@ describe("the legacy import's destinations and cutoffs", () => {
     await service.removeItem({
       requestId: "remove-composer",
       id: { key: COMPOSER_KEY, accountId: null },
-      clearRevision: service.acceptedClearRevision(),
+      clearRevision: service.publishedClearRevision(),
     });
     expect(await service.importLegacy(scanned)).toEqual({ kind: "done" });
     expect(composerDrafts(service)).toBeNull();
@@ -375,10 +381,10 @@ describe("the legacy import's destinations and cutoffs", () => {
       await service.importLegacy(
         stash([landingRow("stash-a", { type: "doc" })]),
       ),
-    ).toMatchObject({ kind: "kept" });
+    ).toEqual({ kind: "unsettled" });
     await passTime(service);
-    expect(await service.importLegacy(status("stash"))).toMatchObject({
-      kind: "kept",
+    expect(await service.importLegacy(status("stash"))).toEqual({
+      kind: "unsettled",
     });
     expect(await readdir(directory)).toContain("legacy-stash.staged.json");
 
@@ -443,8 +449,8 @@ describe("the legacy import's destinations and cutoffs", () => {
     const next = await launch();
     faults.write = null;
 
-    expect(await next.importLegacy(status("drafts"))).toMatchObject({
-      kind: "kept",
+    expect(await next.importLegacy(status("drafts"))).toEqual({
+      kind: "unsettled",
     });
     await passTime(next);
     expect(await next.importLegacy(drafts("1.5.x"))).toEqual({ kind: "done" });
@@ -457,12 +463,12 @@ describe("the legacy import's destinations and cutoffs", () => {
     await service.removeItem({
       requestId: "remove-composer",
       id: { key: COMPOSER_KEY, accountId: null },
-      clearRevision: service.acceptedClearRevision(),
+      clearRevision: service.publishedClearRevision(),
     });
     await service.removeItem({
       requestId: "remove-interviews",
       id: { key: "traycer-gui-app:interview-drafts-by-task", accountId: null },
-      clearRevision: service.acceptedClearRevision(),
+      clearRevision: service.publishedClearRevision(),
     });
     expect(await service.importLegacy(scanned)).toEqual({ kind: "done" });
     expect(composerDrafts(service)).toBeNull();
@@ -487,6 +493,49 @@ describe("the legacy import's destinations and cutoffs", () => {
           snapshot.landingDraftsRestored,
         ]),
     ).toEqual([["w1", ["stash-a"]]]);
+    expect(await service.importLegacy(status("stash"))).toEqual({
+      kind: "done",
+    });
+  });
+
+  it("lets no family a proven Clear retired be copied again while another ledger write is unproven", async () => {
+    const service = await launch();
+    await service.clear({ requestId: "clear" });
+    // A later scoped delete's rename lands; its sync fails.
+    faults.syncAfter = /^import\./u;
+    await expect(
+      service.removeItem({
+        requestId: "remove-composer",
+        id: { key: COMPOSER_KEY, accountId: null },
+        clearRevision: service.publishedClearRevision(),
+      }),
+    ).rejects.toThrow(/could not save the retired keys/u);
+
+    for (const family of ["images", "stash", "drafts", "sends"] as const) {
+      expect(await service.importLegacy(status(family))).toEqual({
+        kind: "unsettled",
+      });
+    }
+    faults.syncAfter = null;
+    await passTime(service);
+    expect(await service.importLegacy(status("images"))).toEqual({
+      kind: "done",
+    });
+  });
+
+  it("tells the window of a stash import once, however often its stage's removal is retried", async () => {
+    const { service, perWindow } = await launchWithWindows();
+    const changes: PerWindowStateChange[] = [];
+    perWindow.on("change", (change) => changes.push(change));
+    faults.unlink = /^legacy-stash/u;
+    await service.importLegacy(stash([landingRow("stash-a", { type: "doc" })]));
+    await passTime(service);
+    faults.unlink = null;
+    await passTime(service);
+
+    expect(
+      changes.filter(({ origin }) => origin === "landing-restore"),
+    ).toHaveLength(1);
     expect(await service.importLegacy(status("stash"))).toEqual({
       kind: "done",
     });

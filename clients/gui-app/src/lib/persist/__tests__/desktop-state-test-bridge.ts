@@ -407,7 +407,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
    * when its document begins.
    */
   get noticeFrom(): number {
-    return this.service.acceptedClearRevision();
+    return this.service.publishedClearRevision();
   }
 
   /** As the IPC layer answers it: a stash batch names only its own window. */

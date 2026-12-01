@@ -520,7 +520,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
   ) {}
 
   get noticeFrom(): number {
-    return this.service.acceptedClearRevision();
+    return this.service.publishedClearRevision();
   }
 
   open: DesktopPreferenceBridge["open"] = async (request) => {
@@ -2496,7 +2496,7 @@ describe("desktop preference import", () => {
       uiFontSize: 19,
     });
 
-    await preferencesA.clearDesktopPreferences();
+    preferencesA.applyDesktopClear(await preferencesA.requestDesktopClear());
     expect(window.localStorage.getItem(SETTINGS_KEY)).toBeNull();
     expect(preferencesA.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
     expect(settingsA.useSettingsStore.getState().theme).toBe("system");

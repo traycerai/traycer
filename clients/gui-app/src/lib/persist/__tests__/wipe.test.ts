@@ -1289,6 +1289,49 @@ describe("clearAllPersistedStores — preference files", () => {
     }
   });
 
+  it("waits for main's Clear proof without holding the account storage lock", async () => {
+    let failSync = false;
+    const fs: DesktopStateFs = {
+      ...nodeDesktopStateFs,
+      syncDirectory: (path) =>
+        failSync
+          ? Promise.reject(ioError("EIO"))
+          : nodeDesktopStateFs.syncDirectory(path),
+    };
+    const clock = new FakeClock(1_000);
+    const { service, gui } = await openWindow(directory, fs, clock);
+    const locked: string[] = [];
+    const locks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: {
+        request: (name: string, run: () => unknown) => {
+          locked.push(name);
+          return Promise.resolve(run());
+        },
+      },
+    });
+    try {
+      // The Clear's ledger rename lands; its folder sync fails.
+      failSync = true;
+      const wiping = gui.clearAllPersistedStores({ hostClear: null });
+      await service.flush();
+      // A sign-out's retirement in another window can take the lock now.
+      expect(locked).toEqual([]);
+
+      failSync = false;
+      for (let step = 0; step < 5; step += 1) {
+        clock.advance(60_000);
+        await service.flush();
+      }
+      await wiping;
+      expect(locked).toEqual(["traycer-account-retirement"]);
+    } finally {
+      if (locks === undefined) Reflect.deleteProperty(navigator, "locks");
+      else Object.defineProperty(navigator, "locks", locks);
+    }
+  });
+
   it("reaches main's clear while a landing draft written with the ledger unreadable is not proven saved", async () => {
     const fs = new RefusingFs("ledger");
     const { service, gui, bridge } = await openWindow(

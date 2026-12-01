@@ -1862,6 +1862,46 @@ describe("DesktopStateService", () => {
     expect(await fileExists(join(dir, "layout.json"))).toBe(false);
   });
 
+  it("tells no window a Clear's revision until the Clear is proven on disk", async () => {
+    const dir = requireDirectory();
+    const control = new FsControl();
+    const { service, clock } = start(dir, control);
+    await service.load();
+    await scanEmpty(service);
+    let failLedgerSync = false;
+    control.renameError = (_from, to) => {
+      if (basename(to) === "import.json") failLedgerSync = true;
+      return null;
+    };
+    control.syncDirectoryError = () => (failLedgerSync ? errno("EIO") : null);
+    const clearing = service.clear({ requestId: "unproven-clear" });
+    await service.flush();
+
+    // A window opening now is told only the clears proven on disk.
+    const opened = await service.open({
+      requestId: "open-before-proof",
+      importReport: { kind: "failed" },
+    });
+    expect(opened.clearRevision).toBe(0);
+    expect(service.publishedClearRevision()).toBe(0);
+
+    failLedgerSync = false;
+    control.renameError = () => null;
+    control.syncDirectoryError = () => null;
+    for (let step = 0; step < 5; step += 1) {
+      clock.advance(60_000);
+      await service.flush();
+    }
+    const { revision } = await clearing;
+    expect(revision).toBeGreaterThan(0);
+    const reopened = await service.open({
+      requestId: "open-after-proof",
+      importReport: { kind: "failed" },
+    });
+    expect(reopened.clearRevision).toBe(revision);
+    expect(service.publishedClearRevision()).toBe(revision);
+  });
+
   it.each(["rename", "sync"] as const)(
     "reopens the clear decision after a ledger %s failure",
     async (phase) => {

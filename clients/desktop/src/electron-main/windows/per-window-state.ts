@@ -83,6 +83,8 @@ export class PerWindowState {
   private readonly snapshots = new Map<string, PerWindowSnapshot>();
   private landingDraftLineage: LandingDraftLineage;
   private readonly transferredDrafts = new Map<string, TransferredDraftOwner>();
+  /** The stash import whose rows the window has been told of. */
+  private announcedStash: number | null = null;
   /** The last clear of local app state applied to the landing drafts. */
   private landingClearRevision = 0;
 
@@ -340,8 +342,8 @@ export class PerWindowState {
     }
     if (store?.getDurableLegacyStash() === generation) {
       // Another write saved it after this apply's own write failed, before
-      // the window heard the rows: they are announced now.
-      this.announceRestored(windowId, rows);
+      // the window heard the rows: they are announced now, once.
+      this.announceRestored(windowId, rows, generation);
       return;
     }
     const current = this.get(windowId);
@@ -361,14 +363,21 @@ export class PerWindowState {
     }
     // Rows an attempt whose write failed put are announced by the one that
     // saves them.
-    this.announceRestored(windowId, rows);
+    this.announceRestored(windowId, rows, generation);
   }
 
-  /** Tell `windowId` of the stash rows its saved landing drafts hold. */
+  /**
+   * Tell `windowId` of the stash rows its saved landing drafts hold, once
+   * per import: a retry of its stage's removal announces nothing again, so
+   * a row the window removed since is not put back.
+   */
   private announceRestored(
     windowId: string,
     rows: readonly PerWindowLandingDraft[],
+    generation: number,
   ): void {
+    if (this.announcedStash === generation) return;
+    this.announcedStash = generation;
     const ids = new Set(rows.map(({ id }) => id));
     const restored = this.get(windowId).landingDrafts.filter(({ id }) =>
       ids.has(id),
