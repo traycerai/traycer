@@ -1180,63 +1180,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     // catch — the answer that comes back is perfectly valid, just for someone
     // else.
     const outcome = await this.fetchRemoteOutcome(era);
-    // THE COMMIT GUARD. Everything below mutates a long-lived, app-wide object:
-    // `remoteEntries`, the selection, the emit every consumer refetches on. A
-    // read issued for account A must not write any of it after the user has
-    // become account B — that is how A's machines appeared in B's directory,
-    // and how a 401 earned by A's expired bearer cleared the list B had just
-    // legitimately loaded.
-    //
-    // Discarding is the whole action: the switch itself triggers a fresh
-    // refresh under the new identity, so there is nothing to salvage here and
-    // nothing waiting on this write.
-    // A CLEARING outcome is destructive, and a user-id fence cannot see the
-    // case that produces it: a same-user bearer rotation. The old credential's
-    // poll 401s, comes back `signed-out`, and the user id still matches — so
-    // an expired token empties a directory the new token had just filled.
-    //
-    // Constructive commits stay fenced by user (a rotation mid-flight still
-    // describes the right account's hosts); destructive ones additionally
-    // require the credential that OBSERVED the failure to still be current.
-    // Constructive commits are additionally ORDERED by the generation
-    // watermark further down - believable is not the same as allowed to
-    // overwrite something newer.
-    if (
-      outcome.kind === "signed-out" &&
-      this.credentialGeneration() !== era.credentialGeneration
-    ) {
-      appLogger.debug(
-        "[host-directory] ignoring a sign-out clear observed by a superseded credential",
-        { remoteCount: this.remoteEntries.length },
-      );
-      return this.snapshot();
-    }
-    if (this.authContextId() !== era.identity) {
-      appLogger.debug(
-        "[host-directory] discarding a refresh that resolved after an identity change",
-        { outcome: outcome.kind },
-      );
-      return this.snapshot();
-    }
-    // The ORDERING fence, completing the era fences above. A constructive
-    // read issued under a superseded credential is still ALLOWED to commit -
-    // it describes the right account's hosts, and discarding it outright
-    // would trade a valid answer for a stale directory until the next poll.
-    // What it must not do is land ON TOP of a commit a newer credential
-    // already made: the reorder (old read resolving after the post-rotation
-    // refresh committed) would silently replace the newer list with the
-    // older one - resurrecting stale connectivity, or dropping a host
-    // registered between the two reads - until the next poll happened by.
-    if (
-      this.lastCommitCredentialGeneration !== null &&
-      era.credentialGeneration < this.lastCommitCredentialGeneration
-    ) {
-      appLogger.debug(
-        "[host-directory] discarding a stale-generation result that resolved after a newer commit",
-        { outcome: outcome.kind },
-      );
-      return this.snapshot();
-    }
+    if (this.discardsOutcome(era, outcome)) return this.snapshot();
     // After the ordering fence, so a FAILED read from an older credential
     // generation that lands after a newer commit is discarded like any other
     // stale result, rather than recording a failure over the newer success.
@@ -1335,6 +1279,86 @@ export class HostDirectoryService implements IHostDirectoryService {
       totalCount: this.snapshot().length,
     });
     return this.snapshot();
+  }
+
+  /**
+   * Whether `performRefresh` must drop this outcome without touching any
+   * state: nothing was asked, or the answer belongs to a superseded
+   * identity, credential or commit. Split out of `performRefresh` for the
+   * complexity budget; every arm is a fence, and the caller returns the
+   * snapshot unchanged.
+   */
+  private discardsOutcome(
+    era: AuthEra,
+    outcome: RemoteHostFetchOutcome,
+  ): boolean {
+    // Nothing was asked, so nothing is known: no row, no conclusion and no
+    // failure moves. Concluding here is what put "Couldn't load your hosts"
+    // over a sign-in whose real reads were still in flight.
+    if (outcome.kind === "not-asked") {
+      appLogger.debug("[host-directory] refresh was not asked", {
+        remoteCount: this.remoteEntries.length,
+      });
+      return true;
+    }
+    // THE COMMIT GUARD. Everything below mutates a long-lived, app-wide object:
+    // `remoteEntries`, the selection, the emit every consumer refetches on. A
+    // read issued for account A must not write any of it after the user has
+    // become account B — that is how A's machines appeared in B's directory,
+    // and how a 401 earned by A's expired bearer cleared the list B had just
+    // legitimately loaded.
+    //
+    // Discarding is the whole action: the switch itself triggers a fresh
+    // refresh under the new identity, so there is nothing to salvage here and
+    // nothing waiting on this write.
+    // A CLEARING outcome is destructive, and a user-id fence cannot see the
+    // case that produces it: a same-user bearer rotation. The old credential's
+    // poll 401s, comes back `signed-out`, and the user id still matches — so
+    // an expired token empties a directory the new token had just filled.
+    //
+    // Constructive commits stay fenced by user (a rotation mid-flight still
+    // describes the right account's hosts); destructive ones additionally
+    // require the credential that OBSERVED the failure to still be current.
+    // Constructive commits are additionally ORDERED by the generation
+    // watermark further down - believable is not the same as allowed to
+    // overwrite something newer.
+    if (
+      outcome.kind === "signed-out" &&
+      this.credentialGeneration() !== era.credentialGeneration
+    ) {
+      appLogger.debug(
+        "[host-directory] ignoring a sign-out clear observed by a superseded credential",
+        { remoteCount: this.remoteEntries.length },
+      );
+      return true;
+    }
+    if (this.authContextId() !== era.identity) {
+      appLogger.debug(
+        "[host-directory] discarding a refresh that resolved after an identity change",
+        { outcome: outcome.kind },
+      );
+      return true;
+    }
+    // The ORDERING fence, completing the era fences above. A constructive
+    // read issued under a superseded credential is still ALLOWED to commit -
+    // it describes the right account's hosts, and discarding it outright
+    // would trade a valid answer for a stale directory until the next poll.
+    // What it must not do is land ON TOP of a commit a newer credential
+    // already made: the reorder (old read resolving after the post-rotation
+    // refresh committed) would silently replace the newer list with the
+    // older one - resurrecting stale connectivity, or dropping a host
+    // registered between the two reads - until the next poll happened by.
+    if (
+      this.lastCommitCredentialGeneration !== null &&
+      era.credentialGeneration < this.lastCommitCredentialGeneration
+    ) {
+      appLogger.debug(
+        "[host-directory] discarding a stale-generation result that resolved after a newer commit",
+        { outcome: outcome.kind },
+      );
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -1552,10 +1576,11 @@ export class HostDirectoryService implements IHostDirectoryService {
    * (T20 / audit P4).
    *
    * A fetcher that REFUSES the era — the credential it holds belongs to a
-   * different one — throws, and lands here as `failed`: retain last known,
-   * change nothing. That is the correct shape for a refusal. A refusal to ask
-   * is not an answer about the account's hosts, so it must not clear them,
-   * and the era that superseded this one issues its own refresh regardless.
+   * different one — answers `not-asked` (the auth-bound fetcher catches its
+   * own refusal). A refusal to ask is not an answer about the account's
+   * hosts, so it must not clear them, nor conclude discovery as a failure;
+   * the era that superseded this one issues its own refresh regardless. A
+   * refusal that still escapes as a throw lands here as `failed`.
    */
   private async fetchRemoteOutcome(
     era: AuthEra,

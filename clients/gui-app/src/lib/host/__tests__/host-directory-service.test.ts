@@ -663,6 +663,58 @@ describe("HostDirectoryService", () => {
     expect(directory.hasFailedDiscovery()).toBe(false);
   });
 
+  it("treats a 'not-asked' fetch as no news: it concludes nothing, fails nothing, changes no row and emits nothing", async () => {
+    // The fetcher sent no request (a session whose account check has not
+    // answered yet). That is neither a listing nor a failed read, so it must
+    // not put the narrator's "could not load" answer up before a first
+    // listing, and must not disturb a concluded one afterwards.
+    const host = makeHost(null);
+    const { fetcher, callCount } = queuedFetcher([
+      { kind: "not-asked" },
+      { kind: "not-asked" },
+      { kind: "hosts", entries: [mockRemoteHostEntry] },
+      { kind: "not-asked" },
+    ]);
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: host,
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.start();
+    const emits: number[] = [];
+    directory.onChange((entries) => {
+      emits.push(entries.length);
+    });
+
+    await directory.refresh();
+
+    expect(callCount()).toBe(2);
+    expect(directory.hasConcludedDiscovery()).toBe(false);
+    expect(directory.hasFailedDiscovery()).toBe(false);
+    expect(directory.getCardinality()).toBe("unknown");
+    expect(await directory.list()).toEqual([]);
+    expect(emits).toEqual([]);
+
+    await directory.refresh();
+    expect(directory.hasConcludedDiscovery()).toBe(true);
+    const concludedRows = await directory.list();
+    expect(concludedRows.map((entry) => entry.hostId)).toEqual([
+      mockRemoteHostEntry.hostId,
+    ]);
+    emits.length = 0;
+
+    await directory.refresh();
+
+    expect(callCount()).toBe(4);
+    expect(await directory.list()).toEqual(concludedRows);
+    expect(directory.hasConcludedDiscovery()).toBe(true);
+    expect(directory.hasFailedDiscovery()).toBe(false);
+    expect(directory.getCardinality()).toBe("one");
+    expect(emits).toEqual([]);
+  });
+
   it("does not treat a bearer-less 'signed-out' fetch as a delivered listing", async () => {
     // `signed-out` is the fetcher saying it had nothing to ask WITH. On a
     // shell whose auth is still settling that is a race, not the registry's
