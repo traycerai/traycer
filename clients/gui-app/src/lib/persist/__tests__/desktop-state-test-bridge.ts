@@ -190,6 +190,15 @@ export class DesktopStateTestMain {
     const directory = await mkdtemp(
       join(tmpdir(), "traycer-desktop-state-test-"),
     );
+    return DesktopStateTestMain.createIn(directory, session, fs);
+  }
+
+  /** A main process over `directory` as an earlier one left it: the next launch. */
+  static async createIn(
+    directory: string,
+    session: DesktopStateTestableAuthSession,
+    fs: DesktopStateFs,
+  ): Promise<DesktopStateTestMain> {
     const admissions = new DesktopStateAdmissions(session);
     const clock = new ManualClock();
     const service = new DesktopStateService({
@@ -286,10 +295,15 @@ export class DesktopStateTestMain {
     return service;
   }
 
-  async close(): Promise<void> {
+  /** Quits: what it owes is written, and its folder is left for the next launch. */
+  async quit(): Promise<void> {
     this.stopChanges();
     this.admissions.dispose();
     await this.service.flush();
+  }
+
+  async close(): Promise<void> {
+    await this.quit();
     await rm(this.directory, { recursive: true, force: true });
   }
 }

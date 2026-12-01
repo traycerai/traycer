@@ -128,6 +128,29 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     kind: "local-snapshot-clears",
   }),
 
+  // Unsent drafts. Device-wide: sign-out keeps them, and Clear removes them.
+  device(
+    "traycer-gui-app:composer-drafts-by-task",
+    "composer-drafts-by-task",
+    null,
+  ),
+  // Every account's bot box drafts in one record, each under its account id.
+  device(
+    "traycer-gui-app:bot-box-drafts-by-account",
+    "bot-box-drafts-by-account",
+    null,
+  ),
+  device(
+    "traycer-gui-app:new-conversation-drafts",
+    "new-conversation-drafts",
+    null,
+  ),
+  device(
+    "traycer-gui-app:interview-drafts-by-task",
+    "interview-drafts-by-task",
+    null,
+  ),
+
   account(
     "traycer-gui-app:composer-run-settings",
     "composer-run-settings",

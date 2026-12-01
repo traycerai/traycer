@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  BOT_BOX_DRAFTS_ROUTE_KEY,
+  botBoxDraftOperationSchemas,
+} from "./bot-box-draft-operations";
 
 const finite = z.number().finite();
 
@@ -128,6 +132,7 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
     preference: z.record(z.string(), z.unknown()),
   }),
   z.strictObject({ kind: z.literal("theme-reset") }),
+  ...botBoxDraftOperationSchemas,
 ]);
 
 export type DevicePreferenceOperation = z.infer<
@@ -173,6 +178,9 @@ export function devicePreferenceOperationKey(
     case "theme-appearance":
     case "theme-reset":
       return "traycer-gui-app:theme-library";
+    case "bot-box-write":
+    case "bot-box-reply":
+      return BOT_BOX_DRAFTS_ROUTE_KEY;
   }
 }
 
@@ -196,6 +204,13 @@ export type PreferenceFieldPolicy =
 
 function operations(...path: string[]): PreferenceFieldPolicy {
   return { path, kind: "operations" };
+}
+
+function whole(
+  deletes: "diff" | "named-only",
+  ...path: string[]
+): PreferenceFieldPolicy {
+  return { path, kind: "whole", deletes };
 }
 
 export const PREFERENCE_FIELD_POLICIES: Readonly<
@@ -222,6 +237,19 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
     operations("consumed"),
     operations("claimants"),
   ],
+  // Unsent drafts: each draft is sent whole, and a draft leaves the record
+  // only by the named removal of the window that sent or discarded it, so a
+  // window that never held a draft never deletes it. A window's own canvas
+  // annotations are its to delete.
+  "traycer-gui-app:composer-drafts-by-task": [
+    whole("named-only", "drafts", "*"),
+    whole("named-only", "pendingSubmittedDraftDeletes", "*"),
+    whole("diff", "canvasByWindow", "*", "*"),
+  ],
+  "traycer-gui-app:new-conversation-drafts": [
+    whole("named-only", "draftPatchesByEpicId", "*"),
+  ],
+  [BOT_BOX_DRAFTS_ROUTE_KEY]: [operations("accounts")],
 };
 
 /** The policy of the longest-matching path at or above `path`, if any. */

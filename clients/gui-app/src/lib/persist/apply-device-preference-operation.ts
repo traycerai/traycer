@@ -1,3 +1,7 @@
+import {
+  applyBotBoxDraftOperation,
+  type BotBoxDraftOperation,
+} from "@traycer-clients/shared/bot-box-draft-operations";
 import type {
   DevicePreferenceListItem,
   DevicePreferenceOperation,
@@ -125,7 +129,7 @@ function foldersOf(state: PreferenceFieldRecord): WorkspaceFoldersByHost {
 
 type StateOperation = Exclude<
   DevicePreferenceOperation,
-  { kind: `theme-${string}` }
+  { kind: `theme-${string}` } | BotBoxDraftOperation
 >;
 type ListOperation = Extract<StateOperation, { kind: `list-${string}` }>;
 type ThemeOperation = Extract<
@@ -270,6 +274,14 @@ function applyRecordOperation(
   }
 }
 
+function isBotBoxDraftOperation(
+  operation: DevicePreferenceOperation,
+): operation is BotBoxDraftOperation {
+  return (
+    operation.kind === "bot-box-write" || operation.kind === "bot-box-reply"
+  );
+}
+
 function isListOperation(
   operation: StateOperation,
 ): operation is ListOperation {
@@ -311,6 +323,12 @@ export function applyDevicePreferenceOperation(
   const current =
     typeof record?.version === "number" ? record.version : version;
   if (current > version) return { kind: "refused", reason: "newer-record" };
+  if (isBotBoxDraftOperation(operation)) {
+    const next = applyBotBoxDraftOperation(record, operation);
+    return next === null
+      ? { kind: "unchanged" }
+      : { kind: "applied", record: { ...next, version } };
+  }
   const state = isFieldRecord(record?.state) ? record.state : {};
   const result = applyToState(state, operation);
   if (result.kind === "refused") return result;

@@ -158,6 +158,28 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
     members: "local-snapshot-clears",
   },
 
+  // Unsent drafts
+  {
+    key: "traycer-gui-app:composer-drafts-by-task",
+    scope: "device",
+    members: null,
+  },
+  {
+    key: "traycer-gui-app:bot-box-drafts-by-account",
+    scope: "device",
+    members: null,
+  },
+  {
+    key: "traycer-gui-app:new-conversation-drafts",
+    scope: "device",
+    members: null,
+  },
+  {
+    key: "traycer-gui-app:interview-drafts-by-task",
+    scope: "device",
+    members: null,
+  },
+
   // Per-account memory
   {
     key: "traycer-gui-app:composer-run-settings",

@@ -2,8 +2,10 @@
 // reads its record when its module loads, so the app is loaded only after
 // this window's preferences are open.
 import {
+  foldDraftsForDesktopImport,
   installDesktopUndeliveredSends,
   openDesktopPreferences,
+  retireFoldedDraftSources,
 } from "@traycer-clients/gui-app/preferences";
 
 async function start(): Promise<void> {
@@ -13,7 +15,11 @@ async function start(): Promise<void> {
     // Before the app loads: every store reads its record at module load,
     // and the undelivered sends move from Local Storage to main first.
     installDesktopUndeliveredSends(bridge.undeliveredSends);
+    // The drafts' Local Storage records, folded into the routed keys the
+    // open imports; their sources go once those keys are imported.
+    const folded = foldDraftsForDesktopImport(window.localStorage);
     await openDesktopPreferences(bridge.desktopState);
+    retireFoldedDraftSources(window.localStorage, folded);
   }
   const app = await import("./renderer-app");
   app.bootstrap();

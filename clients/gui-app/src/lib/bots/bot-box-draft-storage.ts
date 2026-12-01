@@ -28,7 +28,18 @@ import {
 } from "@/lib/bots/bot-reply-target";
 import { isJsonContent, isRecord } from "@/lib/editor/prosemirror-json";
 import { appLogger } from "@/lib/logger";
-import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import { deserializedEntries } from "@/lib/persist/serialized-entries";
+import { botBoxDraftsKey, persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import {
+  BOT_BOX_DRAFTS_ROUTE_KEY,
+  type BotBoxDraftOperation,
+} from "@traycer-clients/shared/bot-box-draft-operations";
+import {
+  draftsServedByMainProcess,
+  sendDraftEdit,
+  servedDraftRecord,
+  whenDraftRecordServed,
+} from "@/lib/persist/desktop-drafts";
 
 /** What a bot's message box holds unsent, as the drafts store keeps it. */
 export interface StoredBoxDraft {
@@ -100,6 +111,9 @@ const LEGACY_BOT_BOX_DRAFTS_KEY = persistKey(STORE_KEYS.botBoxDrafts);
 /** Each account's stored drafts are kept under a key that starts with this. */
 const ACCOUNT_DRAFTS_PREFIX = `${LEGACY_BOT_BOX_DRAFTS_KEY}:`;
 
+/** The key a window with no account points the store at: no drafts are kept there. */
+const SIGNED_OUT_DRAFTS_KEY = botBoxDraftsKey(null);
+
 /** How long typing must pause before the boxes are written. */
 export const BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS = 300;
 
@@ -150,6 +164,14 @@ export function createBotBoxDraftStorage(
     getItem: async (name) => {
       if (writer.stopped) return null;
       const read = writer.readGeneration;
+      if (draftsServedByMainProcess()) {
+        // Read once the main process has served the drafts, never as
+        // nothing while it has not.
+        await whenDraftRecordServed(BOT_BOX_DRAFTS_ROUTE_KEY);
+        // An account's retirement, a newer read or a wipe overtook it while
+        // it waited: nothing of these drafts may reach the store.
+        if (wiped() || read !== writer.readGeneration) return null;
+      }
       const stored = readStoredValue(name);
       if (stored === null) return null;
       const threadBoxes = mapDrafts(stored.state.threadBoxes, (draft) =>
@@ -190,7 +212,15 @@ export function createBotBoxDraftStorage(
       dropWrites();
       writer.lastThreadBoxes = null;
       writer.baseline = {};
-      localStorage.removeItem(name);
+      if (!draftsServedByMainProcess()) {
+        localStorage.removeItem(name);
+        return;
+      }
+      const account = draftsAccountOf(name);
+      const stored = readStoredValue(name);
+      if (account !== null && stored !== null) {
+        sendBoxWrite(account, Object.keys(stored.state.threadBoxes), []);
+      }
     },
   };
 }
@@ -286,6 +316,21 @@ export function replyOnStoredBotBoxDraft(
     if (stored === null) return;
     const draft = stored.state.threadBoxes[botId]?.[key];
     if (draft === undefined) return;
+    if (draftsServedByMainProcess()) {
+      const account = draftsAccountOf(name);
+      // On the box as stored when the main process applies it, and on no box
+      // another window has since taken out.
+      if (account !== null) {
+        sendBotDraftOperation({
+          kind: "bot-box-reply",
+          account,
+          botId,
+          key,
+          replyTo,
+        });
+      }
+      return;
+    }
     const threadBoxes = editableDrafts(stored.state.threadBoxes);
     threadBoxes[botId] = {
       ...threadBoxes[botId],
@@ -711,15 +756,29 @@ function land(
   for (const botId of writer.forgotten.keys()) delete threadBoxes[botId];
   // Before this write's own boxes, which replace a box it changed anyway.
   takeOutGoneImages(threadBoxes, partition, unknown);
-  const incomplete = putChangedBoxes(threadBoxes, next, partition, unknown);
-  try {
-    localStorage.setItem(
-      write.name,
-      JSON.stringify({ ...write.value, state: { threadBoxes } }),
-    );
-  } catch (error) {
-    writeFailed(write, error);
-    return false;
+  const { incomplete, writes } = putChangedBoxes(
+    threadBoxes,
+    next,
+    partition,
+    unknown,
+  );
+  if (draftsServedByMainProcess()) {
+    // The main process puts the same boxes onto the record as it stands
+    // when the write reaches it, and owes it to disk from there.
+    const account = draftsAccountOf(write.name);
+    if (account !== null) {
+      sendBoxWrite(account, [...writer.forgotten.keys()], writes);
+    }
+  } else {
+    try {
+      localStorage.setItem(
+        write.name,
+        JSON.stringify({ ...write.value, state: { threadBoxes } }),
+      );
+    } catch (error) {
+      writeFailed(write, error);
+      return false;
+    }
   }
   writer.baseline = withBoxesOf(next, unknownBaseline, unknown.values());
   // Kept until a write whose drafts know of the forget has landed.
@@ -810,23 +869,43 @@ function takeOutGoneImages(
   }
 }
 
+/** One box a write puts, as the main process applies it (`bot-box-write`). */
+interface BoxWrite extends BoxAt {
+  /** `null` takes the box out. */
+  readonly next: StoredBoxDraft | null;
+  /** Put only while the box is stored as this; `null` for always. */
+  readonly onlyOver: StoredBoxDraft | null;
+}
+
 /**
  * Puts each box this window changed (`changedBoxes`) as it holds it now, or
- * takes it out where it holds nothing; returns the boxes written without an
- * image they hold, as written.
+ * takes it out where it holds nothing. Returns the boxes written without an
+ * image they hold, as written, and every box it put (`writes`).
  */
 function putChangedBoxes(
   threadBoxes: Partial<Record<string, Partial<Record<string, StoredBoxDraft>>>>,
   next: StoredBoxDrafts,
   partition: string,
   unknown: ReadonlyMap<string, HandedOver>,
-): Map<string, IncompleteBox> {
+): {
+  readonly incomplete: Map<string, IncompleteBox>;
+  readonly writes: ReadonlyArray<BoxWrite>;
+} {
   const incomplete = new Map<string, IncompleteBox>();
-  for (const { botId, key } of changedBoxes(next, threadBoxes, unknown)) {
+  const writes: BoxWrite[] = [];
+  const put = (
+    { botId, key, onlyOver }: ChangedBox,
+    draft: StoredBoxDraft | null,
+  ): void => {
+    putBox(threadBoxes, botId, key, draft);
+    writes.push({ botId, key, next: draft, onlyOver });
+  };
+  for (const changed of changedBoxes(next, threadBoxes, unknown)) {
+    const { botId, key } = changed;
     const draft = next[botId]?.[key];
     const box = boxKeyOf(botId, key);
     if (draft === undefined) {
-      putBox(threadBoxes, botId, key, null);
+      put(changed, null);
       continue;
     }
     const leftOut: string[] = [];
@@ -841,7 +920,7 @@ function putChangedBoxes(
       },
     );
     if (leftOut.length === 0) {
-      putBox(threadBoxes, botId, key, written);
+      put(changed, written);
       continue;
     }
     // A draft of nothing but images not stored yet is kept as an empty one,
@@ -849,9 +928,9 @@ function putChangedBoxes(
     // this window's retry apart from another window clearing the box.
     const kept = written ?? { ...draft, content: { type: "doc", content: [] } };
     incomplete.set(box, { botId, key, written: kept });
-    putBox(threadBoxes, botId, key, kept);
+    put(changed, kept);
   }
-  return incomplete;
+  return { incomplete, writes };
 }
 
 /** Sets that box to `draft`, or takes it out for `null`, with its bot where it holds nothing more. */
@@ -909,6 +988,16 @@ function editableDrafts(
   return copy;
 }
 
+/** A box this window changed, and what it may be put over. */
+interface ChangedBox extends BoxAt {
+  /**
+   * Changed only for the retry of an image the last write left out: put
+   * while it is still stored as that write left it, and over nothing else.
+   * `null` for a box changed by the person, put whatever is stored.
+   */
+  readonly onlyOver: StoredBoxDraft | null;
+}
+
 /**
  * The boxes this window changed: those whose draft in `next` differs from
  * this window's baseline, one it cleared included; those the person cleared
@@ -920,7 +1009,7 @@ function changedBoxes(
   next: StoredBoxDrafts,
   stored: StoredBoxDrafts,
   unknown: ReadonlyMap<string, HandedOver>,
-): ReadonlyArray<BoxAt> {
+): ReadonlyArray<ChangedBox> {
   const { baseline } = writer;
   const candidates: BoxAt[] = [
     ...writer.cleared.values(),
@@ -931,18 +1020,23 @@ function changedBoxes(
       candidates.push({ botId, key });
     }
   }
-  const changed = new Map<string, BoxAt>();
+  const changed = new Map<string, ChangedBox>();
   for (const { botId, key } of candidates) {
     const box = boxKeyOf(botId, key);
     if (changed.has(box) || unknown.has(box)) continue;
-    const incomplete = writer.incomplete.get(box);
     if (
       writer.cleared.has(box) ||
-      !sameDraft(baseline[botId]?.[key], next[botId]?.[key]) ||
-      (incomplete !== undefined &&
-        sameDraft(incomplete.written, stored[botId]?.[key]))
+      !sameDraft(baseline[botId]?.[key], next[botId]?.[key])
     ) {
-      changed.set(box, { botId, key });
+      changed.set(box, { botId, key, onlyOver: null });
+      continue;
+    }
+    const incomplete = writer.incomplete.get(box);
+    if (
+      incomplete !== undefined &&
+      sameDraft(incomplete.written, stored[botId]?.[key])
+    ) {
+      changed.set(box, { botId, key, onlyOver: incomplete.written });
     }
   }
   return [...changed.values()];
@@ -1252,6 +1346,14 @@ interface RestoreOut {
 }
 
 /**
+ * Whether an image the window's store no longer holds is gone for good: this
+ * window stored it, and the draft lives no longer than that store does.
+ */
+function goneFromThisWindow(storedIn: unknown, partition: string): boolean {
+  return storedIn === partition && !draftsServedByMainProcess();
+}
+
+/**
  * `node` with each stored image's bytes back inline. An image it cannot put
  * back is left out: to `out.gone` where this window stored it (`partition`)
  * and its image store no longer holds it, to `out.left` otherwise.
@@ -1274,8 +1376,15 @@ function restoreNode(
     if (outcome?.kind === "bytes") {
       return { ...node, attrs: { ...attrs, b64content: outcome.b64content } };
     }
-    if (outcome?.kind === "gone" && storedIn === partition) out.gone.push(hash);
-    else out.left.push(node);
+    // On the desktop the draft outlives the window's image store, whose
+    // bytes may come back (the main image store, or a late import), so an
+    // image it no longer holds is kept like one it cannot read, never written
+    // out of the draft.
+    if (outcome?.kind === "gone" && goneFromThisWindow(storedIn, partition)) {
+      out.gone.push(hash);
+    } else {
+      out.left.push(node);
+    }
     return null;
   }
   const children = node.content;
@@ -1373,6 +1482,24 @@ function storedDraftOf(value: unknown): StoredBoxDraft | null {
 function readStoredValue(
   name: string,
 ): StorageValue<PersistedBotBoxDrafts> | null {
+  if (draftsServedByMainProcess()) {
+    const account = draftsAccountOf(name);
+    if (account === null) return null;
+    const record = servedDraftRecord(BOT_BOX_DRAFTS_ROUTE_KEY);
+    const accountDrafts = accountDraftsOf(record)[account];
+    if (!isRecord(accountDrafts)) return null;
+    return {
+      state: {
+        threadBoxes: storedBoxDraftsOf(
+          deserializedBoxes(accountDrafts.threadBoxes),
+        ),
+      },
+      version:
+        isRecord(record) && typeof record.version === "number"
+          ? record.version
+          : 0,
+    };
+  }
   const raw = localStorage.getItem(name);
   if (raw === null) return null;
   let parsed: unknown;
@@ -1401,6 +1528,23 @@ function botBoxDraftImageRoots(): ReadonlyArray<string> {
     ...writer.hashByInline.values(),
     ...writer.inFlightHashByInline.values(),
   ]);
+  if (draftsServedByMainProcess()) {
+    // Every account's, as the main process serves them: throws while this
+    // window does not know them yet, so the image store keeps every image.
+    const accounts = accountDraftsOf(
+      servedDraftRecord(BOT_BOX_DRAFTS_ROUTE_KEY),
+    );
+    for (const accountDrafts of Object.values(accounts)) {
+      if (!isRecord(accountDrafts)) continue;
+      for (const draft of eachDraft(
+        storedBoxDraftsOf(deserializedBoxes(accountDrafts.threadBoxes)),
+      )) {
+        if (draft.content === null) continue;
+        for (const hash of hashOnlyImageHashes(draft.content)) roots.add(hash);
+      }
+    }
+    return [...roots];
+  }
   for (const name of accountDraftKeys()) {
     // A key storage refuses to read throws out of here: what it names is
     // unknown, and the image store keeps every image for it
@@ -1413,6 +1557,79 @@ function botBoxDraftImageRoots(): ReadonlyArray<string> {
     }
   }
   return [...roots];
+}
+
+/**
+ * The account whose drafts are kept under `name` (`botBoxDraftsKey`); `null`
+ * for the signed-out bucket, which holds no account's drafts.
+ */
+function draftsAccountOf(name: string): string | null {
+  if (name === SIGNED_OUT_DRAFTS_KEY) return null;
+  if (!name.startsWith(ACCOUNT_DRAFTS_PREFIX)) return null;
+  const account = name.slice(ACCOUNT_DRAFTS_PREFIX.length);
+  return account.length === 0 ? null : account;
+}
+
+/** The desktop record's drafts, by account. */
+function accountDraftsOf(record: unknown): Record<string, unknown> {
+  const state = isRecord(record) ? record.state : null;
+  return isRecord(state) && isRecord(state.accounts) ? state.accounts : {};
+}
+
+/**
+ * Sends one write of `account`'s boxes to the main process, which applies it
+ * to the record as it stands (`bot-box-write`). Nothing is sent for a write
+ * that changes nothing.
+ */
+function sendBoxWrite(
+  account: string,
+  forgetBots: ReadonlyArray<string>,
+  boxes: ReadonlyArray<BoxWrite>,
+): void {
+  if (forgetBots.length === 0 && boxes.length === 0) return;
+  sendBotDraftOperation({
+    kind: "bot-box-write",
+    account,
+    forgetBots: [...forgetBots],
+    boxes: boxes.map(({ botId, key, next, onlyOver }) => ({
+      botId,
+      key,
+      next: next === null ? null : serializedBox(next),
+      when:
+        onlyOver === null
+          ? { kind: "always" }
+          : { kind: "stored", draft: serializedBox(onlyOver) },
+    })),
+  });
+}
+
+/**
+ * A box's draft as the desktop record keeps it: serialized, so the record's
+ * nesting does not depend on the draft's document. One window writes the same
+ * draft as the same string, which `bot-box-write`'s `stored` compares.
+ */
+function serializedBox(draft: StoredBoxDraft): string {
+  return JSON.stringify({
+    text: draft.text,
+    content: draft.content,
+    seedId: draft.seedId,
+    replyTo: draft.replyTo,
+  });
+}
+
+/** The record's serialized boxes, by bot and key, read back as values. */
+function deserializedBoxes(value: unknown): Record<string, unknown> {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).map(([botId, byKey]) => [
+      botId,
+      deserializedEntries(byKey),
+    ]),
+  );
+}
+
+function sendBotDraftOperation(operation: BotBoxDraftOperation): void {
+  sendDraftEdit(BOT_BOX_DRAFTS_ROUTE_KEY, { fields: [], operation });
 }
 
 /**
