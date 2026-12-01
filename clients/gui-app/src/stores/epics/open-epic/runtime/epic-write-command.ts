@@ -35,17 +35,12 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { StaleHostBindingAuthorityError } from "@traycer-clients/shared/host-client/host-binding-authority-error";
 import {
-  commonRecordRegistry,
-  type TicketStatus,
-} from "@traycer/protocol/common/registry";
-import { getRecordSchema } from "@traycer/protocol/framework/versioned-record";
+  updateArtifactStatusRequestSchema,
+  type UpdateArtifactStatusRequest,
+} from "@traycer/protocol/host/epic/unary-schemas";
 
-/** The registry's own vocabulary, never a copy of it. */
-const ticketStatusSchema = getRecordSchema(
-  commonRecordRegistry,
-  "ticket-status",
-  "latest",
-);
+/** The statuses the command's own request takes, never a copy of them. */
+const requestStatusSchema = updateArtifactStatusRequestSchema.shape.status;
 
 export type EpicWriteCommandIntent =
   | {
@@ -66,7 +61,7 @@ export type EpicWriteCommandIntent =
       readonly kind: "update-artifact-status";
       readonly artifactId: string;
       readonly artifactType: "ticket" | "story";
-      readonly status: TicketStatus;
+      readonly status: UpdateArtifactStatusRequest["status"];
     }
   | {
       readonly kind: "update-epic-title";
@@ -103,7 +98,9 @@ function readArtifactIntent(
     }
     case "update-artifact-status": {
       const artifactType: unknown = Reflect.get(value, "artifactType");
-      const status = ticketStatusSchema.safeParse(Reflect.get(value, "status"));
+      const status = requestStatusSchema.safeParse(
+        Reflect.get(value, "status"),
+      );
       if (!status.success) return null;
       if (artifactType !== "ticket" && artifactType !== "story") return null;
       return {
@@ -127,10 +124,10 @@ function readArtifactIntent(
  * narrow. Here, beside the union, so a member added above is one arm away from
  * the parser that has to accept it.
  *
- * `status` is validated with the REGISTRY's own schema rather than a list of
- * literals copied out of it: `TicketStatus` is registry-derived, and a copied
- * vocabulary rots against the registry the moment a status is added - silently,
- * by refusing a status the rest of the app accepts.
+ * `status` is validated with the REQUEST's own schema rather than a list of
+ * literals copied out of it: a copied vocabulary rots against the request the
+ * moment its line takes another status - silently, by refusing a status the
+ * host accepts.
  *
  * Unrecognised payloads answer `null`, and the caller turns that into a
  * REFUSAL rather than an error. Enqueuing a malformed intent would mint an id

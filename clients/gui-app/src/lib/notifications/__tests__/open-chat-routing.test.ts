@@ -12,6 +12,7 @@ import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { routeNotificationForHost } from "@/lib/notifications/payload";
 import type { TerminalNotificationPayload } from "@/lib/notifications/payload";
 import { queryClient } from "@/lib/query-client";
+import { displayTitle } from "@/lib/display-title";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   __resetTabSyncCoordinatorForTesting,
@@ -27,6 +28,10 @@ import type {
 import type { TilePane } from "@/stores/epics/canvas/tile-tree";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import {
+  chatTranscriptJumpKey,
+  useChatTranscriptJumpStore,
+} from "@/stores/chats/chat-transcript-jump-store";
 
 /**
  * Ticket: a cloned agent can leave TWO tiles with the SAME chat id open in
@@ -82,13 +87,23 @@ beforeEach(async () => {
   installTabSyncCoordinator({ readyPromise: Promise.resolve() });
   await Promise.resolve();
   await Promise.resolve();
+  vi.useFakeTimers();
+  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
   useEpicCanvasStore.setState({
     tabsById: {},
     canvasByTabId: {},
     openTabOrder: [],
+    activeTabId: null,
+    mostRecentTabIdByEpicId: {},
     closedTilePayloadsByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
   });
+});
+
+afterEach(() => {
+  __getOpenEpicRegistryForTests().disposeAll();
+  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  vi.useRealTimers();
 });
 
 describe("open-chat notification routing, same-id tile in the same canvas", () => {
@@ -348,6 +363,223 @@ describe("open-chat notification routing, an active tile A + a CLOSED same-id ti
       { originHostId: "host-closed", effectiveHostId: "host-open" },
     );
     expect(routed).toBe(false);
+  });
+});
+
+describe("prompt notifications for a chat already open on another host", () => {
+  it.each([
+    {
+      label: "approval",
+      payload: {
+        kind: "approval" as const,
+        epicId: "epic-E",
+        chatId: "chat-C",
+        approvalId: "approval-C",
+        sessionId: undefined,
+        artifactId: undefined,
+      },
+      jumpTarget: { kind: "approval" as const, approvalId: "approval-C" },
+    },
+    {
+      label: "interview",
+      payload: {
+        kind: "interview" as const,
+        epicId: "epic-E",
+        chatId: "chat-C",
+        interviewBlockId: "interview-C",
+      },
+      jumpTarget: { kind: "block" as const, blockId: "interview-C" },
+    },
+  ])(
+    "opens the target-host chat and parks the $label prompt jump",
+    ({ payload, jumpTarget }) => {
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTab("epic-E", "Epic E");
+      const hostATile = makeOpenableNodeRef({
+        id: "chat-C",
+        instanceId: "chat-C-host-A",
+        type: "chat",
+        name: "Chat C on A",
+        hostId: "host-A",
+      });
+      store.openTileInTab(tabId, hostATile);
+      expect(requirePane(tabId).activeTabId).toBe(hostATile.instanceId);
+
+      const navigate = vi.fn();
+      const routed = routeNotificationForHost(navigate, payload, 1_000, {
+        originHostId: "host-B",
+        effectiveHostId: "host-A",
+      });
+
+      expect(routed).toBe(true);
+      const after = useEpicCanvasStore.getState();
+      expect(after.activeTabId).toBe(tabId);
+      const canvas = after.canvasByTabId[tabId];
+      if (canvas === undefined) throw new Error("expected Epic E canvas");
+      const activeTileId = requirePane(tabId).activeTabId;
+      if (activeTileId === null) throw new Error("expected active chat tile");
+      expect(canvas.tilesByInstanceId[activeTileId]).toMatchObject({
+        id: "chat-C",
+        type: "chat",
+        hostId: "host-B",
+      });
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[
+          chatTranscriptJumpKey("host-B", "chat-C")
+        ]?.target,
+      ).toEqual(jumpTarget);
+    },
+  );
+
+  it.each([
+    { effectiveHostId: "host-A", label: "another host" },
+    { effectiveHostId: "host-B", label: "the target host" },
+  ])(
+    "opens a missing approval chat on host B when $label is effective",
+    ({ effectiveHostId }) => {
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTab("epic-E", "Epic E");
+      const bystander = makeOpenableNodeRef({
+        id: "other-chat",
+        instanceId: "other-chat-host-A",
+        type: "chat",
+        name: "Other chat",
+        hostId: "host-A",
+      });
+      store.openTileInTab(tabId, bystander);
+      const navigate = vi.fn();
+      const jumpTarget = {
+        kind: "approval" as const,
+        approvalId: "approval-C",
+      };
+
+      const routed = routeNotificationForHost(
+        navigate,
+        {
+          kind: "approval",
+          epicId: "epic-E",
+          chatId: "chat-C",
+          approvalId: "approval-C",
+          sessionId: undefined,
+          artifactId: undefined,
+        },
+        1_000,
+        { originHostId: "host-B", effectiveHostId },
+      );
+
+      expect(routed).toBe(true);
+      const after = useEpicCanvasStore.getState();
+      expect(after.activeTabId).toBe(tabId);
+      const canvas = after.canvasByTabId[tabId];
+      if (canvas === undefined) throw new Error("expected Epic E canvas");
+      const activeTileId = requirePane(tabId).activeTabId;
+      if (activeTileId === null) throw new Error("expected active chat tile");
+      expect(canvas.tilesByInstanceId[activeTileId]).toMatchObject({
+        id: "chat-C",
+        type: "chat",
+        name: displayTitle("", "agent"),
+        hostId: "host-B",
+      });
+      const intent: unknown = navigate.mock.calls.at(-1)?.[0];
+      expect(intent).toMatchObject({
+        params: { epicId: "epic-E", tabId },
+        search: {
+          focusArtifactId: "chat-C",
+          focusPaneId: requirePane(tabId).id,
+          focusTileInstanceId: activeTileId,
+        },
+      });
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[
+          chatTranscriptJumpKey("host-B", "chat-C")
+        ]?.target,
+      ).toEqual(jumpTarget);
+    },
+  );
+
+  it("keeps a plain chat without host identity on the hostless record auto-open", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-E", "Epic E");
+    const bystander = makeOpenableNodeRef({
+      id: "other-chat",
+      instanceId: "other-chat-host-A",
+      type: "chat",
+      name: "Other chat",
+      hostId: "host-A",
+    });
+    store.openTileInTab(tabId, bystander);
+    const navigate = vi.fn();
+
+    const routed = routeNotificationForHost(
+      navigate,
+      { kind: "chat", epicId: "epic-E", chatId: "chat-C" },
+      1_000,
+      { originHostId: null, effectiveHostId: "host-A" },
+    );
+
+    expect(routed).toBe(false);
+    const intent: unknown = navigate.mock.calls.at(-1)?.[0];
+    expect(intent).toMatchObject({
+      params: { epicId: "epic-E" },
+      search: { focusArtifactId: "chat-C" },
+    });
+    expect(requirePane(tabId).activeTabId).toBe(bystander.instanceId);
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey("host-A", "chat-C")
+      ],
+    ).toBeUndefined();
+  });
+});
+
+describe("chat notifications with a durable host", () => {
+  it("activates the same-id chat on its named host and parks its message jump there", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-1", "Epic 1");
+    const activeHostATile = makeOpenableNodeRef({
+      id: "chat-1",
+      instanceId: "chat-1-host-A",
+      type: "chat",
+      name: "Chat on A",
+      hostId: "host-A",
+    });
+    store.openTileInTab(tabId, activeHostATile);
+    expect(requirePane(tabId).activeTabId).toBe(activeHostATile.instanceId);
+
+    const routed = routeNotificationForHost(
+      vi.fn(),
+      {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-B",
+        messageId: "message-on-B",
+      },
+      1_000,
+      { originHostId: null, effectiveHostId: "host-A" },
+    );
+
+    expect(routed).toBe(true);
+    const after = useEpicCanvasStore.getState();
+    expect(after.activeTabId).toBe(tabId);
+    const canvas = after.canvasByTabId[tabId];
+    if (canvas === undefined) throw new Error("expected the task canvas");
+    const activeTileId = requirePane(tabId).activeTabId;
+    if (activeTileId === null) throw new Error("expected active chat tile");
+    expect(canvas.tilesByInstanceId[activeTileId]).toMatchObject({
+      id: "chat-1",
+      type: "chat",
+      hostId: "host-B",
+    });
+    expect(activeTileId).not.toBe(activeHostATile.instanceId);
+    expect(canvas.tilesByInstanceId[activeHostATile.instanceId]).toEqual(
+      activeHostATile,
+    );
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey("host-B", "chat-1")
+      ]?.target,
+    ).toEqual({ kind: "message", messageId: "message-on-B" });
   });
 });
 

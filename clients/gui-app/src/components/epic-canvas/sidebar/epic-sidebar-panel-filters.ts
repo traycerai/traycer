@@ -24,6 +24,7 @@ import {
   useArtifactReadStateStore,
 } from "@/stores/epics/artifact-read-state-store";
 import {
+  artifactStatusesMatching,
   isArtifactFilterActive,
   isChatFilterActive,
   matchesChatOwnershipFilter,
@@ -114,7 +115,9 @@ export function useArtifactFilterMatchIds(
   );
   return useMemo(() => {
     if (!isArtifactFilterActive(filter)) return null;
-    const statusSet = new Set<number>(filter.statuses);
+    const statusSet = new Set<number>(
+      artifactStatusesMatching(filter.statuses),
+    );
     const kindSet = new Set<string>(filter.kinds);
     const matches = new Set<string>();
     for (const id of artifacts.allIds) {

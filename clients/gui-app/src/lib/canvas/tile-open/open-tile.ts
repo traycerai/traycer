@@ -23,9 +23,15 @@ import { isChatPendingMove } from "@/stores/epics/open-epic/projection-helpers";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import type { PipOrigin } from "@/lib/browser-view/pip/pip-store";
+import {
+  releasePipForCanvas,
+  type PipOrigin,
+} from "@/lib/browser-view/pip/pip-store";
 import { executeTileOpen } from "./execute-tile-open";
-import type { EpicCanvasState } from "@/stores/epics/canvas/types";
+import {
+  isBrowserSessionTileRef,
+  type EpicCanvasState,
+} from "@/stores/epics/canvas/types";
 import type { MobileTileOpenSlots, TileOpenIntent } from "./intent";
 import type { MobileTileOpenTarget } from "./mobile-tile-open-target-context";
 import { resolveTileOpen } from "./resolve-tile-open";
@@ -167,13 +173,15 @@ export function openTileWithNavigation(
   ) {
     markTileOpenRequested(plan.existingInstanceId);
   }
+  const epicId = store.tabsById[tabId]?.epicId ?? null;
+  releaseFloatClaimedByCanvas(intent, epicId);
   const target = executeTileOpen({
     plan,
     node: intent.node,
     source: intent.source,
     store,
     navigateNested,
-    epicId: store.tabsById[tabId]?.epicId ?? null,
+    epicId,
     pipOrigin: options.pipOrigin,
     provenance: options.provenance,
     adoptHtmlVersion: intent.adoptHtmlVersion === true,
@@ -219,6 +227,27 @@ export function isOpenEpicChatPendingMove(
   const handle = getOpenEpicRegistry().peek(epicId);
   if (handle === null) return false;
   return isChatPendingMove(handle.store.getState().chats, chatId);
+}
+
+/**
+ * A tab an open claims for the canvas leaves its float: a float of it, or one
+ * still converting, would otherwise take it back off the canvas once its
+ * first frame lands. A tab still being created has no float to leave.
+ */
+function releaseFloatClaimedByCanvas(
+  intent: TileOpenIntent,
+  epicId: string | null,
+): void {
+  const { node } = intent;
+  if (
+    intent.landsOnCanvas !== true ||
+    epicId === null ||
+    !isBrowserSessionTileRef(node) ||
+    node.sessionId === null
+  ) {
+    return;
+  }
+  releasePipForCanvas(epicId, node);
 }
 
 function resolveHeaderTabId(

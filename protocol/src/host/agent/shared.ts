@@ -759,6 +759,15 @@ export const createAgentRequestSchemaV32 = lazySchema(() =>
 );
 export type CreateAgentRequestV32 = z.infer<typeof createAgentRequestSchemaV32>;
 
+// The sender's own host resolves the selector and routes the create.
+export const createAgentRequestSchemaV33 = lazySchema(() =>
+  createAgentRequestSchemaV32.extend({
+    targetHost: z.string().min(1).optional(),
+    targetDefaultProfile: z.literal(true).optional(),
+  }),
+);
+export type CreateAgentRequestV33 = z.infer<typeof createAgentRequestSchemaV33>;
+
 export const agentSelectionGuideRequestSchema = lazySchema(() =>
   z.object({
     epicId: z.string(),

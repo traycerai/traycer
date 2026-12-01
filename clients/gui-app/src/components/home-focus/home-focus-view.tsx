@@ -790,7 +790,7 @@ function HomeFocusSection(props: {
                   data-testid={`${props.testId}-group-label`}
                 >
                   {/* A host LABEL can be a fully qualified internal name
-                      (`pranshu-remote-host.asia-south1-b.c.<project>.internal`),
+                      (<machine>.<zone>.c.<project>.internal),
                       which ran to the edge of a phone and pushed its own count
                       off the row. The name is the part that gives way, and the
                       count and the `active` pill are the parts that must not -

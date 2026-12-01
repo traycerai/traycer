@@ -65,6 +65,13 @@ import { draftRuntimeRegistry } from "./draft-runtime-registry";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
+  parseSandboxSetupStage,
+  sameSandboxSetupStage,
+  sandboxSetupStageAfterPick,
+  sandboxSetupStageToJson,
+  type SandboxSetupDraftStage,
+} from "@/lib/sandboxes/sandbox-setup-draft-stage";
+import {
   parseReturnedSandbox,
   returnedSandboxToJson,
   sameStoredReturnedSandbox,
@@ -166,8 +173,22 @@ export interface LandingDraftTab {
    * an ordinary draft.
    */
   readonly namedHostId: string | null;
-  /** Only the session that opened the offer may link the task it starts. */
+  /**
+   * The offer that opened this draft. Its send records the setup task there
+   * (`useRecordSandboxSetupTask`) when the signed-in account owns the
+   * environment, so it is saved with the draft.
+   */
   readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
+  /**
+   * Set when the app opened this draft staged for a new sandbox to set up an
+   * environment. Saved with the draft: whenever the draft is shown with no
+   * stage of its own, its composer stages it again with a fresh create key
+   * (`useLandingReturnedSandbox`), so it never sends as an ordinary task.
+   * Follows the person's pick of another sandbox; dropped once a pick of a
+   * computer, a send or a handoff takes the stage off the draft, and a send
+   * carries it to the draft a given-back message returns to.
+   */
+  readonly sandboxSetupStage?: SandboxSetupDraftStage;
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
 }
 
@@ -223,6 +244,7 @@ export interface InstallLandingDraftInput {
   /** As {@link LandingDraftTab.namedHostId}. */
   readonly namedHostId: string | null;
   readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
+  readonly sandboxSetupStage?: SandboxSetupDraftStage;
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   readonly durability: LandingDraftDurability;
 }
@@ -500,6 +522,8 @@ function readProjectedDrafts(
         accountFollowsDefault: draft.accountFollowsDefault === true,
         namedHostId: parseNamedHostId(draft.namedHostId),
         ...parseSetupFixFileField(draft.sandboxSetupFixFile),
+        ...parseSetupOriginField(draft.sandboxSetupOrigin),
+        ...parseSetupStageField(draft.sandboxSetupStage),
       },
     ];
   });
@@ -593,6 +617,8 @@ function parsePersistedLandingDrafts(
           accountFollowsDefault: raw.accountFollowsDefault === true,
           namedHostId: parseNamedHostId(raw.namedHostId),
           ...parseSetupFixFileField(raw.sandboxSetupFixFile),
+          ...parseSetupOriginField(raw.sandboxSetupOrigin),
+          ...parseSetupStageField(raw.sandboxSetupStage),
         },
       ];
     }),
@@ -604,6 +630,39 @@ function parseSetupFixFileField(
 ): Pick<LandingDraftTab, "sandboxSetupFixFile"> {
   const result = sandboxSetupFixFileSchema.safeParse(value);
   return result.success ? { sandboxSetupFixFile: result.data } : {};
+}
+
+function parseSetupOriginField(
+  value: unknown,
+): Pick<LandingDraftTab, "sandboxSetupOrigin"> {
+  if (
+    !isRecord(value) ||
+    typeof value.hostId !== "string" ||
+    typeof value.epicId !== "string" ||
+    typeof value.environmentId !== "string" ||
+    !isRecord(value.repository) ||
+    typeof value.repository.owner !== "string" ||
+    typeof value.repository.repo !== "string"
+  )
+    return {};
+  return {
+    sandboxSetupOrigin: {
+      hostId: value.hostId,
+      epicId: value.epicId,
+      environmentId: value.environmentId,
+      repository: {
+        owner: value.repository.owner,
+        repo: value.repository.repo,
+      },
+    },
+  };
+}
+
+function parseSetupStageField(
+  value: unknown,
+): Pick<LandingDraftTab, "sandboxSetupStage"> {
+  const record = parseSandboxSetupStage(value);
+  return record === null ? {} : { sandboxSetupStage: record };
 }
 
 function parsePersistedActiveDraftId(
@@ -888,6 +947,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           ...(input.sandboxSetupOrigin === undefined
             ? {}
             : { sandboxSetupOrigin: input.sandboxSetupOrigin }),
+          ...(input.sandboxSetupStage === undefined
+            ? {}
+            : { sandboxSetupStage: input.sandboxSetupStage }),
           ...(input.sandboxSetupFixFile === undefined
             ? {}
             : { sandboxSetupFixFile: input.sandboxSetupFixFile }),
@@ -1212,19 +1274,14 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       // document one node shorter than the one those positions were measured
       // in.
       partialize: (state) => ({
-        drafts: state.drafts.map(
-          ({ sandboxSetupOrigin: _origin, ...draft }) => ({
-            ...draft,
-            settings:
-              draft.settings === null
-                ? null
-                : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
-            ...stripBase64ImageNodesWithSelection(
-              draft.content,
-              draft.selection,
-            ),
-          }),
-        ),
+        drafts: state.drafts.map((draft) => ({
+          ...draft,
+          settings:
+            draft.settings === null
+              ? null
+              : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
+          ...stripBase64ImageNodesWithSelection(draft.content, draft.selection),
+        })),
         activeDraftId: state.activeDraftId,
         resumeDraftId: state.resumeDraftId,
       }),
@@ -1380,13 +1437,21 @@ function areLandingDraftsEqual(
     )
       return false;
     if (left[index].namedHostId !== right[index].namedHostId) return false;
-    if (
-      left[index].sandboxSetupFixFile?.nodeId !==
-      right[index].sandboxSetupFixFile?.nodeId
-    )
-      return false;
+    if (!sameSandboxSetupFields(left[index], right[index])) return false;
   }
   return true;
+}
+
+function sameSandboxSetupFields(
+  left: LandingDraftTab,
+  right: LandingDraftTab,
+): boolean {
+  return (
+    left.sandboxSetupFixFile?.nodeId === right.sandboxSetupFixFile?.nodeId &&
+    JSON.stringify(left.sandboxSetupOrigin) ===
+      JSON.stringify(right.sandboxSetupOrigin) &&
+    sameSandboxSetupStage(left.sandboxSetupStage, right.sandboxSetupStage)
+  );
 }
 
 function uniqueLandingDrafts(
@@ -1458,6 +1523,19 @@ function projectLandingDraftForDesktop(
     ...(draft.sandboxSetupFixFile === undefined
       ? {}
       : { sandboxSetupFixFile: { ...draft.sandboxSetupFixFile } }),
+    ...(draft.sandboxSetupOrigin === undefined
+      ? {}
+      : {
+          sandboxSetupOrigin: {
+            ...draft.sandboxSetupOrigin,
+            repository: { ...draft.sandboxSetupOrigin.repository },
+          },
+        }),
+    ...(draft.sandboxSetupStage === undefined
+      ? {}
+      : {
+          sandboxSetupStage: sandboxSetupStageToJson(draft.sandboxSetupStage),
+        }),
   };
 }
 
@@ -1978,7 +2056,6 @@ function mirrorFieldsFromExisting(
   | "supersedes"
   | "publication"
   | "confirmedHostBlobHashes"
-  | "sandboxSetupOrigin"
 > {
   const existing = useLandingDraftStore
     .getState()
@@ -1994,9 +2071,6 @@ function mirrorFieldsFromExisting(
     supersedes: existing.supersedes,
     publication: existing.publication,
     confirmedHostBlobHashes: existing.confirmedHostBlobHashes,
-    ...(existing.sandboxSetupOrigin === undefined
-      ? {}
-      : { sandboxSetupOrigin: existing.sandboxSetupOrigin }),
   };
 }
 
@@ -2147,6 +2221,36 @@ export function deleteLandingDraftOnHost(
     activeDraftId: activeDraftId === draftId ? null : activeDraftId,
   });
   scheduleLandingImageReconcile();
+}
+
+/**
+ * The setup draft's stage moved while it was shown: `target` is the sandbox
+ * the person picked, which the draft keeps for `userId`'s account. `null` is a
+ * pick of a computer, a send or a handoff taking the stage, after which the
+ * draft no longer comes back staged for setup.
+ */
+export function followSandboxSetupStage(
+  draftId: string,
+  target: StagedSandboxTarget | null,
+  userId: string | null,
+): void {
+  const { drafts } = useLandingDraftStore.getState();
+  const record = drafts.find(
+    (draft) => draft.id === draftId,
+  )?.sandboxSetupStage;
+  if (record === undefined) return;
+  const next =
+    target === null
+      ? undefined
+      : sandboxSetupStageAfterPick(record, target, userId);
+  if (sameSandboxSetupStage(record, next)) return;
+  useLandingDraftStore.setState({
+    drafts: drafts.map((draft) => {
+      if (draft.id !== draftId) return draft;
+      const { sandboxSetupStage: _previous, ...rest } = draft;
+      return next === undefined ? rest : { ...rest, sandboxSetupStage: next };
+    }),
+  });
 }
 
 /**
@@ -2363,17 +2467,17 @@ export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{
 
 /**
  * Setup state keyed by the draft's own id: a fix file reproduced from a
- * source descriptor local to this client, the offer's origin, or a sandbox
- * staged under the draft's own key. A draft holding any of it stays on this
- * device, so it never becomes foreign and no fork, re-mint or rebuild from a
- * host document can drop that state. None of it outlives its session except
- * the fix file, and a draft whose stage clears with no origin or fix file left
- * adopts as an ordinary one.
+ * source descriptor local to this client, the offer's origin, the sandbox the
+ * app opened it staged for, or a sandbox staged under the draft's own key. A
+ * draft holding any of it stays on this device, so it never becomes foreign
+ * and no fork, re-mint or rebuild from a host document can drop that state.
+ * A draft left with none of it adopts as an ordinary one.
  */
 function landingDraftHoldsSetupState(draft: LandingDraftTab): boolean {
   return (
     draft.sandboxSetupFixFile !== undefined ||
     draft.sandboxSetupOrigin !== undefined ||
+    draft.sandboxSetupStage !== undefined ||
     readStagedSandbox(landingDraftOwnSurfaceKey(draft.id)) !== null
   );
 }

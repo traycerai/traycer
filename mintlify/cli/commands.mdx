@@ -381,16 +381,17 @@ Agent commands are for agents that Traycer launches. They read the Task and the 
 
 ### Create Options
 
-The new agent's parent is the calling agent. Settings you leave out are inherited from the calling agent where they apply, and the permission mode defaults to `full_access`.
+The new agent's parent is the calling agent. Settings you leave out are inherited from the calling agent where they apply, and the permission mode defaults to `full_access`. With `--host`, folder paths refer to the selected computer.
 
 | Option | Purpose |
 | --- | --- |
+| `--host <name-or-id>` | Run on an existing computer or sandbox. Use its ID if more than one has the same name. A resting sandbox wakes before the agent starts. |
 | `--harness <id>` | Coding agent. `traycer agent list-harnesses` lists the ids. Omitting it uses the calling agent's coding agent. |
 | `--model <id>` | Model. `traycer agent list-harness-models <harness>` lists them. |
 | `--name <name>` | Display name. |
 | `--reasoning-effort <effort>` | Reasoning effort, for models that support it. |
 | `--fast` | Fast mode, for supported models. It can use more credits. |
-| `--profile <profile>` | Account: `ambient` for the coding agent's own CLI sign-in (the default), or a profile id from `traycer agent list-profiles`. |
+| `--profile <profile>` | Use `ambient` for the coding agent's own CLI sign-in, or a profile id from `traycer agent list-profiles`. If omitted, `--host` uses the selected computer's default account. On this computer, the default is `ambient`. |
 | `--cwd <path>` | Absolute path of the working directory, such as a path from `traycer worktree create`. |
 | `--workspace-path <path>` | Another existing folder the agent can use. Repeatable. |
 | `--workspace-entry <source>=<run>` | Exact binding of a workspace to the worktree the agent runs in. A path on its own binds that folder as is. Repeatable. |

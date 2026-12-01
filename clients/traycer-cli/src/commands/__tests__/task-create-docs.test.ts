@@ -48,8 +48,25 @@ describe("cli/commands.mdx: traycer task create", () => {
     ).toEqual([]);
   });
 
-  it("lists task create among the commands a read-only agent is refused", () => {
-    const readOnly = /### Read-Only Agents\n\n([^\n]+)/.exec(COMMANDS_MDX);
-    expect(readOnly?.[1]).toContain("`task create`");
+  it("documents that task create is refused inside an agent session", () => {
+    expect(COMMANDS_MDX).toMatch(
+      /\| Neither, and refused when either is set \| `task create` \|/,
+    );
+  });
+});
+
+describe("cli/commands.mdx: traycer agent create", () => {
+  it("documents the registered host option under Create Options", () => {
+    const program = buildProgramWithAgentRoles(true);
+    const agent = program.commands.find((child) => child.name() === "agent");
+    const create = agent?.commands.find((child) => child.name() === "create");
+    const host = create?.options.find((option) => option.long === "--host");
+    if (host === undefined)
+      throw new Error("agent create --host is not registered");
+
+    const options = /### Create Options\n([\s\S]*?)(?=\n### )/.exec(
+      COMMANDS_MDX,
+    );
+    expect(options?.[1]).toContain(`| \`${host.flags}\` |`);
   });
 });

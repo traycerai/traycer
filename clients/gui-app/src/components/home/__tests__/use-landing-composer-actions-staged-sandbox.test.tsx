@@ -123,6 +123,14 @@ const landingMocks = vi.hoisted(() => ({
     directory: {
       list: (): Promise<readonly []> => Promise.resolve([]),
       onChange: () => ({ dispose: () => undefined }),
+      findById: () => ({
+        hostId: "host-setup-origin",
+        label: "Setup origin",
+        kind: "local",
+        websocketUrl: "ws://127.0.0.1:4917/rpc",
+        version: "0.0.0-test",
+        transportDialability: "dialable",
+      }),
     },
     auth: null as LandingAttachmentFixture["auth"] | null,
     hostClient: {
@@ -244,6 +252,25 @@ vi.mock("@/lib/host/runtime", () => ({
     hostClient: { getActiveHostId: landingMocks.getActiveHostId },
     directory: { getLocalHostId: landingMocks.getLocalHostId },
   }),
+}));
+
+vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+  useEnvironmentListQuery: () => ({
+    data: {
+      environments: [
+        {
+          environmentId: "environment-1",
+          ownerKind: "user",
+          ownerId: "user-landing",
+          label: "Personal",
+        },
+      ],
+    },
+  }),
+}));
+
+vi.mock("@/hooks/host/use-host-client-for", () => ({
+  buildDialableHostClient: () => ({}),
 }));
 
 vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
@@ -814,8 +841,15 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     queryClient.clear();
   });
 
-  it("starts a restored setup draft without recording an origin task after epic.create succeeds", async () => {
+  it("records a restored setup draft's task after epic.create succeeds", async () => {
     const draftId = "restored-setup-draft";
+    const setupOrigin = {
+      hostId: "host-setup-origin",
+      epicId: "origin-task",
+      environmentId: "environment-1",
+      repository: { owner: "acme", repo: "api" },
+    } as const;
+    const setupStage = { opened: NEW_TARGET, picked: null } as const;
     const installed = useLandingDraftStore.getState().installLandingDraft({
       id: draftId,
       content: MESSAGE_CONTENT,
@@ -826,12 +860,8 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
       closed: false,
       returnedSandbox: null,
       namedHostId: null,
-      sandboxSetupOrigin: {
-        hostId: TEST_HOST_ID,
-        epicId: "origin-task",
-        environmentId: "environment-1",
-        repository: { owner: "acme", repo: "api" },
-      },
+      sandboxSetupOrigin: setupOrigin,
+      sandboxSetupStage: setupStage,
       durability: "in-memory",
     });
     if (!installed) throw new Error("expected the setup draft to install");
@@ -842,20 +872,25 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     if (restoredDraft === undefined)
       throw new Error("expected the setup draft to survive rehydration");
     expect(restoredDraft.id).toBe(draftId);
-    expect(restoredDraft.sandboxSetupOrigin).toBeUndefined();
+    expect(restoredDraft.sandboxSetupOrigin).toEqual(setupOrigin);
+    expect(restoredDraft.sandboxSetupStage).toEqual(setupStage);
 
     useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
     const staged = readStagedSandbox(SURFACE);
     if (staged === null)
       throw new Error("expected the restored draft to be staged");
+    recordNegotiatedHostManifest("host-setup-origin", {
+      "sandboxSetup.recordTaskStarted": { major: 1, minor: 0 },
+    });
     const queryClient = newQueryClient();
     const { result: recordResult } = renderHook(
       () => useRecordSandboxSetupTask(draftId),
       { wrapper: queryClientWrapper(queryClient) },
     );
     const onCreated = recordResult.current(staged);
-    expect(onCreated).toBeUndefined();
-
+    expect(onCreated).toBeTypeOf("function");
+    if (onCreated === undefined)
+      throw new Error("expected the restored offer to keep its task callback");
     const created = deferred<unknown>();
     landingMocks.request.mockImplementation((method: string) =>
       method === "epic.create" ? created.promise : Promise.resolve({}),
@@ -887,12 +922,14 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
         usePendingSandboxSendStore.getState().sends[send.id]?.epicConfirmed,
       ).toBe(true);
     });
-    expect(landingMocks.recordMutations).toEqual([]);
-    expect(
-      landingMocks.request.mock.calls.some(
-        ([method]) => method === "sandboxSetup.recordTaskStarted",
-      ),
-    ).toBe(false);
+    await waitFor(() => expect(landingMocks.recordMutations).toHaveLength(1));
+    expect(landingMocks.recordMutations[0]).toMatchObject({
+      request: {
+        epicId: "origin-task",
+        repository: { owner: "acme", repo: "api" },
+        setupEpicId: send.epicId,
+      },
+    });
     queryClient.clear();
   });
 

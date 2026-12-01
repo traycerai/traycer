@@ -19,6 +19,7 @@ import { StaleHostBindingAuthorityError } from "@traycer-clients/shared/host-cli
 import {
   classifyEpicWriteCommandFailure,
   EpicWriteCommandTransportUnavailableError,
+  readWriteCommandIntent,
   type EpicWriteCommandIntent,
 } from "../epic-write-command";
 
@@ -52,6 +53,20 @@ async function settleQueueMicrotasks(): Promise<void> {
     await Promise.resolve();
   }
 }
+
+describe("readWriteCommandIntent", () => {
+  it("refuses a status update to cancelled, which the host's request does not take", () => {
+    const update = (status: number) => ({
+      kind: "update-artifact-status",
+      artifactId: "artifact-1",
+      artifactType: "ticket",
+      status,
+    });
+
+    expect(readWriteCommandIntent(update(2))).toEqual(update(2));
+    expect(readWriteCommandIntent(update(3))).toBeNull();
+  });
+});
 
 describe("classifyEpicWriteCommandFailure", () => {
   it("keeps persistent pre-dispatch saturation queued beyond the ambiguity deadline and preserves FIFO", async () => {

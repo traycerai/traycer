@@ -68,6 +68,7 @@ import {
   type HostDoorObserver,
   type InstanceDoor,
 } from "./host-door-state";
+import { isRpcRequestTimeout } from "./rpc-request-timeout";
 import { dialPriorityForMethod } from "./dial-priority";
 import type {
   IWebSocketFactory,
@@ -82,7 +83,6 @@ import {
   checkCompatibility,
   hostFrameSchema,
   toClientHandshakeIdentity,
-  RPC_REQUEST_TIMEOUT_FATAL_CODE,
   UNARY_CAPABILITY_IDEMPOTENCY_KEY,
   UNARY_CAPABILITY_PERSISTENT_SESSION,
   type ClientHandshakeIdentity,
@@ -117,18 +117,6 @@ import {
  * app-runtime host-directory module.
  */
 export type { HostTransportEndpoint } from "./host-messenger";
-
-/**
- * The complete reason emitted by hosts through 1.1.9 for the post-open timeout,
- * anchored at both ends so only the host's timeout value may vary.
- *
- * A prefix test is not good enough here. This match is what promotes an
- * `UNAUTHORIZED` - normally a hard credential rejection - into a no-dispatch
- * attestation that permits retrying a non-idempotent method, so it must
- * recognize the historical string and nothing that merely starts like it.
- */
-const LEGACY_RPC_REQUEST_TIMEOUT_REASON =
-  /^Timed out waiting for 'request' frame after openAck \(\d+ms\)$/;
 
 /**
  * Production value for `WsRpcClientOptions.hostAttestationWindowMs`.
@@ -2384,16 +2372,6 @@ function isPostOpenTimeoutAttestation(frame: HostFrame): boolean {
  */
 function isResponseToRequest(frame: HostFrame, requestId: string): boolean {
   return frame.kind === "response" && frame.requestId === requestId;
-}
-
-function isRpcRequestTimeout(details: FatalErrorDetails): boolean {
-  if (details.code === RPC_REQUEST_TIMEOUT_FATAL_CODE) {
-    return true;
-  }
-  return (
-    details.code === "UNAUTHORIZED" &&
-    LEGACY_RPC_REQUEST_TIMEOUT_REASON.test(details.reason)
-  );
 }
 
 /**

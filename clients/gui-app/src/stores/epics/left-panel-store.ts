@@ -6,7 +6,10 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
-import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+import type {
+  EpicArtifactKind,
+  TicketStatus,
+} from "@traycer/protocol/common/registry";
 import { panelVisibilityOverridesFromValues } from "@/lib/layout/rail";
 import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
 // Imported for its module-load side effect, and for that reason only: the
@@ -88,6 +91,15 @@ export const ARTIFACT_STATUS = {
 } as const;
 export type ArtifactStatusFilter =
   (typeof ARTIFACT_STATUS)[keyof typeof ARTIFACT_STATUS];
+
+/** The statuses `filters` matches: Done also matches cancelled, a closed one. */
+export function artifactStatusesMatching(
+  filters: readonly ArtifactStatusFilter[],
+): readonly TicketStatus[] {
+  return filters.flatMap((status): readonly TicketStatus[] =>
+    status === ARTIFACT_STATUS.Done ? [status, 3] : [status],
+  );
+}
 
 export interface ChatFilter {
   readonly ownership: ChatOwnershipFilter;
