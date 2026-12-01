@@ -250,6 +250,7 @@ describe("NativeDialogRelay", () => {
     expect(relaysPagePrompts(h.source)).toBe(false);
     expect(h.source.listeners("-run-dialog")).toEqual([h.builtin]);
     expect(h.source.listeners("-cancel-dialogs")).toEqual([]);
+    expect(h.source.listeners("did-start-navigation")).toEqual([]);
     const next = new NativeDialogRelay(h.source, h.port, () => "");
     expect(next.install()).toBe(true);
   });
@@ -577,6 +578,79 @@ describe("NativeDialogRelay", () => {
     expect(
       h.source.emitted.filter((event) => event === "-cancel-dialogs"),
     ).toHaveLength(1);
+  });
+
+  it.each([
+    { held: "awaiting an owner", own: () => undefined },
+    {
+      held: "by a remote owner",
+      own: (h: DialogHarness, id: string) => h.relay.setOwner(id, "remote"),
+    },
+    {
+      held: "on the desktop",
+      own: (h: DialogHarness, id: string) => h.relay.setOwner(id, "desktop"),
+    },
+  ])("dismisses a dialog held $held when the page navigates", ({ own }) => {
+    const h = setup(1);
+    h.relay.engage();
+    const answers = emitDialog(h, "confirm", "Leave?", undefined);
+    const dialogId = h.opened[0]?.dialogId ?? "";
+    own(h, dialogId);
+
+    h.source.emit("did-start-navigation", {}, "https://a.test/", false, true);
+
+    expect(answers).toEqual([[false, ""]]);
+    expect(h.closed).toEqual([{ dialogId, accepted: false, owner: "page" }]);
+    expect(h.presentations.every(({ signal }) => signal.aborted)).toBe(true);
+    expect(h.remoteHeld.at(-1) ?? false).toBe(false);
+  });
+
+  it("closes Electron's box for a dialog dismissed by a navigation", async () => {
+    const h = setup(1);
+    h.relay.engage();
+    const answers = emitDialog(h, "confirm", "Leave?", undefined);
+    await failDesktopPresentation(h, h.opened[0]?.dialogId ?? "");
+
+    h.source.emit("did-start-navigation", {}, "https://a.test/", false, true);
+
+    expect(answers).toEqual([[false, ""]]);
+    expect(
+      h.source.emitted.filter((event) => event === "-cancel-dialogs"),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    { navigation: "a subframe's", inPlace: false, mainFrame: false },
+    { navigation: "an in-page", inPlace: true, mainFrame: true },
+  ])(
+    "keeps a dialog open through $navigation navigation",
+    ({ inPlace, mainFrame }) => {
+      const h = setup(1);
+      h.relay.engage();
+      const answers = emitDialog(h, "confirm", "Stay?", undefined);
+
+      h.source.emit(
+        "did-start-navigation",
+        {},
+        "https://a.test/#x",
+        inPlace,
+        mainFrame,
+      );
+
+      expect(answers).toEqual([]);
+      expect(h.closed).toEqual([]);
+    },
+  );
+
+  it("dismisses a prompt shown on the desktop when the page navigates", () => {
+    const h = setup(1);
+    h.relay.install();
+    const answers = emitDialog(h, "prompt", "Name?", PROMPT);
+
+    h.source.emit("did-start-navigation", {}, "https://a.test/", false, true);
+
+    expect(answers).toEqual([[false, ""]]);
+    expect(h.presentations[0]?.signal.aborted).toBe(true);
   });
 
   it("rejects a late remote answer after Electron's desktop callback wins", async () => {

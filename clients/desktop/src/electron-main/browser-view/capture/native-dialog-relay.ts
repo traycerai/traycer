@@ -13,6 +13,7 @@ import { log } from "../../app/logger";
  */
 const RUN_DIALOG_EVENT = "-run-dialog";
 const CANCEL_DIALOGS_EVENT = "-cancel-dialogs";
+const NAVIGATION_STARTED_EVENT = "did-start-navigation";
 
 /** Electron's own is `async`, so what it returns may reject. */
 type RunDialogListener = (...args: unknown[]) => unknown;
@@ -138,6 +139,10 @@ interface HeldDialog {
  * Electron's listener refuses every `prompt`, so a prompt is always presented
  * here, engaged or not, and one that cannot be shown yet is tried again.
  *
+ * A main-frame navigation dismisses the open dialogs, as a browser does: one
+ * left open with the navigation waiting behind it aborts the whole process
+ * when a CDP session leaves the page (Electron 42.11.12).
+ *
  * Installing swaps only when exactly one built-in listener is present - the
  * shape verified for this Electron. Otherwise the guest keeps Electron's own
  * dialogs.
@@ -158,6 +163,11 @@ export class NativeDialogRelay {
   private readonly onCancelDialogs = (): void => {
     if (this.closingElectronBox) return;
     this.cancelAll();
+  };
+  private readonly onNavigationStarted = (...args: unknown[]): void => {
+    const [, , isInPlace, isMainFrame] = args;
+    if (isMainFrame !== true || isInPlace === true) return;
+    this.dismissForNavigation();
   };
 
   constructor(
@@ -190,6 +200,7 @@ export class NativeDialogRelay {
     this.source.removeListener(RUN_DIALOG_EVENT, builtin);
     this.source.on(RUN_DIALOG_EVENT, this.onRunDialog);
     this.source.on(CANCEL_DIALOGS_EVENT, this.onCancelDialogs);
+    this.source.on(NAVIGATION_STARTED_EVENT, this.onNavigationStarted);
     relayedSources.add(this.source);
     return true;
   }
@@ -264,6 +275,10 @@ export class NativeDialogRelay {
     if (this.source.isDestroyed()) return;
     this.source.removeListener(RUN_DIALOG_EVENT, this.onRunDialog);
     this.source.removeListener(CANCEL_DIALOGS_EVENT, this.onCancelDialogs);
+    this.source.removeListener(
+      NAVIGATION_STARTED_EVENT,
+      this.onNavigationStarted,
+    );
     this.source.on(RUN_DIALOG_EVENT, builtin);
   }
 
@@ -455,6 +470,14 @@ export class NativeDialogRelay {
     } finally {
       this.closingElectronBox = false;
     }
+  }
+
+  /** The page is leaving: its dialogs are answered as dismissed. */
+  private dismissForNavigation(): void {
+    const open = Array.from(this.held.values());
+    const electronBox = open.some((held) => held.electronPresented);
+    for (const held of open) this.settle(held, false, "", "page");
+    if (electronBox) this.closeElectronBoxes();
   }
 
   /** Chromium cancelled the page's dialogs: nobody answered them. */
