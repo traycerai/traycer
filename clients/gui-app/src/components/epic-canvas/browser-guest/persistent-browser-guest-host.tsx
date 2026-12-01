@@ -22,6 +22,7 @@ function activateGuestPointer(
 ): void {
   claimHostedPaneActivation(viewTabId, paneId, event);
   claimHostedTopLevelActivationPointerDown(
+    event.owner,
     event.target,
     event.defaultPrevented,
   );
@@ -33,7 +34,11 @@ function activateGuestFocus(
   event: BrowserGuestActivateEvent,
 ): void {
   claimHostedPaneActivationFocus(viewTabId, paneId, event);
-  claimHostedTopLevelActivationFocus(event.target, event.defaultPrevented);
+  claimHostedTopLevelActivationFocus(
+    event.owner,
+    event.target,
+    event.defaultPrevented,
+  );
 }
 
 /**

@@ -36,6 +36,11 @@ export interface BrowserGuestActivateEvent {
   readonly defaultPrevented: boolean;
   readonly scope: EventTarget | null;
   readonly target: EventTarget | null;
+  /**
+   * The guest's element that names its tile's owners. What the app draws over
+   * the page names none, so nothing else activates a tile from it.
+   */
+  readonly owner: Element;
 }
 
 type BrowserGuestActivateHandler = (
@@ -78,10 +83,15 @@ export function browserGuestRegistrationOf(
 /**
  * Hand the keyboard to a guest's page, as a click into it would. Focusing
  * the `<webview>` element is what moves keys into an embedded guest; a
- * `webContents.focus()` from main on the guest moves nothing.
+ * `webContents.focus()` from main on the guest moves nothing. While its input
+ * is held, the keys go to its catcher instead: focusing the `<webview>` raises
+ * no focus event in the app page that would move them there.
  */
 export function focusBrowserGuest(registrationId: string): void {
-  guests.get(registrationId)?.webview.focus();
+  const guest = guests.get(registrationId);
+  if (guest === undefined) return;
+  if (guest.inputHeld) catchKeys(guest);
+  else guest.webview.focus();
 }
 
 /**
@@ -207,6 +217,11 @@ interface GuestRecord {
   keyCatcher: HTMLElement | null;
   /** The catcher's focus as main last heard it. */
   catcherFocused: boolean;
+  /**
+   * What the app draws over the page can go with the focus in it, which
+   * raises no focus event; the page it hands focus back to may raise none.
+   */
+  readonly overlayObserver: MutationObserver;
   readonly sizeObserver: ResizeObserver;
   readonly detachPressRelay: () => void;
 }
@@ -344,6 +359,8 @@ export function startPersistentBrowserGuestHost(
   window.addEventListener("auxclick", claimHeldPageClick, true);
   window.addEventListener("contextmenu", claimHeldPageClick, true);
   window.addEventListener("focus", reportCatchersFocus);
+  // Focus moving into, or from, what the app draws over a page.
+  document.addEventListener("focusin", reportCatchersFocus, true);
   const host: RunningHost = { hostElement, bridge };
   running = host;
   return () => {
@@ -360,6 +377,7 @@ export function startPersistentBrowserGuestHost(
     window.removeEventListener("auxclick", claimHeldPageClick, true);
     window.removeEventListener("contextmenu", claimHeldPageClick, true);
     window.removeEventListener("focus", reportCatchersFocus);
+    document.removeEventListener("focusin", reportCatchersFocus, true);
     viewportSub.dispose();
     for (const registrationId of [...guests.keys()]) {
       removeGuest(registrationId);
@@ -417,6 +435,10 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
   // After the page, so it paints over it.
   const overlay = document.createElement("div");
   clipper.appendChild(overlay);
+  // Focus let go of to nothing; a move elsewhere is heard by the document.
+  overlay.addEventListener("focusout", () => {
+    reportCatcherFocus(guest);
+  });
   const sheetClipper = document.createElement("div");
   sheetClipper.appendChild(clipper);
   running.hostElement.appendChild(sheetClipper);
@@ -435,6 +457,9 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     inputHeld: false,
     keyCatcher: null,
     catcherFocused: false,
+    overlayObserver: new MutationObserver(() => {
+      reportCatcherFocus(guest);
+    }),
     // The size a hidden guest keeps is read while it is laid out in its tile.
     // By the time a hide reaches this host the tile has already left layout,
     // so a read then finds no anchor and measures the bare 300x150 webview.
@@ -451,20 +476,36 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     // open over a browser tile until the next click elsewhere.
     detachPressRelay: attachGuestFramePressRelay(() => webview),
   };
+  guest.overlayObserver.observe(overlay, { childList: true, subtree: true });
   guest.sizeObserver.observe(webview);
   guests.set(request.registrationId, guest);
   wrapper.addEventListener(
     "pointerdown",
     (event) => {
-      handleGuestPointerDown(guest, event);
+      handleGuestPointerDown(guest, wrapper, event);
     },
     true,
   );
   wrapper.addEventListener(
     "focus",
     (event) => {
-      handleGuestFocus(guest, event);
+      handleGuestFocus(guest, wrapper, event);
       if (guest.inputHeld && event.target === webview) catchKeys(guest);
+    },
+    true,
+  );
+  // Outside every tile's own elements, so nothing else activates its pane.
+  overlay.addEventListener(
+    "pointerdown",
+    (event) => {
+      handleGuestPointerDown(guest, overlay, event);
+    },
+    true,
+  );
+  overlay.addEventListener(
+    "focus",
+    (event) => {
+      handleGuestFocus(guest, overlay, event);
     },
     true,
   );
@@ -531,12 +572,15 @@ function createKeyCatcher(guest: GuestRecord): HTMLElement {
 }
 
 /**
- * Main reads focus in the catcher as the guest's. The window losing focus
- * leaves it there: the app's menus act on it meanwhile.
+ * Main reads focus in the catcher, or in what the app draws over the page, as
+ * the guest's. The window losing focus leaves it there: the app's menus act on
+ * it meanwhile.
  */
 function reportCatcherFocus(guest: GuestRecord): void {
+  const active = document.activeElement;
   const focused =
-    guest.keyCatcher !== null && document.activeElement === guest.keyCatcher;
+    (guest.keyCatcher !== null && active === guest.keyCatcher) ||
+    (active !== null && guest.overlay.contains(active));
   if (focused === guest.catcherFocused) return;
   guest.catcherFocused = focused;
   reportHeldInput({
@@ -742,6 +786,7 @@ function removeGuest(registrationId: string): void {
   const guest = guests.get(registrationId);
   if (guest === undefined) return;
   guests.delete(registrationId);
+  guest.overlayObserver.disconnect();
   guest.sizeObserver.disconnect();
   guest.detachPressRelay();
   finishViewportLayout(guest, false);
@@ -751,25 +796,36 @@ function removeGuest(registrationId: string): void {
   notifyOverlayListeners();
 }
 
-function handleGuestPointerDown(guest: GuestRecord, event: Event): void {
+/** `scope` is the page's wrapper, or the overlay over it: both are the guest's tile. */
+function handleGuestPointerDown(
+  guest: GuestRecord,
+  scope: HTMLElement,
+  event: Event,
+): void {
   // The relayed press follows the guest's focus, which already activated.
   if (isRelayedGuestFramePress(event)) return;
   const placement = placements.get(guest.registrationId)?.placement;
   if (placement === undefined || !placement.presented) return;
   onActivate?.pointerDown(placement.viewTabId, placement.paneId, {
     defaultPrevented: event.defaultPrevented,
-    scope: guest.wrapper,
+    scope,
     target: event.target,
+    owner: guest.wrapper,
   });
 }
 
-function handleGuestFocus(guest: GuestRecord, event: Event): void {
+function handleGuestFocus(
+  guest: GuestRecord,
+  scope: HTMLElement,
+  event: Event,
+): void {
   const placement = placements.get(guest.registrationId)?.placement;
   if (placement === undefined || !placement.presented) return;
   onActivate?.focus(placement.viewTabId, placement.paneId, {
     defaultPrevented: event.defaultPrevented,
-    scope: guest.wrapper,
+    scope,
     target: event.target,
+    owner: guest.wrapper,
   });
 }
 
@@ -845,7 +901,7 @@ function applyGuestPresentation(
   // A parked or draw-held guest sits outside any stage: no stage clip applies.
   guest.clipper.style.clipPath = nextPresented ? "inset(0)" : "none";
   guest.overlay.style.cssText = nextPresented
-    ? overlayCssText(guest.registrationId)
+    ? OVERLAY_CSS_TEXT
     : "display: none";
   if (
     guest.wrapper.getAttribute(BROWSER_GUEST_STATE_ATTRIBUTE) === "presented" &&
@@ -930,19 +986,16 @@ function presentedCssText(registrationId: string): string {
   ].join(";");
 }
 
-/** Over the presented page; only what is drawn in it takes the pointer. */
-function overlayCssText(registrationId: string): string {
-  const anchorName = browserGuestCssAnchorName(registrationId);
-  return [
-    "position: fixed",
-    `position-anchor: ${anchorName}`,
-    `top: anchor(${anchorName} top)`,
-    `left: anchor(${anchorName} left)`,
-    `width: anchor-size(${anchorName} width)`,
-    `height: anchor-size(${anchorName} height)`,
-    "pointer-events: none",
-  ].join(";");
-}
+/**
+ * Fills the clip, the part of the presented page in view: a page painted
+ * larger than its tile would put what is centered over all of it out of
+ * sight. Only what is drawn in it takes the pointer.
+ */
+const OVERLAY_CSS_TEXT = [
+  "position: absolute",
+  "inset: 0",
+  "pointer-events: none",
+].join(";");
 
 function applyGuestPosture(
   wrapper: HTMLElement,

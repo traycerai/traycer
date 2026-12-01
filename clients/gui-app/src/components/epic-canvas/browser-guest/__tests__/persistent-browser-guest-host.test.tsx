@@ -1,10 +1,18 @@
 import { useRef } from "react";
 import { cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PersistentBrowserGuestHost } from "@/components/epic-canvas/browser-guest/persistent-browser-guest-host";
 import { usePublishBrowserGuestTile } from "@/components/epic-canvas/browser-guest/use-publish-browser-guest-tile";
+import { registerHostedPaneActivationClaim } from "@/components/epic-canvas/pane-activation";
+import {
+  activateHostedTopLevelSurface,
+  registerHostedTopLevelActivationClaims,
+} from "@/components/epic-canvas/surface-host/hosted-top-level-activation";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
+import { browserGuestOverlay } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { tabRefKey, type StripItem } from "@/stores/tabs/layout";
+import type { HeaderTab } from "@/stores/tabs/types";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 import type { BrowserViewGuestMountRequested } from "@traycer-clients/shared/platform/browser-view";
 
@@ -42,7 +50,7 @@ function wrapperState(registrationId: string): string | null {
   );
 }
 
-function TileProbe() {
+function TileProbe(props: { readonly viewTabId: string }) {
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   usePublishBrowserGuestTile({
     surfaceRef,
@@ -50,7 +58,7 @@ function TileProbe() {
     registrationId: REGISTRATION_A,
     viewport: null,
     instanceId: "tile-1",
-    viewTabId: "view-1",
+    viewTabId: props.viewTabId,
     paneId: "pane-1",
     presented: true,
     tileKey: null,
@@ -58,15 +66,34 @@ function TileProbe() {
   return <div ref={surfaceRef} data-testid={SURFACE_TEST_ID} />;
 }
 
-function HostApp(props: { readonly bridge: FakeBrowserViewBridge }) {
+function HostApp(props: {
+  readonly bridge: FakeBrowserViewBridge;
+  readonly viewTabId: string;
+}) {
   return (
     <RunnerHostProvider
       runnerHost={createFakeRunnerHost({ browserView: props.bridge })}
     >
       <PersistentBrowserGuestHost />
-      <TileProbe />
+      <TileProbe viewTabId={props.viewTabId} />
     </RunnerHostProvider>
   );
+}
+
+function epicTab(id: string): HeaderTab {
+  return {
+    kind: "epic",
+    id,
+    epicId: id,
+    hostId: null,
+    route: `/epic/${id}`,
+    name: id,
+    icon: null,
+    canClose: true,
+    canDuplicate: true,
+    canOpenInNewWindow: true,
+    appearance: null,
+  };
 }
 
 afterEach(() => {
@@ -89,7 +116,7 @@ describe("PersistentBrowserGuestHost", () => {
 
   it("keeps a mounted publisher presented across browserView replacement", () => {
     const firstBridge = new FakeBrowserViewBridge({});
-    const view = render(<HostApp bridge={firstBridge} />);
+    const view = render(<HostApp bridge={firstBridge} viewTabId="view-1" />);
     const firstHost = queryHost();
     if (firstHost === null) throw new Error("expected persistent host");
     const surface = document.querySelector(
@@ -107,7 +134,7 @@ describe("PersistentBrowserGuestHost", () => {
     expect(wrapperState(REGISTRATION_A)).toBe("presented");
 
     const secondBridge = new FakeBrowserViewBridge({});
-    view.rerender(<HostApp bridge={secondBridge} />);
+    view.rerender(<HostApp bridge={secondBridge} viewTabId="view-1" />);
     const replacementHost = queryHost();
     if (replacementHost === null) {
       throw new Error("expected replacement persistent host");
@@ -150,5 +177,59 @@ describe("PersistentBrowserGuestHost", () => {
     );
     expect(queryHost()).toBeNull();
     expect(queryWrapper(REGISTRATION_A)).toBeNull();
+  });
+
+  it("makes a split's other tab and its pane active, once each, from what is drawn over its page", () => {
+    const left = epicTab("epic-a");
+    const right = epicTab("epic-b");
+    const activeItem: StripItem = {
+      kind: "tab",
+      id: "tab:epic:epic-a",
+      ref: { kind: "epic", id: left.id },
+    };
+    const activatedTabs: string[] = [];
+    function claimTopLevel(
+      owner: EventTarget | null,
+      _target: EventTarget | null,
+      defaultPrevented: boolean,
+    ): void {
+      activateHostedTopLevelSurface(owner, defaultPrevented, {
+        tabsByRefKey: new Map([
+          [tabRefKey(left), left],
+          [tabRefKey(right), right],
+        ]),
+        activeItem,
+        activate: (tab) => activatedTabs.push(tab.id),
+      });
+    }
+    const stopTopLevel = registerHostedTopLevelActivationClaims({
+      claimFocus: claimTopLevel,
+      claimPointerDown: claimTopLevel,
+    });
+    const paneClaims = { claimFocus: vi.fn(), claimPointerDown: vi.fn() };
+    const stopPane = registerHostedPaneActivationClaim(
+      right.id,
+      "pane-1",
+      paneClaims,
+    );
+    try {
+      const bridge = new FakeBrowserViewBridge({});
+      render(<HostApp bridge={bridge} viewTabId={right.id} />);
+      bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+      const overlay = browserGuestOverlay(REGISTRATION_A);
+      if (overlay === null) throw new Error("expected the guest's overlay");
+      const field = document.createElement("input");
+      overlay.appendChild(field);
+
+      field.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      field.focus();
+
+      expect(activatedTabs).toEqual([right.id, right.id]);
+      expect(paneClaims.claimPointerDown).toHaveBeenCalledOnce();
+      expect(paneClaims.claimFocus).toHaveBeenCalledOnce();
+    } finally {
+      stopPane();
+      stopTopLevel();
+    }
   });
 });

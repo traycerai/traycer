@@ -491,6 +491,55 @@ describe("a guest whose input is held", () => {
     ]);
   });
 
+  it("tells main while focus is in what the app draws over its page", async () => {
+    const { bridge } = mountedGuest();
+    hold(bridge, true);
+    const overlay = browserGuestOverlay(REGISTRATION_A);
+    if (overlay === null) throw new Error("no overlay");
+    const field = document.createElement("input");
+    overlay.appendChild(field);
+    const focusReports = () =>
+      bridge.guestHeldInputReports
+        .map(({ kind }) => kind)
+        .filter((kind) => kind === "focused" || kind === "blurred");
+
+    field.focus();
+    expect(focusReports()).toEqual(["focused"]);
+
+    // The window losing focus leaves it there, as for the catcher.
+    field.dispatchEvent(new FocusEvent("blur"));
+    field.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    expect(focusReports()).toEqual(["focused"]);
+
+    focusNotesField().remove();
+    expect(focusReports()).toEqual(["focused", "blurred"]);
+
+    field.focus();
+    field.blur();
+    expect(focusReports()).toEqual([
+      "focused",
+      "blurred",
+      "focused",
+      "blurred",
+    ]);
+
+    // A card that goes with the focus in it raises no focus event, and the
+    // page it hands focus back to may raise none either.
+    field.focus();
+    field.remove();
+    await vi.waitFor(() => {
+      expect(focusReports()).toHaveLength(6);
+    });
+    expect(focusReports()).toEqual([
+      "focused",
+      "blurred",
+      "focused",
+      "blurred",
+      "focused",
+      "blurred",
+    ]);
+  });
+
   it("tells main while the app page holds focus for it, the window's own focus aside", async () => {
     const { bridge, webview } = mountedGuest();
     webview.focus();
@@ -554,6 +603,23 @@ describe("a guest whose input is held", () => {
     type({ key: "a", code: "KeyA" });
 
     expect(inputReports(bridge)).toEqual([KEY_A]);
+  });
+
+  it("catches keys of a guest the app hands focus to while its input is held", () => {
+    const { bridge, webview } = mountedGuest();
+    // Electron's <webview> takes focus without a focus event in the app page.
+    vi.spyOn(webview, "focus").mockImplementation(() => undefined);
+    const notes = focusNotesField();
+    try {
+      hold(bridge, true);
+
+      focusBrowserGuest(REGISTRATION_A);
+      type({ key: "a", code: "KeyA" });
+
+      expect(inputReports(bridge)).toEqual([KEY_A]);
+    } finally {
+      notes.remove();
+    }
   });
 
   it("reports a press on its page, and takes the keys typed after it", () => {
@@ -1574,11 +1640,28 @@ describe("persistent browser guest host", () => {
         presented: true,
         viewport: null,
       };
+      // It fills the clip, the part of the page in view, even when a fixed
+      // viewport paints the page wider and taller than its tile.
+      const fillsClip = (): void => {
+        expect(overlay.style.position).toBe("absolute");
+        expect(overlay.style.inset).toBe("0px");
+        expect(overlay.style.getPropertyValue("position-anchor")).toBe("");
+        expect(overlay.style.pointerEvents).toBe("none");
+        expect(overlay.style.display).toBe("");
+      };
       setOwnedPlacement(owner, placement);
-      expect(overlay.style.position).toBe("fixed");
-      expect(overlay.style.getPropertyValue("position-anchor")).toBe(ANCHOR_A);
-      expect(overlay.style.pointerEvents).toBe("none");
-      expect(overlay.style.display).toBe("");
+      fillsClip();
+      setOwnedPlacement(owner, {
+        ...placement,
+        viewport: {
+          width: 2000,
+          height: 1400,
+          scale: 1,
+          autoFit: false,
+          requestId: null,
+        },
+      });
+      fillsClip();
 
       setOwnedPlacement(owner, { ...placement, presented: false });
       expect(overlay.style.display).toBe("none");
@@ -1924,6 +2007,48 @@ describe("persistent browser guest host", () => {
       expect(recorded.focuses[0]?.paneId).toBe("pane-1");
       expect(recorded.focuses[0]?.event.scope).toBe(wrapper);
       expect(recorded.focuses[0]?.event.target).toBe(webview);
+    });
+
+    it("activates the guest's pane from what the app draws over its page, as from the page", () => {
+      const bridge = new FakeBrowserViewBridge({});
+      const recorded = recordingActivate();
+      startHost(bridge, recorded.activate);
+      bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+      const overlay = browserGuestOverlay(REGISTRATION_A);
+      if (overlay === null) throw new Error("no overlay");
+      const field = document.createElement("input");
+      overlay.appendChild(field);
+      setOwnedPlacement(Symbol("tile"), {
+        registrationId: REGISTRATION_A,
+        instanceId: INSTANCE_A,
+        viewTabId: "view-1",
+        paneId: "pane-1",
+        presented: true,
+        viewport: null,
+      });
+      bridge.emitGuestInputHeld({ registrationId: REGISTRATION_A, held: true });
+
+      dispatchPointerDown(field);
+      field.focus();
+
+      expect(
+        recorded.pointerDowns.map(({ viewTabId, paneId, event }) => [
+          viewTabId,
+          paneId,
+          event.scope,
+          event.target,
+        ]),
+      ).toEqual([["view-1", "pane-1", overlay, field]]);
+      expect(
+        recorded.focuses.map(({ viewTabId, paneId, event }) => [
+          viewTabId,
+          paneId,
+          event.scope,
+          event.target,
+        ]),
+      ).toEqual([["view-1", "pane-1", overlay, field]]);
+      // The page's held keys stay where they are: the field keeps its focus.
+      expect(document.activeElement).toBe(field);
     });
   });
 });
