@@ -141,6 +141,8 @@ export interface MutationResult extends MutationBodyResult {
 interface MutationBodyResult {
   readonly outcome: MutationOutcome;
   readonly credentials: StoredCredentials | null;
+  /** Whether the locked sign-in found a different stored user, even if finalization failed. */
+  readonly replacesDifferentUser?: boolean;
   /**
    * WHAT a `refresh-rejected-*` outcome was about, carried rather than
    * collapsed: the outcome says which side of the credential/account line
@@ -831,6 +833,7 @@ export function createCredentialsMutationStore(
     body: (ctx: {
       state: SidecarState;
       file: StoredCredentials | null;
+      storedUserId: string | null;
       assertPreflight: () => void;
       markRefreshStarted: () => void;
     }) => Promise<MutationBodyResult>,
@@ -869,6 +872,7 @@ export function createCredentialsMutationStore(
                 };
               }
               let file = await readCredentialsFile(paths.credentialsPath);
+              const storedUserId = file?.user.id ?? null;
               if (!servesQuarantined && file !== null) {
                 const quarantined = await readQuarantinedDigests(qPath);
                 if (quarantined.has(digestToken(file.token))) {
@@ -878,6 +882,7 @@ export function createCredentialsMutationStore(
               return body({
                 state,
                 file,
+                storedUserId,
                 assertPreflight: () => {
                   if (preflightError !== null) throw preflightError;
                 },
@@ -1119,7 +1124,7 @@ export function createCredentialsMutationStore(
       true,
       false,
       false,
-      async ({ state, file }): Promise<MutationBodyResult> => {
+      async ({ state, file, storedUserId }): Promise<MutationBodyResult> => {
         // Resolved under the same lock that performs the write: a caller that
         // built `credentials` from a pre-lock read (or omits the refresh token
         // entirely) never races a concurrent rotate for this decision. Only
@@ -1133,6 +1138,8 @@ export function createCredentialsMutationStore(
           file.user.id !== credentials.user.id
             ? credentials
             : { ...credentials, refreshToken: file.refreshToken };
+        const replacesDifferentUser =
+          storedUserId !== null && storedUserId !== resolved.user.id;
         const commit = await commitMutation({
           paths: commitPaths,
           op: "signIn",
@@ -1146,12 +1153,18 @@ export function createCredentialsMutationStore(
         // rather than leave it to lazy cleanup.
         if (commit.kind === "committed") {
           await clearSpentBaseMarker(paths.credentialsPath);
-          return { outcome: "applied", credentials: resolved, rejection: null };
+          return {
+            outcome: "applied",
+            credentials: resolved,
+            rejection: null,
+            replacesDifferentUser,
+          };
         }
         return {
           outcome: "commit-failed",
           credentials: resolved,
           rejection: null,
+          replacesDifferentUser,
         };
       },
     );

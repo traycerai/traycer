@@ -63,10 +63,6 @@ vi.mock("../../store/credentials-store", () => ({
   withCommitRetry: (op: () => unknown) => op(),
 }));
 
-vi.mock("../../store/credentials", () => ({
-  readCredentials: async () => null,
-}));
-
 vi.mock("../../internal/cli-host-tokens", () => ({
   forgetOtherCliHostTokens: async () => undefined,
 }));

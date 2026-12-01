@@ -20,7 +20,7 @@ import { forgetOtherCliHostTokens } from "../internal/cli-host-tokens";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandContext } from "../runner/runner";
 import { clearDiskChatPartCache } from "../store/chat-part-cache";
-import { readCredentials, type StoredCredentials } from "../store/credentials";
+import type { StoredCredentials } from "../store/credentials";
 import { runWithCliStore, withCommitRetry } from "../store/credentials-store";
 import { cliChatPartCacheDir } from "../store/paths";
 
@@ -158,22 +158,26 @@ export async function persistLoginCredentials(
   credentials: StoredCredentials,
   keepStoredRefreshToken: boolean,
 ): Promise<MutationResult> {
-  const previousUserId = await readCredentials().then(
-    (previous) => previous?.user.id,
-    () => undefined,
-  );
+  let changedAccount = false;
   const persisted = await runWithCliStore((store) =>
-    withCommitRetry(
-      () => store.signIn(credentials, keepStoredRefreshToken, null),
-      null,
-    ),
+    withCommitRetry(async () => {
+      const result = await store.signIn(
+        credentials,
+        keepStoredRefreshToken,
+        null,
+      );
+      // A retry can see this account's pair already installed by a write that
+      // failed to finalize. Retain evidence from the earlier locked read.
+      changedAccount ||= result.replacesDifferentUser === true;
+      return result;
+    }, null),
   );
   if (persisted.outcome !== "applied") return persisted;
 
   // The locked sweep also repairs a failed cleanup from another CLI process.
   const currentUserId = credentials.user.id;
   await forgetOtherCliHostTokens(currentUserId).catch(() => undefined);
-  if (previousUserId !== undefined && previousUserId !== currentUserId) {
+  if (changedAccount) {
     await clearDiskChatPartCache(cliChatPartCacheDir());
   }
   return persisted;

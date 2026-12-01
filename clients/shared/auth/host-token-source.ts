@@ -347,11 +347,11 @@ export interface HostTokenSource {
     era: number,
     stillWanted: () => boolean,
   ): Promise<boolean>;
-  /** Advances their era at once, so anything begun before keeps nothing. */
+  /** Advances their era at once. Authoritative persistence preserves a returning sign-in. */
   forgetUser(userId: string): Promise<void>;
   /** Bulk retirement can read the stored sign-in inside the token transaction. */
   readonly hasAuthoritativeUserRead?: boolean;
-  /** Retire obsolete partitions when the outgoing account is unknown. */
+  /** Retire obsolete partitions while preserving the current sign-in. */
   readonly forgetOtherUsers?: (
     readCurrentUserId: () => string | null,
   ) => Promise<void>;
@@ -996,14 +996,33 @@ export function createHostTokenSource(deps: {
 
     forgetUser: async (userId) => {
       retireUser(userId);
+      const era = eraOf(userId);
       await loaded;
-      const hostIds = Array.from(table.get(userId)?.keys() ?? []);
-      table = await deps.persistence.update((latest) => {
+      const previous = table.get(userId);
+      const hostIds = new Set(previous?.keys());
+      let returned = false;
+      const removeUser = (latest: HostTokenTable): HostTokenTable => {
         if (!latest.has(userId)) return latest;
         const next = new Map(latest);
         next.delete(userId);
         return next;
-      });
+      };
+      const persistence = deps.persistence;
+      table = await (persistence.updateForCurrentUser === undefined
+        ? persistence.update(removeUser)
+        : persistence.updateForCurrentUser((latest, currentUserId) => {
+            returned = currentUserId === userId;
+            return returned ? latest : removeUser(latest);
+          }));
+      if (returned && eraOf(userId) === era) {
+        // Keep tokens another process installed for the returning sign-in.
+        // Entries this source already held still belong to the retired era.
+        for (const [hostId, token] of table.get(userId) ?? []) {
+          if (previous?.get(hostId)?.token === token.token) continue;
+          storedIn.set(keyOf(userId, hostId), era);
+          hostIds.add(hostId);
+        }
+      }
       for (const hostId of hostIds)
         announce({ userId, hostId, replaced: null });
     },

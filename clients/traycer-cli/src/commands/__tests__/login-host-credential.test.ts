@@ -55,7 +55,6 @@ const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   home: { path: null as string | null },
   rejectNextCredentialsRead: false,
-  credentialsReadWasRejected: false,
 }));
 
 vi.mock("node:os", async (importOriginal) => {
@@ -116,7 +115,6 @@ vi.mock("../../store/credentials", async (importOriginal) => {
     readCredentials: async () => {
       if (mocks.rejectNextCredentialsRead) {
         mocks.rejectNextCredentialsRead = false;
-        mocks.credentialsReadWasRejected = true;
         throw new Error("credentials read failed");
       }
       return actual.readCredentials();
@@ -311,7 +309,6 @@ async function runTokenLogin(): Promise<CommandResult> {
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.rejectNextCredentialsRead = false;
-  mocks.credentialsReadWasRejected = false;
   mocks.home.path = await mkdtemp(join(tmpdir(), "traycer-cli-login-"));
   mocks.fetch.mockReset();
   mocks.fetch.mockImplementation(
@@ -437,7 +434,7 @@ describe("traycer login credentials a host already running", () => {
     );
   });
 
-  it("retires every old persisted token partition after a failed prior-identity read and keeps the new account", async () => {
+  it("retires every old persisted token partition when there is no prior sign-in", async () => {
     await writeHostPid(process.pid);
     const persistence = createHostTokenFilePersistence({
       environment: config.environment,
@@ -459,7 +456,6 @@ describe("traycer login credentials a host already running", () => {
       ],
     ]);
     await persistence.update(() => oldPartitions);
-    mocks.rejectNextCredentialsRead = true;
     identityMock.mockResolvedValue({
       kind: "valid",
       user: userWith("new-user", "new@traycer.ai", "New"),
@@ -470,7 +466,6 @@ describe("traycer login credentials a host already running", () => {
     const stored = JSON.parse(
       await readFile(hostTokensPath(config.environment), "utf8"),
     );
-    expect(mocks.credentialsReadWasRejected).toBe(true);
     expect(stored).toHaveProperty(
       "users.new-user.host-1.token",
       "login-host-token",
@@ -479,7 +474,7 @@ describe("traycer login credentials a host already running", () => {
     expect(stored).not.toHaveProperty("users.another-old-user");
   });
 
-  it("retires the previous account's disk state when the host setup sign-in switches accounts", async () => {
+  it("retires the previous account's disk state without a standalone credential read during host setup", async () => {
     await writeHostPid(process.pid);
     await runDeviceLogin();
     const digest = "a".repeat(64);
@@ -489,6 +484,7 @@ describe("traycer login credentials a host already running", () => {
       kind: "valid",
       user: userWith("new-user", "new@traycer.ai", "New"),
     });
+    mocks.rejectNextCredentialsRead = true;
 
     const login = await runDeviceAuthFlow(makeCtx());
 
@@ -522,7 +518,6 @@ describe("traycer login credentials a host already running", () => {
       token: "user-b-sign-in-token",
       refreshToken: "user-b-refresh-token",
     });
-    mocks.rejectNextCredentialsRead = true;
     const realSweep = cliHostTokens.forgetOtherCliHostTokens;
     const sweep = vi
       .spyOn(cliHostTokens, "forgetOtherCliHostTokens")
@@ -534,7 +529,6 @@ describe("traycer login credentials a host already running", () => {
 
     await runDeviceLogin();
 
-    expect(mocks.credentialsReadWasRejected).toBe(true);
     expect(sweep).toHaveBeenCalledTimes(1);
     const digest = "b".repeat(64);
     const chatPart = new Uint8Array([1, 2, 3, 4]);

@@ -906,6 +906,64 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
     );
   });
 
+  it("keeps a returning account's tokens when its sign-out notification arrives late", async () => {
+    let observeRetirement = false;
+    const retirementStarted = deferred<void>();
+    const persistence = createHostTokenFilePersistence({
+      environment: "host-token-file-returning-owner",
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+      beforeChange: async () => {
+        if (observeRetirement) retirementStarted.resolve(undefined);
+      },
+      readCurrentUserId: async () => USER_A,
+    });
+    const tokens = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => 0,
+    });
+    const oldToken = { token: "old-a", expiresAtMs: 9_000 };
+    const initialEra = tokens.era(USER_A);
+    await tokens.adopt(USER_A, "computer-a", oldToken, initialEra, () => true);
+    await tokens.adopt(
+      USER_A,
+      "computer-old",
+      oldToken,
+      initialEra,
+      () => true,
+    );
+    const signedIn = deferredSignedInWatch();
+    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
+    onTestFinished(unsubscribe);
+    signedIn.settleCurrent(USER_A);
+    await signedIn.settled;
+    await persistence.update((table) => table);
+
+    // Another process has already signed A back in and saved a fresh token.
+    const freshToken = { token: "fresh-a", expiresAtMs: 10_000 };
+    const newTable = new Map([
+      [
+        USER_A,
+        new Map([
+          ["computer-a", freshToken],
+          ["computer-old", oldToken],
+        ]),
+      ],
+    ]);
+    await persistence.update(() => newTable);
+    const priorEra = tokens.era(USER_A);
+    observeRetirement = true;
+    signedIn.emit(null);
+    expect(tokens.era(USER_A)).toBe(priorEra + 1);
+    await retirementStarted.promise;
+    expect(await persistence.update((table) => table)).toEqual(newTable);
+    expect(tokens.heldFor(USER_A)).toEqual(
+      new Map([["computer-a", freshToken]]),
+    );
+  }, 2_000);
+
   it("retries a failed known-owner retirement on the next desktop identity event", async () => {
     const environment = "host-token-file-known-retirement-retry";
     const failedRetirement = deferred<void>();
