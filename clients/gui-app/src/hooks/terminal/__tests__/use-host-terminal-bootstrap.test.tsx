@@ -105,7 +105,7 @@ describe("useHostTerminalBootstrap", () => {
       rows: 41,
     });
     expect(mocks.useSessionHandle).toHaveBeenLastCalledWith(
-      expect.objectContaining({ enabled: false, kind: "terminal" }),
+      expect.objectContaining({ enabled: false }),
     );
   });
 

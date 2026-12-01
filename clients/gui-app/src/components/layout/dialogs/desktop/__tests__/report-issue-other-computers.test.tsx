@@ -30,7 +30,7 @@ import {
   MockHostMessenger,
   type MockHandlerMap,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { remoteEntry as routingRemoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type {
   RemoteHostDirectoryEntry,
   RemoteHostFetchOutcome,
@@ -89,6 +89,18 @@ type OtherComputerTailHandler = NonNullable<
 >;
 
 const disposeComputerFixtures: Array<() => void> = [];
+
+function remoteEntry(
+  hostId: string,
+  sandbox: Parameters<typeof routingRemoteEntry>[1],
+) {
+  const entry = routingRemoteEntry(hostId, sandbox);
+  return {
+    ...entry,
+    version: "2.0.0",
+    remoteStatus: { ...entry.remoteStatus, appVersion: "2.0.0" },
+  };
+}
 
 type ComputerRunnerHost = MockRunnerHost & {
   support: DesktopSupportBridge;
@@ -793,8 +805,8 @@ describe("Report issue dialog — other computers' log tails", () => {
     });
     expect(harness.freezeOtherHostLogCalls).toHaveLength(1);
     expect(harness.freezeOtherHostLogCalls[0]?.logs).toEqual([
-      { hostId: stalledHostId, version: "1.0.0", lines: null },
-      { hostId: answeredHostId, version: "1.0.0", lines: [answeredLine] },
+      { hostId: stalledHostId, version: "2.0.0", lines: null },
+      { hostId: answeredHostId, version: "2.0.0", lines: [answeredLine] },
     ]);
     expect(asked.map((entry) => entry.hostId)).toEqual([
       stalledHostId,
@@ -1022,7 +1034,7 @@ describe("Report issue dialog — other computers' log tails", () => {
       expect(actionDisabled("Save diagnostic bundle")).toBe(false);
     });
     expect(harness.freezeOtherHostLogCalls[0]?.logs).toEqual([
-      { hostId: OTHER_COMPUTER_HOST_ID, version: "1.0.0", lines: null },
+      { hostId: OTHER_COMPUTER_HOST_ID, version: "2.0.0", lines: null },
     ]);
     fireEvent.click(
       screen.getByRole("button", { name: "Save diagnostic bundle" }),
@@ -1083,7 +1095,7 @@ describe("Report issue dialog — other computers' log tails", () => {
     expect(harness.freezeOtherHostLogCalls[0]?.logs).toEqual([
       {
         hostId: OTHER_COMPUTER_HOST_ID,
-        version: "1.0.0",
+        version: "2.0.0",
         lines: [tailLine],
       },
     ]);
@@ -1124,7 +1136,7 @@ describe("Report issue dialog — other computers' log tails", () => {
     expect(harness.freezeOtherHostLogCalls[0]?.logs).toEqual([
       {
         hostId: OTHER_COMPUTER_HOST_ID,
-        version: "1.0.0",
+        version: "2.0.0",
         lines: [tailLine],
       },
     ]);
@@ -1261,7 +1273,7 @@ describe("Report issue dialog — other computers' log tails", () => {
       expect(sendReportButton().hasAttribute("disabled")).toBe(false);
     });
     expect(harness.freezeOtherHostLogCalls[0]?.logs).toEqual([
-      { hostId: OTHER_COMPUTER_HOST_ID, version: "1.0.0", lines: null },
+      { hostId: OTHER_COMPUTER_HOST_ID, version: "2.0.0", lines: null },
     ]);
   });
 

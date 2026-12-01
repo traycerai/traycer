@@ -73,7 +73,7 @@ function localHost(
     label: "host-a",
     kind: "local",
     websocketUrl: "ws://127.0.0.1:1/stream",
-    version: "1.0.0",
+    version: "2.0.0",
     transportDialability,
   };
 }

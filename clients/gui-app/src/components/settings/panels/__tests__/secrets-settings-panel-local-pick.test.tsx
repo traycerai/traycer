@@ -180,7 +180,7 @@ describe("<SecretsSettingsPanel /> under a Local pick of another computer", () =
         [
           oldHostId,
           {
-            desiredVersion: "0.0.0",
+            desiredVersion: "2.0.0",
             updatePolicy: undefined,
             force: undefined,
           },

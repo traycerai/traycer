@@ -72,12 +72,6 @@ const OWNER_KEYED: readonly string[] = [
 ];
 
 const BASELINE: Readonly<Record<string, BaselineEntry>> = {
-  "traycer-cli/src/commands/monitor.ts::countedHostId": {
-    class: "HOST-ID-LIFETIME",
-    reason:
-      "Ruling G4: the monitor's consecutive auth refreshes counted per host id, the 1.5.4 bound on refreshes",
-    ref: "cli-v1.5.4:clients/traycer-cli/src/commands/monitor.ts:504-519",
-  },
   "shared/host-selection/selection-authority-engine.ts::preferredHostId": {
     class: "NOT-AN-ANSWER",
     reason: "The person's preferred host, a selection, not a host answer",
@@ -553,12 +547,13 @@ describe("host-id-keyed stores of host and mint answers", () => {
     expect(unlisted(BASELINE)).toEqual([]);
   });
 
-  it("fails when the monitor's per-host-id refresh counter is not listed, and passes when it is", () => {
-    const MONITOR = "traycer-cli/src/commands/monitor.ts::countedHostId";
-    expect(found.map((store) => store.key)).toContain(MONITOR);
-    const { [MONITOR]: _listed, ...without } = BASELINE;
+  it("fails when the stream client's per-host-id redial counter is not listed, and passes when it is", () => {
+    const COUNTER =
+      "shared/host-transport/ws-stream-client.ts::noProgressHostId";
+    expect(found.map((store) => store.key)).toContain(COUNTER);
+    const { [COUNTER]: _listed, ...without } = BASELINE;
     expect(unlisted(without)).toHaveLength(1);
-    expect(unlisted(without)[0]).toContain(MONITOR);
+    expect(unlisted(without)[0]).toContain(COUNTER);
     expect(unlisted(BASELINE)).toEqual([]);
   });
 
