@@ -720,7 +720,7 @@ export class BrowserViewManager {
           return;
         case "focused":
         case "blurred":
-          noteHeldGuestFocus(entry.webContents.id, report.kind === "focused");
+          noteHeldGuestFocus(entry.webContents, report.kind === "focused");
           return;
         case "pointer":
         case "wheel":

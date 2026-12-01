@@ -35,7 +35,6 @@ import { noteHeldGuestFocus } from "../../app/held-guest-focus";
 import { reloadFocusedPage } from "../reload-focused-page";
 
 interface FakeContents {
-  readonly id: number;
   readonly hostWebContents: FakeContents | null;
   readonly focusedFrame: object | null;
   readonly devToolsWebContents: FakeContents | null;
@@ -45,8 +44,6 @@ interface FakeContents {
   readonly reloadIgnoringCache: Mock<() => void>;
 }
 
-let nextContentsId = 0;
-
 function fakeContents(options: {
   focusedFrame?: object | null;
   destroyed?: boolean;
@@ -54,9 +51,7 @@ function fakeContents(options: {
   devToolsFocused?: boolean;
   guestOf?: FakeContents;
 }): FakeContents {
-  nextContentsId += 1;
   return {
-    id: nextContentsId,
     hostWebContents: options.guestOf ?? null,
     focusedFrame: options.focusedFrame ?? null,
     devToolsWebContents: options.inspector ?? null,
@@ -180,8 +175,8 @@ describe("reloadFocusedPage", () => {
     fromFrame.mockReturnValue(host);
     fromWebContents.mockReturnValue(null);
     getAllWebContents.mockReturnValue([host, otherHost, otherGuest, guest]);
-    noteHeldGuestFocus(guest.id, true);
-    noteHeldGuestFocus(otherGuest.id, true);
+    noteHeldGuestFocus(guest, true);
+    noteHeldGuestFocus(otherGuest, true);
     const owner = windowWith(host);
 
     reloadWithWindowRequest(owner, true, requestWindowReload);
@@ -189,8 +184,8 @@ describe("reloadFocusedPage", () => {
     expectNoReload(host, otherHost, otherGuest);
     expect(requestWindowReload).not.toHaveBeenCalled();
 
-    noteHeldGuestFocus(guest.id, false);
-    noteHeldGuestFocus(otherGuest.id, false);
+    noteHeldGuestFocus(guest, false);
+    noteHeldGuestFocus(otherGuest, false);
     reloadWithWindowRequest(owner, true, requestWindowReload);
     expect(guest.reloadIgnoringCache).toHaveBeenCalledTimes(1);
     expect(requestWindowReload).toHaveBeenCalledExactlyOnceWith(owner, true);

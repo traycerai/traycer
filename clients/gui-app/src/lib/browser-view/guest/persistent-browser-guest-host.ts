@@ -31,7 +31,6 @@ import {
 const PERSISTENT_BROWSER_GUEST_HOST_TEST_ID = "persistent-browser-guest-host";
 const BROWSER_GUEST_REGISTRATION_ATTRIBUTE = "data-browser-guest-registration";
 const BROWSER_GUEST_STATE_ATTRIBUTE = "data-browser-guest-state";
-const HISTORY_GESTURE_OWNER_ATTRIBUTE = "data-history-gesture-owner";
 
 export interface BrowserGuestActivateEvent {
   readonly defaultPrevented: boolean;
@@ -170,7 +169,7 @@ interface GuestRecord {
   drawHoldId: string | null;
   /** Chromium drops this guest's keys and scrolls; they are taken here instead. */
   inputHeld: boolean;
-  /** In the document only from a hold to the hand-back that ends it. */
+  /** Made at the first hold; keys are taken here only while one lasts. */
   keyCatcher: HTMLElement | null;
   /** The catcher's focus as main last heard it. */
   catcherFocused: boolean;
@@ -303,6 +302,10 @@ export function startPersistentBrowserGuestHost(
   });
   // Ahead of every app listener, this host being the first to start.
   window.addEventListener("keydown", handleCaughtKey, true);
+  window.addEventListener("wheel", claimHeldPageWheel, {
+    capture: true,
+    passive: true,
+  });
   window.addEventListener("auxclick", claimHeldPageClick, true);
   window.addEventListener("contextmenu", claimHeldPageClick, true);
   window.addEventListener("focus", reportCatchersFocus);
@@ -318,6 +321,7 @@ export function startPersistentBrowserGuestHost(
     drawReleaseSub.dispose();
     inputHeldSub.dispose();
     window.removeEventListener("keydown", handleCaughtKey, true);
+    window.removeEventListener("wheel", claimHeldPageWheel, true);
     window.removeEventListener("auxclick", claimHeldPageClick, true);
     window.removeEventListener("contextmenu", claimHeldPageClick, true);
     window.removeEventListener("focus", reportCatchersFocus);
@@ -432,13 +436,6 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     // The catcher keeps the focus the press gave it.
     if (isOverHeldPage(guest, event)) event.preventDefault();
   });
-  wrapper.addEventListener(
-    "wheel",
-    (event) => {
-      handleHeldWheel(guest, event);
-    },
-    { passive: true },
-  );
   applyGuestPresentation(
     guest,
     placements.get(request.registrationId)?.placement ?? null,
@@ -449,12 +446,10 @@ function handleInputHeld(change: BrowserViewGuestInputHeld): void {
   const guest = guests.get(change.registrationId);
   if (guest === undefined) return;
   guest.inputHeld = change.held;
-  // Over a guest whose input is held, the wrapper gets the pointer, and keeps
-  // a swipe from the app's history as the guest would.
+  // Over a guest whose input is held, the wrapper gets the pointer.
   guest.webview.style.pointerEvents = change.held ? "none" : "";
-  guest.wrapper.toggleAttribute(HISTORY_GESTURE_OWNER_ATTRIBUTE, change.held);
   if (!change.held) {
-    releaseKeyCatcher(guest);
+    handKeysBack(guest);
     return;
   }
   if (guest.keyCatcher === null) {
@@ -469,6 +464,10 @@ function catchKeys(guest: GuestRecord): void {
   guest.keyCatcher?.focus({ preventScroll: true });
 }
 
+/**
+ * Takes the keys of a held guest. Whatever saved it as the focused element
+ * and puts focus back after the hold reaches the guest instead.
+ */
 function createKeyCatcher(guest: GuestRecord): HTMLElement {
   const catcher = document.createElement("div");
   catcher.tabIndex = -1;
@@ -479,6 +478,10 @@ function createKeyCatcher(guest: GuestRecord): HTMLElement {
     "outline: none",
     "pointer-events: none",
   ].join(";");
+  catcher.focus = (options) => {
+    if (guest.inputHeld) HTMLElement.prototype.focus.call(catcher, options);
+    else guest.webview.focus(options);
+  };
   const report = (): void => {
     reportCatcherFocus(guest);
   };
@@ -506,19 +509,9 @@ function reportCatchersFocus(): void {
   for (const guest of guests.values()) reportCatcherFocus(guest);
 }
 
-function releaseKeyCatcher(guest: GuestRecord): void {
+function handKeysBack(guest: GuestRecord): void {
   const catcher = guest.keyCatcher;
-  if (catcher === null) return;
-  const remove = (): void => {
-    if (guest.inputHeld) return;
-    catcher.remove();
-    guest.keyCatcher = null;
-    reportCatcherFocus(guest);
-  };
-  if (document.activeElement !== catcher) {
-    remove();
-    return;
-  }
+  if (catcher === null || document.activeElement !== catcher) return;
   // Main records the move as the person's before it happens. It happens only
   // if focus is still here then: someone who went elsewhere keeps their choice.
   void running?.bridge
@@ -526,12 +519,11 @@ function releaseKeyCatcher(guest: GuestRecord): void {
       kind: "handBack",
       registrationId: guest.registrationId,
     })
+    .catch(() => undefined)
     .then(() => {
       if (guest.inputHeld || document.activeElement !== catcher) return;
       guest.webview.focus();
-    })
-    .catch(() => undefined)
-    .finally(remove);
+    });
 }
 
 function reportHeldInput(report: BrowserViewGuestHeldInputReport): void {
@@ -585,21 +577,25 @@ function handleHeldPointerDown(guest: GuestRecord, event: PointerEvent): void {
   catchKeys(guest);
 }
 
-function handleHeldWheel(guest: GuestRecord, event: WheelEvent): void {
-  if (!isOverHeldPage(guest, event)) return;
+/** A scroll at a held page: never the app's, its history swipe included. */
+function claimHeldPageWheel(event: WheelEvent): void {
+  const guest = heldPageUnder(event);
+  if (guest === undefined) return;
+  event.stopImmediatePropagation();
   reportHeldInput({ kind: "wheel", registrationId: guest.registrationId });
 }
 
 /** Mouse back and forward, or a menu, at a held page is not the app's. */
 function claimHeldPageClick(event: MouseEvent): void {
-  for (const guest of guests.values()) {
-    if (event.target !== guest.wrapper || !isOverHeldPage(guest, event)) {
-      continue;
-    }
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    return;
-  }
+  if (heldPageUnder(event) === undefined) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+
+function heldPageUnder(event: MouseEvent): GuestRecord | undefined {
+  return [...guests.values()].find(
+    (guest) => event.target === guest.wrapper && isOverHeldPage(guest, event),
+  );
 }
 
 /** A fixed viewport can leave part of the wrapper outside the page. */

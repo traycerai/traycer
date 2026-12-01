@@ -22,7 +22,6 @@ import {
   setBrowserGuestTilePlacement,
   startPersistentBrowserGuestHost,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
-import { readDesktopHorizontalWheelOwnership } from "@/components/layout/shell/desktop-history-gesture-ownership";
 import { registerReservedBrowserChords } from "@/lib/browser-view/reserved-chords-registration";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
 import { isMac } from "@/lib/keybindings/platform";
@@ -512,41 +511,30 @@ describe("a guest whose input is held", () => {
     ]);
   });
 
-  it("keeps the pointer over its page from the app's history and menus", () => {
+  it("keeps the pointer over its page, and only there, from the app's history and menus", () => {
     const { bridge, webview } = mountedGuest();
-    const { parentElement: wrapper } = webview;
     const heard: string[] = [];
     const hear = (event: Event): void => {
       heard.push(event.type);
     };
-    const clicks = ["auxclick", "contextmenu"] as const;
-    for (const click of clicks) window.addEventListener(click, hear, true);
+    const types = ["wheel", "auxclick", "contextmenu"] as const;
+    for (const type of types) window.addEventListener(type, hear, true);
     const point = (at: MouseEventInit): void => {
-      for (const click of clicks) {
-        pointAt(webview, new MouseEvent(click, { button: 3, ...at }));
-      }
+      pointAt(webview, new WheelEvent("wheel", at));
+      pointAt(webview, new MouseEvent("auxclick", { button: 3, ...at }));
+      pointAt(webview, new MouseEvent("contextmenu", at));
     };
     try {
       hold(bridge, true);
       point(INSIDE);
       expect(heard).toEqual([]);
-      expect(readDesktopHorizontalWheelOwnership(wrapper)).toEqual({
-        back: true,
-        forward: true,
-      });
 
       point(OUTSIDE);
-      expect(heard).toEqual(clicks);
-
       hold(bridge, false);
       point(INSIDE);
-      expect(heard).toEqual([...clicks, ...clicks]);
-      expect(readDesktopHorizontalWheelOwnership(wrapper)).toEqual({
-        back: false,
-        forward: false,
-      });
+      expect(heard).toEqual([...types, ...types]);
     } finally {
-      for (const click of clicks) window.removeEventListener(click, hear, true);
+      for (const type of types) window.removeEventListener(type, hear, true);
     }
   });
 
@@ -634,8 +622,7 @@ describe("a guest whose input is held", () => {
     ]);
     expect(document.activeElement).toBe(catcher);
 
-    await vi.waitFor(() => expect(catcher?.isConnected).toBe(false));
-    expect(document.activeElement).toBe(webview);
+    await vi.waitFor(() => expect(document.activeElement).toBe(webview));
   });
 
   it("does not take focus from someone who went elsewhere before the hand-back", async () => {
@@ -644,33 +631,51 @@ describe("a guest whose input is held", () => {
     vi.spyOn(bridge, "reportGuestHeldInput").mockReturnValue(reported.promise);
     webview.focus();
     hold(bridge, true);
-    const catcher = document.activeElement;
     hold(bridge, false);
     const notes = focusNotesField();
     try {
       reported.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
 
-      await vi.waitFor(() => expect(catcher?.isConnected).toBe(false));
       expect(document.activeElement).toBe(notes);
     } finally {
       notes.remove();
     }
   });
 
-  it("leaves nothing to take keys when main does not answer the hand-back", async () => {
+  it("hands focus back when main does not answer", async () => {
     const { bridge, webview } = mountedGuest();
+    webview.focus();
+    hold(bridge, true);
     vi.spyOn(bridge, "reportGuestHeldInput").mockRejectedValue(
       new Error("gone"),
     );
-    webview.focus();
-    hold(bridge, true);
-    const catcher = document.activeElement;
     hold(bridge, false);
 
-    await vi.waitFor(() => expect(catcher?.isConnected).toBe(false));
+    await vi.waitFor(() => expect(document.activeElement).toBe(webview));
   });
 
-  it("is not given focus back by the agent focus guard once released", () => {
+  it("gets the focus a menu puts back after the hold, as a held one keeps it", () => {
+    const { bridge, webview } = mountedGuest();
+    webview.focus();
+    hold(bridge, true);
+    const saved = document.activeElement;
+    if (!(saved instanceof HTMLElement)) throw new Error("nothing focused");
+    const menu = focusNotesField();
+    try {
+      saved.focus({ preventScroll: true });
+      expect(document.activeElement).toBe(saved);
+
+      menu.focus();
+      hold(bridge, false);
+      saved.focus({ preventScroll: true });
+      expect(document.activeElement).toBe(webview);
+    } finally {
+      menu.remove();
+    }
+  });
+
+  it("gets the focus the agent focus guard puts back after the hold", () => {
     const { bridge, webview } = mountedGuest();
     bridge.emitGuestMountRequested(mountRequest(REGISTRATION_B, PARTITION_B));
     const agentTile = focusableGuestWebview(REGISTRATION_B);
@@ -683,7 +688,6 @@ describe("a guest whose input is held", () => {
     try {
       webview.focus();
       hold(bridge, true);
-      const catcher = document.activeElement;
       bridge.emitAgentFocusSignal({
         kind: "begin",
         bracketId: "b1",
@@ -694,7 +698,7 @@ describe("a guest whose input is held", () => {
       hold(bridge, false);
       bridge.emitAgentFocusSignal({ kind: "end", bracketId: "b1" });
 
-      expect(document.activeElement).not.toBe(catcher);
+      expect(document.activeElement).toBe(webview);
     } finally {
       stopGuard();
     }

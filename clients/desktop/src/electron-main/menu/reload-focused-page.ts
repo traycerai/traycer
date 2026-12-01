@@ -66,6 +66,6 @@ function heldGuestIn(host: WebContents): WebContents | undefined {
     .getAllWebContents()
     .find(
       (contents) =>
-        contents.hostWebContents === host && isHeldGuestFocused(contents.id),
+        contents.hostWebContents === host && isHeldGuestFocused(contents),
     );
 }

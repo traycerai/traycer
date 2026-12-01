@@ -1620,7 +1620,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         kind,
         registrationId,
       });
-      expect(isHeldGuestFocused(view.id)).toBe(kind === "focused");
+      expect(isHeldGuestFocused(view)).toBe(kind === "focused");
     }
     expect(takeovers).toEqual([]);
     const reports: BrowserViewGuestHeldInputReport[] = [
