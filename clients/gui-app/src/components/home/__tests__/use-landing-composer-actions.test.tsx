@@ -74,6 +74,8 @@ import {
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createOutcomeIsDecidable } from "@/lib/epics/epic-existence-poll";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { landingSendDeadlineSignal } from "@/lib/epics/held-landing-sends";
 
 interface CapturedNavigation {
   readonly search?: (
@@ -2720,9 +2722,18 @@ describe("useLandingComposerActions", () => {
         ),
       ).toBe(true);
     });
-    const sent = landingMocks.request.mock.calls.find(
-      (call) => call[0] === "epic.create",
-    )?.[1];
+    // The create goes out cancellable at its send's deadline.
+    const [held] = Object.values(
+      useInitialChatHandoffStore.getState().handoffs,
+    );
+    const dispatched = landingMocks.dispatchOptions.find(
+      ({ method }) => method === "epic.create",
+    )?.options;
+    expect(landingSendDeadlineSignal(held.epicId)).toBeDefined();
+    expect(dispatched).toHaveProperty(
+      "signal",
+      landingSendDeadlineSignal(held.epicId),
+    );
     // The host was never reached in the whole retry episode (int21 U4b, a
     // hold of 48 s that the composer's create gave up on at 90 s).
     createGate.reject(
@@ -2745,7 +2756,7 @@ describe("useLandingComposerActions", () => {
     )[0];
     expect(handoff).toMatchObject({
       status: "pending",
-      landing: { draftId, landedAt: null, request: sent },
+      landing: { draftId, landedAt: null },
     });
     expect(
       selectHeldLandingSendForDraft(
@@ -2757,6 +2768,97 @@ describe("useLandingComposerActions", () => {
       useLandingDraftStore.getState().drafts.map(({ id }) => id),
     ).toContain(draftId);
     expect(toast.error).not.toHaveBeenCalled();
+    queryClient.clear();
+  });
+
+  it("sends nothing when another window's Send of the draft is held but not yet heard of here", async () => {
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("draft-sibling", null);
+    const draftRef = { kind: "draft" as const, id: draftId };
+    useTabsStore.setState({
+      items: [{ kind: "tab", id: tabItemId(draftRef), ref: draftRef }],
+      activeItemId: tabItemId(draftRef),
+      systemTabs: { history: null, settings: null },
+      stripOrder: [draftRef],
+    });
+    // The other window: its own module graph over the same storage, its
+    // Send held, and no word of it reaching this window.
+    vi.resetModules();
+    const sibling = await import("@/stores/epics/initial-chat-handoff-store");
+    const content = useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === draftId)?.content;
+    if (content === undefined) throw new Error("no draft");
+    expect(
+      sibling.registerInitialChatHandoff({
+        hostId: TEST_HOST_ID,
+        userId: "user-landing",
+        epicId: "epic-sibling",
+        chatId: "chat-sibling",
+        content,
+        settings: PICKED_SETTINGS,
+        worktreeIntent: null,
+        placement: null,
+        messageId: "message-sibling",
+        clientActionId: "action-sibling",
+        createdAt: Date.now(),
+        landing: {
+          draftId,
+          draftFingerprint: sibling.landingDraftFingerprint(content),
+          landedAt: null,
+        },
+      }),
+    ).toBe(true);
+    expect(
+      selectHeldLandingSendForDraft(
+        useInitialChatHandoffStore.getState(),
+        draftId,
+      ),
+    ).toBeNull();
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    act(() => {
+      result.current.submit({
+        draftId,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        teamSandboxHarnessBlocked: false,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() => {
+      expect(
+        selectHeldLandingSendForDraft(
+          useInitialChatHandoffStore.getState(),
+          draftId,
+        )?.epicId,
+      ).toBe("epic-sibling");
+    });
+    await waitFor(() => {
+      expect(
+        draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState()
+          .isSubmitting,
+      ).toBe(false);
+    });
+    expect(
+      landingMocks.request.mock.calls.filter(
+        (call) => call[0] === "epic.create",
+      ),
+    ).toEqual([]);
+    expect(
+      Object.values(useInitialChatHandoffStore.getState().handoffs).map(
+        ({ epicId }) => epicId,
+      ),
+    ).toEqual(["epic-sibling"]);
     queryClient.clear();
   });
 

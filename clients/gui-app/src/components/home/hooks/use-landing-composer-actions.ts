@@ -27,7 +27,10 @@ import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import type { TuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import { CURRENT_EPIC_VERSION } from "@traycer-clients/shared/epic/epic-version";
 
@@ -85,14 +88,13 @@ import {
 import {
   landingDraftFingerprint,
   registerInitialChatHandoff,
-  saveLandingRequest,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
   type LandingCreateHold,
-  type LandingCreateRequest,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
-  holdLandingSendLock,
+  admitLandingDraftSend,
+  holdLandingSend,
   markLandingSendPlacedHere,
 } from "@/lib/epics/held-landing-sends";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
@@ -546,14 +548,6 @@ export function useLandingComposerActions(
        * this epic's binding refetches until the window is reloaded.
        */
       readonly captureSeedRecovery: (recover: () => void) => void;
-      /**
-       * Keeps the exact params with the held send before they go out, so
-       * the same request can be sent again; answers whether they were saved.
-       * `null` for a create no handoff holds.
-       */
-      readonly saveHeldRequest:
-        | ((request: LandingCreateRequest) => boolean)
-        | null;
     }): Promise<LandingEpicCreateResult> => {
       const resolvedOwner =
         input.ownerState === "settled"
@@ -563,32 +557,6 @@ export function useLandingComposerActions(
         resolvedOwner instanceof Promise ? await resolvedOwner : resolvedOwner,
       );
       const profile = useAuthStore.getState().profile;
-      const request: LandingCreateRequest = {
-        epic: buildEpicLight({
-          id: input.epicId,
-          title: input.title,
-          initialUserPrompt: input.initialUserPrompt,
-          createdBy: profile?.email ?? profile?.userName ?? "unknown",
-          now: input.now,
-        }),
-        repoIdentifiers: buildRepoIdentifiers(
-          input.workspaceFolders,
-          input.workspaceFolderInfoByPath,
-        ),
-        workspaces: buildWorkspaceAssociations(
-          input.workspaceFolders,
-          input.workspaceFolderInfoByPath,
-        ),
-        chat: input.chat,
-        // A team owner is floored at `epic.create@1.3` by the create
-        // mutation, so it never reaches a host that would strip it.
-        owner,
-      };
-      // Before anything is seeded: a create this device could not keep is
-      // not sent, and leaves nothing behind.
-      if (input.saveHeldRequest !== null && !input.saveHeldRequest(request)) {
-        throw new HeldRequestNotSavedError();
-      }
       const hostId = input.hostId;
       const optimisticRows = buildOptimisticWorkspaceBindingRows(
         input.workspaceFolders,
@@ -677,7 +645,27 @@ export function useLandingComposerActions(
         // is a worse outcome than the teardown this is undoing.
         armEpicCreateSeedHoldTimer(input.epicId, seedChatId);
       });
-      return createEpicMutateAsync(request)
+      return createEpicMutateAsync({
+        epic: buildEpicLight({
+          id: input.epicId,
+          title: input.title,
+          initialUserPrompt: input.initialUserPrompt,
+          createdBy: profile?.email ?? profile?.userName ?? "unknown",
+          now: input.now,
+        }),
+        repoIdentifiers: buildRepoIdentifiers(
+          input.workspaceFolders,
+          input.workspaceFolderInfoByPath,
+        ),
+        workspaces: buildWorkspaceAssociations(
+          input.workspaceFolders,
+          input.workspaceFolderInfoByPath,
+        ),
+        chat: input.chat,
+        // A team owner is floored at `epic.create@1.3` by the create
+        // mutation, so it never reaches a host that would strip it.
+        owner,
+      })
         .then((response) => {
           // A REFUSAL resolves, so it arrives HERE and not in the `.catch`
           // below - and the two arms want opposite things. Rolling back is
@@ -834,13 +822,14 @@ export function useLandingComposerActions(
         attachmentsByHash: input.attachmentsByHash,
       });
 
-      // The send is HELD from here until an answer says whether the epic
-      // exists: the draft shows as sending in every window, and any window of
-      // this account sends the same create again if this one cannot finish
-      // (`held-landing-sends.ts`). Only a message with a sender can be held.
-      // This window holds the send's lock while its own create is out.
+      // The send is HELD from here until it is known whether the epic
+      // exists: its draft cannot be sent again in any window, and a create
+      // that ends with no answer is settled at the send's deadline, in
+      // whichever window then holds its lock (`held-landing-sends.ts`). Only
+      // a message with a sender is held. This window holds the send while
+      // its own create is in flight, and the deadline cancels that create.
       const held = initialMessage !== null;
-      const releaseSendLock = holdLandingSendLock(epicId);
+      const releaseSendLock = holdLandingSend(epicId, now);
       const scope = { hostId: activeHostId, userId, epicId };
       // A message this device did not save is not sent; the draft stays, and
       // nothing is remembered for an epic that is never created.
@@ -1011,9 +1000,6 @@ export function useLandingComposerActions(
         captureSeedRecovery: (recover) => {
           seedRecovery.run = recover;
         },
-        saveHeldRequest: held
-          ? (request) => saveLandingRequest(scope, clientActionId, request)
-          : null,
         owner: args.owner,
         ownerState: "resolve",
         chat: {
@@ -1092,27 +1078,15 @@ export function useLandingComposerActions(
           finish();
         })
         .catch((error: unknown) => {
-          if (error instanceof HeldRequestNotSavedError) {
-            reportableErrorToast(
-              "Couldn't create epic.",
-              { description: "Your message couldn't be saved. Try again." },
-              {
-                title: "Could not create Epic",
-                message: "The create request could not be saved.",
-                code: null,
-                source: "Epic creation",
-              },
-            );
-            settleUnlandedLandingEpic(scope, chatId);
-            finish();
-            return;
-          }
-          const noAnswer = createLeftNoAnswer(error);
-          // A held send with no answer is not failed: it waits for its
-          // host, and any window of its account sends it again
-          // (`held-landing-sends.ts`).
+          // A held send the host did not answer is not failed here: unless
+          // the look below finds its epic, it is settled at its deadline by
+          // one look at the host (`held-landing-sends.ts`). Nothing sends it
+          // again. An answered rejection fails it; the handoff is the sending
+          // account's record, kept in main across an identity teardown, so a
+          // retired attempt settles it too.
+          const leftHeld = held && createLeftNoAnswer(error);
           if (draftRuntimeRegistry.settlement(attempt).kind === "retired") {
-            if (held && noAnswer) discardRetiredLandingEpic({ epicId, chatId });
+            if (leftHeld) discardRetiredLandingEpic({ epicId, chatId });
             else settleUnlandedLandingEpic(scope, chatId);
             finish();
             return;
@@ -1125,16 +1099,18 @@ export function useLandingComposerActions(
           // moves to `failed`, the create marker is dropped, and the user is
           // told a task they now own was not created. Every other rejection is
           // its own answer and settles immediately, as before.
+          // A create the deadline cancelled is the deadline's to settle.
           const decidable =
-            error instanceof HostRpcError && createOutcomeIsDecidable(error);
+            error instanceof HostRpcError &&
+            !(error instanceof HostRequestAbortedError) &&
+            createOutcomeIsDecidable(error);
           if (!decidable) {
-            if (!(held && noAnswer)) settleUnlandedLandingEpic(scope, chatId);
+            if (!leftHeld) settleUnlandedLandingEpic(scope, chatId);
             finish();
             return;
           }
-          // Not found, or not known: a held send stays held for the next look.
           const notFound = (): void => {
-            if (!held) settleUnlandedLandingEpic(scope, chatId);
+            if (!leftHeld) settleUnlandedLandingEpic(scope, chatId);
             finish();
           };
           // Deduped with the mutation's own poll for this pair, so the notice
@@ -1188,6 +1164,26 @@ export function useLandingComposerActions(
     [createLandingEpic, navigate, submitClient],
   );
 
+  // One Send of a draft across windows: a sibling that has not heard of
+  // another window's held Send of it yet finds it here, and sends nothing.
+  // The draft then shows that Send as its own, as sending.
+  const admitAndFinalize = useCallback(
+    (input: FinalizeLandingSubmissionInput): void => {
+      const { attempt } = input;
+      void admitLandingDraftSend(attempt.draftId, () => {
+        finalizePreparedSubmission(input);
+      }).then(
+        (admitted) => {
+          if (!admitted) draftRuntimeRegistry.complete(attempt);
+        },
+        () => {
+          draftRuntimeRegistry.complete(attempt);
+        },
+      );
+    },
+    [finalizePreparedSubmission],
+  );
+
   const finalizeSubmission = useCallback(
     (input: FinalizeLandingSubmissionInput): void => {
       const { attempt, hostId } = input;
@@ -1195,7 +1191,7 @@ export function useLandingComposerActions(
         .getState()
         .drafts.find(({ id }) => id === attempt.draftId)?.sandboxSetupFixFile;
       if (source === undefined) {
-        finalizePreparedSubmission(input);
+        admitAndFinalize(input);
         return;
       }
       const stillCurrent = () =>
@@ -1217,7 +1213,7 @@ export function useLandingComposerActions(
       // attempt, so a newer one is untouched.
       void ready
         .then(() => {
-          if (stillCurrent()) finalizePreparedSubmission(input);
+          if (stillCurrent()) admitAndFinalize(input);
           else draftRuntimeRegistry.complete(attempt);
         })
         .catch(() => {
@@ -1238,7 +1234,7 @@ export function useLandingComposerActions(
           draftRuntimeRegistry.complete(attempt);
         });
     },
-    [finalizePreparedSubmission, prepareFixFile, submitClient],
+    [admitAndFinalize, prepareFixFile, submitClient],
   );
 
   /**
@@ -1679,7 +1675,6 @@ export function useLandingComposerActions(
         // a rejection here is final and the teardown that already ran is what
         // should stand. Nothing to recover to.
         captureSeedRecovery: () => undefined,
-        saveHeldRequest: null,
         chat: null,
         owner,
         ownerState: "resolve",
@@ -1945,7 +1940,6 @@ export function useLandingComposerActions(
         // Discarded, as the terminal-agent create's is: this create seeded
         // no folders, so there is nothing to recover.
         captureSeedRecovery: () => undefined,
-        saveHeldRequest: null,
         chat: null,
         owner: args.owner,
         ownerState: "settled",
@@ -2266,7 +2260,7 @@ function landingInitialMessage(input: {
 
 /**
  * The hold a held Send registers with its handoff: the draft it came from,
- * as it was sent. The request is added once built.
+ * as it was sent.
  */
 function landingSendHold(
   held: boolean,
@@ -2282,7 +2276,6 @@ function landingSendHold(
       draftFingerprint: landingDraftFingerprint(
         stored === undefined ? attempt.content : stored.content,
       ),
-      request: null,
       landedAt: null,
     },
   };
@@ -2321,14 +2314,6 @@ function settleUnlandedLandingEpic(
   useInitialChatHandoffStore
     .getState()
     .markFailed(scope, "Couldn't create the epic.");
-}
-
-/** The create's params could not be kept with its held send: not sent. */
-class HeldRequestNotSavedError extends Error {
-  constructor() {
-    super("The create request could not be saved.");
-    this.name = "HeldRequestNotSavedError";
-  }
 }
 
 interface LandingWorkspaceContext {

@@ -17,7 +17,6 @@ import {
   undeliveredSendImageHashes,
   undeliveredSendRecordPrefix,
   undeliveredSendStoreOf,
-  undeliveredSendSurvivesClear,
   UNDELIVERED_SEND_STORE_NAMES,
   UNDELIVERED_SEND_TOMBSTONE,
   type UndeliveredSendStoreName,
@@ -941,23 +940,19 @@ export class UndeliveredSendsStore {
   }
 
   /**
-   * The ledger accepted a clear: empty the store but for its held sends, in
-   * the same synchronous step, before any later call can be judged. A file
-   * that keeps its older generation reads as cleared, so a failed write here
-   * still holds, and takes the held sends with it.
+   * The ledger accepted a clear: empty the store in the same synchronous
+   * step, before any later call can be judged. A file that keeps its older
+   * generation reads as cleared, so a failed write here still holds.
    */
   private acceptClear(): void {
     const fence = this.options.ledger.clearFence();
     if (fence === null) return;
-    // A held send stays, written again under the clear's generation.
-    const kept = new Map<string, string>();
-    if (this.state.kind === "ready" || this.state.kind === "journaling") {
-      for (const [key, value] of this.state.entries) {
-        if (undeliveredSendSurvivesClear(key, value)) kept.set(key, value);
-      }
-    }
     // A clear also sweeps Local Storage: nothing there may be imported after it.
-    const next = { kind: "ready", entries: kept, imported: true } as const;
+    const next = {
+      kind: "ready",
+      entries: new Map<string, string>(),
+      imported: true,
+    } as const;
     cancelTimer(this.retry);
     this.retry = null;
     this.retryAttempt = 0;

@@ -169,7 +169,6 @@ import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { ComposerUploadProgressNotice } from "@/components/home/composer/composer-upload-progress-notice";
-import { HeldSendNotice } from "@/components/home/composer/held-send-notice";
 import {
   selectHeldLandingSendForDraft,
   useInitialChatHandoffStore,
@@ -607,7 +606,6 @@ export function LandingComposer(props: LandingComposerProps) {
   const heldSend = useInitialChatHandoffStore((state) =>
     selectHeldLandingSendForDraft(state, draftId),
   );
-  const heldSendViewer = useAuthStore((state) => state.profile?.userId ?? null);
   const isSubmitting = landingDraftSubmitting(
     runtimeState.isSubmitting,
     actions.isPending,
@@ -1394,7 +1392,6 @@ export function LandingComposer(props: LandingComposerProps) {
             />
             <LandingTeamChatLine owner={owner} />
             <ComposerUploadProgressNotice progress={actions.attachmentUpload} />
-            <HeldSendNotice held={heldSend} signedInUserId={heldSendViewer} />
             {profileEligibility.disabled ? (
               <ProfileDisabledBanner
                 profileLabel={profileEligibility.profileLabel}

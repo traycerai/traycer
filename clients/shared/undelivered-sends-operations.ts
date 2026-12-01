@@ -309,29 +309,6 @@ export function stageRetryHolds(
   );
 }
 
-/**
- * A send a Clear keeps: a pressed Send is the person's message, not a draft
- * (owner ruling, audit item 14). That is a landing create still held, with
- * no answer yet on whether its epic exists. Kept, it is sent again after a
- * relaunch; emptied, the Clear would cancel it. A send that landed or failed
- * has nothing left to deliver, and goes.
- */
-export function undeliveredSendSurvivesClear(
-  key: string,
-  value: string,
-): boolean {
-  const handoffs = UNDELIVERED_SEND_STORE_NAMES[0];
-  if (!key.startsWith(undeliveredSendRecordPrefix(handoffs))) return false;
-  const handoff = parseRecord(value);
-  const landing = asRecord(handoff?.landing);
-  return (
-    handoff !== null &&
-    handoff.status !== "failed" &&
-    landing !== null &&
-    landing.landedAt === null
-  );
-}
-
 const HASH_PATTERN = /[0-9a-f]{64}/g;
 
 /** Every 64-hex string in the entries: the image hashes a send's content names. */

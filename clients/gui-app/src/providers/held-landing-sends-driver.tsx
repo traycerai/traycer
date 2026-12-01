@@ -4,9 +4,9 @@ import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 
 /**
- * Sends this window's share of the held landing creates, from load until the
- * window goes: on load, on its account's sign-in, and whenever another window
- * lets one go.
+ * Settles this window's share of the held landing sends at their deadlines,
+ * from load until the window goes: a deadline passed while no window was
+ * open is met on load, or on its account's sign-in.
  */
 export function HeldLandingSendsDriver(): ReactNode {
   useEffect(

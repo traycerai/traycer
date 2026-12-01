@@ -26,6 +26,7 @@
  */
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import {
+  HostRequestAbortedError,
   HostRpcError,
   isTransientHostRpcFailure,
 } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -115,15 +116,17 @@ export function createOutcomeIsDecidable(error: HostRpcError): boolean {
 }
 
 /**
- * Whether a rejected create may still be delivered: it went out with no
- * answer, or never reached a host that was not there. Every other rejection
- * is the host's answer. A landing Send left so is held and sent again
- * (`held-landing-sends.ts`).
+ * Whether a rejected create ended without the host's answer: it went out
+ * and the answer was lost, it never reached a host that was not there, or it
+ * was cancelled. Every other rejection is the host's answer. A landing Send
+ * left so is settled at its deadline (`held-landing-sends.ts`).
  */
 export function createLeftNoAnswer(error: unknown): boolean {
   return (
     error instanceof HostRpcError &&
-    (isTransientHostRpcFailure(error) || createOutcomeIsDecidable(error))
+    (error instanceof HostRequestAbortedError ||
+      isTransientHostRpcFailure(error) ||
+      createOutcomeIsDecidable(error))
   );
 }
 
