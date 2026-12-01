@@ -44,8 +44,6 @@ on:
     types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
-  # A manual trigger for a sparing branch run, when a check is actually
-  # needed before the merge (AGENTS.md, "When CI runs").
   workflow_dispatch:
 
 permissions:

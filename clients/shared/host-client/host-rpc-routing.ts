@@ -753,6 +753,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "providers.setEnabled": "target-host",
   "providers.setEnvOverride": "target-host",
   "providers.setModelProviderHidden": "target-host",
+  "providers.claudeAgentLaunch.get": "target-host",
+  "providers.claudeAgentLaunch.set": "target-host",
   "providers.setNativeMemory": "target-host",
   "providers.setNativeSubagents": "target-host",
   "providers.setPackPolicy": "target-host",

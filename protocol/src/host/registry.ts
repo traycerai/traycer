@@ -1754,6 +1754,9 @@ import {
   providersSetPackPolicyRequestSchema,
   providersSetPackPolicyRequestSchemaV11,
   providersSetPackPolicyResponseSchema,
+  providersClaudeAgentLaunchGetRequestSchema,
+  providersClaudeAgentLaunchResponseSchema,
+  providersClaudeAgentLaunchSetRequestSchema,
   providersSetNativeMemoryRequestSchema,
   providersSetNativeMemoryResponseSchema,
   providersSetModelProviderHiddenRequestSchema,
@@ -5696,6 +5699,20 @@ export const providersSetNativeMemoryV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: providersSetNativeMemoryRequestSchema,
   responseSchema: providersSetNativeMemoryResponseSchema,
+});
+
+const providersClaudeAgentLaunchGetV10 = defineRpcContract({
+  method: "providers.claudeAgentLaunch.get",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: providersClaudeAgentLaunchGetRequestSchema,
+  responseSchema: providersClaudeAgentLaunchResponseSchema,
+});
+
+const providersClaudeAgentLaunchSetV10 = defineRpcContract({
+  method: "providers.claudeAgentLaunch.set",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: providersClaudeAgentLaunchSetRequestSchema,
+  responseSchema: providersClaudeAgentLaunchResponseSchema,
 });
 
 /**
@@ -14195,6 +14212,32 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
       versions: {
         0: {
           contract: providersSetNativeSubagentsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "providers.claudeAgentLaunch.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersClaudeAgentLaunchGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "providers.claudeAgentLaunch.set": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: providersClaudeAgentLaunchSetV10,
           upgradeFromPreviousVersion: null,
         },
       },
