@@ -1963,18 +1963,8 @@ describe("account records", () => {
   it("keeps every account's records and the ledger when import.json reads again after a launch it could not, with sign-out receipts in the WAL", async () => {
     const dir = requireDirectory();
     const receipts: CredentialAccountRetirement[] = [];
-    const startWithReceipts = (fs: TrackedFs): Harness => {
-      const clock = new FakeClock(START_MS);
-      const service = new DesktopStateService({
-        directory: dir,
-        routes,
-        fs,
-        clock,
-        logger: new RecordingLogger(),
-        readAccountRetirements: async () => [...receipts],
-      });
-      return { clock, fs, service };
-    };
+    const startWithReceipts = (fs: TrackedFs): Harness =>
+      startReadingReceipts(dir, fs, receipts);
     const pins = (
       selections: Record<string, string>,
     ): DesktopStateRecordValue => ({
@@ -2012,16 +2002,8 @@ describe("account records", () => {
     });
 
     // Launch 2: import.json cannot be read; each of A's two windows picks.
-    const fs = createTrackedFs(new FsControl());
-    const readFile = fs.readFile;
-    let ledgerUnavailable = true;
-    fs.readFile = async (path) => {
-      if (ledgerUnavailable && basename(path) === "import.json") {
-        throw transientIoError();
-      }
-      return readFile(path);
-    };
-    const second = startWithReceipts(fs);
+    const ledger = unreadableLedger();
+    const second = startWithReceipts(ledger.fs);
     const fences: string[] = [];
     second.service.onAccountFence((fence) => fences.push(fence.kind));
     await second.service.load();
@@ -2038,7 +2020,7 @@ describe("account records", () => {
       expect(answer.outcome).toBe("held");
     }
 
-    ledgerUnavailable = false;
+    ledger.recover();
     await second.service.flush();
     // Windows are told of no sign-out: none happened.
     expect(fences).not.toContain("retirement");
@@ -2095,16 +2077,8 @@ describe("account records", () => {
     await first.service.flush();
     const ledgerBefore = await ledgerFields(dir);
 
-    const fs = createTrackedFs(new FsControl());
-    const readFile = fs.readFile;
-    let ledgerUnavailable = true;
-    fs.readFile = async (path) => {
-      if (ledgerUnavailable && basename(path) === "import.json") {
-        throw transientIoError();
-      }
-      return readFile(path);
-    };
-    const second = startWithFs(dir, fs, routes);
+    const ledger = unreadableLedger();
+    const second = startWithFs(dir, ledger.fs, routes);
     await second.service.load();
     await second.service.retireAccount({
       requestId: receipt.id,
@@ -2112,7 +2086,7 @@ describe("account records", () => {
       retirementId: receipt.id,
       accepted: () => undefined,
     });
-    ledgerUnavailable = false;
+    ledger.recover();
     await second.service.flush();
 
     expect(await ledgerFields(dir)).toEqual(ledgerBefore);
@@ -2120,7 +2094,100 @@ describe("account records", () => {
     const loaded = await load(fresh.service, "reopen-a", ACCOUNT_A, scan({}));
     expect(valueOf(loaded, RUN_KEY)).toEqual(record("saved-after-sign-in"));
   });
+
+  it("removes an account signed out while import.json could not be read, with the pick its window made meanwhile", async () => {
+    const dir = requireDirectory();
+    const receipts: CredentialAccountRetirement[] = [];
+    const first = startReadingReceipts(
+      dir,
+      createTrackedFs(new FsControl()),
+      receipts,
+    );
+    await first.service.load();
+    await first.service.setItem({
+      requestId: "saved-run",
+      id: { key: RUN_KEY, accountId: ACCOUNT_A },
+      value: record("saved-before-sign-out"),
+    });
+    await first.service.flush();
+
+    // Signed out by the CLI while import.json cannot be read.
+    receipts.push({
+      accountHash: accountHash(ACCOUNT_A),
+      id: "cli-sign-out",
+      epoch: 1,
+    });
+    const ledger = unreadableLedger();
+    const second = startReadingReceipts(dir, ledger.fs, receipts);
+    await second.service.load();
+    await load(second.service, "window-a", ACCOUNT_A, scan({}));
+    const held = await second.service.setPins({
+      requestId: "pick-before-recovery",
+      id: { key: PINS_KEY, accountId: ACCOUNT_A },
+      version: 1,
+      changes: [{ surfaceKey: "window-1", hostId: "picked" }],
+      clearRevision: 0,
+    });
+    expect(held.outcome).toBe("held");
+
+    ledger.recover();
+    await second.service.flush();
+
+    await expect(
+      second.service.awaitDurable({ requestId: "pick-before-recovery" }),
+    ).resolves.toMatchObject({ outcome: "refused" });
+    expect((await ledgerFields(dir)).accountRetirements).toEqual({
+      [accountHash(ACCOUNT_A)]: "cli-sign-out",
+    });
+    for (const file of [RUN_FILE, PINS_FILE]) {
+      expect(await fileExists(accountPath(dir, file, ACCOUNT_A))).toBe(false);
+    }
+    const fresh = startReadingReceipts(
+      dir,
+      createTrackedFs(new FsControl()),
+      receipts,
+    );
+    const loaded = await load(fresh.service, "reopen-a", ACCOUNT_A, scan({}));
+    expect(valueOf(loaded, RUN_KEY)).toBeNull();
+    expect(valueOf(loaded, PINS_KEY)).toBeNull();
+  });
 });
+
+function startReadingReceipts(
+  directory: string,
+  fs: TrackedFs,
+  receipts: readonly CredentialAccountRetirement[],
+): Harness {
+  const clock = new FakeClock(START_MS);
+  const service = new DesktopStateService({
+    directory,
+    routes,
+    fs,
+    clock,
+    logger: new RecordingLogger(),
+    readAccountRetirements: async () => [...receipts],
+  });
+  return { clock, fs, service };
+}
+
+/** A folder whose import.json cannot be read until `recover`. */
+function unreadableLedger(): { readonly fs: TrackedFs; recover(): void } {
+  const fs = createTrackedFs(new FsControl());
+  const readFile = fs.readFile;
+  let unavailable = true;
+  fs.readFile = async (path) => {
+    if (unavailable && basename(path) === "import.json") {
+      throw transientIoError();
+    }
+    return readFile(path);
+  };
+  return {
+    fs,
+    recover: () => {
+      unavailable = false;
+    },
+  };
+}
 
 /** The ledger's cutoffs and receipts, without the list of retired keys. */
 async function ledgerFields(

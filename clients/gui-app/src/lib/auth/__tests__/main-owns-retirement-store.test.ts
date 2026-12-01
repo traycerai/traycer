@@ -12,6 +12,10 @@ import {
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import type { StagingCutoffs } from "@traycer-clients/shared/preference-field-edits";
 import { worktreeIntentStagingKey } from "@/lib/persist";
+import {
+  nodeDesktopStateFs,
+  type DesktopStateFs,
+} from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 
 describe("main owns retirement: store ownership", () => {
   shared.setupMainRetirementSuite();
@@ -530,6 +534,52 @@ describe("main owns retirement: store ownership", () => {
       receipt = "new-sign-out-of-a";
       pair.main.admissions.renewAccountView();
       expect(shared.mountedStaging(pair.first)).toBeNull();
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "resets a window's mounted staging for a sign-out made while import.json could not be read, once it reads",
+    async () => {
+      let ledgerUnreadable = true;
+      const serviceFs: DesktopStateFs = {
+        ...nodeDesktopStateFs,
+        readFile: async (path) => {
+          if (ledgerUnreadable && path.endsWith("/import.json")) {
+            throw Object.assign(new Error("EIO: import.json unreadable"), {
+              code: "EIO",
+            });
+          }
+          return nodeDesktopStateFs.readFile(path);
+        },
+      };
+      const pair = await shared.bootPair(
+        "account-a-token",
+        shared.ACCOUNT_A,
+        shared.PROFILE_A,
+        { realWatcher: false, serviceFs },
+      );
+      const dispose = shared.registerDesktopStateRemovalIpc(pair);
+      shared.stageMounted(pair.first, "/picked-before-sign-out");
+
+      // The CLI signs A out; the receipt waits for the ledger.
+      await pair.main.service.observeAccountRetirements([
+        {
+          accountHash: credentialAccountHash(shared.ACCOUNT_A.id),
+          id: "cli-sign-out-of-a",
+          epoch: 1,
+        },
+      ]);
+      expect(shared.mountedStaging(pair.first)).toMatchObject({
+        entries: [{ workspacePath: "/picked-before-sign-out" }],
+      });
+
+      ledgerUnreadable = false;
+      await pair.main.service.flush();
+      await vi.waitFor(() =>
+        expect(shared.mountedStaging(pair.first)).toBeNull(),
+      );
+      dispose();
     },
     shared.TEST_TIMEOUT_MS,
   );
