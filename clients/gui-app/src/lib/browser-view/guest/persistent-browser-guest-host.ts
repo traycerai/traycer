@@ -1,4 +1,11 @@
-import { createGuestKeyCatcher, isGuestKeyCatcher } from "./guest-key-catcher";
+import { resolveMatchingChord } from "@/lib/keybindings/chord";
+import { isMac } from "@/lib/keybindings/platform";
+import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
+import { browserZoomStepForKey } from "@traycer-clients/shared/platform/browser-view";
+import {
+  browserScopedCommandForChord,
+  isAppForwardedChord,
+} from "../reserved-chords-registration";
 import type {
   BrowserViewBridge,
   BrowserViewGuestDrawHoldReleased,
@@ -24,6 +31,7 @@ import {
 const PERSISTENT_BROWSER_GUEST_HOST_TEST_ID = "persistent-browser-guest-host";
 const BROWSER_GUEST_REGISTRATION_ATTRIBUTE = "data-browser-guest-registration";
 const BROWSER_GUEST_STATE_ATTRIBUTE = "data-browser-guest-state";
+const HISTORY_GESTURE_OWNER_ATTRIBUTE = "data-history-gesture-owner";
 
 export interface BrowserGuestActivateEvent {
   readonly defaultPrevented: boolean;
@@ -164,6 +172,8 @@ interface GuestRecord {
   inputHeld: boolean;
   /** In the document only from a hold to the hand-back that ends it. */
   keyCatcher: HTMLElement | null;
+  /** The catcher's focus as main last heard it. */
+  catcherFocused: boolean;
   readonly sizeObserver: ResizeObserver;
   readonly detachPressRelay: () => void;
 }
@@ -291,8 +301,11 @@ export function startPersistentBrowserGuestHost(
       )
       .catch(() => undefined);
   });
-  // On the window, where stopping an app shortcut's key keeps it from no one.
+  // Ahead of every app listener, this host being the first to start.
   window.addEventListener("keydown", handleCaughtKey, true);
+  window.addEventListener("auxclick", claimHeldPageClick, true);
+  window.addEventListener("contextmenu", claimHeldPageClick, true);
+  window.addEventListener("focus", reportCatchersFocus);
   const host: RunningHost = { hostElement, bridge };
   running = host;
   return () => {
@@ -305,6 +318,9 @@ export function startPersistentBrowserGuestHost(
     drawReleaseSub.dispose();
     inputHeldSub.dispose();
     window.removeEventListener("keydown", handleCaughtKey, true);
+    window.removeEventListener("auxclick", claimHeldPageClick, true);
+    window.removeEventListener("contextmenu", claimHeldPageClick, true);
+    window.removeEventListener("focus", reportCatchersFocus);
     viewportSub.dispose();
     for (const registrationId of [...guests.keys()]) {
       removeGuest(registrationId);
@@ -375,6 +391,7 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     drawHoldId: null,
     inputHeld: false,
     keyCatcher: null,
+    catcherFocused: false,
     // The size a hidden guest keeps is read while it is laid out in its tile.
     // By the time a hide reaches this host the tile has already left layout,
     // so a read then finds no anchor and measures the bare 300x150 webview.
@@ -432,14 +449,16 @@ function handleInputHeld(change: BrowserViewGuestInputHeld): void {
   const guest = guests.get(change.registrationId);
   if (guest === undefined) return;
   guest.inputHeld = change.held;
-  // Over a guest whose input is held, the wrapper gets the pointer.
+  // Over a guest whose input is held, the wrapper gets the pointer, and keeps
+  // a swipe from the app's history as the guest would.
   guest.webview.style.pointerEvents = change.held ? "none" : "";
+  guest.wrapper.toggleAttribute(HISTORY_GESTURE_OWNER_ATTRIBUTE, change.held);
   if (!change.held) {
     releaseKeyCatcher(guest);
     return;
   }
   if (guest.keyCatcher === null) {
-    guest.keyCatcher = createGuestKeyCatcher();
+    guest.keyCatcher = createKeyCatcher(guest);
     guest.wrapper.appendChild(guest.keyCatcher);
   }
   if (document.activeElement === guest.webview) catchKeys(guest);
@@ -450,6 +469,43 @@ function catchKeys(guest: GuestRecord): void {
   guest.keyCatcher?.focus({ preventScroll: true });
 }
 
+function createKeyCatcher(guest: GuestRecord): HTMLElement {
+  const catcher = document.createElement("div");
+  catcher.tabIndex = -1;
+  catcher.style.cssText = [
+    "position: absolute",
+    "width: 0",
+    "height: 0",
+    "outline: none",
+    "pointer-events: none",
+  ].join(";");
+  const report = (): void => {
+    reportCatcherFocus(guest);
+  };
+  catcher.addEventListener("focus", report);
+  catcher.addEventListener("blur", report);
+  return catcher;
+}
+
+/**
+ * Main reads focus in the catcher as the guest's. The window losing focus
+ * leaves it there: the app's menus act on it meanwhile.
+ */
+function reportCatcherFocus(guest: GuestRecord): void {
+  const focused =
+    guest.keyCatcher !== null && document.activeElement === guest.keyCatcher;
+  if (focused === guest.catcherFocused) return;
+  guest.catcherFocused = focused;
+  reportHeldInput({
+    kind: focused ? "focused" : "blurred",
+    registrationId: guest.registrationId,
+  });
+}
+
+function reportCatchersFocus(): void {
+  for (const guest of guests.values()) reportCatcherFocus(guest);
+}
+
 function releaseKeyCatcher(guest: GuestRecord): void {
   const catcher = guest.keyCatcher;
   if (catcher === null) return;
@@ -457,6 +513,7 @@ function releaseKeyCatcher(guest: GuestRecord): void {
     if (guest.inputHeld) return;
     catcher.remove();
     guest.keyCatcher = null;
+    reportCatcherFocus(guest);
   };
   if (document.activeElement !== catcher) {
     remove();
@@ -481,24 +538,40 @@ function reportHeldInput(report: BrowserViewGuestHeldInputReport): void {
   void running?.bridge.reportGuestHeldInput(report).catch(() => undefined);
 }
 
+/**
+ * A key typed at a page that gets none. As with a focused guest, the app hears
+ * only the chords main would replay to it, and main runs the browser's own.
+ */
 function handleCaughtKey(event: KeyboardEvent): void {
-  if (!isGuestKeyCatcher(event.target)) return;
-  for (const guest of guests.values()) {
-    if (guest.keyCatcher !== event.target) continue;
-    reportHeldInput({
-      kind: "key",
-      registrationId: guest.registrationId,
-      input: {
-        key: event.key,
-        code: event.code,
-        control: event.ctrlKey,
-        meta: event.metaKey,
-        shift: event.shiftKey,
-        alt: event.altKey,
-        isAutoRepeat: event.repeat,
-      },
-    });
-    return;
+  const guest = [...guests.values()].find(
+    ({ keyCatcher }) => keyCatcher !== null && keyCatcher === event.target,
+  );
+  if (guest === undefined) return;
+  reportHeldInput({
+    kind: "key",
+    registrationId: guest.registrationId,
+    input: {
+      key: event.key,
+      code: event.code,
+      control: event.ctrlKey,
+      meta: event.metaKey,
+      shift: event.shiftKey,
+      alt: event.altKey,
+      isAutoRepeat: event.repeat,
+    },
+  });
+  const chord = isTextHistoryShortcut(event, isMac())
+    ? null
+    : resolveMatchingChord(event);
+  if (chord !== null && isAppForwardedChord(chord)) return;
+  event.stopImmediatePropagation();
+  // Other shortcuts stay the menus'.
+  if (
+    !(event.metaKey || event.ctrlKey || event.altKey) ||
+    browserZoomStepForKey(event.key) !== null ||
+    (chord !== null && browserScopedCommandForChord(chord) !== null)
+  ) {
+    event.preventDefault();
   }
 }
 
@@ -515,6 +588,18 @@ function handleHeldPointerDown(guest: GuestRecord, event: PointerEvent): void {
 function handleHeldWheel(guest: GuestRecord, event: WheelEvent): void {
   if (!isOverHeldPage(guest, event)) return;
   reportHeldInput({ kind: "wheel", registrationId: guest.registrationId });
+}
+
+/** Mouse back and forward, or a menu, at a held page is not the app's. */
+function claimHeldPageClick(event: MouseEvent): void {
+  for (const guest of guests.values()) {
+    if (event.target !== guest.wrapper || !isOverHeldPage(guest, event)) {
+      continue;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return;
+  }
 }
 
 /** A fixed viewport can leave part of the wrapper outside the page. */

@@ -22,8 +22,16 @@ import {
   setBrowserGuestTilePlacement,
   startPersistentBrowserGuestHost,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
+import { readDesktopHorizontalWheelOwnership } from "@/components/layout/shell/desktop-history-gesture-ownership";
+import { registerReservedBrowserChords } from "@/lib/browser-view/reserved-chords-registration";
+import { getDefaultBindings } from "@/lib/keybindings/actions";
+import { isMac } from "@/lib/keybindings/platform";
+import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
-import type { BrowserViewGuestMountRequested } from "@traycer-clients/shared/platform/browser-view";
+import type {
+  BrowserViewGuestHeldInputReport,
+  BrowserViewGuestMountRequested,
+} from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 
 /**
@@ -349,14 +357,24 @@ describe("a guest whose input is held", () => {
     bridge.emitGuestInputHeld({ registrationId: REGISTRATION_A, held });
   }
 
-  function type(init: KeyboardEventInit): void {
-    document.activeElement?.dispatchEvent(
-      new KeyboardEvent("keydown", {
-        bubbles: true,
-        cancelable: true,
-        ...init,
-      }),
-    );
+  /** A key where focus is, and whether the app's own listeners heard it. */
+  function type(init: KeyboardEventInit): {
+    readonly prevented: boolean;
+    readonly heard: boolean;
+  } {
+    let heard = false;
+    const hear = (): void => {
+      heard = true;
+    };
+    window.addEventListener("keydown", hear, true);
+    const event = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    document.activeElement?.dispatchEvent(event);
+    window.removeEventListener("keydown", hear, true);
+    return { prevented: event.defaultPrevented, heard };
   }
 
   /** The pointer over the wrapper, which gets it while the webview does not. */
@@ -368,6 +386,16 @@ describe("a guest whose input is held", () => {
     return { prevented: event.defaultPrevented };
   }
 
+  /** What was reported, without the catcher's focus changes. */
+  function inputReports(
+    bridge: FakeBrowserViewBridge,
+  ): readonly BrowserViewGuestHeldInputReport[] {
+    return bridge.guestHeldInputReports.filter(
+      ({ kind }) => kind !== "focused" && kind !== "blurred",
+    );
+  }
+
+  const MOD = isMac() ? { metaKey: true } : { ctrlKey: true };
   const INSIDE = { bubbles: true, cancelable: true, clientX: 50, clientY: 50 };
   const OUTSIDE = { ...INSIDE, clientX: 150 };
   const KEY_A = {
@@ -391,35 +419,134 @@ describe("a guest whose input is held", () => {
 
     type({ key: "a", code: "KeyA" });
 
-    expect(bridge.guestHeldInputReports).toEqual([KEY_A]);
+    expect(inputReports(bridge)).toEqual([KEY_A]);
   });
 
-  it("reports a shortcut the app took first, with its modifiers and repeat", () => {
+  it.each<{
+    readonly name: string;
+    readonly init: KeyboardEventInit;
+    readonly outcome: { readonly prevented: boolean; readonly heard: boolean };
+  }>([
+    {
+      name: "a letter",
+      init: { key: "a", code: "KeyA" },
+      outcome: { prevented: true, heard: false },
+    },
+    {
+      name: "the browser's new tab",
+      init: { key: "t", code: "KeyT", ...MOD },
+      outcome: { prevented: true, heard: false },
+    },
+    {
+      name: "the browser's zoom",
+      init: { key: "=", code: "Equal", ...MOD },
+      outcome: { prevented: true, heard: false },
+    },
+    {
+      name: "a menu's shortcut",
+      init: { key: "r", code: "KeyR", shiftKey: true, ...MOD },
+      outcome: { prevented: false, heard: false },
+    },
+    {
+      name: "undo, whatever the app binds there",
+      init: { key: "z", code: "KeyK", ...MOD },
+      outcome: { prevented: false, heard: false },
+    },
+    {
+      name: "a chord the app forwards from a guest",
+      init: { key: "k", code: "KeyK", ...MOD },
+      outcome: { prevented: false, heard: true },
+    },
+  ])("reports $name, and gives the app only what a guest forwards", (typed) => {
     const { bridge, webview } = mountedGuest();
-    const appTakes = (event: KeyboardEvent): void => {
-      event.stopPropagation();
-    };
-    window.addEventListener("keydown", appTakes, true);
-    try {
-      webview.focus();
-      hold(bridge, true);
+    registerReservedBrowserChords(
+      createFakeRunnerHost({ browserView: bridge }),
+      getDefaultBindings(),
+      { landingSurfaceActive: false },
+    );
+    webview.focus();
+    hold(bridge, true);
 
-      type({ key: "k", code: "KeyK", metaKey: true, repeat: true });
+    expect(type(typed.init)).toEqual(typed.outcome);
 
-      expect(bridge.guestHeldInputReports).toEqual([
-        {
-          ...KEY_A,
-          input: {
-            ...KEY_A.input,
-            key: "k",
-            code: "KeyK",
-            meta: true,
-            isAutoRepeat: true,
-          },
+    expect(inputReports(bridge)).toEqual([
+      {
+        ...KEY_A,
+        input: {
+          ...KEY_A.input,
+          key: typed.init.key,
+          code: typed.init.code,
+          control: typed.init.ctrlKey === true,
+          meta: typed.init.metaKey === true,
+          shift: typed.init.shiftKey === true,
         },
-      ]);
+      },
+    ]);
+  });
+
+  it("tells main while the app page holds focus for it, the window's own focus aside", async () => {
+    const { bridge, webview } = mountedGuest();
+    webview.focus();
+    hold(bridge, true);
+    const focusReports = () =>
+      bridge.guestHeldInputReports
+        .map(({ kind }) => kind)
+        .filter((kind) => kind === "focused" || kind === "blurred");
+    expect(focusReports()).toEqual(["focused"]);
+
+    document.activeElement?.dispatchEvent(new FocusEvent("blur"));
+    expect(focusReports()).toEqual(["focused"]);
+
+    const notes = focusNotesField();
+    expect(focusReports()).toEqual(["focused", "blurred"]);
+    notes.remove();
+
+    webview.focus();
+    hold(bridge, false);
+    await vi.waitFor(() => expect(document.activeElement).toBe(webview));
+    expect(focusReports()).toEqual([
+      "focused",
+      "blurred",
+      "focused",
+      "blurred",
+    ]);
+  });
+
+  it("keeps the pointer over its page from the app's history and menus", () => {
+    const { bridge, webview } = mountedGuest();
+    const { parentElement: wrapper } = webview;
+    const heard: string[] = [];
+    const hear = (event: Event): void => {
+      heard.push(event.type);
+    };
+    const clicks = ["auxclick", "contextmenu"] as const;
+    for (const click of clicks) window.addEventListener(click, hear, true);
+    const point = (at: MouseEventInit): void => {
+      for (const click of clicks) {
+        pointAt(webview, new MouseEvent(click, { button: 3, ...at }));
+      }
+    };
+    try {
+      hold(bridge, true);
+      point(INSIDE);
+      expect(heard).toEqual([]);
+      expect(readDesktopHorizontalWheelOwnership(wrapper)).toEqual({
+        back: true,
+        forward: true,
+      });
+
+      point(OUTSIDE);
+      expect(heard).toEqual(clicks);
+
+      hold(bridge, false);
+      point(INSIDE);
+      expect(heard).toEqual([...clicks, ...clicks]);
+      expect(readDesktopHorizontalWheelOwnership(wrapper)).toEqual({
+        back: false,
+        forward: false,
+      });
     } finally {
-      window.removeEventListener("keydown", appTakes, true);
+      for (const click of clicks) window.removeEventListener(click, hear, true);
     }
   });
 
@@ -430,7 +557,7 @@ describe("a guest whose input is held", () => {
     webview.focus();
     type({ key: "a", code: "KeyA" });
 
-    expect(bridge.guestHeldInputReports).toEqual([KEY_A]);
+    expect(inputReports(bridge)).toEqual([KEY_A]);
   });
 
   it("reports a press on its page, and takes the keys typed after it", () => {
@@ -443,7 +570,7 @@ describe("a guest whose input is held", () => {
     type({ key: "a", code: "KeyA" });
 
     expect(down.prevented).toBe(true);
-    expect(bridge.guestHeldInputReports).toEqual([
+    expect(inputReports(bridge)).toEqual([
       { kind: "pointer", registrationId: REGISTRATION_A },
       KEY_A,
     ]);
@@ -455,7 +582,7 @@ describe("a guest whose input is held", () => {
 
     pointAt(webview, new WheelEvent("wheel", INSIDE));
 
-    expect(bridge.guestHeldInputReports).toEqual([
+    expect(inputReports(bridge)).toEqual([
       { kind: "wheel", registrationId: REGISTRATION_A },
     ]);
   });
@@ -475,7 +602,7 @@ describe("a guest whose input is held", () => {
     hold(bridge, false);
     point(INSIDE);
 
-    expect(bridge.guestHeldInputReports).toEqual([]);
+    expect(inputReports(bridge)).toEqual([]);
     expect(webview.style.pointerEvents).toBe("");
   });
 
@@ -488,7 +615,7 @@ describe("a guest whose input is held", () => {
       hold(bridge, false);
 
       expect(document.activeElement).toBe(notes);
-      expect(bridge.guestHeldInputReports).toEqual([]);
+      expect(inputReports(bridge)).toEqual([]);
     } finally {
       notes.remove();
     }
@@ -502,7 +629,7 @@ describe("a guest whose input is held", () => {
     expect(catcher).not.toBe(webview);
 
     hold(bridge, false);
-    expect(bridge.guestHeldInputReports).toEqual([
+    expect(inputReports(bridge)).toEqual([
       { kind: "handBack", registrationId: REGISTRATION_A },
     ]);
     expect(document.activeElement).toBe(catcher);
@@ -576,11 +703,11 @@ describe("a guest whose input is held", () => {
   it("keeps catching when another dialog is held before the hand-back", async () => {
     const { bridge, webview } = mountedGuest();
     const reported = Promise.withResolvers<void>();
+    webview.focus();
+    hold(bridge, true);
     vi.spyOn(bridge, "reportGuestHeldInput").mockReturnValueOnce(
       reported.promise,
     );
-    webview.focus();
-    hold(bridge, true);
     hold(bridge, false);
     hold(bridge, true);
     reported.resolve();
@@ -588,7 +715,7 @@ describe("a guest whose input is held", () => {
 
     type({ key: "a", code: "KeyA" });
 
-    expect(bridge.guestHeldInputReports).toEqual([KEY_A]);
+    expect(inputReports(bridge)).toEqual([KEY_A]);
   });
 });
 

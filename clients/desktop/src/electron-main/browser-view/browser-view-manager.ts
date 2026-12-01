@@ -25,6 +25,7 @@ import type {
 } from "@traycer-clients/shared/platform/browser-view";
 import type { PipCaptureIpcPayload } from "../../ipc-contracts/pip-capture-types";
 import { registrableDomainForUrl } from "@traycer/protocol/host/browser/registrable-domain";
+import { noteHeldGuestFocus } from "../app/held-guest-focus";
 import { describeLogError, log } from "../app/logger";
 import {
   isAllowedGuestNavigationUrl,
@@ -716,6 +717,10 @@ export class BrowserViewManager {
           return;
         case "handBack":
           this.agentFocus.personHandsFocus(entry);
+          return;
+        case "focused":
+        case "blurred":
+          noteHeldGuestFocus(entry.webContents.id, report.kind === "focused");
           return;
         case "pointer":
         case "wheel":

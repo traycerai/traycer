@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import type { WebContents } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
+import { isHeldGuestFocused } from "../../app/held-guest-focus";
 import { log } from "../../app/logger";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import { NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE } from "@traycer/protocol/host/browser/contracts";
@@ -1612,6 +1613,14 @@ describe("BrowserViewManager native tab lifecycle", () => {
         kind,
         registrationId,
       });
+    }
+    expect(takeovers).toEqual([]);
+    for (const kind of ["focused", "blurred"] as const) {
+      harness.manager.reportHeldGuestInput("window-1", {
+        kind,
+        registrationId,
+      });
+      expect(isHeldGuestFocused(view.id)).toBe(kind === "focused");
     }
     expect(takeovers).toEqual([]);
     const reports: BrowserViewGuestHeldInputReport[] = [

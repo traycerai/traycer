@@ -110,7 +110,7 @@ const guestHeldInputReportSchema: z.ZodType<BrowserViewGuestHeldInputReport> =
   z.discriminatedUnion("kind", [
     z
       .object({
-        kind: z.enum(["pointer", "wheel", "handBack"]),
+        kind: z.enum(["pointer", "wheel", "focused", "blurred", "handBack"]),
         registrationId: nonEmptyStringSchema,
       })
       .strict(),

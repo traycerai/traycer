@@ -38,16 +38,12 @@ import {
   useScreencastArmedStore,
 } from "@/stores/screencast-armed-store";
 import {
-  browserScopedCommandForChord,
   isNativeOnlyBrowserAction,
-  reservedBrowserChordsFor,
   streamedBrowserChordsFor,
 } from "@/lib/browser-view/reserved-chords-registration";
 import { selectLandingTerminalSurfaceActive } from "@/components/home/terminal-panel/landing-terminal-surface-binding";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useTabsStore } from "@/stores/tabs/store";
-import { browserZoomStepForKey } from "@traycer-clients/shared/platform/browser-view";
-import { isGuestKeyCatcher } from "@/lib/browser-view/guest/guest-key-catcher";
 import { isTextHistoryShortcut } from "@traycer-clients/shared/keybindings/text-history-shortcut";
 import { focusBrowserAddressForShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
 
@@ -150,17 +146,6 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
       );
       forwardedChords = { bindings, landingSurfaceActive, tokens };
       return tokens;
-    };
-
-    /** A chord the app runs even when a local guest's page has the keyboard. */
-    const isGuestForwardedChord = (event: KeyboardEvent): boolean => {
-      const chord = resolveMatchingChord(event);
-      if (chord === null || isTextHistoryShortcut(event, isMac())) return false;
-      return reservedBrowserChordsFor(useKeybindingStore.getState().bindings, {
-        landingSurfaceActive: selectLandingTerminalSurfaceActive(
-          useTabsStore.getState(),
-        ),
-      }).some((row) => row.command === null && row.token === chord);
     };
 
     const clearHintTimer = () => {
@@ -362,25 +347,6 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
       hideLeaderHints(pathname);
     };
 
-    /**
-     * A key typed at a page that gets none. As with a focused guest, the app
-     * runs the chords it forwards, and desktop main runs the browser's own.
-     */
-    const skipGuestPageKey = (
-      event: KeyboardEvent,
-      pathname: string,
-    ): boolean => {
-      if (isGuestForwardedChord(event)) return false;
-      if (hasLeaderModifier(event)) spendHintSession(pathname);
-      else resetHintSession(pathname);
-      resetDigitSequence(digitSequenceRef, digitSequenceTimerRef);
-      if (isGuestPageKey(event)) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-      return true;
-    };
-
     const skipAppActions = (
       event: KeyboardEvent,
       pathname: string,
@@ -389,9 +355,6 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
         if (hasLeaderModifier(event)) spendHintSession(pathname);
         else resetHintSession(pathname);
         return true;
-      }
-      if (isGuestKeyCatcher(event.target)) {
-        return skipGuestPageKey(event, pathname);
       }
       // The start page has no guest, and returning to it can leave an armed
       // stream with focus on the body. Address focus belongs to the tile's
@@ -636,14 +599,6 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
 interface ReservedAction {
   readonly actionId: ActionId;
   readonly terminalPolicy: TerminalPolicy;
-}
-
-/** A key at a guest's page that means nothing to the app or its menus. */
-function isGuestPageKey(event: KeyboardEvent): boolean {
-  if (!event.metaKey && !event.ctrlKey && !event.altKey) return true;
-  if (browserZoomStepForKey(event.key) !== null) return true;
-  const chord = resolveMatchingChord(event);
-  return chord !== null && browserScopedCommandForChord(chord) !== null;
 }
 
 function resolveReservedAction(event: KeyboardEvent): ReservedAction | null {

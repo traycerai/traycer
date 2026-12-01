@@ -97,12 +97,13 @@ export function browserZoomStepForKey(key: string): 1 | -1 | 0 | null {
 }
 
 /**
- * The person's input at a guest whose input is held, or `handBack`: the
- * renderer is about to move keyboard focus back into that guest.
+ * The person's input at a guest whose input is held; whether the app page
+ * holds keyboard focus for that guest (`focused`, `blurred`); or `handBack`,
+ * ahead of moving keyboard focus back into it.
  */
 export type BrowserViewGuestHeldInputReport =
   | {
-      readonly kind: "pointer" | "wheel" | "handBack";
+      readonly kind: "pointer" | "wheel" | "focused" | "blurred" | "handBack";
       readonly registrationId: string;
     }
   | {
