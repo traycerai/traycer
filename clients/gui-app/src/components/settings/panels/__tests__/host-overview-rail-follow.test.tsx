@@ -236,6 +236,29 @@ describe("the Overview row and the Environment dropdown during a move", () => {
     ).toBeTruthy();
   });
 
+  it("keeps the computer's own settings while only some of its planes have moved", async () => {
+    const localPick = {
+      kind: "local" as const,
+      hostId: "old",
+      hostName: "Old laptop",
+    };
+    useSettingsEnvironmentPickStore.getState().setPick(localPick);
+    mount(
+      environmentStatusFixture({
+        ...moving,
+        planes: { records: "moved", broker: "local", room: "local" },
+      }),
+    );
+    await flushEffects();
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(localPick);
+    expect(
+      within(screen.getByRole("combobox", { name: "Environment" })).getByText(
+        "Old laptop",
+      ),
+    ).toBeTruthy();
+  });
+
   it("follows Personal once no plane is the computer's own", async () => {
     useSettingsEnvironmentPickStore.getState().setPick({
       kind: "local",

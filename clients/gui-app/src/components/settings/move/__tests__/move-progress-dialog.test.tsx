@@ -96,6 +96,8 @@ const hostsMock = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   const hosts = {
     connectable: true,
+    /** The account still lists the computer. */
+    listed: true,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => {
@@ -104,6 +106,10 @@ const hostsMock = vi.hoisted(() => {
     },
     setConnectable: (connectable: boolean) => {
       hosts.connectable = connectable;
+      for (const listener of listeners) listener();
+    },
+    setListed: (listed: boolean) => {
+      hosts.listed = listed;
       for (const listener of listeners) listener();
     },
   };
@@ -119,19 +125,25 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
         hostsMock.subscribe,
         () => hostsMock.connectable,
       );
+      const listed = useSyncExternalStore(
+        hostsMock.subscribe,
+        () => hostsMock.listed,
+      );
       return useMemo(
         () =>
           hostOptionsFixture({
-            hosts: [
-              hostScopeOptionFixture({
-                hostId: HOST_ID,
-                name: "Old laptop",
-                connectable,
-              }),
-            ],
+            hosts: listed
+              ? [
+                  hostScopeOptionFixture({
+                    hostId: HOST_ID,
+                    name: "Old laptop",
+                    connectable,
+                  }),
+                ]
+              : [],
             activeHostId: HOST_ID,
           }),
-        [connectable],
+        [connectable, listed],
       );
     },
   };
@@ -489,6 +501,7 @@ beforeEach(() => {
   detailsMock.subject = BOUND_SUBJECT;
   poolMock.readsPool = false;
   hostsMock.connectable = true;
+  hostsMock.listed = true;
   saveMock.saveBlobToDisk.mockReset();
   saveMock.saveBlobToDisk.mockResolvedValue(null);
 });
@@ -1056,6 +1069,36 @@ describe("<MoveProgressDialog />", () => {
 
       expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
       expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
+    });
+  });
+
+  describe("when the computer leaves the account", () => {
+    it("says the computer is no longer registered instead of moving", async () => {
+      mount(movingStatus(1, 3));
+      openDialog();
+      await settle();
+
+      act(() => {
+        hostsMock.setListed(false);
+      });
+
+      expect(screen.getByTestId("host-scope-vanished").textContent).toContain(
+        "It was removed from your account",
+      );
+      expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
+    });
+
+    it("keeps the done view of a move that finished", async () => {
+      mount(movedStatus());
+      openDialog();
+      await settle();
+
+      act(() => {
+        hostsMock.setListed(false);
+      });
+
+      expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+      expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
     });
   });
 

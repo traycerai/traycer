@@ -739,6 +739,60 @@ describe("<EnvironmentPicker />", () => {
       expect(screen.queryByTestId("environment-picker-local-old")).toBeNull();
     });
 
+    it("lists an away computer that the host list shows offline while it still has a route", () => {
+      answer("mac", running, V11);
+      runningOn(["mac"], {});
+      renderWith({
+        hostId: "old",
+        name: "Old laptop",
+        connectable: true,
+        health: {
+          state: "offline",
+          label: "Offline",
+          detail: null,
+          tone: "idle",
+          live: false,
+        },
+      });
+      openMenu();
+
+      expect(
+        screen.getByTestId("environment-picker-local-old").textContent,
+      ).toContain("Can't reach Old laptop from here");
+    });
+
+    it("offers no Local row for a computer whose account row names a team owner", () => {
+      answer("mac", running, V11);
+      answer("old", awaiting, V11);
+      runningOn(["mac"], {});
+      renderWith({
+        hostId: "old",
+        name: "Old laptop",
+        kind: "personal",
+        item: {
+          hostId: "old",
+          displayName: "Old laptop",
+          platform: "darwin-arm64",
+          kind: "personal",
+          publicKey: "made-up-public-key",
+          createdAt: "2026-10-20T12:00:00.000Z",
+          status: {
+            connectivity: "connectable",
+            viewerReachability: "unknown",
+            clientCloud: "ok",
+            updateState: "current",
+            appVersion: null,
+            lastSeenAt: null,
+          },
+          owner: { kind: "team", id: "team-a", name: "Team A" },
+          updatePolicy: "manual",
+        },
+      });
+      openMenu();
+
+      expect(screen.queryByTestId("environment-picker-local-old")).toBeNull();
+    });
+
     it("offers no Move to Personal for a team's computer whose status does not name the team yet", () => {
       answer("mac", running, V11);
       answer("old", awaiting, V11);
