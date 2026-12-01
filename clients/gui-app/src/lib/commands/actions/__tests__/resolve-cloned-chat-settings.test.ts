@@ -106,7 +106,6 @@ function profile(
 function provenProfile(
   hostId: string,
   profileId: string,
-  registrationGen: number | null,
   overrides: Partial<ProviderProfile> | undefined,
 ): ProviderProfile {
   return {
@@ -117,8 +116,6 @@ function provenProfile(
       environmentId: "environment-shared",
       providerId: "claude-code",
       profileId: "canonical-profile",
-      joiningFence: 9,
-      registrationGen,
     },
     ...overrides,
   };
@@ -435,27 +432,13 @@ describe("resolveClonedChatSettings", () => {
       const result = await resolveClonedChatSettings({
         sourceSettings,
         sourceClient: buildCloneClient(
-          [
-            provenProfile(
-              sourceHostId,
-              "source-profile",
-              sourceCustody ? 2 : null,
-              undefined,
-            ),
-          ],
+          [provenProfile(sourceHostId, "source-profile", undefined)],
           sourceHostId,
           sourceCustody,
           undefined,
         ),
         targetClient: buildCloneClient(
-          [
-            provenProfile(
-              targetHostId,
-              "target-profile",
-              targetCustody ? 2 : null,
-              undefined,
-            ),
-          ],
+          [provenProfile(targetHostId, "target-profile", undefined)],
           targetHostId,
           targetCustody,
           undefined,
@@ -487,13 +470,13 @@ describe("resolveClonedChatSettings", () => {
     const result = await resolveClonedChatSettings({
       sourceSettings,
       sourceClient: buildCloneClient(
-        [provenProfile(sourceHostId, "source-profile", 2, undefined)],
+        [provenProfile(sourceHostId, "source-profile", undefined)],
         sourceHostId,
         true,
         undefined,
       ),
       targetClient: buildCloneClient(
-        [provenProfile(targetHostId, "destination-profile", null, undefined)],
+        [provenProfile(targetHostId, "destination-profile", undefined)],
         targetHostId,
         false,
         undefined,
@@ -516,11 +499,11 @@ describe("resolveClonedChatSettings", () => {
     {
       reason: "a stale source profile proof",
       sourceProfile: (hostId: string) =>
-        provenProfile(hostId, "source-profile", 2, {
+        provenProfile(hostId, "source-profile", {
           environmentProfileId: "replaced-profile",
         }),
       destinationProfiles: (hostId: string) => [
-        provenProfile(hostId, "target-profile", 2, undefined),
+        provenProfile(hostId, "target-profile", undefined),
       ],
       expectedReason: "source-unidentified",
     },
@@ -530,27 +513,26 @@ describe("resolveClonedChatSettings", () => {
         provenProfile(
           "00000000-0000-4000-8000-000000000199",
           "source-profile",
-          2,
           undefined,
         ),
       destinationProfiles: (hostId: string) => [
-        provenProfile(hostId, "target-profile", 2, undefined),
+        provenProfile(hostId, "target-profile", undefined),
       ],
       expectedReason: "source-unidentified",
     },
     {
       reason: "an absent destination record",
       sourceProfile: (hostId: string) =>
-        provenProfile(hostId, "source-profile", 2, undefined),
+        provenProfile(hostId, "source-profile", undefined),
       destinationProfiles: () => [],
       expectedReason: "not-on-destination",
     },
     {
       reason: "a signed-out destination record",
       sourceProfile: (hostId: string) =>
-        provenProfile(hostId, "source-profile", 2, undefined),
+        provenProfile(hostId, "source-profile", undefined),
       destinationProfiles: (hostId: string) => [
-        provenProfile(hostId, "target-profile", 2, {
+        provenProfile(hostId, "target-profile", {
           personNotice: "needs-sign-in",
         }),
       ],
@@ -643,7 +625,7 @@ describe("resolveClonedChatSettings", () => {
     const sourceSettings = { ...BASE_SETTINGS, profileId: "source-profile" };
     const sourceWithCurrentProof = {
       ...legacyAccountProfile("source-profile", "legacy-shared-account"),
-      ...provenProfile(sourceHostId, "source-profile", 2, undefined),
+      ...provenProfile(sourceHostId, "source-profile", undefined),
     };
     const result = await resolveClonedChatSettings({
       sourceSettings,
@@ -730,12 +712,12 @@ describe("resolveClonedChatSettings", () => {
     currentProviderListPeer(sourceHostId);
     currentProviderListPeer(targetHostId);
     const targetFirstRead = [
-      provenProfile(targetHostId, "target-profile", 2, undefined),
+      provenProfile(targetHostId, "target-profile", undefined),
     ];
     const result = await resolveClonedChatSettings({
       sourceSettings: { ...BASE_SETTINGS, profileId: "source-profile" },
       sourceClient: buildCloneClient(
-        [provenProfile(sourceHostId, "source-profile", 2, undefined)],
+        [provenProfile(sourceHostId, "source-profile", undefined)],
         sourceHostId,
         false,
         undefined,

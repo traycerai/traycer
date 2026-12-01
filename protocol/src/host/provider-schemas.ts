@@ -1757,8 +1757,6 @@ export const environmentRecordProvenanceSchema = lazySchema(() =>
     environmentId: z.string().min(1),
     providerId: providerIdSchema,
     profileId: z.string().min(1),
-    joiningFence: z.number().int().nonnegative(),
-    registrationGen: z.number().int().positive().nullable(),
   }),
 );
 export type EnvironmentRecordProvenance = z.infer<

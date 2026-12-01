@@ -80478,32 +80478,13 @@ export const FROZEN_CATALOG_LINE_SNAPSHOTS = {
                         "profileId": {
                           "type": "string",
                           "minLength": 1
-                        },
-                        "joiningFence": {
-                          "type": "integer",
-                          "minimum": 0,
-                          "maximum": 9007199254740991
-                        },
-                        "registrationGen": {
-                          "anyOf": [
-                            {
-                              "type": "integer",
-                              "exclusiveMinimum": 0,
-                              "maximum": 9007199254740991
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
                         }
                       },
                       "required": [
                         "hostId",
                         "environmentId",
                         "providerId",
-                        "profileId",
-                        "joiningFence",
-                        "registrationGen"
+                        "profileId"
                       ],
                       "additionalProperties": false
                     }

@@ -24,8 +24,6 @@ const PROVENANCE = {
   environmentId: "environment-synthetic",
   providerId: "claude-code",
   profileId: "profile-synthetic",
-  joiningFence: 7,
-  registrationGen: 3,
 } as const;
 
 function keysAtAnyDepth(value: unknown): string[] {
