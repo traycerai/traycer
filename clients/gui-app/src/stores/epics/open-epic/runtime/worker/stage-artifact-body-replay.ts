@@ -1,7 +1,10 @@
 import { placeUncoveredBodyChanges } from "@/lib/editor/place-uncovered-body-changes";
 import { artifactReplaySchema } from "./artifact-replay-schema";
-import { isRecord } from "@/lib/editor/prosemirror-json";
-import type { Mark, Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
+import {
+  readArtifactDocument,
+  undeclaredArtifactContent,
+} from "@/editor-core/read-artifact-document";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   applyCanvasJson,
@@ -421,97 +424,6 @@ export function assertOwedBodyCandidateCanInstall(
 type ReplayBindingMetadata = Parameters<typeof updateYFragment>[3];
 
 /**
- * A body element or mark that the replay schema does not declare. That means
- * a host-only node the host contract does not list, or one the replay schema
- * could not declare from it.
- */
-class UndeclaredBodyContentError extends Error {
-  constructor(kind: "node" | "mark", name: string) {
-    super(`Replay does not declare the body ${kind} "${name}"`);
-  }
-}
-
-/** y-tiptap appends an eight-character hash to overlapping mark names. */
-const OVERLAPPING_MARK_SUFFIX = /--[a-zA-Z0-9+/=]{8}$/;
-
-function readReplayMarks(schema: Schema, attributes: unknown): Mark[] {
-  if (attributes === undefined) return [];
-  if (!isRecord(attributes)) throw new Error("Invalid body text attributes");
-  return Object.entries(attributes).map(([name, value]) => {
-    const markName = name.replace(OVERLAPPING_MARK_SUFFIX, "");
-    if (!Object.hasOwn(schema.marks, markName))
-      throw new UndeclaredBodyContentError("mark", markName);
-    // The binding accepts scalar flags for marks such as bold. They supply
-    // no named attributes, so let the schema apply defaults or reject them.
-    return schema.mark(markName, isRecord(value) ? value : undefined);
-  });
-}
-
-function readReplayText(schema: Schema, text: Y.XmlText): ProseMirrorNode[] {
-  const delta: unknown = text.toDelta();
-  if (!Array.isArray(delta)) throw new Error("Invalid body text delta");
-  return delta.map((operation: unknown) => {
-    if (!isRecord(operation) || typeof operation.insert !== "string")
-      throw new Error("Invalid body text insertion");
-    return schema.text(
-      operation.insert,
-      readReplayMarks(schema, operation.attributes),
-    );
-  });
-}
-
-function readReplayElement(
-  schema: Schema,
-  element: Y.XmlElement,
-  meta: ReplayBindingMetadata,
-): ProseMirrorNode {
-  const content: ProseMirrorNode[] = [];
-  for (const child of element.toArray()) {
-    if (child instanceof Y.XmlElement) {
-      content.push(readReplayElement(schema, child, meta));
-      continue;
-    }
-    if (!(child instanceof Y.XmlText))
-      throw new Error("Invalid body element child");
-
-    for (const node of readReplayText(schema, child)) content.push(node);
-  }
-  if (!Object.hasOwn(schema.nodes, element.nodeName))
-    throw new UndeclaredBodyContentError("node", element.nodeName);
-  // ProseMirror joins compatible adjacent text as it builds the fragment.
-  // Reading that run does not need the binding's Yjs-side normalization.
-  const node = schema.node(element.nodeName, element.getAttributes(), content);
-  meta.mapping.set(element, node);
-  return node;
-}
-
-function undeclaredContentIn(
-  schema: Schema,
-  parent: Y.XmlFragment | Y.XmlElement,
-): string | null {
-  for (const child of parent.toArray()) {
-    if (child instanceof Y.XmlElement) {
-      if (!Object.hasOwn(schema.nodes, child.nodeName))
-        return `node "${child.nodeName}"`;
-      const nested = undeclaredContentIn(schema, child);
-      if (nested !== null) return nested;
-      continue;
-    }
-    if (!(child instanceof Y.XmlText)) continue;
-    const delta: unknown = child.toDelta();
-    if (!Array.isArray(delta)) continue;
-    for (const operation of delta) {
-      if (!isRecord(operation) || !isRecord(operation.attributes)) continue;
-      for (const name of Object.keys(operation.attributes)) {
-        const markName = name.replace(OVERLAPPING_MARK_SUFFIX, "");
-        if (!Object.hasOwn(schema.marks, markName)) return `mark "${markName}"`;
-      }
-    }
-  }
-  return null;
-}
-
-/**
  * The first node or mark in `update`'s body that the replay schema does not
  * declare, named for a person to read, or null when every element is
  * declared or the update is not a whole history.
@@ -530,9 +442,9 @@ export function findUndeclaredBodyContent(
     if (!hasCompleteHistory(doc)) return null;
     const bodyName = artifactBodyFragmentName(artifactId);
     if (!doc.share.has(bodyName)) return null;
-    return undeclaredContentIn(
-      artifactReplaySchema,
+    return undeclaredArtifactContent(
       doc.getXmlFragment(bodyName),
+      artifactReplaySchema,
     );
   } catch {
     return null;
@@ -552,7 +464,14 @@ export function findUndeclaredBodyContent(
  * complete is what keeps a host-written body readable. See
  * `artifact-replay-schema.ts`.
  */
-function readReplayBody(doc: Y.Doc, bodyName: string) {
+function readReplayBody(
+  doc: Y.Doc,
+  bodyName: string,
+): {
+  readonly doc: ProseMirrorNode;
+  readonly fragment: Y.XmlFragment;
+  readonly meta: ReplayBindingMetadata;
+} | null {
   const schema = artifactReplaySchema;
   const meta: ReplayBindingMetadata = {
     mapping: new Map(),
@@ -560,15 +479,14 @@ function readReplayBody(doc: Y.Doc, bodyName: string) {
   };
   try {
     const fragment = doc.getXmlFragment(bodyName);
-    const nodes = fragment.toArray().map((element) => {
-      if (!(element instanceof Y.XmlElement))
-        throw new Error("Invalid body root child");
-      return readReplayElement(schema, element, meta);
+    const root = readArtifactDocument(fragment, schema, {
+      trackNode: (element, node) => {
+        meta.mapping.set(element, node);
+      },
+      // Replay writes the decoded document back. An element left out of it
+      // would be deleted from the body, so every element must decode.
+      omitElements: new Set(),
     });
-    const root =
-      nodes.length === 0
-        ? schema.topNodeType.create()
-        : schema.topNodeType.createChecked(null, nodes);
     return { doc: root, fragment, meta };
   } catch {
     return null;

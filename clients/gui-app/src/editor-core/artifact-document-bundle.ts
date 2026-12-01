@@ -15,7 +15,6 @@ import {
   TableHeader,
   TableCell,
 } from "@tiptap/extension-table";
-import { yXmlFragmentToProseMirrorRootNode } from "@tiptap/y-tiptap";
 import { createLowlight, common } from "lowlight";
 import type * as Y from "yjs";
 import { createIsolatedMarked } from "@/lib/markdown/isolated-marked";
@@ -25,6 +24,7 @@ import { ThreadAnchor } from "./extensions/thread-anchor";
 import { ArtifactImageNode } from "./nodes/image/artifact-image-node";
 import { ArtifactCodeBlock } from "./nodes/code-block/artifact-code-block";
 import { BlockBreakAsText } from "./extensions/block-break-as-text";
+import { readArtifactDocument } from "./read-artifact-document";
 
 const lowlight = createLowlight(common);
 
@@ -102,6 +102,19 @@ const extensions: AnyExtension[] = [
 ];
 
 const schema = getSchema(extensions);
+
+/**
+ * Elements the host writes that this schema has no node for, and that export
+ * leaves out of the file rather than failing on.
+ *
+ * The host turns a raw reference in agent-written Markdown (`spec:…`,
+ * `ticket:…`, `file:…` and the like) into an inline `mention` element. Export
+ * always produced the file without it: the binding's reader deleted the
+ * element it could not build. Leaving it out of the decoded copy keeps that
+ * file content and no longer writes to the body. Writing the reference out as
+ * text would change the exported file and is not decided here.
+ */
+const EXPORT_OMITTED_ELEMENTS: ReadonlySet<string> = new Set(["mention"]);
 // One long-lived manager for export/import; its private `marked` keeps its
 // tokenizer registrations off the module singleton like the editors do.
 const markdownManager = new MarkdownManager({
@@ -124,8 +137,17 @@ export const artifactDocumentBundle = {
   markdownManager,
   markdown: {
     serialize(fragment: Y.XmlFragment): string {
-      const root = yXmlFragmentToProseMirrorRootNode(fragment, schema);
-      const json: unknown = root.toJSON();
+      let json: unknown;
+      try {
+        json = readArtifactDocument(fragment, schema, {
+          trackNode: undefined,
+          omitElements: EXPORT_OMITTED_ELEMENTS,
+        }).toJSON();
+      } catch (cause: unknown) {
+        throw new Error("Artifact document could not be serialized.", {
+          cause,
+        });
+      }
       if (!isJsonContent(json)) {
         throw new Error("Artifact document could not be serialized.");
       }
