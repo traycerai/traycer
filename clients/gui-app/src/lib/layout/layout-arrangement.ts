@@ -20,7 +20,10 @@ import type {
   RailRegionId,
   ToolbarRegionId,
 } from "@/lib/layout/region-id";
-import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
+import {
+  isRateLimitCapableProvider,
+  type RateLimitProviderId,
+} from "@/lib/rate-limit-providers";
 
 /**
  * Where every region LIVES: order, side and host, and the per-provider picks
@@ -281,7 +284,7 @@ export interface LayoutArrangement {
 
 /** Every provider that reports account rate limits, in the strip's own order. */
 export const USAGE_PROVIDER_IDS: ReadonlyArray<RateLimitProviderId> =
-  rateLimitCapableProviderIdSchema.options;
+  rateLimitCapableProviderIdSchema.options.filter(isRateLimitCapableProvider);
 
 /**
  * Today's dock order, top to bottom.

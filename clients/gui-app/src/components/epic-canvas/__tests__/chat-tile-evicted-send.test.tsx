@@ -16,6 +16,7 @@ import {
 import {
   ADMITTED_SAVED_CREATOR_ACCESS,
   CHAT_ARTIFACT,
+  CHAT_ADDRESS,
   EPIC_ID,
   FIRST_TEXT,
   HASH,
@@ -41,6 +42,7 @@ import {
   teardownEvictedSendFixture,
   textInContent,
 } from "./chat-tile-evicted-send-support";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 /**
  * A message to a chat its host dropped the records of, through the real tile:
@@ -111,7 +113,8 @@ describe("a message sent to a chat the pool serves because its host dropped the 
       putInComposer(FIRST_TEXT);
       expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
       expect(
-        useComposerDraftStore.getState().drafts[CHAT_ARTIFACT.id]?.content,
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
       ).toEqual(draftOf(FIRST_TEXT));
       expect(streams.flatMap(sendFramesOf)).toEqual([]);
       expect(hydrates).toEqual([]);
@@ -127,7 +130,7 @@ describe("a message sent to a chat the pool serves because its host dropped the 
     clickSend();
 
     // Cleared like any send, pending, nothing sent, nothing toasted.
-    expect(composerDraftIsEmpty(CHAT_ARTIFACT.id)).toBe(true);
+    expect(composerDraftIsEmpty(CHAT_ADDRESS)).toBe(true);
     await waitFor(() => {
       expect(pendingRows()).toHaveLength(1);
     });
@@ -172,7 +175,7 @@ describe("a message sent to a chat the pool serves because its host dropped the 
       expect(pendingRows()).toHaveLength(0);
     });
     expect(rowsWithText(FIRST_TEXT)).toHaveLength(1);
-    expect(composerDraftIsEmpty(CHAT_ARTIFACT.id)).toBe(true);
+    expect(composerDraftIsEmpty(CHAT_ADDRESS)).toBe(true);
     expect(toast.getToasts()).toHaveLength(0);
     expect(streams).toHaveLength(2);
     expect(sendFramesOf(streams[1])).toHaveLength(1);
@@ -195,7 +198,7 @@ describe("a message sent to a chat the pool serves because its host dropped the 
     await waitFor(() => {
       expect(pendingRows()).toHaveLength(2);
     });
-    expect(composerDraftIsEmpty(CHAT_ARTIFACT.id)).toBe(true);
+    expect(composerDraftIsEmpty(CHAT_ADDRESS)).toBe(true);
     expect(streams[0].sent).toEqual([]);
     expect(hydrates).toHaveLength(1);
 

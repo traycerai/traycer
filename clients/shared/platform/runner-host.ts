@@ -504,10 +504,10 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * throws: transport failures collapse into the discriminated result.
    *
    * This is a REGISTRY-only write, like the version policy above and unlike
-   * anything on `IHostManagement`: it needs no route to the machine, nothing on
-   * the machine changes, and the removal is not permanent — see
-   * `host-deregister-fetcher.ts` for exactly what the route does and why the
-   * confirmation copy has to say a live host comes back.
+   * anything on `IHostManagement`: it needs no route to the machine and nothing
+   * on the machine changes. The computer stays out of the account until a
+   * sign-in made on that computer after the removal; see
+   * `host-deregister-fetcher.ts` for exactly what the route does.
    */
   deregisterHostFromAccount(
     bearerToken: string,

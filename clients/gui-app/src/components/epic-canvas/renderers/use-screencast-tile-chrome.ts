@@ -64,9 +64,8 @@ export function toastScreencastUnsupportedInteraction(
 
 /**
  * Shared-toolbar controller for a headless screencast tile. Capabilities
- * are nav-only; the address draft stays owned by focus, so an in-flight
- * agent navigation cannot clobber a URL the user is still editing.
- * A submitted draft yields to the next navState so redirects land.
+ * are nav-only; the address field keeps or drops a draft on the policy both
+ * tiles share (`use-address-draft.ts`).
  */
 export function useScreencastTileChrome(
   args: UseScreencastTileChromeArgs,
@@ -128,6 +127,7 @@ export function useScreencastTileChrome(
     },
     onAddressChange: draft.onAddressChange,
     onAddressFocusChange,
+    onAddressRevert: draft.onAddressRevert,
     onBack: () => {
       if (!navState.canGoBack) return;
       onBack();

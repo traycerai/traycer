@@ -1051,6 +1051,13 @@ interface ActiveConnection {
   maskDeadlineAt: number;
   /** When the current outage's first `host_detached` landed, or `null`. */
   detachedAt: number | null;
+  /**
+   * The streams were told to reset past the hold while this connection lived.
+   * Their consumers then wait on a snapshot that only a fresh subscription
+   * sends, so this connection never resumes again: every way back rebuilds,
+   * whatever the clock or a claim says later.
+   */
+  streamsReset: boolean;
   resumeExchange: ResumeExchange | null;
   /**
    * The two counters that gate inbound frames across an exchange. A frame is
@@ -2788,7 +2795,16 @@ export class RemoteSession<
     // prevent. A host that really is down still produces its refusal at the
     // `handleConnectionLost` funnel, which observes the host's own plane.
     this.reportEvidenceOutcome(this.dialAttemptId(generation), "indeterminate");
-    this.markStreamsReconnecting(provision.retryCause ?? null);
+    const retryCause = provision.retryCause ?? null;
+    if (this.connection?.relinking === true) {
+      // The session is still held, and the claim that follows either
+      // continues its subscriptions or rebuilds, which turns them itself.
+      for (const stream of this.subscriptions.values()) {
+        stream.notifyRetrying(retryCause);
+      }
+    } else {
+      this.markStreamsReconnecting(retryCause);
+    }
     const retryInMs = this.scheduleReconnectForFailedGeneration(
       generation,
       "backoff",
@@ -3048,6 +3064,7 @@ export class RemoteSession<
       masked: false,
       maskDeadlineAt: 0,
       detachedAt: null,
+      streamsReset: false,
       resumeExchange: null,
       startedExchanges: 0,
       admittedExchanges: 0,
@@ -5022,6 +5039,7 @@ export class RemoteSession<
         connection.resumeExchange === null &&
         !connection.relinking
       ) {
+        connection.streamsReset = true;
         this.markStreamsReconnecting(null);
       }
     }, RESUME_HOLD_MS);
@@ -5118,6 +5136,7 @@ export class RemoteSession<
       this.expireMask(connection);
     }
     if (this.holdHasPassed(connection) && !connection.relinking) {
+      connection.streamsReset = true;
       this.markStreamsReconnecting(null);
     }
   }
@@ -5297,13 +5316,16 @@ export class RemoteSession<
       // this branch is a guard rather than a case.
       return;
     }
-    // Resume needs a host that said it holds sessions, and a detach young
-    // enough that it still does. Past the hold a RESUME could only fail, so
-    // the rebuild below is the shorter way there.
+    // Resume needs a host that said it holds sessions, a detach young enough
+    // that it still does, and streams still waiting to continue. Past the hold
+    // a RESUME could only fail, and after a reset it would continue
+    // subscriptions whose consumers wait on a snapshot, so the rebuild below
+    // is the way back in both.
     if (
       connection.resumeNegotiated &&
       this.phase === "ready" &&
-      !this.holdHasPassed(connection)
+      !this.holdHasPassed(connection) &&
+      !connection.streamsReset
     ) {
       this.beginResumeExchange(generation, connection);
       return;
@@ -5517,18 +5539,25 @@ export class RemoteSession<
     }
   }
 
+  /**
+   * Once the streams have been told to reset, the way back is a rebuild, as
+   * {@link onHostAttached} takes: a claim that found the session would
+   * continue subscriptions whose consumers wait on a snapshot. A hold that
+   * passed without a reset (an exchange or a claim in progress) still claims.
+   */
   private canRelink(connection: ActiveConnection): boolean {
     return (
       this.phase === "ready" &&
       connection.resumeNegotiated &&
-      connection.relayClaim !== null
+      connection.relayClaim !== null &&
+      !connection.streamsReset
     );
   }
 
   /**
    * Keeps the session and leaves the leg: the mask starts or continues, and
-   * the next dial claims the session back. No hold applies, because only the
-   * claim can tell whether the session is still there. Nothing is retracted
+   * the next dial claims the session back. No hold starts here, because only
+   * the claim can tell whether the session is still there. Nothing is retracted
    * here: inside the mask the session has not gone down, and past it the down
    * edge has already run.
    */

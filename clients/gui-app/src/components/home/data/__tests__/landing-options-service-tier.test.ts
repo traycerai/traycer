@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { GuiAgentModelOption } from "@traycer/protocol/host";
 import {
-  nonDefaultServiceTiersForModel,
+  selectableServiceTiersForModel,
   normalizeServiceTierForModel,
   selectedServiceTierOption,
   serviceTierControlForModel,
@@ -42,21 +42,21 @@ const SOL = model("gpt-6.1-sol", [FAST, ULTRAFAST], null);
 const ASTRA_PRIORITY_ONLY = model("gpt-6-sol", [FAST], null);
 const NO_TIERS = model("gpt-5", [], null);
 
-describe("nonDefaultServiceTiersForModel / serviceTierControlForModel", () => {
+describe("selectableServiceTiersForModel / serviceTierControlForModel", () => {
   it("is none for a null model and a model without tiers", () => {
-    expect(nonDefaultServiceTiersForModel(null)).toEqual([]);
+    expect(selectableServiceTiersForModel(null)).toEqual([]);
     expect(serviceTierControlForModel(null)).toBe("none");
     expect(serviceTierControlForModel(NO_TIERS)).toBe("none");
   });
 
   it("is a toggle for exactly one non-default tier", () => {
-    expect(nonDefaultServiceTiersForModel(ASTRA_PRIORITY_ONLY)).toEqual([FAST]);
+    expect(selectableServiceTiersForModel(ASTRA_PRIORITY_ONLY)).toEqual([FAST]);
     expect(serviceTierControlForModel(ASTRA_PRIORITY_ONLY)).toBe("toggle");
   });
 
   it("is a menu in advertised order for several tiers", () => {
     expect(
-      nonDefaultServiceTiersForModel(SOL).map((option) => option.id),
+      selectableServiceTiersForModel(SOL).map((option) => option.id),
     ).toEqual(["priority", "ultrafast"]);
     expect(serviceTierControlForModel(SOL)).toBe("menu");
   });
@@ -67,13 +67,13 @@ describe("nonDefaultServiceTiersForModel / serviceTierControlForModel", () => {
       [{ id: "default", label: "Default", description: null }, FAST, FAST],
       "default",
     );
-    expect(nonDefaultServiceTiersForModel(withDefault)).toEqual([FAST]);
+    expect(selectableServiceTiersForModel(withDefault)).toEqual([FAST]);
     expect(serviceTierControlForModel(withDefault)).toBe("toggle");
   });
 
   it("offers no upgrade when a model advertises only its default", () => {
-    const onlyDefault = model("m", [FAST], "priority");
-    expect(nonDefaultServiceTiersForModel(onlyDefault)).toEqual([]);
+    const onlyDefault = model("m", [ULTRAFAST], "ultrafast");
+    expect(selectableServiceTiersForModel(onlyDefault)).toEqual([]);
     expect(serviceTierControlForModel(onlyDefault)).toBe("none");
   });
 });
@@ -120,6 +120,11 @@ describe("selectedServiceTierOption / standardServiceTierLabel", () => {
       "flex",
     );
     expect(standardServiceTierLabel(named)).toBe("Flex");
+  });
+
+  it("distinguishes Standard from an advertised Codex priority choice", () => {
+    const astra = model("gpt-6.2-astra", [FAST, ULTRAFAST], "priority");
+    expect(standardServiceTierLabel(astra)).toBe("Standard");
   });
 });
 

@@ -204,6 +204,8 @@ import {
   requestPaneOpenerFocus,
   resetPaneOpenerFocusForTests,
 } from "@/lib/canvas/focus-pane-opener";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 describe("the empty task canvas while its first sandbox send waits", () => {
   beforeEach(() => {
@@ -2789,7 +2791,9 @@ describe("a message for an existing chat whose sandbox rests", () => {
           expect(usePendingSandboxSendStore.getState().sends).toEqual({});
         });
         expect(
-          useComposerDraftStore.getState().drafts["existing-chat"]?.content,
+          useComposerDraftStore.getState().drafts[
+            chatDraftKey(epic1Chat("existing-chat"))
+          ]?.content,
         ).toEqual(MESSAGE_CONTENT);
         expect(mocks.wake).not.toHaveBeenCalled();
         expect(createChatCalls()).toEqual([]);
@@ -2892,7 +2896,9 @@ describe("a message for an existing chat whose sandbox rests", () => {
         });
         expect(usePendingSandboxSendStore.getState().sends).toEqual({});
         expect(
-          useComposerDraftStore.getState().drafts["existing-chat"]?.content,
+          useComposerDraftStore.getState().drafts[
+            chatDraftKey(epic1Chat("existing-chat"))
+          ]?.content,
         ).toEqual(MESSAGE_CONTENT);
         expect(createChatCalls()).toEqual([]);
       } finally {
@@ -2929,7 +2935,9 @@ describe("a message for an existing chat whose sandbox rests", () => {
           expect(usePendingSandboxSendStore.getState().sends).toEqual({});
         });
         expect(
-          useComposerDraftStore.getState().drafts["existing-chat"]?.content,
+          useComposerDraftStore.getState().drafts[
+            chatDraftKey(epic1Chat("existing-chat"))
+          ]?.content,
         ).toEqual(MESSAGE_CONTENT);
       } finally {
         unregister();
@@ -2982,7 +2990,9 @@ describe("a message for an existing chat whose sandbox rests", () => {
           expect(usePendingSandboxSendStore.getState().sends).toEqual({}),
         );
         expect(
-          useComposerDraftStore.getState().drafts["existing-chat"]?.content,
+          useComposerDraftStore.getState().drafts[
+            chatDraftKey(epic1Chat("existing-chat"))
+          ]?.content,
         ).toEqual(MESSAGE_CONTENT);
         expect(mocks.wake).not.toHaveBeenCalled();
         expect(createChatCalls()).toEqual([]);
@@ -2996,7 +3006,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       try {
         useComposerDraftStore
           .getState()
-          .replaceDraft("existing-chat", OCCUPIED_CHAT_DOC, null);
+          .replaceDraft(epic1Chat("existing-chat"), OCCUPIED_CHAT_DOC, null);
         let releaseHold: () => void = () => undefined;
         handoffHold.held = new Promise<void>((resolve) => {
           releaseHold = resolve;
@@ -3034,7 +3044,9 @@ describe("a message for an existing chat whose sandbox rests", () => {
           screen.getByRole("button", { name: "Open draft" }),
         ).toBeDefined();
         expect(
-          useComposerDraftStore.getState().drafts["existing-chat"]?.content,
+          useComposerDraftStore.getState().drafts[
+            chatDraftKey(epic1Chat("existing-chat"))
+          ]?.content,
         ).toEqual(OCCUPIED_CHAT_DOC);
       } finally {
         restoreLocks();
@@ -3092,7 +3104,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
           seedWaking();
           useComposerDraftStore
             .getState()
-            .replaceDraft("existing-chat", OCCUPIED_CHAT_DOC, null);
+            .replaceDraft(epic1Chat("existing-chat"), OCCUPIED_CHAT_DOC, null);
           usePendingSandboxSendStore.setState((state) => ({
             sends: {
               ...state.sends,
@@ -3214,8 +3226,9 @@ describe("a message for an existing chat whose sandbox rests", () => {
         SEND_ID,
       ]);
       expect(
-        useComposerDraftStore.getState().drafts["existing-chat"]?.content ??
-          null,
+        useComposerDraftStore.getState().drafts[
+          chatDraftKey(epic1Chat("existing-chat"))
+        ]?.content ?? null,
       ).not.toEqual(MESSAGE_CONTENT);
       expect(createChatCalls()).toEqual([]);
     });

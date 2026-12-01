@@ -127,13 +127,13 @@ describe("notification display", () => {
         chimeEventType: "done",
         originHostId: "origin-host-1",
       }),
-      replaceKey: "host:chat:chat-1",
+      replaceKey: 'host:chat:["epic-1","chat-1"]',
       deliveryKey: JSON.stringify([JSON.stringify(["host:n-1", 10, null])]),
       feedSource: "host",
       foregroundAppLocal: null,
     });
     expect(toastCalls).toHaveLength(1);
-    expect(toastCalls[0]?.options.id).toBe("host:chat:chat-1");
+    expect(toastCalls[0]?.options.id).toBe('host:chat:["epic-1","chat-1"]');
     expect(toastCalls[0]?.options.description).toBeUndefined();
     expect(playChime).toHaveBeenCalledOnce();
   });
@@ -286,9 +286,13 @@ describe("notification display", () => {
       sourceId: "stream.transport.error:chat-1:lost",
     };
 
-    expect(notificationReplaceKey(chatRow)).toBe("host:chat:chat-1");
+    expect(notificationReplaceKey(chatRow)).toBe(
+      'host:chat:["epic-1","chat-1"]',
+    );
     expect(notificationReplaceKey(epicRow)).toBe("host:epic:epic-2");
-    expect(notificationReplaceKey(interviewRow)).toBe("host:chat:chat-3");
+    expect(notificationReplaceKey(interviewRow)).toBe(
+      'host:chat:["epic-3","chat-3"]',
+    );
     expect(notificationReplaceKey(idFallbackRow)).toBe(
       "host:id:unparseable-entry",
     );
@@ -870,7 +874,7 @@ describe("host channel emission focus gate", () => {
           chatId: "chat-2",
         },
       },
-      replaceKey: "host:chat:chat-2",
+      replaceKey: 'host:chat:["epic-1","chat-2"]',
       // The aggregate key now reflects only this window's VISIBLE set (n-1
       // was filtered by focus), not the whole emission - per-row identity is
       // what main-process dedup consumes now, via `feedOccurrences`.
@@ -879,7 +883,7 @@ describe("host channel emission focus gate", () => {
         expect.objectContaining({
           key: N2_KEY,
           feedSource: "host",
-          replaceKey: "host:chat:chat-2",
+          replaceKey: 'host:chat:["epic-1","chat-2"]',
         }),
       ],
     });
@@ -1218,7 +1222,7 @@ describe("host channel emission focus gate", () => {
     // local-fallback path, which is genuinely focus-gated (see the blurred
     // local-fallback test below).
     expect(toastCalls.map((call) => call.options.id)).toEqual([
-      "host:chat:chat-2",
+      'host:chat:["epic-1","chat-2"]',
       "notification-batch",
     ]);
     expect(focused.playChime).toHaveBeenCalledOnce();

@@ -46,11 +46,13 @@ import {
   landingDraftRememberSynced,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
 const HOST_ID = "host-lifecycle";
 const CHAT_ID = "chat-1";
 const BLOCK_ID = "block-1";
 const EPIC_ID = "epic-1";
+const ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ID };
 const ORDINARY_SCOPE = "scp_ordinarydraftscope000001";
 const ORDINARY_OPERATION = "op-ordinary-a";
 const CONTENT_HASH = "1".repeat(64);
@@ -130,7 +132,7 @@ afterEach(() => {
     drafts: {},
     pendingSubmittedDraftDeletes: {},
   });
-  useInterviewDraftStore.setState({ draftsByChat: {} });
+  useInterviewDraftStore.setState({ draftsByAddress: {} });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   resetLandingDraftRetirementsForTests();
 });
@@ -167,12 +169,11 @@ function ordinaryChatContent(text: string, includeImage: boolean): JsonContent {
 function seedOrdinaryChatDraft(includeImage: boolean) {
   const store = useComposerDraftStore.getState();
   store.setSnapshot(
-    CHAT_ID,
+    ADDRESS,
     ordinaryChatContent("ordinary draft", includeImage),
     null,
   );
-  store.bindTarget(CHAT_ID, EPIC_ID);
-  const row = useComposerDraftStore.getState().drafts[CHAT_ID];
+  const row = useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)];
   if (row?.draftId === null || row?.draftId === undefined) {
     throw new Error("ordinary chat composer did not retain a draft id");
   }
@@ -205,8 +206,7 @@ function ordinaryPeer(
 
 describe("interview host binding", () => {
   it("survives one duplicate view unmounting while another is still open", () => {
-    useInterviewDraftStore.getState().bindTarget(CHAT_ID, BLOCK_ID, EPIC_ID);
-    useInterviewDraftStore.getState().saveDraft(CHAT_ID, BLOCK_ID, {
+    useInterviewDraftStore.getState().saveDraft(ADDRESS, BLOCK_ID, {
       pageIndex: 0,
       answers: [
         {
@@ -221,9 +221,9 @@ describe("interview host binding", () => {
 
     // Two live views of the same interview: split panes, or the same chat in
     // two windows.
-    bindInterviewDraftHost(CHAT_ID, BLOCK_ID, HOST_ID);
-    bindInterviewDraftHost(CHAT_ID, BLOCK_ID, HOST_ID);
-    unbindInterviewDraftHost(CHAT_ID, BLOCK_ID, HOST_ID);
+    bindInterviewDraftHost(ADDRESS, BLOCK_ID, HOST_ID);
+    bindInterviewDraftHost(ADDRESS, BLOCK_ID, HOST_ID);
+    unbindInterviewDraftHost(ADDRESS, BLOCK_ID, HOST_ID);
 
     // The surviving view still syncs. Without ref counting the first unmount
     // dropped the single entry and this collection came back empty.
@@ -231,7 +231,7 @@ describe("interview host binding", () => {
       collectDraftMirrorDirtyWrites(HOST_ID).map((entry) => entry.write.kind),
     ).toEqual(["interview"]);
 
-    unbindInterviewDraftHost(CHAT_ID, BLOCK_ID, HOST_ID);
+    unbindInterviewDraftHost(ADDRESS, BLOCK_ID, HOST_ID);
     expect(collectDraftMirrorDirtyWrites(HOST_ID)).toEqual([]);
   });
 });
@@ -294,7 +294,7 @@ describe("ordinary draft snapshots", () => {
       canvasWithoutCrop,
     ];
     for (const record of records) {
-      useComposerDraftStore.getState().addBrowserAnnotation(CHAT_ID, record);
+      useComposerDraftStore.getState().addBrowserAnnotation(ADDRESS, record);
     }
 
     const snapshot = captureLocalOrdinaryDraft(draftId);
@@ -319,7 +319,7 @@ describe("ordinary draft snapshots", () => {
     });
 
     useComposerDraftStore.getState().addBrowserAnnotation(
-      CHAT_ID,
+      ADDRESS,
       canvasAnnotationRecordSchema.parse({
         ...canvasCrop,
         annotationId: "canvas-added-after-capture",
@@ -330,12 +330,13 @@ describe("ordinary draft snapshots", () => {
     useComposerDraftStore
       .getState()
       .setSnapshot(
-        CHAT_ID,
+        ADDRESS,
         ordinaryChatContent("edited after capture", true),
         null,
       );
 
-    const editedRow = useComposerDraftStore.getState().drafts[CHAT_ID];
+    const editedRow =
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)];
     expect(editedRow?.draftId).toBe(draftId);
     expect(editedRow?.content).toEqual(
       ordinaryChatContent("edited after capture", true),
@@ -454,7 +455,7 @@ describe("ordinary draft peer handoff", () => {
     useComposerDraftStore
       .getState()
       .setSnapshot(
-        CHAT_ID,
+        ADDRESS,
         ordinaryChatContent("newer local text", false),
         null,
       );
@@ -469,9 +470,9 @@ describe("ordinary draft peer handoff", () => {
     );
     expect(settleOrdinaryDraftIfCurrent(snapshotB, recovered)).toBe(false);
     expect(freshPeerSettlements).toBe(0);
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      ordinaryChatContent("newer local text", false),
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+    ).toEqual(ordinaryChatContent("newer local text", false));
   });
 
   it("withholds file attachments before the peer reads or upserts and preserves local text", () => {
@@ -497,9 +498,8 @@ describe("ordinary draft peer handoff", () => {
         },
       ],
     };
-    useComposerDraftStore.getState().setSnapshot(CHAT_ID, fileContent, null);
-    useComposerDraftStore.getState().bindTarget(CHAT_ID, EPIC_ID);
-    const row = useComposerDraftStore.getState().drafts[CHAT_ID];
+    useComposerDraftStore.getState().setSnapshot(ADDRESS, fileContent, null);
+    const row = useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)];
     if (row?.draftId === null || row?.draftId === undefined) {
       throw new Error("file composer did not receive a draft id");
     }
@@ -526,9 +526,9 @@ describe("ordinary draft peer handoff", () => {
     expect(captureOrdinaryDraftSnapshot(row.draftId)).toBeNull();
     expect(peerReads).toBe(0);
     expect(peerUpserts).toBe(0);
-    expect(useComposerDraftStore.getState().drafts[CHAT_ID]?.content).toEqual(
-      fileContent,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content,
+    ).toEqual(fileContent);
   });
 });
 
@@ -541,23 +541,23 @@ describe("submitComposerDraft", () => {
       deleteFailures: 0,
     };
     mountSession(log);
-    bindComposerDraftHost(CHAT_ID, HOST_ID);
+    bindComposerDraftHost(ADDRESS, HOST_ID);
 
     const store = useComposerDraftStore.getState();
-    store.bindTarget(CHAT_ID, EPIC_ID);
-    store.setSnapshot(CHAT_ID, typed("sent message"), { from: 1, to: 13 });
+    store.setSnapshot(ADDRESS, typed("sent message"), { from: 1, to: 13 });
     const submittedDraftId =
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.draftId ?? null;
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.draftId ??
+      null;
     expect(submittedDraftId).not.toBeNull();
 
-    const finalize = submitComposerDraft(CHAT_ID);
+    const finalize = submitComposerDraft(ADDRESS);
     // The keystroke that lands while the flush/delete round-trip is still in
     // flight. It must not ride the submitted id.
     useComposerDraftStore
       .getState()
-      .setSnapshot(CHAT_ID, typed("next message"), { from: 1, to: 13 });
+      .setSnapshot(ADDRESS, typed("next message"), { from: 1, to: 13 });
     const nextDraftId =
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.draftId;
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.draftId;
     expect(nextDraftId).toBeDefined();
     expect(nextDraftId).not.toBe(submittedDraftId);
     await finalize;
@@ -580,14 +580,13 @@ describe("submitComposerDraft", () => {
       deleteFailures: 1,
     };
     const firstSession = mountSession(log);
-    bindComposerDraftHost(CHAT_ID, HOST_ID);
+    bindComposerDraftHost(ADDRESS, HOST_ID);
     const store = useComposerDraftStore.getState();
-    store.bindTarget(CHAT_ID, EPIC_ID);
-    store.setSnapshot(CHAT_ID, typed("accepted steer"), { from: 1, to: 14 });
+    store.setSnapshot(ADDRESS, typed("accepted steer"), { from: 1, to: 14 });
     const draftId = readDraftId();
     await firstSession.flush([draftId]);
 
-    await submitComposerDraft(CHAT_ID);
+    await submitComposerDraft(ADDRESS);
     const epochAfterSubmit = readDraft().resetEpoch;
     expect(readDraft().content).not.toEqual(typed("accepted steer"));
     expect(
@@ -607,11 +606,10 @@ describe("submitComposerDraft", () => {
 
   it("suppresses a late subscribe or cloud replay while deletion is fenced", async () => {
     const store = useComposerDraftStore.getState();
-    store.bindTarget(CHAT_ID, EPIC_ID);
-    store.setSnapshot(CHAT_ID, typed("submitted"), { from: 1, to: 10 });
+    store.setSnapshot(ADDRESS, typed("submitted"), { from: 1, to: 10 });
     const draftId = readDraftId();
-    store.clearDraft(CHAT_ID);
-    store.fenceAndDetachSubmittedDraft(CHAT_ID, draftId, HOST_ID);
+    store.clearDraft(ADDRESS);
+    store.fenceAndDetachSubmittedDraft(ADDRESS, draftId, HOST_ID);
     const epochAfterSubmit = readDraft().resetEpoch;
 
     await applyIncomingDraftDocument({
@@ -729,7 +727,7 @@ describe("submitComposerDraft: a row the tab host does not own (fixup B)", () =>
       retractFailures: 0,
     };
     mountTabHostSession(TAB_HOST, log);
-    bindComposerDraftHost(CHAT_ID, TAB_HOST);
+    bindComposerDraftHost(ADDRESS, TAB_HOST);
 
     const draftId = "foreign-submit-replica";
     await applyForeignComposerDocument({
@@ -738,10 +736,10 @@ describe("submitComposerDraft: a row the tab host does not own (fixup B)", () =>
       origin: "replica",
     });
 
-    await submitComposerDraft(CHAT_ID);
+    await submitComposerDraft(ADDRESS);
 
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.draftId,
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.draftId,
     ).toBeNull();
     // The fake answers the retract, so the pending entry - not just the
     // draft binding - is expected to drain once that answer lands.
@@ -761,7 +759,7 @@ describe("submitComposerDraft: a row the tab host does not own (fixup B)", () =>
       retractFailures: 1,
     };
     mountTabHostSession(TAB_HOST, log);
-    bindComposerDraftHost(CHAT_ID, TAB_HOST);
+    bindComposerDraftHost(ADDRESS, TAB_HOST);
 
     const draftId = "foreign-submit-retract-retry";
     await applyForeignComposerDocument({
@@ -770,7 +768,7 @@ describe("submitComposerDraft: a row the tab host does not own (fixup B)", () =>
       origin: "replica",
     });
 
-    await submitComposerDraft(CHAT_ID);
+    await submitComposerDraft(ADDRESS);
 
     await vi.waitFor(() => {
       expect(
@@ -800,7 +798,7 @@ describe("submitComposerDraft: a row the tab host does not own (fixup B)", () =>
       retractFailures: 0,
     };
     mountTabHostSession(TAB_HOST, log);
-    bindComposerDraftHost(CHAT_ID, TAB_HOST);
+    bindComposerDraftHost(ADDRESS, TAB_HOST);
 
     const draftId = "foreign-submit-own-elsewhere";
     await applyForeignComposerDocument({
@@ -809,10 +807,10 @@ describe("submitComposerDraft: a row the tab host does not own (fixup B)", () =>
       origin: "own",
     });
 
-    await submitComposerDraft(CHAT_ID);
+    await submitComposerDraft(ADDRESS);
 
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.draftId,
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.draftId,
     ).toBeNull();
     await vi.waitFor(() => {
       expect(log.retracts).toEqual([draftId]);
@@ -830,7 +828,7 @@ describe("submitComposerDraft: a row the tab host does not own (fixup B)", () =>
       retractFailures: 0,
     };
     mountTabHostSession(TAB_HOST, log);
-    bindComposerDraftHost(CHAT_ID, TAB_HOST);
+    bindComposerDraftHost(ADDRESS, TAB_HOST);
 
     const draftId = "own-submit-on-tab-host";
     await applyForeignComposerDocument({
@@ -839,7 +837,7 @@ describe("submitComposerDraft: a row the tab host does not own (fixup B)", () =>
       origin: "own",
     });
 
-    await submitComposerDraft(CHAT_ID);
+    await submitComposerDraft(ADDRESS);
 
     expect(log.deletes).toEqual([draftId]);
     expect(log.retracts).toEqual([]);
@@ -936,7 +934,7 @@ describe("submitComposerDraft: an unacknowledged fork (fixup round 3)", () => {
       retractFailures: 0,
     };
     mountTabHostSession(TAB_HOST, log);
-    bindComposerDraftHost(CHAT_ID, TAB_HOST);
+    bindComposerDraftHost(ADDRESS, TAB_HOST);
 
     await applyForeignComposerDocument({
       draftId: "ancestor-row",
@@ -944,21 +942,23 @@ describe("submitComposerDraft: an unacknowledged fork (fixup round 3)", () => {
       origin: "replica",
     });
 
-    useComposerDraftStore.getState().detachDraftIdentity(CHAT_ID);
+    useComposerDraftStore.getState().detachDraftIdentity(ADDRESS);
     const freshId =
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.draftId ?? null;
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.draftId ??
+      null;
     expect(freshId).not.toBeNull();
     expect(freshId).not.toBe("ancestor-row");
 
-    await submitComposerDraft(CHAT_ID);
+    await submitComposerDraft(ADDRESS);
 
     expect(log.retracts).toEqual(["ancestor-row"]);
     expect(log.deletes).toEqual([freshId]);
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.draftId,
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.draftId,
     ).toBeNull();
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.supersedes,
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]
+        ?.supersedes,
     ).toBeNull();
     if (freshId === null) throw new Error("expected a fresh draftId");
     expect(
@@ -980,7 +980,7 @@ describe("submitComposerDraft: an unacknowledged fork (fixup round 3)", () => {
       retractFailures: 1,
     };
     mountTabHostSession(TAB_HOST, log);
-    bindComposerDraftHost(CHAT_ID, TAB_HOST);
+    bindComposerDraftHost(ADDRESS, TAB_HOST);
 
     await applyForeignComposerDocument({
       draftId: "ancestor-row-retry",
@@ -988,13 +988,14 @@ describe("submitComposerDraft: an unacknowledged fork (fixup round 3)", () => {
       origin: "replica",
     });
 
-    useComposerDraftStore.getState().detachDraftIdentity(CHAT_ID);
+    useComposerDraftStore.getState().detachDraftIdentity(ADDRESS);
     const freshId =
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.draftId ?? null;
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.draftId ??
+      null;
     expect(freshId).not.toBeNull();
     if (freshId === null) throw new Error("expected a fresh draftId");
 
-    await submitComposerDraft(CHAT_ID);
+    await submitComposerDraft(ADDRESS);
 
     await vi.waitFor(() => {
       expect(
@@ -1020,7 +1021,7 @@ describe("submitComposerDraft: an unacknowledged fork (fixup round 3)", () => {
     const deferredRetract = createDeferred<{ retracted: boolean }>();
     log.deferredRetracts.set("ancestor-row", deferredRetract);
     mountTabHostSessionWithDeferredRetract(TAB_HOST, log);
-    bindComposerDraftHost(CHAT_ID, TAB_HOST);
+    bindComposerDraftHost(ADDRESS, TAB_HOST);
 
     await applyForeignComposerDocument({
       draftId: "ancestor-row",
@@ -1028,16 +1029,17 @@ describe("submitComposerDraft: an unacknowledged fork (fixup round 3)", () => {
       origin: "replica",
     });
 
-    useComposerDraftStore.getState().detachDraftIdentity(CHAT_ID);
+    useComposerDraftStore.getState().detachDraftIdentity(ADDRESS);
     const freshId =
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.draftId ?? null;
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.draftId ??
+      null;
     expect(freshId).not.toBeNull();
     if (freshId === null) throw new Error("expected a fresh draftId");
 
     // Not awaited: `submitComposerDraft` reads `before` and fences the row
     // synchronously before it ever suspends on the ancestor retract, so the
     // fence has already run by the time this line returns.
-    const submit = submitComposerDraft(CHAT_ID);
+    const submit = submitComposerDraft(ADDRESS);
 
     await vi.waitFor(() => {
       expect(log.retracts).toContain("ancestor-row");
@@ -1047,15 +1049,16 @@ describe("submitComposerDraft: an unacknowledged fork (fixup round 3)", () => {
     // row already shows no draftId while submit is parked on the deferred
     // retract.
     expect(
-      useComposerDraftStore.getState().drafts[CHAT_ID]?.draftId,
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.draftId,
     ).toBeNull();
 
     // The keystroke that lands while the retract round trip is still open.
     useComposerDraftStore
       .getState()
-      .setSnapshot(CHAT_ID, typed("after submit"), { from: 1, to: 1 });
+      .setSnapshot(ADDRESS, typed("after submit"), { from: 1, to: 1 });
 
-    const editedRow = useComposerDraftStore.getState().drafts[CHAT_ID];
+    const editedRow =
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)];
     if (editedRow === undefined) throw new Error("expected an edited row");
     const editedId = editedRow.draftId;
     expect(editedId).not.toBeNull();
@@ -1071,7 +1074,8 @@ describe("submitComposerDraft: an unacknowledged fork (fixup round 3)", () => {
     // during the awaited retract must not ride the fresh id's tombstone, and
     // must not be tombstoned under its own id either.
     expect(log.deletes).toEqual([freshId]);
-    const finalRow = useComposerDraftStore.getState().drafts[CHAT_ID];
+    const finalRow =
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)];
     if (finalRow === undefined) {
       throw new Error("expected the edited row to survive");
     }
@@ -1851,7 +1855,7 @@ describe("sweepAbsentCloudDraftMirrors", () => {
 });
 
 function readDraft() {
-  const draft = useComposerDraftStore.getState().drafts[CHAT_ID];
+  const draft = useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)];
   if (draft === undefined) throw new Error("missing composer draft");
   return draft;
 }

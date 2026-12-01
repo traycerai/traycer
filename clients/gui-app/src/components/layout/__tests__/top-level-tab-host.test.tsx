@@ -1687,6 +1687,7 @@ describe("TopLevelTabHost: a background epic's pending interview card cannot sna
               >
                 <TooltipProvider>
                   <PendingInterviewCard
+                    epicId="epic-a"
                     chatId="interview-chat"
                     blockId="interview-block"
                     questions={[FREE_TEXT_QUESTION]}

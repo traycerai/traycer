@@ -7,8 +7,10 @@ import {
   useComposerDraftStore,
   type DraftState,
 } from "../composer-draft-store";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 
-const STORAGE_KEY = "traycer-gui-app:composer-drafts";
+const STORAGE_KEY = "traycer-gui-app:composer-drafts-by-task";
 
 const MENTION_DRAFT: DraftState = {
   content: {
@@ -42,7 +44,6 @@ const MENTION_DRAFT: DraftState = {
   revision: 0,
   draftId: null,
   hostRevision: 0,
-  targetEpicId: null,
   lastTouchedAt: 0,
   generation: 0,
   syncedGeneration: 0,
@@ -77,13 +78,16 @@ describe("composer draft store hydration", () => {
       STORAGE_KEY,
       JSON.stringify({
         version: 1,
-        state: { drafts: { task1: MENTION_DRAFT } },
+        state: {
+          drafts: { [chatDraftKey(epic1Chat("task1"))]: MENTION_DRAFT },
+        },
       }),
     );
 
     await useComposerDraftStore.persist.rehydrate();
 
-    const draft = useComposerDraftStore.getState().drafts.task1;
+    const draft =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat("task1"))];
     expect(draft).toBeDefined();
     if (draft === undefined) return;
     expect(draft.resetEpoch).toBe(1);
@@ -101,8 +105,8 @@ describe("composer draft store hydration", () => {
     const notify = vi.fn();
     const unsubscribe = useComposerDraftStore.subscribe(notify);
 
-    const first = readComposerDraftSnapshot("missing-task");
-    const second = readComposerDraftSnapshot("missing-task");
+    const first = readComposerDraftSnapshot(epic1Chat("missing-task"));
+    const second = readComposerDraftSnapshot(epic1Chat("missing-task"));
 
     unsubscribe();
     expect(first).toBe(second);
@@ -121,7 +125,7 @@ describe("composer draft store hydration", () => {
         version: 1,
         state: {
           drafts: {
-            detached: {
+            [chatDraftKey(epic1Chat("detached"))]: {
               content: MENTION_DRAFT.content,
               selection: null,
               draftId: null,
@@ -132,9 +136,11 @@ describe("composer draft store hydration", () => {
     );
 
     await useComposerDraftStore.persist.rehydrate();
-    expect(useComposerDraftStore.getState().drafts.detached?.draftId).toBe(
-      null,
-    );
+    expect(
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat("detached"))
+      ]?.draftId,
+    ).toBe(null);
   });
 
   it("gives a legacy draft the same id in every window that hydrates it", async () => {
@@ -147,16 +153,23 @@ describe("composer draft store hydration", () => {
         version: 1,
         state: {
           drafts: {
-            legacy: { content: MENTION_DRAFT.content, selection: null },
+            [chatDraftKey(epic1Chat("legacy"))]: {
+              content: MENTION_DRAFT.content,
+              selection: null,
+            },
           },
         },
       }),
     );
 
     await useComposerDraftStore.persist.rehydrate();
-    const first = useComposerDraftStore.getState().drafts.legacy?.draftId;
+    const first =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat("legacy"))]
+        ?.draftId;
     await useComposerDraftStore.persist.rehydrate();
-    const second = useComposerDraftStore.getState().drafts.legacy?.draftId;
+    const second =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat("legacy"))]
+        ?.draftId;
 
     expect(first).toBe(legacyComposerDraftId("legacy"));
     expect(second).toBe(first);
@@ -174,9 +187,12 @@ describe("composer draft store hydration", () => {
         version: 1,
         state: {
           drafts: {
-            nullEntry: null,
-            malformedEntry: { content: null, selection: null },
-            legacy: legacyDraft,
+            [chatDraftKey(epic1Chat("nullEntry"))]: null,
+            [chatDraftKey(epic1Chat("malformedEntry"))]: {
+              content: null,
+              selection: null,
+            },
+            [chatDraftKey(epic1Chat("legacy"))]: legacyDraft,
           },
         },
       }),
@@ -184,7 +200,10 @@ describe("composer draft store hydration", () => {
 
     await useComposerDraftStore.persist.rehydrate();
 
-    const hydrated = useComposerDraftStore.getState().drafts.legacy;
+    const hydrated =
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat("legacy"))
+      ];
     expect(hydrated).toBeDefined();
     if (hydrated === undefined) return;
     if (hydrated.draftId === null) {
@@ -199,7 +218,6 @@ describe("composer draft store hydration", () => {
       resetEpoch: 1,
       draftId: hydrated.draftId,
       hostRevision: 0,
-      targetEpicId: null,
       lastTouchedAt: 0,
       generation: 1,
       syncedGeneration: 0,
@@ -215,15 +233,21 @@ describe("composer draft store hydration", () => {
   it("rehydrates a submitted-draft deletion fence after renderer restart", async () => {
     useComposerDraftStore
       .getState()
-      .setSnapshot("chat-fenced", MENTION_DRAFT.content, null);
+      .setSnapshot(epic1Chat("chat-fenced"), MENTION_DRAFT.content, null);
     const draftId =
-      useComposerDraftStore.getState().drafts["chat-fenced"]?.draftId;
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat("chat-fenced"))
+      ]?.draftId;
     if (draftId === null || draftId === undefined) {
       throw new Error("draft id was not minted");
     }
     useComposerDraftStore
       .getState()
-      .fenceAndDetachSubmittedDraft("chat-fenced", draftId, "host-a");
+      .fenceAndDetachSubmittedDraft(
+        epic1Chat("chat-fenced"),
+        draftId,
+        "host-a",
+      );
     const persisted = window.localStorage.getItem(STORAGE_KEY);
     expect(persisted).not.toBeNull();
 
@@ -253,24 +277,24 @@ describe("composer draft store hydration", () => {
         version: 1,
         state: {
           drafts: {
-            edited: {
+            [chatDraftKey(epic1Chat("edited"))]: {
               content: MENTION_DRAFT.content,
               selection: null,
               draftId: legacy,
               hostRevision: 2,
             },
-            forkedFromLegacy: {
+            [chatDraftKey(epic1Chat("forkedFromLegacy"))]: {
               content: MENTION_DRAFT.content,
               selection: null,
               draftId: "d-fork",
               supersedes: legacy,
             },
-            detached: {
+            [chatDraftKey(epic1Chat("detached"))]: {
               content: MENTION_DRAFT.content,
               selection: null,
               draftId: null,
             },
-            minted: {
+            [chatDraftKey(epic1Chat("minted"))]: {
               content: MENTION_DRAFT.content,
               selection: null,
               draftId: "d-minted",
@@ -287,14 +311,24 @@ describe("composer draft store hydration", () => {
     await useComposerDraftStore.persist.rehydrate();
 
     const state = useComposerDraftStore.getState();
-    expect(state.drafts.edited?.draftId).toBe(derived);
-    expect(state.drafts.edited?.draftId).toBe(
+    expect(state.drafts[chatDraftKey(epic1Chat("edited"))]?.draftId).toBe(
+      derived,
+    );
+    expect(state.drafts[chatDraftKey(epic1Chat("edited"))]?.draftId).toBe(
       legacyComposerDraftId("7f1c1d2a-9b4e-4d8e-8f2a-3c5b6d7e8f90"),
     );
-    expect(state.drafts.edited?.hostRevision).toBe(2);
-    expect(state.drafts.forkedFromLegacy?.supersedes).toBe(derived);
-    expect(state.drafts.detached?.draftId).toBeNull();
-    expect(state.drafts.minted?.draftId).toBe("d-minted");
+    expect(state.drafts[chatDraftKey(epic1Chat("edited"))]?.hostRevision).toBe(
+      2,
+    );
+    expect(
+      state.drafts[chatDraftKey(epic1Chat("forkedFromLegacy"))]?.supersedes,
+    ).toBe(derived);
+    expect(
+      state.drafts[chatDraftKey(epic1Chat("detached"))]?.draftId,
+    ).toBeNull();
+    expect(state.drafts[chatDraftKey(epic1Chat("minted"))]?.draftId).toBe(
+      "d-minted",
+    );
     expect(state.pendingSubmittedDraftDeletes).toEqual({
       [derived]: { hostId: "host-a", retract: false },
       "d-other": { hostId: "host-b", retract: true },
@@ -308,13 +342,13 @@ describe("composer draft store hydration", () => {
         version: 1,
         state: {
           drafts: {
-            forked: {
+            [chatDraftKey(epic1Chat("forked"))]: {
               content: MENTION_DRAFT.content,
               selection: null,
               draftId: "d-new",
               supersedes: "d-old",
             },
-            plain: {
+            [chatDraftKey(epic1Chat("plain"))]: {
               content: MENTION_DRAFT.content,
               selection: null,
               draftId: "d-plain",
@@ -327,8 +361,8 @@ describe("composer draft store hydration", () => {
     await useComposerDraftStore.persist.rehydrate();
 
     const drafts = useComposerDraftStore.getState().drafts;
-    expect(drafts.forked?.supersedes).toBe("d-old");
-    expect(drafts.plain?.supersedes).toBeNull();
+    expect(drafts[chatDraftKey(epic1Chat("forked"))]?.supersedes).toBe("d-old");
+    expect(drafts[chatDraftKey(epic1Chat("plain"))]?.supersedes).toBeNull();
   });
 });
 
@@ -414,23 +448,28 @@ describe("composer draft store clearDraft", () => {
     const taskId = "task-clear-1";
     useComposerDraftStore
       .getState()
-      .setSnapshot(taskId, MENTION_DRAFT.content, {
+      .setSnapshot(epic1Chat(taskId), MENTION_DRAFT.content, {
         from: 1,
         to: 1,
       });
-    const before = useComposerDraftStore.getState().drafts[taskId];
+    const before =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))];
     expect(before).toBeDefined();
     if (before === undefined) return;
     expect(before.resetEpoch).toBe(0);
 
-    useComposerDraftStore.getState().clearDraft(taskId);
+    useComposerDraftStore.getState().clearDraft(epic1Chat(taskId));
 
-    const after = useComposerDraftStore.getState().drafts[taskId];
+    const after =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))];
     expect(after).toBeDefined();
     if (after === undefined) return;
     // Entry must remain so every mounted useChatComposerDraft can observe
     // the epoch change (old clearDraft deleted the key instead).
-    expect(taskId in useComposerDraftStore.getState().drafts).toBe(true);
+    expect(
+      chatDraftKey(epic1Chat(taskId)) in
+        useComposerDraftStore.getState().drafts,
+    ).toBe(true);
     expect(after.content).toEqual(EMPTY_DOC);
     expect(after.selection).toEqual(EMPTY_SELECTION);
     expect(after.resetEpoch).toBe(before.resetEpoch + 1);
@@ -440,16 +479,18 @@ describe("composer draft store clearDraft", () => {
     const taskId = "task-clear-2";
     useComposerDraftStore
       .getState()
-      .setSnapshot(taskId, MENTION_DRAFT.content, null);
+      .setSnapshot(epic1Chat(taskId), MENTION_DRAFT.content, null);
 
-    useComposerDraftStore.getState().clearDraft(taskId);
-    const first = useComposerDraftStore.getState().drafts[taskId];
+    useComposerDraftStore.getState().clearDraft(epic1Chat(taskId));
+    const first =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))];
     expect(first?.resetEpoch).toBe(1);
 
     // Clear again while already empty: a sibling that applied epoch 1 must
     // still observe the second broadcast.
-    useComposerDraftStore.getState().clearDraft(taskId);
-    const second = useComposerDraftStore.getState().drafts[taskId];
+    useComposerDraftStore.getState().clearDraft(epic1Chat(taskId));
+    const second =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))];
     expect(second?.resetEpoch).toBe(2);
     expect(second?.content).toEqual(EMPTY_DOC);
   });
@@ -465,16 +506,21 @@ describe("composer draft store revision (CAS token)", () => {
     const taskId = "task-revision-1";
     useComposerDraftStore
       .getState()
-      .setSnapshot(taskId, MENTION_DRAFT.content, { from: 1, to: 1 });
-    const afterContent = useComposerDraftStore.getState().drafts[taskId];
+      .setSnapshot(epic1Chat(taskId), MENTION_DRAFT.content, {
+        from: 1,
+        to: 1,
+      });
+    const afterContent =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))];
     expect(afterContent?.revision).toBe(1);
 
     // Caret-only: goes through setSelection under the event-driven contract.
     // setSnapshot is reserved for real document mutations and always bumps.
     useComposerDraftStore
       .getState()
-      .setSelection(taskId, { from: 3, to: 3 }, "host-a");
-    const afterSelection = useComposerDraftStore.getState().drafts[taskId];
+      .setSelection(epic1Chat(taskId), { from: 3, to: 3 }, "host-a");
+    const afterSelection =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))];
     expect(afterSelection?.revision).toBe(1);
     expect(afterSelection?.selection).toEqual({ from: 3, to: 3 });
   });
@@ -483,19 +529,22 @@ describe("composer draft store revision (CAS token)", () => {
     const taskId = "task-revision-2";
     useComposerDraftStore
       .getState()
-      .setSnapshot(taskId, MENTION_DRAFT.content, null);
-    const afterSet = useComposerDraftStore.getState().drafts[taskId];
+      .setSnapshot(epic1Chat(taskId), MENTION_DRAFT.content, null);
+    const afterSet =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))];
     expect(afterSet?.revision).toBe(1);
 
     useComposerDraftStore
       .getState()
-      .replaceDraft(taskId, EMPTY_DOC, EMPTY_SELECTION);
-    const afterReplace = useComposerDraftStore.getState().drafts[taskId];
+      .replaceDraft(epic1Chat(taskId), EMPTY_DOC, EMPTY_SELECTION);
+    const afterReplace =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))];
     expect(afterReplace?.revision).toBe(2);
     expect(afterReplace?.resetEpoch).toBe(1);
 
-    useComposerDraftStore.getState().clearDraft(taskId);
-    const afterClear = useComposerDraftStore.getState().drafts[taskId];
+    useComposerDraftStore.getState().clearDraft(epic1Chat(taskId));
+    const afterClear =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))];
     expect(afterClear?.revision).toBe(3);
     expect(afterClear?.resetEpoch).toBe(2);
   });
@@ -505,13 +554,21 @@ describe("composer draft store revision (CAS token)", () => {
       STORAGE_KEY,
       JSON.stringify({
         version: 1,
-        state: { drafts: { task1: { ...MENTION_DRAFT, revision: 7 } } },
+        state: {
+          drafts: {
+            [chatDraftKey(epic1Chat("task1"))]: {
+              ...MENTION_DRAFT,
+              revision: 7,
+            },
+          },
+        },
       }),
     );
 
     await useComposerDraftStore.persist.rehydrate();
 
-    const draft = useComposerDraftStore.getState().drafts.task1;
+    const draft =
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat("task1"))];
     expect(draft).toBeDefined();
     if (draft === undefined) return;
     expect(draft.resetEpoch).toBe(1);
@@ -533,13 +590,18 @@ describe("composer draft store revision (CAS token)", () => {
       STORAGE_KEY,
       JSON.stringify({
         version: 1,
-        state: { drafts: { "legacy-task": legacyDraft } },
+        state: {
+          drafts: { [chatDraftKey(epic1Chat("legacy-task"))]: legacyDraft },
+        },
       }),
     );
 
     await useComposerDraftStore.persist.rehydrate();
 
-    const draft = useComposerDraftStore.getState().drafts["legacy-task"];
+    const draft =
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat("legacy-task"))
+      ];
     expect(draft).toBeDefined();
     if (draft === undefined) return;
     // (a) normalized to 0 — not undefined, not NaN.
@@ -550,21 +612,25 @@ describe("composer draft store revision (CAS token)", () => {
     // (b) a real content change bumps 0 → 1 (not NaN).
     useComposerDraftStore
       .getState()
-      .setSnapshot("legacy-task", EMPTY_DOC, EMPTY_SELECTION);
-    const afterEdit = useComposerDraftStore.getState().drafts["legacy-task"];
+      .setSnapshot(epic1Chat("legacy-task"), EMPTY_DOC, EMPTY_SELECTION);
+    const afterEdit =
+      useComposerDraftStore.getState().drafts[
+        chatDraftKey(epic1Chat("legacy-task"))
+      ];
     expect(afterEdit?.revision).toBe(1);
     expect(Number.isNaN(afterEdit?.revision)).toBe(false);
 
     // (c) full CAS round-trip can succeed: capture, no mutation, token still matches.
-    const captured = readComposerDraftSnapshot("legacy-task");
+    const captured = readComposerDraftSnapshot(epic1Chat("legacy-task"));
     expect(captured.revision).toBe(1);
     expect(captured.revision).toBe(
-      readComposerDraftSnapshot("legacy-task").revision,
+      readComposerDraftSnapshot(epic1Chat("legacy-task")).revision,
     );
     // clearDraft via replaceDraft would clear; here we only prove equality
     // still works (NaN !== NaN would make this permanently fail).
     expect(
-      captured.revision === readComposerDraftSnapshot("legacy-task").revision,
+      captured.revision ===
+        readComposerDraftSnapshot(epic1Chat("legacy-task")).revision,
     ).toBe(true);
   });
 });

@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Zap } from "lucide-react";
 import {
-  nonDefaultServiceTiersForModel,
+  selectableServiceTiersForModel,
   normalizeServiceTierForModel,
   standardServiceTierLabel,
 } from "@/components/home/data/landing-options";
@@ -31,7 +31,7 @@ export function ServiceTierMenuButton(props: ServiceTierMenuButtonProps) {
   const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(
     null,
   );
-  const options = nonDefaultServiceTiersForModel(config.selectedModel);
+  const options = selectableServiceTiersForModel(config.selectedModel);
   const selected = normalizeServiceTierForModel(
     config.value,
     config.selectedModel,
