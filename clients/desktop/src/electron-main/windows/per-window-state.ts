@@ -228,6 +228,7 @@ export class PerWindowState {
     const durableWrite = this.store.setWindowSnapshots(
       { [windowId]: next },
       lineageEdits,
+      null,
     );
     return durableWrite.then(() => {
       this.events.emit("change", {
@@ -262,7 +263,7 @@ export class PerWindowState {
 
   async prepareLegacyLandingSnapshots(): Promise<void> {
     if (this.store?.loadedAuthoritatively() === false)
-      await this.store.setWindowSnapshots({}, []);
+      await this.store.setWindowSnapshots({}, [], null);
   }
 
   savedLandingSnapshots(): ReadonlyMap<string, PerWindowSnapshot> {
@@ -526,15 +527,24 @@ export class PerWindowState {
   ): Promise<void> {
     for (const [windowId, snapshot] of Object.entries(entries))
       this.snapshots.set(windowId, snapshot);
-    await this.store?.setWindowSnapshots(entries, []);
-    if (transfer !== null) {
-      this.publishLandingTransfer(
-        Object.keys(entries),
-        transfer.draftId,
-        transfer.owner,
-      );
-      return;
-    }
+    const windowIds = Object.keys(entries);
+    const publication =
+      transfer === null
+        ? null
+        : {
+            draftId: transfer.draftId,
+            publish: () =>
+              this.publishLandingTransfer(
+                windowIds,
+                transfer.draftId,
+                transfer.owner,
+              ),
+          };
+    // The IPC reply follows the first write attempt, while main still owes
+    // the ownership notice until a successful write, including a retry.
+    if (this.store === null) publication?.publish();
+    else await this.store.setWindowSnapshots(entries, [], publication);
+    if (publication !== null) return;
     for (const [windowId, snapshot] of Object.entries(entries)) {
       if (this.snapshots.get(windowId) === snapshot)
         this.events.emit("change", {
@@ -550,7 +560,13 @@ export class PerWindowState {
     draftId: string,
     owner: TransferredDraftOwner,
   ): void {
-    if (this.transferredDrafts.get(draftId) !== owner) return;
+    if (
+      this.transferredDrafts.get(draftId) !== owner ||
+      !this.get(owner.windowId).landingDrafts.some(
+        (draft) => draft.id === draftId && draft.ownershipEpoch === owner.epoch,
+      )
+    )
+      return;
     for (const windowId of windows) {
       if (!this.snapshots.has(windowId)) continue;
       this.events.emit("change", {

@@ -32,6 +32,12 @@ interface DesktopStateStoreLogger {
   error(message: string, meta: unknown): void;
 }
 
+interface WindowSnapshotPublication {
+  /** A newer publication of the same draft supersedes the old one. */
+  readonly draftId: string;
+  readonly publish: () => void;
+}
+
 export interface DesktopStateStoreOptions {
   readonly filePath: string;
   readonly logger: DesktopStateStoreLogger;
@@ -119,6 +125,10 @@ export class DesktopStateStore {
   private authoritative = false;
   private dirty = false;
   private queued: Array<PromiseWithResolvers<void>> = [];
+  private readonly owedPublications = new Map<
+    string,
+    WindowSnapshotPublication
+  >();
   private inFlight: Promise<void> | null = null;
   private batchTimer: NodeJS.Timeout | null = null;
   private retryTimer: NodeJS.Timeout | null = null;
@@ -261,6 +271,7 @@ export class DesktopStateStore {
   setWindowSnapshots(
     entries: Readonly<Record<string, PerWindowSnapshot>>,
     lineageEdits: readonly LandingDraftLineageEdit[],
+    publication: WindowSnapshotPublication | null,
   ): Promise<void> {
     this.payload = {
       ...this.payload,
@@ -279,6 +290,8 @@ export class DesktopStateStore {
         this.unread.windows.set(windowId, snapshot);
       this.unread.landingLineageEdits.push(...lineageEdits);
     }
+    if (publication !== null)
+      this.owedPublications.set(publication.draftId, publication);
     return this.scheduleWrite();
   }
 
@@ -335,11 +348,13 @@ export class DesktopStateStore {
     }
     this.cancelRetry();
     const waiters = this.queued.splice(0);
+    const publications = [...this.owedPublications.values()];
     this.dirty = false;
     this.inFlight = this.persist().then(
       () => {
         this.retryAttempt = 0;
         for (const waiter of waiters) waiter.resolve();
+        this.publishDurableSnapshots(publications);
       },
       (err: unknown) => {
         this.dirty = true;
@@ -360,6 +375,24 @@ export class DesktopStateStore {
       this.inFlight = null;
       if (this.queued.length > 0) this.startBatch();
     });
+  }
+
+  private publishDurableSnapshots(
+    publications: readonly WindowSnapshotPublication[],
+  ): void {
+    for (const publication of publications) {
+      if (this.owedPublications.get(publication.draftId) !== publication)
+        continue;
+      this.owedPublications.delete(publication.draftId);
+      try {
+        publication.publish();
+      } catch (err) {
+        this.logger.error(
+          "[desktop-state] could not publish the saved draft ownership",
+          { err },
+        );
+      }
+    }
   }
 
   private scheduleRetry(): void {

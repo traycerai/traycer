@@ -104,6 +104,27 @@ interface CapturingWindow extends IpcManagedWindow {
   readonly sentMessages: SentMessage[];
 }
 
+const windowRenameFault = vi.hoisted(() => ({
+  path: "",
+  failNext: false,
+  afterRetry: null as (() => void) | null,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const rename: typeof actual.rename = async (from, to) => {
+    if (to !== windowRenameFault.path) return actual.rename(from, to);
+    if (windowRenameFault.failNext) {
+      windowRenameFault.failNext = false;
+      throw Object.assign(new Error("rollback rename failed"), { code: "EIO" });
+    }
+    await actual.rename(from, to);
+    windowRenameFault.afterRetry?.();
+  };
+  const mocked = { ...actual, rename };
+  return { ...mocked, default: mocked };
+});
+
 vi.mock("@sentry/electron/main", () => ({
   init: vi.fn(),
   captureMessage: vi.fn(),
@@ -524,6 +545,22 @@ type FullDurableDraftWindows = AwaitedDraftWindows & {
   readonly preferences: DesktopStateService;
 };
 
+function observedDraftEpoch(
+  source: CapturingWindow,
+  draftId: string,
+): string | null {
+  const payload = source.sentMessages.findLast(
+    ({ channel }) => channel === RunnerHostEvent.perWindowStateChange,
+  )?.payload;
+  const rows =
+    typeof payload === "object" &&
+    payload !== null &&
+    "landingDrafts" in payload
+      ? parseLandingDrafts(payload.landingDrafts)
+      : [];
+  return rows.find((row) => row.id === draftId)?.ownershipEpoch ?? null;
+}
+
 function draftOpenHandler(): InvokeHandler {
   const handler = ipcMainState.handlers.get(
     RunnerHostInvoke.windowsRequestOpenDraftInNewWindow,
@@ -833,8 +870,8 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       original.snapshots,
     );
     vi.spyOn(original.snapshots, "setWindowSnapshots").mockImplementation(
-      (entries, lineage) => {
-        const written = persist(entries, lineage);
+      (entries, lineage, publication) => {
+        const written = persist(entries, lineage, publication);
         if (entries["created-1"] === undefined) return written;
         accepted.resolve();
         return written.then(() => delivered.promise);
@@ -972,8 +1009,8 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       original.snapshots,
     );
     vi.spyOn(original.snapshots, "setWindowSnapshots").mockImplementation(
-      (entries, lineage) => {
-        const written = persist(entries, lineage);
+      (entries, lineage, publication) => {
+        const written = persist(entries, lineage, publication);
         const source = entries["window-a"];
         if (source?.activeRoute === "/settings/general")
           return written.then(() => allowUnrelated.promise);
@@ -1005,17 +1042,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       );
       allowRollback.resolve();
       await move;
-      const payload = original.source.sentMessages.findLast(
-        ({ channel }) => channel === RunnerHostEvent.perWindowStateChange,
-      )?.payload;
-      const rows =
-        typeof payload === "object" &&
-        payload !== null &&
-        "landingDrafts" in payload
-          ? parseLandingDrafts(payload.landingDrafts)
-          : [];
-      const renderedEpoch =
-        rows.find((row) => row.id === draft.id)?.ownershipEpoch ?? null;
+      const renderedEpoch = observedDraftEpoch(original.source, draft.id);
       allowUnrelated.resolve();
       await unrelated;
 
@@ -1043,6 +1070,62 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       allowRollback.resolve();
       allowUnrelated.resolve();
       await unrelated;
+      await closeDraftWindows(original);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("lets the mounted source type after main retries a failed rollback write", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-rollback-retry-"));
+    const original = await registerDurableDraftWindows(directory);
+    const draft = buildDraft("restored-after-eio");
+    const filePath = join(directory, "desktop-windows.json");
+    const retryRenamed = Promise.withResolvers<void>();
+    original.registry.createFailure = new Error("destination load failed");
+    original.registry.duringCreate = () => {
+      windowRenameFault.path = filePath;
+      windowRenameFault.failNext = true;
+      windowRenameFault.afterRetry = retryRenamed.resolve;
+    };
+    try {
+      await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+        landingDrafts: [draft],
+      });
+      await expect(
+        draftWindowInvoke(
+          RunnerHostInvoke.windowsRequestOpenDraftInNewWindow,
+          101,
+          draft.id,
+        ),
+      ).rejects.toMatchObject({ code: "EIO" });
+      // Wait for the actual background rename before draining the in-flight
+      // fsync. No renderer write or flush starts the recovery.
+      await retryRenamed.promise;
+      await original.snapshots.flush();
+
+      const content = { type: "doc", text: "typed after the disk recovered" };
+      await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+        landingDraftEdits: [
+          {
+            kind: "set",
+            draftId: draft.id,
+            ownershipEpoch: observedDraftEpoch(original.source, draft.id),
+            fields: { content },
+          },
+        ],
+      });
+      const reopened = new DesktopStateStore({
+        filePath,
+        logger: { warn: vi.fn(), error: vi.fn() },
+      });
+      await reopened.load();
+      expect(
+        reopened.getWindowSnapshots()["window-a"]?.landingDrafts,
+      ).toMatchObject([{ id: draft.id, content }]);
+    } finally {
+      windowRenameFault.path = "";
+      windowRenameFault.failNext = false;
+      windowRenameFault.afterRetry = null;
       await closeDraftWindows(original);
       await rm(directory, { recursive: true, force: true });
     }
