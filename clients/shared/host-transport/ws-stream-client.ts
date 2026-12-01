@@ -3593,6 +3593,20 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         ? restartIntent.cause
         : undefined;
     const evidence = this.config.evidence;
+    if (
+      cause === "update" &&
+      this.socketOwner !== null &&
+      evidence.reportUpdateRestartIntent !== undefined
+    ) {
+      evidence.reportUpdateRestartIntent({
+        hostId,
+        owner: this.socketOwner,
+        tombstoneId: restartIntent.tombstoneId,
+        expiresAt: restartIntent.expiresAt,
+        localOrigin: this.socketOwner.observed,
+      });
+      return;
+    }
     if (cause === "update" && evidence.reportLocalRestartIntent !== undefined) {
       evidence.reportLocalRestartIntent(
         hostId,

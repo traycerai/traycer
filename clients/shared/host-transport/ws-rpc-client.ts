@@ -615,6 +615,14 @@ export class WsRpcClient<
     responseTimeoutMs: number,
     options: HostRequestOptions,
   ): Promise<ResponseOfMethod<Registry, Method>> {
+    const watch = options.watchUpdateRestart;
+    if (watch?.bindIncarnation !== undefined) {
+      const owner = this.releasedHosts.currentInstance(
+        options.authority.endpoint.hostId,
+      );
+      watch.bindIncarnation(owner, () => this.releasedHosts.isCurrent(owner));
+      options.beforeDispatch?.("update-restart");
+    }
     let challengeRetried = false;
     let grantReprobed = false;
     let heldRetried = false;
@@ -3093,7 +3101,15 @@ function openSession(options: SessionOptions): Session {
     }
     if (updateRestartIntent !== undefined) {
       const { tombstoneId, expiresAt, cause } = updateRestartIntent;
-      if (evidence.reportLocalRestartIntent === undefined) {
+      if (evidence.reportUpdateRestartIntent !== undefined) {
+        evidence.reportUpdateRestartIntent({
+          hostId,
+          owner,
+          tombstoneId,
+          expiresAt,
+          localOrigin: owner.observed,
+        });
+      } else if (evidence.reportLocalRestartIntent === undefined) {
         evidence.reportRestartIntent(hostId, tombstoneId, expiresAt, cause);
       } else {
         evidence.reportLocalRestartIntent(

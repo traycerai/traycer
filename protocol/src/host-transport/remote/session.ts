@@ -74,6 +74,7 @@ import {
   type UnaryRequestVersionSelection,
   type UnaryDispatchGuard,
   type UpdateRestartConnection,
+  type UpdateRestartOriginReport,
   type ResponseOfMethod,
 } from "./rpc-types";
 import {
@@ -389,6 +390,7 @@ export type RemoteSessionTransportKind = "remote-relay" | "pool-direct";
 export interface RemoteSessionEvidence<
   Kind extends RemoteSessionTransportKind = "remote-relay",
 > {
+  reportUpdateRestartIntent?(input: UpdateRestartOriginReport): void;
   trackUpdateRestartConnection?(
     hostId: string,
     owner: object,
@@ -642,6 +644,7 @@ export interface PoolSessionOptions<
 
 /** A session's evidence sink with its transport kind already applied. */
 interface BoundSessionEvidence {
+  updateRestartIntent(input: UpdateRestartOriginReport): void;
   trackUpdateRestartConnection(
     hostId: string,
     owner: object,
@@ -669,6 +672,21 @@ function bindSessionEvidence<Kind extends RemoteSessionTransportKind>(
     return null;
   }
   return {
+    updateRestartIntent: (input) => {
+      if (
+        kind === "remote-relay" &&
+        evidence.reportUpdateRestartIntent !== undefined
+      ) {
+        evidence.reportUpdateRestartIntent(input);
+      } else {
+        evidence.reportRestartIntent(
+          input.hostId,
+          input.tombstoneId,
+          input.expiresAt,
+          "update",
+        );
+      }
+    },
     trackUpdateRestartConnection: (hostId, owner) =>
       kind === "remote-relay"
         ? evidence.trackUpdateRestartConnection?.(hostId, owner, kind)
@@ -1231,6 +1249,7 @@ export class RemoteSession<
 
   private phase: SessionPhase = "idle";
   private connectGeneration = 0;
+  private restartOwner: object = {};
   private reconnectAttempt = 0;
   /**
    * Armed at the ready boundary, fires after RECONNECT_STABLE_RESET_MS of
@@ -1868,6 +1887,11 @@ export class RemoteSession<
     const requestId = this.options.requestId();
     if (abortSignal !== null && abortSignal.aborted) {
       throw abortedRequestError(requestId, method);
+    }
+    if (dispatchGuard?.bindIncarnation !== undefined) {
+      const owner = this.restartOwner;
+      dispatchGuard.bindIncarnation(owner, () => this.restartOwner === owner);
+      dispatchGuard.beforeDispatch?.(requestId);
     }
     if (this.phase !== "ready" || this.connection === null) {
       // Throws on a terminal session, a failed attach, or the caller's
@@ -2783,6 +2807,7 @@ export class RemoteSession<
       return;
     }
     const generation = ++this.connectGeneration;
+    this.restartOwner = {};
     // Any intent recorded against an earlier generation is stale by
     // construction: that dial ended (its failure spent the intent, or a path
     // that never consults it retired the attempt), and this fresh dial must
@@ -3149,7 +3174,7 @@ export class RemoteSession<
     scheduler.onFrameWritten = (streamId) =>
       this.subscriptions.get(streamId)?.notifyOutboundProgress();
     const connection: ActiveConnection = {
-      restartOwner: {},
+      restartOwner: this.restartOwner,
       restartEvidence: undefined,
       generation,
       attachGrant,
@@ -5843,6 +5868,7 @@ export class RemoteSession<
     const adopted: AdoptingLeg = { socket, events: [], legEnd: null };
     this.adoptingLeg = adopted;
     const nextGeneration = ++this.connectGeneration;
+    this.restartOwner = {};
     this.pendingForceGeneration = null;
     this.phase = "connecting";
     const attempt = NoiseChannel.begin(dial.hostStaticPublicKey).then(
@@ -7598,14 +7624,28 @@ export class RemoteSession<
     if (restartIntent === undefined) {
       return;
     }
+    const hostId = this.options.hostId;
+    const cause =
+      details.code === HOST_RESTARTING_FATAL_CODE &&
+      !isCredentialRefusal(details)
+        ? restartIntent.cause
+        : undefined;
+    const owner = this.connection?.restartOwner;
+    if (cause === "update" && owner !== undefined) {
+      this.evidence?.updateRestartIntent({
+        hostId,
+        owner,
+        tombstoneId: restartIntent.tombstoneId,
+        expiresAt: restartIntent.expiresAt,
+        localOrigin: null,
+      });
+      return;
+    }
     this.evidence?.restartIntent(
-      this.options.hostId,
+      hostId,
       restartIntent.tombstoneId,
       restartIntent.expiresAt,
-      details.code === HOST_RESTARTING_FATAL_CODE &&
-        !isCredentialRefusal(details)
-        ? restartIntent.cause
-        : undefined,
+      cause,
     );
   }
 

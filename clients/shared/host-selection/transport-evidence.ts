@@ -34,6 +34,7 @@ import type {
 } from "./selection-authority-contract";
 import type {
   UpdateRestartConnection,
+  UpdateRestartOriginReport,
   UpdateRestartWatch,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { HostRestartCause } from "@traycer/protocol/framework/ws-protocol";
@@ -87,6 +88,7 @@ export interface TransportEvidenceReporter {
     owner: object,
     transport: "local-ws" | "remote-relay",
   ): UpdateRestartConnection;
+  reportUpdateRestartIntent?(input: UpdateRestartOriginReport): void;
   restartHostAdmitted?(hostId: string, observedProcess: string | null): void;
   reportLocalRestartIntent?(
     hostId: string,
@@ -303,14 +305,17 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     owner: HostInstance,
     tombstoneId: string,
   ): void {
-    this.incarnationFor(owner).updateId = tombstoneId;
+    this.recordIncarnationUpdate(owner, tombstoneId);
   }
 
   private readonly updateIncarnations = new WeakMap<
     object,
     UpdateEvidenceIncarnation
   >();
-  private readonly remoteUpdateOwners = new Map<string, object>();
+
+  private recordIncarnationUpdate(owner: object, tombstoneId: string): void {
+    this.incarnationFor(owner).updateId = tombstoneId;
+  }
 
   private incarnationFor(owner: object): UpdateEvidenceIncarnation {
     const existing = this.updateIncarnations.get(owner);
@@ -327,12 +332,10 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
   }
 
   trackUpdateRestartConnection(
-    hostId: string,
+    _hostId: string,
     owner: object,
-    transport: "local-ws" | "remote-relay",
+    _transport: "local-ws" | "remote-relay",
   ): UpdateRestartConnection {
-    if (transport === "remote-relay")
-      this.remoteUpdateOwners.set(hostId, owner);
     const incarnation = this.incarnationFor(owner);
     incarnation.open += 1;
     const door = ++incarnation.issued;
@@ -359,40 +362,36 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
   /** Capture the process this pick addresses before anything can redial it. */
   watchUpdateRestart(hostId: string): UpdateRestartWatch {
     const initial = this.retainedRestartIntents.get(hostId);
-    const localOwner = processReleasedHosts.currentInstance(hostId);
-    let remoteOwner = this.remoteUpdateOwners.get(hostId);
-    const owner = (): object => remoteOwner ?? localOwner;
-    const initialUpdateId = this.incarnationFor(owner()).updateId;
+    let owner: object | undefined;
+    let isCurrent: () => boolean = () => true;
     let observed =
-      this.isLiveUpdateRestart(initial) &&
-      (initial?.lastUpdateOwner === null ||
-        initial?.lastUpdateOwner === owner());
+      initial?.lastUpdateOwner === null && this.isLiveUpdateRestart(initial);
     const read = (): boolean => {
       const current = this.retainedRestartIntents.get(hostId);
-      const scopedUpdateId = this.incarnationFor(owner()).updateId;
       observed ||=
         (current?.lastUpdateOwner === null &&
           current.lastUpdateId !== undefined &&
           current.lastUpdateId !== initial?.lastUpdateId) ||
-        (scopedUpdateId !== undefined && scopedUpdateId !== initialUpdateId);
+        (owner !== undefined &&
+          this.incarnationFor(owner).updateId !== undefined);
       return observed;
     };
     return Object.assign(read, {
-      allowsCurrentIncarnation: (): boolean => {
-        const currentRemote = this.remoteUpdateOwners.get(hostId);
-        if (
-          remoteOwner === undefined &&
-          localOwner.observed === null &&
-          currentRemote !== undefined
-        ) {
-          remoteOwner = currentRemote;
+      bindIncarnation: (
+        addressedOwner: object,
+        remainsCurrent: () => boolean,
+      ): void => {
+        if (owner === undefined) {
+          owner = addressedOwner;
+          isCurrent = remainsCurrent;
+        } else if (owner !== addressedOwner) {
+          isCurrent = () => false;
         }
-        return remoteOwner === undefined
-          ? processReleasedHosts.isCurrent(localOwner)
-          : remoteOwner === currentRemote;
       },
+      allowsCurrentIncarnation: (): boolean => isCurrent(),
       waitForEvidence: (signal: AbortSignal): Promise<boolean> => {
-        const incarnation = this.incarnationFor(owner());
+        if (owner === undefined) return Promise.resolve(read());
+        const incarnation = this.incarnationFor(owner);
         // An ACK already in flight before the loss cannot refute a terminal
         // frame still in flight on a sibling. Only a newly opened door answers
         // the loss. A successor keeps its own separate connection inventory.
@@ -664,7 +663,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
       expiresAt,
       cause,
       localOrigin: null,
-      owner: this.remoteUpdateOwners.get(hostId) ?? null,
+      owner: null,
     });
   }
 
@@ -684,6 +683,10 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     });
   }
 
+  reportUpdateRestartIntent(input: UpdateRestartOriginReport): void {
+    this.retainRestartIntent({ ...input, cause: "update" });
+  }
+
   private retainRestartIntent(input: {
     readonly hostId: string;
     readonly tombstoneId: string;
@@ -694,7 +697,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
   }): void {
     const { hostId, tombstoneId, expiresAt, cause, localOrigin, owner } = input;
     if (cause === "update" && owner !== null) {
-      this.incarnationFor(owner).updateId = tombstoneId;
+      this.recordIncarnationUpdate(owner, tombstoneId);
     }
     const prior = this.retainedRestartIntents.get(hostId);
     // Duplicate ingress cannot reopen an episode or extend its deadline.

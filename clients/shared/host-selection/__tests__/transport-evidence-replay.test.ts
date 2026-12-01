@@ -1,3 +1,4 @@
+import { processReleasedHosts } from "../../host-transport/released-sign-on";
 import { describe, expect, it } from "vitest";
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
@@ -186,6 +187,8 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
   it("keeps a local update episode open for its observed process ACK and closes only for a different process", () => {
     const fixture = buildFixture();
     const alreadyWatching = fixture.relay.watchUpdateRestart(HOST_ID);
+    const owner = processReleasedHosts.currentInstance(HOST_ID);
+    alreadyWatching.bindIncarnation?.(owner, () => true);
 
     fixture.relay.reportLocalRestartIntent(
       HOST_ID,
@@ -197,10 +200,12 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
 
     fixture.relay.restartHostAdmitted(HOST_ID, "pid-41:start-identity-a");
     const sameProcessPick = fixture.relay.watchUpdateRestart(HOST_ID);
+    sameProcessPick.bindIncarnation?.(owner, () => true);
     expect(sameProcessPick()).toBe(true);
 
     fixture.relay.restartHostAdmitted(HOST_ID, "pid-42:start-identity-b");
     const successorPick = fixture.relay.watchUpdateRestart(HOST_ID);
+    successorPick.bindIncarnation?.({}, () => true);
     expect(successorPick()).toBe(false);
     expect(alreadyWatching()).toBe(true);
     expect(sameProcessPick()).toBe(true);

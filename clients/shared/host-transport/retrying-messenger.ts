@@ -187,13 +187,23 @@ export function createDoorAwareRetryingMessenger<
         written ||
         mayHaveReachedHost(cause) ||
         (cause instanceof RetryableTransportError && cause.replaySafetyFromKey);
+      const stillAddressed =
+        updateRestart?.allowsCurrentIncarnation?.() !== false;
       const proved =
-        failure === "proved" ||
+        (failure === "proved" &&
+          (stillAddressed || updateRestart?.() === true)) ||
         (updateRestart?.waitForEvidence === undefined
           ? updateRestart?.() === true
           : await updateRestart.waitForEvidence(authority.abortSignal));
       throwIfAuthorityAborted(authority, method, mayHaveDispatched);
       if (proved) throw new HostUpdateRestartError(method, cause.requestId);
+      if (failure === "proved" && !stillAddressed && !written) {
+        throw transportFailureBeforeSend({
+          message: "Host connection closed before the request was sent",
+          requestId: cause.requestId,
+          method,
+        });
+      }
     };
     // Carried across attempts, and it only ever LATCHES on. Once any attempt
     // has failed on ground that only a negotiated key made safe, every later

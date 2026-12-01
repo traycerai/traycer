@@ -2570,9 +2570,13 @@ describe("WsRpcClient", () => {
         frameTimeoutMs: 1000,
         hostAttestationWindowMs: 0,
         evidence,
-        ...(kind === "replaced" ? { releasedHosts: processReleasedHosts } : {}),
+        releasedHosts: processReleasedHosts,
       });
       const episode = evidence.watchUpdateRestart(authority.endpoint.hostId);
+      episode.bindIncarnation?.(
+        processReleasedHosts.currentInstance(hostId),
+        () => true,
+      );
       const socketCreated = nextSocket();
       const pending = client.request(
         "host.echo",
@@ -2593,6 +2597,10 @@ describe("WsRpcClient", () => {
       if (kind === "replaced")
         processReleasedHosts.observeInstance(hostId, "new");
       const successorPick = evidence.watchUpdateRestart(hostId);
+      successorPick.bindIncarnation?.(
+        processReleasedHosts.currentInstance(hostId),
+        () => true,
+      );
       socket.fireMessage({
         kind: "fatalError",
         details: {

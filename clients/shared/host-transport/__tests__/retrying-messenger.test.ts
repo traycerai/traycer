@@ -888,6 +888,7 @@ function trackedWait(
     "local-ws",
   );
   const original = relay.watchUpdateRestart(hostId);
+  original.bindIncarnation?.(owner, () => true);
   const wait = original.waitForEvidence;
   if (wait === undefined) throw new Error("the relay has no evidence waiter");
   const entered = heldEvent();
