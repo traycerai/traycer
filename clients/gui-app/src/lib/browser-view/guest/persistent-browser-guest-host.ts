@@ -65,6 +65,15 @@ export function browserGuestRegistrationOf(
   );
 }
 
+/**
+ * Hand the keyboard to a guest's page, as a click into it would. Focusing
+ * the `<webview>` element is what moves keys into an embedded guest; a
+ * `webContents.focus()` from main on the guest moves nothing.
+ */
+export function focusBrowserGuest(registrationId: string): void {
+  guests.get(registrationId)?.webview.focus();
+}
+
 export function browserGuestCssSheetAnchorName(viewTabId: string): string {
   return `--traycer-sheet-${viewTabId}`;
 }

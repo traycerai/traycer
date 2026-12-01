@@ -5,6 +5,7 @@
 // produce `null` instead of throwing, so a bad payload cannot break the
 // mounted runtime.
 
+import { v4 as uuidv4 } from "uuid";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import {
   NOTIFICATION_EVENT_TYPES,
@@ -16,6 +17,7 @@ import {
   existingEpicTabIntentWithNestedFocus,
   navigateToTabIntent,
   openOrFocusEpicIntent,
+  resourceEpicTabIntent,
 } from "@/lib/tab-navigation";
 import { ensureSettingsTab } from "@/lib/commands/actions/open-system-tab";
 import { preservedTileRecordIsLive } from "@/lib/commands/actions/history-navigation";
@@ -26,7 +28,12 @@ import {
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import { TILE_KIND_BROWSER_SESSION } from "@/stores/epics/canvas/tile-kinds";
-import { browserSessionTileId } from "@/stores/epics/canvas/tile-schema/browser-tile";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+import { displayTitle } from "@/lib/display-title";
+import {
+  browserSessionTileId,
+  makeBrowserSessionTileRef,
+} from "@/stores/epics/canvas/tile-schema/browser-tile";
 import {
   type ChatTranscriptJumpTarget,
   useChatTranscriptJumpStore,
@@ -645,6 +652,7 @@ export function routeNotificationForHost(
             payload.approvalId === undefined
               ? null
               : { kind: "approval", approvalId: payload.approvalId },
+          requiresTargetHost: true,
         },
       );
     case "interview":
@@ -665,6 +673,7 @@ export function routeNotificationForHost(
             payload.interviewBlockId === undefined
               ? null
               : { kind: "block", blockId: payload.interviewBlockId },
+          requiresTargetHost: true,
         },
       );
     // The draft's card is the block itself: open the chat, scroll to it and
@@ -684,6 +693,7 @@ export function routeNotificationForHost(
           targetHostId: originHostId,
           effectiveHostId,
           transcriptTarget: { kind: "block", blockId: payload.blockId },
+          requiresTargetHost: true,
         },
       );
     case "artifact": {
@@ -714,51 +724,18 @@ export function routeNotificationForHost(
 }
 
 /**
- * The tab intent shared by every "focus a specific tile, or fall back to just
- * opening the epic" route: prepare the tile's nested focus and activate its
- * tab when a match was found on the canvas, else fall back to the hostless
- * epic intent. `routeTerminalNotification` and `routeBrowserSessionNotification`
- * differ only in how they locate `match` (a terminal row names its tab
- * directly; a browser row searches the canvas for its parked tile).
- */
-function focusTileIntent(input: {
-  readonly epicId: string;
-  readonly receivedAt: number;
-  readonly focusArtifactId: string | undefined;
-  readonly match: {
-    readonly tabId: string;
-    readonly paneId: string;
-    readonly instanceId: string;
-  } | null;
-}) {
-  const focus = {
-    focusedAt: input.receivedAt,
-    focusArtifactId: input.focusArtifactId,
-    focusThreadId: undefined,
-    migrationSource: undefined,
-  };
-  if (input.match === null) {
-    return openOrFocusEpicIntent({ epicId: input.epicId, focus });
-  }
-  return existingEpicTabIntentWithNestedFocus({
-    epicId: input.epicId,
-    tabId: input.match.tabId,
-    focus,
-    nestedFocus: useEpicCanvasStore
-      .getState()
-      .prepareSetActiveTileTabFocusTarget(
-        input.match.tabId,
-        input.match.paneId,
-        input.match.instanceId,
-      ),
-  });
-}
-
-/**
- * Focuses the parked browser tile, or opens its epic when no such tile is on a
- * canvas. `false` when it fell through to the hostless epic intent, so the
- * caller can decline to credit an activation that never reached the parked
- * host.
+ * Opens the browser tab a parked session waits in, on the session's own host,
+ * through the tile-open seam: a tile already on the canvas is focused (dedupe
+ * matches id and host) and one that is not is placed, so the tap lands on the
+ * tab whether or not its task is already in front. It is placed on the canvas
+ * even where browser tabs open as picture in picture: the person came to act
+ * in it, and the floating preview cannot be acted in. A browser tab is not an
+ * artifact record, so it is never left to the route's `focusArtifactId`
+ * auto-open, which resolves records only and would wait for it forever.
+ *
+ * `false` only when no host is known for the session - no origin, and no tile
+ * of it on an open canvas - so its task opens through the effective host and
+ * the caller can decline to credit an activation that never reached it.
  */
 function routeBrowserSessionNotification(
   navigate: NotificationNavigate,
@@ -766,31 +743,70 @@ function routeBrowserSessionNotification(
   receivedAt: number,
   originHostId: string | null,
 ): boolean {
-  const tileId = browserSessionTileId(payload);
-  const state = useEpicCanvasStore.getState();
-  const match = Object.values(state.tabsById)
-    .flatMap((tab) => {
-      if (tab === undefined || tab.epicId !== payload.epicId) return [];
-      const found = findOpenArtifactInTab(tab.tabId, tileId);
-      if (found === null) return [];
-      const tile =
-        state.canvasByTabId[tab.tabId]?.tilesByInstanceId[found.instanceId];
-      if (tile?.type !== TILE_KIND_BROWSER_SESSION) return [];
-      if (originHostId !== null && tile.hostId !== originHostId) return [];
-      return [{ tabId: tab.tabId, ...found }];
-    })
-    .at(0);
+  const placed = findPlacedBrowserSessionTile(payload, originHostId);
+  const hostId = originHostId ?? placed?.hostId ?? null;
+  const focus = {
+    focusedAt: receivedAt,
+    focusArtifactId: undefined,
+    focusThreadId: undefined,
+    migrationSource: undefined,
+  };
+  if (hostId === null) {
+    navigateToTabIntent(
+      navigate,
+      openOrFocusEpicIntent({ epicId: payload.epicId, focus }),
+      undefined,
+    );
+    return false;
+  }
   navigateToTabIntent(
     navigate,
-    focusTileIntent({
+    resourceEpicTabIntent({
       epicId: payload.epicId,
-      receivedAt,
-      focusArtifactId: tileId,
-      match: match === undefined ? null : match,
+      tabId: placed?.tabId ?? null,
+      name: undefined,
+      focus,
+      preparation: {
+        kind: "open-tile",
+        node: makeBrowserSessionTileRef({
+          hostId,
+          sessionId: payload.sessionId,
+          tabId: payload.tabId,
+        }),
+        gesture: "explicit",
+        landsOnCanvas: true,
+      },
+      includeNestedFocus: true,
     }),
     undefined,
   );
-  return match !== undefined;
+  return true;
+}
+
+/**
+ * The open header tab of the task already showing this session's tab, and the
+ * host that tile is bound to. With an origin, only a tile on that host counts:
+ * the session lives there for life.
+ */
+function findPlacedBrowserSessionTile(
+  payload: BrowserSessionNotificationPayload,
+  originHostId: string | null,
+): { readonly tabId: string; readonly hostId: string } | null {
+  const tileId = browserSessionTileId(payload);
+  const state = useEpicCanvasStore.getState();
+  for (const tabId of state.openTabOrder) {
+    if (state.tabsById[tabId]?.epicId !== payload.epicId) continue;
+    const found =
+      originHostId === null
+        ? findOpenArtifactInTab(tabId, tileId)
+        : findOpenTileInTab(tabId, { id: tileId, hostId: originHostId });
+    if (found === null) continue;
+    const tile =
+      state.canvasByTabId[tabId]?.tilesByInstanceId[found.instanceId];
+    if (tile?.type !== TILE_KIND_BROWSER_SESSION) continue;
+    return { tabId, hostId: tile.hostId };
+  }
+  return null;
 }
 
 /**
@@ -864,22 +880,28 @@ function routeTerminalNotification(
   // active/MRU same-epic sibling and land on the wrong tab. A retained,
   // currently-closed tab is reopened by the controller's legacy projection
   // (`setActiveTab` reinserts it into `openTabOrder`).
-  const match =
-    tab?.epicId === payload.epicId
-      ? {
-          tabId: payload.tabId,
-          paneId: payload.paneId,
-          instanceId: payload.tileInstanceId,
-        }
-      : null;
+  const focus = {
+    focusedAt: receivedAt,
+    focusArtifactId: undefined,
+    focusThreadId: undefined,
+    migrationSource: undefined,
+  };
   navigateToTabIntent(
     navigate,
-    focusTileIntent({
-      epicId: payload.epicId,
-      receivedAt,
-      focusArtifactId: undefined,
-      match,
-    }),
+    tab?.epicId === payload.epicId
+      ? existingEpicTabIntentWithNestedFocus({
+          epicId: payload.epicId,
+          tabId: payload.tabId,
+          focus,
+          nestedFocus: useEpicCanvasStore
+            .getState()
+            .prepareSetActiveTileTabFocusTarget(
+              payload.tabId,
+              payload.paneId,
+              payload.tileInstanceId,
+            ),
+        })
+      : openOrFocusEpicIntent({ epicId: payload.epicId, focus }),
     undefined,
   );
 }
@@ -888,6 +910,13 @@ interface ChatNotificationRouteContext {
   readonly targetHostId: string | null;
   readonly effectiveHostId: string | null;
   readonly transcriptTarget: ChatTranscriptJumpTarget | null;
+  /**
+   * The row's chat host is authoritative: a prompt only that host can answer
+   * (approval, agent question, feedback draft), or a chat row naming its
+   * durable host. A tile of the same chat id on another host is then not
+   * where the row lands; for a row naming neither, that tile is the chat.
+   */
+  readonly requiresTargetHost: boolean;
 }
 
 function chatNotificationTranscriptTarget(
@@ -944,6 +973,7 @@ function routeChatNotification(
     targetHostId: payload.hostId ?? originHostId,
     effectiveHostId,
     transcriptTarget: chatNotificationTranscriptTarget(payload),
+    requiresTargetHost: payload.hostId !== undefined,
   });
 }
 
@@ -1066,6 +1096,13 @@ function routeEpicChatNotification(
     parkChatTranscriptJump(payload, context);
     return true;
   }
+  if (
+    context.requiresTargetHost &&
+    routeChatOnTargetHost(navigate, payload, receivedAt, context.targetHostId)
+  ) {
+    parkChatTranscriptJump(payload, context);
+    return true;
+  }
   // A fresh tile is opened through a hostless epic intent. Park its jump only
   // when the window is already addressing the chat's target host; a
   // different-host tile with the same chat id must never consume the target.
@@ -1100,6 +1137,77 @@ function routeEpicChatNotification(
 
 function isChatArtifactTileType(type: string | undefined): boolean {
   return type === "chat" || type === "terminal-agent";
+}
+
+/**
+ * A row whose chat host is authoritative, with no tile of the chat bound to
+ * that host on this device: opens the chat bound to it through the tile-open
+ * seam, so the prompt lands on the host that can answer it whatever host the
+ * window addresses. The record auto-open would resolve through the effective
+ * host instead, and a same-id tile of another host would swallow it. That
+ * tile, when one is open, lends the tab, kind and name; otherwise the chat
+ * opens in its task under the untitled fallback its live title replaces.
+ * `false` only without a chat id or a target host.
+ */
+function routeChatOnTargetHost(
+  navigate: NotificationNavigate,
+  payload: ChatNotificationPayload,
+  receivedAt: number,
+  targetHostId: string | null,
+): boolean {
+  const chatId = payload.chatId;
+  if (chatId === undefined || targetHostId === null) return false;
+  const bystander = findOtherHostChatTile(payload.epicId, chatId);
+  navigateToTabIntent(
+    navigate,
+    resourceEpicTabIntent({
+      epicId: payload.epicId,
+      tabId: bystander?.tabId ?? null,
+      name: undefined,
+      focus: {
+        focusedAt: receivedAt,
+        focusArtifactId: chatId,
+        focusThreadId: undefined,
+        migrationSource: undefined,
+      },
+      preparation: {
+        kind: "open-tile",
+        node: makeOpenableNodeRef({
+          id: chatId,
+          instanceId: uuidv4(),
+          type: bystander?.type ?? "chat",
+          name: bystander?.name ?? displayTitle("", "agent"),
+          hostId: targetHostId,
+        }),
+        gesture: "explicit",
+      },
+      includeNestedFocus: true,
+    }),
+    undefined,
+  );
+  return true;
+}
+
+/** An open chat or agent tile of `chatId` in this task, on any host. */
+function findOtherHostChatTile(
+  epicId: string,
+  chatId: string,
+): {
+  readonly tabId: string;
+  readonly type: "chat" | "terminal-agent";
+  readonly name: string;
+} | null {
+  const state = useEpicCanvasStore.getState();
+  for (const tabId of state.openTabOrder) {
+    if (state.tabsById[tabId]?.epicId !== epicId) continue;
+    const found = findOpenArtifactInTab(tabId, chatId);
+    if (found === null) continue;
+    const tile =
+      state.canvasByTabId[tabId]?.tilesByInstanceId[found.instanceId];
+    if (tile?.type !== "chat" && tile?.type !== "terminal-agent") continue;
+    return { tabId, type: tile.type, name: tile.name };
+  }
+  return null;
 }
 
 function routeOpenChatNotification(

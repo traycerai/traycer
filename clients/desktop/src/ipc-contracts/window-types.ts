@@ -129,6 +129,10 @@ export interface PerWindowLandingDraft {
    */
   readonly namedHostId?: string;
   readonly sandboxSetupFixFile?: JsonValue;
+  /** The offer that opened a setup draft, as opaque JSON the renderer parses. */
+  readonly sandboxSetupOrigin?: JsonValue;
+  /** The new sandbox a setup draft was opened staged for, as opaque JSON. */
+  readonly sandboxSetupStage?: JsonValue;
 }
 
 export interface PerWindowSnapshot {

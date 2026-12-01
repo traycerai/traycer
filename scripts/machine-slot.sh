@@ -57,10 +57,10 @@
 #   suspend cannot reorder or wedge anything.
 #
 #   A caller refused by admission behind a long holder waits up to
-#   TRAYCER_MACHINE_SLOT_TIMEOUT and then runs unserialized with a warning that
-#   names the last reason (memory shortfall, a waiter ahead, no free file,
-#   another caller holding the admission gate), which is what happened before
-#   this lock existed.
+#   TRAYCER_MACHINE_SLOT_TIMEOUT and then (outside the `tests` pool) runs
+#   unserialized with a warning that names the last reason (memory shortfall, a
+#   waiter ahead, no free file, another caller holding the admission gate),
+#   which is what happened before this lock existed.
 #
 # `TRAYCER_MACHINE_SLOTS` (or an explicit count argument) is a pool of exactly
 # that size with no admission check: it turns admission off. Admission also
@@ -99,9 +99,15 @@
 # its command line names no word of its code: `pkill -f <word>` aimed at
 # something else cannot match every holder on the machine.
 #
-# The wait is bounded (TRAYCER_MACHINE_SLOT_TIMEOUT seconds, default 1800).
-# On timeout the command runs anyway with a warning. That is the behaviour
+# The wait is bounded (TRAYCER_MACHINE_SLOT_TIMEOUT seconds, default 1800). In
+# the `tests` pool a wait that runs out exits 75 and the command does not run:
+# running it anyway would put more rows on the machine than the pool allows. In
+# every other pool the command runs anyway with a warning. That is the behaviour
 # before this lock existed, and it beats a wedged commit.
+#
+# A bound on the command itself goes after the pool, next to the command
+# (`machine-slot.sh tests 5 timeout 600 <command>`): outside, it counts the wait
+# and can kill a row before it starts.
 #
 # No python3, or a python3 without fcntl: run unserialized, without a
 # message. pre-commit is itself a python tool, so on a machine that runs these
@@ -595,9 +601,17 @@ MACHINE_SLOT_HOLDER
             export "${held_var}=1"
             ;;
         timeout | timeout\ *)
-            echo "machine-slot: waited ${timeout}s for a '${name}' slot; running without one." >&2
+            # 75 is EX_TEMPFAIL: the row did not run, so it is no test result.
+            if [ "$name" = tests ]; then
+                echo "machine-slot: no 'tests' slot within ${timeout}s; not run." >&2
+            else
+                echo "machine-slot: waited ${timeout}s for a '${name}' slot; running without one." >&2
+            fi
             if [ "$status" != "timeout" ]; then
                 echo "machine-slot: last refused because ${status#timeout }." >&2
+            fi
+            if [ "$name" = tests ]; then
+                return 75
             fi
             ;;
         error\ *)

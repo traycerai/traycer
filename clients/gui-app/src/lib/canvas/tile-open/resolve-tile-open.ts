@@ -240,12 +240,16 @@ function resolveConfiguredPlan(args: {
   readonly tabId: string;
   readonly mode: "preview" | "permanent";
   readonly singleTileViewport: boolean;
+  readonly landsOnCanvas: boolean;
 }): TileOpenPlan {
   const { canvas, category, mode, tabId } = args;
   const configured = resolvePlacement(args.settings, category, args.modifiers);
-  // 5. `pip` is browser-only; anything else asking for it splits instead.
+  // 5. `pip` is browser-only, and a preview the person cannot act in; anything
+  // else asking for it, or an open that must land on the canvas, splits.
   const placement =
-    configured === "pip" && category !== "browser" ? "split" : configured;
+    configured === "pip" && (category !== "browser" || args.landsOnCanvas)
+      ? "split"
+      : configured;
 
   if (args.singleTileViewport) {
     return {
@@ -458,5 +462,6 @@ export function resolveTileOpen(input: {
     tabId,
     mode,
     singleTileViewport,
+    landsOnCanvas: intent.landsOnCanvas === true,
   });
 }

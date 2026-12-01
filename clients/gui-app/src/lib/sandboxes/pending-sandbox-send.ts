@@ -202,6 +202,8 @@ export interface PendingSandboxSendInput {
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
   readonly sandboxSetupFixFile?: PendingSandboxSend["sandboxSetupFixFile"];
+  readonly sandboxSetupOrigin?: PendingSandboxSend["sandboxSetupOrigin"];
+  readonly sandboxSetupStage?: PendingSandboxSend["sandboxSetupStage"];
   readonly text: string;
   /** The person's pick, captured as it stands: never re-resolved on the sandbox. */
   readonly settings: ChatRunSettings;
@@ -273,6 +275,12 @@ export function handPendingSandboxSend(
       ...(input.sandboxSetupFixFile === undefined
         ? {}
         : { sandboxSetupFixFile: input.sandboxSetupFixFile }),
+      ...(input.sandboxSetupOrigin === undefined
+        ? {}
+        : { sandboxSetupOrigin: input.sandboxSetupOrigin }),
+      ...(input.sandboxSetupStage === undefined
+        ? {}
+        : { sandboxSetupStage: input.sandboxSetupStage }),
       text: input.text,
       settings: input.settings,
       createdAt: input.now,
@@ -922,6 +930,12 @@ function installReturnedLandingDraft(
     ...(send.sandboxSetupFixFile === undefined
       ? {}
       : { sandboxSetupFixFile: send.sandboxSetupFixFile }),
+    ...(send.sandboxSetupOrigin === undefined
+      ? {}
+      : { sandboxSetupOrigin: send.sandboxSetupOrigin }),
+    ...(send.sandboxSetupStage === undefined
+      ? {}
+      : { sandboxSetupStage: send.sandboxSetupStage }),
     durability: "saved",
   });
 }

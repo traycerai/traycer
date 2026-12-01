@@ -283,6 +283,26 @@ describe("epic-projector", () => {
     handle.dispose();
   });
 
+  it("optimistic delete of a cancelled ticket writes its tombstone as complete", async () => {
+    const { handle } = newSession();
+    const ticket = createArtifactInDocForTests(handle.doc, "ticket", null);
+    const root = handle.doc.getMap("epic");
+    const artifacts = root.get("artifacts");
+    if (!(artifacts instanceof Y.Map)) throw new Error("artifact map missing");
+    const entry: unknown = artifacts.get(ticket);
+    if (!(entry instanceof Y.Map)) throw new Error("ticket missing");
+    entry.set("status", 3);
+
+    await handle.store.getState().deleteArtifact(ticket);
+
+    const deleted = root.get("deletedArtifacts");
+    if (!(deleted instanceof Y.Map)) throw new Error("tombstones missing");
+    const tombstone: unknown = deleted.get(ticket);
+    if (!(tombstone instanceof Y.Map)) throw new Error("tombstone missing");
+    expect(tombstone.toJSON()).toMatchObject({ kind: "ticket", status: 2 });
+    handle.dispose();
+  });
+
   it("optimistic delete writes an enriched tombstone before removing the live key", async () => {
     const { handle } = newSession();
     const ticket = createArtifactInDocForTests(handle.doc, "ticket", null);

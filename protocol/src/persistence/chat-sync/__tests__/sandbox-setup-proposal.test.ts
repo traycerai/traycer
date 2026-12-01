@@ -9,6 +9,11 @@ import {
 } from "@traycer/protocol/persistence/chat-sync/shard";
 import { CHAT_SYNC_SCHEMA_VERSION } from "@traycer/protocol/persistence/chat-sync/version";
 import { toolCallBlockSchemaPreSandboxSetupProposal } from "@traycer/protocol/persistence/epic/content-blocks";
+import {
+  projectChatServerFrameForVersion,
+  type ProjectedChatSubscribeServerFrame,
+} from "@traycer/protocol/host/agent/gui/chat-frame-compat";
+import { chatSubscribeSnapshotServerFrameShallowSchemaV16 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { getRecordSchema } from "@traycer/protocol/framework/index";
 import { persistenceRecordRegistry } from "@traycer/protocol/persistence/registry";
 import {
@@ -23,6 +28,23 @@ const registeredChatShardSchema = getRecordSchema(
   "chat-shard",
   "latest",
 );
+
+function asProjectedServerFrame(
+  value: unknown,
+): ProjectedChatSubscribeServerFrame {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("expected a snapshot frame");
+  }
+  if (
+    !("kind" in value) ||
+    value.kind !== "snapshot" ||
+    !("hasBinaryPayload" in value) ||
+    value.hasBinaryPayload !== false
+  ) {
+    throw new Error("expected a text snapshot frame");
+  }
+  return { ...value, kind: value.kind, hasBinaryPayload: false };
+}
 
 function accumulatedProposalCall() {
   const started = runtimeEventSchema.parse(sandboxSetupProposeToolCallStarted);
@@ -119,6 +141,65 @@ describe("sandbox setup proposal stamp in chat-sync", () => {
     });
     expect(z.encode(preStampBlockReader, oldView)).toMatchObject({
       sandboxSetupProposal: sandboxSetupProposalStamp,
+    });
+
+    const snapshotFrame = asProjectedServerFrame(
+      chatSubscribeSnapshotServerFrameShallowSchemaV16.parse({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: "chat-propose-1",
+        snapshot: {
+          chat: {
+            id: "chat-propose-1",
+            parentId: null,
+            userId: "user-1",
+            hostId: "host-1",
+            title: "Chat",
+            createdAt: 1,
+            updatedAt: 1,
+            isTitleEditedByUser: false,
+            sessionRef: null,
+            messages: [assistantMessage],
+            events: [],
+            archivedAt: null,
+            pinnedUserProviderHandle: null,
+            lastDeliveredRolesDigest: null,
+          },
+          access: { role: "owner", ownerUserId: "user-1", canAct: true },
+          queue: { status: "idle", items: [] },
+          runStatus: "idle",
+          activeTurn: null,
+          pendingApprovals: [],
+          pendingInterviews: [],
+          worktreeBinding: null,
+          missingWorktreePaths: [],
+          pendingFileEditApprovals: [],
+          accumulatedFileChanges: [],
+          managedCommands: [],
+          heldUpdates: [],
+        },
+      }),
+    );
+    expect(
+      projectChatServerFrameForVersion(snapshotFrame, {
+        major: 1,
+        minor: 47,
+      }),
+    ).toMatchObject({ snapshot: { chat: { messages: [{ blocks: [] }] } } });
+    expect(
+      projectChatServerFrameForVersion(snapshotFrame, {
+        major: 1,
+        minor: 48,
+      }),
+    ).toMatchObject({
+      snapshot: {
+        chat: {
+          messages: [
+            { blocks: [{ sandboxSetupProposal: sandboxSetupProposalStamp }] },
+          ],
+        },
+      },
     });
   });
 });

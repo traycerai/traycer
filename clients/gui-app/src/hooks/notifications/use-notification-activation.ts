@@ -223,19 +223,14 @@ export function useNotificationActivationWithNavigate(
       }
       // ORIGIN-REQUIRED routes may not fall back to the hostless intent.
       //
-      // `ensureOriginHostSelected` used to carry two rules at once: it SELECTED
-      // the origin host (which is forbidden - a notification click is not the
-      // app-wide selection's writer, and P1.2 removed it), and it REFUSED an
-      // activation it could not route to that host. Deleting the function took
-      // the refusal with the switch. An approval or interview raised on host B
-      // with host A effective and no B-bound tile open then routed anyway: the
-      // fallback builds a hostless epic-tab intent, so it resolved through A,
-      // and for cloud rows the activation still reported success - closing the
-      // popover and marking a prompt read that was never opened on its host.
-      //
-      // The refusal comes back WITHOUT the selection write, and it refuses the
-      // ACKNOWLEDGMENT rather than the navigation: opening the epic is useful
-      // either way, while marking the row read is the part that was wrong.
+      // A prompt names its origin host, and the route opens its chat bound to
+      // that host. A route that could not (it returns `false`: no chat to
+      // bind, or no host to bind it to) resolves through whichever host is
+      // effective, which is not where the prompt can be answered. This never
+      // SELECTS the origin host - a notification click is not the app-wide
+      // selection's writer - and it refuses the ACKNOWLEDGMENT rather than the
+      // navigation: opening the epic is useful either way, while marking a
+      // prompt read that was never opened on its host is wrong.
       //
       // Narrow on purpose. It fires only on POSITIVE evidence that the route
       // landed somewhere else - an origin host that is known, an effective host

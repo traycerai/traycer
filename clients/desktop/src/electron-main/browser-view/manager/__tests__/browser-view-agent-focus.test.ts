@@ -1954,6 +1954,64 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.keyCommands("owner")).toEqual([]);
   });
 
+  it("keeps the focused tile as owner when Enter hands it focus during another tab's agent input", async () => {
+    const h = new FocusHarness();
+    h.window.setFocusedFrame(null);
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const agentPending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    // This tile's own bracket is open, so the hand-off can tell its page the
+    // coming focus move is the person's.
+    const ownerPending = h.dispatchOn(h.owner, h.ownerContents, PRESS);
+    await vi.waitFor(() => {
+      expect(
+        h.commands.some(
+          (command) =>
+            command.page === "owner" &&
+            command.method === "Input.dispatchMouseEvent" &&
+            command.params.button === "left",
+        ),
+      ).toBe(true);
+    });
+    expect(h.signals.some((signal) => signal.kind === "personPress")).toBe(
+      false,
+    );
+
+    const ownerKeys = h.keyCommands("owner").length;
+    const appKeys = h.keyCommands("app").length;
+    const agentKeys = h.keyCommands("agent").length;
+    const hands = h.buttonlessCount();
+    h.focus.personHandsFocus(h.owner);
+
+    expect(h.signals.filter((signal) => signal.kind === "personPress")).toEqual(
+      [{ kind: "personPress", registrationId: "owner" }],
+    );
+    // Chromium has not moved focus yet. The tile is already the owner, so
+    // the next key stays there instead of being held for the previous one.
+    expect(h.focus.redirectStrayKey(h.owner, personKey("b", "KeyB"))).toBe(
+      false,
+    );
+    await nextTurn();
+    expect(h.keyCommands("owner")).toHaveLength(ownerKeys);
+    expect(h.keyCommands("app")).toHaveLength(appKeys);
+    expect(h.keyCommands("agent")).toHaveLength(agentKeys);
+
+    h.focusTile("owner");
+    h.focus.report(WINDOW_ID, {
+      kind: "tileTookFocus",
+      registrationId: "owner",
+    });
+    await nextTurn();
+    expect(h.buttonlessCount()).toBe(hands);
+
+    h.flush();
+    if (h.reclaimCount() > 0) h.answerReclaim(false);
+    h.releaseMouseAnswers();
+    await agentPending;
+    await ownerPending;
+  });
+
   it("sends app keys before the hand-on press and tile keys after it lands", async () => {
     const h = new FocusHarness();
     h.holdDeliveries = true;
