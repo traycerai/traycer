@@ -120,7 +120,9 @@ export async function dispatchCuratedCdp(
     case "cdpDispatchMouseEvent":
     case "cdpDispatchPointerEvent":
     case "cdpInsertText":
+    case "cdpInsertNativeText":
     case "cdpDispatchKeyEvent":
+    case "cdpDispatchNativeKeyEvent":
     case "cdpSetDeviceMetricsOverride":
     case "cdpNavigateToHistoryEntry":
     case "cdpReload":
@@ -170,7 +172,7 @@ function encodeCdpParams(command: BrowserCdpCommand): Record<string, unknown> {
   const params: Record<string, unknown> = {};
   for (const field of Object.keys(fields)) {
     const value = fields[field];
-    // A pointer's frame document is the desktop's check, not a CDP param.
+    // A native input's frame document is the desktop's check, not a CDP param.
     if (
       field === "kind" ||
       field === "target" ||
