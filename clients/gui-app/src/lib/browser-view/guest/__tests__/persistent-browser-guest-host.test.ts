@@ -491,6 +491,52 @@ describe("a guest whose input is held", () => {
     ]);
   });
 
+  it("tells main while focus is in what the app draws over its page", () => {
+    const { bridge } = mountedGuest();
+    hold(bridge, true);
+    const overlay = browserGuestOverlay(REGISTRATION_A);
+    if (overlay === null) throw new Error("no overlay");
+    const field = document.createElement("input");
+    overlay.appendChild(field);
+    const focusReports = () =>
+      bridge.guestHeldInputReports
+        .map(({ kind }) => kind)
+        .filter((kind) => kind === "focused" || kind === "blurred");
+
+    field.focus();
+    expect(focusReports()).toEqual(["focused"]);
+
+    // The window losing focus leaves it there, as for the catcher.
+    field.dispatchEvent(new FocusEvent("blur"));
+    field.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    expect(focusReports()).toEqual(["focused"]);
+
+    focusNotesField().remove();
+    expect(focusReports()).toEqual(["focused", "blurred"]);
+
+    field.focus();
+    field.blur();
+    expect(focusReports()).toEqual([
+      "focused",
+      "blurred",
+      "focused",
+      "blurred",
+    ]);
+
+    // A card that goes with the focus in it tells no one; the next focus does.
+    field.focus();
+    field.remove();
+    focusNotesField().remove();
+    expect(focusReports()).toEqual([
+      "focused",
+      "blurred",
+      "focused",
+      "blurred",
+      "focused",
+      "blurred",
+    ]);
+  });
+
   it("tells main while the app page holds focus for it, the window's own focus aside", async () => {
     const { bridge, webview } = mountedGuest();
     webview.focus();

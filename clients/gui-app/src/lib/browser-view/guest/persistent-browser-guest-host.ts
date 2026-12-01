@@ -344,6 +344,8 @@ export function startPersistentBrowserGuestHost(
   window.addEventListener("auxclick", claimHeldPageClick, true);
   window.addEventListener("contextmenu", claimHeldPageClick, true);
   window.addEventListener("focus", reportCatchersFocus);
+  // Focus can leave a card that goes with it without any event there.
+  document.addEventListener("focusin", reportCatchersFocus, true);
   const host: RunningHost = { hostElement, bridge };
   running = host;
   return () => {
@@ -360,6 +362,7 @@ export function startPersistentBrowserGuestHost(
     window.removeEventListener("auxclick", claimHeldPageClick, true);
     window.removeEventListener("contextmenu", claimHeldPageClick, true);
     window.removeEventListener("focus", reportCatchersFocus);
+    document.removeEventListener("focusin", reportCatchersFocus, true);
     viewportSub.dispose();
     for (const registrationId of [...guests.keys()]) {
       removeGuest(registrationId);
@@ -417,6 +420,10 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
   // After the page, so it paints over it.
   const overlay = document.createElement("div");
   clipper.appendChild(overlay);
+  // Focus let go of to nothing; a move elsewhere is heard by the document.
+  overlay.addEventListener("focusout", () => {
+    reportCatcherFocus(guest);
+  });
   const sheetClipper = document.createElement("div");
   sheetClipper.appendChild(clipper);
   running.hostElement.appendChild(sheetClipper);
@@ -531,12 +538,15 @@ function createKeyCatcher(guest: GuestRecord): HTMLElement {
 }
 
 /**
- * Main reads focus in the catcher as the guest's. The window losing focus
- * leaves it there: the app's menus act on it meanwhile.
+ * Main reads focus in the catcher, or in what the app draws over the page, as
+ * the guest's. The window losing focus leaves it there: the app's menus act on
+ * it meanwhile.
  */
 function reportCatcherFocus(guest: GuestRecord): void {
+  const active = document.activeElement;
   const focused =
-    guest.keyCatcher !== null && document.activeElement === guest.keyCatcher;
+    (guest.keyCatcher !== null && active === guest.keyCatcher) ||
+    (active !== null && guest.overlay.contains(active));
   if (focused === guest.catcherFocused) return;
   guest.catcherFocused = focused;
   reportHeldInput({
