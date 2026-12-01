@@ -1888,6 +1888,23 @@ describe("BrowserPeekTile", () => {
     ]);
   });
 
+  it("takes down a page dialog's card when the hover that claimed it leaves", () => {
+    const stream = renderStreamTile();
+    grantHoverPreArm(stream);
+    emitDialogOpened(stream, 3);
+    expect(screen.getByRole("dialog", { name: "alert dialog" })).toBeTruthy();
+
+    fireEvent.pointerLeave(
+      screen.getByRole("button", { name: "Browser screencast controls" }),
+    );
+
+    // The host gives the dialog to the desktop; nothing here can answer it.
+    expect(screen.queryByRole("dialog", { name: "alert dialog" })).toBeNull();
+    expect(framesOfKind(stream, "disarm")).toHaveLength(1);
+    emitDialogSettled(stream, 3);
+    expect(screen.queryByRole("dialog", { name: "alert dialog" })).toBeNull();
+  });
+
   it("drops a held key when a beforeinput arrives during a granted hover pre-arm", () => {
     const stream = renderStreamTile();
     armPeekTile(stream);

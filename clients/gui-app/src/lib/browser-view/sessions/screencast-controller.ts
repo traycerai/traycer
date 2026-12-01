@@ -778,7 +778,13 @@ export function createScreencastController(options: {
     lastMuxInputSeq = null;
     unconsumedReliableSeq = null;
     gestureArmed = false;
-    activeDialog = null;
+    // The card answers only the current dialog, so dropping it takes the card
+    // down: left up, it could never be answered, and the host's settle for it
+    // would find nothing here to match.
+    if (activeDialog !== null) {
+      activeDialog = null;
+      listeners.onDialogSettled();
+    }
     composing = false;
     resetTransientInput();
     return armEpoch;
