@@ -370,13 +370,20 @@ describe("NativeDialogRelay", () => {
     expect(h.opened).toHaveLength(1);
   });
 
-  it("delivers an open Electron box's answer after the relay is disposed", () => {
+  it("leaves an open Electron box answering its page once the relay is disposed", () => {
     const h = setup(1);
     h.relay.install();
     const answers = emitDialog(h, "confirm", "Still here?", undefined);
     expect(h.builtinCalls).toHaveLength(1);
 
     h.relay.dispose();
+    h.source.emit(
+      "-ready-to-commit-navigation",
+      {},
+      "https://a.test/",
+      false,
+      true,
+    );
     h.builtinCalls[0]?.answer(true, "");
 
     expect(answers).toEqual([[true, ""]]);
@@ -415,6 +422,50 @@ describe("NativeDialogRelay", () => {
       h.source.emitted.filter((event) => event === "-cancel-dialogs"),
     ).toHaveLength(0);
   });
+
+  it.each([
+    { path: "passed-through", engaged: false, electronBoxesClosed: 1 },
+    {
+      path: "held while awaiting an owner",
+      engaged: true,
+      electronBoxesClosed: 0,
+    },
+  ])(
+    "dismisses a dialog that opens during navigation when it is ready to commit ($path)",
+    ({ engaged, electronBoxesClosed }) => {
+      const h = setup(1);
+      h.relay.install();
+      if (engaged) h.relay.engage();
+
+      h.source.emit("did-start-navigation", {}, "https://a.test/", false, true);
+      const answers = emitDialog(h, "confirm", "Leave?", undefined);
+
+      h.source.emit(
+        "-ready-to-commit-navigation",
+        {},
+        "https://a.test/",
+        false,
+        true,
+      );
+
+      expect(answers).toEqual([[false, ""]]);
+      expect(
+        h.source.emitted.filter((event) => event === "-cancel-dialogs"),
+      ).toHaveLength(electronBoxesClosed);
+      if (engaged) {
+        expect(h.closed).toEqual([
+          {
+            dialogId: h.opened[0]?.dialogId,
+            accepted: false,
+            owner: "page",
+          },
+        ]);
+      } else {
+        expect(h.opened).toEqual([]);
+        expect(h.closed).toEqual([]);
+      }
+    },
+  );
 
   it("reports a dialog and holds it until the desktop owner presents it", () => {
     const h = setup(1);
@@ -706,22 +757,38 @@ describe("NativeDialogRelay", () => {
   );
 
   it.each([
-    { navigation: "a subframe's", inPlace: false, mainFrame: false },
-    { navigation: "an in-page", inPlace: true, mainFrame: true },
+    {
+      navigation: "a subframe's",
+      event: "did-start-navigation",
+      inPlace: false,
+      mainFrame: false,
+    },
+    {
+      navigation: "an in-page",
+      event: "did-start-navigation",
+      inPlace: true,
+      mainFrame: true,
+    },
+    {
+      navigation: "a subframe's ready-to-commit",
+      event: "-ready-to-commit-navigation",
+      inPlace: false,
+      mainFrame: false,
+    },
+    {
+      navigation: "an in-page ready-to-commit",
+      event: "-ready-to-commit-navigation",
+      inPlace: true,
+      mainFrame: true,
+    },
   ])(
     "keeps a passed-through dialog open through $navigation navigation",
-    ({ inPlace, mainFrame }) => {
+    ({ event, inPlace, mainFrame }) => {
       const h = setup(1);
       h.relay.install();
       const answers = emitDialog(h, "confirm", "Stay?", undefined);
 
-      h.source.emit(
-        "did-start-navigation",
-        {},
-        "https://a.test/#x",
-        inPlace,
-        mainFrame,
-      );
+      h.source.emit(event, {}, "https://a.test/#x", inPlace, mainFrame);
 
       expect(answers).toEqual([]);
       expect(

@@ -14,6 +14,11 @@ import { log } from "../../app/logger";
 const RUN_DIALOG_EVENT = "-run-dialog";
 const CANCEL_DIALOGS_EVENT = "-cancel-dialogs";
 const NAVIGATION_STARTED_EVENT = "did-start-navigation";
+/**
+ * Electron's own, with `did-start-navigation`'s arguments: the navigation is
+ * about to commit, and its commit waits for the page's open dialogs.
+ */
+const READY_TO_COMMIT_EVENT = "-ready-to-commit-navigation";
 
 /** Electron's own is `async`, so what it returns may reject. */
 type RunDialogListener = (...args: unknown[]) => unknown;
@@ -143,9 +148,10 @@ interface HeldDialog {
  * here, engaged or not, and one that cannot be shown yet is tried again.
  *
  * A main-frame navigation dismisses the open dialogs, as a browser does,
- * those Electron's own box shows included: one left open with the navigation
- * waiting behind it aborts the whole process when a CDP session leaves the
- * page (Electron 42.11.12).
+ * those Electron's own box shows included: when it starts, and again when it
+ * is ready to commit, for one the old page opened meanwhile. A dialog left
+ * open with the commit waiting behind it aborts the whole process when a CDP
+ * session leaves the page (Electron 42.11.12).
  *
  * Installing swaps only when exactly one built-in listener is present - the
  * shape verified for this Electron. Otherwise the guest keeps Electron's own
@@ -177,7 +183,7 @@ export class NativeDialogRelay {
     this.passedThrough.clear();
     this.cancelAll();
   };
-  private readonly onNavigationStarted = (...args: unknown[]): void => {
+  private readonly onNavigation = (...args: unknown[]): void => {
     const [, , isInPlace, isMainFrame] = args;
     if (isMainFrame !== true || isInPlace === true) return;
     this.dismissForNavigation();
@@ -213,7 +219,8 @@ export class NativeDialogRelay {
     this.source.removeListener(RUN_DIALOG_EVENT, builtin);
     this.source.on(RUN_DIALOG_EVENT, this.onRunDialog);
     this.source.on(CANCEL_DIALOGS_EVENT, this.onCancelDialogs);
-    this.source.on(NAVIGATION_STARTED_EVENT, this.onNavigationStarted);
+    this.source.on(NAVIGATION_STARTED_EVENT, this.onNavigation);
+    this.source.on(READY_TO_COMMIT_EVENT, this.onNavigation);
     relayedSources.add(this.source);
     return true;
   }
@@ -291,10 +298,8 @@ export class NativeDialogRelay {
     if (this.source.isDestroyed()) return;
     this.source.removeListener(RUN_DIALOG_EVENT, this.onRunDialog);
     this.source.removeListener(CANCEL_DIALOGS_EVENT, this.onCancelDialogs);
-    this.source.removeListener(
-      NAVIGATION_STARTED_EVENT,
-      this.onNavigationStarted,
-    );
+    this.source.removeListener(NAVIGATION_STARTED_EVENT, this.onNavigation);
+    this.source.removeListener(READY_TO_COMMIT_EVENT, this.onNavigation);
     this.source.on(RUN_DIALOG_EVENT, builtin);
   }
 
