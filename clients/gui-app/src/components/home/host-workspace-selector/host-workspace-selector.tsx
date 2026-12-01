@@ -603,7 +603,8 @@ export function ActiveHostWorkspaceControls(
               newPrimaryName: null,
             }),
             setPrimaryFolder: () => undefined,
-            stageEntry: () => undefined,
+            seedEntry: () => undefined,
+            stageEntry: () => false,
           }
         : homeWorkspaceSource,
     [disabled, homeWorkspaceSource],
@@ -1068,7 +1069,7 @@ function HomeWorkspaceRows(props: {
   // working tree. A folder the user already touched this session is never
   // overwritten. The per-chat binding outranks all of this and is applied live
   // by the in-Epic surface, not here.
-  const seedStageEntry = workspaceSource.stageEntry;
+  const seedStageEntry = workspaceSource.seedEntry;
   // Subscribed (not an imperative read) so the effect re-runs when persisted
   // staging rehydrates after auth - otherwise a rehydrate that replaces the map
   // would drop just-seeded defaults for folders that weren't persisted.
@@ -1597,8 +1598,9 @@ function workspaceRunItemForResolvedFolder(input: {
   // next launch-boundary canonicalization) and NOT array/git-summary order.
   const isPrimary = input.entry.path === input.resolvedPrimaryPath;
   const emit = (intent: WorktreeFolderIntent): void => {
-    input.workspaceSource.stageEntry(intent);
-    input.setFolderIntent(intent, Date.now());
+    if (input.workspaceSource.stageEntry(intent)) {
+      input.setFolderIntent(intent, Date.now());
+    }
   };
 
   return {

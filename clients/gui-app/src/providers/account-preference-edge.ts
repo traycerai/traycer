@@ -21,6 +21,7 @@ import {
   subscribeAccountPreferencesReset,
 } from "@/lib/persist/preference-storage";
 import { emitNamedAccountRetirement } from "@/lib/persist/named-account-retirement";
+import { publishWorktreeStagingScope } from "@/lib/worktree/worktree-staging-lifetime";
 import {
   clearAndResetPersistedStore,
   deleteNamedPersistedBucket,
@@ -261,6 +262,7 @@ export function releaseRetiredAccountLocally(
   const legacyEmail =
     target.legacyEmail ?? (sameAccount ? bound.legacyEmail : null);
   forgetDepartingBuckets({ accountId, legacyEmail });
+  publishWorktreeStagingScope(accountId);
   emitNamedAccountRetirement(accountId);
   const stagingKeys = [worktreeIntentStagingKey(accountId)];
   if (legacyEmail !== null && legacyEmail !== accountId) {

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { act, render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { WorktreeFolderIntent } from "@traycer/protocol/host/worktree-schemas";
 import { DesktopAuthSession } from "../../../../../desktop/src/electron-main/auth/desktop-auth-session";
@@ -14,7 +14,7 @@ import * as shared from "./main-owns-retirement.fixture";
 const TOKEN = "account-a-token";
 const HOST_ID = "local-host-a";
 const WORKSPACE = "/repo/restored-draft";
-const INTENT: WorktreeFolderIntent = {
+const INTENT = {
   kind: "worktree",
   workspacePath: WORKSPACE,
   repoIdentifier: null,
@@ -26,7 +26,7 @@ const INTENT: WorktreeFolderIntent = {
     carryUncommittedChanges: false,
   },
   scripts: null,
-};
+} satisfies WorktreeFolderIntent;
 
 function holdTerminalDelivery(authSession: shared.WindowAuthSession) {
   const received = Promise.withResolvers<() => void>();
@@ -49,7 +49,7 @@ function holdTerminalDelivery(authSession: shared.WindowAuthSession) {
   };
 }
 
-async function mountRestoredLandingWorkspace(): Promise<void> {
+async function mountRestoredLandingWorkspace() {
   const { useLandingDraftStore } =
     await import("@/stores/home/landing-draft-store");
   const { useHomeWorkspaceSource } =
@@ -66,99 +66,181 @@ async function mountRestoredLandingWorkspace(): Promise<void> {
   ]);
   const stagingKey = { surface: "landing", hostId: HOST_ID, draftId } as const;
 
-  function RestoredWorkspace(): null {
+  function RestoredWorkspace() {
     const workspace = useHomeWorkspaceSource(stagingKey, null, HOST_ID);
     useEffect(() => {
       if (
         workspace.capturedIntent === null &&
         workspace.folders.includes(WORKSPACE)
       ) {
-        workspace.stageEntry(INTENT);
+        workspace.seedEntry(INTENT);
       }
     }, [workspace]);
-    return null;
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          workspace.stageEntry({
+            ...INTENT,
+            branch: { ...INTENT.branch, name: "fresh-branch" },
+          });
+        }}
+      >
+        Pick a branch
+      </button>
+    );
   }
-  render(<RestoredWorkspace />);
+  return render(<RestoredWorkspace />);
 }
 
 describe("mounted landing worktree staging at account retirement", () => {
   shared.setupMainRetirementSuite();
 
   it.each([
-    "outside logout after a failed attempt",
-    "explicit sign-out",
-  ] as const)("leaves no retired staging bucket on %s", async (logout) => {
-    const host = shared.makeHost();
-    const file = await shared.bindFile(host, true);
-    await host.tokenStore.signIn(
-      { token: TOKEN, refreshToken: "account-a-refresh" },
-      shared.ACCOUNT_A,
-    );
-    vi.spyOn(host, "validateAuthTokenIdentity").mockResolvedValue({
-      kind: "network-error",
-    });
-    vi.spyOn(host.deviceFlow, "start").mockResolvedValue(null);
+    {
+      logout: "outside logout after a failed attempt",
+      account: shared.ACCOUNT_A,
+      profile: shared.PROFILE_A,
+    },
+    {
+      logout: "explicit sign-out",
+      account: shared.ACCOUNT_B,
+      profile: shared.PROFILE_B,
+    },
+    {
+      logout: "outside logout",
+      account: shared.ACCOUNT_B,
+      profile: shared.PROFILE_B,
+    },
+  ] as const)(
+    "leaves no retired staging bucket for $account.id on $logout",
+    async ({ logout, account, profile }) => {
+      const host = shared.makeHost();
+      const file = await shared.bindFile(host, true);
+      await host.tokenStore.signIn(
+        { token: TOKEN, refreshToken: "account-a-refresh" },
+        account,
+      );
+      vi.spyOn(host, "validateAuthTokenIdentity").mockResolvedValue({
+        kind: "network-error",
+      });
+      vi.spyOn(host.deviceFlow, "start").mockResolvedValue(null);
 
-    const session = new DesktopAuthSession();
-    session.set({
-      ...shared.signedInSnapshot(TOKEN, shared.PROFILE_A),
-      status: "unverified",
-    });
-    const main = await DesktopStateTestMain.createWithSession(session);
-    await shared.seedDistinct(main, "user-1", "saved-a");
-    const bus = shared.createBus(session);
-    const terminal = holdTerminalDelivery(bus.api());
-    const first = await shared.openWindow(host, main.bridge, terminal.bridge);
-    await mountRestoredLandingWorkspace();
-    const second = await shared.openWindow(
-      host,
-      main.openWindow("window-2"),
-      bus.api(),
-    );
-    const pair = { host, main, session, bus, file, first, second };
-    shared.pairs.push(pair);
-    const stopRemoval = shared.registerDesktopStateRemovalIpc(pair);
-    const stopInvokes = shared.registerAuthTokenStoreInvokes(pair);
-    const key = worktreeIntentStagingKey("user-1");
-    try {
-      expect(localStorage.getItem(key)).toContain(WORKSPACE);
-      if (logout === "outside logout after a failed attempt") {
-        await act(async () => {
-          await first.service.signIn();
-        });
-        expect(first.service.getLastError()).toBe("auth-launch-failed");
+      const session = new DesktopAuthSession();
+      session.set({
+        ...shared.signedInSnapshot(TOKEN, profile),
+        status: "unverified",
+      });
+      const main = await DesktopStateTestMain.createWithSession(session);
+      await shared.seedDistinct(main, account.id, "saved");
+      const bus = shared.createBus(session);
+      const terminal = holdTerminalDelivery(bus.api());
+      const first = await shared.openWindow(host, main.bridge, terminal.bridge);
+      await mountRestoredLandingWorkspace();
+      const second = await shared.openWindow(
+        host,
+        main.openWindow("window-2"),
+        bus.api(),
+      );
+      const pair = { host, main, session, bus, file, first, second };
+      shared.pairs.push(pair);
+      const stopRemoval = shared.registerDesktopStateRemovalIpc(pair);
+      const stopInvokes = shared.registerAuthTokenStoreInvokes(pair);
+      const key = worktreeIntentStagingKey(account.id);
+      try {
         expect(localStorage.getItem(key)).toContain(WORKSPACE);
+        if (logout === "outside logout after a failed attempt") {
+          await act(async () => {
+            await first.service.signIn();
+          });
+          expect(first.service.getLastError()).toBe("auth-launch-failed");
+          expect(localStorage.getItem(key)).toContain(WORKSPACE);
+        }
+
+        await act(async () => {
+          if (logout === "explicit sign-out") {
+            expect(await first.service.signOut()).toBe(true);
+          } else {
+            await shared.removeOutside(pair);
+          }
+          await terminal.received;
+        });
+        expect(shared.windowFace(first)).toEqual({
+          status: "unverified",
+          userId: account.id,
+        });
+
+        const finishLogout = await terminal.received;
+        act(finishLogout);
+
+        expect(shared.windowFace(first).status).toBe("signed-out");
+        expect(shared.windowFace(second).status).toBe("signed-out");
+        expect(localStorage.getItem(key)).toBeNull();
+        expect(
+          localStorage.getItem(worktreeIntentStagingKey(null)),
+        ).not.toContain(WORKSPACE);
+        await main.flush();
+        const reopened = await freshAccountRecords(main, account.id);
+        if (reopened === null)
+          throw new Error("Could not reopen retired account records");
+        for (const key of ACCOUNT_PREFERENCE_KEYS) {
+          expect(reopened.records[key]?.value ?? null).toBeNull();
+        }
+      } finally {
+        stopInvokes();
+        stopRemoval();
       }
+    },
+  );
+
+  it("drops reseeding when the delayed A1 retirement reaches a mounted A2 workspace", async () => {
+    const lane = await shared.openHeldLane();
+    lane.hold.left = 0;
+    const first = await shared.openWindow(
+      lane.host,
+      lane.bridge,
+      lane.bus.api(),
+    );
+    const workspace = await mountRestoredLandingWorkspace();
+    const key = worktreeIntentStagingKey("user-1");
+    const a2 = "account-a2-token";
+    const admissionId = lane.admissions.current().admissionId;
+    lane.hold.left = 1;
+    const blockingWrite = lane.bridge.saveConfirmed({
+      requestId: "hold-a1-retirement",
+      id: { key: shared.SURFACE, accountId: "user-1" },
+      value: shared.surfacePick("last-a1-write"),
+      admissionId,
+      baseRevision: lane.revision,
+    });
+    try {
+      await vi.waitFor(() => expect(lane.hold.held).toBe(1));
+      await act(async () => {
+        await lane.file.store.deleteIfAccount("user-1");
+        await shared.signInAs(first, lane.host, a2);
+      });
+      expect(lane.session.get().token).toBe(a2);
+      expect(localStorage.getItem(key)).toContain(WORKSPACE);
 
       await act(async () => {
-        if (logout === "explicit sign-out") {
-          expect(await first.service.signOut()).toBe(true);
-        } else {
-          await shared.removeOutside(pair);
-        }
-        await terminal.received;
-      });
-      expect(shared.windowFace(first)).toEqual({
-        status: "unverified",
-        userId: "user-1",
+        shared.releaseHold(lane.hold);
+        await blockingWrite;
+        await lane.service.flush();
       });
 
-      const finishLogout = await terminal.received;
-      act(finishLogout);
-
-      expect(shared.windowFace(first).status).toBe("signed-out");
-      expect(shared.windowFace(second).status).toBe("signed-out");
+      expect(first.service.getCurrentSessionSnapshot().token).toBe(a2);
+      expect(lane.admissions.current().admissionId).toBeGreaterThan(
+        admissionId,
+      );
       expect(localStorage.getItem(key)).toBeNull();
-      await main.flush();
-      const reopened = await freshAccountRecords(main, "user-1");
-      if (reopened === null)
-        throw new Error("Could not reopen retired account records");
-      for (const key of ACCOUNT_PREFERENCE_KEYS) {
-        expect(reopened.records[key]?.value ?? null).toBeNull();
-      }
+
+      fireEvent.click(workspace.getByRole("button", { name: "Pick a branch" }));
+      expect(localStorage.getItem(key)).toContain('"name":"fresh-branch"');
     } finally {
-      stopInvokes();
-      stopRemoval();
+      if (lane.hold.release !== null) shared.releaseHold(lane.hold);
+      await blockingWrite;
+      first.unmount();
+      lane.disposeRemovalIpc();
     }
   });
 });

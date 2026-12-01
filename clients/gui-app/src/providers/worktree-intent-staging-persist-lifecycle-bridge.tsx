@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { worktreeIntentStagingKey } from "@/lib/persist";
+import { publishWorktreeStagingScope } from "@/lib/worktree/worktree-staging-lifetime";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import {
   useAuthIdentityTransition,
@@ -41,6 +42,7 @@ function finishMountedRetirement(accountId: string): void {
   } finally {
     const retiredName = worktreeIntentStagingKey(accountId);
     if (mountedName === retiredName) dropRetiredStaging(retiredName);
+    publishWorktreeStagingScope(accountId);
   }
 }
 
@@ -78,6 +80,7 @@ export function WorktreeIntentStagingPersistLifecycleBridge(
               : worktreeIntentStagingKey(legacyEmail),
         });
         if (startsEmpty) dropRetiredStaging(name);
+        publishWorktreeStagingScope(null);
         return;
       }
       const accountId = useAuthStore.getState().namedRetirementAccountId;

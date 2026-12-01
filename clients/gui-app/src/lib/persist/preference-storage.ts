@@ -446,7 +446,8 @@ interface AccountPreferenceBackend {
   readonly boundTarget: () => AccountPreferenceTarget | null;
   /** The account whose records are installed: the stores may show it. */
   readonly installedAccount: () => string | null;
-  readonly kind: "local-storage" | "desktop" | "memory";
+  readonly placementReadyFor: (accountId: string | null) => boolean;
+  readonly servedByMainProcess: boolean;
 }
 
 const ACCOUNT_KEYS: ReadonlySet<string> = new Set(ACCOUNT_PREFERENCE_KEYS);
@@ -496,7 +497,8 @@ const localStorageAccountBackend: AccountPreferenceBackend = {
   },
   boundTarget: () => localBoundTarget,
   installedAccount: () => localBoundTarget?.accountId ?? null,
-  kind: "local-storage",
+  placementReadyFor: () => true,
+  servedByMainProcess: false,
 };
 
 let accountBackend: AccountPreferenceBackend = localStorageAccountBackend;
@@ -626,12 +628,25 @@ export function desktopPreferencesBridged(): boolean {
 
 /** Whether main owns the saved account records, including during memory fallback. */
 export function accountPreferencesServedByMainProcess(): boolean {
-  return accountBackend.kind !== "local-storage";
+  return accountBackend.servedByMainProcess;
 }
 
-/** Whether this window can load saved account records from main. */
-export function canLoadDesktopAccountPreferences(): boolean {
-  return accountBackend.kind === "desktop";
+const accountPlacementListeners = new Set<() => void>();
+
+export function subscribeAccountPlacement(listener: () => void): () => void {
+  accountPlacementListeners.add(listener);
+  return () => {
+    accountPlacementListeners.delete(listener);
+  };
+}
+
+function notifyAccountPlacement(): void {
+  for (const listener of [...accountPlacementListeners]) listener();
+}
+
+/** Whether the account's saved placement has finished loading or is unavailable. */
+export function accountPlacementReady(accountId: string | null): boolean {
+  return accountBackend.placementReadyFor(accountId);
 }
 
 const ACCOUNT_LOAD_RETRY_DELAYS_MS = [250, 500, 1_000];
@@ -696,6 +711,7 @@ class DesktopPreferences implements PreferenceBackend {
   private resetting = false;
   /** The newest admission the main process has told this window about. */
   private admission: PreferenceAdmission | null = null;
+  private admissionReadPending = true;
   /** The account the auth store holds in this window. */
   private target: AccountPreferenceTarget | null = null;
   private owner: AccountCopiesOwner = { accountId: null, admissionId: null };
@@ -705,6 +721,7 @@ class DesktopPreferences implements PreferenceBackend {
   private loading: AccountLoad | null = null;
   private accountRetryTimer: number | null = null;
   private accountLoadRetries = 0;
+  private accountLoadExhausted = false;
 
   constructor(
     bridge: DesktopPreferenceBridge,
@@ -963,8 +980,25 @@ class DesktopPreferences implements PreferenceBackend {
     ) {
       return;
     }
+    this.admissionReadPending = false;
     this.admission = admission;
     this.reconcile();
+  }
+
+  admissionReadFailed(): void {
+    this.admissionReadPending = false;
+    notifyAccountPlacement();
+  }
+
+  placementReadyFor(accountId: string | null): boolean {
+    // The auth projection can render before the gate binds its account.
+    return (
+      accountId !== null &&
+      this.target?.accountId === accountId &&
+      !this.admissionReadPending &&
+      this.loading === null &&
+      this.accountRetryTimer === null
+    );
   }
 
   bindAccount(target: AccountPreferenceTarget | null): void {
@@ -1003,12 +1037,14 @@ class DesktopPreferences implements PreferenceBackend {
         this.accountRetryTimer = null;
       }
       this.accountLoadRetries = 0;
+      this.accountLoadExhausted = false;
       this.installed = null;
       this.loading = null;
       notifyAccountReset();
       notifyAccountListeners();
     }
     this.loadIfDue();
+    notifyAccountPlacement();
   }
 
   private loadIfDue(): void {
@@ -1018,7 +1054,8 @@ class DesktopPreferences implements PreferenceBackend {
     if (
       this.installed !== null ||
       this.loading !== null ||
-      this.accountRetryTimer !== null
+      this.accountRetryTimer !== null ||
+      this.accountLoadExhausted
     )
       return;
     // The old email-named buckets are reported as themselves and stay where
@@ -1042,9 +1079,11 @@ class DesktopPreferences implements PreferenceBackend {
           this.loading = null;
           if (result.kind === "stale") {
             this.hearAdmission(result.admission);
+            notifyAccountPlacement();
             return;
           }
           this.install(load, result);
+          notifyAccountPlacement();
         },
         () => {
           if (this.loading !== load) return;
@@ -1053,7 +1092,11 @@ class DesktopPreferences implements PreferenceBackend {
           const delay = ACCOUNT_LOAD_RETRY_DELAYS_MS.at(
             this.accountLoadRetries,
           );
-          if (delay === undefined) return;
+          if (delay === undefined) {
+            this.accountLoadExhausted = true;
+            notifyAccountPlacement();
+            return;
+          }
           this.accountLoadRetries += 1;
           this.accountRetryTimer = window.setTimeout(() => {
             this.accountRetryTimer = null;
@@ -1435,6 +1478,7 @@ function hearAdmissions(
   bridge: DesktopPreferenceBridge,
   listener: {
     readonly hearAdmission: (admission: PreferenceAdmission) => void;
+    readonly admissionReadFailed?: () => void;
   },
 ): void {
   bridge.onAdmission((admission) => {
@@ -1446,6 +1490,7 @@ function hearAdmissions(
     },
     () => {
       console.error("[preferences] could not read the account admission");
+      listener.admissionReadFailed?.();
     },
   );
 }
@@ -1469,7 +1514,8 @@ function desktopAccountBackend(
     },
     boundTarget: () => preferences.boundTarget(),
     installedAccount: () => preferences.installedAccount(),
-    kind: "desktop",
+    placementReadyFor: (accountId) => preferences.placementReadyFor(accountId),
+    servedByMainProcess: true,
   };
 }
 
@@ -1552,7 +1598,8 @@ function memoryAccountPreferences(
     },
     boundTarget: () => target,
     installedAccount: () => null,
-    kind: "memory",
+    placementReadyFor: () => true,
+    servedByMainProcess: true,
   };
   return {
     backend,

@@ -220,4 +220,29 @@ describe("installed desktop account consumers", () => {
     });
     expect(mirror).toHaveBeenLastCalledWith("picked-host");
   });
+
+  it("mirrors to the effective host after the current admission exhausts its load retries", async () => {
+    await openWithSavedPin(main);
+    const load = vi
+      .spyOn(main.bridge, "loadAccount")
+      .mockRejectedValue(new Error("saved preferences unavailable"));
+    vi.useFakeTimers();
+    render(
+      <>
+        <LandingDraftMirrorMount />
+        <AccountPreferencesGate>
+          <div>runtime</div>
+        </AccountPreferencesGate>
+      </>,
+    );
+
+    await act(async () => vi.advanceTimersByTimeAsync(750));
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(mirror).not.toHaveBeenCalledWith("effective-host");
+
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(load).toHaveBeenCalledTimes(4);
+    expect(installedAccountPreferences()).toBeNull();
+    expect(mirror).toHaveBeenLastCalledWith("effective-host");
+  });
 });

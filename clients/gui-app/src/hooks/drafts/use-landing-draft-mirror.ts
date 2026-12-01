@@ -6,22 +6,17 @@ import { useCloudDraftsIngest } from "./use-cloud-drafts-ingest";
 import { bindLandingAdoptionHost } from "@/lib/drafts/draft-mirror-coordinator";
 import { startLocalStashMigration } from "@/lib/drafts/stash-migration";
 import {
-  canLoadDesktopAccountPreferences,
-  installedAccountPreferences,
-  subscribeAccountPreferences,
+  accountPlacementReady,
+  subscribeAccountPlacement,
 } from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 export function LandingDraftMirrorMount(): ReactNode {
   const placement = useComposerPlacement(null);
   const accountId = useAuthStore((state) => state.profile?.userId ?? null);
-  const installed = useSyncExternalStore(
-    subscribeAccountPreferences,
-    installedAccountPreferences,
+  const placementReady = useSyncExternalStore(subscribeAccountPlacement, () =>
+    accountPlacementReady(accountId),
   );
-  const placementReady =
-    !canLoadDesktopAccountPreferences() ||
-    (accountId !== null && installed === accountId);
   const hostId = placement.target.resolvedHostId;
   const reachable =
     hostId !== null &&
