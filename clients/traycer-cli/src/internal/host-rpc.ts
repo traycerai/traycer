@@ -1081,7 +1081,11 @@ export function parseHostResponse<T>(schema: ZodType<T>, value: unknown): T {
       issueCount: parsed.error.issues.length,
     },
   );
-  throw cliError({
+  throw invalidHostResponseError();
+}
+
+export function invalidHostResponseError(): CliError {
+  return cliError({
     code: CLI_ERROR_CODES.HOST_INCOMPATIBLE,
     message:
       "traycer: the host returned a response this CLI could not parse (possible host/CLI version mismatch) - try 'traycer host restart'.",
@@ -1484,6 +1488,17 @@ function mapHostRpcError(err: HostRpcError): CliError {
         hostShouldUpgrade: true,
         method: err.method,
       },
+      exitCode: 1,
+    });
+  }
+  if (
+    err.method === "agent.listHarnessModels" &&
+    err.code === "VERB_NOT_ALLOWED"
+  ) {
+    return cliError({
+      code: CLI_ERROR_CODES.FORBIDDEN,
+      message: err.message,
+      details: null,
       exitCode: 1,
     });
   }

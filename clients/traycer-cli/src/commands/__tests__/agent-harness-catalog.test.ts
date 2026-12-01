@@ -1,15 +1,34 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAgentListHarnessesCommand } from "../agent-list-harnesses";
 import { buildAgentListHarnessModelsCommand } from "../agent-list-harness-models";
-import { AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION } from "@traycer/protocol/host/registry";
+import {
+  AGENT_LIST_HARNESS_MODELS_PROFILE_REQUIRED_HOST_VERSION,
+  AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
+} from "@traycer/protocol/host/registry";
 import { buildProgram } from "../../index";
 import {
+  callHostRpcAtResolvedEndpoint,
   callAgentHostRpc,
   callAgentHostRpcWithDispatch,
 } from "../../internal/host-rpc";
+import { resolveHostAuth } from "../../internal/host-auth";
+import {
+  localTaskPlacement,
+  openTaskPlacement,
+  readTaskCloud,
+  readTaskHosts,
+} from "../../internal/task-placement";
 import { noopLogger } from "../../logger";
 import type { CommandContext } from "../../runner/runner";
 import type { RuntimeContext } from "../../runner/runtime";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "../../../../shared/test-fixtures/authenticated-user";
+import {
+  hostRow,
+  TASK_CLOUD_EMAIL,
+  taskCloud,
+} from "../../internal/__tests__/task-cloud-test-support";
+
+const fixtureAgentEnvironment = vi.hoisted(() => ({ active: false }));
 
 const loggerMock = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -33,11 +52,50 @@ vi.mock("../../internal/host-rpc", async () => {
     ...actual,
     callAgentHostRpc: vi.fn(),
     callAgentHostRpcWithDispatch: vi.fn(),
+    callHostRpcAtResolvedEndpoint: vi.fn(),
+  };
+});
+
+vi.mock("../../internal/host-auth", () => ({ resolveHostAuth: vi.fn() }));
+
+vi.mock("../../internal/task-placement", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/task-placement")>();
+  return {
+    ...actual,
+    openTaskPlacement: vi.fn(),
+    readTaskCloud: vi.fn(),
+    readTaskHosts: vi.fn(),
+  };
+});
+
+vi.mock("../../internal/agent-session-capability", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../../internal/agent-session-capability")
+    >();
+  return {
+    ...actual,
+    PROCESS_AGENT_ENVIRONMENT: (name: string) =>
+      name === "TRAYCER_AGENT_SESSION_CAPABILITY" &&
+      fixtureAgentEnvironment.active
+        ? "test-session-capability"
+        : undefined,
   };
 });
 
 const rpcMock = vi.mocked(callAgentHostRpc);
 const dispatchMock = vi.mocked(callAgentHostRpcWithDispatch);
+const placedRpcMock = vi.mocked(callHostRpcAtResolvedEndpoint);
+const authMock = vi.mocked(resolveHostAuth);
+const cloudMock = vi.mocked(readTaskCloud);
+const hostsMock = vi.mocked(readTaskHosts);
+const openMock = vi.mocked(openTaskPlacement);
+const AUTH = {
+  token: "tok",
+  authnBaseUrl: "https://authn.test",
+  userId: AUTHENTICATED_USER_FIXTURE_ID,
+};
 const PREV_ENV = {
   epic: process.env.TRAYCER_EPIC_ID,
   agent: process.env.TRAYCER_AGENT_ID,
@@ -71,8 +129,20 @@ function makeCtx(): CommandContext {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  fixtureAgentEnvironment.active = false;
   delete process.env.TRAYCER_EPIC_ID;
   delete process.env.TRAYCER_AGENT_ID;
+  authMock.mockResolvedValue(AUTH);
+  cloudMock.mockResolvedValue(taskCloud(TASK_CLOUD_EMAIL));
+  hostsMock.mockResolvedValue([hostRow("host-target", "workstation", {})]);
+  openMock.mockResolvedValue(
+    localTaskPlacement(
+      { hostId: "host-target", websocketUrl: "ws://127.0.0.1:9/rpc" },
+      AUTH,
+      null,
+      TASK_CLOUD_EMAIL,
+    ),
+  );
 });
 
 afterEach(() => {
@@ -107,6 +177,7 @@ describe("agent harness catalog commands", () => {
       senderAgentId: null,
       harnessId: "codex",
       profileId: null,
+      host: null,
     })(makeCtx());
 
     expect(rpcMock).toHaveBeenCalledWith("agent.listHarnessModels", {
@@ -116,6 +187,94 @@ describe("agent harness catalog commands", () => {
       profileId: undefined,
     });
     expect(result.exitCode).toBe(0);
+  });
+
+  it("lists a person's selected computer through its local placement with null task scope", async () => {
+    placedRpcMock.mockResolvedValue({
+      harnessId: "codex",
+      profileId: null,
+      models: [
+        {
+          id: "codex-on-target",
+          resolvedModel: null,
+          reasoningEfforts: [],
+          fastModeAvailable: false,
+          serviceTiers: [],
+        },
+      ],
+    });
+
+    const result = await buildAgentListHarnessModelsCommand({
+      epicId: null,
+      senderAgentId: null,
+      harnessId: "codex",
+      profileId: null,
+      host: "workstation",
+    })(makeCtx());
+
+    expect(authMock).toHaveBeenCalledOnce();
+    expect(cloudMock).toHaveBeenCalledWith(AUTH);
+    expect(hostsMock).toHaveBeenCalledOnce();
+    expect(openMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ hostId: "host-target" }),
+    );
+    expect(placedRpcMock).toHaveBeenCalledWith(
+      "agent.listHarnessModels",
+      expect.objectContaining({
+        epicId: null,
+        senderAgentId: null,
+        harnessId: "codex",
+      }),
+      expect.objectContaining({ hostId: "host-target" }),
+      AUTH,
+      expect.objectContaining({ requiredHostMethodVersion: null }),
+    );
+    expect(result.data).toMatchObject({
+      harnessId: "codex",
+      models: [{ id: "codex-on-target" }],
+    });
+    expect(result.human).toContain("codex-on-target");
+    expect(rpcMock).not.toHaveBeenCalled();
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it("routes a capability session's host-targeted catalog with task and agent scope", async () => {
+    fixtureAgentEnvironment.active = true;
+    process.env.TRAYCER_EPIC_ID = "epic-session";
+    process.env.TRAYCER_AGENT_ID = "agent-session";
+    dispatchMock.mockResolvedValue({
+      harnessId: "codex",
+      profileId: "profile-work",
+      models: [],
+    });
+
+    const result = await buildAgentListHarnessModelsCommand({
+      epicId: null,
+      senderAgentId: null,
+      harnessId: "codex",
+      profileId: "profile-work",
+      host: "workstation",
+    })(makeCtx());
+
+    expect(dispatchMock).toHaveBeenCalledWith(
+      "agent.listHarnessModels",
+      {
+        epicId: "epic-session",
+        senderAgentId: "agent-session",
+        harnessId: "codex",
+        profileId: "profile-work",
+        targetHost: "workstation",
+      },
+      expect.objectContaining({
+        requiredHostMethodVersion:
+          AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
+      }),
+    );
+    expect(result.exitCode).toBe(0);
+    expect(openMock).not.toHaveBeenCalled();
+    expect(authMock).not.toHaveBeenCalled();
+    expect(rpcMock).not.toHaveBeenCalled();
   });
 
   it("lists models for a named profile and requires the 2.1 catalog line", async () => {
@@ -137,6 +296,7 @@ describe("agent harness catalog commands", () => {
       senderAgentId: null,
       harnessId: "codex",
       profileId: "profile-work",
+      host: null,
     })(makeCtx());
     expect(result.human).toContain("[serviceTier: priority]");
     expect(result.human).toContain(
@@ -164,6 +324,7 @@ describe("agent harness catalog commands", () => {
       senderAgentId: null,
       harnessId: "codex",
       profileId: "ambient",
+      host: null,
     })(makeCtx());
     expect(rpcMock).toHaveBeenCalled();
     expect(dispatchMock).not.toHaveBeenCalled();

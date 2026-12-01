@@ -2,9 +2,13 @@ import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { chatRunSettingsSchema } from "@traycer/protocol/persistence/epic/foundation";
+import { listHarnessModelsResponseSchema } from "@traycer/protocol/host/agent/shared";
 import { createEpicResponseSchemaV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
-import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
+  type HostRpcRegistry,
+} from "@traycer/protocol/host/registry";
 import { CURRENT_EPIC_VERSION } from "@traycer-clients/shared/epic/epic-version";
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import { soleSignedInProfileForSignedOutTerminal } from "../../../shared/providers/provider-ambient-auth";
@@ -24,6 +28,7 @@ import {
   FRAME_TIMEOUT_MS,
   hostRpcToCliError,
   hostRpcWroteNoRequest,
+  invalidHostResponseError,
   isRequestVersionProjectionError,
   parseCanonicalHostResponse,
   parseUserInput,
@@ -51,6 +56,7 @@ import {
   openTaskPlacement,
   readTaskCloud,
   readTaskHosts,
+  requestPlacedModelCatalog,
   selectTaskHost,
   type TaskPlacement,
   type TaskCloud,
@@ -115,13 +121,16 @@ interface TaskCreateInput {
   readonly message: string;
   readonly workspaces: readonly string[];
   readonly repos: readonly { readonly owner: string; readonly repo: string }[];
-  readonly settings: RequestSettings;
+  readonly settings: PendingSettings;
 }
 
 type EpicCreateRequest = RequestOfMethod<HostRpcRegistry, "epic.create">;
 type RequestSettings = NonNullable<
   NonNullable<EpicCreateRequest["chat"]>["initialMessage"]
 >["settings"];
+type PendingSettings = Omit<RequestSettings, "model"> & {
+  readonly model: string | null;
+};
 
 interface TaskIds {
   readonly taskId: string;
@@ -193,17 +202,18 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
       const named = cloud === null ? null : await readNamed(cloud);
       const target = await openPlacement(cloud, named);
       try {
-        const settings = await withDefaultAccount(
+        const settings = await resolveTaskSettings(
           input,
           opts.profile !== null,
           target,
         );
-        const outcome = await sendCreate(settings, ids, auth, target);
+        const outcome = await sendCreate(input, settings, ids, auth, target);
         if (outcome.kind !== "created") throw failureFor(outcome, ids, "");
         return created(
           ids,
           false,
           named?.kind === "sandbox" ? named.displayName : null,
+          input.settings.model === null ? settings.model : null,
         );
       } finally {
         target.close();
@@ -323,6 +333,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
             existing.record,
             true,
             existing.record.sandboxName ?? null,
+            existing.record.defaultModel ?? null,
           );
         }
         if (existing.kind === "sandbox") {
@@ -418,11 +429,13 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
             ? undefined
             : { hostId: target.hostId, plan: sandboxRecord.plan };
         try {
-          const settings = await withDefaultAccount(
+          const settings = await resolveTaskSettings(
             input,
             opts.profile !== null,
             target,
           );
+          const defaultModel =
+            input.settings.model === null ? settings.model : null;
           // Durable before the request goes out, so a run that dies after the
           // send leaves a record the next run refuses on. If this write fails the
           // command stops here having sent nothing, and removes the record: the
@@ -445,7 +458,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
             ).catch(() => undefined);
             throw error;
           }
-          const outcome = await sendCreate(settings, ids, auth, target);
+          const outcome = await sendCreate(input, settings, ids, auth, target);
           if (outcome.kind === "not-created") {
             if (sandboxRecord === null) await clearTaskCreateKey(recordPath);
             else await writeTaskCreateKey(recordPath, sandboxRecord);
@@ -471,6 +484,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
                   ? {}
                   : { destination: { selector: host, hostId: named.hostId } }),
                 ...(sandboxName === null ? {} : { sandboxName }),
+                ...(defaultModel === null ? {} : { defaultModel }),
                 ...fingerprint,
                 writtenAt: Date.now(),
               });
@@ -509,7 +523,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
               exitCode: 1,
             });
           }
-          return created(ids, false, sandboxName);
+          return created(ids, false, sandboxName, defaultModel);
         } finally {
           target.close();
         }
@@ -536,24 +550,29 @@ function parseTaskCreateInput(opts: TaskCreateOptions): TaskCreateInput {
   if (opts.message.trim().length === 0) {
     throw invalid("task create: --message must not be empty.");
   }
-  if (opts.harness === null || opts.model === null) {
-    throw invalid(
-      "task create: --harness and --model are required. Use 'traycer agent list-harness-models <harness>' to find a model id.",
-    );
+  if (opts.harness === null) {
+    throw invalid("task create: --harness is required.");
   }
-  const settings = parseUserInput(chatRunSettingsSchema, {
-    ultracode: false,
-    harnessId: opts.harness,
-    model: opts.model,
-    permissionMode: opts.permissionMode ?? "full_access",
-    reasoningEffort: opts.reasoningEffort,
-    serviceTier: null,
-    // Epic Mode was removed from the product; the protocol still carries the
-    // field, so every create states the one remaining mode.
-    agentMode: "regular",
-    profileId:
-      opts.profile === null || opts.profile === "ambient" ? null : opts.profile,
-  });
+  const settings = parseUserInput(
+    chatRunSettingsSchema.extend({
+      model: chatRunSettingsSchema.shape.model.nullable(),
+    }),
+    {
+      ultracode: false,
+      harnessId: opts.harness,
+      model: opts.model,
+      permissionMode: opts.permissionMode ?? "full_access",
+      reasoningEffort: opts.reasoningEffort,
+      serviceTier: null,
+      // Epic Mode was removed from the product; the protocol still carries the
+      // field, so every create states the one remaining mode.
+      agentMode: "regular",
+      profileId:
+        opts.profile === null || opts.profile === "ambient"
+          ? null
+          : opts.profile,
+    },
+  );
   return {
     title: opts.title ?? "",
     message: opts.message,
@@ -646,15 +665,13 @@ function fingerprintOf(
  * moves. Applied to what is sent, never to the fingerprint.
  */
 async function withDefaultAccount(
-  input: TaskCreateInput,
+  settings: PendingSettings,
   profileNamed: boolean,
   target: TaskPlacement,
-): Promise<TaskCreateInput> {
-  if (profileNamed) return input;
-  const providerId = providerIdFromHarnessOrProviderName(
-    input.settings.harnessId,
-  );
-  if (providerId === null) return input;
+): Promise<PendingSettings> {
+  if (profileNamed) return settings;
+  const providerId = providerIdFromHarnessOrProviderName(settings.harnessId);
+  if (providerId === null) return settings;
   let providers: readonly ProviderCliState[];
   try {
     const response = await target.request(
@@ -664,20 +681,54 @@ async function withDefaultAccount(
     );
     providers = response.providers;
   } catch {
-    return input;
+    return settings;
   }
   const provider = providers.find((entry) => entry.providerId === providerId);
   const profileId =
     provider === undefined
       ? null
       : soleSignedInProfileForSignedOutTerminal(provider);
-  return profileId === null
-    ? input
-    : { ...input, settings: { ...input.settings, profileId } };
+  return profileId === null ? settings : { ...settings, profileId };
+}
+
+async function resolveTaskSettings(
+  input: TaskCreateInput,
+  profileNamed: boolean,
+  target: TaskPlacement,
+): Promise<RequestSettings> {
+  const settings = await withDefaultAccount(
+    input.settings,
+    profileNamed,
+    target,
+  );
+  if (settings.model !== null) return { ...settings, model: settings.model };
+  const response = await requestPlacedModelCatalog(
+    target,
+    {
+      epicId: null,
+      senderAgentId: null,
+      harnessId: settings.harnessId,
+      profileId: settings.profileId ?? undefined,
+      defaultModelFor: { workingDirectory: input.workspaces[0] ?? null },
+    },
+    {
+      ...PLAIN_DISPATCH,
+      requiredHostMethodVersion:
+        AGENT_LIST_HARNESS_MODELS_TARGET_REQUIRED_HOST_VERSION,
+    },
+  );
+  const selected = parseCanonicalHostResponse(
+    "agent.listHarnessModels",
+    listHarnessModelsResponseSchema,
+    response,
+  );
+  if (selected.defaultModel === undefined) throw invalidHostResponseError();
+  return { ...settings, model: selected.defaultModel };
 }
 
 async function sendCreate(
   input: TaskCreateInput,
+  settings: RequestSettings,
   ids: TaskIds,
   auth: HostAuth,
   target: TaskPlacement,
@@ -713,7 +764,7 @@ async function sendCreate(
         clientActionId: randomUUID(),
         content: plainTextPromptContent(input.message),
         sender: { type: "user", userId: auth.userId },
-        settings: input.settings,
+        settings,
         accountContext:
           target.teamId === null
             ? { type: "PERSONAL" }
@@ -828,17 +879,23 @@ function created(
   ids: TaskIds,
   alreadyCreated: boolean,
   sandboxName: string | null,
+  defaultModel: string | null,
 ): CommandResult {
+  const summary = [ids.taskId, ids.agentId, sandboxName]
+    .filter((part) => part !== null)
+    .join(" ");
   return {
     data: {
       taskId: ids.taskId,
       agentId: ids.agentId,
       alreadyCreated,
       ...(sandboxName === null ? {} : { sandboxName }),
+      ...(defaultModel === null ? {} : { model: defaultModel }),
     },
-    human: [ids.taskId, ids.agentId, sandboxName]
-      .filter((part) => part !== null)
-      .join(" "),
+    human:
+      defaultModel === null
+        ? summary
+        : `${summary}\nUsing model ${defaultModel}.`,
     exitCode: 0,
   };
 }
