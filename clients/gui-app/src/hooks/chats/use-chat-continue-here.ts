@@ -192,6 +192,12 @@ export function useChatContinueHere(args: {
           fallback();
           return;
         }
+        // The target refuses before the chat moves when its store cannot keep
+        // the chat's kind or thread: the chat stays where it was.
+        if (error.code === "CHAT_STORE_FEATURE_UNAVAILABLE") {
+          toast("This agent can't continue here yet.");
+          return;
+        }
         toastFromHostError(error, "Couldn't continue this agent here.");
       },
     },

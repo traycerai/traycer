@@ -500,7 +500,9 @@ describe("useChatContinueHere list refresh", () => {
 });
 
 describe("useChatContinueHere errors", () => {
-  function rpcError(code: "E_HOST_UNSUPPORTED" | "RPC_ERROR"): HostRpcError {
+  function rpcError(
+    code: "E_HOST_UNSUPPORTED" | "RPC_ERROR" | "CHAT_STORE_FEATURE_UNAVAILABLE",
+  ): HostRpcError {
     return new HostRpcError({
       code,
       message: "refused",
@@ -515,6 +517,17 @@ describe("useChatContinueHere errors", () => {
 
     expect(harness.fallback).toHaveBeenCalledTimes(1);
     expect(harness.toastFromHostError).not.toHaveBeenCalled();
+    expect(harness.openTile).not.toHaveBeenCalled();
+  });
+
+  it("says in one sentence the agent can't continue here yet, and opens nothing, when the target's store cannot keep the chat", async () => {
+    await press(clientFailing(rpcError("CHAT_STORE_FEATURE_UNAVAILABLE")));
+
+    expect(harness.toast).toHaveBeenCalledWith(
+      "This agent can't continue here yet.",
+    );
+    expect(harness.toastFromHostError).not.toHaveBeenCalled();
+    expect(harness.fallback).not.toHaveBeenCalled();
     expect(harness.openTile).not.toHaveBeenCalled();
   });
 
