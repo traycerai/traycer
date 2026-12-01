@@ -562,7 +562,6 @@ function renderStampedProposal(client: QueryClient) {
         stamp={sandboxSetupProposalStamp}
         nextStepActions={null}
         findUnitId="proposal-unit"
-        toolRow={null}
       />
     </QueryClientProvider>,
   );
@@ -574,7 +573,6 @@ function stampedProposal() {
       stamp={sandboxSetupProposalStamp}
       nextStepActions={null}
       findUnitId="racing-proposal-unit"
-      toolRow={null}
     />
   );
 }
@@ -608,7 +606,6 @@ function renderTaskStampedProposal(
           stamp={sandboxSetupProposalStamp}
           nextStepActions={nextStepActions}
           findUnitId="proposal-unit"
-          toolRow={null}
         />
       </ChatTranscriptProvider>
     </QueryClientProvider>,
