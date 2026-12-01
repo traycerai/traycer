@@ -401,6 +401,17 @@ async function openStagingSend(
   };
 }
 
+interface SharedStagedDraft {
+  readonly pair: shared.Pair;
+  readonly pinned: StagingWindow;
+  readonly following: StagingWindow;
+  readonly slot: WorktreeStagingKey;
+  readonly pinKey: string;
+  readonly storedPinKey: string;
+  /** The following window lets go of the slot; returns what it narrated. */
+  readonly release: () => string[];
+}
+
 describe("worktree staging across windows on main's record", () => {
   shared.setupMainRetirementSuite();
 
@@ -409,82 +420,150 @@ describe("worktree staging across windows on main's record", () => {
     await Promise.resolve();
   }
 
+  /**
+   * A landing draft open in two windows, the pinned one's pick on the
+   * draft's slot, and its composer pinned to that slot's host.
+   */
+  async function shareStagedDraft(
+    namedHostId: string | undefined,
+  ): Promise<SharedStagedDraft> {
+    const pair = await bootOnAAlone();
+    const pinned = await openOnMain(pair, "staging-pinned", ready);
+    const following = await openOnMain(pair, "staging-following", ready);
+    const windows = new PerWindowState(null);
+    pair.main.attachSavedLandingWindows(windows);
+    const slot = landingDraft("shared-draft");
+    const pinKey = pinned.opened.surface.surfaceHostKey(
+      "composer",
+      "staging-pinned",
+    );
+    // As the record's JSON spells it.
+    const storedPinKey = JSON.stringify(pinKey).slice(1, -1);
+    for (const windowId of ["staging-pinned", "staging-following"]) {
+      await windows.update(windowId, {
+        landingDraftEdits: [
+          {
+            kind: "create",
+            clearRevision: 0,
+            draft: {
+              id: "shared-draft",
+              content: { type: "doc" },
+              selection: null,
+              lastTouchedAt: 0,
+              settings: null,
+              composerMode: null,
+              workspace: null,
+              closed: false,
+              ...(windowId === "staging-pinned" && namedHostId !== undefined
+                ? { namedHostId }
+                : {}),
+            },
+          },
+        ],
+      });
+    }
+    pinned.opened.surface.useSurfaceHostSelectionStore
+      .getState()
+      .setSelection(pinKey, slot.hostId);
+    stage(pinned, slot, "/pinned-pick");
+    await vi.waitFor(async () => {
+      expect(await pinsOnDisk(pair)).toContain(storedPinKey);
+      expect(await onDisk(pair)).toContain("/pinned-pick");
+      expect(shown(following, slot)).toContain("/pinned-pick");
+    });
+    const narrated: string[] = [];
+    return {
+      pair,
+      pinned,
+      following,
+      slot,
+      pinKey,
+      storedPinKey,
+      release: () => {
+        following.opened.staging.useWorktreeIntentStagingStore
+          .getState()
+          .clearObserved(slot, () => narrated.push("following"));
+        return narrated;
+      },
+    };
+  }
+
+  async function expectReleased(draft: SharedStagedDraft): Promise<void> {
+    const narrated = draft.release();
+    await vi.waitFor(() => {
+      expect(narrated).toEqual(["following"]);
+    });
+    expect(await onDisk(draft.pair)).not.toContain("/pinned-pick");
+    await vi.waitFor(() => {
+      expect(shown(draft.pinned, draft.slot)).toBe("null");
+    });
+  }
+
   it(
     "keeps the pick a pinned window shows when a window following the app-wide host lets go of the same draft's slot",
     async () => {
-      const pair = await bootOnAAlone();
-      const pinned = await openOnMain(pair, "staging-pinned", ready);
-      const following = await openOnMain(pair, "staging-following", ready);
-      const windows = new PerWindowState(null);
-      pair.main.attachSavedLandingWindows(windows);
-      const slot = landingDraft("shared-draft");
-      const pinKey = pinned.opened.surface.surfaceHostKey(
-        "composer",
-        "staging-pinned",
-      );
-      // As the record's JSON spells it.
-      const storedPinKey = JSON.stringify(pinKey).slice(1, -1);
       try {
-        // The same draft is open in both windows.
-        for (const windowId of ["staging-pinned", "staging-following"]) {
-          await windows.update(windowId, {
-            landingDraftEdits: [
-              {
-                kind: "create",
-                clearRevision: 0,
-                draft: {
-                  id: "shared-draft",
-                  content: { type: "doc" },
-                  selection: null,
-                  lastTouchedAt: 0,
-                  settings: null,
-                  composerMode: null,
-                  workspace: null,
-                  closed: false,
-                },
-              },
-            ],
-          });
-        }
-        pinned.opened.surface.useSurfaceHostSelectionStore
-          .getState()
-          .setSelection(pinKey, slot.hostId);
-        stage(pinned, slot, "/pinned-pick");
-        await vi.waitFor(async () => {
-          expect(await pinsOnDisk(pair)).toContain(storedPinKey);
-          expect(await onDisk(pair)).toContain("/pinned-pick");
-          expect(shown(following, slot)).toContain("/pinned-pick");
-        });
-
-        // The following window's repoint lets go of the slot it showed.
-        const narrated: string[] = [];
-        following.opened.staging.useWorktreeIntentStagingStore
-          .getState()
-          .clearObserved(slot, () => narrated.push("following"));
+        const draft = await shareStagedDraft(undefined);
+        const narrated = draft.release();
         await vi.waitFor(() => {
-          expect(shown(following, slot)).toContain("/pinned-pick");
+          expect(shown(draft.following, draft.slot)).toContain("/pinned-pick");
         });
-        expect(await onDisk(pair)).toContain("/pinned-pick");
-        expect(shown(pinned, slot)).toContain("/pinned-pick");
+        expect(await onDisk(draft.pair)).toContain("/pinned-pick");
+        expect(shown(draft.pinned, draft.slot)).toContain("/pinned-pick");
         expect(narrated).toEqual([]);
 
         // Once no other window shows that draft on that host, it clears.
-        pinned.opened.surface.useSurfaceHostSelectionStore
+        draft.pinned.opened.surface.useSurfaceHostSelectionStore
           .getState()
-          .setSelection(pinKey, null);
+          .setSelection(draft.pinKey, null);
         await vi.waitFor(async () => {
-          expect(await pinsOnDisk(pair)).not.toContain(storedPinKey);
+          expect(await pinsOnDisk(draft.pair)).not.toContain(
+            draft.storedPinKey,
+          );
         });
-        following.opened.staging.useWorktreeIntentStagingStore
-          .getState()
-          .clearObserved(slot, () => narrated.push("following"));
-        await vi.waitFor(() => {
-          expect(narrated).toEqual(["following"]);
-        });
-        expect(await onDisk(pair)).not.toContain("/pinned-pick");
-        await vi.waitFor(() => {
-          expect(shown(pinned, slot)).toBe("null");
-        });
+        await expectReleased(draft);
+      } finally {
+        await closeWindows();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "lets go of the pick when the other window's draft names another host, whatever that window's pin",
+    async () => {
+      try {
+        await expectReleased(await shareStagedDraft("host-named-elsewhere"));
+      } finally {
+        await closeWindows();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "lets go of the pick when the other window's pin is on a host whose lease is dead",
+    async () => {
+      try {
+        const draft = await shareStagedDraft(undefined);
+        const pinnedHost = draft.slot.hostId;
+        if (pinnedHost === null) throw new Error("the slot names its host");
+        draft.following.bridge.selection = {
+          contractVersion: 1,
+          revision: 1,
+          preferredHostId: "host-following",
+          targetHostId: "host-following",
+          effectiveHostId: "host-following",
+          leases: [
+            { hostId: "host-following", status: "ready", dead: null },
+            {
+              hostId: pinnedHost,
+              status: "dead",
+              dead: { reason: "offline" },
+            },
+          ],
+        };
+        await expectReleased(draft);
       } finally {
         await closeWindows();
       }
@@ -657,6 +736,35 @@ describe("worktree staging across windows on main's record", () => {
         expect(await onDisk(pair)).not.toContain("/held-at-sign-out");
         const reopened = await openOnMain(pair, "held-sign-out-reopen", ready);
         expect(shown(reopened, LANDING)).toBe("null");
+      } finally {
+        dispose();
+        await closeWindows();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "narrates a release of a pick a signed-out window keeps on this device",
+    async () => {
+      const pair = await bootOnAAlone();
+      const dispose = shared.registerDesktopStateRemovalIpc(pair);
+      const window = await openOnMain(pair, "signed-out-release", ready);
+      try {
+        await window.opened.service.signOut();
+        await vi.waitFor(() => {
+          expect(pair.session.get().status).toBe("signed-out");
+        });
+        stage(window, LANDING, "/signed-out-pick");
+        expect(shown(window, LANDING)).toContain("/signed-out-pick");
+        const narrated: string[] = [];
+        window.opened.staging.useWorktreeIntentStagingStore
+          .getState()
+          .clearObserved(LANDING, () => narrated.push("released"));
+        await vi.waitFor(() => {
+          expect(narrated).toEqual(["released"]);
+        });
+        expect(shown(window, LANDING)).toBe("null");
       } finally {
         dispose();
         await closeWindows();

@@ -1,3 +1,6 @@
+import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { isSurfacePinDeposed } from "@traycer-clients/shared/host-selection/surface-pin-deposed";
+import type { PerWindowLandingDraft } from "../../ipc-contracts/window-types";
 import type { PerWindowState } from "./per-window-state";
 
 /**
@@ -18,17 +21,36 @@ function landingSlot(
 }
 
 /**
+ * The host a window's landing composer shows `draft` on, by the renderer's
+ * precedence: the host the draft is named for, else the window's pin while
+ * the authority honors it, else the effective host.
+ */
+function landingPlacement(
+  draft: PerWindowLandingDraft,
+  pin: string | undefined,
+  selection: SelectionAuthoritySnapshot | null,
+): string | null {
+  if (draft.namedHostId !== undefined) return draft.namedHostId;
+  if (
+    pin !== undefined &&
+    !isSurfacePinDeposed(pin, {
+      authorityAttached: selection !== null,
+      leases: selection?.leases ?? [],
+      membership: selection?.fleetMembership,
+    })
+  )
+    return pin;
+  return selection?.effectiveHostId ?? null;
+}
+
+/**
  * Whether a window other than `windowId` still shows the landing draft
- * `slot` names on `slot`'s host: it holds the draft, and the draft is named
- * for that host or the window's landing pin rests on it. A window following
- * the app-wide host has moved with it, so only a named draft or a pin can
- * keep one on the host a following window left. A pin whose host left the
- * fleet is not honored, so it keeps nothing.
+ * `slot` names on `slot`'s host.
  */
 export function landingStagingShownElsewhere(
   windows: Pick<PerWindowState, "savedLandingSnapshots"> | null,
   windowId: string | null,
-  pinHostAbsent: (hostId: string) => boolean,
+  selection: () => SelectionAuthoritySnapshot | null,
 ): (slot: string, pins: ReadonlyMap<string, string>) => boolean {
   return (slot, pins) => {
     const landing = landingSlot(slot);
@@ -38,10 +60,12 @@ export function landingStagingShownElsewhere(
       const draft = snapshot.landingDrafts.find(
         ({ id }) => id === landing.draftId,
       );
-      if (draft === undefined) continue;
-      if (draft.namedHostId === landing.hostId) return true;
-      const pinned = pins.get(landingPinKey(other));
-      if (pinned === landing.hostId && !pinHostAbsent(pinned)) return true;
+      if (
+        draft !== undefined &&
+        landingPlacement(draft, pins.get(landingPinKey(other)), selection()) ===
+          landing.hostId
+      )
+        return true;
     }
     return false;
   };

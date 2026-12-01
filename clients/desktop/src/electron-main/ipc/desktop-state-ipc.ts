@@ -3,6 +3,7 @@ import {
   type LandingPreferenceWindows,
 } from "../windows/legacy-landing-picks";
 import { landingStagingShownElsewhere } from "../windows/landing-staging-shown";
+import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
 import { devicePreferenceOperationSchema } from "@traycer-clients/shared/device-preference-operations";
 import { randomUUID } from "node:crypto";
@@ -36,6 +37,7 @@ import type { FileTokenStore } from "../auth/file-token-store";
 export interface DesktopStateIpcBridge {
   readonly perWindowState?: LandingPreferenceWindows;
   pinHostAbsentFromCompleteFleet?(hostId: string): boolean;
+  selectionSnapshot?(): SelectionAuthoritySnapshot | null;
   readonly authSession: Pick<
     DesktopAuthSession,
     "get" | "getProjection" | "fenceRemovedToken" | "recordCredentialEnd"
@@ -240,7 +242,7 @@ export function registerDesktopStateIpc(
       landingStagingShownElsewhere(
         windows ?? null,
         windowId,
-        (hostId) => bridge.pinHostAbsentFromCompleteFleet?.(hostId) === true,
+        () => bridge.selectionSnapshot?.() ?? null,
       ),
     );
   };

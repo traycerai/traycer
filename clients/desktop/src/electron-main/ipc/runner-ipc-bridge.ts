@@ -92,6 +92,7 @@ import {
   type PerWindowStateChange,
 } from "../windows/per-window-state";
 import type { LandingPreferenceWindows } from "../windows/legacy-landing-picks";
+import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   isMruFallbackMenuCommand,
   readSenderWebContentsId,
@@ -696,6 +697,8 @@ interface FreshSnapshotWaiter {
  */
 export class RunnerIpcBridge {
   pinHostAbsentFromCompleteFleet: (hostId: string) => boolean = () => false;
+  /** The selection authority's current snapshot; `null` before it exists. */
+  selectionSnapshot: () => SelectionAuthoritySnapshot | null = () => null;
   readonly options: RunnerIpcBridgeOptions;
   readonly windowRegistry: IpcWindowRegistry;
   readonly ownership: IpcEpicWindowOwnership;

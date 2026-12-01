@@ -29,6 +29,7 @@ import type {
   JsonValue,
 } from "../../../../../desktop/src/ipc-contracts/desktop-state-types";
 import type { DesktopAuthSessionSnapshot } from "../../../../../desktop/src/ipc-contracts/window-types";
+import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type {
   DesktopPreferenceBridge,
   PreferenceAdmission,
@@ -360,6 +361,8 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
   private readonly enforceAdmissions: boolean;
   /** Main's window state, which judges a staging release as the IPC layer does. */
   landingWindows: PerWindowState | null = null;
+  /** The selection authority's snapshot as main reads it for that judgment. */
+  selection: SelectionAuthoritySnapshot | null = null;
   private readonly changeHandlers = new Set<
     (change: PreferenceChange) => void
   >();
@@ -401,7 +404,7 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
           landingStagingShownElsewhere(
             this.landingWindows,
             this.windowId,
-            () => false,
+            () => this.selection,
           ),
         )
         .setItem({

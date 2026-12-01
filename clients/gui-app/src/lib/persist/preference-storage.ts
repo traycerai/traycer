@@ -955,8 +955,10 @@ let localWriteScope = {};
 
 const localStorageAccountBackend: AccountPreferenceBackend = {
   getItem: (name) => window.localStorage.getItem(name.name),
+  // Local Storage holds what the store applied: that is the outcome.
   setItem: (name, value) => {
     window.localStorage.setItem(name.name, value);
+    currentOutcome?.({ outcome: "applied" });
   },
   removeItem: (name) => {
     window.localStorage.removeItem(name.name);
@@ -2344,6 +2346,9 @@ class DesktopPreferences implements PreferenceBackend {
   ): void {
     if (name.bucket === ANONYMOUS_BUCKET) {
       window.localStorage.setItem(name.name, value);
+      (queuedEdit === undefined ? currentOutcome : queuedListener)?.({
+        outcome: "applied",
+      });
       return;
     }
     if (this.owner.accountId !== name.bucket) return;

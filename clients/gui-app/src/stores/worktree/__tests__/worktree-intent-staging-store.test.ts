@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorktreeFolderIntent } from "@traycer/protocol/host/worktree-schemas";
 import {
   anyHostHasStagedWorktreeIntent,
@@ -592,6 +592,20 @@ describe("worktree-intent-staging-store", () => {
         pendingTerminalAgentStagingKey(HOST_A, "epic-A"),
       ),
     ).not.toBeNull();
+  });
+
+  it("narrates a release of a pick kept in local storage once it is gone", async () => {
+    const store = useWorktreeIntentStagingStore.getState();
+    store.stageEntry(LANDING_KEY, localEntry("/b", true));
+    const narrated: string[] = [];
+    store.clearObserved(LANDING_KEY, () => narrated.push("released"));
+    await vi.waitFor(() => {
+      expect(narrated).toEqual(["released"]);
+    });
+    expect(readStagedWorktreeIntent(LANDING_KEY)).toBeNull();
+    expect(
+      window.localStorage.getItem(worktreeIntentStagingKey(null)),
+    ).not.toContain("/b");
   });
 
   it("restores a persisted pending pick on rehydrate", async () => {
