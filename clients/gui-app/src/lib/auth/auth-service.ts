@@ -359,6 +359,10 @@ const SESSION_RECOVERY_MAX_DELAY_MS = 30_000;
  */
 const SESSION_RECOVERY_ADMITTED_MAX_DELAY_MS = 300_000;
 
+/** Backoff for rereading main's session while this window does not know it. */
+const MAIN_AUTHORITY_RETRY_INITIAL_MS = 500;
+const MAIN_AUTHORITY_RETRY_MAX_MS = 30_000;
+
 interface UnverifiedSessionInput {
   readonly token: string;
   readonly user: StoredCredentials["user"];
@@ -857,6 +861,7 @@ export class AuthService
   private mainAuthority: "absent" | "unknown" | "known" = "absent";
   /** Counts main's observed sessions, so a late startup answer loses to a newer one. */
   private mainObservations = 0;
+  private mainAuthorityTimer: number | null = null;
   /**
    * The latest unverified session this window was asked to show while main's
    * authority was unknown, shown once main answers if nothing moved since.
@@ -1215,7 +1220,15 @@ export class AuthService
         : null;
     const held = this.heldUnverified;
     this.heldUnverified = null;
-    if (held !== null && held.generation === this.identityGeneration)
+    const end = snapshot.credentialEnd;
+    // A credential this projection ends is never shown first; a newer one is.
+    const ended =
+      held !== null &&
+      end !== undefined &&
+      (held.session.token === end.token ||
+        held.session.token === end.committedToken ||
+        held.session.token === end.cancelledToken);
+    if (held !== null && !ended && held.generation === this.identityGeneration)
       this.applyUnverifiedSession(held.session);
   }
 
@@ -1327,16 +1340,7 @@ export class AuthService
     if (inboundToken === this.currentBearer) {
       return;
     }
-    // A signed-in session main has not verified (its verification was
-    // withdrawn) moves no window that shows another account, even when this
-    // window's own access check of it would pass.
-    if (
-      this.mainAuthority === "known" &&
-      this.mainVerifiedSession?.token !== inboundToken &&
-      this.currentProfile !== null &&
-      this.currentProfile.userId !== snapshot.profile.userId
-    )
-      return;
+    if (this.mainWithdrewVerdict(inboundToken, snapshot.profile.userId)) return;
     // Capture the live bearer before the validate await. A file-watcher
     // reconcile (or local rotate) that adopts a newer token during the await
     // bumps reconcileGeneration / currentBearer, not identityGeneration — so
@@ -1387,7 +1391,24 @@ export class AuthService
       return;
     }
 
+    // Main can withdraw its verdict while this window was validating.
+    if (this.mainWithdrewVerdict(inboundToken, snapshot.profile.userId)) return;
     this.applySignedIn(inboundToken, outcome.user, snapshot.profile);
+  }
+
+  /**
+   * Whether main has answered and does not hold this signed-in session
+   * verified (its verification was withdrawn), while this window shows
+   * another account: such a session moves no window, even when this window's
+   * own access check of it passes.
+   */
+  private mainWithdrewVerdict(token: string, accountId: string): boolean {
+    return (
+      this.mainAuthority === "known" &&
+      this.mainVerifiedSession?.token !== token &&
+      this.currentProfile !== null &&
+      this.currentProfile.userId !== accountId
+    );
   }
 
   private async ingestTerminalCredentialEnd(
@@ -1469,20 +1490,42 @@ export class AuthService
   ): Promise<void> {
     if (readMainSession !== null) {
       this.mainAuthority = "unknown";
-      const observed = this.mainObservations;
-      void readMainSession().then(
-        (projection) => {
-          if (this.mainObservations === observed)
-            this.observeMainSession(projection);
-        },
-        (error: unknown) => {
-          appLogger.warn("[auth] could not read main's session at startup", {
-            error: describeLogError(error),
-          });
-        },
-      );
+      this.readMainAuthority(readMainSession, MAIN_AUTHORITY_RETRY_INITIAL_MS);
     }
     await this.start();
+  }
+
+  /**
+   * Reads main's session, and reads it again with backoff after a failure
+   * while this window still does not know it. An answer counts only if no
+   * newer session from main was observed while it was in flight.
+   */
+  private readMainAuthority(
+    read: () => Promise<DesktopAuthProjection>,
+    retryMs: number,
+  ): void {
+    const observed = this.mainObservations;
+    void read().then(
+      (projection) => {
+        if (this.mainObservations === observed)
+          this.observeMainSession(projection);
+      },
+      (error: unknown) => {
+        if (this.disposed || this.mainAuthority !== "unknown") return;
+        if (retryMs === MAIN_AUTHORITY_RETRY_INITIAL_MS)
+          appLogger.warn("[auth] could not read main's session; will retry", {
+            error: describeLogError(error),
+          });
+        this.mainAuthorityTimer = AuthService.scheduleTimeout(() => {
+          this.mainAuthorityTimer = null;
+          if (this.disposed || this.mainAuthority !== "unknown") return;
+          this.readMainAuthority(
+            read,
+            Math.min(retryMs * 2, MAIN_AUTHORITY_RETRY_MAX_MS),
+          );
+        }, retryMs);
+      },
+    );
   }
 
   async start(): Promise<void> {
@@ -5904,6 +5947,10 @@ export class AuthService
     if (this.sessionRecoveryTimer !== null) {
       AuthService.cancelTimeout(this.sessionRecoveryTimer);
       this.sessionRecoveryTimer = null;
+    }
+    if (this.mainAuthorityTimer !== null) {
+      AuthService.cancelTimeout(this.mainAuthorityTimer);
+      this.mainAuthorityTimer = null;
     }
     for (const disposeWake of this.wakeDisposers) {
       disposeWake();

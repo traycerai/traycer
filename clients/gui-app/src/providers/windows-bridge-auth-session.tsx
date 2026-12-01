@@ -297,11 +297,12 @@ export function WindowsBridgeAuthSessionBridge(
       snapshot: DesktopAuthProjection,
       initial: boolean,
     ): Promise<void> | undefined => {
+      // Main's answer, settled or not, is what this window knows of it.
+      auth.observeMainSession(snapshot);
       if (snapshot.established === false) return;
       if (snapshot.token !== null && snapshot.credentialVersion > 0) {
         auth.acknowledgeDesktopCredential(snapshot.token);
       }
-      auth.observeMainSession(snapshot);
       // A window normally restores the local identity from its own startup
       // read. A joiner can use the held main projection if that read failed.
       // Main restores an unverified session only while it holds no verified
@@ -427,12 +428,11 @@ export function WindowsBridgeAuthSessionBridge(
         ) {
           auth.ingestPresentation({ ...attempt, kind: "signing-in" });
         }
-        if (
-          sessionRevision === readSessionRevision &&
-          (snapshot.status !== "signed-out" || snapshot.established === true)
-        ) {
+        if (sessionRevision !== readSessionRevision) return undefined;
+        if (snapshot.status !== "signed-out" || snapshot.established === true)
           return ingestInbound(snapshot, true);
-        }
+        // Main holds nothing yet: no sign-out to show, but an answer.
+        auth.observeMainSession(snapshot);
         return undefined;
       })
       .catch((cause: unknown) => {
