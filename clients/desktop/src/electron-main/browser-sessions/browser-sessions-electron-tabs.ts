@@ -314,7 +314,10 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
             0,
             BROWSER_DIALOG_MESSAGE_MAX_CHARS,
           ),
-          defaultPrompt: "",
+          defaultPrompt: event.dialog.defaultPrompt.slice(
+            0,
+            BROWSER_DIALOG_MESSAGE_MAX_CHARS,
+          ),
           url: event.dialog.url.slice(0, BROWSER_DIALOG_URL_MAX_CHARS),
         });
         return;

@@ -9,6 +9,8 @@ import {
   type FocusEvent,
   type PointerEvent,
 } from "react";
+import { HOSTED_TILE_INSTANCE_ID_ATTRIBUTE } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
+import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 
 /**
  * Pane activation deferral contract.
@@ -130,7 +132,23 @@ export function shouldYieldPaneActivationRouteFocus(
   return (
     routeTarget.contains(origin.scope) ||
     origin.scope.contains(routeTarget) ||
-    routeTarget.contains(origin.element)
+    routeTarget.contains(origin.element) ||
+    hostsRouteTarget(origin.scope, routeTarget)
+  );
+}
+
+/**
+ * A hosted tile's page, and what the app draws over it, sit outside the
+ * tile's record, so containment cannot show that a press there owns the
+ * record or its pane. The scope's hosted ownership can.
+ */
+function hostsRouteTarget(scope: Element, routeTarget: Element): boolean {
+  const ownership = resolveHostedTileOwnership(scope);
+  if (ownership === null) return false;
+  return (
+    routeTarget.getAttribute(HOSTED_TILE_INSTANCE_ID_ATTRIBUTE) ===
+      ownership.instanceId ||
+    routeTarget.getAttribute("data-group-id") === ownership.paneId
   );
 }
 

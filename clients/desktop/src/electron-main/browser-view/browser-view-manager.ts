@@ -18,6 +18,7 @@ import type {
   BrowserViewStatus,
   BrowserViewElectronTabControl,
   BrowserViewGuestHeldInputReport,
+  BrowserViewPagePromptAnswer,
   BrowserViewElectronViewport,
   BrowserViewNativeTabCapability,
   BrowserViewTileKey,
@@ -84,6 +85,7 @@ import { BrowserViewFind } from "./manager/browser-view-find";
 import { BrowserViewDrawHolds } from "./manager/browser-view-draw-holds";
 import { BrowserViewPipCapture } from "./manager/browser-view-pip-capture";
 import { BrowserViewGuestThrottling } from "./manager/browser-view-guest-throttling";
+import { BrowserViewPagePrompts } from "./manager/browser-view-page-prompts";
 import {
   BrowserViewNativeCapture,
   type BrowserViewNativeDialogEvent,
@@ -129,7 +131,7 @@ interface BrowserViewManagerOptions {
   readonly holdWindowDrawing: (windowId: string) => { release(): void };
   /** Whether the machine can draw a captured guest at all right now. */
   readonly nativeCaptureDrawSignal: NativeCaptureDrawSignal;
-  /** The desktop's own box for a relayed dialog, over the guest's window. */
+  /** The desktop's own box for an alert or confirm, over the guest's window. */
   readonly presentNativeDialog: (
     windowId: string,
     dialog: RelayedDialog,
@@ -260,6 +262,7 @@ export class BrowserViewManager {
   readonly drawHolds: BrowserViewDrawHolds;
   readonly agentFocus: BrowserViewAgentFocus;
   private readonly guestThrottling = new BrowserViewGuestThrottling();
+  private readonly pagePrompts: BrowserViewPagePrompts;
   private readonly nativeCapture: BrowserViewNativeCapture;
 
   constructor(options: BrowserViewManagerOptions) {
@@ -276,6 +279,7 @@ export class BrowserViewManager {
       isOnScreen: (entry) => this.isEntryOnScreen(entry),
     });
     this.drawHolds = new BrowserViewDrawHolds(options.send);
+    this.pagePrompts = new BrowserViewPagePrompts(options.send);
     this.nativeCapture = new BrowserViewNativeCapture({
       debugSessions: this.debugSessions,
       drawHolds: this.drawHolds,
@@ -288,12 +292,17 @@ export class BrowserViewManager {
           { registrationId: entry.identity.registrationId, held },
         );
       },
-      presentDialog: (entry, dialog, signal) =>
-        options.presentNativeDialog(
-          entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
-          dialog,
-          signal,
-        ),
+      presentDialog: async (entry, dialog, signal) =>
+        dialog.type === "prompt"
+          ? this.pagePrompts.present(entry, dialog, signal)
+          : {
+              accepted: await options.presentNativeDialog(
+                entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
+                dialog,
+                signal,
+              ),
+              userInput: "",
+            },
       devicePixelRatio: (entry) =>
         options.displayScaleFactor(
           entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
@@ -430,12 +439,14 @@ export class BrowserViewManager {
         // A new guest of a released isolated session starts that session's
         // partition over, so its own last close must release it again.
         this.releasedIsolatedSessionKeys.delete(nativeSessionKey(identity.key));
-        return this.entryFactory.createFromWebContents(
+        const entry = this.entryFactory.createFromWebContents(
           requestedUrl,
           identity,
           profile,
           webContents,
         );
+        this.nativeCapture.adopt(entry);
+        return entry;
       },
       attachRendererGuest: options.attachRendererGuest,
       releaseRendererGuest: options.releaseRendererGuest,
@@ -697,6 +708,13 @@ export class BrowserViewManager {
     const entry = this.findExactNativeEntry(input);
     if (entry === null) return false;
     return this.nativeCapture.answerDialog(entry, dialogId, accept, promptText);
+  }
+
+  answerPagePrompt(
+    windowId: string,
+    answer: BrowserViewPagePromptAnswer,
+  ): void {
+    this.pagePrompts.answer(windowId, answer);
   }
 
   /** The app page's report on input it took for a guest that gets none. */

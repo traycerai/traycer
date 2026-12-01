@@ -21,6 +21,7 @@
  *
  *   dist/main/index.js                          - bundled main process (Electron entry)
  *   dist/preload/index.js                       - bundled preload bridge (main window)
+ *   dist/preload/guest-prompt.js                - browser guests' `window.prompt`
  *
  * Externals:
  *   - `electron`            (Electron runtime - provided at load time)
@@ -57,8 +58,15 @@ const preloadEntry = path.resolve(
   "electron-preload",
   "preload-bridge.ts",
 );
+const guestPromptEntry = path.resolve(
+  workspaceRoot,
+  "src",
+  "electron-preload",
+  "guest-prompt-preload.ts",
+);
 const mainOutFile = path.resolve(distDir, "main", "index.js");
 const preloadOutFile = path.resolve(distDir, "preload", "index.js");
+const guestPromptOutFile = path.resolve(distDir, "preload", "guest-prompt.js");
 const envDefines = {
   "process.env.VITE_TRAYCER_DESKTOP_UPDATE_REPO": JSON.stringify(
     process.env.VITE_TRAYCER_DESKTOP_UPDATE_REPO ?? "",
@@ -135,6 +143,12 @@ async function build() {
       entry: preloadEntry,
       outfile: preloadOutFile,
       label: "electron-preload",
+      plugins: [],
+    },
+    {
+      entry: guestPromptEntry,
+      outfile: guestPromptOutFile,
+      label: "guest-prompt-preload",
       plugins: [],
     },
   ];
