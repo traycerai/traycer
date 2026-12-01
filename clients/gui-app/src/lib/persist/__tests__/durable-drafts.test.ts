@@ -1920,7 +1920,7 @@ describe("Clear local app state", () => {
    * accepts a clear whose notice to that window is late, and another
    * window's box written after the clear reaches it first.
    */
-  async function typedBeforeALateClear() {
+  async function typedBeforeALateClear(readNewerBeforeNotice: boolean) {
     const main = await launchMain();
     const late = await openDraftWindowLateAttach(
       main,
@@ -1967,12 +1967,16 @@ describe("Clear local app state", () => {
         },
       },
     });
+    if (readNewerBeforeNotice) {
+      const boxes = await readAccountBoxes(writer, ACCOUNT_A);
+      expect(boxes[BOT]?.after?.text).toBe("after Clear");
+    }
     late.bridge.releaseCleared();
     return { main, writer };
   }
 
   it("refuses a queued bot draft from before the clear when the notice arrives after a newer record", async () => {
-    const { main, writer } = await typedBeforeALateClear();
+    const { main, writer } = await typedBeforeALateClear(false);
     await vi.advanceTimersByTimeAsync(
       writer.storage.BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS,
     );
@@ -1987,8 +1991,75 @@ describe("Clear local app state", () => {
     expect(boxes[BOT]?.[ANCHOR]).toBeUndefined();
   });
 
+  it("main refuses a bot storage timer carrying the revision it queued under", async () => {
+    const main = await launchMain();
+    vi.resetModules();
+    const { preferenceStorage, openDesktopPreferences } =
+      await import("@/lib/persist/preference-storage");
+    await openDesktopPreferences(main.bridge);
+    const storage = await import("@/lib/bots/bot-box-draft-storage");
+    const before = preferenceStorage.editClearRevision();
+    const name = `traycer-gui-app:bot-box-drafts:${ACCOUNT_A}`;
+    const persist = storage.createBotBoxDraftStorage({
+      textRead: () => undefined,
+      boxRead: () => false,
+    });
+    storage.botBoxDraftsRead({
+      name,
+      version: 1,
+      threadBoxes: {},
+      changedDuringRead: false,
+    });
+    persist.setItem(name, {
+      version: 1,
+      state: {
+        threadBoxes: {
+          [BOT]: {
+            [ANCHOR]: {
+              text: "queued before Clear",
+              content: null,
+              seedId: 0,
+              replyTo: null,
+            },
+          },
+        },
+      },
+    });
+    const setItem = vi.spyOn(main.bridge, "setItem");
+
+    const { revision } = await main.service.clear({
+      requestId: "clear-adapter-timer",
+    });
+    expect(preferenceStorage.editClearRevision()).toBe(revision);
+    expect(revision).toBeGreaterThan(before);
+    await vi.advanceTimersByTimeAsync(storage.BOT_BOX_DRAFT_WRITE_DEBOUNCE_MS);
+    const request = setItem.mock.calls.find(
+      ([request]) => request.id.key === BOT_BOX_DRAFTS_ROUTE_KEY,
+    );
+    await main.flush();
+
+    const reopened = await relaunchAfterChromiumLoss(
+      main,
+      "after-adapter-timer",
+    );
+    const boxes = await readAccountBoxes(reopened.window, ACCOUNT_A);
+    expect(boxes[BOT]?.[ANCHOR]).toBeUndefined();
+    expect(request?.[0].clearRevision).toBe(before);
+  });
+
+  it("keeps showing the post-Clear bot box already hydrated before the Clear notice", async () => {
+    const { writer } = await typedBeforeALateClear(true);
+    const store = writer.bots.useBotDraftsStore;
+    await vi.waitFor(() => {
+      expect(store.getState().threadBoxes[BOT]?.[ANCHOR]).toBeUndefined();
+      expect(store.getState().threadBoxes[BOT]?.after?.text).toBe(
+        "after Clear",
+      );
+    });
+  });
+
   it("empties a window's bot boxes on a late clear notice, though a newer record reached it first", async () => {
-    const { writer } = await typedBeforeALateClear();
+    const { writer } = await typedBeforeALateClear(false);
 
     expect(
       writer.bots.useBotDraftsStore.getState().threadBoxes[BOT]?.[ANCHOR],
