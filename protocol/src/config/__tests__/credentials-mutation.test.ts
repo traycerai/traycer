@@ -24,6 +24,7 @@ import {
   type RefreshResult,
 } from "../credentials-mutation";
 import { queryPidStartFingerprint } from "../credentials-lock";
+import { readCredentialsSignOutGeneration } from "../credentials-sign-out";
 import { writeSidecarState } from "../credentials-wal";
 import { createCaseWorkDir, endCaseWorkDir } from "./credentials-run-root";
 
@@ -418,13 +419,15 @@ describe("credentials mutation store", () => {
   });
 
   describe("signIn / signOut", () => {
-    it("signIn creates the file; a later signIn supersedes a sign-out tombstone", async () => {
+    it("signOut advances its durable generation and a later signIn preserves it", async () => {
       const store = makeStore(refreshStub(rotateOk).fn);
       await seedSignedIn(store);
       expect(await readCredentialsFile(credentialsPath)).toEqual(CREDS);
+      expect(readCredentialsSignOutGeneration(credentialsPath)).toBe(0);
       const out = await store.signOut(null);
       expect(out.outcome).toBe("deleted");
       expect(await readCredentialsFile(credentialsPath)).toBeNull();
+      expect(readCredentialsSignOutGeneration(credentialsPath)).toBe(1);
       const back = await store.signIn(
         { ...CREDS, token: "tok-2" },
         false,
@@ -432,6 +435,7 @@ describe("credentials mutation store", () => {
       );
       expect(back.outcome).toBe("applied");
       expect((await readCredentialsFile(credentialsPath))?.token).toBe("tok-2");
+      expect(readCredentialsSignOutGeneration(credentialsPath)).toBe(1);
     });
 
     it("preserveRefreshTokenIfBlank carries over the on-disk refresh token read fresh under the lock", async () => {

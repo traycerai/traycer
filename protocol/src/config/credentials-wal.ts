@@ -16,6 +16,7 @@ import {
   type StoredCredentials,
 } from "./credentials";
 import { withCredentialsLock } from "./credentials-lock";
+import { recordCredentialsSignOut } from "./credentials-sign-out";
 
 /**
  * Write-ahead log for credentials mutations (credentials-file token-store tech
@@ -194,6 +195,7 @@ export async function commitMutation(args: {
         ).mtimeMs;
       } else {
         await deleteCredentialsFile(paths.credentialsPath);
+        await recordCredentialsSignOut(paths.credentialsPath);
         mtimeMs = null;
       }
       // 3. Finalize: the committed state.
@@ -242,6 +244,7 @@ export async function recoverPending(args: {
 
   if (pending.op === "signOut") {
     await deleteCredentialsFile(paths.credentialsPath);
+    await recordCredentialsSignOut(paths.credentialsPath);
     return finalize(paths.metaPath, {
       epoch: pending.nextEpoch,
       lastMutation: "signOut",
@@ -277,7 +280,9 @@ export async function recoverPending(args: {
   // carrying the floor above any stray file's mtime so a later sign-in outranks.
   if (state.lastMutation === "signOut") {
     const strayFloor = await fileMtimeMsOrZero(paths.credentialsPath);
-    await deleteCredentialsFile(paths.credentialsPath);
+    if (await deleteCredentialsFile(paths.credentialsPath)) {
+      await recordCredentialsSignOut(paths.credentialsPath);
+    }
     return finalize(paths.metaPath, {
       ...state,
       mtimeFloorMs: Math.max(state.mtimeFloorMs, strayFloor),
