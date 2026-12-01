@@ -61,13 +61,13 @@ const HOSTS_PATH =
 
 const enrollmentHostSchema = z.object({ hostId: z.string().min(1) });
 
+const hostListSchema = z.object({
+  hosts: z.array(z.object({ hostId: z.unknown() }).passthrough()),
+});
+
+/** A row for this host must carry its binding: an environment id, or null for Local. */
 const hostPlacementSchema = z.object({
-  hosts: z.array(
-    z.object({
-      hostId: z.string(),
-      environmentId: z.string().nullable().optional(),
-    }),
-  ),
+  environmentId: z.string().min(1).nullable(),
 });
 
 const itemRowSchema = z.object({
@@ -164,8 +164,18 @@ async function readAuthn<T>(read: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * The sign-in this command started with is no longer the stored one (a
+ * sign-out, another sign-in, another process's refresh): nothing more is
+ * done under it, and nothing is handed to a host under another.
+ */
+function signInChanged(session: CliEnvironmentCloud): boolean {
+  return !session.cloud.onOriginSignIn();
+}
+
 function asCli(session: CliEnvironmentCloud, error: unknown): CliError {
   if (error instanceof CliError) return error;
+  if (signInChanged(session)) return ownershipUnconfirmedCliError();
   if (
     error instanceof EnvironmentCloudError &&
     error.kind === "unauthorized" &&
@@ -184,8 +194,9 @@ function refusalOf(
   if (answer.status === 202) return environmentHeld();
   if (isSuccess(answer)) return null;
   if (answer.status === 401) {
-    return session.signInRejected()
-      ? storedCredentialRejectedCliError()
+    if (session.signInRejected()) return storedCredentialRejectedCliError();
+    return signInChanged(session)
+      ? ownershipUnconfirmedCliError()
       : authnUnreachable();
   }
   if (answer.status === 409) return environmentStale();
@@ -272,23 +283,27 @@ async function computerEnvironmentId(
   session: CliEnvironmentCloud,
   hostId: string,
 ): Promise<string | null> {
-  const { hosts } = await readAuthn(async () =>
-    parseAnswer(
-      session,
-      await ask(session, "GET", HOSTS_PATH, null),
-      hostPlacementSchema,
-    ),
-  );
-  const matches = hosts.filter((host) => host.hostId === hostId);
-  if (matches.length === 0) throw ownershipUnconfirmedCliError();
-  if (matches.some((host) => host.environmentId === undefined))
+  const answer = await readAuthn(async () => {
+    const sent = await ask(session, "GET", HOSTS_PATH, null);
+    const failure = refusalOf(session, sent);
+    if (failure !== null) throw failure;
+    return sent;
+  });
+  // An answer that does not state this host's placement is not shown to be
+  // Local, and is no outage either: nothing is saved, here or by a host.
+  const list = hostListSchema.safeParse(answer.body);
+  if (!list.success) throw ownershipUnconfirmedCliError();
+  const placements = new Set<string | null>();
+  for (const host of list.data.hosts) {
+    if (host.hostId !== hostId) continue;
+    const placement = hostPlacementSchema.safeParse(host);
+    if (!placement.success) throw ownershipUnconfirmedCliError();
+    placements.add(placement.data.environmentId);
+  }
+  const [environmentId, ...others] = [...placements];
+  if (environmentId === undefined || others.length > 0)
     throw ownershipUnconfirmedCliError();
-  const placements = new Set(matches.map((host) => host.environmentId ?? null));
-  if (placements.size !== 1) throw ownershipUnconfirmedCliError();
-  const environmentId = matches[0]?.environmentId ?? null;
-  return environmentId !== null && environmentId.length > 0
-    ? environmentId
-    : null;
+  return environmentId;
 }
 
 const LOCAL: EnvironmentPlacement = { kind: "local" };
@@ -604,7 +619,11 @@ export async function saveEnvironmentShell(
   const file = await readCliConfig();
   const inForce: ShellSelection = environment ?? file.shell;
   const next = nextShellSelection(file, inForce, operation);
-  if (!sameSelection(next, inForce)) {
+  // With no shell in the environment, an explicit selection is written even
+  // when it matches this computer's own: the save is for every computer.
+  const changes =
+    environment === null ? next.path !== null : !sameSelection(next, inForce);
+  if (changes) {
     if (next.path === null) await deleteItem(target, rows, "shell", SHELL_KEY);
     else
       await putItem(target, rows, "shell", SHELL_KEY, {
