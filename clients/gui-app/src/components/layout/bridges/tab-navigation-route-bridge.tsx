@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useRouter } from "@tanstack/react-router";
 import {
   routersWithRetiredIdentity,
+  routersWithoutAuthAdmission,
   runWhenRouterSettled,
 } from "@/lib/router-settled";
 import { tabNavigationController } from "@/lib/tab-navigation";
@@ -59,7 +60,6 @@ export function TabNavigationRouteBridge(): null {
   const hydrationReadyRef = useRef(hydrationReady);
   const startupIntentBeforeHydrationRef = useRef(false);
   const skipRestoredRouteObservationRef = useRef(false);
-  const restoredRouteRef = useRef<{ route: string | null } | null>(null);
 
   useEffect(() => {
     hydrationReadyRef.current = hydrationReady;
@@ -117,28 +117,13 @@ export function TabNavigationRouteBridge(): null {
 
   useEffect(() => {
     if (!hydrationReady) return;
-    // SPEND the launch's restored route unconditionally, then decide whether to
-    // apply it. It is a one-shot for THIS launch, and leaving it pending when
-    // the user's intent wins is not inert: only `WindowsBridgeProvider`'s
-    // cleanup clears it, and that provider outlives auth changes, while THIS
-    // bridge is unmounted and remounted by `RootComponent` on sign-out/sign-in.
-    // A later mount - by which point the current location no longer carries the
-    // marker - would then spend the stale token and replace whatever the user
-    // was looking at with an epic from the previous session.
-    //
-    // Held in a ref so StrictMode's second run of this effect, which keeps the
-    // ref, still has the route the first run spent but did not apply yet.
-    if (restoredRouteRef.current === null) {
-      restoredRouteRef.current = { route: consumeDesktopRestoredRoute() };
-    }
-    const restored = restoredRouteRef.current;
-    // The replace is a router load, and so may be what the corrections the
-    // synchronization below issues: neither starts while the router's own
-    // load is in flight, as it is when the shell is admitted during a reload
-    // (`runWhenRouterSettled`).
+    // Wait to spend the route until this admitted bridge can replay it. A
+    // transient sign-out can unmount the bridge while the router is pending.
+    // A permanent departure vetoes it through the router's identity latch
+    // even if the next account mounts the bridge before hydration finishes.
     const cancelReplay = runWhenRouterSettled(router, () => {
-      const pendingRestoredRoute = restored.route;
-      restored.route = null;
+      if (routersWithoutAuthAdmission.has(router)) return;
+      const pendingRestoredRoute = consumeDesktopRestoredRoute();
       // Read the marker off the CURRENT location as well as the observed
       // commit, so this does not depend on the subscription having been live
       // when the commit landed. The marker rides in history state, so a press
@@ -184,6 +169,7 @@ export function TabNavigationRouteBridge(): null {
       declareTracyPlaceLanding(router.history.location);
     });
     const cancelSynchronization = runWhenRouterSettled(router, () => {
+      if (routersWithoutAuthAdmission.has(router)) return;
       // Subscribe before synchronizing so no committed entry can fall into the
       // setup window. This bridge remains mounted outside HostReadyGate.
       tabNavigationController.synchronizeInitialLocation();

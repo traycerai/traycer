@@ -8,6 +8,7 @@ import {
   vi,
 } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
 import {
   type AnyRouter,
   createMemoryHistory,
@@ -20,6 +21,7 @@ import {
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { bindAuthInvalidation } from "@/router";
+import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-admission";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
 
@@ -84,13 +86,11 @@ function resetAuthStore(): void {
 function createRouterUnderTest(input: {
   readonly initialLoad: Deferred;
   readonly guardReads: Array<string>;
+  readonly bridgeLifecycle: Array<"mounted" | "unmounted">;
 }) {
   const rootRoute = createRootRoute({
     component: () => (
-      <>
-        <TabNavigationRouteBridge />
-        <Outlet />
-      </>
+      <AdmissionControlledShell bridgeLifecycle={input.bridgeLifecycle} />
     ),
   });
   const epicRoute = createRoute({
@@ -113,6 +113,25 @@ function createRouterUnderTest(input: {
   return router;
 }
 
+function AdmissionControlledShell(input: {
+  readonly bridgeLifecycle: Array<"mounted" | "unmounted">;
+}) {
+  const { admitted } = useShellLocalPlaneAdmission();
+  useEffect(() => {
+    if (!admitted) return;
+    input.bridgeLifecycle.push("mounted");
+    return () => {
+      input.bridgeLifecycle.push("unmounted");
+    };
+  }, [admitted, input.bridgeLifecycle]);
+  return (
+    <>
+      {admitted ? <TabNavigationRouteBridge /> : null}
+      <Outlet />
+    </>
+  );
+}
+
 interface RestoreHistoryEntry {
   readonly pathname: string;
   readonly userId: string | null;
@@ -123,10 +142,16 @@ function createPendingRestoreCase(): {
   readonly guardReads: Array<string>;
   readonly router: AnyRouter;
   readonly historyEntries: Array<RestoreHistoryEntry>;
+  readonly bridgeLifecycle: Array<"mounted" | "unmounted">;
 } {
   const initialLoad = createDeferred();
   const guardReads: Array<string> = [];
-  const router = createRouterUnderTest({ initialLoad, guardReads });
+  const bridgeLifecycle: Array<"mounted" | "unmounted"> = [];
+  const router = createRouterUnderTest({
+    initialLoad,
+    guardReads,
+    bridgeLifecycle,
+  });
   onTestFinished(bindAuthInvalidation(router));
   const historyEntries: Array<RestoreHistoryEntry> = [];
   onTestFinished(
@@ -141,7 +166,7 @@ function createPendingRestoreCase(): {
     DesktopTabsPersistence,
     "consumeDesktopRestoredRoute",
   ).mockReturnValueOnce("/epics/user-a");
-  return { initialLoad, guardReads, router, historyEntries };
+  return { initialLoad, guardReads, router, historyEntries, bridgeLifecycle };
 }
 
 async function mountPendingRestoreCase(input: {
@@ -205,24 +230,43 @@ describe("desktop restored route across an identity change", () => {
     const restored = createPendingRestoreCase();
     await mountPendingRestoreCase(restored);
 
+    await hydrateRestoredRoute();
+    expect(restored.historyEntries).not.toContainEqual({
+      pathname: "/epics/user-a",
+      userId: "user-a",
+    });
+
     act(() => {
       useAuthStore.getState().setInteractiveAttemptFailed();
     });
     expect(useAuthStore.getState().signedOutCause).toBe("attempt-failed");
+    await waitFor(() => {
+      expect(restored.bridgeLifecycle).toEqual(["mounted", "unmounted"]);
+    });
+
     act(() => {
       signIn("user-a");
+    });
+    await waitFor(() => {
+      expect(restored.bridgeLifecycle).toEqual([
+        "mounted",
+        "unmounted",
+        "mounted",
+      ]);
+    });
+
+    act(() => {
       restored.initialLoad.resolve();
     });
     await waitFor(() => {
       expect(restored.router.state.status).toBe("idle");
       expect(restored.guardReads).toContain("current:user-a");
     });
-
-    await hydrateRestoredRoute();
-
-    expect(restored.historyEntries).toContainEqual({
-      pathname: "/epics/user-a",
-      userId: "user-a",
+    await waitFor(() => {
+      expect(restored.historyEntries).toContainEqual({
+        pathname: "/epics/user-a",
+        userId: "user-a",
+      });
     });
   });
 });

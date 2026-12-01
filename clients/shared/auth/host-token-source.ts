@@ -291,6 +291,10 @@ export interface HostTokenPersistence {
   update(
     change: (table: HostTokenTable) => HostTokenTable,
   ): Promise<HostTokenTable>;
+  /** Supplies the current credential owner inside the same transaction. */
+  readonly updateForCurrentUser?: (
+    change: (table: HostTokenTable, userId: string | null) => HostTokenTable,
+  ) => Promise<HostTokenTable>;
 }
 
 export interface HostTokenSource {
@@ -1007,19 +1011,20 @@ export function createHostTokenSource(deps: {
         retired.add(userId);
         retireUser(userId);
       };
-      const initialUserId = readCurrentUserId();
-      for (const userId of eras.keys())
-        if (userId !== initialUserId) retire(userId);
-      for (const userId of table.keys())
-        if (userId !== initialUserId) retire(userId);
+      const retireKnownExcept = (userId: string | null): void => {
+        for (const known of eras.keys()) if (known !== userId) retire(known);
+        for (const known of table.keys()) if (known !== userId) retire(known);
+      };
+      const persistence = deps.persistence;
+      if (persistence.updateForCurrentUser === undefined)
+        retireKnownExcept(readCurrentUserId());
       await loaded;
       const previous = table;
-      // Read the current account and latest table in the persistence step.
-      // The identity can change while this operation waits for the lock.
-      table = await deps.persistence.update((latest) => {
-        const activeUserId = readCurrentUserId();
-        for (const userId of previous.keys())
-          if (userId !== activeUserId) retire(userId);
+      const removeOtherUsers = (
+        latest: HostTokenTable,
+        activeUserId: string | null,
+      ): HostTokenTable => {
+        retireKnownExcept(activeUserId);
         const next = new Map(latest);
         for (const userId of latest.keys()) {
           if (userId !== activeUserId) {
@@ -1028,7 +1033,12 @@ export function createHostTokenSource(deps: {
           }
         }
         return next.size === latest.size ? latest : next;
-      });
+      };
+      table = await (persistence.updateForCurrentUser === undefined
+        ? persistence.update((latest) =>
+            removeOtherUsers(latest, readCurrentUserId()),
+          )
+        : persistence.updateForCurrentUser(removeOtherUsers));
       for (const userId of retired)
         for (const hostId of previous.get(userId)?.keys() ?? [])
           announce({ userId, hostId, replaced: null });

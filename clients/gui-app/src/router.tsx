@@ -18,12 +18,17 @@ import { observeTracyPlaceTraversals } from "@/lib/bots/tracy-place-traversal";
 import { warmRouteChunks } from "@/lib/warm-route-chunks";
 import {
   routersWithRetiredIdentity,
+  routersWithoutAuthAdmission,
   runWhenRouterSettled,
   type SettlingRouter,
 } from "@/lib/router-settled";
 import { routeTree } from "@/routeTree.gen";
 import type { QueryClient } from "@tanstack/react-query";
-import { useAuthStore, type AuthState } from "@/stores/auth/auth-store";
+import {
+  admitsLocalPlane,
+  useAuthStore,
+  type AuthState,
+} from "@/stores/auth/auth-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 
@@ -111,6 +116,9 @@ export function bindAuthInvalidation(
 ): () => void {
   let userId = useAuthStore.getState().contextMetadata?.userId ?? null;
   const observeIdentity = (state: AuthState): void => {
+    if (admitsLocalPlane(state.status))
+      routersWithoutAuthAdmission.delete(router);
+    else routersWithoutAuthAdmission.add(router);
     const nextUserId = state.contextMetadata?.userId ?? null;
     const signedOut =
       state.status === "signed-out" && state.signedOutCause === "retired";
@@ -122,6 +130,8 @@ export function bindAuthInvalidation(
     }
     if (signedOut || nextUserId !== null) userId = nextUserId;
   };
+
+  observeIdentity(useAuthStore.getState());
 
   // Coalesce auth changes while an invalidation waits behind a load.
   let waiting = false;

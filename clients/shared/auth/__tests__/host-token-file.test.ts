@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { withCredentialsLock } from "@traycer/protocol/config/credentials-lock";
 import {
@@ -733,5 +733,145 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
       new Map([["user-b", new Map([["computer-b", userBToken]])]]),
     );
     unsubscribe();
+  });
+
+  it("uses the committed file identity when the sign-out watcher has not observed B", async () => {
+    const environment = "host-token-file-authoritative-identity-lag";
+    const updateWaiting = deferred<void>();
+    const releaseUpdate = deferred<void>();
+    let holdNextUpdate = false;
+    let currentUserId: string | null = null;
+    const persistence = createHostTokenFilePersistence({
+      environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+      beforeChange: async () => {
+        if (!holdNextUpdate) return;
+        holdNextUpdate = false;
+        updateWaiting.resolve(undefined);
+        await releaseUpdate.promise;
+      },
+      readCurrentUserId: async () => currentUserId,
+    });
+    const tokens = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => 0,
+    });
+    await tokens.adopt(
+      USER_A,
+      "computer-a",
+      { token: "user-a-token", expiresAtMs: 10_000 },
+      tokens.era(USER_A),
+      () => true,
+    );
+
+    const signedIn = deferredSignedInWatch();
+    const retiredA = new Promise<void>((resolve) => {
+      const stop = tokens.subscribe((change) => {
+        if (change.userId === USER_A && change.replaced === null) {
+          stop();
+          resolve();
+        }
+      });
+    });
+    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
+    onTestFinished(() => {
+      releaseUpdate.resolve(undefined);
+      unsubscribe();
+    });
+
+    signedIn.emit(null);
+    currentUserId = "user-b";
+    const userBToken = { token: "user-b-token", expiresAtMs: 20_000 };
+    expect(
+      await tokens.adopt(
+        "user-b",
+        "computer-b",
+        userBToken,
+        tokens.era("user-b"),
+        () => true,
+      ),
+    ).toBe(true);
+    holdNextUpdate = true;
+    signedIn.rejectCurrent(new Error("identity read failed"));
+    await signedIn.settled.catch(() => undefined);
+    await updateWaiting.promise;
+
+    expect(await persistence.load()).toEqual(
+      new Map([
+        [
+          USER_A,
+          new Map([
+            ["computer-a", { token: "user-a-token", expiresAtMs: 10_000 }],
+          ]),
+        ],
+        ["user-b", new Map([["computer-b", userBToken]])],
+      ]),
+    );
+    expect(currentUserId).toBe("user-b");
+
+    releaseUpdate.resolve(undefined);
+    await retiredA;
+
+    expect(await persistence.load()).toEqual(
+      new Map([["user-b", new Map([["computer-b", userBToken]])]]),
+    );
+  });
+
+  it("leaves the file untouched when the authoritative identity read rejects", async () => {
+    const environment = "host-token-file-authoritative-read-rejected";
+    const authoritativeReadStarted = deferred<void>();
+    let rejectAuthoritativeRead = false;
+    const persistence = createHostTokenFilePersistence({
+      environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+      readCurrentUserId: async () => {
+        if (!rejectAuthoritativeRead) return "user-b";
+        authoritativeReadStarted.resolve(undefined);
+        throw new Error("credentials read failed");
+      },
+    });
+    const tokens = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => 0,
+    });
+    const userAToken = { token: "user-a-token", expiresAtMs: 10_000 };
+    const userBToken = { token: "user-b-token", expiresAtMs: 20_000 };
+    await tokens.adopt(
+      USER_A,
+      "computer-a",
+      userAToken,
+      tokens.era(USER_A),
+      () => true,
+    );
+    await tokens.adopt(
+      "user-b",
+      "computer-b",
+      userBToken,
+      tokens.era("user-b"),
+      () => true,
+    );
+
+    const signedIn = deferredSignedInWatch();
+    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
+    onTestFinished(unsubscribe);
+    signedIn.emit(null);
+    rejectAuthoritativeRead = true;
+    signedIn.rejectCurrent(new Error("identity read failed"));
+    await signedIn.settled.catch(() => undefined);
+    await authoritativeReadStarted.promise;
+    await persistence.update((table) => table);
+
+    expect(await persistence.load()).toEqual(
+      new Map([
+        [USER_A, new Map([["computer-a", userAToken]])],
+        ["user-b", new Map([["computer-b", userBToken]])],
+      ]),
+    );
   });
 });
