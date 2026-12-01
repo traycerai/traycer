@@ -37,6 +37,10 @@ import {
   UnreachableNotice,
 } from "@/components/settings/host-scope/host-scope-gate";
 import {
+  unreachableNoticeTitle,
+  vanishedNoticeTitle,
+} from "@/components/settings/host-scope/host-scope-status";
+import {
   useHostReadRefusal,
   type HostReadRefusal,
 } from "@/components/settings/host-scope/use-host-read-refusal";
@@ -358,10 +362,15 @@ function MoveAwayView(props: {
   readonly away: MoveAway;
 }): ReactNode {
   const { scope, retry } = props.away;
+  // The notice below is the dialog's heading: its name makes the same claim.
+  const title =
+    scope.status === "vanished"
+      ? vanishedNoticeTitle(scope.hostLabel)
+      : unreachableNoticeTitle(scope.host ?? { name: props.hostName });
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{`Moving ${props.hostName} to Personal`}</DialogTitle>
+        <DialogTitle className="sr-only">{title}</DialogTitle>
       </DialogHeader>
       {scope.status !== "vanished" && scope.host !== null ? (
         <UnreachableNotice

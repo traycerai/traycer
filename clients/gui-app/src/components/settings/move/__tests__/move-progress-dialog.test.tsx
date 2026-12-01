@@ -1053,6 +1053,12 @@ describe("<MoveProgressDialog />", () => {
       expect(
         screen.getByTestId("host-scope-unreachable").textContent,
       ).toContain("Can't reach Old laptop from here");
+      expect(
+        screen.getByRole("dialog", {
+          name: "Can't reach Old laptop from here",
+        }),
+      ).toBeTruthy();
+      expect(screen.queryByText("Moving Old laptop to Personal")).toBeNull();
       expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
       expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
       expect(screen.queryByTestId("update-progress-indeterminate")).toBeNull();
@@ -1130,6 +1136,11 @@ describe("<MoveProgressDialog />", () => {
       expect(screen.getByTestId("host-scope-vanished").textContent).toContain(
         "It was removed from your account",
       );
+      expect(
+        screen.getByRole("dialog", {
+          name: "The host is no longer registered",
+        }),
+      ).toBeTruthy();
       expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
     });
 
