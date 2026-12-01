@@ -6,7 +6,11 @@ import {
   type DraftSubmissionPlacement,
 } from "@/stores/home/draft-runtime-registry";
 import * as landingDraftContent from "@/stores/home/landing-draft-content";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  applyLandingDraftDesktopProjection,
+  resetLandingDraftsForTests,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { openDesktopPreferences } from "@/lib/persist/preference-storage";
 
@@ -160,7 +164,7 @@ describe("DraftRuntimeRegistry", () => {
     vi.useFakeTimers();
     draftRuntimeRegistry.resetForTesting();
     configureLandingDraftSource();
-    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    resetLandingDraftsForTests();
   });
 
   afterEach(() => {
@@ -631,6 +635,45 @@ describe("DraftRuntimeRegistry", () => {
       expect(draftRuntimeRegistry.liveImageRoots()).toEqual(new Set());
       expect(draftRuntimeRegistry.getOrHydrate("draft-a")).toBeNull();
       expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    } finally {
+      await main.close();
+    }
+  });
+
+  it("drops the runtimes from before a Clear its window's landing projection applied first, and keeps what a new runtime types before the Clear's notice", async () => {
+    const main = await DesktopStateTestMain.create();
+    try {
+      await openDesktopPreferences(main.bridge);
+      useLandingDraftStore.getState().createDraftWithId("draft-a", null);
+      const old = draftRuntimeRegistry.attach("draft-a");
+      if (old === null) throw new Error("expected keyed draft runtime");
+      old.setSnapshot(imageContent("cleared-hash"), null);
+      main.bridge.holdCleared = true;
+
+      const { revision } = await main.service.clear({ requestId: "clear" });
+      applyLandingDraftDesktopProjection({
+        landingClearRevision: revision,
+        epicTabs: [],
+        activeTabId: null,
+        canvasByTabId: {},
+        landingDrafts: [],
+        activeLandingDraftId: null,
+      });
+
+      expect(draftRuntimeRegistry.liveImageRoots()).toEqual(new Set());
+      expect(draftRuntimeRegistry.getOrHydrate("draft-a")).toBeNull();
+      useLandingDraftStore.getState().createDraftWithId("draft-b", null);
+      const fresh = draftRuntimeRegistry.attach("draft-b");
+      if (fresh === null) throw new Error("expected keyed draft runtime");
+      fresh.setSnapshot(content("typed after the projection"), null);
+      main.bridge.releaseCleared();
+      await vi.advanceTimersByTimeAsync(300);
+
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.map(({ id, content: kept }) => [id, kept]),
+      ).toEqual([["draft-b", content("typed after the projection")]]);
     } finally {
       await main.close();
     }

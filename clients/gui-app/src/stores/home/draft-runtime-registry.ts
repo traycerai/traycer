@@ -3,7 +3,6 @@ import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
-import { subscribeDraftsClear } from "@/lib/persist/preference-storage";
 import { EMPTY_LANDING_DRAFT_CONTENT } from "./landing-draft-content";
 
 const DRAFT_CONTENT_DEBOUNCE_MS = 300;
@@ -426,7 +425,9 @@ export class DraftRuntimeRegistry {
    * A clear in any window removed every landing draft: each runtime goes with
    * its draft, writing nothing it held, so the next mount reads the emptied
    * store afresh and no image it held stays a live root. Only a send already
-   * creating is kept, retired, until it settles.
+   * creating is kept, retired, until it settles. Called where the landing
+   * store empties for a clear, once per clear, whether its projection or its
+   * notice reaches the window first.
    */
   clearAll(): void {
     this.generation += 1;
@@ -474,10 +475,6 @@ export class DraftRuntimeRegistry {
 }
 
 export const draftRuntimeRegistry = new DraftRuntimeRegistry();
-
-subscribeDraftsClear(() => {
-  draftRuntimeRegistry.clearAll();
-});
 
 export function imageHashes(content: JsonContent): Set<string> {
   const hashes = new Set<string>();
