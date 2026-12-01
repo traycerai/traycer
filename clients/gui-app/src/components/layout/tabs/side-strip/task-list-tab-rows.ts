@@ -43,6 +43,8 @@ export interface TaskListTabRow extends TaskListGroupInput {
 export interface OpenTaskFacts {
   /** Each open task's row as the task list reads it, where a read has one. */
   readonly byId: ReadonlyMap<string, TaskListGroupInput>;
+  /** The open tasks whose read by id is still on its way, with no answer yet. */
+  readonly readingIds: ReadonlySet<string>;
   readonly viewerId: string | null;
   /** The computer the list was read from, which serves a task it opens. */
   readonly listHostId: string | null;
@@ -51,9 +53,9 @@ export interface OpenTaskFacts {
 /**
  * What the reads already held say about the open tasks: the task list's
  * loaded pages, which other surfaces load too and which this never pages
- * further, and for an open task they do not name a read of those ids alone.
- * Only the list's rows say whether a task is a factory, its badge and its
- * status line; a task read by id is a task until a list page names it.
+ * further, and a read by id of each open task those pages do not name or
+ * name without a kind. A list page's row wins over a read by id, except that
+ * a kind the read names fills a listed row that has none.
  */
 export function useOpenTaskFacts(
   openEpicIds: readonly string[],
@@ -70,33 +72,49 @@ export function useOpenTaskFacts(
     }
     return map;
   }, [tasksQuery.tasks]);
-  const unlistedKey = openEpicIds.filter((id) => !listed.has(id)).join("\n");
-  const unlisted = useMemo(
-    () => (unlistedKey.length === 0 ? [] : unlistedKey.split("\n")),
-    [unlistedKey],
+  const readKey = openEpicIds
+    .filter((id) => (listed.get(id)?.kind ?? null) === null)
+    .join("\n");
+  const readIds = useMemo(
+    () => (readKey.length === 0 ? [] : readKey.split("\n")),
+    [readKey],
   );
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const contexts = useEpicGetTaskContexts(unlisted, tasksQuery.currentUserId, {
+  const contexts = useEpicGetTaskContexts(readIds, tasksQuery.currentUserId, {
     enabled: cloudAuthorized,
   });
   const byId = useMemo(() => {
     if (contexts.tasksById.size === 0) return listed;
     const map = new Map(listed);
     for (const [id, task] of contexts.tasksById) {
-      if (map.has(id) || hiddenTaskId(task) !== null) continue;
+      if (hiddenTaskId(task) !== null) continue;
       const row = groupInputFromTask(task);
       if (row === null) continue;
+      const listedRow = map.get(id);
+      if (
+        listedRow !== undefined &&
+        (listedRow.kind !== null || row.kind === null)
+      ) {
+        continue;
+      }
+      const read =
+        listedRow === undefined
+          ? row
+          : { ...listedRow, kind: row.kind, badgeColor: row.badgeColor };
       map.set(
         id,
-        contexts.localHomedTaskIds.has(id) ? { ...row, homeLocal: true } : row,
+        contexts.localHomedTaskIds.has(id)
+          ? { ...read, homeLocal: true }
+          : read,
       );
     }
     return map;
   }, [contexts.localHomedTaskIds, contexts.tasksById, listed]);
   return {
     byId,
+    readingIds: contexts.pendingTaskIds,
     viewerId: tasksQuery.currentUserId,
     listHostId: tasksQuery.hostId,
   };
@@ -189,7 +207,7 @@ function factsOf(
     return groupInputInEnvironment({
       id: tab.epicId,
       title: tab.name,
-      kind: "task",
+      kind: null,
       environment: sources.personal ?? PERSONAL_TARGET,
       viewerId,
     });
@@ -211,7 +229,7 @@ function factsOf(
   return groupInputInEnvironment({
     id: tab.id,
     title: tab.name,
-    kind: "task",
+    kind: null,
     environment: sources.fallback ?? PERSONAL_TARGET,
     viewerId,
   });

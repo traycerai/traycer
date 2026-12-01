@@ -603,7 +603,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.setCommentThreadResolved": "target-host",
   "epic.setPinned": "target-host",
   "epic.setTaskKind": "target-host",
-  "epic.setTaskStatusLine": "target-host",
   "courier.lastSends": "target-host",
   "epic.updateArtifactStatus": "target-host",
   "epic.updateChatProfile": "target-host",

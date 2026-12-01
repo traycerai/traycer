@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
-import { epicGetTaskContextsUpgradeV10ToV11 } from "@traycer/protocol/host/epic/contracts";
+import {
+  epicGetTaskContextsUpgradeV10ToV11,
+  epicGetTaskContextsUpgradeV14ToV15,
+} from "@traycer/protocol/host/epic/contracts";
 import {
   GET_TASK_CONTEXTS_MAX_IDS,
   getTaskContextsRequestSchema,
@@ -9,6 +12,7 @@ import {
   getTaskContextsResponseSchemaV10,
   getTaskContextsResponseSchemaPre13,
   getTaskContextsResponseSchemaPre14,
+  getTaskContextsResponseSchemaPre15,
   type ListTaskLight,
   listTaskLightSchema,
 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -54,8 +58,10 @@ describe("epic.getTaskContexts", () => {
     hostRpcRegistry["epic.getTaskContexts"][1].versions[3].contract;
   const v14Contract =
     hostRpcRegistry["epic.getTaskContexts"][1].versions[4].contract;
+  const v15Contract =
+    hostRpcRegistry["epic.getTaskContexts"][1].versions[5].contract;
 
-  it("keeps v1.0-v1.3 frozen and registers the v1.4 minor", () => {
+  it("keeps v1.0-v1.4 frozen and registers the v1.5 minor", () => {
     expect(v10Contract.schemaVersion).toEqual({ major: 1, minor: 0 });
     expect(v11Contract.method).toBe("epic.getTaskContexts");
     expect(v11Contract.schemaVersion).toEqual({ major: 1, minor: 1 });
@@ -65,7 +71,9 @@ describe("epic.getTaskContexts", () => {
     expect(v13Contract.schemaVersion).toEqual({ major: 1, minor: 3 });
     expect(v14Contract.method).toBe("epic.getTaskContexts");
     expect(v14Contract.schemaVersion).toEqual({ major: 1, minor: 4 });
-    expect(hostRpcRegistry["epic.getTaskContexts"][1].latestMinor).toBe(4);
+    expect(v15Contract.method).toBe("epic.getTaskContexts");
+    expect(v15Contract.schemaVersion).toEqual({ major: 1, minor: 5 });
+    expect(hostRpcRegistry["epic.getTaskContexts"][1].latestMinor).toBe(5);
     expect(hostRpcRegistry["epic.getTaskContexts"].degrade).toEqual({
       kind: "unsupported",
     });
@@ -85,7 +93,9 @@ describe("epic.getTaskContexts", () => {
     expect(v13Contract.requestSchema).toBe(getTaskContextsRequestSchema);
     expect(v13Contract.responseSchema).toBe(getTaskContextsResponseSchemaPre14);
     expect(v14Contract.requestSchema).toBe(getTaskContextsRequestSchema);
-    expect(v14Contract.responseSchema).toBe(getTaskContextsResponseSchema);
+    expect(v14Contract.responseSchema).toBe(getTaskContextsResponseSchemaPre15);
+    expect(v15Contract.requestSchema).toBe(getTaskContextsRequestSchema);
+    expect(v15Contract.responseSchema).toBe(getTaskContextsResponseSchema);
   });
 
   it("adds `localHomedTaskIds` at `@1.3` and nothing else", () => {
@@ -127,7 +137,9 @@ describe("epic.getTaskContexts", () => {
       localHomedTaskIds: ["epic-1"],
       recentAtByTaskId: { "epic-1": 1234 },
     };
-    expect(getTaskContextsResponseSchema.parse(response)).toEqual(response);
+    expect(getTaskContextsResponseSchemaPre15.parse(response)).toEqual(
+      response,
+    );
     expect(getTaskContextsResponseSchemaPre14.parse(response)).toEqual({
       tasks: {},
       localHomedTaskIds: ["epic-1"],
@@ -141,6 +153,47 @@ describe("epic.getTaskContexts", () => {
     expect(getTaskContextsResponseSchemaV10.parse(response)).toEqual({
       tasks: {},
     });
+  });
+
+  it("adds `taskKindByTaskId` at `@1.5` while `@1.4` strips it", () => {
+    const beforeKind = {
+      tasks: {
+        "epic-1": { status: "found", task: createListTaskLight() },
+        "epic-2": { status: "found", task: createListTaskLight() },
+      },
+      recentAtByTaskId: { "epic-1": 1234 },
+    };
+    const response = {
+      ...beforeKind,
+      taskKindByTaskId: {
+        "epic-1": {
+          kind: "factory",
+          appearance: {
+            color: "a-colour-this-client-never-drew",
+            mascot: null,
+            pattern: { stripes: 3 },
+          },
+        },
+        "epic-2": { kind: "task" },
+      },
+    };
+    expect(getTaskContextsResponseSchema.parse(response)).toEqual(response);
+    expect(
+      getTaskContextsResponseSchema.parse({ tasks: {} }).taskKindByTaskId,
+    ).toBeUndefined();
+    expect(getTaskContextsResponseSchemaPre15.parse(response)).toEqual(
+      beforeKind,
+    );
+  });
+
+  it("upgrades a `@1.4` answer to `@1.5` unchanged, with no kind map", () => {
+    const answer = getTaskContextsResponseSchemaPre15.parse({
+      tasks: { "epic-1": { status: "found", task: createListTaskLight() } },
+      recentAtByTaskId: { "epic-1": 1234 },
+    });
+    expect(epicGetTaskContextsUpgradeV14ToV15.upgradeResponse(answer)).toEqual(
+      answer,
+    );
   });
 
   it("round-trips a request within the id cap", () => {

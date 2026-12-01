@@ -1,4 +1,4 @@
-import { taskKindSchema, factoryBadgeColorSchema } from "./task-kind";
+import { taskKindFactsSchema } from "./task-kind";
 import {
   chatRunSettingsSchema,
   chatRunSettingsSchemaPreProfileBinding,
@@ -1178,19 +1178,22 @@ export type ListTaskLightPre19 = z.infer<typeof listTaskLightSchemaPre19>;
  *
  * Absent, not `null`, for a task no environment owns and on a row from a
  * peer that predates the key - both read as "no environment to name".
+ * FROZEN - `@1.11` adds the task's kind and look.
  */
 export const listTaskLightSchemaPre111 = lazySchema(() =>
   listTaskLightSchemaPre19.extend({
     ownerEnvironmentId: z.string().optional(),
   }),
 );
+
+/**
+ * `epic.listTasks@1.11`: whether the task is a plain task or a factory, and its
+ * look. Optional because a host or server that predates the keys omits them:
+ * an absent `kind` is not known (a reader draws the row as a task and offers
+ * no change of kind), and an absent `appearance` is none.
+ */
 export const listTaskLightSchema = lazySchema(() =>
-  listTaskLightSchemaPre111.extend({
-    kind: taskKindSchema.optional(),
-    badgeColor: factoryBadgeColorSchema.nullable().optional(),
-    contactChatId: z.string().nullable().optional(),
-    statusLine: z.string().max(80).nullable().optional(),
-  }),
+  listTaskLightSchemaPre111.extend(taskKindFactsSchema.partial().shape),
 );
 export type ListTaskLight = z.infer<typeof listTaskLightSchema>;
 
@@ -1640,8 +1643,9 @@ export const taskContextResolutionSchema = lazySchema(() =>
       // BREAKING structural change at a shipped version.
       //
       // `@1.3` answers the local-home question with a sibling id list.
-      // `@1.4` likewise carries recent activity in a sibling map, because
-      // changing this record value would reshape a released minor.
+      // `@1.4` likewise carries recent activity in a sibling map, and `@1.5`
+      // each task's kind and look, because changing this record value would
+      // reshape a released minor.
       task: listTaskLightSchemaPre14,
     }),
     z.object({
@@ -1724,10 +1728,24 @@ export const getTaskContextsResponseSchemaPre14 = lazySchema(() =>
     localHomedTaskIds: z.array(z.string()).optional(),
   }),
 );
-/** `@1.4` carries viewer activity beside frozen context rows. */
-export const getTaskContextsResponseSchema = lazySchema(() =>
+/**
+ * `@1.4` carries viewer activity beside frozen context rows. FROZEN - `@1.5`
+ * adds each task's kind and look.
+ */
+export const getTaskContextsResponseSchemaPre15 = lazySchema(() =>
   getTaskContextsResponseSchemaPre14.extend({
     recentAtByTaskId: z.record(z.string(), z.number()).optional(),
+  }),
+);
+
+/**
+ * `@1.5` carries each found task's kind and look beside the frozen context
+ * rows, as the `epic.listTasks@1.11` row carries them. No entry - an older
+ * host's answer, or a row that named no kind - leaves the kind unknown.
+ */
+export const getTaskContextsResponseSchema = lazySchema(() =>
+  getTaskContextsResponseSchemaPre15.extend({
+    taskKindByTaskId: z.record(z.string(), taskKindFactsSchema).optional(),
   }),
 );
 export type GetTaskContextsResponse = z.infer<

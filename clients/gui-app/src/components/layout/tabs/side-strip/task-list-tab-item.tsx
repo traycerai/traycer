@@ -4,10 +4,7 @@ import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { ContextMenuItem } from "@/components/ui/context-menu";
 import { LeaderDigitBadge } from "@/components/ui/leader-digit-badge";
 import { leaderDigitFor } from "@/components/ui/leader-digit-shortcuts";
-import {
-  changeFactoryContactAction,
-  makeTaskAFactoryAction,
-} from "@/components/task-bots/new-conversation-actions";
+import { makeTaskAFactoryAction } from "@/components/task-bots/new-conversation-actions";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { useAppearanceHeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import {
@@ -228,25 +225,15 @@ function selectedSummaryOf(
 }
 
 /**
- * What the list adds to a task's menu: making it a factory, or a factory's
- * contact; `null` when neither applies.
+ * What the list adds to a task's menu: making it a factory; `null` where the
+ * task cannot become one.
  */
 function taskMenuItems(row: TaskListTabRow): ReactNode {
   const makeFactory = makeTaskAFactoryAction(row);
-  const changeContact = changeFactoryContactAction(row);
-  if (makeFactory === null && changeContact === null) return null;
+  if (makeFactory === null) return null;
   return (
-    <>
-      {makeFactory === null ? null : (
-        <ContextMenuItem onSelect={makeFactory}>
-          Make this task a factory
-        </ContextMenuItem>
-      )}
-      {changeContact === null ? null : (
-        <ContextMenuItem onSelect={changeContact}>
-          Change contact
-        </ContextMenuItem>
-      )}
-    </>
+    <ContextMenuItem onSelect={makeFactory}>
+      Make this task a factory
+    </ContextMenuItem>
   );
 }

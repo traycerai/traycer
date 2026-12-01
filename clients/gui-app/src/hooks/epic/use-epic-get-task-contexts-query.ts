@@ -180,13 +180,16 @@ function combineTaskContextResults(
     for (const [taskId, resolution] of Object.entries(result.data.tasks)) {
       resolutionsById.set(taskId, resolution);
       if (isFoundTaskContext(resolution)) {
+        // The frozen row cannot carry activity (`@1.4`) or kind and look
+        // (`@1.5`), so they come in sibling maps; put back on the row, a
+        // context row reads like a list row. A fact the host did not send is
+        // left off.
         const recentAt = result.data.recentAtByTaskId?.[taskId];
-        tasksById.set(
-          taskId,
-          recentAt === undefined
-            ? resolution.task
-            : { ...resolution.task, recentAt },
-        );
+        tasksById.set(taskId, {
+          ...resolution.task,
+          ...(recentAt === undefined ? {} : { recentAt }),
+          ...result.data.taskKindByTaskId?.[taskId],
+        });
       }
     }
     for (const taskId of result.data.localHomedTaskIds ?? []) {

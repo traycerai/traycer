@@ -94,6 +94,7 @@ import {
   getTaskContextsRequestSchema,
   getTaskContextsResponseSchema,
   getTaskContextsResponseSchemaPre14,
+  getTaskContextsResponseSchemaPre15,
   getTaskContextsResponseSchemaPre12,
   getTaskContextsResponseSchemaV10,
   getTaskContextsResponseSchemaPre13,
@@ -699,7 +700,7 @@ export const epicGetTaskContextsV14 = defineRpcContract({
   method: "epic.getTaskContexts",
   schemaVersion: { major: 1, minor: 4 } as const,
   requestSchema: getTaskContextsRequestSchema,
-  responseSchema: getTaskContextsResponseSchema,
+  responseSchema: getTaskContextsResponseSchemaPre15,
 });
 
 export const epicGetTaskContextsUpgradeV13ToV14 = defineUpgradePath<
@@ -708,6 +709,25 @@ export const epicGetTaskContextsUpgradeV13ToV14 = defineUpgradePath<
 >({
   from: epicGetTaskContextsV13.schemaVersion,
   to: epicGetTaskContextsV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// `@1.5` adds a sibling map of each found task's kind and look; a negotiated
+// older peer strips it.
+export const epicGetTaskContextsV15 = defineRpcContract({
+  method: "epic.getTaskContexts",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  requestSchema: getTaskContextsRequestSchema,
+  responseSchema: getTaskContextsResponseSchema,
+});
+
+export const epicGetTaskContextsUpgradeV14ToV15 = defineUpgradePath<
+  typeof epicGetTaskContextsV14,
+  typeof epicGetTaskContextsV15
+>({
+  from: epicGetTaskContextsV14.schemaVersion,
+  to: epicGetTaskContextsV15.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

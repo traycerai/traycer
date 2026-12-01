@@ -100,9 +100,8 @@ export function startNewBot(taskId: string): void {
 }
 
 /**
- * Ask whether `taskId` should become a factory or, for a factory, which bot
- * its people talk to. The dialog is drawn by the task's own surface, once the
- * task is open.
+ * Ask whether `taskId` should become a factory. The dialog is drawn by the
+ * task's own surface, once the task is open.
  */
 export function openFactoryOffer(taskId: string): void {
   currentActions()?.openTask(taskId);
@@ -121,11 +120,12 @@ export function closeFactoryOffer(): void {
 }
 
 /**
- * Whether a task can become a factory at all. A factory cannot be a task kept
- * only on this computer, which the host refuses, nor a phase.
+ * Whether a task can become a factory at all: only a row a read names a task.
+ * A factory cannot be a task kept only on this computer, which the host
+ * refuses, nor a phase.
  */
 export function factoryOfferApplies(row: TaskListGroupInput): boolean {
-  return row.kind !== "factory" && !row.homeLocal && row.taskType === "epic";
+  return row.kind === "task" && !row.homeLocal && row.taskType === "epic";
 }
 
 /**
@@ -137,16 +137,6 @@ export function makeTaskAFactoryAction(
   row: TaskListGroupInput,
 ): (() => void) | null {
   if (!factoryOfferApplies(row)) return null;
-  return () => {
-    openFactoryOffer(row.id);
-  };
-}
-
-/** The row's "Change contact", for a factory; `null` for any other task. */
-export function changeFactoryContactAction(
-  row: TaskListGroupInput,
-): (() => void) | null {
-  if (row.kind !== "factory") return null;
   return () => {
     openFactoryOffer(row.id);
   };

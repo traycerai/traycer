@@ -193,8 +193,8 @@ export function classifyTaskChat(
  * The row's role, or `null` for a bot whose role rests on a parent this task
  * has not shown yet, which may still turn out to be its own chat. What only a
  * bot has (the Bots list and its count, Bot settings, a new thread, the
- * factory contact, the conversation view, a tab of its own when the task
- * opens) reads this, never {@link classifyTaskChat}.
+ * conversation view, a tab of its own when the task opens) reads this, never
+ * {@link classifyTaskChat}.
  */
 export function settledTaskChatRole(
   record: ClassifiableTaskChat,

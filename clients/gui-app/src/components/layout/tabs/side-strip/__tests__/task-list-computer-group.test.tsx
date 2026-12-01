@@ -83,7 +83,6 @@ function row(
     recentAt: 1,
     kind: "task",
     badgeColor: null,
-    contactChatId: null,
     ownerEnvironmentId: undefined,
     organizationId: undefined,
     ...fields,

@@ -3,9 +3,12 @@ import { toast } from "sonner";
 import { z } from "zod";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { factoryBadgeColorSchema } from "@traycer/protocol/host/epic/task-kind";
+import { taskAppearanceSchema } from "@traycer/protocol/host/epic/task-kind";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { TaskListBadgeColor } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import {
+  factoryAppearance,
+  type TaskListBadgeColor,
+} from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { invalidateTaskListsAfterKindChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
@@ -26,11 +29,18 @@ const FACTORY_KIND_FAILED =
  * How long a new factory waits for its task to reach the cloud. A Personal
  * task is created on this computer and promoted afterwards, and the host
  * refuses the kind (`E_INVALID_ARGUMENT`) until it can say the task's home is
- * the cloud.
+ * the cloud. A write the cloud did not save (`E_WRITE_NOT_APPLIED`) changed
+ * nothing and is sent again within the same wait.
  */
 const CLOUD_HOME_WAIT_MS = 180_000;
 const CLOUD_HOME_RETRY_FIRST_MS = 1_000;
 const CLOUD_HOME_RETRY_MAX_MS = 15_000;
+const RETRIED_CODES: ReadonlySet<string> = new Set([
+  "E_INVALID_ARGUMENT",
+  "E_WRITE_NOT_APPLIED",
+]);
+/** The task is gone or the person may no longer change it: never sent again. */
+const REFUSED_CODE = "FORBIDDEN";
 
 /**
  * How long a landing a reload interrupted is still finished when its task
@@ -38,28 +48,16 @@ const CLOUD_HOME_RETRY_MAX_MS = 15_000;
  */
 const LANDING_RESUME_MS = 24 * 60 * 60_000;
 
-const factoryContactSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("known"), chatId: z.string() }),
-  /** Its first agent is still being started on a sandbox. */
-  z.object({ kind: z.literal("awaiting") }),
-  z.object({ kind: z.literal("none") }),
-]);
-
-type FactoryContact = z.infer<typeof factoryContactSchema>;
-
 /**
- * A new factory's kind, colour and contact, still to be written on the task
- * it was created as. Kept by task id until every part is written, so Try
- * again writes what is still missing on that same task and never creates or
- * sends anything again; kept on this device, so a reload finishes it.
+ * A new factory's kind and look, still to be written on the task it was
+ * created as. Kept by task id until written, so Try again writes it on that
+ * same task and never creates or sends anything again; kept on this device,
+ * so a reload finishes it.
  */
 const factoryLandingSchema = z.object({
   hostId: z.string(),
   epicId: z.string(),
-  badgeColor: factoryBadgeColorSchema.nullable(),
-  contact: factoryContactSchema,
-  /** What the last written kind carried; `null` before any was written. */
-  written: z.object({ contactChatId: z.string().nullable() }).nullable(),
+  appearance: taskAppearanceSchema.nullable(),
   landedAt: z.number(),
 });
 
@@ -91,12 +89,6 @@ export interface FactoryLandingInput {
   readonly hostId: string;
   readonly epicId: string;
   readonly badgeColor: TaskListBadgeColor | null;
-  /**
-   * The chat the first message opened, or `null` when the first agent starts
-   * later on a sandbox: that agent's chat becomes the contact once the
-   * sandbox has it.
-   */
-  readonly contactChatId: string | null;
 }
 
 const writing = new Set<string>();
@@ -109,15 +101,9 @@ export function landFactory(input: FactoryLandingInput): void {
   setLanding({
     hostId: input.hostId,
     epicId: input.epicId,
-    badgeColor: input.badgeColor,
-    contact:
-      input.contactChatId === null
-        ? { kind: "awaiting" }
-        : { kind: "known", chatId: input.contactChatId },
-    written: null,
+    appearance: factoryAppearance(input.badgeColor),
     landedAt: Date.now(),
   });
-  if (input.contactChatId === null) watchContact(input.epicId);
   void writeFactoryLanding(input.epicId);
 }
 
@@ -135,56 +121,28 @@ export function useResumedFactoryLanding(epicId: string): void {
       deleteLanding(epicId);
       return;
     }
-    if (landing.contact.kind === "awaiting") watchContact(epicId);
     void writeFactoryLanding(epicId);
   }, [epicId]);
 }
 
-function watchContact(epicId: string): void {
-  whenSandboxFirstChat(epicId, (chatId) => {
-    settleContact(
-      epicId,
-      chatId === null ? { kind: "none" } : { kind: "known", chatId },
-    );
-  });
-}
-
-function settleContact(epicId: string, contact: FactoryContact): void {
-  const landing = readLanding(epicId);
-  if (landing === null || landing.contact.kind !== "awaiting") return;
-  setLanding({ ...landing, contact });
-  void writeFactoryLanding(epicId);
-}
-
-/**
- * Write what `epicId`'s landing still lacks, one write at a time: a contact
- * learned while the kind is in flight is written after it, so the kind, sent
- * without a contact, cannot clear it.
- */
+/** Write `epicId`'s landing, once at a time, and forget it once written or refused. */
 async function writeFactoryLanding(epicId: string): Promise<void> {
-  if (writing.has(epicId)) return;
+  const landing = readLanding(epicId);
+  if (landing === null || writing.has(epicId)) return;
   writing.add(epicId);
   try {
-    for (;;) {
-      const landing = readLanding(epicId);
-      if (landing === null) return;
-      const contactChatId =
-        landing.contact.kind === "known" ? landing.contact.chatId : null;
-      if (
-        landing.written !== null &&
-        landing.written.contactChatId === contactChatId
-      ) {
-        if (landing.contact.kind !== "awaiting") deleteLanding(epicId);
-        return;
-      }
-      const outcome = await writeFactoryKind(landing, contactChatId);
-      if (outcome === "failed") offerFactoryRetry(epicId);
-      if (outcome !== "written") return;
-      toast.dismiss(retryToastId(epicId));
-      const current = readLanding(epicId);
-      if (current === null) return;
-      setLanding({ ...current, written: { contactChatId } });
+    const outcome = await writeFactoryKind(landing);
+    if (outcome === "silent") return;
+    if (outcome === "failed") {
+      offerFactoryRetry(epicId);
+      return;
     }
+    if (outcome === "refused") {
+      toast.error(FACTORY_KIND_FAILED, { id: retryToastId(epicId) });
+    } else {
+      toast.dismiss(retryToastId(epicId));
+    }
+    deleteLanding(epicId);
   } finally {
     writing.delete(epicId);
   }
@@ -193,8 +151,7 @@ async function writeFactoryLanding(epicId: string): Promise<void> {
 /** Sent from outside any component: the draft that sent the task is gone. */
 async function writeFactoryKind(
   landing: FactoryLanding,
-  contactChatId: string | null,
-): Promise<"written" | "failed" | "silent"> {
+): Promise<"written" | "refused" | "failed" | "silent"> {
   const deadline = Date.now() + CLOUD_HOME_WAIT_MS;
   for (let attempt = 0; ; attempt += 1) {
     const client = resolveNamedHostClient(
@@ -206,15 +163,15 @@ async function writeFactoryKind(
       await client.request("epic.setTaskKind", {
         epicId: landing.epicId,
         kind: "factory",
-        badgeColor: landing.badgeColor,
-        contactChatId,
+        appearance: landing.appearance,
       });
       invalidateTaskListsAfterKindChange(queryClient, landing.epicId);
       return "written";
     } catch (caught) {
       const error = toHostRpcError(caught, "epic.setTaskKind");
       if (isSilentHostError(error)) return "silent";
-      if (error.code !== "E_INVALID_ARGUMENT" || Date.now() >= deadline) {
+      if (error.code === REFUSED_CODE) return "refused";
+      if (!RETRIED_CODES.has(error.code) || Date.now() >= deadline) {
         return "failed";
       }
       await delay(
@@ -264,7 +221,13 @@ export function whenSandboxFirstChat(
   });
 }
 
-function readSandboxFirstChat(epicId: string): FactoryContact {
+/** The chat a sandbox accepted for a task's first message, while it may still come. */
+type SandboxFirstChat =
+  | { readonly kind: "known"; readonly chatId: string }
+  | { readonly kind: "awaiting" }
+  | { readonly kind: "none" };
+
+function readSandboxFirstChat(epicId: string): SandboxFirstChat {
   const send = Object.values(usePendingSandboxSendStore.getState().sends).find(
     (candidate) =>
       candidate.epicId === epicId && candidate.request.kind === "chat",

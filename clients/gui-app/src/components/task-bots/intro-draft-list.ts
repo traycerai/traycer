@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import {
+  TASK_LIST_BADGE_COLORS,
   TASK_LIST_PERSONAL_ID,
   type TaskListBadgeColor,
   type TaskListEnvironmentOption,
@@ -101,16 +102,6 @@ function listedTaskEnvironmentId(
   return null;
 }
 
-/** The six colours a factory takes, in the order a new factory is given one. */
-const FACTORY_BADGE_COLORS: readonly TaskListBadgeColor[] = [
-  "blue",
-  "green",
-  "amber",
-  "purple",
-  "pink",
-  "red",
-];
-
 /**
  * The first colour no listed factory uses, so a new factory reads apart from
  * the others. With all six taken it cycles by count.
@@ -119,9 +110,9 @@ export function nextFactoryBadgeColor(
   taken: ReadonlyArray<TaskListBadgeColor | null>,
 ): TaskListBadgeColor {
   const used = new Set(taken);
-  const free = FACTORY_BADGE_COLORS.find((color) => !used.has(color));
+  const free = TASK_LIST_BADGE_COLORS.find((color) => !used.has(color));
   if (free !== undefined) return free;
-  return FACTORY_BADGE_COLORS[taken.length % FACTORY_BADGE_COLORS.length];
+  return TASK_LIST_BADGE_COLORS[taken.length % TASK_LIST_BADGE_COLORS.length];
 }
 
 const PERSONAL_ENVIRONMENT: IntroDraftEnvironment = {
