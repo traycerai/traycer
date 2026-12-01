@@ -36,7 +36,10 @@ import {
 } from "./browser-view-entry-registry";
 import type { NativeCaptureNavigationEvent } from "../capture/native-capture-source";
 import type { BrowserViewFind } from "./browser-view-find";
-import type { BrowserViewTakeoverTrigger } from "./browser-view-native-capture";
+import type {
+  BrowserViewGuestScrollPhase,
+  BrowserViewTakeoverTrigger,
+} from "./browser-view-native-capture";
 import type { BrowserViewPopups } from "./browser-view-popups";
 
 /** Chromium's `net::ERR_ABORTED`: the navigation was cancelled, not refused. */
@@ -77,7 +80,10 @@ interface BrowserViewEntryFactoryOptions {
     trigger: BrowserViewTakeoverTrigger,
   ) => void;
   /** The guest started to scroll, for the person or an injected command. */
-  readonly observeGuestScroll: (entry: BrowserViewEntry) => void;
+  readonly observeGuestScroll: (
+    entry: BrowserViewEntry,
+    phase: BrowserViewGuestScrollPhase,
+  ) => void;
   /** The guest's top frame changing documents, for its captures. */
   readonly observeNavigation: (
     entry: BrowserViewEntry,
@@ -120,7 +126,10 @@ export class BrowserViewEntryFactory {
     entry: BrowserViewEntry,
     trigger: BrowserViewTakeoverTrigger,
   ) => void;
-  private readonly observeGuestScroll: (entry: BrowserViewEntry) => void;
+  private readonly observeGuestScroll: (
+    entry: BrowserViewEntry,
+    phase: BrowserViewGuestScrollPhase,
+  ) => void;
   private readonly observeNavigation: (
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
@@ -177,9 +186,8 @@ export class BrowserViewEntryFactory {
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
-          if (input.type === "gestureScrollBegin") {
-            this.observeGuestScroll(entry);
-          }
+          const phase = scrollPhase(input.type);
+          if (phase !== null) this.observeGuestScroll(entry, phase);
         },
         "did-navigate": (_event: Event, url: string): void => {
           this.handleCommittedNavigation(entry, url);
@@ -559,3 +567,22 @@ export function steppedEntryZoom(
 const BROWSER_ZOOM_FACTORS: readonly number[] = [
   0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2,
 ];
+
+/** A pinch moves the guest's content as a scroll does, but begins no takeover. */
+function scrollPhase(
+  type: InputEvent["type"],
+): BrowserViewGuestScrollPhase | null {
+  switch (type) {
+    case "gestureScrollBegin":
+      return "begin";
+    case "gestureScrollUpdate":
+    case "gesturePinchBegin":
+    case "gesturePinchUpdate":
+      return "update";
+    case "gestureScrollEnd":
+    case "gesturePinchEnd":
+      return "end";
+    default:
+      return null;
+  }
+}

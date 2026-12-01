@@ -113,7 +113,10 @@ export class NativeCaptureProducer {
     if (this.stopped) return;
     this.params = params;
     this.options.source.configure(params);
-    // A lower ceiling may move the next send later; a higher one earlier.
+    // A lower ceiling may move the next send later; a higher one earlier,
+    // which a wait armed at the old one would hold back.
+    if (this.rateTimer !== null) clearTimeout(this.rateTimer);
+    this.rateTimer = null;
     this.flushPending();
   }
 

@@ -84,6 +84,12 @@ export class BrowserDebugSession {
    * off the page; the next enable puts it back.
    */
   private deviceMetricsOverride: Record<string, unknown> | null = null;
+  /**
+   * Counts each set of the override issued and each time it is forgotten. A
+   * set's answer is recorded only if nothing was counted after it: Chromium
+   * applies one client's commands in issue order.
+   */
+  private deviceMetricsWrites = 0;
   private readonly renewedListeners = new Set<(attached: boolean) => void>();
 
   constructor(options: BrowserDebugSessionOptions) {
@@ -306,12 +312,16 @@ export class BrowserDebugSession {
             }
             const refused = refusal();
             if (refused !== null) throw new Error(refused);
+            const recorded =
+              method === SET_DEVICE_METRICS && route.sessionId === null;
+            if (recorded) this.deviceMetricsWrites += 1;
+            const write = this.deviceMetricsWrites;
             const sent = await this.webContents.debugger.sendCommand(
               method,
               params,
               route.sessionId ?? undefined,
             );
-            if (method === SET_DEVICE_METRICS && route.sessionId === null) {
+            if (recorded && write === this.deviceMetricsWrites) {
               this.deviceMetricsOverride = params;
             }
             return sent;
@@ -345,7 +355,7 @@ export class BrowserDebugSession {
    * holds could carry an override.
    */
   async clearDeviceMetricsOverride(): Promise<boolean> {
-    this.deviceMetricsOverride = null;
+    this.forgetDeviceMetricsOverride();
     if (!this.isAttached() || !(this.enabled || this.attachedBySession)) {
       return false;
     }
@@ -642,7 +652,7 @@ export class BrowserDebugSession {
   private detachIfUnleased(): void {
     if (this.leases > 0 || this.disposed) return;
     // Nobody who set the override is left to want it back.
-    this.deviceMetricsOverride = null;
+    this.forgetDeviceMetricsOverride();
     if (this.bareLeases > 0) {
       // A bare lease keeps the attachment. The interception the last full
       // lease put on it comes off now; its domains stay up until the detach.
@@ -675,6 +685,12 @@ export class BrowserDebugSession {
         error: describeLogError(err),
       });
     }
+  }
+
+  /** No set issued before this is recorded when it is answered. */
+  private forgetDeviceMetricsOverride(): void {
+    this.deviceMetricsOverride = null;
+    this.deviceMetricsWrites += 1;
   }
 
   private resetDetachedState(): void {

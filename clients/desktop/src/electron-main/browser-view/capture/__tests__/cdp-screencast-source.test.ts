@@ -32,6 +32,7 @@ class FakeDebugger implements BrowserViewDebugger {
     readonly expectedCount: number;
     readonly resolve: () => void;
   }> = [];
+  private readonly changeWaiters: Array<() => void> = [];
   private deferredStart: DeferredStart | null = null;
   /** What `Page.getFrameTree` answers, in order; `{}` once they run out. */
   readonly frameTrees: Array<Promise<unknown>> = [];
@@ -69,6 +70,7 @@ class FakeDebugger implements BrowserViewDebugger {
     sessionId: string | undefined,
   ): Promise<unknown> {
     this.commands.push({ method, params, sessionId });
+    this.changed();
     if (method === "Target.detachFromTarget") {
       // Chromium reports the detach before it answers the command.
       this.emit(
@@ -84,11 +86,21 @@ class FakeDebugger implements BrowserViewDebugger {
       return await this.answer(method);
     } finally {
       this.unanswered -= 1;
+      this.changed();
     }
   }
   /** Commands sent and not yet answered. */
   pending(): number {
     return this.unanswered;
+  }
+  /** Resolves once `predicate` holds, checked at each command sent or answered and each listener change. */
+  async until(predicate: () => boolean): Promise<void> {
+    while (!predicate()) {
+      await new Promise<void>((resolve) => this.changeWaiters.push(resolve));
+    }
+  }
+  private changed(): void {
+    for (const resolve of this.changeWaiters.splice(0)) resolve();
   }
   private unanswered = 0;
   private async answer(method: string): Promise<unknown> {
@@ -149,9 +161,11 @@ class FakeDebugger implements BrowserViewDebugger {
     const set = this.listeners.get(event) ?? new Set();
     set.add(listener);
     this.listeners.set(event, set);
+    this.changed();
   }
   off(event: string, listener: (...args: unknown[]) => void): void {
     this.listeners.get(event)?.delete(listener);
+    this.changed();
   }
   emit(event: string, ...args: unknown[]): void {
     for (const listener of this.listeners.get(event) ?? []) listener(...args);
@@ -238,21 +252,21 @@ async function waitForScreencastStarts(
   count: number | undefined,
 ): Promise<void> {
   const expectedCount = count ?? 1;
-  await vi.waitFor(() => {
-    expect(
-      debuggerPort.commands.filter(
-        (command) => command.method === "Page.startScreencast",
-      ),
-    ).toHaveLength(expectedCount);
-  });
+  await debuggerPort.waitForStarts(expectedCount);
+  expect(
+    debuggerPort.commands.filter(
+      (command) => command.method === "Page.startScreencast",
+    ),
+  ).toHaveLength(expectedCount);
 }
 
 async function waitForMessageListener(
   debuggerPort: FakeDebugger,
 ): Promise<void> {
-  await vi.waitFor(() =>
-    expect(debuggerPort.listeners.get("message")?.size).toBe(1),
+  await debuggerPort.until(
+    () => debuggerPort.listeners.get("message") !== undefined,
   );
+  expect(debuggerPort.listeners.get("message")?.size).toBe(1);
 }
 
 function setup(options: {
@@ -297,6 +311,10 @@ function setup(options: {
   const payloads: string[] = [];
   const states: NativeCaptureDrawState[] = [];
   const failures: string[] = [];
+  let resolveFailure!: (reason: string) => void;
+  const failureSignal = new Promise<string>((resolve) => {
+    resolveFailure = resolve;
+  });
   let released = 0;
   let drawReleased = 0;
   let stoppedAtCommand: number | null = null;
@@ -357,6 +375,7 @@ function setup(options: {
     drawState: (state) => states.push(state),
     failed: (reason) => {
       failures.push(reason);
+      resolveFailure(reason);
       if (options.stopOnFailure !== true) return;
       stoppedAtCommand = debuggerPort.commands.length;
       source.stop();
@@ -402,6 +421,7 @@ function setup(options: {
     payloads,
     states,
     failures,
+    waitForFailure: () => failureSignal,
     draw: (state: NativeCaptureDrawState) => {
       drawState = state;
       drawListener?.();
@@ -489,7 +509,8 @@ describe("CdpScreencastSource", () => {
 
     deferredStart.reject(new Error("start rejected"));
     await expect(deferredStart.promise).rejects.toThrow("start rejected");
-    await vi.waitFor(() => expect(h.failures).toEqual(["capture_failed"]));
+    await expect(h.waitForFailure()).resolves.toBe("capture_failed");
+    expect(h.failures).toEqual(["capture_failed"]);
     h.source.stop();
   });
 
@@ -561,7 +582,8 @@ describe("CdpScreencastSource", () => {
       sessionId: "capture-2",
     });
     expect(h.frames).toEqual([{ dpr: 2, width: 800, height: 600 }]);
-    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
+    await h.debuggerPort.until(() => h.debuggerPort.pending() === 0);
+    expect(h.debuggerPort.pending()).toBe(0);
     h.source.stop();
     expect(h.debuggerPort.commands.slice(-2)).toEqual([
       {
@@ -613,7 +635,8 @@ describe("CdpScreencastSource", () => {
       { sessionId: "capture-1" },
       "",
     );
-    await vi.waitFor(() => expect(h.debuggerPort.events()).toBe("capture-4"));
+    await h.debuggerPort.until(() => h.debuggerPort.events() === "capture-4");
+    expect(h.debuggerPort.events()).toBe("capture-4");
     expect(targetQueries()).toBe(4);
     // The screencast's session is still there.
     expect(
@@ -635,23 +658,31 @@ describe("CdpScreencastSource", () => {
       open = resolve;
     });
     const h = setup({ attachGate: debuggerGate });
-    await vi.waitFor(() =>
-      expect(
+    await h.debuggerPort.until(
+      () =>
         h.debuggerPort.commands.filter(
           (command) => command.method === "Target.attachToTarget",
-        ),
-      ).toHaveLength(2),
+        ).length >= 2,
     );
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Target.attachToTarget",
+      ),
+    ).toHaveLength(2);
     h.source.stop();
     open();
 
-    await vi.waitFor(() =>
-      expect(
-        h.debuggerPort.commands
-          .filter((command) => command.method === "Target.detachFromTarget")
-          .map((command) => command.params.sessionId),
-      ).toEqual(["capture-1", "capture-2"]),
+    await h.debuggerPort.until(
+      () =>
+        h.debuggerPort.commands.filter(
+          (command) => command.method === "Target.detachFromTarget",
+        ).length >= 2,
     );
+    expect(
+      h.debuggerPort.commands
+        .filter((command) => command.method === "Target.detachFromTarget")
+        .map((command) => command.params.sessionId),
+    ).toEqual(["capture-1", "capture-2"]);
     expect(
       h.debuggerPort.commands.some(
         (command) => command.sessionId !== undefined,
@@ -798,7 +829,7 @@ describe("CdpScreencastSource", () => {
             method === "Page.stopScreencast" ||
             method === "Page.startScreencast",
         ),
-    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    ).toEqual(["Page.startScreencast"]);
 
     vi.setSystemTime(new Date(99_860));
     h.frameWithData(99.86, "RA==");
@@ -818,7 +849,6 @@ describe("CdpScreencastSource", () => {
             method === "Page.startScreencast",
         ),
     ).toEqual([
-      "Page.stopScreencast",
       "Page.startScreencast",
       "Page.stopScreencast",
       "Page.startScreencast",
@@ -857,7 +887,6 @@ describe("CdpScreencastSource", () => {
         .map((command) => command.method),
     ).toEqual([
       "Page.startScreencast",
-      "Page.stopScreencast",
       "Page.startScreencast",
       "Page.stopScreencast",
       "Page.startScreencast",
@@ -884,7 +913,9 @@ describe("CdpScreencastSource", () => {
     const delaysAfterStep = setTimeoutSpy.mock.calls.map(
       ([, delay]) => delay ?? 0,
     );
-    expect(delaysAfterStep).toEqual([60_000, 1_000]);
+    // The pre-step wait, the recovery fence, and the replaced session's
+    // limit on its commands still unanswered.
+    expect(delaysAfterStep).toEqual([60_000, 1_000, RETIRE_WAIT_MAX_MS]);
     await h.debuggerPort.waitForStarts(2);
     h.frame(stepStamp);
     setTimeoutSpy.mockClear();
@@ -899,7 +930,7 @@ describe("CdpScreencastSource", () => {
             method === "Page.stopScreencast" ||
             method === "Page.startScreencast",
         ),
-    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    ).toEqual(["Page.startScreencast"]);
     expect(setTimeoutSpy.mock.calls.map(([, delay]) => delay ?? 0)).toEqual([
       60_000,
     ]);
@@ -922,7 +953,7 @@ describe("CdpScreencastSource", () => {
             method === "Page.stopScreencast" ||
             method === "Page.startScreencast",
         ),
-    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    ).toEqual(["Page.startScreencast"]);
     h.source.stop();
   });
 
@@ -997,7 +1028,7 @@ describe("CdpScreencastSource", () => {
             method === "Page.stopScreencast" ||
             method === "Page.startScreencast",
         ),
-    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    ).toEqual(["Page.startScreencast"]);
 
     await vi.advanceTimersByTimeAsync(230);
     await h.debuggerPort.waitForStarts(5);
@@ -1011,7 +1042,6 @@ describe("CdpScreencastSource", () => {
             method === "Page.startScreencast",
         ),
     ).toEqual([
-      "Page.stopScreencast",
       "Page.startScreencast",
       "Page.stopScreencast",
       "Page.startScreencast",
@@ -1036,7 +1066,7 @@ describe("CdpScreencastSource", () => {
             method === "Page.stopScreencast" ||
             method === "Page.startScreencast",
         ),
-    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    ).toEqual(["Page.startScreencast"]);
     expect(h.frames).toEqual([]);
     h.frame(100);
     expect(h.frames).toHaveLength(1);
@@ -1052,7 +1082,6 @@ describe("CdpScreencastSource", () => {
             method === "Page.startScreencast",
         ),
     ).toEqual([
-      "Page.stopScreencast",
       "Page.startScreencast",
       "Page.stopScreencast",
       "Page.startScreencast",
@@ -1083,7 +1112,7 @@ describe("CdpScreencastSource", () => {
             method === "Page.stopScreencast" ||
             method === "Page.startScreencast",
         ),
-    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    ).toEqual(["Page.startScreencast"]);
     h.source.stop();
   });
 
@@ -1097,7 +1126,8 @@ describe("CdpScreencastSource", () => {
     h.frame(99.75);
     await h.debuggerPort.waitForStarts(2);
     // The start answers, so the screencast's session has nothing to wait on.
-    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
+    await h.debuggerPort.until(() => h.debuggerPort.pending() === 0);
+    expect(h.debuggerPort.pending()).toBe(0);
     h.source.stop();
     expect(vi.getTimerCount()).toBe(0);
     const commandCountAfterStop = h.debuggerPort.commands.length;
@@ -1128,7 +1158,7 @@ describe("CdpScreencastSource", () => {
             method === "Page.stopScreencast" ||
             method === "Page.startScreencast",
         ),
-    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    ).toEqual(["Page.startScreencast"]);
     vi.setSystemTime(new Date(100_001));
     await vi.advanceTimersByTimeAsync(1_002);
     await h.debuggerPort.waitForStarts(3);
@@ -1142,7 +1172,6 @@ describe("CdpScreencastSource", () => {
             method === "Page.startScreencast",
         ),
     ).toEqual([
-      "Page.stopScreencast",
       "Page.startScreencast",
       "Page.stopScreencast",
       "Page.startScreencast",
@@ -1200,11 +1229,57 @@ describe("CdpScreencastSource", () => {
             method === "Page.stopScreencast" ||
             method === "Page.startScreencast",
         ),
-    ).toEqual(["Page.stopScreencast", "Page.startScreencast"]);
+    ).toEqual(["Page.startScreencast"]);
     vi.setSystemTime(new Date(400_500));
     h.frame(400.5);
 
     expect(h.frames).toHaveLength(2);
+    h.source.stop();
+  });
+
+  it("replaces the cast after a wall clock step and ignores its delayed encode", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1_000_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+    const oldSession = h.debuggerPort.cast();
+    h.frame(1_000);
+    expect(h.frames).toHaveLength(1);
+
+    vi.setSystemTime(new Date(400_000));
+    h.frame(400);
+    await h.debuggerPort.waitForStarts(2);
+    const newSession = h.debuggerPort.cast();
+    expect(newSession).not.toBe(oldSession);
+
+    vi.setSystemTime(new Date(401_000));
+    h.frameOn(oldSession, 400.5);
+    expect(h.frames).toHaveLength(1);
+    h.frameOn(newSession, 401);
+    expect(h.frames).toHaveLength(2);
+    h.source.stop();
+  });
+
+  it("clears a scroll mark when a clock step opens a fresh cast", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1_000_000));
+    const h = setup({});
+    await h.debuggerPort.waitForStarts(1);
+
+    h.frame(1_000);
+    expect(h.frames).toHaveLength(1);
+    h.source.guestScrolled(false);
+    expect(h.source.newestViewGeneration()).toBeNull();
+
+    vi.setSystemTime(new Date(400_000));
+    h.frame(400);
+    await h.debuggerPort.waitForStarts(2);
+    const newSession = h.debuggerPort.cast();
+
+    vi.setSystemTime(new Date(400_500));
+    h.frameOn(newSession, 400.5);
+    expect(h.frames).toHaveLength(2);
+    expect(h.source.newestViewGeneration()).not.toBeNull();
     h.source.stop();
   });
 
@@ -1240,7 +1315,8 @@ describe("CdpScreencastSource", () => {
     h.draw("blocked");
     h.draw("drawing");
     await h.debuggerPort.waitForStarts(2);
-    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
+    await h.debuggerPort.until(() => h.debuggerPort.pending() === 0);
+    expect(h.debuggerPort.pending()).toBe(0);
     h.source.stop();
     const commandCountAfterStop = h.debuggerPort.commands.length;
 
@@ -1922,7 +1998,8 @@ describe("CdpScreencastSource", () => {
     expect(h.debuggerPort.cast()).toBe("capture-3");
     deferredStart.reject(new Error("the session is gone"));
     await expect(deferredStart.promise).rejects.toThrow("the session is gone");
-    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
+    await h.debuggerPort.until(() => h.debuggerPort.pending() === 0);
+    expect(h.debuggerPort.pending()).toBe(0);
     h.frame(Date.now() / 1_000);
 
     expect(h.debuggerPort.attached).toBe(true);
@@ -2051,20 +2128,25 @@ describe("CdpScreencastSource", () => {
       open = resolve;
     });
     const h = setup({ attachGate: debuggerGate });
-    await vi.waitFor(() =>
-      expect(
+    await h.debuggerPort.until(
+      () =>
         h.debuggerPort.commands.filter(
           (command) => command.method === "Target.attachToTarget",
-        ),
-      ).toHaveLength(2),
+        ).length >= 2,
     );
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Target.attachToTarget",
+      ),
+    ).toHaveLength(2);
     h.navigate("start");
     h.debuggerPort.frameTrees.push(frameTree("next"));
     h.navigate("commit");
     h.debuggerPort.attachGate = null;
     open();
     await waitForScreencastStarts(h.debuggerPort, undefined);
-    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
+    await h.debuggerPort.until(() => h.debuggerPort.pending() === 0);
+    expect(h.debuggerPort.pending()).toBe(0);
     expect(
       h.debuggerPort.commands.filter(
         (command) => command.method === "Page.getFrameTree",
@@ -2109,17 +2191,28 @@ describe("CdpScreencastSource", () => {
       failTargetAttachAt: 2,
       stopOnFailure: true,
     });
-    await vi.waitFor(() =>
-      expect(
+    await h.debuggerPort.until(
+      () =>
         h.debuggerPort.commands.filter(
           (command) => command.method === "Target.attachToTarget",
-        ),
-      ).toHaveLength(2),
+        ).length >= 2,
     );
+    expect(
+      h.debuggerPort.commands.filter(
+        (command) => command.method === "Target.attachToTarget",
+      ),
+    ).toHaveLength(2);
     opening.open();
 
-    await vi.waitFor(() => expect(h.detached()).toEqual(["capture-1"]));
-    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
+    await h.debuggerPort.until(
+      () =>
+        h.debuggerPort.commands.filter(
+          (command) => command.method === "Target.detachFromTarget",
+        ).length >= 1,
+    );
+    expect(h.detached()).toEqual(["capture-1"]);
+    await h.debuggerPort.until(() => h.debuggerPort.pending() === 0);
+    expect(h.debuggerPort.pending()).toBe(0);
     expect(h.failures).toEqual(["capture_failed"]);
     expect(
       h.sentAfterStop().filter((command) => command.sessionId !== undefined),
@@ -2132,8 +2225,15 @@ describe("CdpScreencastSource", () => {
       dialogsUnrelayed: () => true,
       enableGate: enabling.promise,
     });
-    await vi.waitFor(() => expect(h.debuggerPort.sessions).toHaveLength(2));
-    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(1));
+    await h.debuggerPort.until(() => h.debuggerPort.sessions.length === 2);
+    expect(h.debuggerPort.sessions).toHaveLength(2);
+    await h.debuggerPort.until(
+      () =>
+        h.debuggerPort.commands.filter(
+          (command) => command.method === "Page.enable",
+        ).length >= 1,
+    );
+    expect(h.debuggerPort.commands.filter(({ method }) => method === "Page.enable")).toHaveLength(1);
     expect(h.states).toEqual(["blocked"]);
     expect(
       h.debuggerPort.commands.filter(
@@ -2157,7 +2257,8 @@ describe("CdpScreencastSource", () => {
     // A dialog may open, or close, while no events session is there to say.
     h.endSession("capture-1");
     expect(h.states).toEqual(["blocked", "drawing", "blocked"]);
-    await vi.waitFor(() => expect(h.debuggerPort.events()).toBe("capture-3"));
+    await h.debuggerPort.until(() => h.debuggerPort.events() === "capture-3");
+    expect(h.debuggerPort.events()).toBe("capture-3");
     h.frame(Date.now() / 1_000);
     expect(h.frames).toEqual([]);
 
@@ -2175,7 +2276,8 @@ describe("CdpScreencastSource", () => {
 
     h.renew();
     expect(h.states).toEqual(["blocked", "drawing", "blocked"]);
-    await vi.waitFor(() => expect(h.debuggerPort.events()).toBe("capture-3"));
+    await h.debuggerPort.until(() => h.debuggerPort.events() === "capture-3");
+    expect(h.debuggerPort.events()).toBe("capture-3");
     expect(
       h.debuggerPort.commands.filter(
         (command) => command.method === "Page.startScreencast",
@@ -2195,11 +2297,13 @@ describe("CdpScreencastSource", () => {
     const enabling = gate();
     h.debuggerPort.enableGate = enabling.promise;
     h.endSession("capture-1");
-    await vi.waitFor(() => expect(h.debuggerPort.events()).toBe("capture-3"));
+    await h.debuggerPort.until(() => h.debuggerPort.events() === "capture-3");
+    expect(h.debuggerPort.events()).toBe("capture-3");
 
     dialogEvent(h.debuggerPort, "Page.javascriptDialogOpening", "capture-3");
     enabling.open();
-    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
+    await h.debuggerPort.until(() => h.debuggerPort.pending() === 0);
+    expect(h.debuggerPort.pending()).toBe(0);
     expect(h.states).toEqual(["blocked", "drawing", "blocked"]);
 
     dialogEvent(h.debuggerPort, "Page.javascriptDialogClosed", "capture-3");
@@ -2246,7 +2350,13 @@ describe("CdpScreencastSource", () => {
       dialogsUnrelayed: () => true,
       enableGate: answering.promise,
     });
-    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(1));
+    await h.debuggerPort.until(
+      () =>
+        h.debuggerPort.commands.filter(
+          (command) => command.method === "Page.enable",
+        ).length >= 1,
+    );
+    expect(h.debuggerPort.commands.filter(({ method }) => method === "Page.enable")).toHaveLength(1);
     const replacing = gate();
     h.debuggerPort.enableGate = replacing.promise;
 
@@ -2254,8 +2364,15 @@ describe("CdpScreencastSource", () => {
     // continuation runs.
     answering.open();
     h.endSession("capture-1");
-    await vi.waitFor(() => expect(h.debuggerPort.events()).toBe("capture-3"));
-    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(1));
+    await h.debuggerPort.until(() => h.debuggerPort.events() === "capture-3");
+    expect(h.debuggerPort.events()).toBe("capture-3");
+    await h.debuggerPort.until(
+      () =>
+        h.debuggerPort.commands.filter(
+          (command) => command.method === "Page.enable",
+        ).length >= 2,
+    );
+    expect(h.debuggerPort.commands.filter(({ method }) => method === "Page.enable")).toHaveLength(2);
     expect(h.states).toEqual(["blocked"]);
     expect(
       h.debuggerPort.commands.filter(
@@ -2275,10 +2392,17 @@ describe("CdpScreencastSource", () => {
       dialogsUnrelayed: () => true,
       enableGate: refusing.promise,
     });
-    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(1));
+    await h.debuggerPort.until(
+      () =>
+        h.debuggerPort.commands.filter(
+          (command) => command.method === "Page.enable",
+        ).length >= 1,
+    );
+    expect(h.debuggerPort.commands.filter(({ method }) => method === "Page.enable")).toHaveLength(1);
 
     refusing.fail(new Error("enable refused"));
-    await vi.waitFor(() => expect(h.failures).toEqual(["capture_failed"]));
+    await expect(h.waitForFailure()).resolves.toBe("capture_failed");
+    expect(h.failures).toEqual(["capture_failed"]);
     h.source.stop();
   });
 
@@ -2288,13 +2412,20 @@ describe("CdpScreencastSource", () => {
       dialogsUnrelayed: () => true,
       enableGate: refusing.promise,
     });
-    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(1));
+    await h.debuggerPort.until(
+      () =>
+        h.debuggerPort.commands.filter(
+          (command) => command.method === "Page.enable",
+        ).length >= 1,
+    );
+    expect(h.debuggerPort.commands.filter(({ method }) => method === "Page.enable")).toHaveLength(1);
     h.debuggerPort.enableGate = null;
     h.endSession("capture-1");
     await waitForScreencastStarts(h.debuggerPort, undefined);
 
     refusing.fail(new Error("the session is gone"));
-    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
+    await h.debuggerPort.until(() => h.debuggerPort.pending() === 0);
+    expect(h.debuggerPort.pending()).toBe(0);
     expect(h.failures).toEqual([]);
     expect(h.states).toEqual(["blocked", "drawing"]);
     h.source.stop();
@@ -2306,14 +2437,21 @@ describe("CdpScreencastSource", () => {
       dialogsUnrelayed: () => true,
       enableGate: refusing.promise,
     });
-    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(1));
+    await h.debuggerPort.until(
+      () =>
+        h.debuggerPort.commands.filter(
+          (command) => command.method === "Page.enable",
+        ).length >= 1,
+    );
+    expect(h.debuggerPort.commands.filter(({ method }) => method === "Page.enable")).toHaveLength(1);
     h.debuggerPort.enableGate = null;
 
     // Electron rejects every command in flight when the renewal detaches.
     h.renew();
     refusing.fail(new Error("the debugger detached"));
     await waitForScreencastStarts(h.debuggerPort, undefined);
-    await vi.waitFor(() => expect(h.debuggerPort.pending()).toBe(0));
+    await h.debuggerPort.until(() => h.debuggerPort.pending() === 0);
+    expect(h.debuggerPort.pending()).toBe(0);
     expect(h.failures).toEqual([]);
     expect(h.debuggerPort.events()).toBe("capture-3");
     h.source.stop();

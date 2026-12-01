@@ -128,20 +128,54 @@ describe("BrowserViewNativeCapture input reporting", () => {
     source.stop();
   });
 
+  it("starts takeover pacing when capture begins after a recent interaction", () => {
+    vi.useFakeTimers();
+    const h = setup();
+    h.capture.observeDesktopInput(h.entry, "pointer");
+    vi.advanceTimersByTime(100);
+    const source = h.capture.createSource(h.entry);
+    source.start(CAPTURE_PARAMS, SILENT_SINK);
+
+    vi.advanceTimersByTime(1);
+    h.capture.observeDesktopInput(h.entry, "pointer");
+
+    expect(h.interactions).toEqual([h.entry]);
+    expect(h.takeovers).toEqual(["pointer"]);
+    source.stop();
+  });
+
+  it("starts a fresh takeover window for a new capture", () => {
+    vi.useFakeTimers();
+    const h = setup();
+    const first = h.capture.createSource(h.entry);
+    first.start(CAPTURE_PARAMS, SILENT_SINK);
+    h.capture.observeDesktopInput(h.entry, "pointer");
+    first.stop();
+
+    vi.advanceTimersByTime(100);
+    const second = h.capture.createSource(h.entry);
+    second.start(CAPTURE_PARAMS, SILENT_SINK);
+    vi.advanceTimersByTime(1);
+    h.capture.observeDesktopInput(h.entry, "keyboard");
+
+    expect(h.takeovers).toEqual(["pointer", "keyboard"]);
+    second.stop();
+  });
+
   it("fences the guest's scrolls through an injected input's 150 ms grace period", async () => {
     vi.useFakeTimers();
     const h = setup();
     const source = h.capture.createSource(h.entry);
     source.start(CAPTURE_PARAMS, SILENT_SINK);
     await h.capture.withInjectedInput(h.entry, async () => {
-      h.capture.observeGuestScroll(h.entry);
+      h.capture.observeGuestScroll(h.entry, "begin");
     });
     vi.advanceTimersByTime(149);
-    h.capture.observeGuestScroll(h.entry);
+    h.capture.observeGuestScroll(h.entry, "begin");
     expect(h.interactions).toEqual([]);
     expect(h.takeovers).toEqual([]);
     vi.advanceTimersByTime(1);
-    h.capture.observeGuestScroll(h.entry);
+    h.capture.observeGuestScroll(h.entry, "begin");
     expect(h.interactions).toEqual([h.entry]);
     expect(h.takeovers).toEqual(["wheel"]);
     source.stop();

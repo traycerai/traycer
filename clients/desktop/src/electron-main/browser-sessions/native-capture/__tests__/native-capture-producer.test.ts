@@ -37,7 +37,9 @@ const params: NativeCaptureParams = {
   maxHeight: 720,
 };
 
-function setup(maxFrameBytes: number) {
+const producers: NativeCaptureProducer[] = [];
+
+function setup(maxFrameBytes: number, captureParams: NativeCaptureParams) {
   let sink: NativeCaptureSourceSink | null = null;
   const sent: Array<{ header: NativeCaptureFrameHeader; bytes: Uint8Array }> =
     [];
@@ -53,7 +55,7 @@ function setup(maxFrameBytes: number) {
   };
   const producer = new NativeCaptureProducer({
     captureGeneration: 7,
-    params,
+    params: captureParams,
     maxFrameBytes,
     source,
     output: {
@@ -63,6 +65,7 @@ function setup(maxFrameBytes: number) {
     onFailed: () => undefined,
     now: () => Date.now(),
   });
+  producers.push(producer);
   producer.start();
   return {
     producer,
@@ -75,12 +78,15 @@ function setup(maxFrameBytes: number) {
   };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  for (const producer of producers.splice(0)) producer.stop();
+  vi.useRealTimers();
+});
 
 describe("NativeCaptureProducer", () => {
   it("keeps two frames in flight and retains only the newest queued frame, with its own navigation generation", () => {
     vi.useFakeTimers();
-    const h = setup(10);
+    const h = setup(10, params);
     h.frame(1);
     vi.advanceTimersByTime(17);
     h.frame(2);
@@ -101,7 +107,7 @@ describe("NativeCaptureProducer", () => {
 
   it("drops a queued pre-block frame when drawing becomes blocked", () => {
     vi.useFakeTimers();
-    const h = setup(10);
+    const h = setup(10, params);
     h.frame(1);
     vi.advanceTimersByTime(17);
     h.frame(2);
@@ -116,7 +122,7 @@ describe("NativeCaptureProducer", () => {
   });
 
   it("drops frames offered while drawing is blocked", () => {
-    const h = setup(10);
+    const h = setup(10, params);
     h.setDraw("blocked");
     h.frame(1);
     expect(h.sent).toEqual([]);
@@ -124,7 +130,7 @@ describe("NativeCaptureProducer", () => {
 
   it("ignores acknowledgements for unsent or already acknowledged sequences", () => {
     vi.useFakeTimers();
-    const h = setup(10);
+    const h = setup(10, params);
     h.frame(1);
     vi.advanceTimersByTime(17);
     h.frame(2);
@@ -141,7 +147,7 @@ describe("NativeCaptureProducer", () => {
 
   it("waits for the configured frame spacing", () => {
     vi.useFakeTimers();
-    const h = setup(10);
+    const h = setup(10, params);
     h.frame(1);
     h.frame(2);
     vi.advanceTimersByTime(16);
@@ -150,14 +156,31 @@ describe("NativeCaptureProducer", () => {
     expect(h.sent).toHaveLength(2);
   });
 
+  it("uses a faster frame rate for an already queued frame after configure", () => {
+    vi.useFakeTimers();
+    const h = setup(10, { ...params, maxFramesPerSecond: 1 });
+    h.frame(1);
+    vi.advanceTimersByTime(1);
+    h.frame(2);
+
+    vi.advanceTimersByTime(4);
+    h.producer.configure({ ...params, maxFramesPerSecond: 60 });
+    vi.advanceTimersByTime(12);
+
+    expect(h.sent.map((item) => item.bytes)).toEqual([
+      new Uint8Array([1]),
+      new Uint8Array([2]),
+    ]);
+  });
+
   it("drops frames larger than the configured byte limit", () => {
-    const h = setup(1);
+    const h = setup(1, params);
     h.oversized();
     expect(h.sent).toEqual([]);
   });
 
   it("reports the initial draw state and each actual draw-state change", () => {
-    const h = setup(10);
+    const h = setup(10, params);
     h.setDraw("blocked");
     h.setDraw("blocked");
     h.setDraw("drawing");
@@ -166,14 +189,14 @@ describe("NativeCaptureProducer", () => {
 
   it("repeats the draw state after a heartbeat interval without a frame", () => {
     vi.useFakeTimers();
-    const h = setup(10);
+    const h = setup(10, params);
     vi.advanceTimersByTime(NATIVE_CAPTURE_HEARTBEAT_INTERVAL_MS);
     expect(h.drawStates).toEqual(["drawing", "drawing"]);
   });
 
   it("does not report draw state after stop", () => {
     vi.useFakeTimers();
-    const h = setup(10);
+    const h = setup(10, params);
     h.producer.stop();
     vi.advanceTimersByTime(NATIVE_CAPTURE_HEARTBEAT_INTERVAL_MS * 2);
     h.setDraw("blocked");
@@ -181,9 +204,9 @@ describe("NativeCaptureProducer", () => {
   });
 
   it("starts each producer's frame sequence at zero", () => {
-    const first = setup(10);
+    const first = setup(10, params);
     first.frame(1);
-    const second = setup(10);
+    const second = setup(10, params);
     second.frame(1);
     expect(first.sent[0]?.header.sequence).toBe(0);
     expect(second.sent[0]?.header.sequence).toBe(0);

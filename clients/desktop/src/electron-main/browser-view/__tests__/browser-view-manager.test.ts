@@ -1529,6 +1529,58 @@ describe("BrowserViewManager native tab lifecycle", () => {
     ).toBe(false);
   });
 
+  it("rechecks a pointer refusal after Page.enable finishes", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const pageEnableCount = view.debugger.commands.filter(
+      ({ method }) => method === "Page.enable",
+    ).length;
+    view.debugger.deferMethod("Page.enable");
+    let refusal: string | null = null;
+    const dispatch = harness.manager.dispatchElectronTabCdp({
+      ...capability,
+      target: { kind: "root" },
+      command: {
+        ...REMOTE_POINTER_PRESS,
+        frameDocument: {
+          captureGeneration: 1,
+          navigationGeneration: 2,
+          viewGeneration: null,
+        },
+      },
+      refusal: () => refusal,
+    });
+    await vi.waitFor(() =>
+      expect(
+        view.debugger.commands.filter(({ method }) => method === "Page.enable"),
+      ).toHaveLength(pageEnableCount + 1),
+    );
+    refusal = NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE;
+    view.debugger.resolveDeferredMethod("Page.enable", {});
+
+    await expect(dispatch).resolves.toMatchObject({
+      kind: "cdpDispatchPointerEvent",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+        code: null,
+      },
+    });
+    expect(
+      view.debugger.commands.some(
+        (command) =>
+          command.method === "Input.dispatchMouseEvent" &&
+          command.params.button === "left",
+      ),
+    ).toBe(false);
+  });
+
   it("fences a remote pointer press from takeover and interaction while capture runs", async () => {
     const harness = createHarness();
     const { capability, view } = await attachNativeTab(
@@ -1577,6 +1629,126 @@ describe("BrowserViewManager native tab lifecycle", () => {
 
     expect(takeovers).toEqual([]);
     expect(harness.interactedTiles).toEqual([]);
+    source.stop();
+  });
+
+  it("invalidates a frame under guest scroll until a post-scroll frame arrives", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const source = harness.manager.createNativeCaptureSource(capability);
+    if (source === null) throw new Error("expected native capture source");
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      { frame: () => undefined, drawState: () => undefined, failed: () => undefined },
+    );
+    await vi.waitFor(() =>
+      expect(
+        view.debugger.commands.filter(
+          (command) => command.method === "Page.startScreencast",
+        ),
+      ).toHaveLength(1),
+    );
+    const frame = (timestamp: number): void => {
+      view.debugger.emitMessage(
+        "Page.screencastFrame",
+        {
+          sessionId: 1,
+          data: "AQI=",
+          metadata: {
+            offsetTop: 0,
+            pageScaleFactor: 1,
+            deviceWidth: 800,
+            deviceHeight: 500,
+            scrollOffsetX: 0,
+            scrollOffsetY: 0,
+            timestamp,
+          },
+        },
+        "capture",
+      );
+    };
+
+    // Older than the scroll by more than the delayed encode below.
+    frame(Date.now() / 1_000 - 2);
+    expect(source.newestViewGeneration()).toBe(0);
+    view.emit("input-event", {}, { type: "gestureScrollBegin" });
+    expect(source.newestViewGeneration()).toBeNull();
+    view.emit("input-event", {}, { type: "gestureScrollUpdate" });
+    expect(source.newestViewGeneration()).toBeNull();
+    // Taken before the scroll, after the newest frame: it goes out, but
+    // shows the page where it was.
+    frame(Date.now() / 1_000 - 1);
+    expect(source.newestViewGeneration()).toBeNull();
+    frame(Date.now() / 1_000);
+    const afterScroll = source.newestViewGeneration();
+    expect(afterScroll).not.toBeNull();
+    expect(afterScroll).not.toBe(0);
+    view.emit("input-event", {}, { type: "gesturePinchUpdate" });
+    expect(source.newestViewGeneration()).toBeNull();
+    const startsBeforeEnd = view.debugger.commands.filter(
+      (command) => command.method === "Page.startScreencast",
+    ).length;
+    view.emit("input-event", {}, { type: "gestureScrollEnd" });
+    expect(source.newestViewGeneration()).toBeNull();
+    await vi.waitFor(() =>
+      expect(
+        view.debugger.commands.filter(
+          (command) => command.method === "Page.startScreencast",
+        ),
+      ).toHaveLength(startsBeforeEnd + 1),
+    );
+    frame(Date.now() / 1_000);
+    expect(source.newestViewGeneration()).not.toBeNull();
+    source.stop();
+  });
+
+  it("keeps the view generation for frames without a scroll gesture", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const source = harness.manager.createNativeCaptureSource(capability);
+    if (source === null) throw new Error("expected native capture source");
+    source.start(
+      { quality: 80, maxFramesPerSecond: 30, maxWidth: 800, maxHeight: 600 },
+      { frame: () => undefined, drawState: () => undefined, failed: () => undefined },
+    );
+    await vi.waitFor(() =>
+      expect(
+        view.debugger.commands.filter(
+          (command) => command.method === "Page.startScreencast",
+        ),
+      ).toHaveLength(1),
+    );
+    const emitFrame = (): void =>
+      view.debugger.emitMessage(
+        "Page.screencastFrame",
+        {
+          sessionId: 1,
+          data: "AQI=",
+          metadata: {
+            offsetTop: 0,
+            pageScaleFactor: 1,
+            deviceWidth: 800,
+            deviceHeight: 500,
+            scrollOffsetX: 0,
+            scrollOffsetY: 0,
+            timestamp: Date.now() / 1_000,
+          },
+        },
+        "capture",
+      );
+    emitFrame();
+    emitFrame();
+    expect(source.newestViewGeneration()).toBe(0);
     source.stop();
   });
 

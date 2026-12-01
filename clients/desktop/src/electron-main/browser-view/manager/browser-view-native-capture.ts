@@ -99,7 +99,12 @@ interface InputState {
   /** Curated Input commands in flight, plus their grace. */
   injecting: number;
   lastInteractionAt: number | null;
+  /** The last takeover reported since the guest's captures began. */
+  lastTakeoverAt: number | null;
 }
+
+/** Where a scroll or pinch gesture the guest received stands. */
+export type BrowserViewGuestScrollPhase = "begin" | "update" | "end";
 
 /**
  * What a remote capture of a native guest needs from the guest itself: the
@@ -114,7 +119,11 @@ interface InputState {
 export class BrowserViewNativeCapture {
   private readonly options: BrowserViewNativeCaptureOptions;
   private readonly inputs = new Map<BrowserViewEntry, InputState>();
-  private readonly captures = new Map<BrowserViewEntry, number>();
+  /** Each guest's captures that have started and not stopped. */
+  private readonly captures = new Map<
+    BrowserViewEntry,
+    Set<CdpScreencastSource>
+  >();
   private readonly navigations = new Map<BrowserViewEntry, NavigationState>();
   private readonly relays = new Map<BrowserViewEntry, NativeDialogRelay>();
   private readonly dialogListeners = new Set<
@@ -214,7 +223,7 @@ export class BrowserViewNativeCapture {
         if (started || stopped) return;
         started = true;
         // Engaged before the source starts: it reads whether dialogs relay.
-        this.captureBegan(entry);
+        this.captureBegan(entry, source);
         source.start(params, sink);
       },
       configure: (params: NativeCaptureParams) => {
@@ -224,7 +233,7 @@ export class BrowserViewNativeCapture {
         if (stopped) return;
         stopped = true;
         source.stop();
-        if (started) this.captureEnded(entry);
+        if (started) this.captureEnded(entry, source);
       },
       settledNavigationGeneration: () => source.settledNavigationGeneration(),
       newestViewGeneration: () => source.newestViewGeneration(),
@@ -270,11 +279,18 @@ export class BrowserViewNativeCapture {
   }
 
   /**
-   * The guest started to scroll: the person's doing, unless an injected
-   * command is in flight.
+   * The guest received a scroll or pinch gesture event. Whoever made it, the
+   * content moves under the newest frame. A scroll that begins is the
+   * person's doing, unless an injected command is in flight.
    */
-  observeGuestScroll(entry: BrowserViewEntry): void {
-    if (this.inputFor(entry).injecting > 0) return;
+  observeGuestScroll(
+    entry: BrowserViewEntry,
+    phase: BrowserViewGuestScrollPhase,
+  ): void {
+    for (const source of this.captures.get(entry) ?? []) {
+      source.guestScrolled(phase === "end");
+    }
+    if (phase !== "begin" || this.inputFor(entry).injecting > 0) return;
     this.observeDesktopInput(entry, "wheel");
   }
 
@@ -285,17 +301,22 @@ export class BrowserViewNativeCapture {
   ): void {
     const state = this.inputFor(entry);
     const now = this.options.now();
+    const paced = (at: number | null): boolean =>
+      at !== null && now - at < INTERACTION_MIN_INTERVAL_MS;
+    if (!paced(state.lastInteractionAt)) {
+      state.lastInteractionAt = now;
+      for (const listener of Array.from(this.interactionListeners)) {
+        listener(entry);
+      }
+    }
+    // Paced on its own: input before any capture ran took nothing over.
     if (
-      state.lastInteractionAt !== null &&
-      now - state.lastInteractionAt < INTERACTION_MIN_INTERVAL_MS
+      !this.captures.has(entry) ||
+      paced(state.lastTakeoverAt)
     ) {
       return;
     }
-    state.lastInteractionAt = now;
-    for (const listener of Array.from(this.interactionListeners)) {
-      listener(entry);
-    }
-    if ((this.captures.get(entry) ?? 0) === 0) return;
+    state.lastTakeoverAt = now;
     const key = captureKey(entry);
     for (const listener of Array.from(this.takeoverListeners)) {
       listener({ key, trigger });
@@ -346,22 +367,36 @@ export class BrowserViewNativeCapture {
   private inputFor(entry: BrowserViewEntry): InputState {
     const existing = this.inputs.get(entry);
     if (existing !== undefined) return existing;
-    const state: InputState = { injecting: 0, lastInteractionAt: null };
+    const state: InputState = {
+      injecting: 0,
+      lastInteractionAt: null,
+      lastTakeoverAt: null,
+    };
     this.inputs.set(entry, state);
     return state;
   }
 
-  private captureBegan(entry: BrowserViewEntry): void {
-    this.captures.set(entry, (this.captures.get(entry) ?? 0) + 1);
+  private captureBegan(
+    entry: BrowserViewEntry,
+    source: CdpScreencastSource,
+  ): void {
+    const captures = this.captures.get(entry);
+    if (captures !== undefined) {
+      captures.add(source);
+    } else {
+      this.captures.set(entry, new Set([source]));
+      this.inputFor(entry).lastTakeoverAt = null;
+    }
     this.relayFor(entry)?.engage();
   }
 
-  private captureEnded(entry: BrowserViewEntry): void {
-    const captures = (this.captures.get(entry) ?? 0) - 1;
-    if (captures > 0) {
-      this.captures.set(entry, captures);
-      return;
-    }
+  private captureEnded(
+    entry: BrowserViewEntry,
+    source: CdpScreencastSource,
+  ): void {
+    const captures = this.captures.get(entry);
+    captures?.delete(source);
+    if (captures !== undefined && captures.size > 0) return;
     this.captures.delete(entry);
     this.relays.get(entry)?.disengage();
   }

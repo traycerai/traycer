@@ -1248,7 +1248,7 @@ describe("BrowserViewAgentFocus", () => {
         h.matching("agent", "Emulation.setFocusEmulationEnabled"),
       ).toHaveLength(1),
     );
-    expect(h.mousePresses("agent")).toBe(0);
+    expect(h.agentPress()).toBeNull();
 
     changed = true;
     prepared();
@@ -1258,7 +1258,7 @@ describe("BrowserViewAgentFocus", () => {
       ok: false,
       error: { kind: "cdp_error", message: "the page changed", code: null },
     });
-    expect(h.mousePresses("agent")).toBe(0);
+    expect(h.agentPress()).toBeNull();
   });
 
   it("hands desktop focus back after a remote pointer press", async () => {
@@ -1328,7 +1328,7 @@ describe("BrowserViewAgentFocus", () => {
       ).toHaveLength(1),
     );
     expect(h.personPressesAgentTile()).toBe(false);
-    expect(h.mousePresses("agent")).toBe(0);
+    expect(h.agentPress()).toBeNull();
 
     prepared();
     await pending;
