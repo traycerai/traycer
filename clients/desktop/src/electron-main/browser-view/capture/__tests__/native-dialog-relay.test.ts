@@ -619,6 +619,23 @@ describe("NativeDialogRelay", () => {
     ).toHaveLength(1);
   });
 
+  it("shows no waiting dialog on its way out when a navigation dismisses them all", async () => {
+    const h = setup(1);
+    h.relay.engage();
+    const firstAnswers = emitDialog(h, "confirm", "First", undefined);
+    await failDesktopPresentation(h, h.opened[0]?.dialogId ?? "");
+    const secondAnswers = emitDialog(h, "alert", "Second", undefined);
+    h.relay.setOwner(h.opened[1]?.dialogId ?? "", "desktop");
+    await rejectDesktopPresentation(h, 1);
+
+    h.source.emit("did-start-navigation", {}, "https://a.test/", false, true);
+
+    expect(firstAnswers).toEqual([[false, ""]]);
+    expect(secondAnswers).toEqual([[false, ""]]);
+    expect(h.presentations).toHaveLength(2);
+    expect(h.builtinCalls).toHaveLength(1);
+  });
+
   it.each([
     { navigation: "a subframe's", inPlace: false, mainFrame: false },
     { navigation: "an in-page", inPlace: true, mainFrame: true },

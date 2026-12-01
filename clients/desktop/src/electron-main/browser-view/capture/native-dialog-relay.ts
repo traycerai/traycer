@@ -157,6 +157,8 @@ export class NativeDialogRelay {
   private remoteHeld = false;
   /** This relay is closing Electron's box itself, not the page cancelling. */
   private closingElectronBox = false;
+  /** Every open dialog is being dismissed: none waits to be shown. */
+  private dismissingAll = false;
   private readonly onRunDialog = (...args: unknown[]): void => {
     this.handleRunDialog(args);
   };
@@ -455,7 +457,7 @@ export class NativeDialogRelay {
     // Only Electron's boxes answer to the `-cancel-dialogs` a remote answer
     // emits after this, and a waiter reaches Electron's box only once its own
     // fails, later, so waking the waiters here cannot put one in its way.
-    this.presentWaiting();
+    if (!this.dismissingAll) this.presentWaiting();
   }
 
   /**
@@ -476,7 +478,12 @@ export class NativeDialogRelay {
   private dismissForNavigation(): void {
     const open = Array.from(this.held.values());
     const electronBox = open.some((held) => held.electronPresented);
-    for (const held of open) this.settle(held, false, "", "page");
+    this.dismissingAll = true;
+    try {
+      for (const held of open) this.settle(held, false, "", "page");
+    } finally {
+      this.dismissingAll = false;
+    }
     if (electronBox) this.closeElectronBoxes();
   }
 
