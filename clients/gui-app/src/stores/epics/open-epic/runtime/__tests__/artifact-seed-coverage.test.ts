@@ -259,6 +259,7 @@ describe("outgoing body seed coverage", () => {
         "spec",
         archive,
         Y.encodeStateAsUpdate(seed),
+        undefined,
       );
       expect(proofBefore?.cuts.get("cut-a")).toBe(false);
       write(seed, after, before);
@@ -266,15 +267,128 @@ describe("outgoing body seed coverage", () => {
         "spec",
         archive,
         Y.encodeStateAsUpdate(seed),
+        undefined,
       );
       expect(proofAfter?.cuts.get("cut-a")).toBe(true);
       write(seed, layout("Different peer revision"), after);
       expect(
-        proveAcknowledgedArchive("spec", archive, Y.encodeStateAsUpdate(seed)),
+        proveAcknowledgedArchive(
+          "spec",
+          archive,
+          Y.encodeStateAsUpdate(seed),
+          undefined,
+        ),
       ).toBeNull();
     } finally {
       source.destroy();
       seed.destroy();
     }
+  });
+
+  describe("an acknowledged cut and the seed's receipt for its document", () => {
+    // The window's document: a published paragraph, then two acknowledged
+    // words, each its own cut.
+    function acknowledgedCuts() {
+      const source = paragraphDoc("spec", "published words", 611);
+      const fragment = source.getXmlFragment(artifactBodyFragmentName("spec"));
+      const cut = (cutId: string, word: string, sequence: number) => {
+        const baseUpdate = Y.encodeStateAsUpdate(source);
+        const baseVector = Y.encodeStateVector(source);
+        const paragraph = new Y.XmlElement("paragraph");
+        paragraph.insert(0, [new Y.XmlText(word)]);
+        fragment.insert(fragment.length, [paragraph]);
+        return {
+          artifactId: "spec",
+          binding: "binding-a",
+          attachment: "attachment-a",
+          cutId,
+          source: {
+            sourceDocGuid: "source-guid",
+            includedLocalSequence: sequence,
+            baseUpdate,
+            localUpdate: Y.encodeStateAsUpdate(source),
+            rawUpdate: Y.encodeStateAsUpdate(source, baseVector),
+          },
+        };
+      };
+      const first = cut("cut-a", "tk1", 1);
+      const afterFirst = coverage("source-guid", source);
+      const second = cut("cut-b", "tk2", 2);
+      const afterBoth = coverage("source-guid", source);
+      source.destroy();
+      return { archive: [first, second], afterFirst, afterBoth };
+    }
+    // The successor's seed: another document holding the cuts' words and a
+    // word another window typed after them.
+    function seedHolding(words: readonly string[]): Uint8Array {
+      const seed = paragraphDoc("spec", "published words", 612);
+      const fragment = seed.getXmlFragment(artifactBodyFragmentName("spec"));
+      for (const word of words) {
+        const paragraph = new Y.XmlElement("paragraph");
+        paragraph.insert(0, [new Y.XmlText(word)]);
+        fragment.insert(fragment.length, [paragraph]);
+      }
+      const update = Y.encodeStateAsUpdate(seed);
+      seed.destroy();
+      return update;
+    }
+
+    it("proves every cut its receipt contains, whatever later words the seed holds", () => {
+      const { archive, afterBoth } = acknowledgedCuts();
+      const seed = seedHolding(["tk1", "tk2", "other window"]);
+      expect(proveAcknowledgedArchive("spec", archive, seed, undefined)).toBe(
+        null,
+      );
+      const proof = proveAcknowledgedArchive("spec", archive, seed, afterBoth);
+      expect(proof?.complete).toBe(true);
+      expect(Object.fromEntries(proof?.cuts ?? [])).toEqual({
+        "cut-a": true,
+        "cut-b": true,
+      });
+    });
+
+    it("proves only the cuts its receipt contains, and says the rest are unproved", () => {
+      const { archive, afterFirst } = acknowledgedCuts();
+      const proof = proveAcknowledgedArchive(
+        "spec",
+        archive,
+        seedHolding(["tk1", "other window"]),
+        afterFirst,
+      );
+      expect(proof?.complete).toBe(false);
+      expect(Object.fromEntries(proof?.cuts ?? [])).toEqual({
+        "cut-a": true,
+        "cut-b": false,
+      });
+    });
+
+    it("proves nothing from a receipt for another document", () => {
+      const { archive, afterBoth } = acknowledgedCuts();
+      expect(
+        proveAcknowledgedArchive(
+          "spec",
+          archive,
+          seedHolding(["tk1", "tk2", "other window"]),
+          { ...afterBoth, docGuid: "other-guid" },
+        ),
+      ).toBe(null);
+    });
+
+    it("keeps the structural answer and adds what the receipt proves", () => {
+      const { archive, afterFirst } = acknowledgedCuts();
+      // The seed is cut-a's local body exactly, so the structure places cut-b
+      // on it; the receipt agrees cut-a is held and adds nothing more.
+      const proof = proveAcknowledgedArchive(
+        "spec",
+        archive,
+        seedHolding(["tk1"]),
+        afterFirst,
+      );
+      expect(proof?.complete).toBe(true);
+      expect(Object.fromEntries(proof?.cuts ?? [])).toEqual({
+        "cut-a": true,
+        "cut-b": false,
+      });
+    });
   });
 });

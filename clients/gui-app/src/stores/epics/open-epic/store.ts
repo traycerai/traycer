@@ -2828,7 +2828,12 @@ export function createOpenEpicStore(
       return target;
     }
 
-    function readAcknowledgedSources() {
+    interface AcknowledgedSource {
+      readonly origin: OpenEpicStoreHandle;
+      readonly archive: readonly AcknowledgedBodyCarry[];
+    }
+
+    function readAcknowledgedSources(): AcknowledgedSource[] {
       return heldContext.readCarrySources().flatMap((origin) => {
         const archive = origin.readAcknowledgedBodyCarry?.(artifactId) ?? [];
         return archive.length === 0 ? [] : [{ origin, archive }];
@@ -2894,16 +2899,34 @@ export function createOpenEpicStore(
         if (!seedCoversOutgoingBody(requirement, seed.receipt, seed.update))
           return { kind: "wait", for: "proof" };
       }
+      if (!proveArchivedSources(archived, seed, held !== null, archives))
+        return { kind: "wait", for: "proof" };
+      return { kind: "ready", seed, archives, isFresh };
+    }
+
+    /**
+     * Proves each acknowledged archive against the seed into `archives`. A
+     * held body places what nothing proved, as before; anything else waits
+     * until every cut is proved (false when it must wait).
+     */
+    function proveArchivedSources(
+      archived: readonly AcknowledgedSource[],
+      seed: ArtifactBodyTakeoverSeed,
+      heldBody: boolean,
+      archives: Map<object, AcknowledgedArchiveProof>,
+    ): boolean {
       for (const { origin, archive } of archived) {
         const proof = proveAcknowledgedArchive(
           artifactId,
           archive,
           seed.update,
+          seed.receipt,
         );
-        if (proof !== null) archives.set(origin, proof);
-        else if (held === null) return { kind: "wait", for: "proof" };
+        if (proof !== null && (proof.complete || heldBody))
+          archives.set(origin, proof);
+        else if (!heldBody) return false;
       }
-      return { kind: "ready", seed, archives, isFresh };
+      return true;
     }
     return createBodyProgressDestination({
       readBinding: () =>

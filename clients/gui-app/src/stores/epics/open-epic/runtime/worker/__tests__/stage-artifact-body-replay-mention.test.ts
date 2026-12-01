@@ -183,6 +183,7 @@ describe("replay reads a body holding a host reference", () => {
         ARTIFACT_ID,
         archive,
         Y.encodeStateAsUpdate(seedBefore),
+        undefined,
       )?.cuts.get("cut-a"),
     ).toBe(false);
     expect(
@@ -190,6 +191,7 @@ describe("replay reads a body holding a host reference", () => {
         ARTIFACT_ID,
         archive,
         Y.encodeStateAsUpdate(seedAfter),
+        undefined,
       )?.cuts.get("cut-a"),
     ).toBe(true);
   });
@@ -348,6 +350,7 @@ describe("replay reads a wireframe block as the host does", () => {
         ARTIFACT_ID,
         archive,
         Y.encodeStateAsUpdate(seed),
+        undefined,
       )?.cuts.get("cut-a"),
     ).toBe(true);
   });

@@ -99,6 +99,40 @@ export interface AcknowledgedArchiveProof {
   readonly seedSnapshot: Uint8Array;
   /** Each captured archive cut is identified; true means the seed covers it. */
   readonly cuts: ReadonlyMap<string, boolean>;
+  /**
+   * False when only the seed's receipt proved some cuts covered and nothing
+   * proved where the rest would be placed: a held body places the rest as it
+   * places an unproved archive, and anything else waits for a proof.
+   */
+  readonly complete: boolean;
+}
+
+/**
+ * The cuts a seed's receipt proves it holds: the receipt names the cut's own
+ * document, and that document's state up to the receipt contains the cut. The
+ * seed's base holds that state, so the cut is in the seed whatever later
+ * words the seed holds besides, which a structural comparison cannot see past.
+ */
+function receiptCoveredCuts(
+  artifactId: string,
+  archive: readonly AcknowledgedBodyCarry[],
+  receipt: ArtifactSeedCoverage | undefined,
+): ReadonlySet<string> {
+  const covered = new Set<string>();
+  if (
+    receipt === undefined ||
+    !artifactSeedCoverageSchema.safeParse(receipt).success
+  )
+    return covered;
+  const offered = decodeReceiptSnapshot(receipt.snapshotBase64);
+  if (offered === null) return covered;
+  for (const { cutId, source } of archive) {
+    if (source.sourceDocGuid !== receipt.docGuid) continue;
+    const local = decodeArchiveAuthority(artifactId, source.localUpdate);
+    if (local !== null && snapshotContainsSnapshot(offered, local.snapshot))
+      covered.add(cutId);
+  }
+  return covered;
 }
 
 function sameArchiveContent(
@@ -132,10 +166,41 @@ export function proveAcknowledgedArchive(
   artifactId: string,
   archive: readonly AcknowledgedBodyCarry[],
   seed: Uint8Array,
+  receipt: ArtifactSeedCoverage | undefined,
 ): AcknowledgedArchiveProof | null {
   const destination = decodeArchiveAuthority(artifactId, seed);
   const first = archive.at(0);
   if (destination === null || first === undefined) return null;
+  const receipted = receiptCoveredCuts(artifactId, archive, receipt);
+  const structural = proveArchiveStructure(artifactId, archive, destination);
+  const seedSnapshot = Y.encodeSnapshot(destination.snapshot);
+  if (structural !== null) {
+    const cuts = new Map(
+      [...structural].map(([cutId, inSeed]) => [
+        cutId,
+        inSeed || receipted.has(cutId),
+      ]),
+    );
+    return { seedSnapshot, cuts, complete: true };
+  }
+  if (receipted.size === 0) return null;
+  const cuts = new Map(
+    archive.map(({ cutId }) => [cutId, receipted.has(cutId)]),
+  );
+  return {
+    seedSnapshot,
+    cuts,
+    complete: archive.every(({ cutId }) => receipted.has(cutId)),
+  };
+}
+
+function proveArchiveStructure(
+  artifactId: string,
+  archive: readonly AcknowledgedBodyCarry[],
+  destination: ArtifactBodyReplayProof,
+): ReadonlyMap<string, boolean> | null {
+  const first = archive.at(0);
+  if (first === undefined) return null;
 
   const independent = new Map<string, boolean>();
   let allMatchIndependently = true;
@@ -160,14 +225,12 @@ export function proveAcknowledgedArchive(
     if (matchesLocal) coveredThrough = index + 1;
     previous = { proof: local, sequence: source.includedLocalSequence };
   }
-  const seedSnapshot = Y.encodeSnapshot(destination.snapshot);
   if (matchesChain && coveredThrough >= latestRequiredBoundary) {
-    const cuts = new Map(
+    return new Map(
       archive.map(({ cutId }, index) => [cutId, index < coveredThrough]),
     );
-    return { seedSnapshot, cuts };
   }
-  return allMatchIndependently ? { seedSnapshot, cuts: independent } : null;
+  return allMatchIndependently ? independent : null;
 }
 
 function extendSnapshotClocks(

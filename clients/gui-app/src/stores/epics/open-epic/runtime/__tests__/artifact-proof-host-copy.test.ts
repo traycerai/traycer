@@ -94,6 +94,7 @@ describe("the proofs against the host's copy after a stop", () => {
           ARTIFACT_ID,
           archive,
           hostCopy(shape, 831 + shape.index),
+          undefined,
         )?.cuts.get("cut-a"),
       ).toBe(true);
     },
@@ -165,6 +166,7 @@ describe("the proofs against the host's copy after a stop", () => {
         ARTIFACT_ID,
         archive,
         hostCopy(OLDER_COPY, 864),
+        undefined,
       )?.cuts.get("cut-a"),
     ).toBe(false);
   });
