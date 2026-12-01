@@ -56,6 +56,11 @@ describe("installed Electron dialog listener shape", () => {
       ),
       ELECTRON_CHANGED,
     ).toBeGreaterThanOrEqual(0);
+    // The relay converts a passed-through dialog by aborting Electron's box: the aborted box's answer must be dropped.
+    expect(
+      binary.indexOf("if(a.signal.aborted||this.isDestroyed())return;"),
+      ELECTRON_CHANGED,
+    ).toBeGreaterThanOrEqual(0);
     // The relay dismisses dialogs that would hold a navigation's commit.
     expect(
       binary.indexOf("-ready-to-commit-navigation"),

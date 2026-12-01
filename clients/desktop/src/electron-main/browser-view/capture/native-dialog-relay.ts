@@ -30,6 +30,9 @@ const RENDERER_GONE_EVENT = "render-process-gone";
 /** Electron's own is `async`, so what it returns may reject. */
 type RunDialogListener = (...args: unknown[]) => unknown;
 
+/** Listeners the relay adds to its source, by event. */
+type ListenerTable = ReadonlyArray<readonly [string, RunDialogListener]>;
+
 /** Gives the page its dialog's answer. */
 type DialogAnswerer = (accepted: boolean, userInput: string) => void;
 
@@ -38,7 +41,7 @@ export interface DialogEventSource {
   listeners(event: string): RunDialogListener[];
   on(event: string, listener: RunDialogListener): unknown;
   removeListener(event: string, listener: RunDialogListener): unknown;
-  emit(event: string): boolean;
+  emit(event: string, ...args: unknown[]): boolean;
   isDestroyed(): boolean;
 }
 
@@ -126,13 +129,6 @@ interface HeldDialog {
   readonly info: unknown;
   readonly answer: DialogAnswerer;
   stage: DialogStage;
-  /**
-   * Electron's own box shows it. A remote answer still wins; the box is then
-   * closed through Electron's own `-cancel-dialogs` path.
-   */
-  electronPresented: boolean;
-  /** The host of the current engagement was told of it. */
-  announced: boolean;
   /** Failed presentations so far, which paces the next retry. */
   failures: number;
   /** The verdict timeout while awaiting an owner, else a pending retry. */
@@ -140,21 +136,45 @@ interface HeldDialog {
   presentation: AbortController | null;
 }
 
+/** An alert or confirm Electron's own box shows, the relay holding no id for it. */
+interface PassedThroughDialog {
+  readonly type: Exclude<RelayedDialogType, "prompt">;
+  readonly info: unknown;
+  readonly answer: DialogAnswerer;
+  /**
+   * Electron's listener settles once its box is gone, so the relay can tell
+   * that a box it closed answered nothing and hold the dialog in its place.
+   */
+  endObserved: boolean;
+}
+
+/** A box Electron's own listener shows for the guest, from its start until it is gone. */
+interface ElectronBox {
+  /** The held dialog it presents as the desktop's fallback; null when passed through. */
+  readonly held: HeldDialog | null;
+  /** `-cancel-dialogs` aborted it: it is closing, and Electron drops its answer. */
+  aborted: boolean;
+}
+
 /**
  * One guest's JS dialogs, in place of Electron's own `-run-dialog` listener.
  *
- * Engaged, while a remote device may own their answer, a dialog is reported
- * to the host and held undrawn until the host names its owner. A remote owner
- * answers through the host; the desktop owner (by verdict, by timeout, or when
- * the remote owner goes) gets the desktop's own presentation, which is closed
- * when a remote answer lands first. Nothing is ever auto-dismissed: when the
- * desktop cannot show an alert or confirm, Electron's own listener presents it
- * instead, and a remote answer closes that box too. Disengaged, an open dialog
- * moves to the desktop presentation, and a later alert or confirm goes
- * straight to Electron's listener, counted until its box ends, so a capture
- * that starts meanwhile can tell the page waits on a box it was not shown.
- * While an open dialog's fallback holds Electron's box, a later one is held
- * and presented on the desktop instead.
+ * A page's dialog goes to whoever controls the tab. Engaged, while a remote
+ * device may own their answer, a dialog is reported to the host and held
+ * undrawn until the host names its owner. A remote owner answers through the
+ * host; the desktop owner (by verdict, by timeout, or when the remote owner
+ * goes) gets the desktop's own presentation, which is closed when a remote
+ * answer lands first or a remote device takes control. Nothing is ever
+ * auto-dismissed: when the desktop cannot show an alert or confirm,
+ * Electron's own listener presents it instead, and a remote answer or owner
+ * closes that box too. Disengaged, an open dialog moves to the desktop
+ * presentation, and a later alert or confirm goes straight to Electron's
+ * listener. A capture that starts reports every open dialog again: a held one
+ * under its own id, and one Electron's box shows once the relay has closed
+ * that box and holds it instead. Until then the page waits on a box the host
+ * was not told of. Electron shows one box per guest at a time, from its start
+ * until it is gone: while one shows or closes, a later dialog is held and
+ * presented on the desktop instead.
  *
  * Electron's listener refuses every `prompt`, so a prompt is always presented
  * here, engaged or not, and one that cannot be shown yet is tried again.
@@ -178,10 +198,17 @@ export class NativeDialogRelay {
   private engaged = false;
   private readonly held = new Map<string, HeldDialog>();
   /**
-   * Alerts and confirms handed to Electron's own listener while disengaged,
-   * each by the answer that reaches its page; one answers at most once.
+   * The alert or confirm handed to Electron's own listener while disengaged;
+   * there is one at most, since it takes Electron's box slot.
    */
-  private readonly passedThrough = new Set<DialogAnswerer>();
+  private passedThrough: PassedThroughDialog | null = null;
+  /**
+   * Disposed with a passed-through dialog still open: the listeners that
+   * end it when the old page's dialogs are gone, until its box ends.
+   */
+  private abandonFence: ListenerTable = [];
+  /** The guest's one Electron box slot (see `presentWithElectron`). */
+  private electronBox: ElectronBox | null = null;
   private remoteHeld = false;
   /** This relay is closing Electron's box itself, not the page cancelling. */
   private closingElectronBox = false;
@@ -196,9 +223,10 @@ export class NativeDialogRelay {
     this.handleRunDialog(args);
   };
   private readonly onCancelDialogs = (): void => {
+    if (this.electronBox !== null) this.electronBox.aborted = true;
     if (this.closingElectronBox) return;
     // Electron's boxes close unanswered too: the page waits for none of them.
-    this.passedThrough.clear();
+    this.passedThrough = null;
     this.cancelAll();
   };
   private readonly onNavigationStarted = (...args: unknown[]): void => {
@@ -217,9 +245,7 @@ export class NativeDialogRelay {
     if (isMainFrame === true) this.commitWaiting = false;
   };
   /** Every listener the relay adds besides its `-run-dialog` one. */
-  private readonly pageListeners: ReadonlyArray<
-    readonly [string, RunDialogListener]
-  > = [
+  private readonly pageListeners: ListenerTable = [
     [CANCEL_DIALOGS_EVENT, this.onCancelDialogs],
     [NAVIGATION_STARTED_EVENT, this.onNavigationStarted],
     [READY_TO_COMMIT_EVENT, this.onReadyToCommit],
@@ -244,16 +270,12 @@ export class NativeDialogRelay {
   }
 
   /**
-   * False while the page waits on a dialog the host was never told of: a box
-   * Electron shows for it, or an alert or confirm held from before the relay
-   * engaged.
+   * Engaged, false while the page waits on a dialog the host was never told
+   * of: one Electron's own box shows, until the relay has closed that box and
+   * holds the dialog. Every held dialog is reported while engaged.
    */
   get ownsOpenDialogs(): boolean {
-    if (this.passedThrough.size > 0) return false;
-    for (const held of this.held.values()) {
-      if (!held.announced) return false;
-    }
-    return true;
+    return this.passedThrough === null;
   }
 
   /** Answers whether the relay stands in for Electron's listener. */
@@ -271,26 +293,28 @@ export class NativeDialogRelay {
     this.builtin = builtin;
     this.source.removeListener(RUN_DIALOG_EVENT, builtin);
     this.source.on(RUN_DIALOG_EVENT, this.onRunDialog);
-    for (const [event, listener] of this.pageListeners) {
-      this.source.on(event, listener);
-    }
+    this.listen(this.pageListeners);
     relayedSources.add(this.source);
     return true;
   }
 
   /**
-   * Answers whether the host now names the owner of this guest's dialogs. A
-   * prompt already open on the desktop is reported too, so that it can move
-   * to a remote device that takes control.
+   * Answers whether the host now names the owner of this guest's dialogs.
+   * Every dialog already open is reported too, so that it can move to a
+   * remote device that controls the tab: a held one under its own id, and
+   * one Electron's box shows once that box is closed (`passedThroughEnded`).
+   * A box whose end Electron would not report stays up and unreported. A
+   * guest's box is parented, so Electron can close it; one that stayed up
+   * anyway would drop the person's answer, and the relay would ask again.
    */
   engage(): boolean {
     if (this.engaged) return true;
     this.engaged = this.install();
     if (!this.engaged) return false;
     for (const held of Array.from(this.held.values())) {
-      held.announced = held.dialog.type === "prompt";
-      if (held.announced) this.port.opened(held.dialog);
+      this.port.opened(held.dialog);
     }
+    if (this.passedThrough?.endObserved === true) this.closeElectronBoxes();
     return true;
   }
 
@@ -310,18 +334,14 @@ export class NativeDialogRelay {
       this.presentOnDesktop(held);
       return;
     }
-    // A system box already on screen stays: taking a shown dialog away from
-    // the person in front of it is not the host's call. A prompt's card is
-    // the app's own and goes to whoever controls the tab.
     // With no capture left, no remote device can be shown it.
     if (!this.engaged || held.stage === "remote") return;
-    if (held.stage !== "awaiting-owner" && held.dialog.type !== "prompt")
-      return;
     this.clearTimer(held);
     held.presentation?.abort();
     held.presentation = null;
     held.stage = "remote";
     this.syncRemoteHeld();
+    if (this.showsElectronBox(held)) this.closeElectronBoxes();
   }
 
   /** The remote owner's answer; false when that dialog is no longer open. */
@@ -332,7 +352,7 @@ export class NativeDialogRelay {
   ): boolean {
     const held = this.held.get(dialogId);
     if (held === undefined) return false;
-    const electronBox = held.electronPresented;
+    const electronBox = this.showsElectronBox(held);
     this.settle(held, accept, promptText ?? "", "host");
     if (electronBox) this.closeElectronBoxes();
     return true;
@@ -351,10 +371,49 @@ export class NativeDialogRelay {
     this.builtin = null;
     if (this.source.isDestroyed()) return;
     this.source.removeListener(RUN_DIALOG_EVENT, this.onRunDialog);
-    for (const [event, listener] of this.pageListeners) {
+    this.unlisten(this.pageListeners);
+    this.source.on(RUN_DIALOG_EVENT, builtin);
+    const { passedThrough } = this;
+    // Only a box whose end Electron reports can show it again.
+    if (passedThrough === null || !passedThrough.endObserved) return;
+    // Chromium cancelled the dialog itself: nobody answers it, and a box
+    // that ends unanswered shows it nowhere again.
+    const abandon = (): void => {
+      this.passedThrough = null;
+      this.liftAbandonFence();
+    };
+    this.abandonFence = [[CANCEL_DIALOGS_EVENT, abandon]];
+    // The old page is leaving, and its commit waits on the dialog. A box
+    // still up answers it; one the relay already closed never will, so the
+    // page has it dismissed, as a live relay's navigation does. A navigation
+    // that has only started may never commit, and leaves the dialog alone.
+    if (this.electronBox?.aborted === true) {
+      const onReadyToCommit = (...args: unknown[]): void => {
+        if (leavesPage(args))
+          this.answerPassedThrough(passedThrough, false, "");
+      };
+      this.abandonFence = [
+        ...this.abandonFence,
+        [READY_TO_COMMIT_EVENT, onReadyToCommit],
+      ];
+    }
+    this.listen(this.abandonFence);
+  }
+
+  private liftAbandonFence(): void {
+    const fence = this.abandonFence;
+    this.abandonFence = [];
+    if (!this.source.isDestroyed()) this.unlisten(fence);
+  }
+
+  private listen(listeners: ListenerTable): void {
+    for (const [event, listener] of listeners) this.source.on(event, listener);
+  }
+
+  private unlisten(listeners: ListenerTable): void {
+    for (const [event, listener] of listeners) {
       this.source.removeListener(event, listener);
     }
-    this.source.on(RUN_DIALOG_EVENT, builtin);
   }
 
   private handleRunDialog(args: readonly unknown[]): void {
@@ -368,10 +427,24 @@ export class NativeDialogRelay {
       answer(false, "");
       return;
     }
-    if (!this.engaged && type !== "prompt" && !this.electronBoxHeld()) {
-      this.passToElectron(info, answer);
+    if (!this.engaged && type !== "prompt" && this.electronBox === null) {
+      this.passToElectron({
+        type,
+        info,
+        answer,
+        endObserved: false,
+      });
       return;
     }
+    this.hold(type, info, answer);
+  }
+
+  /** The relay keeps the dialog: reported while engaged, else on the desktop. */
+  private hold(
+    type: RelayedDialogType,
+    info: unknown,
+    answer: DialogAnswerer,
+  ): void {
     const dialog: RelayedDialog = {
       dialogId: randomUUID(),
       type,
@@ -385,8 +458,6 @@ export class NativeDialogRelay {
       info,
       answer,
       stage: "awaiting-owner",
-      electronPresented: false,
-      announced: this.engaged,
       failures: 0,
       timer: null,
       presentation: null,
@@ -409,42 +480,114 @@ export class NativeDialogRelay {
    * first; a navigation then closes the box, and the box's late answer goes
    * nowhere. A box Electron fails to show dismisses its dialog.
    */
-  private passToElectron(info: unknown, answer: DialogAnswerer): void {
+  private passToElectron(passedThrough: PassedThroughDialog): void {
     const { builtin } = this;
     if (builtin === null) return;
-    const answerOnce: DialogAnswerer = (accepted, userInput) => {
-      if (!this.passedThrough.delete(answerOnce)) return;
-      if (!this.source.isDestroyed()) answer(accepted, userInput);
-      // Electron's box is gone: a dialog waiting for it may show now.
-      this.presentWaiting();
-    };
-    this.passedThrough.add(answerOnce);
-    const shown = builtin(info, (accepted: unknown, userInput: unknown) => {
-      answerOnce(
-        accepted === true,
-        typeof userInput === "string" ? userInput : "",
-      );
-    });
-    if (!isPromiseLike(shown)) return;
-    // No box will answer it and nothing retries it: the page would wait forever.
-    shown.then(undefined, (error: unknown) => {
-      if (!this.passedThrough.has(answerOnce)) return;
-      log.warn("[native-capture] dialog presentation by Electron failed", {
-        error: error instanceof Error ? error.name : "unknown",
-      });
-      answerOnce(false, "");
-    });
+    this.passedThrough = passedThrough;
+    const { shown } = this.showElectronBox(
+      builtin,
+      passedThrough.info,
+      null,
+      (accepted, userInput) => {
+        this.answerPassedThrough(passedThrough, accepted, userInput);
+      },
+    );
+    if (shown === null) return;
+    passedThrough.endObserved = true;
+    shown.then(
+      () => {
+        this.passedThroughEnded(passedThrough);
+      },
+      (error: unknown) => {
+        if (this.passedThrough !== passedThrough) return;
+        // No box will answer it and nothing retries it: the page would wait
+        // forever.
+        log.warn("[native-capture] dialog presentation by Electron failed", {
+          error: error instanceof Error ? error.name : "unknown",
+        });
+        this.answerPassedThrough(passedThrough, false, "");
+      },
+    );
+  }
+
+  /** The box's answer, or a dismissal, reaches the page at most once. */
+  private answerPassedThrough(
+    passedThrough: PassedThroughDialog,
+    accepted: boolean,
+    userInput: string,
+  ): void {
+    if (this.passedThrough !== passedThrough) return;
+    this.passedThrough = null;
+    this.liftAbandonFence();
+    if (!this.source.isDestroyed()) passedThrough.answer(accepted, userInput);
   }
 
   /**
-   * A held dialog's fallback has Electron's box: a second box beside it would
-   * close with it, so a dialog opening now is held rather than passed through.
+   * Electron's box ended. One that answered nothing was closed by the relay
+   * (a page's cancel forgets its dialogs first): the page still waits, so
+   * the relay holds the dialog in the box's place - or, once the relay is
+   * gone, whatever listens for the guest's dialogs now shows it again,
+   * unless the old page's dialogs were cancelled or it began leaving meanwhile.
    */
-  private electronBoxHeld(): boolean {
-    for (const held of this.held.values()) {
-      if (held.electronPresented) return true;
+  private passedThroughEnded(passedThrough: PassedThroughDialog): void {
+    if (this.passedThrough !== passedThrough) return;
+    this.passedThrough = null;
+    this.liftAbandonFence();
+    if (this.source.isDestroyed()) return;
+    if (this.builtin === null) {
+      const shown = this.source.emit(
+        RUN_DIALOG_EVENT,
+        passedThrough.info,
+        fromElectron(passedThrough.answer),
+      );
+      // Nothing listens to show it: the page must not wait forever.
+      if (!shown) passedThrough.answer(false, "");
+      return;
     }
-    return false;
+    this.hold(passedThrough.type, passedThrough.info, passedThrough.answer);
+  }
+
+  /**
+   * Electron's own listener shows `info` in the guest's one box slot, taken
+   * until the box answers or the listener settles. `shown` is null when the
+   * listener does not tell when its box ends.
+   */
+  private showElectronBox(
+    builtin: RunDialogListener,
+    info: unknown,
+    held: HeldDialog | null,
+    answered: DialogAnswerer,
+  ): {
+    readonly box: ElectronBox;
+    readonly shown: PromiseLike<unknown> | null;
+  } {
+    const box: ElectronBox = { held, aborted: false };
+    this.electronBox = box;
+    const shown = builtin(
+      info,
+      fromElectron((accepted, userInput) => {
+        this.releaseElectronBox(box);
+        answered(accepted, userInput);
+      }),
+    );
+    if (!isPromiseLike(shown)) return { box, shown: null };
+    const release = (): void => {
+      this.releaseElectronBox(box);
+    };
+    shown.then(release, release);
+    return { box, shown };
+  }
+
+  private showsElectronBox(held: HeldDialog): boolean {
+    const box = this.electronBox;
+    return box !== null && box.held === held && !box.aborted;
+  }
+
+  /** The box is gone: the slot is free, and a dialog waiting for it may show now. */
+  private releaseElectronBox(box: ElectronBox): void {
+    if (this.electronBox !== box) return;
+    this.electronBox = null;
+    if (!this.dismissingAll) this.presentWaiting();
   }
 
   private presentOnDesktop(held: HeldDialog): void {
@@ -477,9 +620,11 @@ export class NativeDialogRelay {
    *
    * One at a time per guest: a remote answer closes Electron's box with
    * `-cancel-dialogs`, which aborts every box Electron shows for the guest,
-   * so a second would be closed unanswered. A dialog that cannot be shown -
-   * the slot is taken, there is no listener, or Electron's box fails too -
-   * stays open and `unpresented`: answering for the person would be worse
+   * so a second would be closed unanswered. The slot is held from the box's
+   * start until it answers or Electron's listener settles, an aborted box
+   * still closing included, for a passed-through dialog and a fallback alike.
+   * A dialog that cannot be shown - the slot is taken, there is no listener,
+   * or Electron's box fails too - stays open and `unpresented`: answering for the person would be worse
    * than a page that waits. The next desktop verdict, the end of the
    * capture, or the slot coming free presents it again, and a remote answer
    * still settles it.
@@ -501,31 +646,31 @@ export class NativeDialogRelay {
       return;
     }
     // Waits for the slot without a timer: the slot coming free presents it.
-    if (this.passedThrough.size > 0 || this.electronBoxHeld()) return;
+    if (this.electronBox !== null) return;
     held.stage = "desktop";
-    held.electronPresented = true;
-    const shown = builtin(
+    const { box, shown } = this.showElectronBox(
+      builtin,
       held.info,
-      (accepted: unknown, userInput: unknown) => {
-        this.settle(
-          held,
-          accepted === true,
-          typeof userInput === "string" ? userInput : "",
-          "desktop",
-        );
+      held,
+      (accepted, userInput) => {
+        this.settle(held, accepted, userInput, "desktop");
       },
     );
-    if (!isPromiseLike(shown)) return;
-    shown.then(undefined, (error: unknown) => {
-      if (this.held.get(held.dialog.dialogId) !== held) return;
-      log.warn("[native-capture] dialog fallback presentation failed", {
-        error: error instanceof Error ? error.name : "unknown",
-      });
-      held.electronPresented = false;
-      held.stage = "unpresented";
-      this.retryLater(held);
-      this.presentWaiting();
-    });
+    if (shown === null) return;
+    shown.then(
+      () => undefined,
+      (error: unknown) => {
+        // A box the relay closed belongs to a dialog answered or moved since.
+        if (box.aborted || this.held.get(held.dialog.dialogId) !== held) {
+          return;
+        }
+        log.warn("[native-capture] dialog fallback presentation failed", {
+          error: error instanceof Error ? error.name : "unknown",
+        });
+        held.stage = "unpresented";
+        this.retryLater(held);
+      },
+    );
   }
 
   /** Neither box could be shown: try again after a pause that grows. */
@@ -577,8 +722,10 @@ export class NativeDialogRelay {
   }
 
   /**
-   * Aborts the box Electron's own listener shows; there is at most one (see
-   * `presentWithElectron`), and the page has its answer already.
+   * Aborts every box Electron's own listener shows for the guest. Each is the
+   * fallback of one held dialog (see `presentWithElectron`) or a passed-through
+   * one, never both; its page has its answer already, or the relay holds the
+   * dialog in its place (`setOwner`, `passedThroughEnded`).
    */
   private closeElectronBoxes(): void {
     if (this.source.isDestroyed()) return;
@@ -593,14 +740,14 @@ export class NativeDialogRelay {
   /** The page is leaving: its dialogs are answered as dismissed. */
   private dismissForNavigation(): void {
     const open = Array.from(this.held.values());
-    const passedThrough = Array.from(this.passedThrough);
-    const electronBox =
-      passedThrough.length > 0 || open.some((held) => held.electronPresented);
+    const { passedThrough } = this;
+    const electronBox = this.electronBox?.aborted === false;
     this.dismissingAll = true;
     try {
       for (const held of open) this.settle(held, false, "", "page");
-      // After the held ones: none is left for these answers to wake.
-      for (const answer of passedThrough) answer(false, "");
+      if (passedThrough !== null) {
+        this.answerPassedThrough(passedThrough, false, "");
+      }
     } finally {
       this.dismissingAll = false;
     }
@@ -654,6 +801,15 @@ function readText(info: unknown, field: string): string {
   if (typeof info !== "object" || info === null) return "";
   const text: unknown = Reflect.get(info, field);
   return typeof text === "string" ? text : "";
+}
+
+/** Reads Electron's callback arguments as an answer. */
+function fromElectron(
+  answer: DialogAnswerer,
+): (accepted: unknown, userInput: unknown) => void {
+  return (accepted, userInput) => {
+    answer(accepted === true, typeof userInput === "string" ? userInput : "");
+  };
 }
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
