@@ -1,26 +1,14 @@
-import {
-  useLayoutEffect,
-  useRef,
-  useSyncExternalStore,
-  type KeyboardEvent,
-} from "react";
-import { createPortal } from "react-dom";
+import { useLayoutEffect, useRef, type KeyboardEvent } from "react";
 import type { BrowserViewPagePrompt } from "@traycer-clients/shared/platform/browser-view";
-import {
-  browserGuestOverlay,
-  isBrowserGuestFocused,
-  subscribeBrowserGuestOverlays,
-} from "@/lib/browser-view/guest/persistent-browser-guest-host";
+import { isBrowserGuestFocused } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import {
   answerPagePrompt,
   usePagePrompt,
 } from "@/lib/browser-view/guest/page-prompts";
 import { BrowserDialogOverlay } from "./browser-dialog-overlay";
+import { OverGuestPage } from "./over-guest-page";
 
-/**
- * The card for a local guest whose page waits on `prompt()`, drawn in the
- * guest's own overlay: anywhere in the tile it would be under the page.
- */
+/** The card for a local guest whose page waits on `prompt()`, drawn over the page. */
 export function BrowserPromptCard(props: {
   /** Whether the guest's page is on screen. */
   readonly shown: boolean;
@@ -29,18 +17,16 @@ export function BrowserPromptCard(props: {
   readonly focusPage: () => Promise<void>;
 }) {
   const prompt = usePagePrompt(props.registrationId);
-  const overlay = useSyncExternalStore(subscribeBrowserGuestOverlays, () =>
-    browserGuestOverlay(props.registrationId),
-  );
-  if (!props.shown || prompt === null || overlay === null) return null;
-  return createPortal(
-    <PromptCard
-      key={prompt.promptId}
-      prompt={prompt}
-      registrationId={props.registrationId}
-      focusPage={props.focusPage}
-    />,
-    overlay,
+  if (!props.shown || prompt === null) return null;
+  return (
+    <OverGuestPage registrationId={props.registrationId}>
+      <PromptCard
+        key={prompt.promptId}
+        prompt={prompt}
+        registrationId={props.registrationId}
+        focusPage={props.focusPage}
+      />
+    </OverGuestPage>
   );
 }
 
