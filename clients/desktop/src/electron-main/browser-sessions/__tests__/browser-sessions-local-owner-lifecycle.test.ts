@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { BrowserSessionsServerFrame } from "@traycer/protocol/host/browser/contracts";
 import type { BearerSourceProvider } from "@traycer-clients/shared/auth/bearer-source";
@@ -119,7 +120,7 @@ function createLocalOwnerHarness(): LocalOwnerHarness {
     localHost: () => ({
       hostId: LOCAL_HOST_ID,
       websocketUrl: "ws://127.0.0.1:4455/ws",
-      version: "1.5.0",
+      version: MINIMUM_HOST_VERSION,
     }),
     bearerToken: () => "bearer-token",
     listRegisteredHosts,

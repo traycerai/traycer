@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { BearerSourceProvider } from "@traycer-clients/shared/auth/bearer-source";
 import {
@@ -113,7 +114,7 @@ function remoteEntry(
       viewerReachability: "ok",
       clientCloud: "ok",
       updateState: "current",
-      appVersion: "1.5.0",
+      appVersion: MINIMUM_HOST_VERSION,
       lastSeenAt: null,
     },
     ...(kind === "sandbox"

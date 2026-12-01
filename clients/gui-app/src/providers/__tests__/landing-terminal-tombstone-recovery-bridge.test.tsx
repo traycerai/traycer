@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -183,7 +184,7 @@ const offlineHost: HostDirectoryEntry = {
   label: "Host B",
   kind: "remote",
   websocketUrl: null,
-  version: "1.0.0",
+  version: MINIMUM_HOST_VERSION,
   transportDialability: "not-dialable",
 };
 
@@ -197,7 +198,7 @@ const localHost: HostDirectoryEntry = {
   label: "This Mac",
   kind: "local",
   websocketUrl: null,
-  version: "1.0.0",
+  version: MINIMUM_HOST_VERSION,
   transportDialability: "dialable",
 };
 
@@ -1160,7 +1161,7 @@ describe("<LandingTerminalTombstoneRecoveryBridge />", () => {
         viewerReachability: "unknown",
         clientCloud: "ok",
         updateState: "current",
-        appVersion: "1.0.0",
+        appVersion: MINIMUM_HOST_VERSION,
         lastSeenAt,
       },
     });
@@ -1239,7 +1240,7 @@ describe("<LandingTerminalTombstoneRecoveryBridge />", () => {
           viewerReachability: "unknown",
           clientCloud: "ok",
           updateState: "current",
-          appVersion: "1.0.0",
+          appVersion: MINIMUM_HOST_VERSION,
           lastSeenAt,
         },
       });

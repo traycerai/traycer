@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
@@ -41,7 +42,7 @@ function remoteResponse(hostId: string): HostListFetchResult {
             viewerReachability: "ok",
             clientCloud: "ok",
             updateState: "current",
-            appVersion: "1.2.3",
+            appVersion: MINIMUM_HOST_VERSION,
             lastSeenAt: null,
           },
         },
@@ -66,7 +67,11 @@ describe("main resolves the browser.sessions host itself", () => {
     const directory = createBrowserSessionsHostDirectory({
       authnBaseUrl: () => "https://authn.test",
       relayBaseUrl: "wss://relay.test/attach",
-      localHost: () => ({ hostId: "host-1", websocketUrl, version: "1.0.0" }),
+      localHost: () => ({
+        hostId: "host-1",
+        websocketUrl,
+        version: MINIMUM_HOST_VERSION,
+      }),
       bearerToken: () => "bearer",
       listRegisteredHosts,
       now: () => now,
@@ -118,7 +123,7 @@ describe("main resolves the browser.sessions host itself", () => {
       localHost: () => ({
         hostId: "host-1",
         websocketUrl: "ws://127.0.0.1:1111",
-        version: "1.0.0",
+        version: MINIMUM_HOST_VERSION,
       }),
       bearerToken: () => "bearer",
       listRegisteredHosts,
@@ -164,7 +169,7 @@ describe("main resolves the browser.sessions host itself", () => {
       localHost: () => ({
         hostId: "host-1",
         websocketUrl: "ws://127.0.0.1:1111",
-        version: "1.0.0",
+        version: MINIMUM_HOST_VERSION,
       }),
       bearerToken: () => null,
       listRegisteredHosts,
@@ -189,7 +194,7 @@ describe("main resolves the browser.sessions host itself", () => {
       localHost: () => ({
         hostId: "host-1",
         websocketUrl: "ws://127.0.0.1:1111",
-        version: "1.0.0",
+        version: MINIMUM_HOST_VERSION,
       }),
       bearerToken: () => "bearer",
       listRegisteredHosts: () => Promise.resolve(remoteResponse(registryId)),

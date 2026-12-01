@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
@@ -25,7 +26,7 @@ const SIGN_IN_TOKEN = "main-sign-in-token";
 const SIGN_IN_B = "main-sign-in-token-b";
 const HOST_TOKEN = "main-host-token";
 const HOST_TOKEN_B = "main-host-token-b";
-const RELEASED_HOST = { ...mockLocalHostEntry, version: "1.5.4" };
+const RELEASED_HOST = { ...mockLocalHostEntry, version: MINIMUM_HOST_VERSION };
 const CURRENT_HOST_FOR_USER_SWITCH = "current-host-user-switch";
 const CURRENT_HOST_WHILE_AUTHN_OFFLINE = "current-host-authn-offline";
 const CURRENT_HOST_FOR_INITIAL_INVITE = "current-host-initial-invite";
