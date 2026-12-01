@@ -896,6 +896,40 @@ describe("bot post --wait", () => {
     expect(client.closeReasons).toEqual(["bot-wait-settled"]);
   });
 
+  it("retains the known reply id when the reply thread closes fatally", async () => {
+    const { run, client, session } = await startWaitingPost("30s");
+
+    session.pushFrame(resolvedSnapshot(REPLY_MESSAGE_ID, []));
+    const threadSession = await threadSessionOf(client);
+    threadSession.pushStatus(
+      "closed",
+      fatalClose({
+        code: "INTERNAL",
+        reason: "thread connection lost",
+        incompatibleMethod: null,
+      }),
+    );
+
+    const error = await rejection(run);
+
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+    expect(error.message).toContain("thread connection lost");
+    expect(error.message).not.toContain("request stays open");
+    expect(error.details).toMatchObject({
+      botId: BOT_ID_A,
+      conversationId: CONVERSATION_ID,
+      messageId: "msg-sent",
+      requestId: REQUEST_ID,
+      threadId: THREAD_ID,
+      delivery: "written",
+      outcome: {
+        kind: "replied",
+        replyMessageId: REPLY_MESSAGE_ID,
+        text: null,
+      },
+    });
+  });
+
   it("prints the host-update line when chat.subscribe closes as incompatible during the wait", async () => {
     const { run, client, session } = await startWaitingPost("30s");
 

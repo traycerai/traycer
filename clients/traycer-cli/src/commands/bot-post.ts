@@ -553,19 +553,33 @@ class ReplyFollower {
           "unsupported" ||
         isIncompatibleCloseForMethod(reason, "chat.subscribe")
       ) {
-        this.finish(() => this.reject(botHostUpdateError()));
+        this.fail(botHostUpdateError());
         return;
       }
-      this.finish(() =>
-        this.reject(
-          cliError({
-            code: CLI_ERROR_CODES.HOST_UNREACHABLE,
-            message: `traycer: stopped waiting for the answer - ${reason.details.reason}. The message was sent; the request stays open.`,
-            details: null,
-            exitCode: 1,
-          }),
-        ),
+      const requestStatus =
+        this.readReplyId === null &&
+        (this.request.kind === "open" || this.request.kind === "unseen")
+          ? " The message was sent; the request stays open."
+          : "";
+      this.fail(
+        cliError({
+          code: CLI_ERROR_CODES.HOST_UNREACHABLE,
+          message: `traycer: stopped waiting for the answer - ${reason.details.reason}.${requestStatus}`,
+          details: null,
+          exitCode: 1,
+        }),
       );
+    });
+  }
+
+  private fail(error: CliError): void {
+    const replyMessageId = this.readReplyId;
+    this.finish(() => {
+      if (replyMessageId === null) {
+        this.reject(error);
+      } else {
+        this.resolve({ kind: "refused", refusal: error, replyMessageId });
+      }
     });
   }
 
@@ -584,7 +598,7 @@ class ReplyFollower {
       // Only the frames that carry the index or rows matter here; any other
       // frame this CLI cannot read is not one it is waiting for.
       if (ROW_BEARING_FRAME_KINDS.has(envelope.kind)) {
-        this.finish(() => this.reject(unreadableStreamError()));
+        this.fail(unreadableStreamError());
       }
       return;
     }

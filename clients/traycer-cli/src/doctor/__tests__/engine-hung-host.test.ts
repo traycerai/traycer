@@ -380,119 +380,136 @@ describe("runDoctor when the host answers not yet", () => {
 });
 
 describe("runDoctor refusal precedence", () => {
-  it("reports the first credential refusal when the real messenger resend times out", async () => {
-    const refusalMessage = "The stored host credential was rejected.";
-    const timeoutMessage = "The refreshed bearer request timed out after open.";
-    let requestAttempts = 0;
-    stageWedgedHost(
-      `ws://127.0.0.1:${port}/rpc`,
-      async () => {
-        const [hostMessenger, authAware, retrying, bearer] = await Promise.all([
-          import("../../../../shared/host-transport/host-messenger"),
-          import("../../../../shared/host-transport/auth-aware-messenger"),
-          import("../../../../shared/host-transport/retrying-messenger"),
-          import("@traycer-clients/shared/auth/bearer-source"),
-        ]);
-        const lease = new bearer.MutableBearerLease("stale", "user-1");
-        const authority: HostRequestAuthority = {
-          endpoint: {
-            hostId: "host-1",
-            websocketUrl: `ws://127.0.0.1:${port}/rpc`,
-          },
-          bearer: lease,
-          abortSignal: new AbortController().signal,
-        };
-        const options: HostRequestOptions = {
-          replayMustBeKeyed: false,
-          requiredHostMethodVersion: null,
-          idempotencyKey: null,
-          authority,
-        };
-        const refusal = new hostMessenger.HostRpcError({
-          code: "UNAUTHORIZED",
-          message: refusalMessage,
-          requestId: "status-refusal",
-          method: "host.status",
-          fatalDetails: {
-            code: "UNAUTHORIZED",
-            reason: refusalMessage,
-            incompatibleMethods: null,
-            upgradeGuidance: null,
-          },
-        });
-        const timeout = new hostMessenger.HostTransportFailureError({
-          code: "RPC_ERROR",
-          message: timeoutMessage,
-          requestId: "status-timeout",
-          method: "host.status",
-          fatalDetails: null,
-        });
-        const retryable = new hostMessenger.RetryableTransportError({
-          code: "RPC_ERROR",
-          message: "transient recovery transport failure",
-          requestId: "status-recovery-retryable",
-          method: "host.status",
-          fatalDetails: null,
-          replaySafetyFromKey: true,
-        });
-        const request = vi
-          .fn()
-          .mockImplementationOnce(() => {
-            requestAttempts += 1;
-            return Promise.reject(refusal);
-          })
-          .mockImplementationOnce(() => {
-            requestAttempts += 1;
-            return Promise.reject(retryable);
-          })
-          .mockImplementationOnce(() => {
-            requestAttempts += 1;
-            return Promise.reject(timeout);
-          });
-        const inner: IHostMessenger<HostRpcRegistry> = {
-          request,
-          requestWithResponseTimeout: () => Promise.reject(timeout),
-        };
-        const messenger = retrying.createRetryingMessenger(
-          authAware.createAuthAwareMessenger(
-            inner,
-            {
-              revalidateExpectedBearer: () => {
-                lease.rotate("fresh");
-                return Promise.resolve("rotated");
-              },
+  it.each([
+    {
+      host: "current",
+      version: "1.2.0",
+      timeoutCode: "RPC_REQUEST_TIMEOUT",
+    },
+    {
+      host: "legacy",
+      version: "1.1.9",
+      timeoutCode: "UNAUTHORIZED",
+    },
+  ] as const)(
+    "reports the first credential refusal after a $host post-open timeout and outer retry",
+    async ({ version, timeoutCode }) => {
+      const refusalMessage = "The stored host credential was rejected.";
+      const timeoutMessage =
+        "Timed out waiting for 'request' frame after openAck (30000ms)";
+      let requestAttempts = 0;
+      stageWedgedHost(
+        `ws://127.0.0.1:${port}/rpc`,
+        async () => {
+          const [hostMessenger, authAware, retrying, bearer, wsRpc] =
+            await Promise.all([
+              import("../../../../shared/host-transport/host-messenger"),
+              import("../../../../shared/host-transport/auth-aware-messenger"),
+              import("../../../../shared/host-transport/retrying-messenger"),
+              import("@traycer-clients/shared/auth/bearer-source"),
+              import("../../../../shared/host-transport/ws-rpc-client"),
+            ]);
+          const lease = new bearer.MutableBearerLease("stale", "user-1");
+          const authority: HostRequestAuthority = {
+            endpoint: {
+              hostId: "host-1",
+              websocketUrl: `ws://127.0.0.1:${port}/rpc`,
             },
-            "always",
-          ),
-          {
-            maxRetries: 1,
-            initialDelayMs: 0,
-            maxDelayMs: 0,
-            sleep: () => Promise.resolve(),
-            random: () => 0,
-          },
-        );
-        return messenger.request("host.status", {}, options);
-      },
-      "1.0.0",
-    );
+            bearer: lease,
+            abortSignal: new AbortController().signal,
+          };
+          const options: HostRequestOptions = {
+            replayMustBeKeyed: false,
+            requiredHostMethodVersion: null,
+            idempotencyKey: null,
+            authority,
+          };
+          const refusal = new hostMessenger.HostRpcError({
+            code: "UNAUTHORIZED",
+            message: refusalMessage,
+            requestId: "status-refusal",
+            method: "host.status",
+            fatalDetails: {
+              code: "UNAUTHORIZED",
+              reason: refusalMessage,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          });
+          const timeout = () =>
+            wsRpc.hostFatalError(
+              {
+                kind: "fatalError",
+                details: {
+                  code: timeoutCode,
+                  reason: timeoutMessage,
+                  incompatibleMethods: null,
+                  upgradeGuidance: null,
+                },
+              },
+              `status-timeout-${String(requestAttempts)}`,
+              "host.status",
+              "afterRequest",
+            );
+          const request = vi
+            .fn()
+            .mockImplementationOnce(() => {
+              requestAttempts += 1;
+              return Promise.reject(refusal);
+            })
+            .mockImplementationOnce(() => {
+              requestAttempts += 1;
+              return Promise.reject(timeout());
+            })
+            .mockImplementationOnce(() => {
+              requestAttempts += 1;
+              return Promise.reject(timeout());
+            });
+          const inner: IHostMessenger<HostRpcRegistry> = {
+            request,
+            requestWithResponseTimeout: () => Promise.reject(timeout()),
+          };
+          const messenger = retrying.createRetryingMessenger(
+            authAware.createAuthAwareMessenger(
+              inner,
+              {
+                revalidateExpectedBearer: () => {
+                  lease.rotate("fresh");
+                  return Promise.resolve("rotated");
+                },
+              },
+              "always",
+            ),
+            {
+              maxRetries: 1,
+              initialDelayMs: 0,
+              maxDelayMs: 0,
+              sleep: () => Promise.resolve(),
+              random: () => 0,
+            },
+          );
+          return messenger.request("host.status", {}, options);
+        },
+        version,
+      );
 
-    const { runDoctor } = await import("../engine");
-    const result = await runDoctor({
-      environment: "production",
-      portConflictDeps: {
-        platform: "darwin",
-        runCommand: async () => null,
-      },
-    });
-    const issue = result.issues.find(
-      (candidate) => candidate.title === "Host rejected the stored credentials",
-    );
+      const { runDoctor } = await import("../engine");
+      const result = await runDoctor({
+        environment: "production",
+        portConflictDeps: {
+          platform: "darwin",
+          runCommand: async () => null,
+        },
+      });
+      const issue = result.issues.find(
+        (candidate) =>
+          candidate.title === "Host rejected the stored credentials",
+      );
 
-    expect(issue?.code).toBe("HOST_RPC_UNAUTHORIZED");
-    expect(issue?.message).toContain(refusalMessage);
-    expect(issue?.message).not.toContain(timeoutMessage);
-    expect(issue?.message).not.toContain("even after a bearer refresh");
-    expect(requestAttempts).toBe(3);
-  });
+      expect(issue?.code).toBe("HOST_RPC_UNAUTHORIZED");
+      expect(issue?.message).toBe(refusalMessage);
+      expect(issue?.message).not.toContain(timeoutMessage);
+      expect(requestAttempts).toBe(3);
+    },
+  );
 });

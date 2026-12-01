@@ -1,4 +1,4 @@
-import { RPC_REQUEST_TIMEOUT_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
+import { isRpcRequestTimeout } from "../../../shared/host-transport/rpc-request-timeout";
 import { HostRpcError } from "../../../shared/host-transport/host-messenger";
 import { hostRefusalOf } from "../../../shared/host-transport/host-door-state";
 
@@ -8,10 +8,7 @@ const HOST_NOT_YET_RETRY_WAIT_MS = 500;
 export function isHostNotYet(error: unknown): boolean {
   if (!(error instanceof HostRpcError)) return false;
   const refusal = hostRefusalOf(error);
-  return (
-    refusal?.retryable === true &&
-    refusal.code !== RPC_REQUEST_TIMEOUT_FATAL_CODE
-  );
+  return refusal?.retryable === true && !isRpcRequestTimeout(refusal);
 }
 
 /** Schedule another probe only while the host answers that it is not ready. */

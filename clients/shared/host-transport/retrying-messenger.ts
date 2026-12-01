@@ -11,6 +11,7 @@ import {
   type RequestOfMethod,
   type ResponseOfMethod,
 } from "./host-messenger";
+import { isRpcRequestTimeout } from "./rpc-request-timeout";
 import { jitteredBackoffFor } from "./backoff";
 
 /**
@@ -245,7 +246,8 @@ export function withEarlierRefusal(
     failure instanceof HostTransportFailureError &&
     !(failure instanceof HostRequestAbortedError) &&
     !(failure instanceof RetryEpisodeOutcomeUnknownError) &&
-    failure.fatalDetails === null &&
+    (failure.fatalDetails === null ||
+      isRpcRequestTimeout(failure.fatalDetails)) &&
     failure.doorRefusal === null
   ) {
     earlierRefusals.set(failure, refusal);
