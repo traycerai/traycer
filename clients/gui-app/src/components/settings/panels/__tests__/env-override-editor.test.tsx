@@ -673,3 +673,63 @@ describe("EnvOverrideEditor saved values that look like a key", () => {
     expect(screen.getAllByTestId("env-masked-row")).toHaveLength(1);
   });
 });
+
+describe("EnvOverrideEditor add row Enter", () => {
+  function openAddRow(input: EditorInput): void {
+    renderEditor(input);
+    fireEvent.click(screen.getByRole("button", { name: "Add a variable" }));
+    fireEvent.change(screen.getByLabelText("New variable name"), {
+      target: { value: "NODE_ENV" },
+    });
+    fireEvent.change(screen.getByLabelText("New variable value"), {
+      target: { value: "production" },
+    });
+  }
+
+  it.each([
+    ["an IME composition", { isComposing: true }],
+    ["Safari's IME confirmation", { keyCode: 229 }],
+  ])("does not add on an Enter that confirms %s", (_name, init) => {
+    const onCommit = vi.fn<EnvCommit>();
+    openAddRow({ overrides: [], onCommit, onDelete: vi.fn<EnvDelete>() });
+
+    fireEvent.keyDown(screen.getByLabelText("New variable value"), {
+      key: "Enter",
+      ...init,
+    });
+
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("New variable value")).toBeTruthy();
+  });
+
+  it("spends an adding Enter so an enclosing form or key handler does not also act", () => {
+    const onCommit = vi.fn<EnvCommit>();
+    const onSubmit = vi.fn();
+    const onAncestorKeyDown = vi.fn();
+    render(
+      <form onSubmit={onSubmit}>
+        <div role="toolbar" tabIndex={-1} onKeyDown={onAncestorKeyDown}>
+          {editorElement({
+            overrides: [],
+            onCommit,
+            onDelete: vi.fn<EnvDelete>(),
+          })}
+        </div>
+      </form>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Add a variable" }));
+    fireEvent.change(screen.getByLabelText("New variable name"), {
+      target: { value: "NODE_ENV" },
+    });
+
+    const delivered = fireEvent.keyDown(
+      screen.getByLabelText("New variable name"),
+      { key: "Enter" },
+    );
+
+    expect(onCommit).toHaveBeenCalledWith("", "NODE_ENV", "");
+    expect(delivered).toBe(false);
+    expect(onAncestorKeyDown).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+});
