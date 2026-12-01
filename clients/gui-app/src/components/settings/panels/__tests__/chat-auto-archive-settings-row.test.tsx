@@ -446,20 +446,10 @@ describe("<ChatAutoArchiveSettingsRow />", () => {
       expect(archiveAfterSelect().textContent).toBe("1 hour");
       expect(includeSwitch().getAttribute("aria-checked")).toBe("false");
       expect(screen.getByText(CHAT_AUTO_ARCHIVE_ON_FOOTNOTE)).toBeTruthy();
-      expect(
-        screen.getByText("Terminal agent chats count as yours"),
-      ).toBeTruthy();
       // A named preset needs no custom field.
       expect(
         screen.queryByRole("textbox", { name: "Custom idle time" }),
       ).toBeNull();
-    });
-
-    it("describes the include switch with its hint", () => {
-      harness.query.data = SAVED_ENABLED_PRESET;
-      renderRow();
-      const hint = screen.getByText("Terminal agent chats count as yours");
-      expect(includeSwitch().getAttribute("aria-describedby")).toBe(hint.id);
     });
 
     it("offers the six presets by name, then Custom", () => {

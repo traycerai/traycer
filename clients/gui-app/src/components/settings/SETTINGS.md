@@ -1780,7 +1780,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       either portalled list is not leaving. A value outside `bounds` shows an
       inline error and writes nothing, and a commit that matches the shown
       threshold sends nothing. "Include chats I started" (`includeUserCreated`, off by
-      default; terminal agent chats count as the user's) is the second line.
+      default) is the second line.
       Under the group, a footnote: "Archived when a host next opens the task.
       A new message brings a chat back." A never-saved account shows 3600
       clamped into `bounds`, which is also what the switches write. Every
@@ -6011,8 +6011,8 @@ wrap`). Each row names the account its first usable match runs on, the
         `setTeamChatAutoArchive` and `hooks/chat-auto-archive/
 use-team-chat-auto-archive.ts`). The same controls as the account
         row under General ▸ Agents (`ChatAutoArchiveRowView`), with the
-        include line reading "Include chats members started" / "Terminal
-        agent chats count as started by a member", and the threshold bounded
+        include line reading "Include chats members started", and the
+        threshold bounded
         to 1 second to 365 days, so no value outside the route is sent. A
         team that never saved one shows it off. Anyone the configuration
         gate does not let change it (`mayChangeConfiguration`) sees the value
