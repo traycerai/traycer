@@ -491,7 +491,7 @@ describe("a guest whose input is held", () => {
     ]);
   });
 
-  it("tells main while focus is in what the app draws over its page", () => {
+  it("tells main while focus is in what the app draws over its page", async () => {
     const { bridge } = mountedGuest();
     hold(bridge, true);
     const overlay = browserGuestOverlay(REGISTRATION_A);
@@ -523,10 +523,13 @@ describe("a guest whose input is held", () => {
       "blurred",
     ]);
 
-    // A card that goes with the focus in it tells no one; the next focus does.
+    // A card that goes with the focus in it raises no focus event, and the
+    // page it hands focus back to may raise none either.
     field.focus();
     field.remove();
-    focusNotesField().remove();
+    await vi.waitFor(() => {
+      expect(focusReports()).toHaveLength(6);
+    });
     expect(focusReports()).toEqual([
       "focused",
       "blurred",

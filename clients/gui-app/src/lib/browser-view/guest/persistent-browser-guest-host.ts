@@ -212,6 +212,11 @@ interface GuestRecord {
   keyCatcher: HTMLElement | null;
   /** The catcher's focus as main last heard it. */
   catcherFocused: boolean;
+  /**
+   * What the app draws over the page can go with the focus in it, which
+   * raises no focus event; the page it hands focus back to may raise none.
+   */
+  readonly overlayObserver: MutationObserver;
   readonly sizeObserver: ResizeObserver;
   readonly detachPressRelay: () => void;
 }
@@ -349,7 +354,7 @@ export function startPersistentBrowserGuestHost(
   window.addEventListener("auxclick", claimHeldPageClick, true);
   window.addEventListener("contextmenu", claimHeldPageClick, true);
   window.addEventListener("focus", reportCatchersFocus);
-  // Focus can leave a card that goes with it without any event there.
+  // Focus moving into, or from, what the app draws over a page.
   document.addEventListener("focusin", reportCatchersFocus, true);
   const host: RunningHost = { hostElement, bridge };
   running = host;
@@ -447,6 +452,9 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     inputHeld: false,
     keyCatcher: null,
     catcherFocused: false,
+    overlayObserver: new MutationObserver(() => {
+      reportCatcherFocus(guest);
+    }),
     // The size a hidden guest keeps is read while it is laid out in its tile.
     // By the time a hide reaches this host the tile has already left layout,
     // so a read then finds no anchor and measures the bare 300x150 webview.
@@ -463,6 +471,7 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     // open over a browser tile until the next click elsewhere.
     detachPressRelay: attachGuestFramePressRelay(() => webview),
   };
+  guest.overlayObserver.observe(overlay, { childList: true, subtree: true });
   guest.sizeObserver.observe(webview);
   guests.set(request.registrationId, guest);
   wrapper.addEventListener(
@@ -772,6 +781,7 @@ function removeGuest(registrationId: string): void {
   const guest = guests.get(registrationId);
   if (guest === undefined) return;
   guests.delete(registrationId);
+  guest.overlayObserver.disconnect();
   guest.sizeObserver.disconnect();
   guest.detachPressRelay();
   finishViewportLayout(guest, false);
