@@ -1395,6 +1395,26 @@ describe("BrowserPeekTile video plane", () => {
     clickTile(button);
     expect(pointerFrames()).toEqual([]);
 
+    // A complete but broken image, or an element still showing the previous
+    // source, cannot supply the new frame's coordinates.
+    for (const [currentSrc, naturalWidth] of [
+      [image.src, 0],
+      ["blob:previous", 800],
+    ] as const) {
+      Object.defineProperties(image, {
+        currentSrc: { configurable: true, value: currentSrc },
+        naturalWidth: { configurable: true, value: naturalWidth },
+      });
+      setVisibility("visible");
+      clickTile(button);
+      expect(pointerFrames()).toEqual([]);
+      setVisibility("hidden");
+    }
+
+    Object.defineProperties(image, {
+      currentSrc: { configurable: true, value: image.src },
+      naturalWidth: { configurable: true, value: 800 },
+    });
     // Coming back reads the sequence off the element that already decoded,
     // rather than waiting on a load event that has been and gone.
     setVisibility("visible");

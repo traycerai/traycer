@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
 import {
   FRAME_SIZE,
+  armViaGesture,
   firePointerPress,
   mountController,
   presentedAt,
@@ -22,8 +23,175 @@ function tapUnarmed(overlay: HTMLElement): void {
 }
 
 describe("screencast input correlation", () => {
+  it.each(["mouse", "touch"])(
+    "discards a composition after a lost %s press and a new target",
+    (pointerType) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent } = mounted;
+      armViaGesture(mounted, 1);
+      const press = pointerType === "touch" ? tapUnarmed : clickUnarmed;
+
+      fireEvent.compositionStart(imeInput);
+      press(overlay);
+      controller.notePresentedFrame(presentedAt(7));
+      press(overlay);
+      fireEvent.compositionEnd(imeInput, { data: "old field" });
+
+      fireEvent.compositionStart(imeInput);
+      fireEvent.compositionEnd(imeInput, { data: "new field" });
+
+      expect(pointerFrames(sent).map(({ type }) => type)).toEqual([
+        "down",
+        "up",
+      ]);
+      expect(sent.filter((frame) => frame.kind === "insertText")).toMatchObject(
+        [{ text: "new field" }],
+      );
+    },
+  );
+
+  it("starts a new mouse click count after an unmapped down", () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    try {
+      const mounted = mountController(undefined);
+      const { controller, overlay, sent } = mounted;
+      armViaGesture(mounted, 1);
+      controller.notePresentedFrame(presentedAt(7));
+
+      clickUnarmed(overlay);
+      controller.setFrameSize(null);
+      clickUnarmed(overlay);
+      controller.setFrameSize(FRAME_SIZE);
+      clickUnarmed(overlay);
+      clickUnarmed(overlay);
+
+      expect(pointerFrames(sent).map(({ clickCount }) => clickCount)).toEqual([
+        1, 1, 1, 1, 2, 2,
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("keeps the completed arming click after a second mouse press is discarded", () => {
+    const { controller, overlay, sent } = mountController(undefined);
+    controller.notePresentedFrame(presentedAt(7));
+
+    clickUnarmed(overlay);
+    firePointerPress(overlay, { clientX: 400, clientY: 300 });
+    controller.noteArmed(1);
+
+    expect(pointerFrames(sent)).toMatchObject([
+      { type: "down", normalizedX: 0.25, clickCount: 1 },
+      { type: "up", normalizedX: 0.25, clickCount: 1 },
+    ]);
+  });
+
+  it.each(["cancel", "up"] as const)(
+    "keeps an accepted pointer down across a rejected pointer's %s",
+    (release) => {
+      const { controller, overlay, sent } = mountController(undefined);
+      controller.notePresentedFrame(presentedAt(7));
+      const rejected = { pointerId: 2, pointerType: "pen", ...CLICK_POINT };
+      const accepted = { pointerId: 1, pointerType: "mouse", ...CLICK_POINT };
+
+      if (release === "cancel") {
+        clickUnarmed(overlay);
+        fireEvent.pointerDown(overlay, { ...rejected, button: 0, buttons: 1 });
+        controller.noteArmed(1);
+      } else {
+        controller.startArmEpoch();
+        controller.noteArmed(1);
+      }
+      fireEvent.pointerDown(overlay, { ...accepted, button: 0, buttons: 1 });
+
+      if (release === "cancel") {
+        fireEvent.pointerCancel(overlay, rejected);
+      } else {
+        controller.setFrameSize(null);
+        fireEvent.pointerDown(overlay, { ...rejected, button: 0, buttons: 1 });
+        controller.setFrameSize(FRAME_SIZE);
+        fireEvent.pointerUp(overlay, { ...rejected, button: 0, buttons: 0 });
+      }
+      expect(pointerFrames(sent).at(-1)?.type).toBe("down");
+
+      fireEvent.pointerUp(overlay, {
+        ...accepted,
+        button: 0,
+        buttons: 0,
+        clientX: 400,
+      });
+      expect(pointerFrames(sent).at(-1)).toMatchObject({
+        type: "up",
+        normalizedX: 0.5,
+      });
+    },
+  );
+
+  it.each(["pen", "touch"] as const)(
+    "keeps a held mouse button owned by the mouse when a %s press maps",
+    (pointerType) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, sent } = mounted;
+      armViaGesture(mounted, 1);
+      controller.notePresentedFrame(presentedAt(7));
+      const competing = { pointerId: 2, pointerType, ...CLICK_POINT };
+
+      fireEvent.pointerDown(overlay, {
+        pointerId: 1,
+        pointerType: "mouse",
+        ...CLICK_POINT,
+        button: 0,
+        buttons: 1,
+      });
+      fireEvent.pointerDown(overlay, { ...competing, button: 0, buttons: 1 });
+      if (pointerType === "touch") {
+        fireEvent.pointerUp(overlay, { ...competing, button: 0, buttons: 0 });
+      }
+      expect(pointerFrames(sent).map(({ type }) => type)).toEqual(["down"]);
+
+      fireEvent.pointerUp(overlay, {
+        pointerId: 1,
+        pointerType: "mouse",
+        clientX: 400,
+        clientY: 300,
+        button: 0,
+        buttons: 0,
+      });
+      if (pointerType === "pen") {
+        fireEvent.pointerUp(overlay, { ...competing, button: 0, buttons: 0 });
+      }
+      expect(pointerFrames(sent)).toMatchObject([
+        { type: "down", normalizedX: 0.25 },
+        { type: "up", normalizedX: 0.5 },
+      ]);
+    },
+  );
+
+  it("restarts the queued click count after the mouse buffer expires", () => {
+    vi.useFakeTimers();
+    try {
+      const { controller, overlay, sent } = mountController(undefined);
+      controller.notePresentedFrame(presentedAt(7));
+
+      clickUnarmed(overlay);
+      tapUnarmed(overlay);
+      tapUnarmed(overlay);
+      vi.runOnlyPendingTimers();
+      controller.noteArmed(1);
+
+      expect(pointerFrames(sent).map(({ clickCount }) => clickCount)).toEqual([
+        1, 1, 2, 2,
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("replays the arming click against the viewport epoch in video mode", () => {
-    const { controller, sent, overlay } = mountController(undefined);
+    const { controller, sent, overlay, setVideoPainting } =
+      mountController(undefined);
+    setVideoPainting(true);
     controller.setCaptureMode("video");
     controller.noteViewportEpoch(4);
 
