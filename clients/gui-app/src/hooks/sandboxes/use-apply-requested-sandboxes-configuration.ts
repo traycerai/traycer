@@ -38,13 +38,15 @@ export function useApplyRequestedSandboxesConfiguration(): void {
   const { configurations, complete } = useSandboxConfigurations();
   const requested = useSandboxesPageStore((s) => s.requestedConfiguration);
   useEffect(() => {
-    if (requested === null) return;
+    // The request and its act from one snapshot: a later opening published
+    // since this render is the next effect's.
+    const { requestedConfiguration, requestedAct } =
+      useSandboxesPageStore.getState();
+    if (requested === null || requestedConfiguration !== requested) return;
     const pick = environmentPickFor(requested, configurations);
     if (pick === null && !complete) return;
     if (pick !== null) {
-      useSettingsEnvironmentPickStore
-        .getState()
-        .followPick(useSandboxesPageStore.getState().requestedAct, pick);
+      useSettingsEnvironmentPickStore.getState().followPick(requestedAct, pick);
     }
     clearRequestedSandboxesConfiguration();
   }, [complete, configurations, requested]);

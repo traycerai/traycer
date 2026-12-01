@@ -181,7 +181,7 @@ describe("TeamRows", () => {
     expect(row.textContent).toContain("Read-only settings");
   });
 
-  it("removes You edit from cached team rows after the environment list fails", async () => {
+  it("claims neither You edit nor Read-only for a writer's cached row after the environment list fails, and keeps a viewer's", async () => {
     const failed = { current: false };
     const { Wrapper, queryClient } = mountClient(() =>
       failed.current
@@ -191,6 +191,7 @@ describe("TeamRows", () => {
               personal,
               team("admin", "Acme", "admin"),
               team("editor", "Globex", "editor"),
+              team("viewer", "Initech", "viewer"),
             ],
           }),
     );
@@ -198,6 +199,7 @@ describe("TeamRows", () => {
 
     const adminRow = await screen.findByTestId("environment-team-env-admin");
     const editorRow = screen.getByTestId("environment-team-env-editor");
+    const viewerRow = screen.getByTestId("environment-team-env-viewer");
     expect(adminRow.textContent).toContain("You edit");
     expect(editorRow.textContent).toContain("You edit");
     const listQuery = queryClient
@@ -213,10 +215,11 @@ describe("TeamRows", () => {
     });
 
     await waitFor(() => expect(listQuery.state.status).toBe("error"));
-    expect(adminRow.textContent).toContain("Read-only settings");
-    expect(editorRow.textContent).toContain("Read-only settings");
-    expect(adminRow.textContent).not.toContain("You edit");
-    expect(editorRow.textContent).not.toContain("You edit");
+    for (const writerRow of [adminRow, editorRow]) {
+      expect(writerRow.textContent).not.toContain("You edit");
+      expect(writerRow.textContent).not.toContain("Read-only settings");
+    }
+    expect(viewerRow.textContent).toContain("Read-only settings");
   });
 
   it("renders no team rows when the user is in no team", async () => {

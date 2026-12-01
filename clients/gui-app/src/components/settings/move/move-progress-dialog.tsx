@@ -7,6 +7,7 @@ import {
 } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import { UpdateProgressBar } from "@/components/host/update-progress-bar";
 import { OverviewCardDetailsLine } from "@/components/settings/details/overview-card-details-line";
 import type { OverviewCardLineProps } from "@/components/settings/environment/overview-card-line-props";
@@ -32,7 +33,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  HostReadFailure,
   HostScopeGate,
   UnreachableNotice,
 } from "@/components/settings/host-scope/host-scope-gate";
@@ -110,7 +110,7 @@ function MoveProgressDialogBody(props: {
   // finish, a stop or a count is read only from an answer since.
   const data = useAnsweredSinceMount(queryClient, statusHash, status.data);
   const state = data === null ? null : hostSettingsCardState(data);
-  const moved = state?.kind === "moved";
+  const moved = useFinishSeen(state?.kind === "moved");
   const finishedAt = useRef<number | null>(null);
   // Opened only after the accept, on a computer that had not moved: `moved`
   // turning true is this move finishing. A close before the timer fires
@@ -123,11 +123,8 @@ function MoveProgressDialogBody(props: {
       clearTimeout(timer);
     };
   }, [moved, onClose]);
-  const counts = moved && data !== null ? moveItemCounts(data) : null;
   const allApplied =
-    counts !== null && counts.applied === counts.total && counts.total > 0
-      ? counts.total
-      : null;
+    state?.kind === "moved" && data !== null ? allItemsApplied(data) : null;
   const awaitingCount = moved && allApplied === null;
   // While the finished view waits on its count, this host's status is asked
   // again, until MOVE_DONE_LAST_REREAD_MS after the finish, and never over a
@@ -187,6 +184,7 @@ function MoveProgressDialogBody(props: {
   const view = moveDialogView({
     target,
     state,
+    finished: moved,
     allApplied,
     away: moveAway({ scope, readError, refusal }),
     client,
@@ -206,15 +204,15 @@ function MoveProgressDialogBody(props: {
 
 interface MoveAway {
   readonly scope: HostScope;
-  readonly error: HostRpcError | null;
-  /** Reads the computer again; set while it refuses this app, as a signed-out computer does. */
-  readonly retry: (() => void) | null;
+  /** Reads the computer again. */
+  readonly retry: () => void;
 }
 
 /** The finished move, then the away notice, the stopped move and, failing all three, the moving view. */
 function moveDialogView(input: {
   readonly target: MoveSheetTarget;
   readonly state: HostSettingsCardState | null;
+  readonly finished: boolean;
   readonly allApplied: number | null;
   readonly away: MoveAway | null;
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -222,7 +220,7 @@ function moveDialogView(input: {
   readonly onClose: () => void;
 }): ReactNode {
   const { target, state, away } = input;
-  if (state?.kind === "moved") {
+  if (input.finished) {
     return (
       <MoveDoneView
         hostName={target.hostName}
@@ -260,14 +258,35 @@ function moveAway(input: {
   readonly refusal: HostReadRefusal;
 }): MoveAway | null {
   const { scope, readError, refusal } = input;
-  if (refusal.refused) {
-    return { scope, error: readError, retry: refusal.retryStatus };
-  }
   const lost = readError !== null && isHostTransportFailure(readError);
-  if (scope.status === "unreachable" || scope.status === "vanished" || lost) {
-    return { scope, error: readError, retry: null };
+  if (
+    refusal.refused ||
+    lost ||
+    scope.status === "unreachable" ||
+    scope.status === "vanished"
+  ) {
+    return { scope, retry: refusal.retryStatus };
   }
   return null;
+}
+
+/** Every item applied, once all are; `null` before. */
+function allItemsApplied(status: EnvironmentStatusResponseV11): number | null {
+  const counts = moveItemCounts(status);
+  return counts.applied === counts.total && counts.total > 0
+    ? counts.total
+    : null;
+}
+
+/**
+ * Whether this dialog has seen the move finish, kept for its lifetime: a
+ * computer that leaves the account after it, or stops answering, takes its
+ * read away, not the finish.
+ */
+function useFinishSeen(finishedNow: boolean): boolean {
+  const [seen, setSeen] = useState(false);
+  if (finishedNow && !seen) setSeen(true);
+  return seen || finishedNow;
 }
 
 /** The status read's failure while it stands, or null. */
@@ -338,13 +357,13 @@ function MoveAwayView(props: {
   readonly hostName: string;
   readonly away: MoveAway;
 }): ReactNode {
-  const { scope, error, retry } = props.away;
+  const { scope, retry } = props.away;
   return (
     <>
       <DialogHeader>
         <DialogTitle>{`Moving ${props.hostName} to Personal`}</DialogTitle>
       </DialogHeader>
-      {retry !== null && scope.host !== null ? (
+      {scope.status !== "vanished" && scope.host !== null ? (
         <UnreachableNotice
           scope={scope}
           host={scope.host}
@@ -355,11 +374,9 @@ function MoveAwayView(props: {
           }
         />
       ) : (
-        <HostReadFailure scope={scope} error={error} form="notice" retry={null}>
-          <HostScopeGate scope={scope} skeleton={null}>
-            {null}
-          </HostScopeGate>
-        </HostReadFailure>
+        <HostScopeGate scope={scope} skeleton={null}>
+          {null}
+        </HostScopeGate>
       )}
       <DialogFooter>
         <MoveProgressDialogClose />

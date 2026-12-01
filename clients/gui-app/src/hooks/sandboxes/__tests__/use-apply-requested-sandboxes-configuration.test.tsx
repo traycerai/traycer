@@ -1,3 +1,4 @@
+import { useLayoutEffect } from "react";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
@@ -29,6 +30,12 @@ const TEAM = {
   teamId: "team-a",
   teamName: "Acme",
   environmentId: "env-a",
+} as const;
+const OTHER_TEAM = {
+  kind: "team",
+  teamId: "team-b",
+  teamName: "Globex",
+  environmentId: "env-b",
 } as const;
 
 afterEach(() => {
@@ -73,6 +80,28 @@ describe("useApplyRequestedSandboxesConfiguration", () => {
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
       PERSONAL_PICK,
     );
+    expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
+  });
+
+  it("applies a request made between its render and its effect, not the one it replaced", () => {
+    reads.configurations = [TEAM, OTHER_TEAM];
+    reads.complete = true;
+    act(() => {
+      requestSandboxesPageConfiguration({ kind: "team", teamId: "team-a" });
+    });
+
+    renderHook(() => {
+      useApplyRequestedSandboxesConfiguration();
+      // A later opening, published in the layout phase of the same commit.
+      useLayoutEffect(() => {
+        requestSandboxesPageConfiguration({ kind: "team", teamId: "team-b" });
+      }, []);
+    });
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: "env-b",
+    });
     expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
   });
 });

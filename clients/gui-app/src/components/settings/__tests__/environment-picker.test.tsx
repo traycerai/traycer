@@ -452,6 +452,37 @@ describe("<EnvironmentPicker />", () => {
     );
   });
 
+  it("keeps the window's own computer as the default while its running move has planes left on it", () => {
+    const macLocal = {
+      kind: "local",
+      hostId: "mac",
+      hostName: "MacBook Pro",
+    } as const;
+    answer(
+      "mac",
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", broker: "local", room: "local" },
+        setup: { stage: "moving_settings", state: "running" },
+      }),
+      V11,
+    );
+    const view = renderPicker("mac");
+    expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual(
+      macLocal,
+    );
+
+    answer("mac", partlyMoved, V11);
+    view.rerender(pickerElement("mac"));
+
+    expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual(
+      macLocal,
+    );
+    expect(
+      screen.getByTestId("environment-picker-trigger").textContent,
+    ).toContain("MacBook Pro");
+  });
+
   it("drops a Local pick only once that host has answered and moved", () => {
     const pick = {
       kind: "local",

@@ -46,6 +46,11 @@ const partlyMoved = environmentStatusFixture({
   // has finished (`traycer-host/.../migration/migrator.ts`, step 5). A
   // fixture that sets it here invites a reader to key on it.
 });
+/** The same planes once the move has stopped: no longer running. */
+const partlyMovedStopped = {
+  ...partlyMoved,
+  setup: { stage: "moving_settings", state: "stalled" },
+} as const;
 const applyingStalled = environmentStatusFixture({
   principal: null,
   planes: { records: "moved", broker: "moved", room: "moved" },
@@ -97,7 +102,7 @@ describe("localPickerRow", () => {
   });
 
   it("gives a host with a plane still local the partly-moved row", () => {
-    const row = localPickerRow(OLD_LAPTOP, partlyMoved, V11);
+    const row = localPickerRow(OLD_LAPTOP, partlyMovedStopped, V11);
     expect(row).toMatchObject({
       subtitle: "partly in Personal",
       verb: "finish_moving",
@@ -297,7 +302,7 @@ describe("environmentPickerModel", () => {
   it("does not default to a partly-moved or greyed window host", () => {
     const partly = environmentPickerModel({
       hosts: [OLD_LAPTOP],
-      statuses: statusMap([["old", partlyMoved]]),
+      statuses: statusMap([["old", partlyMovedStopped]]),
       versions: new Map([["old", V11]]),
       windowHostId: "old",
     });

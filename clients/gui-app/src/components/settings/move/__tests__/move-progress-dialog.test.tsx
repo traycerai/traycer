@@ -102,6 +102,8 @@ const hostsMock = vi.hoisted(() => {
     connectable: true,
     /** The account still lists the computer. */
     listed: true,
+    /** The account's host list shows it offline, while it keeps a route. */
+    listedOffline: false,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => {
@@ -114,6 +116,10 @@ const hostsMock = vi.hoisted(() => {
     },
     setListed: (listed: boolean) => {
       hosts.listed = listed;
+      for (const listener of listeners) listener();
+    },
+    setListedOffline: (listedOffline: boolean) => {
+      hosts.listedOffline = listedOffline;
       for (const listener of listeners) listener();
     },
   };
@@ -133,6 +139,10 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
         hostsMock.subscribe,
         () => hostsMock.listed,
       );
+      const listedOffline = useSyncExternalStore(
+        hostsMock.subscribe,
+        () => hostsMock.listedOffline,
+      );
       return useMemo(
         () =>
           hostOptionsFixture({
@@ -142,12 +152,24 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
                     hostId: HOST_ID,
                     name: "Old laptop",
                     connectable,
+                    isLocalMachine: false,
+                    ...(listedOffline
+                      ? {
+                          health: {
+                            state: "offline",
+                            label: "Offline",
+                            detail: null,
+                            tone: "idle",
+                            live: false,
+                          },
+                        }
+                      : {}),
                   }),
                 ]
               : [],
             activeHostId: HOST_ID,
           }),
-        [connectable, listed],
+        [connectable, listed, listedOffline],
       );
     },
   };
@@ -506,6 +528,7 @@ beforeEach(() => {
   poolMock.readsPool = false;
   hostsMock.connectable = true;
   hostsMock.listed = true;
+  hostsMock.listedOffline = false;
   saveMock.saveBlobToDisk.mockReset();
   saveMock.saveBlobToDisk.mockResolvedValue(null);
 });
@@ -1030,6 +1053,7 @@ describe("<MoveProgressDialog />", () => {
       expect(
         screen.getByTestId("host-scope-unreachable").textContent,
       ).toContain("Can't reach Old laptop from here");
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
       expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
       expect(screen.queryByTestId("update-progress-indeterminate")).toBeNull();
       expect(screen.getByTestId("move-progress-dialog-close")).toBeTruthy();
@@ -1077,6 +1101,22 @@ describe("<MoveProgressDialog />", () => {
     });
   });
 
+  it("says it cannot reach a computer the account lists offline while it keeps a route", async () => {
+    const harness = mount(movingStatus(1, 3));
+    openDialog();
+    await settle();
+
+    harness.feed.hold = new Promise<void>(() => undefined);
+    act(() => {
+      hostsMock.setListedOffline(true);
+    });
+    await deliverNextStatusRead();
+
+    expect(screen.getByTestId("host-scope-unreachable")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
+  });
+
   describe("when the computer leaves the account", () => {
     it("says the computer is no longer registered instead of moving", async () => {
       mount(movingStatus(1, 3));
@@ -1097,7 +1137,10 @@ describe("<MoveProgressDialog />", () => {
       mount(movedStatus());
       openDialog();
       await settle();
+      expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
 
+      // The named client goes with the account's row.
+      fixtureMock.client = null;
       act(() => {
         hostsMock.setListed(false);
       });

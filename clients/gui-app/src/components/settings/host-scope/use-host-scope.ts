@@ -468,14 +468,17 @@ export function usePersonalHostScope(): HostScope {
   return useHostScopeFor(selection);
 }
 
-/** One named computer, for a surface nothing on it can re-point. */
+/**
+ * One named computer, for a surface nothing on it can re-point. A remote
+ * computer the account lists offline reads as away, as a Local pick's does.
+ */
 export function useNamedHostScope(hostId: string): HostScope {
   const selection = useMemo(
     (): HostScopeSelection => ({
       scopedHostId: hostId,
       setScopedHostId: noScopedHostWrite,
       defaultsToFirstHost: false,
-      offlineReadsAway: false,
+      offlineReadsAway: true,
     }),
     [hostId],
   );

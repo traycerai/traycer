@@ -37,6 +37,8 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import type { HostRpcRegistry } from "@/lib/host";
 import { MoveSheet } from "@/components/settings/move-sheet";
 import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { MOVE_DISCLOSURE_VERSION } from "@/components/settings/move-sheet-model";
 import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
@@ -75,12 +77,36 @@ const fixtureMock = vi.hoisted(
     binding: null,
   }),
 );
+// The Move dialog reads the computer through Settings' host model: the account
+// lists it, reachable.
+vi.mock("@/components/settings/host-scope/use-host-options", async () => {
+  const { hostOptionsFixture, hostScopeOptionFixture } =
+    await import("@/components/settings/host-scope/host-scope-fixture");
+  const options = hostOptionsFixture({
+    hosts: [
+      hostScopeOptionFixture({
+        hostId: "8f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a60",
+        name: "Old laptop",
+      }),
+    ],
+    activeHostId: "8f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a60",
+  });
+  return { useHostOptions: () => options };
+});
+vi.mock("@/hooks/host/use-host-client-for", () => ({
+  useHostClientFor: (entry: unknown) =>
+    entry === null ? null : fixtureMock.client,
+}));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => fixtureMock.client,
 }));
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
-  return { ...actual, useHostBinding: () => fixtureMock.binding };
+  return {
+    ...actual,
+    useHostBinding: () => fixtureMock.binding,
+    useHostClient: () => fixtureMock.client,
+  };
 });
 
 // The computers running Personal, as the one hook answers them.
@@ -298,8 +324,10 @@ function mountWithRunning(
         })
       }
     >
-      <MoveSheet />
-      <MoveProgressDialog />
+      <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
+        <MoveSheet />
+        <MoveProgressDialog />
+      </RunnerHostProvider>
     </QueryClientProvider>,
   );
   act(() => {
