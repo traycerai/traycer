@@ -83,15 +83,14 @@ function ProposalTranscriptRow(
   const settings = useSandboxSetupSettings(
     os === null ? null : { environmentId, os },
   );
-  // The card once the account service has said setup is on; nothing before
-  // that or after a later answer of off or no such route. The host writes
-  // this block itself beside the agent's own call, so there is no call row
-  // to fall back to. In a transcript written before it did, the stamp sat on
-  // the agent's own call, which then draws only the card, by decision.
-  // A failed read keeps the last answer.
-  const on =
-    os !== null &&
-    (settings.data === undefined || isSandboxSetupOn(settings.data));
+  // The card once both the version read and the settings read have said
+  // setup is on; nothing while either is still loading, or after a later
+  // answer of off or no such route. The host writes this block itself beside
+  // the agent's own call, so there is no call row to fall back to. In a
+  // transcript written before it did, the stamp sat on the agent's own call,
+  // which then draws only the card, by decision. A failed read keeps the
+  // last answer.
+  const on = os !== null && isSandboxSetupOn(settings.data);
   if (!on) return null;
   // The card paints live setup state rather than the transcript's text, so
   // find indexes none of it (`toolSegmentSearchText`) and skips all of it.

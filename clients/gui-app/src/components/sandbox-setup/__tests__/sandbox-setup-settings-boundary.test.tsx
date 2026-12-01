@@ -100,6 +100,9 @@ const state = vi.hoisted(() => ({
     readonly body: unknown;
     readonly held: boolean;
   }>,
+  heldSettingsResolvers: [] as Array<
+    (reply: { readonly status: number; readonly text: string }) => void
+  >,
   heldActionResolvers: [] as Array<
     (reply: { readonly status: number; readonly text: string }) => void
   >,
@@ -275,7 +278,12 @@ function makeCloud(): EnvironmentCloud {
       notifyCallListeners();
       if (state.offline)
         return Promise.reject(new Error("network disconnected"));
-      if (state.heldOperations.has(operation)) return new Promise(() => {});
+      if (state.heldOperations.has(operation)) {
+        if (operation !== "settings") return new Promise(() => {});
+        return new Promise((resolve) => {
+          state.heldSettingsResolvers.push(resolve);
+        });
+      }
       if (["approve", "send", "discard"].includes(operation)) {
         const actionReply = state.actionReplies.shift();
         if (actionReply !== undefined) {
@@ -741,6 +749,7 @@ beforeEach(() => {
   state.chatSandboxKind = "none";
   state.chatSandboxReads.length = 0;
   state.actionReplies.length = 0;
+  state.heldSettingsResolvers.length = 0;
   state.heldActionResolvers.length = 0;
   state.onFirstActionStarted = null;
   state.unavailableReason = null;
@@ -1341,22 +1350,55 @@ describe("sandbox setup Settings boundary", () => {
       client.clear();
     });
 
-    it("draws the card's head while the settings check has no answer yet", async () => {
+    it("draws nothing until a pending settings check answers that setup is on", async () => {
       state.accountResponses.set("version", {
         status: 200,
         body: approvedVersionRead(),
       });
       state.heldOperations.add("settings");
       const client = queryClient();
-      renderAssistantTool(client, stampedProposeTool);
+      const settingsKey = sandboxSetupQueryKeys.settings(
+        state.auth,
+        "setup-user",
+        {
+          environmentId: sandboxSetupProposalStamp.environmentId,
+          os: "linux",
+        },
+      );
+      const requested = callsReach(() =>
+        state.accountCalls.some((call) => call.operation === "settings"),
+      );
+      const view = renderAssistantTool(client, stampedProposeTool);
+      await act(() => requested);
 
-      expect(await screen.findByText(/^Setup for /)).toBeTruthy();
+      expect(client.getQueryState(settingsKey)?.fetchStatus).toBe("fetching");
+      expect(stampedDrawing()).toBe("neither");
+      state.heldOperations.delete("settings");
+      const resolveSettings = state.heldSettingsResolvers.shift();
+      if (resolveSettings === undefined)
+        throw new Error("The held settings read has no resolver");
+      const answered = cacheReaches(
+        client,
+        () => client.getQueryState(settingsKey)?.status === "success",
+      );
+      await act(async () => {
+        resolveSettings({
+          status: 200,
+          text: JSON.stringify(approvedSettings),
+        });
+        await answered;
+      });
+      view.rerender(assistantToolTree(client, stampedProposeTool));
+
+      expect(client.getQueryData(settingsKey)).toMatchObject({
+        setup: { enabled: true },
+      });
       expect(stampedDrawing()).toBe("card");
       expect(screen.queryByRole("alert")).toBeNull();
       client.clear();
     });
 
-    it("draws the card's head and the error when the settings check fails first", async () => {
+    it("draws nothing after a failed settings check until a later answer says setup is on", async () => {
       state.accountResponses.set("version", {
         status: 200,
         body: approvedVersionRead(),
@@ -1366,9 +1408,31 @@ describe("sandbox setup Settings boundary", () => {
         body: { statusCode: 500 },
       });
       const client = queryClient();
+      const settingsKey = sandboxSetupQueryKeys.settings(
+        state.auth,
+        "setup-user",
+        {
+          environmentId: sandboxSetupProposalStamp.environmentId,
+          os: "linux",
+        },
+      );
+      const failed = cacheReaches(
+        client,
+        () => client.getQueryState(settingsKey)?.status === "error",
+      );
       renderAssistantTool(client, stampedProposeTool);
+      await act(() => failed);
 
-      expect(await screen.findByText("Could not load setup.")).toBeTruthy();
+      expect(stampedDrawing()).toBe("neither");
+      state.accountResponses.set("settings", {
+        status: 200,
+        body: approvedSettings,
+      });
+      await refetchAndRender(client, { queryKey: settingsKey, exact: true });
+
+      expect(client.getQueryData(settingsKey)).toMatchObject({
+        setup: { enabled: true },
+      });
       expect(stampedDrawing()).toBe("card");
       client.clear();
     });
