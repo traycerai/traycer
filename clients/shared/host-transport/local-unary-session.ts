@@ -1139,12 +1139,16 @@ export class LocalUnarySessionDirectory<Registry extends VersionedRpcRegistry> {
     return this.wait(key, existing);
   }
 
-  /** A session to `hostId` for `userId` that is open and published, or `null`. */
-  readySession(
+  /**
+   * Every session to `hostId` for `userId` that is open and published: one per
+   * URL and auth revision the person's calls reached it on.
+   */
+  readySessions(
     hostId: string,
     userId: string,
-  ): LocalUnarySession<Registry> | null {
+  ): Array<LocalUnarySession<Registry>> {
     const prefix = sessionKeyPrefix(hostId, userId);
+    const ready: Array<LocalUnarySession<Registry>> = [];
     for (const [key, slot] of this.slots) {
       if (
         key.startsWith(prefix) &&
@@ -1152,9 +1156,9 @@ export class LocalUnarySessionDirectory<Registry extends VersionedRpcRegistry> {
         slot.session !== null &&
         !slot.session.isRetired
       )
-        return slot.session;
+        ready.push(slot.session);
     }
-    return null;
+    return ready;
   }
 
   releaseIdle(): void {

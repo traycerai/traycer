@@ -327,6 +327,15 @@ export interface WsRpcClientOptions<Registry extends VersionedRpcRegistry> {
   readonly forgetHeldRefusalFor?: (authority: HostRequestAuthority) => void;
   /** What {@link WsRpcClient.renewSessionCredentials} sends. Without it, nothing. */
   readonly credentialRenewalProbe?: CredentialRenewalProbe<Registry>;
+  /**
+   * The host-only token held now for `hostId`, or `null` when none is usable;
+   * read from what is stored alone, never starting a mint. Without it, no
+   * renewal probe is sent.
+   */
+  readonly heldHostBearerFor?: (
+    hostId: string,
+    signIn: OpenFrameBearerSource,
+  ) => OpenFrameBearerSource | null;
 }
 
 /**
@@ -513,6 +522,7 @@ export class WsRpcClient<
   private readonly credentialRenewalProbe:
     | CredentialRenewalProbe<Registry>
     | undefined;
+  private readonly heldHostBearerFor: WsRpcClientOptions<Registry>["heldHostBearerFor"];
 
   constructor(options: WsRpcClientOptions<Registry>) {
     this.localOpenAuth = options.localOpenAuth;
@@ -536,6 +546,7 @@ export class WsRpcClient<
     this.heldTokenRefusedFor = options.heldTokenRefusedFor;
     this.forgetHeldRefusalFor = options.forgetHeldRefusalFor;
     this.credentialRenewalProbe = options.credentialRenewalProbe;
+    this.heldHostBearerFor = options.heldHostBearerFor;
     this.registry = options.registry;
     this.requestIdProvider = options.requestId;
     this.webSocketFactory = options.webSocketFactory;
@@ -560,11 +571,11 @@ export class WsRpcClient<
   }
 
   /**
-   * Moves the open session to `hostId` for the person signed in now onto the
-   * host-only token held now, ahead of the old one's end: one probe, written
-   * on exactly that session. `signIn` is read live, before the token lookup
-   * and again after it; a sign-in that moved, or a session released, retired
-   * or answered by another host process meanwhile, sends nothing. Nothing is
+   * Moves every open session to `hostId` for the person signed in now onto
+   * the host-only token held now, ahead of the old one's end: one probe
+   * written on each, exactly that session. The token is the one already held,
+   * read without starting a mint; with none usable, nothing is sent. A session
+   * answered by a host process no longer current is skipped. Nothing is
    * claimed, dialed, retried or recovered: a host with no open session opens
    * its next call with the token held then.
    */
@@ -573,47 +584,44 @@ export class WsRpcClient<
     signIn: () => OpenFrameBearerSource | null,
   ): Promise<void> {
     const probe = this.credentialRenewalProbe;
+    const heldBearerFor = this.heldHostBearerFor;
     const lease = signIn();
-    if (probe === undefined || lease === null) return;
-    const userId = lease.identity.userId;
-    const session = this.sessions.readySession(hostId, userId);
-    if (session === null) return;
-    const abort = new AbortController();
-    const bearer =
-      this.hostBearerFor === undefined
-        ? lease
-        : await this.hostBearerFor(hostId, lease, false, abort.signal);
-    const owner = this.sessionOwners.get(session);
-    if (
-      bearer === null ||
-      signIn()?.identity.userId !== userId ||
-      this.sessions.readySession(hostId, userId) !== session ||
-      owner === undefined ||
-      !this.releasedHosts.isCurrent(owner)
-    )
+    if (probe === undefined || heldBearerFor === undefined || lease === null)
       return;
+    const bearer = heldBearerFor(hostId, lease);
+    if (bearer === null) return;
     const options: HostRequestOptions = {
       idempotencyKey: null,
       authority: {
         endpoint: { hostId, websocketUrl: null },
         bearer,
-        abortSignal: abort.signal,
+        abortSignal: new AbortController().signal,
         // It reads the host's own status and spends no cloud capability.
         cloudAuthorized: () => false,
       },
       replayMustBeKeyed: false,
       requiredHostMethodVersion: null,
     };
-    await probe((method, params) =>
-      session.call({
-        requestId: this.requestIdProvider(),
-        method,
-        params,
-        responseTimeoutMs: this.frameTimeoutMs,
-        options,
-        boundToDialRelease: false,
-      }),
-    ).catch(() => undefined);
+    const current = this.sessions
+      .readySessions(hostId, lease.identity.userId)
+      .filter((session) => {
+        const owner = this.sessionOwners.get(session);
+        return owner !== undefined && this.releasedHosts.isCurrent(owner);
+      });
+    await Promise.all(
+      current.map((session) =>
+        probe((method, params) =>
+          session.call({
+            requestId: this.requestIdProvider(),
+            method,
+            params,
+            responseTimeoutMs: this.frameTimeoutMs,
+            options,
+            boundToDialRelease: false,
+          }),
+        ).catch(() => undefined),
+      ),
+    );
   }
 
   async request<Method extends keyof Registry & string>(

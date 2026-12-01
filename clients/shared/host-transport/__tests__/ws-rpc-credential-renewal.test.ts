@@ -3,20 +3,21 @@ import {
   MutableBearerLease,
   type OpenFrameBearerSource,
 } from "../../auth/bearer-source";
-import { processReleasedHosts } from "../released-sign-on";
 import { NO_TRANSPORT_EVIDENCE } from "../../host-selection/transport-evidence";
+import { mockLocalHostEntry } from "../../host-client/mock/mock-host-directory";
+import { processReleasedHosts } from "../released-sign-on";
 import { TEST_CLIENT_IDENTITY } from "../../test-fixtures/client-identity";
 import {
   FakeNativeWebSocket,
   NEVER_MS,
 } from "../../test-fixtures/dial-gate-harness";
-import { mockLocalHostEntry } from "../../host-client/mock/mock-host-directory";
-import { echoRegistry } from "./__fixtures__/echo-registry";
 import { createWhatwgWebSocketFactory } from "../whatwg-ws-factory";
 import { WsRpcClient } from "../ws-rpc-client";
+import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { UNARY_CAPABILITY_PERSISTENT_SESSION } from "@traycer/protocol/framework/index";
 
 const USER_ID = "credential-renewal-user";
+const HOST_ID = mockLocalHostEntry.hostId;
 
 function fieldOf(value: object, key: string): unknown {
   return Reflect.get(value, key);
@@ -29,29 +30,57 @@ function frameOf(raw: string): object {
   return parsed;
 }
 
-async function openPersistentEchoSession(
-  client: WsRpcClient<typeof echoRegistry>,
+function rpcClient(options: {
+  readonly hostBearerFor: (
+    hostId: string,
+    signIn: OpenFrameBearerSource,
+    waitForMint: boolean,
+    callSignal: AbortSignal,
+  ) => Promise<OpenFrameBearerSource | null>;
+  readonly heldHostBearerFor: (
+    hostId: string,
+    signIn: OpenFrameBearerSource,
+  ) => OpenFrameBearerSource | null;
+}): WsRpcClient<typeof hostRpcRegistry> {
+  let requestSequence = 0;
+  return new WsRpcClient({
+    clientIdentity: TEST_CLIENT_IDENTITY,
+    registry: hostRpcRegistry,
+    requestId: () => `credential-renewal-${++requestSequence}`,
+    webSocketFactory: createWhatwgWebSocketFactory(),
+    dialTimeoutMs: NEVER_MS,
+    frameTimeoutMs: NEVER_MS,
+    hostAttestationWindowMs: 0,
+    evidence: NO_TRANSPORT_EVIDENCE,
+    credentialRenewalProbe: (send) => send("host.status", {}),
+    ...options,
+  });
+}
+
+async function openPersistentStatusSession(
+  client: WsRpcClient<typeof hostRpcRegistry>,
   lease: OpenFrameBearerSource,
+  websocketUrl: string,
 ): Promise<FakeNativeWebSocket> {
+  const socketIndex = FakeNativeWebSocket.instances.length;
   const initialCall = client.request(
-    "host.echo",
-    { message: "initial request" },
+    "host.status",
+    {},
     {
       idempotencyKey: null,
       replayMustBeKeyed: false,
       requiredHostMethodVersion: null,
       authority: {
-        endpoint: {
-          hostId: mockLocalHostEntry.hostId,
-          websocketUrl: mockLocalHostEntry.websocketUrl,
-        },
+        endpoint: { hostId: HOST_ID, websocketUrl },
         bearer: lease,
         abortSignal: new AbortController().signal,
       },
     },
   );
-  await vi.waitFor(() => expect(FakeNativeWebSocket.instances).toHaveLength(1));
-  const socket = FakeNativeWebSocket.instances[0];
+  await vi.waitFor(() =>
+    expect(FakeNativeWebSocket.instances).toHaveLength(socketIndex + 1),
+  );
+  const socket = FakeNativeWebSocket.instances[socketIndex];
   if (socket === undefined) throw new Error("RPC socket did not dial");
   socket.fireOpen();
   await vi.waitFor(() => expect(socket.sent).toHaveLength(1));
@@ -66,18 +95,40 @@ async function openPersistentEchoSession(
   );
   await vi.waitFor(() => expect(socket.sent).toHaveLength(2));
   const initialRequest = frameOf(socket.sent[1]);
+  expect(fieldOf(initialRequest, "method")).toBe("host.status");
   socket.fireMessage(
     JSON.stringify({
       kind: "response",
       requestId: fieldOf(initialRequest, "requestId"),
       method: fieldOf(initialRequest, "method"),
       schemaVersion: fieldOf(initialRequest, "schemaVersion"),
-      result: { echoed: "initial request" },
+      result: {
+        ready: true,
+        hostVersion: "1.0.0",
+        protocolVersion: { major: 1, minor: 0 },
+      },
       error: null,
     }),
   );
-  await expect(initialCall).resolves.toEqual({ echoed: "initial request" });
+  await expect(initialCall).resolves.toMatchObject({ ready: true });
   return socket;
+}
+
+function answerStatus(socket: FakeNativeWebSocket, request: object): void {
+  socket.fireMessage(
+    JSON.stringify({
+      kind: "response",
+      requestId: fieldOf(request, "requestId"),
+      method: fieldOf(request, "method"),
+      schemaVersion: fieldOf(request, "schemaVersion"),
+      result: {
+        ready: true,
+        hostVersion: "1.0.0",
+        protocolVersion: { major: 1, minor: 0 },
+      },
+      error: null,
+    }),
+  );
 }
 
 describe("persistent RPC credential renewal", () => {
@@ -96,108 +147,65 @@ describe("persistent RPC credential renewal", () => {
     processReleasedHosts.forgetAll();
   });
 
-  it("does not send a renewal probe after the persistent session was released during bearer lookup", async () => {
+  it("probes every ready URL session once on its existing socket", async () => {
     const lease = new MutableBearerLease("sign-in-token", USER_ID);
-    let holdLookup = false;
-    let announceLookupStarted: () => void = () => undefined;
-    const lookupStarted = new Promise<void>((resolve) => {
-      announceLookupStarted = resolve;
+    const nextBearer = new MutableBearerLease("renewed-host-token", USER_ID);
+    const client = rpcClient({
+      hostBearerFor: (_hostId, signIn) => Promise.resolve(signIn),
+      heldHostBearerFor: () => nextBearer,
     });
-    const lookup: {
-      finish: ((bearer: OpenFrameBearerSource | null) => void) | null;
-    } = { finish: null };
-    const client = new WsRpcClient<typeof echoRegistry>({
-      clientIdentity: TEST_CLIENT_IDENTITY,
-      registry: echoRegistry,
-      requestId: () => "credential-renewal-request",
-      webSocketFactory: createWhatwgWebSocketFactory(),
-      dialTimeoutMs: NEVER_MS,
-      frameTimeoutMs: NEVER_MS,
-      hostAttestationWindowMs: 0,
-      evidence: NO_TRANSPORT_EVIDENCE,
-      hostBearerFor: (_hostId, signIn) => {
-        if (!holdLookup) return Promise.resolve(signIn);
-        announceLookupStarted();
-        return new Promise((resolve) => {
-          lookup.finish = resolve;
-        });
-      },
-      credentialRenewalProbe: (send) =>
-        send("host.echo", { message: "renewal probe" }),
-    });
-    const socket = await openPersistentEchoSession(client, lease);
-
-    holdLookup = true;
-    const renewal = client.renewSessionCredentials(
-      mockLocalHostEntry.hostId,
-      () => lease,
+    const first = await openPersistentStatusSession(
+      client,
+      lease,
+      "wss://rpc-a.example.test/",
     );
-    await lookupStarted;
-    client.releaseIdleLocalSessions();
-    expect(socket.closed).not.toBeNull();
-    if (lookup.finish === null) throw new Error("bearer lookup did not start");
-    lookup.finish(new MutableBearerLease("renewed-host-token", USER_ID));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(FakeNativeWebSocket.instances).toHaveLength(1);
-    await renewal;
+    const second = await openPersistentStatusSession(
+      client,
+      lease,
+      "wss://rpc-b.example.test/",
+    );
+    expect(FakeNativeWebSocket.instances).toHaveLength(2);
 
-    expect(socket.sent).toHaveLength(2);
+    const renewal = client.renewSessionCredentials(HOST_ID, () => lease);
+    await vi.waitFor(() => expect(first.sent).toHaveLength(3));
+    await vi.waitFor(() => expect(second.sent).toHaveLength(3));
+
+    const firstProbe = frameOf(first.sent[2]);
+    const secondProbe = frameOf(second.sent[2]);
+    for (const probe of [firstProbe, secondProbe]) {
+      expect(fieldOf(probe, "kind")).toBe("request");
+      expect(fieldOf(probe, "method")).toBe("host.status");
+      expect(fieldOf(probe, "token")).toBe("renewed-host-token");
+    }
+    expect(FakeNativeWebSocket.instances).toHaveLength(2);
+    answerStatus(first, firstProbe);
+    answerStatus(second, secondProbe);
+    await renewal;
   });
 
-  it.each([
-    { account: "another person", userId: "other-user" },
-    { account: "signed out", userId: null },
-  ])(
-    "does not probe the old session when sign-in changes to $account during bearer lookup",
-    async ({ userId }) => {
-      const lease = new MutableBearerLease("sign-in-token", USER_ID);
-      let holdLookup = false;
-      let announceLookupStarted: () => void = () => undefined;
-      const lookupStarted = new Promise<void>((resolve) => {
-        announceLookupStarted = resolve;
-      });
-      const lookup: {
-        finish: ((bearer: OpenFrameBearerSource | null) => void) | null;
-      } = { finish: null };
-      const client = new WsRpcClient<typeof echoRegistry>({
-        clientIdentity: TEST_CLIENT_IDENTITY,
-        registry: echoRegistry,
-        requestId: () => "credential-renewal-request",
-        webSocketFactory: createWhatwgWebSocketFactory(),
-        dialTimeoutMs: NEVER_MS,
-        frameTimeoutMs: NEVER_MS,
-        hostAttestationWindowMs: 0,
-        evidence: NO_TRANSPORT_EVIDENCE,
-        hostBearerFor: (_hostId, signIn) => {
-          if (!holdLookup) return Promise.resolve(signIn);
-          announceLookupStarted();
-          return new Promise((resolve) => {
-            lookup.finish = resolve;
-          });
-        },
-        credentialRenewalProbe: (send) =>
-          send("host.echo", { message: "renewal probe" }),
-      });
-      const socket = await openPersistentEchoSession(client, lease);
-      let activeSignIn: OpenFrameBearerSource | null = lease;
+  it("does not ask the minting bearer lookup when no held host bearer is usable", async () => {
+    const lease = new MutableBearerLease("sign-in-token", USER_ID);
+    const hostBearerFor = vi.fn(
+      (_hostId: string, signIn: OpenFrameBearerSource) =>
+        Promise.resolve(signIn),
+    );
+    const client = rpcClient({
+      hostBearerFor,
+      heldHostBearerFor: () => null,
+    });
+    const socket = await openPersistentStatusSession(
+      client,
+      lease,
+      "wss://rpc-held-token.example.test/",
+    );
+    const lookupCallsBeforeProbe = hostBearerFor.mock.calls.length;
 
-      holdLookup = true;
-      const renewal = client.renewSessionCredentials(
-        mockLocalHostEntry.hostId,
-        () => activeSignIn,
-      );
-      await lookupStarted;
-      activeSignIn =
-        userId === null
-          ? null
-          : new MutableBearerLease("next-sign-in-token", userId);
-      if (lookup.finish === null)
-        throw new Error("bearer lookup did not start");
-      lookup.finish(new MutableBearerLease("renewed-host-token", USER_ID));
-      await vi.advanceTimersByTimeAsync(0);
-      expect(socket.sent).toHaveLength(2);
-      expect(FakeNativeWebSocket.instances).toHaveLength(1);
-      await renewal;
-    },
-  );
+    const renewal = client.renewSessionCredentials(HOST_ID, () => lease);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hostBearerFor).toHaveBeenCalledTimes(lookupCallsBeforeProbe);
+    expect(socket.sent).toHaveLength(2);
+    expect(FakeNativeWebSocket.instances).toHaveLength(1);
+    await renewal;
+  });
 });

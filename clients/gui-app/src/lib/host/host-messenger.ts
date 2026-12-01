@@ -4,6 +4,7 @@ import {
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import {
+  heldHostTokenBearerFor,
   hostTokenBearerFor,
   trackHostTokenMints,
   type HostTokenAccess,
@@ -1171,6 +1172,7 @@ function localDoorBearers(
 ): Pick<
   WsRpcClientOptions<VersionedRpcRegistry>,
   | "hostBearerFor"
+  | "heldHostBearerFor"
   | "releasedSignOnFor"
   | "releasedHosts"
   | "heldTokenRefusedFor"
@@ -1179,6 +1181,7 @@ function localDoorBearers(
   const tracked = trackHostTokenMints(tokens, processReleasedHosts);
   return {
     hostBearerFor: hostTokenBearerFor(tracked, noteHostTokenRefusal),
+    heldHostBearerFor: heldHostTokenBearerFor(tracked),
     releasedSignOnFor: signInForLocalRow(resolveRow, recovery, tracked),
     releasedHosts: processReleasedHosts,
     heldTokenRefusedFor: (authority, presented, instance) =>
