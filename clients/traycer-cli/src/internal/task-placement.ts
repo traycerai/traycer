@@ -18,7 +18,6 @@ import {
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import {
   HostRequestAbortedError,
-  HostTransportFailureError,
   type HostTransportEndpoint,
   type RequestOfMethod,
   type ResponseOfMethod,
@@ -39,6 +38,7 @@ import type { HostAuth } from "./host-auth";
 import {
   callHostRpcAtResolvedEndpoint,
   hostRpcToCliError,
+  isTransportFailureWithoutRefusal,
   resolveEndpoint,
   type HostRpcDispatch,
 } from "./host-rpc";
@@ -185,7 +185,7 @@ export async function requestPlacedModelCatalog(
   try {
     return await target.request("agent.listHarnessModels", params, dispatch);
   } catch (error) {
-    if (error instanceof HostTransportFailureError) throw unreachableTaskHost();
+    if (isTransportFailureWithoutRefusal(error)) throw unreachableTaskHost();
     throw hostRpcToCliError(error);
   }
 }
