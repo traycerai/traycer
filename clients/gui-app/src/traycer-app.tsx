@@ -44,6 +44,7 @@ import { HostCredentialProvisionProvider } from "@/providers/host-credential-pro
 import { ComposerRunSettingsPersistLifecycleBridge } from "@/providers/composer-run-settings-persist-lifecycle-bridge";
 import { SettingsSaveCoordinatorProvider } from "@/providers/settings-save-coordinator-provider";
 import { SurfaceHostSelectionPersistLifecycleBridge } from "@/providers/surface-host-selection-persist-lifecycle-bridge";
+import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
 import { BotDraftsPersistLifecycleBridge } from "@/providers/bot-drafts-persist-lifecycle-bridge";
 import { GithubMentionFiltersPersistLifecycleBridge } from "@/providers/github-mention-filters-persist-lifecycle-bridge";
 import { ComposerHarnessMemoryPersistLifecycleBridge } from "@/providers/composer-harness-memory-persist-lifecycle-bridge";
@@ -302,6 +303,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
               <SettingsSaveCoordinatorProvider>
                 <ComposerRunSettingsPersistLifecycleBridge>
                   <SurfaceHostSelectionPersistLifecycleBridge>
+                    <SettingsEnvironmentPickPersistLifecycleBridge />
                     <BotDraftsPersistLifecycleBridge>
                       <GithubMentionFiltersPersistLifecycleBridge>
                         <ComposerHarnessMemoryPersistLifecycleBridge>
