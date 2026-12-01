@@ -72,6 +72,7 @@ import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
   parseReturnedSandbox,
+  returnedSandboxFor,
   returnedSandboxToJson,
   sameStoredReturnedSandbox,
   storeReturnedSandbox,
@@ -85,9 +86,12 @@ import {
   notifyDraftLocalFlush,
 } from "@/lib/drafts/draft-local-edits";
 import {
+  holdHandoffOwner,
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { watchLandingDraftOpen } from "./landing-draft-owner-watch";
 import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
@@ -104,6 +108,16 @@ export interface SandboxSetupDraftOrigin {
   readonly epicId: string;
   readonly environmentId: string;
   readonly repository: { readonly owner: string; readonly repo: string };
+}
+
+/**
+ * The new sandbox a setup draft was opened staged for, and the account that
+ * opened it. Kept with the origin and, like it, only for this session: a
+ * reopened draft is staged for it again (`openDraft`).
+ */
+export interface SandboxSetupDraftStage {
+  readonly target: Extract<StagedSandboxTarget, { readonly kind: "new" }>;
+  readonly userId: string | null;
 }
 
 /**
@@ -175,6 +189,8 @@ export interface LandingDraftTab {
   readonly namedHostId: string | null;
   /** Only the session that opened the offer may link the task it starts. */
   readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
+  /** Present with `sandboxSetupOrigin`. */
+  readonly sandboxSetupStage?: SandboxSetupDraftStage;
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
 }
 
@@ -231,6 +247,7 @@ export interface InstallLandingDraftInput {
   /** As {@link LandingDraftTab.namedHostId}. */
   readonly namedHostId: string | null;
   readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
+  readonly sandboxSetupStage?: SandboxSetupDraftStage;
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   readonly durability: LandingDraftDurability;
 }
@@ -672,6 +689,36 @@ function retireLandingDraftStage(id: string): StagedSandboxTarget | null {
   return null;
 }
 
+/**
+ * A setup draft that comes back is staged again for the new sandbox its
+ * opener staged: the stage it had was released when it closed, and without
+ * one its Send would start an ordinary task on the window's computer. It is a
+ * fresh sandbox, never the one it had, and only under the account that opened
+ * it, as no stage outlives its account. A stage still on its key (a run was on
+ * its way when it closed) is kept, and a sandbox a message given back into the
+ * draft was going to is its composer's to stage. Held as an open draft no
+ * composer holds is, so closing it before any composer mounts still releases
+ * the stage.
+ */
+function restageSandboxSetupDraft(id: string): void {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === id);
+  const stage = draft?.sandboxSetupStage;
+  if (draft === undefined || stage === undefined) return;
+  const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
+  const surfaceKey = landingDraftOwnSurfaceKey(id);
+  if (
+    userId === null ||
+    stage.userId !== userId ||
+    readStagedSandbox(surfaceKey) !== null ||
+    returnedSandboxFor(draft.returnedSandbox, userId) !== null
+  )
+    return;
+  useStagedSandboxStore.getState().stage(surfaceKey, stage.target);
+  holdHandoffOwner(surfaceKey, id, watchLandingDraftOpen(id))();
+}
+
 function destroyLandingDraft(
   get: () => LandingDraftStoreState,
   set: (partial: Partial<LandingDraftStoreState>) => void,
@@ -914,6 +961,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           ...(input.sandboxSetupOrigin === undefined
             ? {}
             : { sandboxSetupOrigin: input.sandboxSetupOrigin }),
+          ...(input.sandboxSetupStage === undefined
+            ? {}
+            : { sandboxSetupStage: input.sandboxSetupStage }),
           ...(input.sandboxSetupFixFile === undefined
             ? {}
             : { sandboxSetupFixFile: input.sandboxSetupFixFile }),
@@ -1038,6 +1088,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           activeDraftId: id,
           resumeDraftId: id,
         }));
+        restageSandboxSetupDraft(id);
         if (!local) {
           notifyDraftLocalEdit(id);
           notifyDraftLocalFlush(id);
@@ -1252,7 +1303,11 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       // in.
       partialize: (state) => ({
         drafts: state.drafts.map(
-          ({ sandboxSetupOrigin: _origin, ...draft }) => ({
+          ({
+            sandboxSetupOrigin: _origin,
+            sandboxSetupStage: _stage,
+            ...draft
+          }) => ({
             ...draft,
             settings:
               draft.settings === null
@@ -2029,6 +2084,7 @@ function mirrorFieldsFromExisting(
   | "publication"
   | "confirmedHostBlobHashes"
   | "sandboxSetupOrigin"
+  | "sandboxSetupStage"
 > {
   const existing = useLandingDraftStore
     .getState()
@@ -2047,6 +2103,9 @@ function mirrorFieldsFromExisting(
     ...(existing.sandboxSetupOrigin === undefined
       ? {}
       : { sandboxSetupOrigin: existing.sandboxSetupOrigin }),
+    ...(existing.sandboxSetupStage === undefined
+      ? {}
+      : { sandboxSetupStage: existing.sandboxSetupStage }),
   };
 }
 
