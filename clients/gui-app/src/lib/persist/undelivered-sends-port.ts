@@ -192,10 +192,6 @@ export function requireUndeliveredSendsLoaded(name: string): void {
   }
 }
 
-export function undeliveredSendsLoaded(name: string): boolean {
-  return loadedStores.has(name);
-}
-
 /** Forget the bridge; for tests that model a fresh window. */
 export function resetUndeliveredSendsForTests(): void {
   bridge = null;

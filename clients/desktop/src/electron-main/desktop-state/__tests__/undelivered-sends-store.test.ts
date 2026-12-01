@@ -12,6 +12,7 @@ import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
 import {
   DesktopStateService,
   nodeDesktopStateFs,
+  type DesktopStateFs,
 } from "../desktop-state-service";
 import {
   nodeUndeliveredSendsFs,
@@ -95,6 +96,7 @@ interface Launch {
 
 let directory = "";
 let fs = new FailingFs();
+let serviceFs: DesktopStateFs = nodeDesktopStateFs;
 const launches: Launch[] = [];
 
 /** One process start on `directory`: the real service, then the store. */
@@ -103,7 +105,7 @@ async function launch(): Promise<Launch> {
   const service = new DesktopStateService({
     directory,
     routes: DESKTOP_STATE_ROUTES,
-    fs: nodeDesktopStateFs,
+    fs: serviceFs,
     clock,
     logger: new RecordingLogger(),
   });
@@ -157,6 +159,7 @@ function put(
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "traycer-undelivered-sends-"));
   fs = new FailingFs();
+  serviceFs = nodeDesktopStateFs;
   launches.length = 0;
 });
 
@@ -265,6 +268,51 @@ describe("UndeliveredSendsStore", () => {
     await first.service.clear({ requestId: "clear-1" });
     await writeFile(join(directory, UNDELIVERED_SENDS_FILE_NAME), stale);
 
+    const second = await launch();
+    expect(read(second, sendKey("s1"))).toBeNull();
+  });
+
+  it("keeps a send written while the clear's cleanup runs after its rewrite failed", async () => {
+    const sendsPath = join(directory, UNDELIVERED_SENDS_FILE_NAME);
+    let land: (() => void) | null = null;
+    // The send lands between the cleanup's read of the file and its unlink.
+    serviceFs = {
+      ...nodeDesktopStateFs,
+      readFile: async (path) => {
+        const text = await nodeDesktopStateFs.readFile(path);
+        if (path === sendsPath && land !== null) {
+          land();
+          land = null;
+        }
+        return text;
+      },
+    };
+    const first = await launch();
+    put(first, sendKey("s1"), send("s1", {}), null);
+    fs.failWrites = 1;
+    land = () => put(first, sendKey("s2"), send("s2", {}), null);
+
+    await first.service.clear({ requestId: "clear-1" });
+    land?.();
+
+    const second = await launch();
+    expect(read(second, sendKey("s1"))).toBeNull();
+    expect(read(second, sendKey("s2"))).toBe(send("s2", {}));
+  });
+
+  it("retries a failed clear rewrite until the cleared sends leave the disk", async () => {
+    const first = await launch();
+    put(first, sendKey("s1"), send("s1", {}), null);
+    fs.failWrites = 1;
+
+    await first.service.clear({ requestId: "clear-1" });
+    first.clock.advance(1_000);
+
+    const onDisk = await readFile(
+      join(directory, UNDELIVERED_SENDS_FILE_NAME),
+      "utf8",
+    );
+    expect(onDisk).not.toContain("s1");
     const second = await launch();
     expect(read(second, sendKey("s1"))).toBeNull();
   });

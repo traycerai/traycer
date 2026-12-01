@@ -4,7 +4,6 @@ import {
   desktopUndeliveredSends,
   onUndeliveredSendsChange,
   onUndeliveredSendsReload,
-  undeliveredSendsLoaded,
 } from "@/lib/persist/undelivered-sends-port";
 import {
   isRoutedPreferenceKey,
@@ -45,17 +44,8 @@ export function installCrossWindowRehydrate<S>(
   // is gone puts the store back on its defaults: a rehydrate would keep
   // whatever this window holds, and its next write would bring the record
   // back. The storage drops that reset's own write.
-  // The desktop keeps the undelivered sends in main, which names the keys
-  // another window, a clear or a recovery changed.
   if (desktopUndeliveredSends() && undeliveredSendStoreOf(key) === key) {
-    onUndeliveredSendsChange((keys) => {
-      if (keys.some((changed) => undeliveredSendStoreOf(changed) === key)) {
-        void store.persist.rehydrate();
-      }
-    });
-    onUndeliveredSendsReload((stale) => {
-      if (stale === key) void store.persist.rehydrate();
-    });
+    followUndeliveredSends(store, key);
     return;
   }
   if (isRoutedPreferenceKey(key)) {
@@ -83,19 +73,33 @@ export function installCrossWindowRehydrate<S>(
 }
 
 /**
- * For an undelivered-send store that does not follow other windows: on the
- * desktop it still loads again from main when its own write was refused or
- * not saved, and once main can serve it after a hold.
+ * For an undelivered-send store that follows no other window on the web and
+ * the phone: on the desktop it follows main like the other two, because
+ * main holds one copy for every window and a clear empties it.
  */
-export function installUndeliveredSendsRecovery<S>(
+export function installDesktopUndeliveredSendsFollow<S>(
   store: RehydratableStore<S>,
   key: string,
 ): void {
-  if (!desktopUndeliveredSends()) return;
+  if (installedKeys.has(key) || !desktopUndeliveredSends()) return;
+  installedKeys.add(key);
+  followUndeliveredSends(store, key);
+}
+
+/**
+ * Main names the keys another window, a clear or a recovered hold changed;
+ * a write main refused or did not save asks for a reload of its own.
+ */
+function followUndeliveredSends<S>(
+  store: RehydratableStore<S>,
+  key: string,
+): void {
+  onUndeliveredSendsChange((keys) => {
+    if (keys.some((changed) => undeliveredSendStoreOf(changed) === key)) {
+      void store.persist.rehydrate();
+    }
+  });
   onUndeliveredSendsReload((stale) => {
     if (stale === key) void store.persist.rehydrate();
-  });
-  onUndeliveredSendsChange(() => {
-    if (!undeliveredSendsLoaded(key)) void store.persist.rehydrate();
   });
 }

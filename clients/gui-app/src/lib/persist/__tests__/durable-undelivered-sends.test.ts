@@ -181,6 +181,26 @@ async function claim(
   }
 }
 
+/** A new chat's first message, registered before its create is sent. */
+function handoffFor(
+  epicId: string,
+  action: string,
+): Parameters<SendsWindow["handoffs"]["registerInitialChatHandoff"]>[0] {
+  return {
+    hostId: "host-a",
+    userId: USER,
+    epicId,
+    chatId: `chat-${action}`,
+    content: MESSAGE_CONTENT,
+    settings: PICKED_SETTINGS,
+    worktreeIntent: null,
+    placement: null,
+    messageId: `message-${action}`,
+    clientActionId: action,
+    createdAt: 1,
+  };
+}
+
 function recordKey(name: string, id: string): string {
   return `${name}:records:${encodeURIComponent(id)}`;
 }
@@ -316,6 +336,14 @@ describe("undelivered sends on the desktop", () => {
     expect(await claim(owner, id, "chat-1")).toBe(true);
 
     // The second window writes its whole stage from what it last saw.
+    const reloaded = new Promise<void>((resolve) => {
+      const stop = stale.staged.useStagedSandboxStore.persist.onFinishHydration(
+        () => {
+          stop();
+          resolve();
+        },
+      );
+    });
     stale.staged.useStagedSandboxStore
       .getState()
       .report(surface, { step: "booting" });
@@ -331,7 +359,7 @@ describe("undelivered sends on the desktop", () => {
     });
     expect(stored(main, SENDS, id)?.stopRequested).toBeUndefined();
     // The refused window loads what main has.
-    await Promise.resolve();
+    await reloaded;
     expect(
       stale.staged.useStagedSandboxStore.getState().bySurface[surface],
     ).toMatchObject({ clientRequestId: freshKey });
@@ -459,6 +487,52 @@ describe("undelivered sends on the desktop", () => {
     expect(stored(reopened, STAGES, `pending-send:${id}`)).toBeNull();
   });
 
+  it("follows another window's handoff, so a side chat in that epic starts", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const first = await openWindow(main, "w1");
+    const second = await openWindow(main, "w2");
+    expect(
+      first.handoffs.registerInitialChatHandoff(
+        handoffFor("epic-1", "action-1"),
+      ),
+    ).toBe(true);
+    expect(
+      Object.values(
+        second.handoffs.useInitialChatHandoffStore.getState().handoffs,
+      ),
+    ).toMatchObject([{ clientActionId: "action-1" }]);
+
+    expect(
+      second.handoffs.registerInitialChatHandoff(
+        handoffFor("epic-1", "action-2"),
+      ),
+    ).toBe(true);
+    expect(
+      Object.values(
+        first.handoffs.useInitialChatHandoffStore.getState().handoffs,
+      ),
+    ).toMatchObject([{ clientActionId: "action-2" }]);
+  });
+
+  it("empties every window's handoffs on a clear, and the next one is saved", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const first = await openWindow(main, "w1");
+    const second = await openWindow(main, "w2");
+    first.handoffs.registerInitialChatHandoff(handoffFor("epic-1", "action-1"));
+
+    await first.preferences.openDesktopPreferences(connect(main));
+    await first.wipe.clearAllPersistedStores({ hostClear: null });
+
+    expect(
+      second.handoffs.useInitialChatHandoffStore.getState().handoffs,
+    ).toEqual({});
+    expect(
+      second.handoffs.registerInitialChatHandoff(
+        handoffFor("epic-2", "action-2"),
+      ),
+    ).toBe(true);
+  });
+
   it("creates and sends nothing for a message main did not save", async () => {
     const fs = new SwitchableFs();
     const main = await start(null, fs);
@@ -476,19 +550,9 @@ describe("undelivered sends on the desktop", () => {
       {},
     );
     expect(
-      window.handoffs.registerInitialChatHandoff({
-        hostId: "host-a",
-        userId: USER,
-        epicId: "epic-2",
-        chatId: "chat-2",
-        content: MESSAGE_CONTENT,
-        settings: PICKED_SETTINGS,
-        worktreeIntent: null,
-        placement: null,
-        messageId: "message-2",
-        clientActionId: "action-2",
-        createdAt: 1,
-      }),
+      window.handoffs.registerInitialChatHandoff(
+        handoffFor("epic-2", "action-2"),
+      ),
     ).toBe(false);
     expect(
       window.handoffs.useInitialChatHandoffStore.getState().handoffs,

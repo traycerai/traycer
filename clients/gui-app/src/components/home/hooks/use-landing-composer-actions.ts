@@ -821,26 +821,8 @@ export function useLandingComposerActions(
             }
           : null;
 
-      // The host request remains a one-shot mutation. Local handoff state is
-      // prepared before it, but the draft/layout is deliberately untouched
-      // until this exact runtime's create reports success. Last-run memory is
-      // keyed by the host the chat is created on (`activeHostId`, resolved
-      // and null-guarded above).
-      const lastRunSettings = toolbar.showsDefaultAccount
-        ? { ...settings, profileId: null }
-        : settings;
-      applyAccountWrite(workspaceContext.lifetime, () => {
-        const preferences = useComposerRunSettingsStore.getState();
-        preferences.setGlobalRunSettings(activeHostId, lastRunSettings, now);
-        preferences.setEpicRunSettings(
-          epicId,
-          activeHostId,
-          lastRunSettings,
-          now,
-        );
-      });
-      rememberLandingWorktreeIntent(workspaceContext, epicId, now);
-      // A message this device did not save is not sent; the draft stays.
+      // A message this device did not save is not sent; the draft stays, and
+      // nothing is remembered for an epic that is never created.
       if (
         !registerInitialChatHandoff({
           hostId: activeHostId,
@@ -869,6 +851,25 @@ export function useLandingComposerActions(
         draftRuntimeRegistry.complete(attempt);
         return;
       }
+      // The host request remains a one-shot mutation. Local handoff state is
+      // prepared before it, but the draft/layout is deliberately untouched
+      // until this exact runtime's create reports success. Last-run memory is
+      // keyed by the host the chat is created on (`activeHostId`, resolved
+      // and null-guarded above).
+      const lastRunSettings = toolbar.showsDefaultAccount
+        ? { ...settings, profileId: null }
+        : settings;
+      applyAccountWrite(workspaceContext.lifetime, () => {
+        const preferences = useComposerRunSettingsStore.getState();
+        preferences.setGlobalRunSettings(activeHostId, lastRunSettings, now);
+        preferences.setEpicRunSettings(
+          epicId,
+          activeHostId,
+          lastRunSettings,
+          now,
+        );
+      });
+      rememberLandingWorktreeIntent(workspaceContext, epicId, now);
       // Stored untitled; the displayed label is derived at render via
       // `epicDisplayTitle`.
       const epicTitle = "";

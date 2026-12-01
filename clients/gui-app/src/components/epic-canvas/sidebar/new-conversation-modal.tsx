@@ -1738,16 +1738,6 @@ export function NewConversationModalBody(props: {
       const messageId = uuidv4();
       const clientActionId = uuidv4();
       const now = Date.now();
-      // Remember these settings as the epic's (and global) last-run so the next
-      // new-chat carries them forward, mirroring the chat-tile composer's
-      // on-send write. Keyed by the host the chat is actually created on
-      // (`activeHostId`: the pinned host, else the active one resolved above).
-      // A default account is nobody's last choice, so it is not remembered.
-      const lastRunSettings = withoutDefaultAccount(settings, toolbar);
-      applyAccountWrite(lifetime, () => {
-        setGlobalRunSettings(activeHostId, lastRunSettings, now);
-        setEpicRunSettings(epicId, activeHostId, lastRunSettings, now);
-      });
       const profile = useAuthStore.getState().profile;
       const userId = profile?.userId ?? null;
       const worktreeIntent = worktreeIntentForSubmit();
@@ -1755,10 +1745,8 @@ export function NewConversationModalBody(props: {
         draftWorkspaceFolderCount,
         worktreeIntent,
       );
-      rememberCreatedEpicIntent(lifetime, worktreeIntent, (intent) =>
-        rememberEpicIntent(epicId, activeHostId, intent, now),
-      );
-      // A message this device did not save is not sent; the draft stays.
+      // A message this device did not save is not sent; the draft stays, and
+      // nothing is remembered for a chat that is never created.
       if (
         !registerInitialChatHandoff({
           hostId: activeHostId,
@@ -1781,6 +1769,19 @@ export function NewConversationModalBody(props: {
         });
         return;
       }
+      // Remember these settings as the epic's (and global) last-run so the next
+      // new-chat carries them forward, mirroring the chat-tile composer's
+      // on-send write. Keyed by the host the chat is actually created on
+      // (`activeHostId`: the pinned host, else the active one resolved above).
+      // A default account is nobody's last choice, so it is not remembered.
+      const lastRunSettings = withoutDefaultAccount(settings, toolbar);
+      applyAccountWrite(lifetime, () => {
+        setGlobalRunSettings(activeHostId, lastRunSettings, now);
+        setEpicRunSettings(epicId, activeHostId, lastRunSettings, now);
+      });
+      rememberCreatedEpicIntent(lifetime, worktreeIntent, (intent) =>
+        rememberEpicIntent(epicId, activeHostId, intent, now),
+      );
       const initialMessage =
         userId === null
           ? null

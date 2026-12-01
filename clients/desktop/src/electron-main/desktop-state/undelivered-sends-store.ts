@@ -28,6 +28,16 @@ import type {
 
 export const UNDELIVERED_SENDS_FILE_NAME = "undelivered-sends.json";
 const TMP_FILE_NAME = `${UNDELIVERED_SENDS_FILE_NAME}.tmp`;
+/**
+ * Files a clear leaves to this store. Unlinking them from the service's
+ * clear could delete a send written after the clear; the store empties its
+ * file itself under the new generation, and an older one reads as cleared.
+ * Set-aside unreadable copies stay with the service's clear.
+ */
+export const UNDELIVERED_SENDS_CLEARED_BY_STORE: ReadonlySet<string> = new Set([
+  UNDELIVERED_SENDS_FILE_NAME,
+  TMP_FILE_NAME,
+]);
 /** The record envelope `DesktopStateService` writes, so its clear keeps a current file. */
 const FORMAT_VERSION = 1;
 const RETRY_BASE_MS = 1_000;
@@ -135,6 +145,12 @@ export class UndeliveredSendsStore {
   private text: string | null = null;
   private retry: DesktopStateTimer | null = null;
   private retryAttempt = 0;
+  /**
+   * A clear's empty rewrite did not reach disk. The older file reads as
+   * cleared meanwhile; the rewrite is retried so its bytes still leave.
+   */
+  private rewrite: DesktopStateTimer | null = null;
+  private rewriteAttempt = 0;
   private readonly changeListeners = new Set<
     (keys: readonly string[]) => void
   >();
@@ -207,6 +223,7 @@ export class UndeliveredSendsStore {
     this.stopLedger();
     cancelTimer(this.retry);
     this.retry = null;
+    this.settleRewrite();
   }
 
   onChange(listener: (keys: readonly string[]) => void): () => void {
@@ -319,6 +336,7 @@ export class UndeliveredSendsStore {
     if (outcome.kind === "committed") {
       this.state = next;
       this.text = text;
+      this.settleRewrite();
       return null;
     }
     if (outcome.kind === "failed") {
@@ -343,6 +361,7 @@ export class UndeliveredSendsStore {
       );
       this.state = next;
       this.text = text;
+      this.settleRewrite();
       return null;
     }
     this.text = liveText;
@@ -375,20 +394,48 @@ export class UndeliveredSendsStore {
       entries: new Map<string, string>(),
       imported: true,
     } as const;
-    const text = fileText(next, fence.generation);
-    const outcome = this.writeText(text);
-    if (outcome.kind === "failed") {
-      this.options.logger.warn(
-        "[desktop-state] could not rewrite undelivered sends after a clear; the older file reads as cleared",
-        { error: outcome.error },
-      );
-    }
-    this.text = outcome.kind === "failed" ? this.text : text;
     cancelTimer(this.retry);
     this.retry = null;
     this.retryAttempt = 0;
     this.state = next;
+    this.settleRewrite();
+    this.rewriteCleared(fence.generation);
     this.emitAll();
+  }
+
+  /** Write the store under the clear's generation; until it lands, retry. */
+  private rewriteCleared(generation: number): void {
+    if (this.state.kind !== "ready") return;
+    const text = fileText(this.state, generation);
+    const outcome = this.writeText(text);
+    if (outcome.kind === "committed") {
+      this.text = text;
+      this.settleRewrite();
+      return;
+    }
+    // Uncertain too: the cleared bytes could come back with the folder.
+    if (outcome.kind === "uncertain") this.text = text;
+    this.options.logger.warn(
+      "[desktop-state] could not rewrite undelivered sends after a clear; the older file reads as cleared",
+      { error: outcome.error },
+    );
+    const delay = Math.min(
+      RETRY_MAX_MS,
+      RETRY_BASE_MS * 2 ** Math.min(this.rewriteAttempt, 5),
+    );
+    this.rewriteAttempt += 1;
+    this.rewrite = this.options.clock.schedule(delay, () => {
+      this.rewrite = null;
+      const fence = this.options.ledger.clearFence();
+      if (fence !== null) this.rewriteCleared(fence.generation);
+    });
+  }
+
+  /** A write of the whole store under the live generation owes no rewrite. */
+  private settleRewrite(): void {
+    cancelTimer(this.rewrite);
+    this.rewrite = null;
+    this.rewriteAttempt = 0;
   }
 
   private writeText(text: string): WriteOutcome {

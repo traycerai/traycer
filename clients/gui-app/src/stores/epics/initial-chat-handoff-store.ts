@@ -10,7 +10,7 @@ import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budge
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
-import { installUndeliveredSendsRecovery } from "@/lib/persist/cross-window-rehydrate";
+import { installDesktopUndeliveredSendsFollow } from "@/lib/persist/cross-window-rehydrate";
 import {
   desktopUndeliveredSends,
   readUndeliveredSend,
@@ -551,7 +551,7 @@ function updateHandoff(
  * next attachment. "Until the handoff is consumed or fails" is what the
  * paragraph above promises; this is the half that makes "or fails" true.
  */
-installUndeliveredSendsRecovery(
+installDesktopUndeliveredSendsFollow(
   useInitialChatHandoffStore,
   persistKey(STORE_KEYS.initialChatHandoff),
 );
