@@ -310,7 +310,9 @@ interface CapturedPointer {
 
 type PointerPress = Omit<PointerClickCount, "count">;
 
-function pointerPress(event: PointerLike): PointerPress {
+function pointerPress(
+  event: Pick<PointerLike, "button" | "clientX" | "clientY">,
+): PointerPress {
   return {
     button: event.button,
     clientX: event.clientX,
@@ -330,6 +332,7 @@ interface ActiveTouch {
    * repaint only while the page has not moved under it.
    */
   readonly downSurface: PressSurface;
+  readonly downFrame: ScreencastPointerInput | null;
   lastX: number;
   lastY: number;
   scrolling: boolean;
@@ -592,18 +595,6 @@ export function createScreencastController(options: {
   };
 
   /**
-   * A JPEG pointer frame stamped with the frame its press was made on, which
-   * a release built later would otherwise replace with the one painted then.
-   */
-  const stampPress = (
-    frame: ScreencastPointerInput,
-    surface: PressSurface,
-  ): ScreencastPointerInput =>
-    frame.castSequence === null
-      ? frame
-      : { ...frame, castSequence: surface.token };
-
-  /**
    * What became of one touch tap, at debug level: a tap the page never
    * receives is otherwise silent on both sides of the wire.
    */
@@ -640,7 +631,10 @@ export function createScreencastController(options: {
       ),
   );
 
-  const sendInput = (frame: ScreencastInputFrame): void => {
+  const sendWireInput = (
+    frame: ScreencastInputFrame,
+    channel: BrowserInputChannelLabel | null,
+  ): void => {
     if (activeArmEpoch === null) return;
     if (frame.kind === "pointer" && frame.type === "down") {
       textTargetLost = false;
@@ -658,9 +652,7 @@ export function createScreencastController(options: {
     inputSequence += 1;
     const transport = inputTransport;
     const preferred =
-      transport === null || captureMode !== "video"
-        ? null
-        : inputTransportLabel(frame);
+      transport === null || captureMode !== "video" ? null : channel;
     // A move or wheel sent on the lossy channel while a reliable frame is
     // still unconsumed can overtake it, and the host's one sequence would then
     // reject the tap or key as stale. Behind it, on the ordered reliable
@@ -727,24 +719,36 @@ export function createScreencastController(options: {
   // Coalescing every tick into at most one send per animation frame caps each
   // continuous stream at ~60/s, leaving headroom for keyboard bursts and
   // clicks sharing the same budget.
-  const moveInput = rafCoalescer((_pending, next) => next, sendInput);
+  const moveInput = rafCoalescer(
+    (_pending, next) => next,
+    (frame) => {
+      sendWireInput(frame, "input-lossy");
+    },
+  );
+  const sendWheel = (
+    frame: ScreencastPointerInput,
+    channel: BrowserInputChannelLabel,
+  ): void => {
+    moveInput.flush();
+    sendWireInput(frame, channel);
+  };
   const wheelInput = rafCoalescer(
     (pending, next) => ({
       ...next,
       deltaX: pending.deltaX + next.deltaX,
       deltaY: pending.deltaY + next.deltaY,
     }),
-    // A pending move belongs ahead of the wheel it preceded.
-    (frame) => {
-      moveInput.flush();
-      sendInput(frame);
-    },
+    (frame) => sendWheel(frame, "input-lossy"),
   );
 
-  const sendDiscretePointer = (frame: ScreencastPointerInput): void => {
-    wheelInput.flush();
+  // A pending wheel and the discrete input that follows it have to take the
+  // same ordered paths. Once a wheel's own animation frame sends it, that
+  // continuous input remains droppable.
+  const sendInput = (frame: ScreencastInputFrame): void => {
     moveInput.flush();
-    sendInput(frame);
+    const wheel = wheelInput.take();
+    if (wheel !== null) sendWireInput(wheel, "input-reliable");
+    sendWireInput(frame, inputTransportLabel(frame));
   };
 
   // The chain describes what the page received, using the original press
@@ -756,7 +760,7 @@ export function createScreencastController(options: {
     const counted = nextPointerClickCount(pointerClickCount, press, press.at);
     pointerClickCount = counted;
     const down = { ...frame, clickCount: counted.count };
-    sendDiscretePointer(down);
+    sendInput(down);
     return down;
   };
 
@@ -766,7 +770,7 @@ export function createScreencastController(options: {
     press: PointerPress,
   ): void => {
     const { clickCount } = sendPointerDown(down, press);
-    sendDiscretePointer({ ...up, clickCount });
+    sendInput({ ...up, clickCount });
   };
 
   const invalidateTextTarget = (): void => {
@@ -884,9 +888,13 @@ export function createScreencastController(options: {
   };
 
   /** Whether the buffered mouse click reached the page. */
-  const deliverArmBuffer = (press: PointerPress): boolean => {
+  const deliverArmBuffer = (
+    press: PointerPress,
+    beforeClick: () => void,
+  ): boolean => {
     const gesture = armBuffer.takeIfCurrent(pressStillAimed);
     if (gesture === null) return false;
+    beforeClick();
     // The release was built when the button came up, against whatever was
     // painted then; the click names the frame it was pressed on.
     sendPointerClick(
@@ -897,18 +905,16 @@ export function createScreencastController(options: {
     return true;
   };
 
-  const replayWheel = (
+  const mapReplayWheel = (
     entry: Extract<PendingInput, { kind: "wheel" }>,
-  ): void => {
-    const frame = buildPointerFrame({
+  ): ScreencastPointerInput | null =>
+    buildPointerFrame({
       event: entry.pointer,
       type: "wheel",
       clampToEdge: true,
       deltaX: entry.deltaX,
       deltaY: entry.deltaY,
     });
-    if (frame !== null) sendDiscretePointer(frame);
-  };
 
   /**
    * The input made while the arm request was in flight, replayed in the order
@@ -930,11 +936,19 @@ export function createScreencastController(options: {
     pendingInput = [];
     if (activeArmEpoch === null) return;
     let discardedOnReplay = false;
+    const wheels: ScreencastPointerInput[] = [];
+    const flushWheels = (channel: BrowserInputChannelLabel): void => {
+      for (const wheel of wheels) sendWheel(wheel, channel);
+      wheels.length = 0;
+    };
+    const beforeDiscrete = (): void => flushWheels("input-reliable");
     for (const entry of queued) {
       switch (entry.kind) {
-        case "wheel":
-          replayWheel(entry);
+        case "wheel": {
+          const wheel = mapReplayWheel(entry);
+          if (wheel !== null) wheels.push(wheel);
           break;
+        }
         case "tap": {
           if (!pressStillAimed(entry.surface)) {
             logTap("stale-on-arm", entry.surface.token);
@@ -943,11 +957,12 @@ export function createScreencastController(options: {
             break;
           }
           logTap("sent-on-arm", entry.surface.token);
+          beforeDiscrete();
           sendPointerClick(entry.down, entry.up, entry.press);
           break;
         }
         case "click":
-          if (!deliverArmBuffer(entry.press)) {
+          if (!deliverArmBuffer(entry.press, beforeDiscrete)) {
             discardedOnReplay = true;
             noteLostPress();
           }
@@ -957,14 +972,17 @@ export function createScreencastController(options: {
           break;
         case "text":
           if (!textTargetLost) {
+            beforeDiscrete();
             sendInput({ kind: "insertText", text: entry.text });
           }
           break;
         case "nav":
+          beforeDiscrete();
           sendInput(entry.frame);
           break;
       }
     }
+    flushWheels("input-lossy");
     // After a stale replay, the first live press starts its own chain.
     if (discardedOnReplay) pointerClickCount = null;
   };
@@ -1025,8 +1043,8 @@ export function createScreencastController(options: {
   };
 
   const requestNav = (frame: ScreencastNavInput): void => {
+    invalidateTextTarget();
     if (activeArmEpoch !== null) {
-      pendingKey = null;
       sendInput(frame);
       return;
     }
@@ -1034,12 +1052,15 @@ export function createScreencastController(options: {
     armForGesture();
   };
 
-  const releaseForwardedPageKeys = (): void => {
-    for (const { frame } of forwardedKeyDowns.values()) {
+  const releaseForwardedKeys = (codeLessOnly: boolean): void => {
+    for (const [identity, { frame }] of forwardedKeyDowns) {
+      if (codeLessOnly && frame.code !== "") continue;
+      forwardedKeyDowns.delete(identity);
       sendInput({ ...frame, type: "keyUp", autoRepeat: false });
     }
-    forwardedKeyDowns.clear();
   };
+
+  const releaseForwardedPageKeys = (): void => releaseForwardedKeys(false);
 
   const buildPointerFrame = (request: {
     readonly event: PointerLike;
@@ -1208,7 +1229,7 @@ export function createScreencastController(options: {
       // The release of a press the page took is owed even with nothing on
       // screen to aim it at: it goes against the press's own frame, and the
       // host lets go where the press went, with the keys held now.
-      sendDiscretePointer(
+      sendInput(
         frame === null
           ? {
               ...down,
@@ -1232,7 +1253,7 @@ export function createScreencastController(options: {
       for (const [button, accepted] of acceptedPointerDowns) {
         if (accepted.pointerId !== event.pointerId) continue;
         acceptedPointerDowns.delete(button);
-        sendDiscretePointer({
+        sendInput({
           ...accepted.frame,
           type: "up",
           buttons: 0,
@@ -1270,22 +1291,6 @@ export function createScreencastController(options: {
     shiftKey: event.shiftKey,
   });
 
-  /** The same pointer, reported where the finger first touched down. */
-  const touchPointerLikeAt = (
-    touch: ActiveTouch,
-    event: ReactPointerEvent<HTMLButtonElement>,
-    buttons: number,
-  ): PointerLike => ({
-    clientX: touch.startX,
-    clientY: touch.startY,
-    button: 0,
-    buttons,
-    altKey: event.altKey,
-    ctrlKey: event.ctrlKey,
-    metaKey: event.metaKey,
-    shiftKey: event.shiftKey,
-  });
-
   const onTouchPointerDown = (
     event: ReactPointerEvent<HTMLButtonElement>,
   ): void => {
@@ -1300,6 +1305,13 @@ export function createScreencastController(options: {
       startX: event.clientX,
       startY: event.clientY,
       downSurface: currentSurface(),
+      downFrame: buildPointerFrame({
+        event: touchPointerLike(event, 1),
+        type: "down",
+        clampToEdge: true,
+        deltaX: 0,
+        deltaY: 0,
+      }),
       lastX: event.clientX,
       lastY: event.clientY,
       scrolling: false,
@@ -1345,7 +1357,8 @@ export function createScreencastController(options: {
       deltaY: -deltaY,
     });
     if (frame === null) return;
-    sendDiscretePointer(frame);
+    wheelInput.flush();
+    sendWheel(frame, "input-lossy");
   };
 
   /** Whether the finger has travelled far enough to mean a scroll. */
@@ -1399,10 +1412,6 @@ export function createScreencastController(options: {
       return;
     }
     invalidateTextTarget();
-    // Built from where the finger LANDED and judged against what was on
-    // screen then. Judging the pointer-up event's own frame instead would wave
-    // through a release after the page moved, clicking whatever moved under
-    // the finger.
     const downSequence = touch.downSurface.token;
     // Refused, not merely stamped. A tap belongs to the page as it stood under
     // the press; once that has moved the coordinates describe content that
@@ -1416,27 +1425,13 @@ export function createScreencastController(options: {
       noteLostPress();
       return;
     }
-    const downEvent = touchPointerLikeAt(touch, event, 1);
-    const builtDown = buildPointerFrame({
-      event: downEvent,
-      type: "down",
-      clampToEdge: true,
-      deltaX: 0,
-      deltaY: 0,
-    });
-    const builtUp = buildPointerFrame({
-      event: touchPointerLikeAt(touch, event, 0),
-      type: "up",
-      clampToEdge: true,
-      deltaX: 0,
-      deltaY: 0,
-    });
-    if (builtDown === null || builtUp === null) {
+    const pressed = touch.downFrame;
+    if (pressed === null) {
       logTap("unmapped", downSequence);
       noteLostPress();
       return;
     }
-    if (acceptedPointerDowns.has(builtDown.button)) {
+    if (acceptedPointerDowns.has(pressed.button)) {
       logTap("button-held", downSequence);
       noteLostPress();
       return;
@@ -1449,9 +1444,17 @@ export function createScreencastController(options: {
     // handler, so it is still the user gesture iOS requires. Nothing has to
     // undo it: only a deliberate release disarms, so focus leaving the IME
     // input later costs the tile nothing.
-    const pressed = stampPress(builtDown, touch.downSurface);
-    const released = stampPress(builtUp, touch.downSurface);
-    const press = pointerPress(downEvent);
+    const released: ScreencastPointerInput = {
+      ...pressed,
+      type: "up",
+      buttons: 0,
+      modifiers: inputModifiers(event),
+    };
+    const press = pointerPress({
+      button: 0,
+      clientX: touch.startX,
+      clientY: touch.startY,
+    });
     refs.imeInputRef.current?.focus();
     if (activeArmEpoch !== null) {
       logTap("sent", downSequence);
@@ -1620,12 +1623,16 @@ export function createScreencastController(options: {
    */
   const sendOwedKeyUp = (
     event: KeyReleaseEvent,
-    flushPending: boolean,
+    source: "ime" | "ime-refused" | "outside",
   ): boolean => {
     if (activeArmEpoch === null) return false;
     const code = screencastKeyCode(event);
-    const identity = heldKeyIdentity(code, event, flushPending);
-    if (flushPending && pendingKey?.identity === identity) flushPendingKey();
+    const identity =
+      source === "outside"
+        ? keyReleaseIdentity(code, event.key)
+        : heldKeyIdentity(code, event, source === "ime");
+    if (source === "ime" && pendingKey?.identity === identity)
+      flushPendingKey();
     const held = forwardedKeyDowns.get(identity);
     if (held === undefined) return false;
     forwardedKeyDowns.delete(identity);
@@ -1648,7 +1655,10 @@ export function createScreencastController(options: {
       activeDialog !== null ||
       event.nativeEvent.isComposing ||
       composing;
-    if (sendOwedKeyUp(event, !pressesRefused) || claimed) {
+    if (
+      sendOwedKeyUp(event, pressesRefused ? "ime-refused" : "ime") ||
+      claimed
+    ) {
       event.preventDefault();
     }
   };
@@ -1846,12 +1856,12 @@ export function createScreencastController(options: {
       event.stopPropagation();
       // A paste chord can be claimed on the autorepeat of a key the page was
       // already told is down; that key's up is still the page's.
-      sendOwedKeyUp(event, false);
+      sendOwedKeyUp(event, "outside");
     },
     handleDocumentKeyUp: (event) => {
       // The tab's own input forwards its key-ups itself.
       if (event.target === refs.imeInputRef.current) return;
-      sendOwedKeyUp(event, false);
+      sendOwedKeyUp(event, "outside");
     },
     handleBeforeInput: (event) => {
       // The held key is about to become composed text, which reaches the page
@@ -1864,9 +1874,9 @@ export function createScreencastController(options: {
       }
     },
     noteNavState: (url, loading) => {
-      // A page the host moved to, by a redirect or an agent, is not the field
-      // the held key was pressed for.
-      if (url !== navUrl || (loading && !navLoading)) pendingKey = null;
+      // A redirect or navigation takes the target away from held keys and
+      // composition alike. A repeated report leaves their target alone.
+      if (url !== navUrl || (loading && !navLoading)) invalidateTextTarget();
       navUrl = url;
       navLoading = loading;
     },
@@ -1955,6 +1965,10 @@ export function createScreencastController(options: {
       },
       onBlur: () => {
         pendingKey = null;
+        // The document can still identify physical keys by code after focus
+        // leaves. An empty code cannot identify a glyph changed by Shift
+        // outside the IME, so release it from the frame we actually sent.
+        releaseForwardedKeys(true);
       },
       onKeyDown: onImeKeyDown,
       onKeyUp: onImeKeyUp,
@@ -2027,6 +2041,8 @@ interface RafCoalescer {
   readonly schedule: (frame: ScreencastPointerInput) => void;
   /** Emits whatever is pending right now (a discrete frame needs it ordered ahead). */
   readonly flush: () => void;
+  /** Takes pending input before a caller chooses how to send it. */
+  readonly take: () => ScreencastPointerInput | null;
   /** Drops whatever is pending without emitting it (teardown, pointer cancel). */
   readonly cancel: () => void;
 }
@@ -2067,10 +2083,15 @@ function rafCoalescer(
     window.cancelAnimationFrame(raf);
     raf = null;
   };
-  const flush = (): void => {
+  const take = (): ScreencastPointerInput | null => {
     const frame = pending;
     pending = null;
     cancelRaf();
+    return frame;
+  };
+
+  const flush = (): void => {
+    const frame = take();
     if (frame !== null) emit(frame);
   };
 
@@ -2084,6 +2105,7 @@ function rafCoalescer(
       });
     },
     flush,
+    take,
     cancel: () => {
       pending = null;
       cancelRaf();
