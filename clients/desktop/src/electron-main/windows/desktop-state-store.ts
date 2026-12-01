@@ -418,7 +418,10 @@ export class DesktopStateStore {
       this.inFlight = null;
       const unreadable = this.unreadable;
       if (unreadable === null) {
-        if (this.queued.length > 0) this.startBatch();
+        // A change answered while the file was unreadable queued no waiter
+        // but is still owed; a failed write leaves it to the retry instead.
+        if (this.queued.length > 0 || (this.dirty && this.retryTimer === null))
+          this.startBatch();
         return;
       }
       // Changes made during the failed read wait for the retry with the rest.
@@ -591,8 +594,10 @@ export class DesktopStateStore {
         };
   }
 
-  /** Rename an unparsable file aside, so the empty payload owns the name. */
-  /** Move unparsable bytes aside. Answers why it could not, or `null`. */
+  /**
+   * Rename an unparsable file aside, so the empty payload owns the name.
+   * Answers why it could not, or `null`.
+   */
   private async setAside(): Promise<{ readonly error: unknown } | null> {
     const aside = join(
       dirname(this.filePath),

@@ -407,6 +407,42 @@ describe("DesktopStateStore with a file it could not read", () => {
     });
   });
 
+  it("saves, without a flush, a change answered while the recovery write was landing", async () => {
+    const seeded = new DesktopStateStore({ filePath, logger });
+    await seeded.load();
+    await afterBatch(
+      seeded.setWindowSnapshot("window-a", snapshotWithTab("tab-a", "Alpha")),
+    );
+
+    faults.readFailures = 2;
+    const store = new DesktopStateStore({ filePath, logger });
+    await store.load();
+    await expect(
+      afterBatch(
+        store.setWindowSnapshot("window-b", snapshotWithTab("tab-b", "Bravo")),
+      ),
+    ).rejects.toThrow("injected EIO");
+
+    const recoveryOnDisk = Promise.withResolvers<void>();
+    // Fires once the recovery's payload is on disk, before its write settles.
+    const stop = store.onDurableLandingLineage(() => {
+      stop();
+      store
+        .setWindowSnapshot("window-b", snapshotWithTab("tab-b", "Latest"))
+        .catch(() => undefined);
+      recoveryOnDisk.resolve();
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await recoveryOnDisk.promise;
+    await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
+    await vi.waitFor(async () => {
+      expect(await reopenedNames(filePath)).toEqual({
+        "window-a": "Alpha",
+        "window-b": "Latest",
+      });
+    });
+  });
+
   it("keeps an unparsable file it cannot set aside on one retry chain, then sets it aside", async () => {
     await writeFile(filePath, "{ not json");
     faults.setAsideFailures = Number.MAX_SAFE_INTEGER;
