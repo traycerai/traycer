@@ -41,6 +41,7 @@ export function sandboxSetupStageAfterPick(
   return { opened: record.opened, picked: { target, userId } };
 }
 
+/** Both sides go through the one builder, so their keys serialize in one order. */
 function sameTarget(
   left: StagedSandboxTarget,
   right: StagedSandboxTarget,

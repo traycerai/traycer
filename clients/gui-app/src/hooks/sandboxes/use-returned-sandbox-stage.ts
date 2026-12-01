@@ -24,6 +24,7 @@ import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-
 import {
   followSandboxSetupStage,
   useLandingDraftStore,
+  type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 
 function signedInUserId(): string | null {
@@ -100,13 +101,13 @@ interface SetupStageFallback {
 }
 
 function landingSetupTarget(
+  drafts: ReadonlyArray<LandingDraftTab>,
   draftId: string | null,
   userId: string | null,
 ): StagedSandboxTarget | null {
   if (draftId === null) return null;
-  const record = useLandingDraftStore
-    .getState()
-    .drafts.find((draft) => draft.id === draftId)?.sandboxSetupStage;
+  const record = drafts.find((draft) => draft.id === draftId)
+    ?.sandboxSetupStage;
   return record === undefined ? null : sandboxSetupStageTarget(record, userId);
 }
 
@@ -139,20 +140,21 @@ export function useLandingReturnedSandbox(
     if (draftId !== null)
       useLandingDraftStore.getState().setDraftReturnedSandbox(draftId, null);
   }, [draftId]);
-  const setupTarget = useLandingDraftStore((state) => {
-    const record =
-      draftId === null
-        ? undefined
-        : state.drafts.find((draft) => draft.id === draftId)?.sandboxSetupStage;
-    return record === undefined ? null : sandboxSetupStageTarget(record, userId);
-  });
+  const setupTarget = useLandingDraftStore((state) =>
+    landingSetupTarget(state.drafts, draftId, userId),
+  );
   const setup = useMemo(
     (): SetupStageFallback | null =>
       draftId === null || setupTarget === null
         ? null
         : {
             target: setupTarget,
-            read: () => landingSetupTarget(draftId, signedInUserId()),
+            read: () =>
+              landingSetupTarget(
+                useLandingDraftStore.getState().drafts,
+                draftId,
+                signedInUserId(),
+              ),
             follow: (target) =>
               followSandboxSetupStage(draftId, target, signedInUserId()),
           },
