@@ -27,7 +27,12 @@ import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapsho
 import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
 import type { LandingImageBudgetReservation } from "@/lib/composer/landing-image-budget";
 import { landingDraftsReady } from "@/lib/composer/landing-image-gc";
-import { importImagesIntoLanding } from "@/lib/composer/landing-image-import";
+import { importImagesUnder } from "@/lib/composer/landing-image-import";
+import {
+  startImageWrite,
+  startImageWriteUnder,
+  type LandingImageWrite,
+} from "@/lib/composer/landing-image-store";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import { mintDraftId } from "@/lib/drafts/draft-ids";
 import { flushActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
@@ -36,6 +41,7 @@ import { appLogger, describeLogError } from "@/lib/logger";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   emptyLandingDraftWorkspaceSnapshot,
+  landingDraftsClearRevision,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 
@@ -232,8 +238,9 @@ export interface StashConversionInput {
   readonly lastTouchedAt: number;
   readonly readBlob: (hash: string) => Promise<ImageBlob | null>;
   /**
-   * The caller's account fence, re-asked SYNCHRONOUSLY immediately before the
-   * install.
+   * The caller's fence (its account; for the local stash on desktop, also the
+   * clear its landing drafts live under), re-asked SYNCHRONOUSLY immediately
+   * before the install.
    *
    * A check the caller makes before calling this proves nothing: the image
    * import below awaits blob reads and IndexedDB writes, and an entry with no
@@ -250,6 +257,8 @@ export interface StashConversionInput {
    * stash asks the main process's ledger, which retires it at a clear.
    */
   readonly admitted: () => Promise<boolean>;
+  /** The write the entry's images are stored through, begun where its source was admitted. */
+  readonly write: LandingImageWrite;
 }
 
 /**
@@ -315,12 +324,15 @@ async function runStashConversion(
   let content = input.content;
   let reservation: LandingImageBudgetReservation | null = null;
   try {
-    const imported = await importImagesIntoLanding({
-      content: input.content,
-      blobHashes: input.blobHashes,
-      readBlob: input.readBlob,
-      draftId: null,
-    });
+    const imported = await importImagesUnder(
+      {
+        content: input.content,
+        blobHashes: input.blobHashes,
+        readBlob: input.readBlob,
+        draftId: null,
+      },
+      input.write,
+    );
     if (imported !== null) {
       content = imported.content;
       reservation = imported.reservation;
@@ -407,20 +419,31 @@ export async function landingDraftsAreReady(): Promise<boolean> {
  * them. Never rejects: a failure logs at `warn` and leaves the database for
  * the next launch.
  *
- * On desktop the main process's ledger decides, before the database is read
- * and again before each install: a clear it accepted retired the stash,
- * whether or not Chromium's sweep then ran, and the database is deleted.
+ * On desktop the main process's ledger decides: a clear it accepted retired
+ * the stash, whether or not Chromium's sweep then ran, and the database is
+ * deleted. The pass runs under the clear revision main admitted it at: every
+ * image it stores goes to main under that revision, an entry is installed
+ * only after main admits it again at that revision and while this window's
+ * landing drafts still live under it, and the new draft reaches main under
+ * it. A clear at any point refuses what follows.
  */
 export async function migrateLocalStash(): Promise<void> {
   try {
     if (!(await landingDraftsAreReady())) return;
     const ledger = desktopDraftImages();
-    const admitted = async (): Promise<boolean> =>
-      ledger === null || (await ledger.legacyImport()).kind === "importable";
-    if (!(await admitted())) {
+    const plan = ledger === null ? null : await ledger.legacyImport();
+    if (plan !== null && plan.kind !== "importable") {
       await deleteStashDb();
       return;
     }
+    const revision = plan === null ? null : plan.revision;
+    const write =
+      revision === null ? startImageWrite() : startImageWriteUnder(revision);
+    const admitted = async (): Promise<boolean> => {
+      if (ledger === null) return true;
+      const now = await ledger.legacyImport();
+      return now.kind === "importable" && now.revision === revision;
+    };
     const db = await openStashDb();
     if (db === null) return;
     try {
@@ -439,7 +462,8 @@ export async function migrateLocalStash(): Promise<void> {
       // current when a given entry finishes.
       const migrationOwner = currentDraftBlobOwnerId();
       const stillCurrent = (): boolean =>
-        currentDraftBlobOwnerId() === migrationOwner;
+        currentDraftBlobOwnerId() === migrationOwner &&
+        (revision === null || landingDraftsClearRevision() === revision);
       for (const [rank, entry] of entries.entries()) {
         const outcome = await convertStashEntry({
           stashId: entry.id,
@@ -449,6 +473,7 @@ export async function migrateLocalStash(): Promise<void> {
           readBlob: (hash) => readStashBlob(db, hash),
           stillCurrent,
           admitted,
+          write,
         });
         // Stop the whole pass, not just this entry. The account moved, so
         // every remaining entry would be refused for the same reason - and

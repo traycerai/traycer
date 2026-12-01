@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { vi } from "vitest";
 import {
   installRealDraftImages,
@@ -82,4 +83,28 @@ export async function launchDesktopDraftWindowAttachingLate(
       await preferenceStorage.whenServed(key);
     },
   };
+}
+
+/**
+ * Main's window state over the window file in `directory`, as a launch opens
+ * it: loaded, judged by the ledger's clears, and cleared by the next one.
+ */
+export async function openSavedLandingWindows(
+  main: DesktopStateTestMain,
+  directory: string,
+) {
+  const { PerWindowState } =
+    await import("../../../../../desktop/src/electron-main/windows/per-window-state");
+  const { DesktopStateStore } =
+    await import("../../../../../desktop/src/electron-main/windows/desktop-state-store");
+  const filePath = join(directory, "desktop-windows.json");
+  const disk = new DesktopStateStore({
+    filePath,
+    logger: { warn: vi.fn(), error: vi.fn() },
+  });
+  await disk.load();
+  disk.bindClearFence(main.service);
+  const windows = new PerWindowState(disk);
+  main.attachSavedLandingWindows(windows);
+  return { disk, windows, filePath };
 }

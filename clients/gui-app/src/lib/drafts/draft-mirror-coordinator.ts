@@ -12,6 +12,7 @@ import {
 import { appLogger, describeLogError } from "@/lib/logger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import {
   registerExtraImageRootSource,
   registerExtraImageSizeSource,
@@ -470,6 +471,7 @@ async function convertStashDocument(
       // A row a host or the cloud lists is not Chromium's: a clear there
       // retires it at its source.
       admitted: () => Promise.resolve(true),
+      write: startImageWrite(),
     });
   } catch (error: unknown) {
     appLogger.warn("[draft-mirror] stash conversion failed", {

@@ -23,7 +23,10 @@ import {
   tryReserveLandingImageResidency,
   type LandingImageBudgetReservation,
 } from "@/lib/composer/landing-image-budget";
-import { startImageWrite } from "@/lib/composer/landing-image-store";
+import {
+  startImageWrite,
+  type LandingImageWrite,
+} from "@/lib/composer/landing-image-store";
 import { stringValue } from "@/lib/composer/tiptap-json-content";
 
 export interface LandingImageImportResult {
@@ -74,10 +77,20 @@ export interface LandingImageImportInput {
  * Returns `null` on measured-budget rejection or a `LandingImageWrite.put` failure (both
  * release their own reservation before returning).
  */
-export async function importImagesIntoLanding(
+export function importImagesIntoLanding(
   input: LandingImageImportInput,
 ): Promise<LandingImageImportResult | null> {
-  const write = startImageWrite();
+  return importImagesUnder(input, startImageWrite());
+}
+
+/**
+ * {@link importImagesIntoLanding} through `write`, begun where the operation
+ * the import belongs to was admitted: a clear since then refuses its puts.
+ */
+export async function importImagesUnder(
+  input: LandingImageImportInput,
+  write: LandingImageWrite,
+): Promise<LandingImageImportResult | null> {
   const atoms = uniqueImageAtomsInOrder(input.content);
   if (atoms.length === 0) {
     // Nothing to charge - hand back a reservation whose release is trivially

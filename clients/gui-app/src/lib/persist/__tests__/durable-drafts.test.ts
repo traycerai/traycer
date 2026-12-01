@@ -30,6 +30,7 @@ import {
 import {
   launchDesktopDraftWindow,
   launchDesktopDraftWindowAttachingLate,
+  openSavedLandingWindows,
 } from "./desktop-draft-window";
 
 const COMPOSER_KEY = "traycer-gui-app:composer-drafts-by-task";
@@ -327,27 +328,11 @@ const BEFORE_CLEAR: DesktopPerWindowLandingDraft = {
 /** The window file, in its own folder as in production. */
 let windowsDirectory = "";
 
-/**
- * Main's window state over the window file, as a launch opens it: loaded,
- * judged by the ledger's clears, and cleared by the next one.
- */
+/** {@link openSavedLandingWindows} in this test's windows folder. */
 async function openWindowFile(main: DesktopStateTestMain) {
-  const { PerWindowState } =
-    await import("../../../../../desktop/src/electron-main/windows/per-window-state");
-  const { DesktopStateStore } =
-    await import("../../../../../desktop/src/electron-main/windows/desktop-state-store");
   if (windowsDirectory === "")
     windowsDirectory = await mkdtemp(join(tmpdir(), "traycer-windows-"));
-  const filePath = join(windowsDirectory, "desktop-windows.json");
-  const disk = new DesktopStateStore({
-    filePath,
-    logger: { warn: vi.fn(), error: vi.fn() },
-  });
-  await disk.load();
-  disk.bindClearFence(main.service);
-  const windows = new PerWindowState(disk);
-  main.attachSavedLandingWindows(windows);
-  return { disk, windows, filePath };
+  return openSavedLandingWindows(main, windowsDirectory);
 }
 
 /** Quit, lose every Local Storage key, and launch again. */
@@ -841,7 +826,7 @@ describe("drafts Local Storage holds after the record took over", () => {
   });
 });
 
-describe("drafts Local Storage holds from before a Clear", () => {
+describe("drafts an earlier build left in Local Storage", () => {
   const INTERVIEW_SOURCE = `traycer-gui-app:interview-drafts-by-task:${chatDraftKey(ADDRESS)}:block-1`;
 
   function writeInterviewSource(draftId: string): void {
@@ -986,6 +971,114 @@ describe("drafts Local Storage holds from before a Clear", () => {
     ).toBe("iv-older-build");
     expect(composerText(relaunched, ADDRESS)).toEqual(doc("older build"));
     expect(draftKeysInLocalStorage()).toEqual([]);
+  });
+
+  it("never puts back a draft the person removed while its adoption waited to be saved", async () => {
+    writeInterviewSource("iv-adopted");
+    const main = await launchMain();
+    await openDraftWindow(main, "w1");
+    await main.quit();
+    // The cleanup after that adoption never ran.
+    writeInterviewSource("iv-adopted");
+
+    let denied = true;
+    const next = await DesktopStateTestMain.createIn(
+      directory,
+      new DesktopStateTestAuthSession(),
+      {
+        ...nodeDesktopStateFs,
+        writeFile: async (path, data) => {
+          if (denied && path.includes("interview-drafts-by-task")) {
+            throw new Error("EIO");
+          }
+          await nodeDesktopStateFs.writeFile(path, data);
+        },
+      },
+    );
+    mains.push(next);
+    const refused = Promise.withResolvers<undefined>();
+    const save = next.service.saveConfirmed.bind(next.service);
+    vi.spyOn(next.service, "saveConfirmed").mockImplementation(
+      async (request) => {
+        const result = await save(request);
+        if (!result.saved) refused.resolve(undefined);
+        return result;
+      },
+    );
+    const late = await openDraftWindowLateAttach(next, "w1", () => undefined);
+    await late.attach();
+    // The adoption's first save is refused, and it waits to try again.
+    await refused.promise;
+    late.window.interviews.useInterviewDraftStore
+      .getState()
+      .clearDraft(ADDRESS, "block-1");
+    denied = false;
+    await next.flush();
+    await vi.runOnlyPendingTimersAsync();
+    await next.flush();
+
+    const after = await relaunchAfterChromiumLoss(next, "w1");
+    expect(
+      after.window.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1"),
+    ).toBeNull();
+  });
+
+  it("takes in a draft from before drafts were kept by task when Local Storage has no room to move it", async () => {
+    window.localStorage.setItem(
+      "traycer-gui-app:composer-drafts",
+      JSON.stringify({
+        state: {
+          drafts: {
+            [ADDRESS.chatId]: {
+              content: doc("kept by chat"),
+              selection: null,
+              draftId: "draft-by-chat",
+              targetEpicId: ADDRESS.epicId,
+            },
+          },
+          pendingSubmittedDraftDeletes: {},
+        },
+        version: 1,
+      }),
+    );
+    window.localStorage.setItem(
+      `traycer-gui-app:interview-drafts:${ADDRESS.chatId}:block-1`,
+      JSON.stringify({
+        pageIndex: 0,
+        answers: [],
+        draftId: "iv-by-chat",
+        targetEpicId: ADDRESS.epicId,
+      }),
+    );
+    const setItem = Storage.prototype.setItem.bind(window.localStorage);
+    const full = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (
+          key === COMPOSER_KEY ||
+          key.startsWith("traycer-gui-app:interview-drafts-by-task")
+        ) {
+          throw new DOMException("full", "QuotaExceededError");
+        }
+        setItem(key, value);
+      });
+    const main = await launchMain();
+    const first = await openDraftWindow(main, "w1");
+    full.mockRestore();
+    expect(composerText(first, ADDRESS)).toEqual(doc("kept by chat"));
+    expect(
+      first.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1")?.draftId,
+    ).toBe("iv-by-chat");
+    // The retired keys go once their drafts are the main process's.
+    expect(draftKeysInLocalStorage()).toEqual([]);
+    await main.flush();
+
+    const after = await relaunchAfterChromiumLoss(main, "w1");
+    expect(composerText(after.window, ADDRESS)).toEqual(doc("kept by chat"));
+    expect(
+      after.window.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1")
+        ?.draftId,
+    ).toBe("iv-by-chat");
   });
 });
 

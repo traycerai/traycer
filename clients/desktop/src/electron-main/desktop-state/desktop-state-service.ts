@@ -17,9 +17,14 @@ import {
   isAccountPreferenceOperation,
 } from "@traycer-clients/shared/account-preference-operations";
 import { devicePreferenceOperationKey } from "@traycer-clients/shared/device-preference-operations";
-import { DRAFT_SOURCES_RETIRED } from "@traycer-clients/shared/draft-entry-operations";
+import {
+  DRAFT_SOURCES_RETIRED,
+  type DraftEntry,
+  type DraftEntryOperation,
+} from "@traycer-clients/shared/draft-entry-operations";
 import type { PreferenceOperationOutcome } from "@traycer-clients/shared/preference-field-edits";
 import { preferenceEditOutcome } from "@/lib/persist/apply-preference-operation";
+import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type {
@@ -1211,10 +1216,15 @@ export class DesktopStateService {
           refusal: CONFIRMED_CLEARED,
         };
       }
+      const adoption =
+        request.operation.kind === "draft-entries-adopt" &&
+        !this.legacyImportsRetired()
+          ? await this.unadopted(unit, request.operation)
+          : null;
       const applied = this.editOutcome(unit, unit.current.value, {
         version: request.version,
         fields: [],
-        operation: request.operation,
+        operation: adoption?.operation ?? request.operation,
       });
       if (applied.kind === "refused") {
         return {
@@ -1339,6 +1349,10 @@ export class DesktopStateService {
       this.settleDurable(unit, unit.editSeq);
       cancelTimers(unit);
       await this.retireAfterCommit(unit, marked);
+      if (adoption !== null && adoption.keys.length > 0) {
+        this.retireInMemory(adoption.keys);
+        await this.flushLedger();
+      }
       this.emitRecord(request.requestId, unit);
       return {
         requestId: request.requestId,
@@ -1346,6 +1360,41 @@ export class DesktopStateService {
         record: unit.current,
       };
     });
+  }
+
+  /**
+   * The adoption without what main has taken in before, and the ledger keys
+   * of what it takes now. An entry the record holds on disk is the record's:
+   * its key is retired here, before anything else can change the record, so
+   * however the person changes or removes it since, no later adoption puts it
+   * back. An entry an adoption saved is retired with that save.
+   */
+  private async unadopted(
+    unit: RecordUnit,
+    operation: Extract<DraftEntryOperation, { kind: "draft-entries-adopt" }>,
+  ): Promise<{
+    readonly operation: DraftEntryOperation;
+    readonly keys: readonly string[];
+  }> {
+    const state = asRecordValue(unit.durable.value?.state ?? null);
+    const held: string[] = [];
+    const entries: DraftEntry[] = [];
+    const keys: string[] = [];
+    for (const entry of operation.entries) {
+      const key = adoptionKey(unit.route.key, entry);
+      if (this.ledger.retired.has(key)) continue;
+      if (holdsPath(state, entry.path)) {
+        held.push(key);
+        continue;
+      }
+      entries.push(entry);
+      keys.push(key);
+    }
+    if (held.length > 0) {
+      this.retireInMemory(held);
+      await this.flushLedger();
+    }
+    return { operation: { ...operation, entries }, keys };
   }
 
   /**
@@ -3790,6 +3839,32 @@ function emailSourceKeys(unit: RecordUnit): readonly string[] {
   return unit.emailSource === null
     ? []
     : [emailRetireKey(unit.route, unit.emailSource)];
+}
+
+/**
+ * The retired-list entry of one draft an adoption took in: its record, its
+ * path and its value, so the same draft is never adopted again and a new one
+ * at the same path is.
+ */
+function adoptionKey(routeKey: string, entry: DraftEntry): string {
+  const digest = createHash("sha256")
+    .update(JSON.stringify([entry.path, entry.value]))
+    .digest("hex");
+  return `draft-adopted:${routeKey}:${digest}`;
+}
+
+/** Whether `state` holds anything at `path`. */
+function holdsPath(
+  state: DesktopStateRecordValue | null,
+  path: readonly string[],
+): boolean {
+  let current: JsonValue | null = state;
+  for (const segment of path) {
+    const record = asRecordValue(current);
+    if (record === null || !Object.hasOwn(record, segment)) return false;
+    current = record[segment] ?? null;
+  }
+  return true;
 }
 
 /** The retired-list entry a clear writes for every account's bucket of `route`. */

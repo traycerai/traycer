@@ -410,6 +410,18 @@ export function startImageWrite(): LandingImageWrite {
 }
 
 /**
+ * Begin a write under the clear revision `revision`, which an operation that
+ * spans several writes was admitted under: once this window adopts a later
+ * clear, or main has accepted one, every put is refused.
+ */
+export function startImageWriteUnder(revision: number): LandingImageWrite {
+  const desktop = desktopDraftImages();
+  const lifetime: WriteLifetime =
+    desktop === null ? null : { desktop, revision };
+  return { put: (bytes) => putUnder(lifetime, bytes) };
+}
+
+/**
  * Begin a restore of bytes fetched for a hash a document names, as
  * `startImageWrite` begins a write.
  */

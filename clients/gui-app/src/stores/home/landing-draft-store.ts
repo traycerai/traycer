@@ -1865,6 +1865,14 @@ subscribeDraftsClear((revision) => {
   if (revision > landingClearFence) emptyForClear(revision);
 });
 
+/**
+ * The clear this window's landing drafts live under: a draft created now is
+ * sent to main under it, and main refuses one from before its latest clear.
+ */
+export function landingDraftsClearRevision(): number {
+  return landingClearFence;
+}
+
 /** A fresh window's drafts and clear fence, for a test that shares this module. */
 export function resetLandingDraftsForTests(): void {
   landingClearFence = 0;
