@@ -32,10 +32,11 @@
  *
  * ## Evidence hierarchy (invariant 5) is structural here
  *
- * The engine has no cloud-DTO input at all: {@link HostFleetSnapshot} carries
- * identity and membership, never a status word. A DTO flip therefore cannot
- * reach a lease verdict even by accident - the type system has no channel for
- * it. Death is only ever reached through
+ * No cloud DTO reaches a lease: {@link HostFleetSnapshot} carries identity,
+ * membership and each host's ROUTE (`HostFleetEntry.route`), and the route is
+ * read only to ORDER the hosts the engine may pick for itself - never to
+ * exclude one. A DTO flip therefore cannot reach a lease verdict:
+ * `deriveLease` never reads the route. Death is only ever reached through
  * {@link CONFIRMED_DEATH_REFUSAL_STREAK} consecutive transport-confirmed
  * refusals/timeouts across THE APP's attempts, and any live session for a
  * host suppresses that accumulation entirely.
@@ -47,6 +48,7 @@ import {
   type AuthorityIdentitySource,
   type HostFleetSnapshot,
   type HostFleetEntry,
+  type HostFleetRoute,
   type HostFleetSource,
   type HostLeaseSnapshot,
   type LiveSessionAnnouncement,
@@ -369,6 +371,39 @@ function dispositionCounts(disposition: DialDisposition): boolean {
   return disposition === "counted" || disposition === "counted-reached-death";
 }
 
+/** {@link compareAutomaticCandidates}'s order over routes. */
+const AUTOMATIC_ROUTE_ORDER: Readonly<Record<HostFleetRoute, number>> = {
+  direct: 0,
+  relay: 1,
+  "relay-unconfirmed": 2,
+  "relay-recovery": 3,
+  "relay-refused": 4,
+};
+
+/**
+ * The engine's own order over the hosts it may pick for itself: by
+ * {@link HostFleetEntry.route}, then by hostId.
+ *
+ * The route orders and never decides: every route stays a candidate, so a
+ * stale or wrong registry word can only make the engine try a host later,
+ * never keep it from trying one. It is what keeps a sign-in from dialling
+ * offline computers one at a time ahead of an online one: nineteen hosts the
+ * registry lists offline no longer each cost a relay answer before a listed
+ * one is tried. hostId breaks ties, so the pick does not depend on the
+ * registry's row order or a port's: for the same fleet and the same evidence
+ * it is the same host.
+ */
+function compareAutomaticCandidates(
+  left: HostFleetEntry,
+  right: HostFleetEntry,
+): number {
+  const byRoute =
+    AUTOMATIC_ROUTE_ORDER[left.route] - AUTOMATIC_ROUTE_ORDER[right.route];
+  if (byRoute !== 0) return byRoute;
+  if (left.hostId < right.hostId) return -1;
+  return left.hostId > right.hostId ? 1 : 0;
+}
+
 /**
  * Incarnation ids identify a client instance to the engine that minted them;
  * they never cross a trust boundary and are never persisted, so a process
@@ -459,6 +494,29 @@ interface AttachmentRecord {
    * {@link ATTEMPT_DEDUP_WINDOW}.
    */
   readonly seenAttemptIds: BoundedIdSet;
+  /**
+   * Per host, the parked relay connections of THIS instance that found it
+   * absent ("no leg attached") before the host had ever answered this
+   * process.
+   *
+   * It takes those hosts out of the engine's OWN automatic pick at once, and
+   * does nothing else: the lease still waits for the full refusal streak, so
+   * the target, a pin, a tab or a named draft reads the host exactly as before.
+   * The relay's answer is definitive about the present - the host is not
+   * connected to it - so a host that has never answered gains nothing from
+   * two more parked reports as a CANDIDATE. Holding each such host for the
+   * streak's ~30 s is what made a sign-in with nineteen offline computers
+   * ahead of an online one take ten minutes.
+   *
+   * An answer lasts only while the connection that got it is still parked,
+   * because that connection is what would see the host come back. When it
+   * goes (`host-absence-ended` with its park id), or the instance itself goes
+   * (a reload, a closed window, an attach rotation, an identity change), so
+   * does its answer; once a host has none left it is a candidate again for
+   * whoever dials next. The refusals counted stay counted. Proof of life from
+   * anywhere outranks it (see `isAbsentBeforeServing`).
+   */
+  readonly absentParks: Map<string, Set<string>>;
   /**
    * hostId -> sessionId -> the authority's observation ordinal, scoped to
    * THIS incarnation because that is the scope in which `sessionId` is unique.
@@ -977,6 +1035,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       sessions: new Map<string, LiveSessionRecord>(),
       tombstonedSessionIds: new BoundedIdSet(SESSION_TOMBSTONE_WINDOW),
       seenAttemptIds: new BoundedIdSet(ATTEMPT_DEDUP_WINDOW),
+      absentParks: new Map<string, Set<string>>(),
       sessionOrdinals: new Map<string, Map<string, number>>(),
       evictedOrdinalFloor: new Map<string, number>(),
     };
@@ -1048,6 +1107,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         break;
       case "restart-intent":
         this.ingestRestartIntent(report);
+        break;
+      case "host-absence-ended":
+        this.endAbsence(attachment, report.hostId, report.parkId);
         break;
     }
     this.commit("failover");
@@ -1502,6 +1564,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     evidence.refusalStreak += 1;
+    if (report.absentParkId !== null && !evidence.provedAliveAtLeastOnce) {
+      const parks = attachment.absentParks.get(hostId) ?? new Set<string>();
+      parks.add(report.absentParkId);
+      attachment.absentParks.set(hostId, parks);
+    }
     this.recordDialDisposition(
       report,
       // Equality, not `>=`: this names the ONE report that crossed, which is
@@ -1565,6 +1632,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       attemptId: report.attemptId,
       refusalStreak: streakAfter,
       deathThreshold: CONFIRMED_DEATH_REFUSAL_STREAK,
+      absentParkId: report.absentParkId,
     });
     // Evidence for a host outside the fleet is DROPPED, so there is no stall
     // to track: this host has no lease to strand a surface on. Creating an
@@ -1843,6 +1911,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     for (const hostId of Array.from(this.dialStalls.keys())) {
       if (!present.has(hostId)) this.dialStalls.delete(hostId);
+    }
+    for (const record of this.reporters.values()) {
+      const parks = record.attachment?.absentParks;
+      if (parks === undefined) continue;
+      for (const hostId of Array.from(parks.keys())) {
+        if (!present.has(hostId)) parks.delete(hostId);
+      }
     }
   }
 
@@ -2221,6 +2296,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    *    authority itself called dead for the remaining seventeen - the
    *    enumeration above asks only about the destination, and this is the one
    *    question about the origin.
+   *  - Fallback to fallback, from an incumbent that has never answered
+   *    this process: NO window. The minimal window bounds a hop cascade
+   *    between hosts that have served, and an incumbent that never has is a
+   *    pick still waiting for its first answer (or one the relay already
+   *    reported absent, see `AttachmentRecord.absentParks`). Holding the
+   *    move would let whichever unproved pick a first fleet snapshot
+   *    produced answer before a newer snapshot's candidate could take over,
+   *    making the result depend on which arrived first. A return to the
+   *    TARGET keeps its full window either way: that window is about the
+   *    target's stability, not the incumbent's.
    *  - An incumbent held usable ONLY by the engine's own in-flight ensure: NO
    *    window either. The in-flight arm reports the local host `connecting`
    *    so that ∅ never shows for a host the engine is starting FOR the user -
@@ -2259,6 +2344,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       effectiveHostId === targetHostId ||
       desired === null ||
       !this.isUsable(effectiveHostId, leases) ||
+      (desired !== targetHostId &&
+        !this.hasProvedAliveAtLeastOnce(effectiveHostId)) ||
       this.isHeldOnlyByOwnEnsure(effectiveHostId)
     ) {
       this.pendingDampingDeadline = null;
@@ -2411,10 +2498,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   /**
-   * The third arm. MRU order first; when this process has never had an
-   * effective remote (a cold start that cannot reach the local host), fall
-   * back to the fleet's own order - which the fleet port sorts by hostId, so
-   * the answer is deterministic rather than dependent on registry ordering.
+   * The third arm. MRU order first, over hosts that have answered this
+   * process; when none of those is usable (a cold start that cannot reach the
+   * local host), fall back to {@link compareAutomaticCandidates}'s order -
+   * decided here, so the answer does not depend on how a fleet port or the
+   * registry ordered rows.
    */
   private mostRecentlyEffectiveUsableRemote(
     localHostId: string | null,
@@ -2423,8 +2511,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // B3's eligibility half. `isUsableForSelection` answers on lease status
     // alone, so it cannot tell "proved compatible" from "never asked" - both
     // derive as `connecting`, which is usable. Taking the first usable host in
-    // MRU-then-fleet order therefore fails over onto an UNPROVEN machine while
-    // a proven one sits in the same fleet, which is what D13's "never a
+    // MRU-then-candidate order therefore fails over onto an UNPROVEN machine
+    // while a proven one sits in the same fleet, which is what D13's "never a
     // candidate" is protecting against.
     //
     // A rank, not a gate. Making unknown INELIGIBLE would be the obvious
@@ -2444,7 +2532,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     return this.firstUsableRemote(localHostId, leases, () => true);
   }
 
-  /** MRU order first, then the fleet's own (hostId-sorted) order. */
+  /**
+   * Hosts that have served, most recent first, then
+   * {@link compareAutomaticCandidates}'s order.
+   *
+   * The MRU pass skips a host that has never proved alive. Derivation records
+   * a pick the moment it makes it, before any dial, and an unproved pick
+   * staying first would make the answer depend on which fleet snapshot
+   * happened to arrive first rather than on the fleet the engine now holds.
+   * Until a host answers, the candidate order alone decides.
+   */
   private firstUsableRemote(
     localHostId: string | null,
     leases: readonly HostLeaseSnapshot[],
@@ -2452,17 +2549,61 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   ): string | null {
     for (const hostId of this.mruEffectiveHostIds) {
       if (hostId === localHostId) continue;
-      if (!this.allowsAutomaticFallback(hostId)) continue;
+      if (!this.hasProvedAliveAtLeastOnce(hostId)) continue;
+      if (!this.isAutomaticCandidate(hostId, leases)) continue;
       if (!admits(hostId)) continue;
-      if (this.isUsable(hostId, leases)) return hostId;
+      return hostId;
     }
-    for (const lease of leases) {
-      if (lease.hostId === localHostId) continue;
-      if (!this.allowsAutomaticFallback(lease.hostId)) continue;
-      if (!admits(lease.hostId)) continue;
-      if (isUsableForSelection(lease)) return lease.hostId;
+    const candidates = this.fleet.hosts
+      .filter(
+        (entry) =>
+          entry.hostId !== localHostId &&
+          this.isAutomaticCandidate(entry.hostId, leases) &&
+          admits(entry.hostId),
+      )
+      .sort(compareAutomaticCandidates);
+    return candidates[0]?.hostId ?? null;
+  }
+
+  /**
+   * Whether the engine may pick this host for itself right now: a usable
+   * remote it may fall back to, that the relay has not reported absent
+   * before it ever answered.
+   */
+  private isAutomaticCandidate(
+    hostId: string,
+    leases: readonly HostLeaseSnapshot[],
+  ): boolean {
+    return (
+      this.allowsAutomaticFallback(hostId) &&
+      this.isUsable(hostId, leases) &&
+      !this.isAbsentBeforeServing(hostId)
+    );
+  }
+
+  /**
+   * Whether a live parked connection found this host absent before it ever
+   * answered (see {@link AttachmentRecord.absentParks}). A host that has
+   * since proved alive anywhere is not.
+   */
+  private isAbsentBeforeServing(hostId: string): boolean {
+    if (this.hasProvedAliveAtLeastOnce(hostId)) return false;
+    for (const record of this.reporters.values()) {
+      if (record.attachment?.absentParks.has(hostId) === true) return true;
     }
-    return null;
+    return false;
+  }
+
+  /** Retires one parked connection's absence answer for `hostId`. */
+  private endAbsence(
+    attachment: AttachmentRecord,
+    hostId: string,
+    parkId: string,
+  ): void {
+    const parks = attachment.absentParks.get(hostId);
+    if (parks === undefined) return;
+    parks.delete(parkId);
+    if (parks.size === 0) attachment.absentParks.delete(hostId);
   }
 
   private allowsAutomaticFallback(hostId: string): boolean {
