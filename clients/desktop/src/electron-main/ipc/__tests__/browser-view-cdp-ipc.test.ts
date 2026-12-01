@@ -97,6 +97,7 @@ vi.mock("electron", () => {
         setDevicePermissionHandler: () => undefined,
         setUSBProtectedClassesHandler: () => undefined,
         setBluetoothPairingHandler: () => undefined,
+        registerPreloadScript: () => "preload",
         setDisplayMediaRequestHandler: () => undefined,
         on: () => undefined,
       }),

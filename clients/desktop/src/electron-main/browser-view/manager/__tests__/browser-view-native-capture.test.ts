@@ -42,7 +42,7 @@ function setup() {
     drawHolds: new BrowserViewDrawHolds(() => false),
     throttling: new BrowserViewGuestThrottling(),
     drawSignal: { current: () => "drawing", subscribe: () => () => undefined },
-    presentDialog: async () => false,
+    presentDialog: async () => ({ accepted: false, userInput: "" }),
     remoteDialogHeldChanged: () => undefined,
     devicePixelRatio: () => 1,
     holdWindowDrawing: (held) => {

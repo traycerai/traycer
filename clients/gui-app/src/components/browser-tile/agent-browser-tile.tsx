@@ -22,7 +22,9 @@ import {
 } from "@/lib/browser-view/tiles/window-focus-restore";
 import { BrowserTileFindAdapterBridge } from "@/components/epic-canvas/renderers/browser-tile-find-adapter";
 import { BrowserTileCertificateInterstitial } from "@/components/epic-canvas/renderers/browser-tile-status-panels";
+import { OverGuestPage } from "@/components/browser-tile/over-guest-page";
 import { BrowserTileToolbar } from "@/components/epic-canvas/renderers/browser-tile-toolbar";
+import { BrowserPromptCard } from "./browser-prompt-card";
 import { BrowserStartPage } from "./browser-start-page";
 import { useBrowserAddressShortcut } from "@/lib/browser-view/tiles/browser-address-shortcut";
 import {
@@ -499,9 +501,13 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     const next: AttemptedNavigation = { url, echoSeen: false };
     attemptedNavigationRef.current = next;
   }, []);
+  const { control } = props.binding;
+  const focusPage = useCallback((): void => {
+    focusBrowserGuest(registrationId);
+  }, [registrationId]);
   const chrome = useElectronTabChrome({
     profile: sessionProfile,
-    control: props.binding.control,
+    control,
     surfaceServices: attachedBrowserView,
     tileKey,
     initialUrl: props.node.url,
@@ -514,7 +520,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     zoomPercent,
     onAttemptedUrl: latchAttemptedUrl,
     focusPage: () => {
-      focusBrowserGuest(registrationId);
+      focusPage();
     },
   });
 
@@ -714,11 +720,18 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
             onRetry={retryNavigation}
           />
         </div>
-        <BrowserTileCertificateInterstitial
-          certificateError={certificateError}
-          proceeding={certificateProceeding}
-          onProceed={proceedCertificate}
+        <BrowserPromptCard
+          shown={shouldAttachSurface(visible, showStartPage)}
+          registrationId={registrationId}
+          focusPage={focusPage}
         />
+        <OverGuestPage registrationId={registrationId}>
+          <BrowserTileCertificateInterstitial
+            certificateError={certificateError}
+            proceeding={certificateProceeding}
+            onProceed={proceedCertificate}
+          />
+        </OverGuestPage>
       </BrowserViewportFrame>
     </div>
   );

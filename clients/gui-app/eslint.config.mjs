@@ -1337,7 +1337,7 @@ const restyleExemptions = [
     // the body text rather than a subtitle - it is the whole reason the sheet
     // opened - so it takes the foreground rather than the muted tone a
     // description carries.
-    files: ["src/components/browser-tile/browser-peek-tile.tsx"],
+    files: ["src/components/browser-tile/browser-dialog-overlay.tsx"],
     contracts: [{ pattern: "^SheetDescription$", allow: ["color"] }],
   },
   {

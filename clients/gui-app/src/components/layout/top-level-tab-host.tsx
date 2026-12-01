@@ -268,8 +268,12 @@ function HostedTileSurfaceHostMount(props: {
   } = activation;
 
   const claimFocusFromTarget = useCallback(
-    (target: EventTarget | null, defaultPrevented: boolean): void => {
-      activateHostedTopLevelSurface(target, defaultPrevented, {
+    (
+      owner: EventTarget | null,
+      target: EventTarget | null,
+      defaultPrevented: boolean,
+    ): void => {
+      activateHostedTopLevelSurface(owner, defaultPrevented, {
         tabsByRefKey,
         activeItem,
         activate:
@@ -279,7 +283,7 @@ function HostedTileSurfaceHostMount(props: {
                 pendingTabRef.current = tab;
                 claimActivationFocus({
                   defaultPrevented: false,
-                  scope: target,
+                  scope: owner,
                   target,
                 });
               },
@@ -288,8 +292,12 @@ function HostedTileSurfaceHostMount(props: {
     [activeItem, activateSurface, claimActivationFocus, tabsByRefKey],
   );
   const claimPointerDownFromTarget = useCallback(
-    (target: EventTarget | null, defaultPrevented: boolean): void => {
-      activateHostedTopLevelSurface(target, defaultPrevented, {
+    (
+      owner: EventTarget | null,
+      target: EventTarget | null,
+      defaultPrevented: boolean,
+    ): void => {
+      activateHostedTopLevelSurface(owner, defaultPrevented, {
         tabsByRefKey,
         activeItem,
         activate:
@@ -299,7 +307,7 @@ function HostedTileSurfaceHostMount(props: {
                 pendingTabRef.current = tab;
                 claimActivationPointerDown({
                   defaultPrevented: false,
-                  scope: target,
+                  scope: owner,
                   target,
                 });
               },
@@ -309,13 +317,17 @@ function HostedTileSurfaceHostMount(props: {
   );
   const claimFocus = useCallback(
     (event: FocusEvent<HTMLDivElement>): void => {
-      claimFocusFromTarget(event.target, event.defaultPrevented);
+      claimFocusFromTarget(event.target, event.target, event.defaultPrevented);
     },
     [claimFocusFromTarget],
   );
   const claimPointerDown = useCallback(
     (event: PointerEvent<HTMLDivElement>): void => {
-      claimPointerDownFromTarget(event.target, event.defaultPrevented);
+      claimPointerDownFromTarget(
+        event.target,
+        event.target,
+        event.defaultPrevented,
+      );
     },
     [claimPointerDownFromTarget],
   );

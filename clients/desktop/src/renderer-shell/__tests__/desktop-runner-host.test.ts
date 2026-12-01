@@ -844,6 +844,8 @@ function buildFakeBridge(
       onGuestDrawHoldRequested: (_handler) => ({ dispose: () => undefined }),
       onGuestDrawHoldReleased: (_handler) => ({ dispose: () => undefined }),
       reportGuestDrawHoldApplied: async () => undefined,
+      onPagePromptChange: (_handler) => ({ dispose: () => undefined }),
+      answerPagePrompt: async () => undefined,
       onGuestInputHeld: (_handler) => ({ dispose: () => undefined }),
       reportGuestHeldInput: async () => undefined,
       onAgentFocusSignal: (_handler) => ({ dispose: () => undefined }),

@@ -337,8 +337,9 @@ describe("createElectronTabs", () => {
       key,
       dialog: {
         dialogId: "dialog-1",
-        type: "confirm",
+        type: "prompt",
         message: "m".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS + 1),
+        defaultPrompt: "d".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS + 1),
         url: "https://example.test/".repeat(BROWSER_DIALOG_URL_MAX_CHARS),
       },
     });
@@ -346,7 +347,8 @@ describe("createElectronTabs", () => {
     expect(opened).toMatchObject({
       kind: "electronDialogOpened",
       message: "m".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS),
-      defaultPrompt: "",
+      type: "prompt",
+      defaultPrompt: "d".repeat(BROWSER_DIALOG_MESSAGE_MAX_CHARS),
     });
     if (opened?.kind !== "electronDialogOpened")
       throw new Error("expected an opened dialog");
