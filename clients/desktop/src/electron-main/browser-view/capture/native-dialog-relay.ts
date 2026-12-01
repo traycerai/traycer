@@ -151,6 +151,8 @@ interface HeldDialog {
  * moves to the desktop presentation, and a later alert or confirm goes
  * straight to Electron's listener, counted until its box ends, so a capture
  * that starts meanwhile can tell the page waits on a box it was not shown.
+ * While an open dialog's fallback holds Electron's box, a later one is held
+ * and presented on the desktop instead.
  *
  * Electron's listener refuses every `prompt`, so a prompt is always presented
  * here, engaged or not, and one that cannot be shown yet is tried again.
@@ -358,7 +360,7 @@ export class NativeDialogRelay {
       answer(false, "");
       return;
     }
-    if (!this.engaged && type !== "prompt") {
+    if (!this.engaged && type !== "prompt" && !this.electronBoxHeld()) {
       this.passToElectron(info, answer);
       return;
     }
@@ -396,7 +398,7 @@ export class NativeDialogRelay {
    * No remote device may answer this one: Electron's own box shows it. The
    * page takes the box's answer, or a navigation's dismissal, whichever comes
    * first; a navigation then closes the box, and the box's late answer goes
-   * nowhere.
+   * nowhere. A box Electron fails to show dismisses its dialog.
    */
   private passToElectron(info: unknown, answer: DialogAnswerer): void {
     const { builtin } = this;
@@ -415,13 +417,25 @@ export class NativeDialogRelay {
       );
     });
     if (!isPromiseLike(shown)) return;
+    // No box will answer it and nothing retries it: the page would wait forever.
     shown.then(undefined, (error: unknown) => {
-      if (!this.passedThrough.delete(answerOnce)) return;
+      if (!this.passedThrough.has(answerOnce)) return;
       log.warn("[native-capture] dialog presentation by Electron failed", {
         error: error instanceof Error ? error.name : "unknown",
       });
-      this.presentWaiting();
+      answerOnce(false, "");
     });
+  }
+
+  /**
+   * A held dialog's fallback has Electron's box: a second box beside it would
+   * close with it, so a dialog opening now is held rather than passed through.
+   */
+  private electronBoxHeld(): boolean {
+    for (const held of this.held.values()) {
+      if (held.electronPresented) return true;
+    }
+    return false;
   }
 
   private presentOnDesktop(held: HeldDialog): void {
@@ -478,10 +492,7 @@ export class NativeDialogRelay {
       return;
     }
     // Waits for the slot without a timer: the slot coming free presents it.
-    if (this.passedThrough.size > 0) return;
-    for (const other of this.held.values()) {
-      if (other.electronPresented) return;
-    }
+    if (this.passedThrough.size > 0 || this.electronBoxHeld()) return;
     held.stage = "desktop";
     held.electronPresented = true;
     const shown = builtin(

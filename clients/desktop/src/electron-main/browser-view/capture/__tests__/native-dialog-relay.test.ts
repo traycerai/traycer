@@ -282,14 +282,15 @@ describe("NativeDialogRelay", () => {
     expect(passThroughAnswers).toEqual([[true, ""]]);
   });
 
-  it("clears a pass-through alert when Electron rejects its dialog promise", async () => {
+  it("dismisses a pass-through alert whose box Electron fails to show", async () => {
     const h = setup(1);
     h.relay.install();
-    emitDialog(h, "alert", "Presentation failed", undefined);
+    const answers = emitDialog(h, "alert", "Presentation failed", undefined);
 
     expect(h.relay.ownsOpenDialogs).toBe(false);
     await rejectBuiltinPresentation(h, 0);
 
+    expect(answers).toEqual([[false, ""]]);
     expect(h.relay.ownsOpenDialogs).toBe(true);
   });
 
@@ -838,6 +839,26 @@ describe("NativeDialogRelay", () => {
 
     expect(h.presentations).toHaveLength(1);
     expect(h.builtinCalls).toHaveLength(1);
+  });
+
+  it("keeps a dialog opened once disengaged out of Electron's box while a fallback holds it", async () => {
+    const h = setup(1);
+    h.relay.engage();
+    const fallbackAnswers = emitDialog(h, "confirm", "Fallback", undefined);
+    const dialogId = h.opened[0]?.dialogId ?? "";
+    await failDesktopPresentation(h, dialogId);
+    h.relay.disengage();
+
+    const laterAnswers = emitDialog(h, "alert", "Later", undefined);
+
+    expect(h.builtinCalls).toHaveLength(1);
+    expect(h.presentations).toHaveLength(2);
+    expect(h.relay.answer(dialogId, true, null)).toBe(true);
+    expect(fallbackAnswers).toEqual([[true, ""]]);
+    expect(laterAnswers).toEqual([]);
+    h.presentations[1]?.resolve(true);
+    await h.presentations[1]?.promise;
+    expect(laterAnswers).toEqual([[true, ""]]);
   });
 
   it("hands a failed desktop presentation to Electron with its original info and waits for the callback", async () => {
