@@ -7,6 +7,7 @@ import {
   preferenceFieldPolicy,
   type DevicePreferenceOperation,
 } from "@traycer-clients/shared/device-preference-operations";
+import { DRAFT_RECORD_KEYS } from "@traycer-clients/shared/draft-entry-operations";
 import { preferenceEditOutcome } from "./apply-preference-operation";
 // Imports only leaves (the key list, key spelling and the legacy-bucket move):
 // the desktop entry loads this module, opens the snapshot and installs it
@@ -553,6 +554,12 @@ interface PreferenceBackend {
 }
 
 const DEVICE_KEYS: ReadonlySet<string> = new Set(DEVICE_PREFERENCE_KEYS);
+
+/**
+ * Draft records whose Local Storage copy the draft adoption removes, once
+ * main has every draft it holds on disk (`adoptFoldedDraftSources`).
+ */
+const DRAFT_KEYS: ReadonlySet<string> = new Set(DRAFT_RECORD_KEYS);
 
 export function isRoutedPreferenceKey(key: string): boolean {
   return DEVICE_KEYS.has(key);
@@ -1925,6 +1932,7 @@ class DesktopPreferences implements PreferenceBackend {
           if (
             this.startupScan.kind === "complete" &&
             DEVICE_KEYS.has(key) &&
+            !DRAFT_KEYS.has(key) &&
             !this.localKeys.has(key)
           ) {
             removeIfUnchanged(key, this.startupScan.values, key);

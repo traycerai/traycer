@@ -841,6 +841,154 @@ describe("drafts Local Storage holds after the record took over", () => {
   });
 });
 
+describe("drafts Local Storage holds from before a Clear", () => {
+  const INTERVIEW_SOURCE = `traycer-gui-app:interview-drafts-by-task:${chatDraftKey(ADDRESS)}:block-1`;
+
+  function writeInterviewSource(draftId: string): void {
+    window.localStorage.setItem(
+      INTERVIEW_SOURCE,
+      JSON.stringify({ pageIndex: 0, answers: [], draftId }),
+    );
+  }
+
+  it("takes in none of them after main accepted the Clear and quit before Chromium's sweep, and removes them", async () => {
+    writeInterviewSource("iv-before-clear");
+    writeOlderBuildBotDrafts(ACCOUNT_A, { [ANCHOR]: "before the clear" });
+    const main = await launchMain();
+    await main.service.clear({ requestId: "clear" });
+    await main.quit();
+
+    const next = await launchMain();
+    const relaunched = await openDraftWindow(next, "w1");
+    expect(
+      relaunched.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1"),
+    ).toBeNull();
+    expect(
+      (await readAccountBoxes(relaunched, ACCOUNT_A))[BOT]?.[ANCHOR],
+    ).toBeUndefined();
+    expect(window.localStorage.getItem(INTERVIEW_SOURCE)).toBeNull();
+    await next.flush();
+
+    const after = await relaunchAfterChromiumLoss(next, "w1");
+    expect(
+      after.window.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1"),
+    ).toBeNull();
+  });
+
+  it("takes in none of them when the Clear lands while the adoption waits for its record", async () => {
+    writeInterviewSource("iv-before-clear");
+    const main = await launchMain();
+    const late = await openDraftWindowLateAttach(main, "w1", () => undefined);
+
+    await main.service.clear({ requestId: "clear" });
+    await late.attach();
+    await vi.runOnlyPendingTimersAsync();
+    await main.flush();
+
+    const after = await relaunchAfterChromiumLoss(main, "w1");
+    expect(
+      after.window.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1"),
+    ).toBeNull();
+  });
+
+  it("takes in every source when Local Storage has no room for the folded record", async () => {
+    writeOlderBuildBotDrafts(ACCOUNT_A, { [ANCHOR]: "near quota" });
+    writeInterviewSource("iv-near-quota");
+    const setItem = Storage.prototype.setItem.bind(window.localStorage);
+    const full = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation((key, value) => {
+        if (key === "traycer-gui-app:bot-box-drafts-by-account") {
+          throw new DOMException("full", "QuotaExceededError");
+        }
+        setItem(key, value);
+      });
+    const main = await launchMain();
+    const first = await openDraftWindow(main, "w1");
+    full.mockRestore();
+    expect(
+      (await readAccountBoxes(first, ACCOUNT_A))[BOT]?.[ANCHOR]?.text,
+    ).toBe("near quota");
+    expect(
+      first.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1")?.draftId,
+    ).toBe("iv-near-quota");
+    await main.quit();
+
+    // The next launch has room: its scan never takes the adopted record whole.
+    const roomy = await launchMain();
+    expect(
+      (await readAccountBoxes(await openDraftWindow(roomy, "w1"), ACCOUNT_A))[
+        BOT
+      ]?.[ANCHOR]?.text,
+    ).toBe("near quota");
+
+    const after = await relaunchAfterChromiumLoss(roomy, "w1");
+    expect(
+      (await readAccountBoxes(after.window, ACCOUNT_A))[BOT]?.[ANCHOR]?.text,
+    ).toBe("near quota");
+    expect(
+      after.window.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1")
+        ?.draftId,
+    ).toBe("iv-near-quota");
+  });
+
+  it("keeps the sources and the route key until the adopted drafts are on disk", async () => {
+    const main = await launchMain();
+    await openDraftWindow(main, "w1");
+    await main.quit();
+    // Downgraded: the older build writes its own keys again, the composer's
+    // under the route key itself.
+    writeInterviewSource("iv-older-build");
+    window.localStorage.setItem(
+      COMPOSER_KEY,
+      JSON.stringify({
+        state: {
+          drafts: {
+            [chatDraftKey(ADDRESS)]: {
+              content: doc("older build"),
+              selection: null,
+            },
+          },
+        },
+        version: 1,
+      }),
+    );
+
+    // Main cannot write the draft records; the app is killed before it can.
+    const failing = await DesktopStateTestMain.createIn(
+      directory,
+      new DesktopStateTestAuthSession(),
+      {
+        ...nodeDesktopStateFs,
+        writeFile: async (path, data) => {
+          if (/(interview|composer)-drafts-by-task/u.test(path)) {
+            throw new Error("EIO");
+          }
+          await nodeDesktopStateFs.writeFile(path, data);
+        },
+      },
+    );
+    const late = await openDraftWindowLateAttach(
+      failing,
+      "w1",
+      () => undefined,
+    );
+    await late.attach();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(window.localStorage.getItem(INTERVIEW_SOURCE)).not.toBeNull();
+    expect(window.localStorage.getItem(COMPOSER_KEY)).not.toBeNull();
+
+    const next = await launchMain();
+    const relaunched = await openDraftWindow(next, "w1");
+    expect(
+      relaunched.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1")
+        ?.draftId,
+    ).toBe("iv-older-build");
+    expect(composerText(relaunched, ADDRESS)).toEqual(doc("older build"));
+    expect(draftKeysInLocalStorage()).toEqual([]);
+  });
+});
+
 describe("durable bot box drafts", () => {
   it("brings a box draft back after Chromium loses its Local Storage, and keeps it through sign-out", async () => {
     const main = await launchMain();

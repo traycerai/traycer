@@ -82,6 +82,7 @@ describe("a legacy stash entry's conversion", () => {
         lastTouchedAt: 1,
         readBlob: () => Promise.resolve({ bytes, mimeType: "image/png" }),
         stillCurrent: () => true,
+        admitted: () => Promise.resolve(true),
       }),
     ).rejects.toThrow();
 

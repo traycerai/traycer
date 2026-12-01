@@ -1,14 +1,12 @@
 import type {
   PreferenceEdit,
   PreferenceFieldEdit,
-  PreferenceOperation,
 } from "@traycer-clients/shared/preference-field-edits";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import { appLogger, describeLogError } from "@/lib/logger";
 import {
   desktopPreferencesBridged,
   preferenceStorage,
-  type PreferenceSendResult,
 } from "@/lib/persist/preference-storage";
 
 /**
@@ -39,21 +37,6 @@ export function sendDraftEdit(
         error: describeLogError(error),
       });
     });
-}
-
-/**
- * Sends a named operation on a routed draft record and answers what the main
- * process did with it.
- */
-export function sendDraftOperation(
-  key: string,
-  operation: PreferenceOperation,
-): Promise<PreferenceSendResult> {
-  return preferenceStorage.sendEdit(key, {
-    version: CURRENT_PERSIST_VERSION,
-    fields: [],
-    operation,
-  });
 }
 
 /** Sends named field edits of a routed draft record (`sendDraftEdit`). */

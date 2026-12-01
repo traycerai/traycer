@@ -121,6 +121,13 @@ export type DraftEntry = Extract<
   { kind: "draft-entries-adopt" }
 >["entries"][number];
 
+/**
+ * The main process's refusal of a `draft-entries-adopt` after a clear: the
+ * clear retired every draft an earlier build kept in Local Storage, so its
+ * sources are to be removed, never adopted.
+ */
+export const DRAFT_SOURCES_RETIRED = "draft-sources-retired";
+
 /** The routed record the operation changes. */
 export function draftEntryOperationKey(
   operation: DraftEntryOperation,

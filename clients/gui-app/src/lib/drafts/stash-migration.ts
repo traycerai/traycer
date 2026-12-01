@@ -24,6 +24,7 @@ import {
   type ImageBytes,
 } from "@/lib/attachments/image-bytes";
 import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
+import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
 import type { LandingImageBudgetReservation } from "@/lib/composer/landing-image-budget";
 import { landingDraftsReady } from "@/lib/composer/landing-image-gc";
 import { importImagesIntoLanding } from "@/lib/composer/landing-image-import";
@@ -243,6 +244,12 @@ export interface StashConversionInput {
    * its images in that account's partition.
    */
   readonly stillCurrent: () => boolean;
+  /**
+   * Asked after the image import, immediately before the account fence and
+   * the install: whether the entry's source may still be taken in. The local
+   * stash asks the main process's ledger, which retires it at a clear.
+   */
+  readonly admitted: () => Promise<boolean>;
 }
 
 /**
@@ -327,6 +334,7 @@ async function runStashConversion(
     }
   }
   try {
+    if (!(await input.admitted())) return { status: "abandoned" };
     // Re-checked after the image reads: a peer window may have converted this
     // same id into the shared map while they were in flight.
     const raced = convertedDraftIdFor(input.stashId);
@@ -398,10 +406,21 @@ export async function landingDraftsAreReady(): Promise<boolean> {
  * first, then drop the database once the shared map accounts for all of
  * them. Never rejects: a failure logs at `warn` and leaves the database for
  * the next launch.
+ *
+ * On desktop the main process's ledger decides, before the database is read
+ * and again before each install: a clear it accepted retired the stash,
+ * whether or not Chromium's sweep then ran, and the database is deleted.
  */
 export async function migrateLocalStash(): Promise<void> {
   try {
     if (!(await landingDraftsAreReady())) return;
+    const ledger = desktopDraftImages();
+    const admitted = async (): Promise<boolean> =>
+      ledger === null || (await ledger.legacyImport()).kind === "importable";
+    if (!(await admitted())) {
+      await deleteStashDb();
+      return;
+    }
     const db = await openStashDb();
     if (db === null) return;
     try {
@@ -429,6 +448,7 @@ export async function migrateLocalStash(): Promise<void> {
           lastTouchedAt: migrationStart - rank,
           readBlob: (hash) => readStashBlob(db, hash),
           stillCurrent,
+          admitted,
         });
         // Stop the whole pass, not just this entry. The account moved, so
         // every remaining entry would be refused for the same reason - and

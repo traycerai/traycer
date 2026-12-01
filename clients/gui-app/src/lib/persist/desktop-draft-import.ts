@@ -2,14 +2,12 @@ import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/bot-box-draft-
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import {
   DRAFT_RECORD_KEYS,
+  DRAFT_SOURCES_RETIRED,
   type DraftEntry,
   type DraftRecordKey,
 } from "@traycer-clients/shared/draft-entry-operations";
-import {
-  sendDraftOperation,
-  servedDraftRecord,
-  whenDraftRecordServed,
-} from "@/lib/persist/desktop-drafts";
+import { whenDraftRecordServed } from "@/lib/persist/desktop-drafts";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { serializedEntries } from "@/lib/persist/serialized-entries";
 import {
   CURRENT_PERSIST_VERSION,
@@ -42,13 +40,15 @@ const SIGNED_OUT_BUCKET = "anon";
 
 /**
  * What one fold carried into a route key: the Local Storage keys it read,
- * other than the route key, and every draft the route key then held, each at
- * its path under the record's `state`.
+ * other than the route key, every draft it found, each at its path under the
+ * record's `state`, and what the route key holds after the fold (`null`
+ * where nothing).
  */
 export interface FoldedDraftSources {
   readonly routeKey: string;
   readonly sources: readonly string[];
   readonly entries: readonly DraftEntry[];
+  readonly kept: string | null;
 }
 
 /**
@@ -79,57 +79,77 @@ export interface FoldedDraftSources {
  * Storage changes here; the sources stay until their drafts are the main
  * process's (`adoptFoldedDraftSources`). Two windows opening at once read the
  * same keys, in key order, and write the same records.
+ *
+ * What each fold reports is read, never what it wrote: a route key Local
+ * Storage has no room for is left as it was, and its drafts are adopted all
+ * the same. One fold's failure leaves the others to run.
  */
 export function foldDraftsForDesktopImport(
   local: Storage,
 ): readonly FoldedDraftSources[] {
-  const folded: FoldedDraftSources[] = [];
-  try {
-    adoptLegacyComposerDrafts(local);
-    adoptRetiredInterviewDrafts(local);
-    for (const fold of [
-      foldComposerDrafts,
-      foldBotBoxDrafts,
-      foldInterviewDrafts,
-      foldNewConversationDrafts,
-    ]) {
-      folded.push(fold(local));
+  for (const move of [adoptLegacyComposerDrafts, adoptRetiredInterviewDrafts]) {
+    try {
+      move(local);
+    } catch {
+      // What it could not move stays where it was, for a later launch.
     }
-  } catch {
-    // Storage the window cannot reach holds nothing it could import; what a
-    // fold already wrote is imported, and its sources stay with it.
+  }
+  const folded: FoldedDraftSources[] = [];
+  for (const fold of [
+    foldComposerDrafts,
+    foldBotBoxDrafts,
+    foldInterviewDrafts,
+    foldNewConversationDrafts,
+  ]) {
+    try {
+      folded.push(fold(local));
+    } catch {
+      // Storage the window cannot read holds nothing it could import.
+    }
   }
   return folded;
 }
 
 /**
  * Makes every folded draft the main process's, then removes its sources. Once
- * a route key's record is known, each draft it carried that the record does
- * not hold is put there, only where the record holds nothing at its path: a
- * route key the main process had already taken over is never imported again,
- * so drafts a build that kept them in Local Storage wrote since reach it only
- * this way. The sources are removed once every draft is in the record; a
- * write that is refused leaves them for the next launch.
+ * a route key's record is known, each draft it carried is put there, only
+ * where the record holds nothing at its path: a route key the main process
+ * had already taken over is never imported again, so drafts a build that
+ * kept them in Local Storage wrote since reach it only this way.
+ *
+ * The sources, and the route key the fold wrote, are removed only once the
+ * main process answers that every draft is in the record on disk, or that a
+ * clear retired them (`DRAFT_SOURCES_RETIRED`): its ledger decides, so a clear
+ * accepted before the sweep, or while this waits for the record, takes in
+ * nothing. Any other answer leaves them for the next launch.
  */
 export async function adoptFoldedDraftSources(
   local: Storage,
   folded: readonly FoldedDraftSources[],
 ): Promise<void> {
   await Promise.all(
-    folded.map(async ({ routeKey, sources, entries }) => {
+    folded.map(async ({ routeKey, sources, entries, kept }) => {
       await whenDraftRecordServed(routeKey);
-      const state = stateOf(servedDraftRecord(routeKey));
-      const missing = entries.filter((entry) => !holds(state, entry.path));
-      if (missing.length > 0) {
-        const result = await sendDraftOperation(routeKey, {
-          kind: "draft-entries-adopt",
-          key: draftRecordKey(routeKey),
-          entries: missing,
-        });
-        if (result.outcome === "refused") return;
+      if (entries.length > 0) {
+        const saved = await preferenceStorage.saveOperation(
+          routeKey,
+          CURRENT_PERSIST_VERSION,
+          {
+            kind: "draft-entries-adopt",
+            key: draftRecordKey(routeKey),
+            entries,
+          },
+        );
+        if (!saved.saved && saved.refusal !== DRAFT_SOURCES_RETIRED) return;
       }
       try {
         for (const source of sources) local.removeItem(source);
+        if (
+          !preferenceStorage.servesFromLocalStorage(routeKey) &&
+          local.getItem(routeKey) === kept
+        ) {
+          local.removeItem(routeKey);
+        }
       } catch {
         // The sources stay; their drafts are already the record's.
       }
@@ -158,7 +178,8 @@ function foldComposerDrafts(local: Storage): FoldedDraftSources {
   }
   const drafts = serializedEntries(state.drafts);
   const fences = fenceEntries(state.pendingSubmittedDraftDeletes);
-  local.setItem(
+  const kept = writeRouteKey(
+    local,
     COMPOSER_DRAFTS_ROUTE_KEY,
     JSON.stringify({
       state: { ...state, drafts, canvasByWindow },
@@ -171,6 +192,7 @@ function foldComposerDrafts(local: Storage): FoldedDraftSources {
   return {
     routeKey: COMPOSER_DRAFTS_ROUTE_KEY,
     sources,
+    kept,
     entries: [
       ...Object.entries(drafts).map(([key, value]): DraftEntry => ({
         path: ["drafts", key],
@@ -217,13 +239,15 @@ function foldBotBoxDrafts(local: Storage): FoldedDraftSources {
       { threadBoxes },
     ]),
   );
-  local.setItem(
+  const kept = writeRouteKey(
+    local,
     BOT_BOX_DRAFTS_ROUTE_KEY,
     JSON.stringify({ state: { accounts }, version: CURRENT_PERSIST_VERSION }),
   );
   return {
     routeKey: BOT_BOX_DRAFTS_ROUTE_KEY,
     sources,
+    kept,
     entries: Object.entries(boxes).flatMap(([account, byBot]) =>
       Object.entries(byBot).flatMap(([botId, byKey]) =>
         Object.entries(byKey).map(([key, value]): DraftEntry => ({
@@ -246,13 +270,15 @@ function foldInterviewDrafts(local: Storage): FoldedDraftSources {
   }
   const state = isRecord(record?.state) ? record.state : {};
   Object.assign(drafts, serializedEntries(state.drafts));
-  local.setItem(
+  const kept = writeRouteKey(
+    local,
     INTERVIEW_DRAFTS_ROUTE_KEY,
     JSON.stringify({ state: { drafts }, version: CURRENT_PERSIST_VERSION }),
   );
   return {
     routeKey: INTERVIEW_DRAFTS_ROUTE_KEY,
     sources,
+    kept,
     entries: Object.entries(drafts).map(([suffix, value]): DraftEntry => ({
       path: ["drafts", suffix],
       value,
@@ -265,7 +291,8 @@ function foldNewConversationDrafts(local: Storage): FoldedDraftSources {
   const record = parsedRecord(local.getItem(NEW_CONVERSATION_DRAFTS_ROUTE_KEY));
   const state = isRecord(record?.state) ? record.state : {};
   const draftPatchesByEpicId = serializedEntries(state.draftPatchesByEpicId);
-  local.setItem(
+  const kept = writeRouteKey(
+    local,
     NEW_CONVERSATION_DRAFTS_ROUTE_KEY,
     JSON.stringify({
       version: CURRENT_PERSIST_VERSION,
@@ -276,6 +303,7 @@ function foldNewConversationDrafts(local: Storage): FoldedDraftSources {
   return {
     routeKey: NEW_CONVERSATION_DRAFTS_ROUTE_KEY,
     sources: [],
+    kept,
     entries: Object.entries(draftPatchesByEpicId).map(
       ([epicId, value]): DraftEntry => ({
         path: ["draftPatchesByEpicId", epicId],
@@ -302,21 +330,21 @@ function fenceEntries(fences: unknown): DraftEntry[] {
   );
 }
 
-function stateOf(record: unknown): Record<string, unknown> {
-  return isRecord(record) && isRecord(record.state) ? record.state : {};
-}
-
-/** Whether `state` holds anything at `path`. */
-function holds(
-  state: Record<string, unknown>,
-  path: readonly string[],
-): boolean {
-  let current: unknown = state;
-  for (const segment of path) {
-    if (!isRecord(current) || !Object.hasOwn(current, segment)) return false;
-    current = current[segment];
+/**
+ * Write the folded route key where Local Storage has room, and answer what
+ * it then holds: a route key left as it was is removed later only if still so.
+ */
+function writeRouteKey(
+  local: Storage,
+  routeKey: string,
+  text: string,
+): string | null {
+  try {
+    local.setItem(routeKey, text);
+  } catch {
+    // No room: its drafts are adopted from the report all the same.
   }
-  return true;
+  return local.getItem(routeKey);
 }
 
 function draftRecordKey(routeKey: string): DraftRecordKey {

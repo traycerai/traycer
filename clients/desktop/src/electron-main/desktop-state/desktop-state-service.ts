@@ -17,6 +17,7 @@ import {
   isAccountPreferenceOperation,
 } from "@traycer-clients/shared/account-preference-operations";
 import { devicePreferenceOperationKey } from "@traycer-clients/shared/device-preference-operations";
+import { DRAFT_SOURCES_RETIRED } from "@traycer-clients/shared/draft-entry-operations";
 import type { PreferenceOperationOutcome } from "@traycer-clients/shared/preference-field-edits";
 import { preferenceEditOutcome } from "@/lib/persist/apply-preference-operation";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
@@ -854,9 +855,7 @@ export class DesktopStateService {
   ): "pending" | "retired" | "eligible" {
     const cutoff = this.accountChoiceRetirementCutoff(accountId);
     if (cutoff === null) return "pending";
-    return Math.max(this.ledger.cutoffs.clearCutoff, cutoff) > 0
-      ? "retired"
-      : "eligible";
+    return this.legacyImportsRetired() || cutoff > 0 ? "retired" : "eligible";
   }
 
   async importLegacyLandingPicks(
@@ -1006,6 +1005,12 @@ export class DesktopStateService {
         ? accountPreferenceOperationRoute(operation) === unit.route.file
         : devicePreferenceOperationKey(operation) === unit.route.key;
       if (!ownRoute) return { kind: "refused", reason: "wrong-route" };
+      if (
+        operation.kind === "draft-entries-adopt" &&
+        this.legacyImportsRetired()
+      ) {
+        return { kind: "refused", reason: DRAFT_SOURCES_RETIRED };
+      }
     } else if (unit.route.record !== "persist") {
       return { kind: "refused", reason: "wrong-route" };
     }
@@ -1219,7 +1224,15 @@ export class DesktopStateService {
           refusal: applied.reason,
         };
       }
-      if (applied.kind === "unchanged" && unit.current === unit.durable) {
+      // An adoption imports the record: the file it saves carries the mark,
+      // so no later scan takes the record whole.
+      const adopting = request.operation.kind === "draft-entries-adopt";
+      if (adopting) unit.marked = true;
+      if (
+        applied.kind === "unchanged" &&
+        unit.current === unit.durable &&
+        !adopting
+      ) {
         return {
           requestId: request.requestId,
           saved: true,
@@ -2106,9 +2119,23 @@ export class DesktopStateService {
     this.runTurn(() => this.flushLedger());
   }
 
-  /** Retired in memory, owed or not; the store's own file mark covers owed. */
+  /**
+   * Retired in memory, owed or not; the store's own file mark covers owed.
+   * Every key is retired once a clear is: that clear's own commit decides it.
+   */
   importKeyRetired(key: string): boolean {
-    return this.ledger.retired.has(key);
+    return this.ledger.retired.has(key) || this.legacyImportsRetired();
+  }
+
+  /**
+   * Whether the ledger holds a clear. A clear's commit retires everything an
+   * earlier build kept in Chromium at once, so every legacy import (routed
+   * records, drafts and their adoption, undelivered sends, landing picks,
+   * draft images, the prompt stash) is decided by this alone, never by a
+   * missing file or a sweep that may not have run.
+   */
+  legacyImportsRetired(): boolean {
+    return this.ledger.cutoffs.clearCutoff > 0;
   }
 
   /** A routed key's route, or `null` for a key that is not routed. */

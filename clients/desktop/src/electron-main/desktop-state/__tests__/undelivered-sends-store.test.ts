@@ -381,6 +381,39 @@ describe("UndeliveredSendsStore", () => {
     expect(read(second, sendKey("s3"))).toBeNull();
   });
 
+  it("imports nothing after an accepted clear whose rewrite failed before main stopped", async () => {
+    const first = await launch();
+    first.store.dispose();
+    // Nothing was imported yet; main stops after the clear's commit, before
+    // anything else reaches the ledger.
+    const crashing = new UndeliveredSendsStore({
+      directory,
+      fs,
+      clock: first.clock,
+      logger: new RecordingLogger(),
+      ledger: {
+        clearFence: () => first.service.clearFence(),
+        liveClearRevision: () => first.service.liveClearRevision(),
+        clearOwes: (name) => first.service.clearOwes(name),
+        removeOnClear: (names) => first.service.removeOnClear(names),
+        onChange: (listener) => first.service.onChange(listener),
+        retireImportKey: () => undefined,
+        importKeyRetired: (key) => first.service.importKeyRetired(key),
+      },
+    });
+    crashing.load();
+    fs.failWrites = 1;
+    await first.service.clear({ requestId: "clear-1" });
+    crashing.dispose();
+
+    const second = await launch();
+    second.call({
+      kind: "import",
+      entries: { [sendKey("s1")]: send("s1", { text: "from before" }) },
+    });
+    expect(read(second, sendKey("s1"))).toBeNull();
+  });
+
   it("reads a file from before an accepted clear as cleared", async () => {
     const first = await launch();
     put(first, sendKey("s1"), send("s1", {}), null);

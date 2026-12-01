@@ -467,6 +467,9 @@ async function convertStashDocument(
       // images, the async call itself - so on its own it fences nothing that
       // happens after them.
       stillCurrent: () => currentDraftBlobOwnerId() === applyOwner,
+      // A row a host or the cloud lists is not Chromium's: a clear there
+      // retires it at its source.
+      admitted: () => Promise.resolve(true),
     });
   } catch (error: unknown) {
     appLogger.warn("[draft-mirror] stash conversion failed", {

@@ -18,6 +18,11 @@ import {
   resetStashMigrationForTests,
 } from "@/lib/drafts/stash-migration";
 import { setActiveDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import {
+  installRealDraftImages,
+  realDraftImagesMain,
+} from "@/lib/composer/__tests__/real-draft-images-main";
+import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
@@ -357,6 +362,7 @@ describe("local stash migration", () => {
       lastTouchedAt: 500,
       readBlob: () => deferred,
       stillCurrent: () => true,
+      admitted: () => Promise.resolve(true),
     };
 
     // The local IndexedDB pass and a host apply of the same id, overlapping:
@@ -372,5 +378,74 @@ describe("local stash migration", () => {
     // The JOINER, not a second conversion: both calls share one promise, so
     // the loser sees the winner's own outcome rather than `already-converted`.
     expect(secondOutcome).toEqual(firstOutcome);
+  });
+});
+
+describe("local stash migration on desktop", () => {
+  const mains: DesktopStateTestMain[] = [];
+
+  /** This runtime as a desktop window, its main process's ledger fresh. */
+  async function desktopWindow(): Promise<DesktopStateTestMain> {
+    const main = await DesktopStateTestMain.create();
+    mains.push(main);
+    installRealDraftImages(
+      await realDraftImagesMain(main.directory, main.service),
+      "w1",
+    );
+    return main;
+  }
+
+  function textEntry(id: string, createdAt: number): SeedEntry {
+    return {
+      id,
+      createdAt,
+      content: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text: id }] }],
+      },
+      blobHashes: [],
+    };
+  }
+
+  beforeEach(() => {
+    // An earlier test's spy on the store's install outlives its restore in
+    // the state object it was made on.
+    useLandingDraftStore.setState(useLandingDraftStore.getInitialState(), true);
+  });
+
+  afterEach(async () => {
+    Reflect.deleteProperty(globalThis, "runnerHost");
+    for (const main of mains.splice(0)) await main.close();
+  });
+
+  it("converts nothing from a stash a Clear main accepted retired, and deletes it", async () => {
+    await seedStashDb([textEntry("stash-before-clear", 100)], []);
+    const main = await desktopWindow();
+    await main.service.clear({ requestId: "clear" });
+
+    await migrateLocalStash();
+
+    expect(useLandingDraftStore.getState().drafts).toHaveLength(0);
+    expect(await databaseNames()).not.toContain(STASH_DB_NAME);
+  });
+
+  it("installs nothing more once a Clear lands partway through the pass", async () => {
+    await seedStashDb(
+      [textEntry("stash-newer", 200), textEntry("stash-older", 100)],
+      [],
+    );
+    const main = await desktopWindow();
+    // The Clear is accepted while the first converted row is being saved.
+    setActiveDesktopPerWindowProjectionBridge({
+      update: () => Promise.resolve(),
+      flush: async () => {
+        await main.service.clear({ requestId: "clear" });
+      },
+      dispose: () => undefined,
+    });
+
+    await migrateLocalStash();
+
+    expect(draftTexts()).toEqual(["stash-newer"]);
   });
 });
