@@ -243,14 +243,7 @@ export async function recoverPending(args: {
   if (pending === null) return state;
 
   if (pending.op === "signOut") {
-    await deleteCredentialsFile(paths.credentialsPath);
-    await recordCredentialsSignOut(paths.credentialsPath);
-    return finalize(paths.metaPath, {
-      epoch: pending.nextEpoch,
-      lastMutation: "signOut",
-      mtimeFloorMs: pending.floorCandidate,
-      pending: null,
-    });
+    return completePendingSignOut(paths, pending);
   }
 
   const raw = await readFileRaw(paths.credentialsPath);
@@ -278,18 +271,38 @@ export async function recoverPending(args: {
   // writer may have left a *different* valid file that the sidecar-blind host
   // would otherwise adopt, resurrecting the logged-out session. Restore absence,
   // carrying the floor above any stray file's mtime so a later sign-in outranks.
-  if (state.lastMutation === "signOut") {
+  if (state.lastMutation === "signOut" && raw !== null) {
     const strayFloor = await fileMtimeMsOrZero(paths.credentialsPath);
-    if (await deleteCredentialsFile(paths.credentialsPath)) {
-      await recordCredentialsSignOut(paths.credentialsPath);
-    }
-    return finalize(paths.metaPath, {
-      ...state,
-      mtimeFloorMs: Math.max(state.mtimeFloorMs, strayFloor),
-      pending: null,
-    });
+    // Persist the deletion intent and floor before unlink. A retry must
+    // publish the sign-out generation even when the stray file is now gone.
+    const rollback: PendingRecord = {
+      op: "signOut",
+      nextEpoch: state.epoch,
+      targetDigest: null,
+      floorCandidate: Math.max(
+        state.mtimeFloorMs,
+        pending.floorCandidate,
+        strayFloor,
+      ),
+    };
+    await writeSidecarState(paths.metaPath, { ...state, pending: rollback });
+    return completePendingSignOut(paths, rollback);
   }
   return finalize(paths.metaPath, { ...state, pending: null });
+}
+
+async function completePendingSignOut(
+  paths: CommitPaths,
+  pending: PendingRecord,
+): Promise<SidecarState> {
+  await deleteCredentialsFile(paths.credentialsPath);
+  await recordCredentialsSignOut(paths.credentialsPath);
+  return finalize(paths.metaPath, {
+    epoch: pending.nextEpoch,
+    lastMutation: "signOut",
+    mtimeFloorMs: pending.floorCandidate,
+    pending: null,
+  });
 }
 
 /**

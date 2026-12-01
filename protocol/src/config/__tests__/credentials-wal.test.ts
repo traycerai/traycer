@@ -8,7 +8,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  credentialsSignOutGenerationPath,
+  readCredentialsSignOutGeneration,
+  recordCredentialsSignOut,
+} from "../credentials-sign-out";
 import {
   readCredentialsFile,
   writeCredentialsFile,
@@ -28,6 +33,30 @@ import {
   type PendingRecord,
   type SidecarState,
 } from "../credentials-wal";
+
+const signOutMarkerRenameFault = vi.hoisted(() => ({
+  path: "",
+  failuresRemaining: 0,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      if (
+        String(args[1]) === signOutMarkerRenameFault.path &&
+        signOutMarkerRenameFault.failuresRemaining > 0
+      ) {
+        signOutMarkerRenameFault.failuresRemaining -= 1;
+        throw Object.assign(new Error("simulated sign-out marker failure"), {
+          code: "EIO",
+        });
+      }
+      await actual.rename(...args);
+    },
+  };
+});
 
 const CREDS: StoredCredentials = {
   token: "access-token",
@@ -53,6 +82,8 @@ describe("credentials WAL", () => {
 
   beforeEach(() => {
     workDir = mkdtempSync(join(tmpdir(), "traycer-cred-wal-test-"));
+    signOutMarkerRenameFault.path = "";
+    signOutMarkerRenameFault.failuresRemaining = 0;
     paths = {
       credentialsPath: join(workDir, "credentials"),
       metaPath: join(workDir, "credentials.meta.json"),
@@ -377,6 +408,10 @@ describe("credentials WAL", () => {
     });
 
     it("rolls back a pending write whose apply never landed (F absent)", async () => {
+      await recordCredentialsSignOut(paths.credentialsPath);
+      const generationBeforeRecovery = readCredentialsSignOutGeneration(
+        paths.credentialsPath,
+      );
       const state: SidecarState = {
         epoch: 2,
         lastMutation: "signOut",
@@ -394,6 +429,9 @@ describe("credentials WAL", () => {
       expect(recovered.epoch).toBe(2);
       expect(recovered.lastMutation).toBe("signOut");
       expect(recovered.pending).toBeNull();
+      expect(readCredentialsSignOutGeneration(paths.credentialsPath)).toBe(
+        generationBeforeRecovery,
+      );
     });
 
     it("rolls back a pending write whose F holds different bytes (digest mismatch)", async () => {
@@ -447,6 +485,76 @@ describe("credentials WAL", () => {
       // The floor is carried above the stray file's mtime so a later sign-in
       // still outranks it for the host owner cache.
       expect(recovered.mtimeFloorMs).toBeGreaterThanOrEqual(strayMtime);
+    });
+
+    it("records the sign-out generation on retry after deletion succeeded but marker write failed", async () => {
+      await writeCredentialsFile(
+        paths.credentialsPath,
+        { ...CREDS, token: "stray" },
+        0,
+      );
+      const strayMtime = statSync(paths.credentialsPath).mtimeMs;
+      await recordCredentialsSignOut(paths.credentialsPath);
+      const generationBeforeRecovery = readCredentialsSignOutGeneration(
+        paths.credentialsPath,
+      );
+      const markerPath = credentialsSignOutGenerationPath(
+        paths.credentialsPath,
+      );
+      signOutMarkerRenameFault.path = markerPath;
+      signOutMarkerRenameFault.failuresRemaining = 1;
+      const state: SidecarState = {
+        epoch: 5,
+        lastMutation: "signOut",
+        mtimeFloorMs: 0,
+        pending: {
+          op: "signIn",
+          nextEpoch: 6,
+          targetDigest: digestCredentials(CREDS),
+          floorCandidate: 0,
+        },
+      };
+      await writeSidecarState(paths.metaPath, state);
+
+      await expect(recoverPending({ paths, state })).rejects.toMatchObject({
+        code: "EIO",
+      });
+      expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
+      expect(readCredentialsSignOutGeneration(paths.credentialsPath)).toBe(
+        generationBeforeRecovery,
+      );
+
+      const pendingAfterFailure = await readSidecar(paths.metaPath);
+      if (pendingAfterFailure.kind !== "present") {
+        throw new Error("recovery did not leave its WAL record for retry");
+      }
+      const rollbackIntent = pendingAfterFailure.state.pending;
+      if (rollbackIntent === null) {
+        throw new Error(
+          "recovery did not persist its sign-out rollback intent",
+        );
+      }
+      expect(rollbackIntent).toMatchObject({
+        op: "signOut",
+        nextEpoch: state.epoch,
+        targetDigest: null,
+      });
+      expect(rollbackIntent.floorCandidate).toBeGreaterThanOrEqual(strayMtime);
+      const recovered = await recoverPending({
+        paths,
+        state: pendingAfterFailure.state,
+      });
+
+      expect(recovered).toMatchObject({
+        epoch: 5,
+        lastMutation: "signOut",
+        pending: null,
+      });
+      expect(recovered.mtimeFloorMs).toBeGreaterThanOrEqual(strayMtime);
+      expect(readCredentialsSignOutGeneration(paths.credentialsPath)).toBe(
+        generationBeforeRecovery + 1,
+      );
+      expect(signOutMarkerRenameFault.failuresRemaining).toBe(0);
     });
   });
 
