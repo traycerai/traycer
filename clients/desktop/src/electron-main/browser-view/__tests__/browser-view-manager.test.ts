@@ -1863,12 +1863,6 @@ describe("BrowserViewManager native tab lifecycle", () => {
       registrationId,
       held: false,
     });
-    const handed = vi.spyOn(harness.manager.agentFocus, "personHandsFocus");
-    harness.manager.reportHeldGuestInput("window-1", {
-      kind: "handBack",
-      registrationId,
-    });
-    expect(handed.mock.calls[0]?.[0].webContents).toBe(view);
     expect(takeovers).toHaveLength(3);
     source.stop();
     clock.mockRestore();
@@ -3219,23 +3213,6 @@ describe("BrowserViewManager native tab lifecycle", () => {
       registrationId: ready.registrationId,
       action: { kind: "openDevTools" },
     });
-    // Main records the hand-off. It does not call webContents.focus(): that
-    // moves nothing on a <webview> guest, and this fake no longer has focus().
-    const learned = vi.spyOn(harness.manager.agentFocus, "personHandsFocus");
-    await expect(
-      harness.manager.controlElectronTab("window-1", {
-        ...nativeKey,
-        registrationId: ready.registrationId,
-        action: { kind: "personFocusesPage" },
-      }),
-    ).resolves.toBe(true);
-    expect(learned).toHaveBeenCalledTimes(1);
-    const handed = learned.mock.calls[0]?.[0];
-    if (handed === undefined) {
-      throw new Error("expected personHandsFocus to receive the tab");
-    }
-    expect(handed.webContents).toBe(view);
-
     expect(view.loadUrls).toEqual([
       "about:blank",
       "https://example.com/",

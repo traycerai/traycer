@@ -13,8 +13,8 @@ export function BrowserPromptCard(props: {
   /** Whether the guest's page is on screen. */
   readonly shown: boolean;
   readonly registrationId: string;
-  /** Hands keyboard focus to the page, if it is still where it was. */
-  readonly focusPage: () => Promise<void>;
+  /** Hands keyboard focus to the page. */
+  readonly focusPage: () => void;
 }) {
   const prompt = usePagePrompt(props.registrationId);
   if (!props.shown || prompt === null) return null;
@@ -33,7 +33,7 @@ export function BrowserPromptCard(props: {
 function PromptCard(props: {
   readonly prompt: BrowserViewPagePrompt;
   readonly registrationId: string;
-  readonly focusPage: () => Promise<void>;
+  readonly focusPage: () => void;
 }) {
   const { prompt, registrationId, focusPage } = props;
   const cardRef = useRef<HTMLDivElement>(null);
@@ -49,14 +49,14 @@ function PromptCard(props: {
       input?.select();
     }
     return () => {
-      if (card?.contains(document.activeElement) === true) void focusPage();
+      if (card?.contains(document.activeElement) === true) focusPage();
     };
   }, [registrationId, focusPage]);
 
-  const respond = async (accepted: boolean, text: string): Promise<void> => {
+  const respond = (accepted: boolean, text: string): void => {
     // Before the answer takes the card, and the focus in it, away.
     if (cardRef.current?.contains(document.activeElement) === true) {
-      await focusPage();
+      focusPage();
     }
     answerPagePrompt({ promptId: prompt.promptId, accepted, text });
   };
@@ -64,7 +64,7 @@ function PromptCard(props: {
     if (event.nativeEvent.isComposing) return;
     if (event.key !== "Escape") return;
     event.preventDefault();
-    void respond(false, "");
+    respond(false, "");
   };
 
   return (
@@ -86,7 +86,7 @@ function PromptCard(props: {
         promptAnswerMaxChars={null}
         acceptOnEnter
         onRespond={(_generation, accept, text) => {
-          void respond(accept, text ?? "");
+          respond(accept, text ?? "");
         }}
       />
     </div>
