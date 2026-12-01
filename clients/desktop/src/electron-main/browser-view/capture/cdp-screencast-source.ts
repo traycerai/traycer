@@ -258,10 +258,16 @@ export class CdpScreencastSource implements NativeCaptureSource {
   private lastZoom: number | null = null;
   /** The newest frame's navigation generation. */
   private navigationGeneration = 0;
-  /** The newest frame's view, and its generation; `null` before a frame. */
+  /**
+   * The newest frame's view, its generation and the page zoom it was drawn
+   * at; `null` before a frame. Not `current` from a zoom restart until a
+   * frame at the new zoom replaces it.
+   */
   private view: {
     readonly key: FrameView;
     readonly generation: number;
+    readonly zoom: number;
+    readonly current: boolean;
   } | null = null;
   /** Each frame gets its own value: a navigation or a fence can still change the document. */
   private unstable = false;
@@ -355,7 +361,14 @@ export class CdpScreencastSource implements NativeCaptureSource {
   }
 
   newestViewGeneration(): number | null {
-    return this.stopped ? null : (this.view?.generation ?? null);
+    const view = this.view;
+    // A zoom change remaps input before any frame shows it.
+    return this.stopped ||
+      view === null ||
+      !view.current ||
+      view.zoom !== this.currentZoom()
+      ? null
+      : view.generation;
   }
 
   configure(params: NativeCaptureParams): void {
@@ -875,6 +888,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const scale = this.currentZoom();
     if (this.lastZoom !== null && scale !== this.lastZoom) {
       this.lastZoom = scale;
+      if (this.view !== null) this.view = { ...this.view, current: false };
       this.raiseFloor(nowSeconds);
       this.beginRecovery();
       this.restartScreencast();
@@ -901,7 +915,7 @@ export class CdpScreencastSource implements NativeCaptureSource {
         dpr: this.deps.devicePixelRatio(),
       },
       navigationGeneration,
-      viewGeneration: this.stampView({
+      viewGeneration: this.stampView(scale, {
         navigationGeneration,
         width,
         height,
@@ -913,14 +927,18 @@ export class CdpScreencastSource implements NativeCaptureSource {
     });
   }
 
-  /** The value the next frame, showing `key`, goes out with. */
-  private stampView(key: FrameView): number {
+  /** The value the next frame, showing `key` at `zoom`, goes out with. */
+  private stampView(zoom: number, key: FrameView): number {
     const previous = this.view;
-    if (previous !== null && sameFrameView(previous.key, key)) {
+    if (
+      previous !== null &&
+      previous.current &&
+      sameFrameView(previous.key, key)
+    ) {
       return previous.generation;
     }
     const generation = previous === null ? 0 : previous.generation + 1;
-    this.view = { key, generation };
+    this.view = { key, generation, zoom, current: true };
     return generation;
   }
 }

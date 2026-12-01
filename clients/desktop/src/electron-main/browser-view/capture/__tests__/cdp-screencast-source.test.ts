@@ -1260,12 +1260,20 @@ describe("CdpScreencastSource", () => {
     });
     await h.debuggerPort.waitForStarts(1);
     h.frame(100);
+    expect(h.source.newestViewGeneration()).toBe(0);
     pageZoom = 1.25;
+    // The page maps input at the new zoom before any frame shows it.
+    expect(h.source.newestViewGeneration()).toBeNull();
     const commandCountBeforeZoomFrame = h.debuggerPort.commands.length;
     vi.setSystemTime(new Date(100_100));
     h.frame(100.1);
     expect(h.frames).toEqual([{ dpr: 2, width: 800, height: 500 }]);
     await h.debuggerPort.waitForStarts(2);
+    // Nor does the old view come back while the restart is unconfirmed,
+    // even at the zoom it was drawn at.
+    pageZoom = 1;
+    expect(h.source.newestViewGeneration()).toBeNull();
+    pageZoom = 1.25;
     expect(
       h.debuggerPort.commands
         .slice(commandCountBeforeZoomFrame)
@@ -1283,6 +1291,32 @@ describe("CdpScreencastSource", () => {
       { dpr: 2, width: 800, height: 500 },
       { dpr: 2, width: 640, height: 400 },
     ]);
+    expect(h.views).toEqual([0, 1]);
+    expect(h.source.newestViewGeneration()).toBe(1);
+    h.source.stop();
+  });
+
+  it("names a fresh view from a zoom restart's frame, even one that maps input as before", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(100_000));
+    let pageZoom = 1;
+    const h = setup({
+      pageZoom: () => pageZoom,
+      deviceWidth: 800,
+      deviceHeight: 500,
+    });
+    await h.debuggerPort.waitForStarts(1);
+    h.frame(100);
+    pageZoom = 1.25;
+    vi.setSystemTime(new Date(100_100));
+    h.frameShowing(100.1, { deviceWidth: 1000, deviceHeight: 625 });
+    await h.debuggerPort.waitForStarts(2);
+    vi.setSystemTime(new Date(100_200));
+    // The window grew with the zoom: the same CSS size as before.
+    h.frameShowing(100.2, { deviceWidth: 1000, deviceHeight: 625 });
+    expect(h.frames.map((frame) => frame.width)).toEqual([800, 800]);
+    expect(h.views).toEqual([0, 1]);
+    expect(h.source.newestViewGeneration()).toBe(1);
     h.source.stop();
   });
 
