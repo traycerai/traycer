@@ -537,7 +537,14 @@ describe("Mobile simulators panel", () => {
 
   it("labels a pooled catalog row with its computer, not the serving pool", async () => {
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: HOST, kind: "remote", teamOwned: false }],
+      hosts: [
+        {
+          hostId: HOST,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
     });
     expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
     setCatalog([record("session-live", { hostId: HOST })]);
@@ -677,7 +684,14 @@ describe("Mobile simulators panel", () => {
     async (scenario) => {
       setCatalog([scenario.row()]);
       const authority = mountTestSelectionAuthority({
-        hosts: [{ hostId: HOST, kind: "remote", teamOwned: false }],
+        hosts: [
+          {
+            hostId: HOST,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
+        ],
       });
       renderPanel(vi.fn());
 

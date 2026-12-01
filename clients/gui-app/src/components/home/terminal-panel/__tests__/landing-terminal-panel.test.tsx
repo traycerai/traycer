@@ -2090,8 +2090,18 @@ describe("<LandingTerminalPanel />", () => {
   it("keeps the staged terminal launch available on the pool and routes it to the staged sandbox", async () => {
     const authority = mountTestSelectionAuthority({
       hosts: [
-        { hostId: "host-a", kind: "remote", teamOwned: false },
-        { hostId: "host-sbx", kind: "sandbox", teamOwned: false },
+        {
+          hostId: "host-a",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+        {
+          hostId: "host-sbx",
+          kind: "sandbox",
+          teamOwned: false,
+          route: "relay" as const,
+        },
       ],
     });
     authority.goCold("host-a");
@@ -2133,8 +2143,18 @@ describe("<LandingTerminalPanel />", () => {
   it("routes the Mod+Shift+J terminal action to the staged sandbox while the pool serves the app", () => {
     const authority = mountTestSelectionAuthority({
       hosts: [
-        { hostId: "host-a", kind: "remote", teamOwned: false },
-        { hostId: "host-sbx", kind: "sandbox", teamOwned: false },
+        {
+          hostId: "host-a",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+        {
+          hostId: "host-sbx",
+          kind: "sandbox",
+          teamOwned: false,
+          route: "relay" as const,
+        },
       ],
     });
     authority.goCold("host-a");
@@ -2173,7 +2193,14 @@ describe("<LandingTerminalPanel />", () => {
 
   it("keeps the landing terminal plus disabled on the pool when no stage or computer can take it", () => {
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: "host-a", kind: "remote", teamOwned: false }],
+      hosts: [
+        {
+          hostId: "host-a",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
     });
     authority.goCold("host-a");
     mocks.activeHostId = "host-a";
@@ -2196,8 +2223,18 @@ describe("<LandingTerminalPanel />", () => {
   it("keeps the landing terminal entry inert when only an unrelated computer is ready", () => {
     const authority = mountTestSelectionAuthority({
       hosts: [
-        { hostId: "placement-computer", kind: "remote", teamOwned: false },
-        { hostId: "unrelated-team-computer", kind: "remote", teamOwned: true },
+        {
+          hostId: "placement-computer",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+        {
+          hostId: "unrelated-team-computer",
+          kind: "remote",
+          teamOwned: true,
+          route: "relay" as const,
+        },
       ],
       savedPick: "placement-computer",
       readyComputers: ["unrelated-team-computer"],
@@ -2945,7 +2982,14 @@ describe("<LandingTerminalPanel />", () => {
   // work while the panel itself is collapsed and showing nothing.
   it("keeps the landing Browser card and new-browser shortcut inert on a cold pool", () => {
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: "host-a", kind: "remote", teamOwned: false }],
+      hosts: [
+        {
+          hostId: "host-a",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
     });
     authority.goCold("host-a");
     mocks.activeHostId = "host-a";

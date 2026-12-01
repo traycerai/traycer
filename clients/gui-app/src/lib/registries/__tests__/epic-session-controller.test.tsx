@@ -3512,7 +3512,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const hostId = "host-a";
     const artifactId = "spec-unsynced-outgoing";
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId, kind: "remote", teamOwned: false }],
+      hosts: [
+        { hostId, kind: "remote", teamOwned: false, route: "relay" as const },
+      ],
       savedPick: hostId,
       readyComputers: [hostId],
     });
@@ -6370,8 +6372,18 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
     const authority = mountTestSelectionAuthority({
       hosts: [
-        { hostId: "host-a", kind: "remote", teamOwned: false },
-        { hostId: "host-b", kind: "remote", teamOwned: false },
+        {
+          hostId: "host-a",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+        {
+          hostId: "host-b",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
       ],
       savedPick: "host-a",
       readyComputers: ["host-a", "host-b"],

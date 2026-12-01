@@ -6,6 +6,7 @@
  */
 import {
   type HostFleetEntry,
+  type HostFleetRoute,
   type HostLeaseSnapshot,
   type LocalHostEnsurePort,
   type LocalHostOutageSignal,
@@ -239,12 +240,29 @@ export function createRecordingAuthorityLog(): RecordingAuthorityLog {
   };
 }
 
-/** A `HostFleetEntry` builder for readable test setup. */
+/**
+ * A `HostFleetEntry` builder for readable test setup: a local host is
+ * `direct`, a remote an ordinary `relay` route, so candidates order by hostId
+ * alone unless a test says otherwise with {@link routedHost}.
+ */
 export function fleetHost(
   hostId: string,
   kind: "local" | "remote",
 ): HostFleetEntry {
-  return { hostId, kind, teamOwned: false };
+  return {
+    hostId,
+    kind,
+    teamOwned: false,
+    route: kind === "local" ? "direct" : "relay",
+  };
+}
+
+/** A remote member reached by `route`. */
+export function routedHost(
+  hostId: string,
+  route: HostFleetRoute,
+): HostFleetEntry {
+  return { hostId, kind: "remote", teamOwned: false, route };
 }
 
 /** Finds a host's lease in a leases array the way tests want to assert on it. */

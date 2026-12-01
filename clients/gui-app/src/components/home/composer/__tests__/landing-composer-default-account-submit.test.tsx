@@ -844,7 +844,14 @@ describe("landing task placement from the pool", () => {
         name: "Acme",
       });
       authority.publishFleet(
-        [{ hostId: "team-host", kind: "sandbox", teamOwned: true }],
+        [
+          {
+            hostId: "team-host",
+            kind: "sandbox",
+            teamOwned: true,
+            route: "relay" as const,
+          },
+        ],
         null,
       );
       authority.connectComputer("team-host");

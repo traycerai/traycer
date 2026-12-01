@@ -797,6 +797,19 @@ function watchDials(hostId: string): {
       spy.mockRestore();
     });
   };
+  // A parked connection's refusal carries the park it came from as well.
+  const originalHostAbsent = transportEvidenceRelay.reportDialHostAbsent.bind(
+    transportEvidenceRelay,
+  );
+  const hostAbsentSpy = vi
+    .spyOn(transportEvidenceRelay, "reportDialHostAbsent")
+    .mockImplementation((reportedHostId, attemptId, parkId, transportKind) => {
+      originalHostAbsent(reportedHostId, attemptId, parkId, transportKind);
+      if (reportedHostId === hostId) lost.reach();
+    });
+  onTestFinished(() => {
+    hostAbsentSpy.mockRestore();
+  });
   watchLoss("reportDialRefusal");
   watchLoss("reportDialIndeterminate");
   const reportSuccess = transportEvidenceRelay.reportDialSuccess.bind(

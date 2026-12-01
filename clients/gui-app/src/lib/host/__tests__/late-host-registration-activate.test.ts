@@ -61,6 +61,7 @@ function buildWorld() {
       hostId,
       kind: "remote" as const,
       teamOwned: false,
+      route: "relay",
     })),
   });
 
@@ -92,6 +93,7 @@ function buildWorld() {
           hostId,
           kind: "remote" as const,
           teamOwned: false,
+          route: "relay",
         })),
       );
       return Promise.resolve({ kind: "published" as const });

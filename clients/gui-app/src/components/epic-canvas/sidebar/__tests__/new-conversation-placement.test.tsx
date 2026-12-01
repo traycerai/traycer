@@ -1068,7 +1068,7 @@ function prepareRealPoolPlacement(options: {
     },
   });
   const authority = mountTestSelectionAuthority({
-    hosts: options.hosts,
+    hosts: options.hosts.map((host) => ({ ...host, route: "relay" })),
     pool: options.pool ?? "ready",
     readyComputers: options.readyComputers,
     savedPick: options.savedPick,
@@ -1125,7 +1125,7 @@ async function serveSandbox(
     authority.publishFleet(
       [
         ...authority.fleetComputers(),
-        { hostId, kind: "sandbox", teamOwned: false },
+        { hostId, kind: "sandbox", teamOwned: false, route: "relay" },
       ],
       null,
     );
@@ -1307,7 +1307,14 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     );
     act(() => {
       authority.publishFleet(
-        [{ hostId: "team-host", kind: "sandbox", teamOwned: true }],
+        [
+          {
+            hostId: "team-host",
+            kind: "sandbox",
+            teamOwned: true,
+            route: "relay",
+          },
+        ],
         null,
       );
       authority.connectComputer("team-host");
@@ -1399,7 +1406,12 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       authority.publishFleet(
         [
           ...authority.fleetComputers(),
-          { hostId: teamHostId, kind: "sandbox", teamOwned: true },
+          {
+            hostId: teamHostId,
+            kind: "sandbox",
+            teamOwned: true,
+            route: "relay",
+          },
         ],
         null,
       );
@@ -1490,7 +1502,12 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       authority.publishFleet(
         [
           ...authority.fleetComputers(),
-          { hostId: defaultHostId, kind: "remote", teamOwned: false },
+          {
+            hostId: defaultHostId,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay",
+          },
         ],
         null,
       );
@@ -1622,7 +1639,9 @@ describe("new-conversation modal shares the composer's placement semantics", () 
       throw new Error("new-chat draft was not persisted");
 
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: "host-a", kind: "remote", teamOwned: false }],
+      hosts: [
+        { hostId: "host-a", kind: "remote", teamOwned: false, route: "relay" },
+      ],
       savedPick: "host-a",
       readyComputers: ["host-a"],
     });
@@ -2023,7 +2042,14 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     "restores the ordinary message box and the same draft from %s",
     (placement) => {
       const authority = mountTestSelectionAuthority({
-        hosts: [{ hostId: "host-a", kind: "remote", teamOwned: false }],
+        hosts: [
+          {
+            hostId: "host-a",
+            kind: "remote",
+            teamOwned: false,
+            route: "relay",
+          },
+        ],
         savedPick: "host-a",
         readyComputers: placement === "connecting" ? [] : ["host-a"],
         pool: "offline",

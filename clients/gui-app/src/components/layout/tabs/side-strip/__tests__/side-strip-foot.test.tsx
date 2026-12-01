@@ -305,7 +305,14 @@ describe("SideStripFoot", () => {
     await screen.findByTestId("side-tab-strip");
     act(() => {
       mountTestSelectionAuthority({
-        hosts: [{ hostId: "host-a", kind: "remote", teamOwned: false }],
+        hosts: [
+          {
+            hostId: "host-a",
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
+        ],
         readyComputers: ["host-a"],
       });
     });
@@ -346,7 +353,14 @@ describe("SideStripFoot", () => {
       expect(strip.getAttribute("data-collapsed")).toBe(String(collapsed));
       act(() => {
         mountTestSelectionAuthority({
-          hosts: [{ hostId: "host-a", kind: "remote", teamOwned: false }],
+          hosts: [
+            {
+              hostId: "host-a",
+              kind: "remote",
+              teamOwned: false,
+              route: "relay" as const,
+            },
+          ],
         });
       });
 

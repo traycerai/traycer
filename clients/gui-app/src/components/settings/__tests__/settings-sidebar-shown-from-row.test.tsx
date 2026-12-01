@@ -417,11 +417,17 @@ function localService(
 function mountAuthorityForX() {
   return mountTestSelectionAuthority({
     hosts: [
-      { hostId: "host-a", kind: "remote", teamOwned: false },
+      {
+        hostId: "host-a",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay" as const,
+      },
       {
         hostId: X.hostId,
         kind: harness.xIsLocalMachine ? "local" : "remote",
         teamOwned: false,
+        route: "relay" as const,
       },
     ],
     localHostId: harness.xIsLocalMachine ? X.hostId : null,

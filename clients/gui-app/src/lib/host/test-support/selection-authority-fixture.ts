@@ -208,6 +208,7 @@ export function mountTestSelectionAuthority(
       hostId,
       attemptId: `selection-dial-${++sequence}`,
       outcome,
+      absentParkId: null,
       transportKind: entry.kind === "local" ? "local-ws" : "remote-relay",
       at: clock.now(),
     });
@@ -314,6 +315,7 @@ export function mountTestSelectionAuthorityDuringLocalReturn(
     hostId: "previous-computer",
     kind: "remote",
     teamOwned: false,
+    route: "relay" as const,
   } as const;
   const authority = mountTestSelectionAuthority({
     hosts: [previousComputer],
@@ -322,7 +324,12 @@ export function mountTestSelectionAuthorityDuringLocalReturn(
   authority.goCold(previousComputer.hostId);
   authority.publishFleet(
     [
-      { hostId: localHostId, kind: "local", teamOwned: false },
+      {
+        hostId: localHostId,
+        kind: "local",
+        teamOwned: false,
+        route: "relay" as const,
+      },
       previousComputer,
     ],
     localHostId,

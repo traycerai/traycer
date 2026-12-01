@@ -1938,8 +1938,18 @@ describe("ChatForkDialog cross-host routing", () => {
     it("retires a pooled read-only source draft only after the other-host fork succeeds", async () => {
       mountTestSelectionAuthority({
         hosts: [
-          { hostId: TAB_HOST_ID, kind: "remote", teamOwned: false },
-          { hostId: OTHER_HOST_ID, kind: "remote", teamOwned: true },
+          {
+            hostId: TAB_HOST_ID,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
+          {
+            hostId: OTHER_HOST_ID,
+            kind: "remote",
+            teamOwned: true,
+            route: "relay" as const,
+          },
         ],
         savedPick: TAB_HOST_ID,
         readyComputers: [OTHER_HOST_ID],
@@ -1981,8 +1991,18 @@ describe("ChatForkDialog cross-host routing", () => {
     it("keeps the pooled read-only source draft when the real Fork action fails", async () => {
       mountTestSelectionAuthority({
         hosts: [
-          { hostId: TAB_HOST_ID, kind: "remote", teamOwned: false },
-          { hostId: OTHER_HOST_ID, kind: "remote", teamOwned: true },
+          {
+            hostId: TAB_HOST_ID,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
+          {
+            hostId: OTHER_HOST_ID,
+            kind: "remote",
+            teamOwned: true,
+            route: "relay" as const,
+          },
         ],
         savedPick: TAB_HOST_ID,
         readyComputers: [OTHER_HOST_ID],

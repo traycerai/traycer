@@ -2714,7 +2714,12 @@ function offerPersonalSandbox(
     authority.publishFleet(
       [
         ...authority.fleetComputers(),
-        { hostId: sandboxHostId, kind: "sandbox", teamOwned: false },
+        {
+          hostId: sandboxHostId,
+          kind: "sandbox",
+          teamOwned: false,
+          route: "relay" as const,
+        },
       ],
       null,
     );
@@ -3833,7 +3838,12 @@ describe("<ChatTile />", () => {
         authority.publishFleet(
           [
             ...authority.fleetComputers(),
-            { hostId: teamHostId, kind: "sandbox", teamOwned: true },
+            {
+              hostId: teamHostId,
+              kind: "sandbox",
+              teamOwned: true,
+              route: "relay" as const,
+            },
           ],
           null,
         );

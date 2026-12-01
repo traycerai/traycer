@@ -183,6 +183,7 @@ async function mountServingPeer(
     hosts: Array.from(computers, (hostId) => ({
       hostId,
       kind: hostId === localHostId ? ("local" as const) : ("remote" as const),
+      route: hostId === localHostId ? "direct" : "relay",
       teamOwned: hostId === TEAM_HOST_ID,
     })),
     localHostId,

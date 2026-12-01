@@ -647,7 +647,14 @@ afterEach(() => {
 
 function mountColdChatOwner(kind: "remote" | "sandbox") {
   const authority = mountTestSelectionAuthority({
-    hosts: [{ hostId: "owner-computer", kind, teamOwned: false }],
+    hosts: [
+      {
+        hostId: "owner-computer",
+        kind,
+        teamOwned: false,
+        route: "relay" as const,
+      },
+    ],
     savedPick: "owner-computer",
     readyComputers: ["owner-computer"],
   });
@@ -1201,11 +1208,17 @@ describe("the composer of an evicted chat the pool serves", () => {
     await act(async () => {
       authority.publishFleet(
         [
-          { hostId: "owner-computer", kind: "remote", teamOwned: false },
+          {
+            hostId: "owner-computer",
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
           {
             hostId: PERSONAL_SANDBOX_HOST_ID,
             kind: "sandbox",
             teamOwned: false,
+            route: "relay" as const,
           },
         ],
         null,

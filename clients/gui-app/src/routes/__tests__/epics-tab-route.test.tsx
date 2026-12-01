@@ -326,7 +326,14 @@ describe("/epics/$epicId/$tabId route", () => {
     });
     const controller = getEpicSessionController();
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: COMPUTER_HOST_ID, kind: "remote", teamOwned: false }],
+      hosts: [
+        {
+          hostId: COMPUTER_HOST_ID,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
       savedPick: COMPUTER_HOST_ID,
       readyComputers: [COMPUTER_HOST_ID],
     });

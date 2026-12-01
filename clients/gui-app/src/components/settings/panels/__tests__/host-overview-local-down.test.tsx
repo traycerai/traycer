@@ -170,7 +170,9 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
   it("this computer shown from its account row with an incompatible lease offers Update host and no down actions", async () => {
     const hostId = "host-local-down";
     mountTestSelectionAuthority({
-      hosts: [{ hostId, kind: "local", teamOwned: false }],
+      hosts: [
+        { hostId, kind: "local", teamOwned: false, route: "relay" as const },
+      ],
       localHostId: hostId,
       pool: "disabled",
     }).reportIncompatible(hostId, {

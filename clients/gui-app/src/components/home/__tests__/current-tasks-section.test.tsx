@@ -479,6 +479,7 @@ describe("<CurrentTasksSection />", () => {
           hostId: mockLocalHostEntry.hostId,
           kind: "local",
           teamOwned: false,
+          route: "relay" as const,
         },
       ],
       localHostId: mockLocalHostEntry.hostId,

@@ -55,6 +55,7 @@ function dialReportStub(
     hostId,
     attemptId,
     outcome: "success",
+    absentParkId: null,
     transportKind: "remote-relay",
     at: 0,
   };

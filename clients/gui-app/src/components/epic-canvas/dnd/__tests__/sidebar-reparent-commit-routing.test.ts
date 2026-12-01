@@ -345,7 +345,14 @@ describe("commitSidebarReparentDrop routes by which plane owns the pointer", () 
 
   it("retires the overlay and sends no RPC when the owner's lease drops during the commit", async () => {
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: "host-1", kind: "remote", teamOwned: true }],
+      hosts: [
+        {
+          hostId: "host-1",
+          kind: "remote",
+          teamOwned: true,
+          route: "relay" as const,
+        },
+      ],
       readyComputers: ["host-1"],
     });
     seam.tree = treeOf([
@@ -372,7 +379,14 @@ describe("commitSidebarReparentDrop routes by which plane owns the pointer", () 
     async (onPool) => {
       if (onPool) {
         mountTestSelectionAuthority({
-          hosts: [{ hostId: "host-1", kind: "remote", teamOwned: true }],
+          hosts: [
+            {
+              hostId: "host-1",
+              kind: "remote",
+              teamOwned: true,
+              route: "relay" as const,
+            },
+          ],
           readyComputers: ["host-1"],
         });
       }

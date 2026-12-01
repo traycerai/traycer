@@ -8,6 +8,18 @@ import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import { isRedirectAnswer } from "../auth/redirect-answer";
 import { PATH_ID_PATTERN } from "./path-id";
 
+/** Older list adapters can synthesize aliases; a folded record also names its canonical id. */
+export function isSyncedProviderProfile(
+  profile: ProviderProfile | null,
+): profile is ProviderProfile & { readonly environmentProfileId: string } {
+  return (
+    profile !== null &&
+    profile.kind === "managed" &&
+    profile.aliases !== undefined &&
+    profile.environmentProfileId === profile.profileId
+  );
+}
+
 export type ProfileRecordFailure =
   | { readonly kind: "unauthorized" }
   | (typeof PROFILE_RECORD_ACTION_REFUSALS)[keyof typeof PROFILE_RECORD_ACTION_REFUSALS]["failure"]

@@ -336,7 +336,14 @@ function renderDialogForLaunch(): {
   readonly onOpenChange: Mock<(open: boolean) => void>;
 } {
   mountTestSelectionAuthority({
-    hosts: [{ hostId: "host-1", kind: "remote", teamOwned: false }],
+    hosts: [
+      {
+        hostId: "host-1",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay" as const,
+      },
+    ],
     readyComputers: ["host-1"],
     pool: "disabled",
   });
@@ -674,8 +681,18 @@ describe("<MobileNewTerminalDialog />", () => {
     hostOptionsInputs.bindToAuthority = true;
     const authority = mountTestSelectionAuthority({
       hosts: [
-        { hostId: "host-1", kind: "remote", teamOwned: false },
-        { hostId: sandboxHost.id, kind: "sandbox", teamOwned: false },
+        {
+          hostId: "host-1",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+        {
+          hostId: sandboxHost.id,
+          kind: "sandbox",
+          teamOwned: false,
+          route: "relay" as const,
+        },
       ],
     });
     authority.goCold("host-1");

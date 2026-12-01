@@ -234,6 +234,17 @@ export type SelectionDialEvidence = {
   attemptId: string;
   outcome: "success" | "timeout" | "indeterminate" | "confirmed-refusal";
   hostInstanceId?: string;
+  /**
+   * Set only on a `confirmed-refusal` the relay gave by saying it holds no
+   * leg for the host at all (`host_detached` before the session was ready):
+   * the host is not connected anywhere, as opposed to connected and refusing.
+   * It names the parked connection that got the answer, which keeps watching
+   * for the host until a `host-absence-ended` with the same id. A qualifier
+   * rather than an outcome of its own, so a reader that predates it still
+   * counts an ordinary refusal; a missing or malformed value parses as
+   * `null`.
+   */
+  absentParkId: string | null;
   transportKind: SelectionTransportKind;
   /**
    * Reporting window's clock, epoch ms. Diagnostic only - identity and
@@ -379,6 +390,23 @@ export interface SelectionFinalStopEvidence {
 }
 
 /**
+ * The parked relay connection `parkId` (see `SelectionDialEvidence.
+ * absentParkId`) is gone, so it is no longer watching for the host to attach.
+ * The authority keeps a relay's absence answer only while the connection
+ * that got it lives; the refusals it counted stay counted. A reader that
+ * predates this kind drops it, which is harmless: such a reader never acted
+ * on the absence in the first place.
+ */
+export interface SelectionHostAbsenceEndedEvidence {
+  kind: "host-absence-ended";
+  hostId: string;
+  parkId: string;
+  transportKind: SelectionTransportKind;
+  /** Same caveat as dial `at`. */
+  at: number;
+}
+
+/**
  * Everything a window may report. Raw inbound values cross the binding
  * through {@link parseSelectionEvidenceReport}; a report that does not parse
  * is dropped with a debug log, never an error.
@@ -388,7 +416,12 @@ export type SelectionEvidenceReport =
   | SelectionSessionEvidence
   | SelectionCompatEvidence
   | SelectionRestartIntentEvidence
-  | SelectionFinalStopEvidence;
+  | SelectionFinalStopEvidence
+  | SelectionHostAbsenceEndedEvidence;
+
+function parseAbsentParkId(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
 
 /**
  * Raw-boundary parser for evidence reports. Applies every unknown-member
@@ -427,6 +460,10 @@ export function parseSelectionEvidenceReport(
         ...(inertOutcome === "success" && isHostInstanceId(hostInstanceId)
           ? { hostInstanceId }
           : {}),
+        absentParkId:
+          inertOutcome === "confirmed-refusal"
+            ? parseAbsentParkId(record["absentParkId"])
+            : null,
         transportKind,
         at,
       };
@@ -524,6 +561,11 @@ export function parseSelectionEvidenceReport(
           : null,
         at,
       };
+    }
+    case "host-absence-ended": {
+      const parkId = parseAbsentParkId(record["parkId"]);
+      if (parkId === null) return null;
+      return { kind: "host-absence-ended", hostId, parkId, transportKind, at };
     }
     default:
       return null;
@@ -1289,7 +1331,35 @@ export interface HostFleetEntry {
    * is permitted. A tab can still bind to a remote team host.
    */
   teamOwned: boolean;
+  /**
+   * How this client would reach the host, as the fetch this snapshot came
+   * from saw it. It only ORDERS the engine's own automatic pick: it never
+   * makes a host usable, dead or ineligible - leases come from transport
+   * evidence alone (invariant 5) - and a preference, a pin or a tab reaches a
+   * host whatever this says.
+   */
+  route: HostFleetRoute;
 }
+
+/**
+ * {@link HostFleetEntry.route}, in the order the engine tries hosts it picks
+ * for itself. Every route stays a candidate: the order is the whole effect.
+ *
+ * - `direct`: dialled on its own address, never through the relay (a local
+ *   host, the dev loopback host). The registry's word says nothing about it.
+ * - `relay`: the registry's relay lease lists it connectable.
+ * - `relay-unconfirmed`: the registry's liveness read gave no answer.
+ * - `relay-recovery`: listed offline, but recently enough that the app still
+ *   dials it (`isWithinRelayFuseGrace`): the relay may still hold its leg.
+ * - `relay-refused`: listed offline past that window, so the app's dial gate
+ *   (`isConfirmedTransportRefusal`) would not dial it on that listing.
+ */
+export type HostFleetRoute =
+  | "direct"
+  | "relay"
+  | "relay-unconfirmed"
+  | "relay-recovery"
+  | "relay-refused";
 
 /** An atomic fleet observation: identity and membership from one read. */
 export interface HostFleetSnapshot {

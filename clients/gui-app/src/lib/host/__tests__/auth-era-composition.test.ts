@@ -26,9 +26,18 @@ import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type {
+  AuthenticatedUser,
+  SubscriptionStatus,
+} from "@traycer/protocol/auth";
+import {
+  authenticatedUserResponseRecordV200,
+  authRecordRegistry,
+} from "@traycer/protocol/auth/registry";
+import { loadRecord } from "@traycer/protocol/framework/index";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { QueryClient } from "@tanstack/react-query";
-import { AuthService } from "@/lib/auth/auth-service";
+import { AuthService, type ExternalSession } from "@/lib/auth/auth-service";
 import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -61,7 +70,7 @@ const ACCOUNT_BY_BEARER = new Map<string, string>([
  * bearer. A is on the free plan, B is paid - so the SAME `connectable` registry
  * row projects differently for each.
  */
-const SUBSCRIPTION_BY_ACCOUNT = new Map<string, string>([
+const SUBSCRIPTION_BY_ACCOUNT = new Map<string, SubscriptionStatus>([
   ["user-a", "FREE"],
   ["user-b", "PRO_V3"],
 ]);
@@ -104,51 +113,59 @@ function bearerOf(init: FetchInit | undefined): string {
   return authorization.replace(/^Bearer /, "");
 }
 
-function userResponse(userId: string): Response {
-  const subscriptionStatus = SUBSCRIPTION_BY_ACCOUNT.get(userId) ?? "FREE";
-  return new Response(
-    JSON.stringify({
-      user: {
-        id: userId,
-        name: `User ${userId}`,
-        providerId: `gh-${userId}`,
-        providerHandle: userId,
-        providerType: "GITHUB",
-        email: `${userId}@example.com`,
-        avatarUrl: null,
-        activatedAt: null,
-        createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: "2026-01-01T00:00:00.000Z",
-        lastSeenAt: null,
-        privacyMode: false,
-        isLearningEnabled: true,
-      },
-      userSubscription: {
-        id: `sub-${userId}`,
-        userID: userId,
-        orgID: null,
-        teamID: null,
-        customerId: `cus-${userId}`,
-        createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: "2026-01-01T00:00:00.000Z",
-        subscriptionExpiry: null,
-        trialEndsAt: null,
-        subscriptionStatus,
-        hasPaymentMethod: false,
-        isInTrial: false,
-        rechargeRateSeconds: 0,
-      },
-      teamSubscriptions: [],
-      payAsYouGoUsage: { allowPayAsYouGo: false },
-    }),
-    {
-      status: 200,
-      headers: {
-        "Content-Type": "application/json",
-        "x-traycer-user-record-version": "2.0",
-      },
+/**
+ * The `/api/v3/user` body for `userId`, as the cloud serves it (wire strings
+ * for dates). The one place the user record is spelled out: the fetch fixture
+ * serializes it, and `signedInSession` parses the same object through the
+ * protocol's own record loader, so the two cannot describe different users.
+ */
+function userPayload(userId: string) {
+  const subscriptionStatus: SubscriptionStatus =
+    SUBSCRIPTION_BY_ACCOUNT.get(userId) ?? "FREE";
+  return {
+    user: {
+      id: userId,
+      name: `User ${userId}`,
+      providerId: `gh-${userId}`,
+      providerHandle: userId,
+      providerType: "GITHUB",
+      email: `${userId}@example.com`,
+      avatarUrl: null,
+      activatedAt: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      lastSeenAt: null,
+      privacyMode: false,
+      isLearningEnabled: true,
     },
-  );
+    userSubscription: {
+      id: `sub-${userId}`,
+      userID: userId,
+      orgID: null,
+      teamID: null,
+      customerId: `cus-${userId}`,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      subscriptionExpiry: null,
+      trialEndsAt: null,
+      subscriptionStatus,
+      hasPaymentMethod: false,
+      isInTrial: false,
+      rechargeRateSeconds: 0,
+    },
+    teamSubscriptions: [],
+    payAsYouGoUsage: { allowPayAsYouGo: false },
+  };
+}
+
+function userResponse(userId: string): Response {
+  return new Response(JSON.stringify(userPayload(userId)), {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json",
+      "x-traycer-user-record-version": "2.0",
+    },
+  });
 }
 
 function hostsResponse(hostId: string): Response {
@@ -587,6 +604,57 @@ describe("auth-era composition — the credential a refresh actually uses", () =
       "account-a-host",
     ]);
   });
+
+  it("concludes discovery as a failure when the registry 401s the first read under a current bearer", async () => {
+    const endpoint = hostsEndpoint();
+    endpoint.deny(TOKEN_A);
+    restoreFetch = installFetch(endpoint.handler);
+    const composition = buildComposition();
+    await startSignedInAs(composition, TOKEN_A, "user-a");
+
+    // The read went out and was refused: the one case besides `unverified`
+    // where "could not load" is the honest answer, so it must not be mistaken
+    // for a read that was never asked.
+    await vi.waitFor(() => {
+      expect(composition.directory.hasFailedDiscovery()).toBe(true);
+    });
+    expect(new Set(endpoint.bearers)).toEqual(new Set([TOKEN_A]));
+    expect(await directoryHostIds(composition.directory)).toEqual([]);
+  });
+
+  it("changes nothing, and concludes nothing, for a refresh whose era a rotation has already retired", async () => {
+    const endpoint = hostsEndpoint();
+    restoreFetch = installFetch(endpoint.handler);
+    const composition = buildComposition();
+    // The directory is deliberately not started: nothing has concluded, so a
+    // refresh that wrongly counted the refused era as a failure would be seen.
+    await composition.runnerHost.tokenStore.signIn(
+      { token: TOKEN_A, refreshToken: `${TOKEN_A}-refresh` },
+      { id: "user-a", email: "user-a@example.com", name: "User user-a" },
+    );
+    await composition.auth.start();
+    const retiredEra = composition.auth.currentAuthEra();
+    await composition.runnerHost.tokenStore.signIn(
+      { token: TOKEN_A_ROTATED, refreshToken: `${TOKEN_A_ROTATED}-refresh` },
+      { id: "user-a", email: "user-a@example.com", name: "User user-a" },
+    );
+    await vi.waitFor(() => {
+      expect(composition.auth.getCurrentSessionSnapshot().token).toBe(
+        TOKEN_A_ROTATED,
+      );
+    });
+    expect(composition.auth.currentAuthEra()).toEqual({
+      identity: retiredEra.identity,
+      credentialGeneration: retiredEra.credentialGeneration + 1,
+    });
+
+    await composition.directory.refreshForEra(retiredEra);
+
+    expect(endpoint.bearers).toEqual([]);
+    expect(composition.directory.hasConcludedDiscovery()).toBe(false);
+    expect(composition.directory.hasFailedDiscovery()).toBe(false);
+    expect(await directoryHostIds(composition.directory)).toEqual([]);
+  });
 });
 
 /**
@@ -689,6 +757,30 @@ describe("auth-era composition — an unverified session promotes to signed-in a
     expect(await directoryHostIds(composition.directory)).toEqual([
       "account-a-host",
     ]);
+    // The honest failure the unverified start concluded is replaced by the
+    // real listing, not stacked under a second one.
+    expect(composition.directory.hasConcludedDiscovery()).toBe(true);
+    expect(composition.directory.hasFailedDiscovery()).toBe(false);
+  });
+
+  it("concludes discovery as a failure for a settled unverified attempt, before recovery runs", async () => {
+    vi.useFakeTimers();
+    const endpoint = hostsEndpoint();
+    restoreFetch = installFetch((input, init) =>
+      requestUrl(input) === VALIDATION_URL
+        ? Promise.reject(new Error("authn unreachable"))
+        : endpoint.handler(input, init),
+    );
+    const composition = buildComposition();
+    const startPromise = startSignedInAs(composition, TOKEN_A, "user-a");
+    for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
+      await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
+    }
+    await startPromise;
+
+    expect(useAuthStore.getState().status).toBe("unverified");
+    expect(composition.directory.hasFailedDiscovery()).toBe(true);
+    expect(endpoint.bearers).toEqual([]);
   });
 });
 
@@ -857,4 +949,135 @@ describe("auth-era composition — auth state is committed before the transition
       },
     ]);
   });
+});
+
+/**
+ * The first read of a FRESH sign-in.
+ *
+ * `applySignedIn` announces the identity switch BEFORE the auth store reads
+ * `signed-in`, so the host runtime's mandatory refresh runs while the store
+ * still reads `signing-in` and `AuthService.cloudBearer()` refuses it without
+ * a request. That refusal is "not asked yet", not "could not load": it used to
+ * conclude discovery as a FAILURE, and the window narrator showed "Couldn't
+ * load your hosts" for as long as the real read took, even though no host-list
+ * read had failed. The verdict edge (`announceSessionVerified`) is what loads
+ * the directory, and it must find a directory that has not been told it failed.
+ */
+describe("auth-era composition — a fresh sign-in does not report a failed host list while its first read is pending", () => {
+  let restoreFetch: () => void = () => undefined;
+
+  beforeEach(() => {
+    useAuthStore.getState().setSignedOut();
+  });
+
+  afterEach(() => {
+    while (built.length > 0) {
+      const composition = built.pop();
+      composition?.runtime.dispose();
+      composition?.directory.dispose();
+      composition?.auth.dispose();
+    }
+    useAuthStore.getState().setSignedOut();
+    restoreFetch();
+    restoreFetch = () => undefined;
+  });
+
+  function signedInSession(userId: string, token: string): ExternalSession {
+    // The body the fetch fixture serves for `userId`, loaded the way the auth
+    // boundary loads it (version 2.0, migrated to the latest shape).
+    const user: AuthenticatedUser = loadRecord(
+      authRecordRegistry,
+      "authenticated-user-response",
+      userPayload(userId),
+      authenticatedUserResponseRecordV200.schemaVersion,
+    );
+    return {
+      status: "signed-in",
+      token,
+      profile: {
+        userId,
+        userName: `User ${userId}`,
+        email: `${userId}@example.com`,
+        avatarUrl: null,
+      },
+      user,
+    };
+  }
+
+  it.each([
+    {
+      from: "signing-in",
+      prepare: () => {
+        useAuthStore.getState().setSigningIn("device");
+      },
+    },
+    { from: "signed-out", prepare: () => undefined },
+  ])(
+    "concludes discovery only on the real read, and never as a failure on the way (promotion from $from)",
+    async ({ from, prepare }) => {
+      const endpoint = hostsEndpoint();
+      const storeStatusAtRead: string[] = [];
+      restoreFetch = installFetch((input, init) => {
+        if (requestUrl(input) === HOSTS_URL) {
+          storeStatusAtRead.push(useAuthStore.getState().status);
+        }
+        return endpoint.handler(input, init);
+      });
+      const composition = buildComposition();
+      await composition.auth.start();
+      await composition.directory.start();
+      composition.runtime.start();
+
+      const failedAtEveryEmit: boolean[] = [];
+      const subscription = composition.directory.onChange(() => {
+        failedAtEveryEmit.push(composition.directory.hasFailedDiscovery());
+      });
+      // Subscribed after the host runtime's own listener, so it runs inside the
+      // same synchronous announcement, after the refresh that listener issued.
+      const duringAnnouncement: Array<{
+        readonly storeStatus: string;
+        readonly concluded: boolean;
+        readonly failed: boolean;
+        readonly hostReads: number;
+      }> = [];
+      const unsubscribeAnnouncement = composition.auth
+        .getRequestContextProvider()
+        .onChange((context) => {
+          if (context === null) return;
+          duringAnnouncement.push({
+            storeStatus: useAuthStore.getState().status,
+            concluded: composition.directory.hasConcludedDiscovery(),
+            failed: composition.directory.hasFailedDiscovery(),
+            hostReads: endpoint.bearers.length,
+          });
+        });
+
+      // Either the device flow is running, or the session arrives from nowhere
+      // (a stored session adopted, a sibling window's projection).
+      prepare();
+      composition.auth.applyExternalSession(signedInSession("user-a", TOKEN_A));
+
+      await vi.waitFor(async () => {
+        expect(await directoryHostIds(composition.directory)).toEqual([
+          "account-a-host",
+        ]);
+      });
+      unsubscribeAnnouncement();
+      subscription.dispose();
+
+      // The window this test is about really existed: the identity switch was
+      // announced while the store still held its pre-verdict status (`from`,
+      // not yet `signed-in`), and nothing had been sent, concluded or failed
+      // by then.
+      expect(duringAnnouncement).toEqual([
+        { storeStatus: from, concluded: false, failed: false, hostReads: 0 },
+      ]);
+      // The read went out once, after the verdict, under the new bearer.
+      expect(endpoint.bearers).toEqual([TOKEN_A]);
+      expect(storeStatusAtRead).toEqual(["signed-in"]);
+      expect(composition.directory.hasConcludedDiscovery()).toBe(true);
+      expect(composition.directory.hasFailedDiscovery()).toBe(false);
+      expect(failedAtEveryEmit).not.toContain(true);
+    },
+  );
 });

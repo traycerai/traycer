@@ -97,8 +97,11 @@ import {
   type RespondLinkLoginFetchResult,
 } from "@traycer-clients/shared/auth/link-login";
 import type { MintHostCredentialRequest } from "@traycer/protocol/auth/devices-sessions";
+import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import {
   fetchRegisteredHostsViaHttp,
+  isWithinRelayFuseGrace,
+  relayFleetRoute,
   type HostListFetchResult,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
@@ -166,7 +169,11 @@ import {
   type PreferredHostSaveResult,
   type PreferredHostStore,
 } from "@traycer-clients/shared/host-selection/selection-authority-engine";
-import type { SelectionAuthorityClient } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import type {
+  HostFleetEntry,
+  HostFleetRoute,
+  SelectionAuthorityClient,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import {
   disconnectSlackAppViaHttp,
@@ -282,6 +289,43 @@ export interface FleetHostRow {
   readonly hostId: string;
   readonly sandbox: boolean;
   readonly teamOwned: boolean;
+  /** `HostFleetEntry.route`. */
+  readonly route: HostFleetRoute;
+}
+
+/** The fleet rows one registry listing describes. */
+function fleetRowsOfListing(
+  response: HostListResponse,
+): readonly FleetHostRow[] {
+  const nowMs = Date.now();
+  return response.hosts.map((host) => ({
+    hostId: host.hostId,
+    sandbox: host.kind === "sandbox",
+    teamOwned: host.owner?.kind === "team",
+    route: relayFleetRoute(
+      host.status.connectivity,
+      isWithinRelayFuseGrace(host.status, nowMs),
+    ),
+  }));
+}
+
+function sameFleetHosts(
+  left: readonly HostFleetEntry[],
+  right: readonly HostFleetEntry[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((entry, index) => {
+      const other = right[index];
+      return (
+        other !== undefined &&
+        entry.hostId === other.hostId &&
+        entry.kind === other.kind &&
+        entry.teamOwned === other.teamOwned &&
+        entry.route === other.route
+      );
+    })
+  );
 }
 
 export interface MobileRunnerHostOptions {
@@ -514,6 +558,13 @@ export class MobileRunnerHost implements IRunnerHost {
     this.systemResume,
   );
   /**
+   * How many fleet reads (`refreshHostFleet`, `listRegisteredHosts`) have
+   * started; each read's ordinal.
+   */
+  private fleetReadsStarted = 0;
+  /** The ordinal of the newest read that published, or 0. */
+  private newestPublishedFleetRead = 0;
+  /**
    * The in-window selection authority (the "shell with no main process"
    * binding the contract names): the SAME engine desktop mounts in Electron
    * main, behind the in-process adapter, fed by the three ports below. The
@@ -681,9 +732,15 @@ export class MobileRunnerHost implements IRunnerHost {
    * so a fetch that raced an identity transition is dropped rather than
    * stamped onto the new account - `superseded`. A read that fails or throws
    * publishes nothing - `unavailable`; the authority keeps the fleet it had.
+   *
+   * Reads overlap (this, the identity edge, and every directory listing -
+   * see `listRegisteredHosts`), and they finish in any order. A read that
+   * finishes after a LATER-started read has already published is dropped as
+   * `published`: the authority holds the newer fleet (see `publishFleetRead`).
    */
   async refreshHostFleet(): Promise<FleetRefreshOutcome> {
     const identity = this.selectionIdentity.current();
+    const read = this.startFleetRead();
     let rows: readonly FleetHostRow[] | null;
     try {
       rows = await this.resolveFleetHostIds();
@@ -696,16 +753,44 @@ export class MobileRunnerHost implements IRunnerHost {
     if (this.selectionIdentity.current().generation !== identity.generation) {
       return { kind: "superseded" };
     }
-    this.selectionFleet.publish(
-      identity.generation,
-      null,
-      rows.map((row) => ({
-        hostId: row.hostId,
-        kind: row.sandbox ? ("sandbox" as const) : ("remote" as const),
-        teamOwned: row.teamOwned,
-      })),
-    );
+    this.publishFleetRead(read, identity.generation, rows);
     return { kind: "published" };
+  }
+
+  private startFleetRead(): number {
+    this.fleetReadsStarted += 1;
+    return this.fleetReadsStarted;
+  }
+
+  /**
+   * Publishes one read's rows, unless a LATER-started read has already
+   * published: publishing the older rows over the newer would make the fleet,
+   * and the pick made from it, depend on which response came back last rather
+   * than on which was read last. Rows equal to the published fleet publish
+   * nothing, so a poll that changes nothing costs the authority nothing.
+   */
+  private publishFleetRead(
+    read: number,
+    generation: number,
+    rows: readonly FleetHostRow[],
+  ): void {
+    if (read < this.newestPublishedFleetRead) return;
+    this.newestPublishedFleetRead = read;
+    const hosts = rows.map((row) => ({
+      hostId: row.hostId,
+      kind: row.sandbox ? ("sandbox" as const) : ("remote" as const),
+      teamOwned: row.teamOwned,
+      route: row.route,
+    }));
+    const current = this.selectionFleet.snapshot();
+    if (
+      current.identityGeneration === generation &&
+      current.localHostId === null &&
+      sameFleetHosts(current.hosts, hosts)
+    ) {
+      return;
+    }
+    this.selectionFleet.publish(generation, null, hosts);
   }
 
   /**
@@ -738,11 +823,7 @@ export class MobileRunnerHost implements IRunnerHost {
     if (result.kind !== "ok") {
       return null;
     }
-    return result.response.hosts.map((host) => ({
-      hostId: host.hostId,
-      sandbox: host.kind === "sandbox",
-      teamOwned: host.owner?.kind === "team",
-    }));
+    return fleetRowsOfListing(result.response);
   }
 
   beginAuthAttempt(): void {
@@ -759,10 +840,64 @@ export class MobileRunnerHost implements IRunnerHost {
     return validateAuthTokenIdentityAccessOnly(this.authnBaseUrl, token);
   }
 
-  listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
+  /**
+   * Every registry listing the app reads also refreshes the authority's
+   * fleet, so the fleet and the directory stand on the SAME observation: a
+   * host the directory now lists online is ranked online for the authority's
+   * pick by that very response, not by a second read that may have seen it
+   * differently. Fenced like `refreshHostFleet`, and adopted only for the
+   * account the authority is scoped to: the bearer must be the stored one,
+   * for the identity and generation the read started under. The dev entry's
+   * fleet adds a loopback host the registry does not list, so it keeps its
+   * own discovery.
+   */
+  async listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
+    const identity = this.selectionIdentity.current();
+    const read = this.startFleetRead();
     // In-process shell: no CORS boundary to escape, so the shared HTTP helper
     // runs directly (browser/dev parity with the validator above).
-    return fetchRegisteredHostsViaHttp(this.authnBaseUrl, bearerToken);
+    const result = await fetchRegisteredHostsViaHttp(
+      this.authnBaseUrl,
+      bearerToken,
+    );
+    if (result.kind === "ok" && this.fleetHostIds === null) {
+      await this.adoptListing(read, identity, bearerToken, result.response);
+    }
+    return result;
+  }
+
+  /**
+   * Publishes a listing's fleet when it was read for the account the
+   * authority is scoped to. Fails closed: if the stored credential cannot be
+   * read, nothing is published and the caller still gets its listing - the
+   * fleet keeps what it had, and the next listing tries again.
+   */
+  private async adoptListing(
+    read: number,
+    identity: { identityKey: string | null; generation: number },
+    bearerToken: string,
+    response: HostListResponse,
+  ): Promise<void> {
+    let storedUserId: string | null;
+    try {
+      const stored = await this.tokenStore.get();
+      storedUserId =
+        stored !== null && stored.token === bearerToken ? stored.user.id : null;
+    } catch {
+      return;
+    }
+    if (
+      storedUserId === null ||
+      storedUserId !== identity.identityKey ||
+      this.selectionIdentity.current().generation !== identity.generation
+    ) {
+      return;
+    }
+    this.publishFleetRead(
+      read,
+      identity.generation,
+      fleetRowsOfListing(response),
+    );
   }
 
   listUserSessions(

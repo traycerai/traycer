@@ -298,7 +298,14 @@ function Wrapper(props: { readonly children: ReactNode }): ReactNode {
 describe("SwitcherRowActions terminal-agent delete", () => {
   it("disables registry Rename and Delete on the pool, then enables both for the serving owner", () => {
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: HOST_B, kind: "remote", teamOwned: false }],
+      hosts: [
+        {
+          hostId: HOST_B,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
     });
     render(
       <SwitcherRowActions

@@ -1082,7 +1082,14 @@ describe("<TabStrip />", () => {
 
   it("keeps registry-backed Rename unavailable on the pool until its owner serves", () => {
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: "host-B", kind: "remote", teamOwned: false }],
+      hosts: [
+        {
+          hostId: "host-B",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
     });
     renderTabStripForTab(
       TERMINAL_AGENT_TAB,

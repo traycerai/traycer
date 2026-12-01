@@ -63,7 +63,14 @@ function buildFixture(): Fixture {
     revision: 0,
     identityGeneration: 0,
     localHostId: null,
-    hosts: [{ hostId: HOST_ID, kind: "remote", teamOwned: false }],
+    hosts: [
+      {
+        hostId: HOST_ID,
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
+    ],
   });
   const identity = new InMemoryAuthorityIdentitySource("acct-1");
   const engine = new SelectionAuthorityEngineImpl({
@@ -135,6 +142,7 @@ function killHost(engine: SelectionAuthorityEngineImpl): void {
       hostId: HOST_ID,
       attemptId: `kill-${i}`,
       outcome: "confirmed-refusal",
+      absentParkId: null,
       transportKind: "remote-relay",
       at: i,
     });
@@ -275,7 +283,12 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     release();
     fixture.fleet.publish(0, null, []);
     fixture.fleet.publish(0, null, [
-      { hostId: HOST_ID, kind: "remote", teamOwned: false },
+      {
+        hostId: HOST_ID,
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
     ]);
 
     const second = fixture.newKernel();
@@ -310,7 +323,12 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     // EMPTY one and there is no lease to read at all - a transition detail,
     // not the property under test.
     fixture.fleet.publish(1, null, [
-      { hostId: HOST_ID, kind: "remote", teamOwned: false },
+      {
+        hostId: HOST_ID,
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
     ]);
     await settle();
 

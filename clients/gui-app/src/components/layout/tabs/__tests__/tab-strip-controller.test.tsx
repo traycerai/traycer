@@ -392,6 +392,7 @@ async function selectPoolMenuPeers(
   const selection = mountTestSelectionAuthority({
     hosts: selectionEntries.map((entry) => ({
       hostId: entry.hostId,
+      route: entry.hostId === selectionLocalHostId ? "direct" : "relay",
       kind:
         entry.hostId === selectionLocalHostId
           ? ("local" as const)
@@ -703,11 +704,17 @@ describe("useTabStripController", () => {
       const taskPeer = configured ? poolEntry : personalRemoteEntry;
       const selection = mountTestSelectionAuthority({
         hosts: [
-          { hostId: localEntry.hostId, kind: "local", teamOwned: false },
+          {
+            hostId: localEntry.hostId,
+            kind: "local",
+            teamOwned: false,
+            route: "relay" as const,
+          },
           {
             hostId: personalRemoteEntry.hostId,
             kind: "remote",
             teamOwned: false,
+            route: "relay" as const,
           },
         ],
         localHostId: localEntry.hostId,

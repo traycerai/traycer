@@ -233,8 +233,18 @@ describe("BrowserCreatePicker", () => {
     state.machineHostId = "host-work";
     const authority = mountTestSelectionAuthority({
       hosts: [
-        { hostId: "host-work", kind: "local", teamOwned: false },
-        { hostId: "host-home", kind: "remote", teamOwned: false },
+        {
+          hostId: "host-work",
+          kind: "local",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+        {
+          hostId: "host-home",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
       ],
       localHostId: "host-work",
       readyComputers: ["host-work", "host-home"],
@@ -271,7 +281,12 @@ describe("BrowserCreatePicker", () => {
     state.liveDialableHostIds = ["pool-browser-owner"];
     mountTestSelectionAuthority({
       hosts: [
-        { hostId: "pool-browser-owner", kind: "remote", teamOwned: false },
+        {
+          hostId: "pool-browser-owner",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
       ],
     });
 
@@ -317,7 +332,12 @@ describe("BrowserCreatePicker", () => {
     state.liveDialableHostIds = [];
     const authority = mountTestSelectionAuthority({
       hosts: [
-        { hostId: "offline-browser-owner", kind: "remote", teamOwned: false },
+        {
+          hostId: "offline-browser-owner",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
       ],
     });
     authority.goCold("offline-browser-owner");
@@ -349,7 +369,14 @@ describe("BrowserCreatePicker", () => {
     ];
     state.liveDialableHostIds = ["route-loss-owner"];
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: "route-loss-owner", kind: "remote", teamOwned: false }],
+      hosts: [
+        {
+          hostId: "route-loss-owner",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
     });
 
     useSettingsStore.setState({

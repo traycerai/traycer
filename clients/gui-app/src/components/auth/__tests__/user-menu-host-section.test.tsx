@@ -378,8 +378,18 @@ describe("<UserMenu /> host section", () => {
     act(() => {
       mountTestSelectionAuthority({
         hosts: [
-          { hostId: active.hostId, kind: "remote", teamOwned: false },
-          { hostId: other.hostId, kind: "remote", teamOwned: false },
+          {
+            hostId: active.hostId,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
+          {
+            hostId: other.hostId,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
         ],
         savedPick: active.hostId,
       });
@@ -461,8 +471,18 @@ describe("<UserMenu /> host section", () => {
     act(() => {
       mountTestSelectionAuthority({
         hosts: [
-          { hostId: active.hostId, kind: "remote", teamOwned: false },
-          { hostId: other.hostId, kind: "remote", teamOwned: false },
+          {
+            hostId: active.hostId,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
+          {
+            hostId: other.hostId,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
         ],
         savedPick: active.hostId,
         readyComputers: [active.hostId],

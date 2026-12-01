@@ -182,6 +182,7 @@ function killHost(engine: SelectionAuthorityEngineImpl, hostId: string): void {
       hostId,
       attemptId: `kill-${i}`,
       outcome: "confirmed-refusal",
+      absentParkId: null,
       transportKind: "remote-relay",
       at: i,
     });
@@ -205,6 +206,7 @@ function reviveHost(
     hostId,
     attemptId: "revive",
     outcome: "success",
+    absentParkId: null,
     transportKind: "remote-relay",
     at: 0,
   });
@@ -303,7 +305,14 @@ describe("mountSelectionAuthorityBridge", () => {
   it("(a) pushes a kernel snapshot's effectiveHostId into the store", async () => {
     const authority = buildAuthority({
       localHostId: "L",
-      hosts: [{ hostId: "L", kind: "local", teamOwned: false }],
+      hosts: [
+        {
+          hostId: "L",
+          kind: "local",
+          teamOwned: false,
+          route: "direct",
+        },
+      ],
       identityKey: "acct-1",
     });
     const kernel = await startKernel(authority.client);
@@ -339,8 +348,18 @@ describe("mountSelectionAuthorityBridge", () => {
     const authority = buildAuthority({
       localHostId: "L",
       hosts: [
-        { hostId: "L", kind: "local", teamOwned: false },
-        { hostId: "P", kind: "remote", teamOwned: false },
+        {
+          hostId: "L",
+          kind: "local",
+          teamOwned: false,
+          route: "direct",
+        },
+        {
+          hostId: "P",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
       ],
       identityKey: "acct-1",
       seedPreferred: "P",
@@ -370,8 +389,18 @@ describe("mountSelectionAuthorityBridge", () => {
     const authority = buildAuthority({
       localHostId: "L",
       hosts: [
-        { hostId: "L", kind: "local", teamOwned: false },
-        { hostId: "P", kind: "remote", teamOwned: false },
+        {
+          hostId: "L",
+          kind: "local",
+          teamOwned: false,
+          route: "direct",
+        },
+        {
+          hostId: "P",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
       ],
       identityKey: "acct-1",
     });
@@ -455,9 +484,19 @@ describe("mountSelectionAuthorityBridge", () => {
     trackSpy.mockClear();
     const g4CountBeforeFleetShift = g4Events.length;
     authority.fleet.publish(0, "L", [
-      { hostId: "L", kind: "local", teamOwned: false },
-      { hostId: "P", kind: "remote", teamOwned: false },
-      { hostId: "Q", kind: "remote", teamOwned: false },
+      { hostId: "L", kind: "local", teamOwned: false, route: "direct" },
+      {
+        hostId: "P",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
+      {
+        hostId: "Q",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
     ]);
     await flushMicrotasks();
     expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe("P");
@@ -488,8 +527,18 @@ describe("mountSelectionAuthorityBridge", () => {
     const authority = buildAuthority({
       localHostId: "L",
       hosts: [
-        { hostId: "L", kind: "local", teamOwned: false },
-        { hostId: "P", kind: "remote", teamOwned: false },
+        {
+          hostId: "L",
+          kind: "local",
+          teamOwned: false,
+          route: "direct",
+        },
+        {
+          hostId: "P",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
       ],
       identityKey: "acct-1",
     });
@@ -718,8 +767,18 @@ describe("mountSelectionAuthorityBridge", () => {
       const authority = buildAuthority({
         localHostId: null,
         hosts: [
-          { hostId: "candidate", kind: "remote", teamOwned: false },
-          { hostId: "target", kind: "remote", teamOwned: false },
+          {
+            hostId: "candidate",
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
+          {
+            hostId: "target",
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
         ],
         identityKey: "acct-pool-narration",
         poolConfigured,
@@ -805,8 +864,18 @@ describe("mountSelectionAuthorityBridge", () => {
     const authority = buildAuthority({
       localHostId: null,
       hosts: [
-        { hostId: "candidate", kind: "remote", teamOwned: false },
-        { hostId: "target", kind: "remote", teamOwned: false },
+        {
+          hostId: "candidate",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+        {
+          hostId: "target",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
       ],
       identityKey: "acct-pool-recovery",
       poolConfigured: true,
@@ -866,7 +935,14 @@ describe("mountSelectionAuthorityBridge", () => {
   it("(f) dispose unsubscribes and resets the store", async () => {
     const authority = buildAuthority({
       localHostId: "L",
-      hosts: [{ hostId: "L", kind: "local", teamOwned: false }],
+      hosts: [
+        {
+          hostId: "L",
+          kind: "local",
+          teamOwned: false,
+          route: "direct",
+        },
+      ],
       identityKey: "acct-1",
     });
     const pushes = subscribeEffectiveHostIdPushes();
@@ -886,8 +962,13 @@ describe("mountSelectionAuthorityBridge", () => {
     // move the store again.
     const pushesAtDispose = pushes.calls.length;
     authority.fleet.publish(0, "L", [
-      { hostId: "L", kind: "local", teamOwned: false },
-      { hostId: "M", kind: "remote", teamOwned: false },
+      { hostId: "L", kind: "local", teamOwned: false, route: "direct" },
+      {
+        hostId: "M",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay",
+      },
     ]);
     await flushMicrotasks();
     expect(pushes.calls.length).toBe(pushesAtDispose);

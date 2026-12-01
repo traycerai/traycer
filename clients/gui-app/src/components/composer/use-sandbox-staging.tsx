@@ -65,7 +65,7 @@ import {
   stageGrowth,
   stageNeedsCredits,
   stagePrice,
-  stageProviderFor,
+  stageProviderForShape,
   type ConsequencesInput,
   type TeamBalanceMc,
   type StageAudience,
@@ -387,7 +387,7 @@ export function useSandboxStaging(input: {
           stageConfigurationKey(facts.configuration)
       )
         return true;
-      const provider = stageProviderFor(catalogue, facts.shape.os);
+      const provider = stageProviderForShape(catalogue, facts.shape);
       placeNew({
         kind: "new",
         configuration: facts.configuration,

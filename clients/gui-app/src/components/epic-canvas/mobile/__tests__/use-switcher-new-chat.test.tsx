@@ -276,7 +276,14 @@ describe("useSwitcherNewChat", () => {
 
   it("keeps the phone New chat button disabled on the pool until the pinned placement is ready, then creates on that computer", async () => {
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: HOST_ID, kind: "remote", teamOwned: true }],
+      hosts: [
+        {
+          hostId: HOST_ID,
+          kind: "remote",
+          teamOwned: true,
+          route: "relay" as const,
+        },
+      ],
     });
     render(<NewChatButtonHarness />);
 

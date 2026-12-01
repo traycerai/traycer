@@ -1442,7 +1442,9 @@ describe("The MCP servers page", () => {
       });
       const hostId = mockLocalHostEntry.hostId;
       mountTestSelectionAuthority({
-        hosts: [{ hostId, kind: "local", teamOwned: false }],
+        hosts: [
+          { hostId, kind: "local", teamOwned: false, route: "relay" as const },
+        ],
         localHostId: hostId,
         readyComputers: [hostId],
         pool: "disabled",

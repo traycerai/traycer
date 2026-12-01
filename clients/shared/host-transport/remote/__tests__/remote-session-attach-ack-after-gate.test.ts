@@ -614,6 +614,12 @@ class RecordingEvidence<
   reportDialRefusal(): void {
     this.refusals.push(Date.now());
   }
+
+  reportDialHostAbsent(): void {
+    this.refusals.push(Date.now());
+  }
+
+  reportHostAbsenceEnded(): void {}
 }
 
 type Session = RemoteSession<VersionedRpcRegistry, VersionedStreamRpcRegistry>;

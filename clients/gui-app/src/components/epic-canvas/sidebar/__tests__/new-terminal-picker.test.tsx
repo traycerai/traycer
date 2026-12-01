@@ -505,7 +505,14 @@ describe("<NewTerminalPicker />", () => {
 
   it("keeps New terminal enabled on the pool while a retained stage can take it", () => {
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: SANDBOX_HOST, kind: "sandbox", teamOwned: false }],
+      hosts: [
+        {
+          hostId: SANDBOX_HOST,
+          kind: "sandbox",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
     });
     authority.goCold(SANDBOX_HOST);
 
@@ -552,7 +559,14 @@ describe("<NewTerminalPicker />", () => {
 
   it("opens and launches when a computer serves with no New sandbox rows", () => {
     mountTestSelectionAuthority({
-      hosts: [{ hostId: "host-1", kind: "remote", teamOwned: false }],
+      hosts: [
+        {
+          hostId: "host-1",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
       readyComputers: ["host-1"],
     });
     const tabId = openPicker();
@@ -570,7 +584,14 @@ describe("<NewTerminalPicker />", () => {
 
   it("opens and launches on a ready team computer while the pool serves", () => {
     mountTestSelectionAuthority({
-      hosts: [{ hostId: "host-1", kind: "remote", teamOwned: true }],
+      hosts: [
+        {
+          hostId: "host-1",
+          kind: "remote",
+          teamOwned: true,
+          route: "relay" as const,
+        },
+      ],
       readyComputers: ["host-1"],
     });
     hostOptionsInputs.hosts = [teamComputerOption("host-1", "Alpha terminal")];
@@ -596,7 +617,14 @@ describe("<NewTerminalPicker />", () => {
 
   it("offers only directory computers when the pool serves the picker", () => {
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: "host-1", kind: "remote", teamOwned: true }],
+      hosts: [
+        {
+          hostId: "host-1",
+          kind: "remote",
+          teamOwned: true,
+          route: "relay" as const,
+        },
+      ],
       readyComputers: ["host-1"],
     });
     expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
@@ -615,7 +643,14 @@ describe("<NewTerminalPicker />", () => {
 
   it("keeps a ready Team pin selected when the terminal picker opens", () => {
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: "host-1", kind: "remote", teamOwned: true }],
+      hosts: [
+        {
+          hostId: "host-1",
+          kind: "remote",
+          teamOwned: true,
+          route: "relay" as const,
+        },
+      ],
       readyComputers: ["host-1"],
     });
     expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
@@ -643,8 +678,18 @@ describe("<NewTerminalPicker />", () => {
   it("wakes an offered stopped sandbox from the desktop picker and launches after it is ready", () => {
     const authority = mountTestSelectionAuthority({
       hosts: [
-        { hostId: "host-1", kind: "remote", teamOwned: false },
-        { hostId: SANDBOX_HOST, kind: "sandbox", teamOwned: false },
+        {
+          hostId: "host-1",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+        {
+          hostId: SANDBOX_HOST,
+          kind: "sandbox",
+          teamOwned: false,
+          route: "relay" as const,
+        },
       ],
     });
     authority.goCold("host-1");
@@ -685,7 +730,14 @@ describe("<NewTerminalPicker />", () => {
 
   it("does not open from an enabled trigger after the last offered host is removed before render", () => {
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: SANDBOX_HOST, kind: "sandbox", teamOwned: false }],
+      hosts: [
+        {
+          hostId: SANDBOX_HOST,
+          kind: "sandbox",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
     });
     authority.goCold(SANDBOX_HOST);
 
@@ -927,7 +979,14 @@ describe("<NewTerminalPicker />", () => {
       refetch: retryBindings,
     };
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: "host-1", kind: "remote", teamOwned: false }],
+      hosts: [
+        {
+          hostId: "host-1",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
       savedPick: "host-1",
       readyComputers: ["host-1"],
     });

@@ -702,7 +702,14 @@ function KeyedLandingComposerHarness(): ReactElement {
 describe("landing paste lifecycle (real draft-runtime registry + keyed LandingComposer)", () => {
   it("replaces the ordinary composer on the pool and restores its persisted draft when a computer is ready", async () => {
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: "host-test", kind: "remote", teamOwned: false }],
+      hosts: [
+        {
+          hostId: "host-test",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
       savedPick: "host-test",
       readyComputers: ["host-test"],
     });

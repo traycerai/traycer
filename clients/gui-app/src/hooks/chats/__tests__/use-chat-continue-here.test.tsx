@@ -309,8 +309,18 @@ describe("useChatContinueHere answers", () => {
   it("continues the same chat from the pool to its ready team owner without transferring a draft", async () => {
     mountTestSelectionAuthority({
       hosts: [
-        { hostId: SOURCE_HOST_ID, kind: "remote", teamOwned: false },
-        { hostId: TARGET_HOST_ID, kind: "remote", teamOwned: true },
+        {
+          hostId: SOURCE_HOST_ID,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+        {
+          hostId: TARGET_HOST_ID,
+          kind: "remote",
+          teamOwned: true,
+          route: "relay" as const,
+        },
       ],
       savedPick: SOURCE_HOST_ID,
       readyComputers: [TARGET_HOST_ID],

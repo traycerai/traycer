@@ -465,6 +465,7 @@ function loseAuthorityPeer(
       hostId,
       attemptId: `${hostId}-failure-${String(attempt)}`,
       outcome: "confirmed-refusal",
+      absentParkId: null,
       transportKind: "remote-relay",
       at: authority.clock.now(),
     });

@@ -87,6 +87,14 @@ export class PoolSessionPresence implements RemoteSessionEvidence<"pool-direct">
     // does.
   }
 
+  reportDialHostAbsent(): void {
+    // A refusal like any other here: the episode bound ends a drain.
+  }
+
+  reportHostAbsenceEnded(): void {
+    // Nothing here acted on the absence.
+  }
+
   reportDialIndeterminate(): void {
     // Says nothing about the pool.
   }

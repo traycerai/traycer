@@ -67,17 +67,24 @@ const PERSONAL_SANDBOX = {
   hostId: NEW_HOST_ID,
   kind: "sandbox",
   teamOwned: false,
+  route: "relay" as const,
 } as const;
-const TEAM_SANDBOX = { ...PERSONAL_SANDBOX, teamOwned: true };
+const TEAM_SANDBOX = {
+  ...PERSONAL_SANDBOX,
+  teamOwned: true,
+  route: "relay" as const,
+};
 const ORIGIN_COMPUTER = {
   hostId: "origin-computer",
   kind: "remote",
   teamOwned: false,
+  route: "relay" as const,
 } as const;
 const COMPETING_COMPUTER = {
   hostId: "other-computer",
   kind: "remote",
   teamOwned: false,
+  route: "relay" as const,
 } as const;
 let authority: SelectionAuthorityFixture;
 
@@ -700,6 +707,7 @@ describe("PoolComposerActions", () => {
         hostId: "current-computer",
         kind: "remote",
         teamOwned: false,
+        route: "relay" as const,
       } as const;
       authority.publishFleet([currentComputer, PERSONAL_SANDBOX], null);
       await authority.activate("current-computer");
@@ -1132,7 +1140,12 @@ describe("PoolComposerActions", () => {
     async ({ status, code, copy }) => {
       authority = mountTestSelectionAuthority({
         hosts: [
-          { hostId: "current-computer", kind: "remote", teamOwned: false },
+          {
+            hostId: "current-computer",
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
         ],
         savedPick: "current-computer",
         readyComputers: ["current-computer"],
@@ -1341,7 +1354,12 @@ describe("PoolComposerActions", () => {
       authority.publishFleet(
         [
           PERSONAL_SANDBOX,
-          { hostId: "later-computer", kind: "remote", teamOwned: false },
+          {
+            hostId: "later-computer",
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
         ],
         null,
       );

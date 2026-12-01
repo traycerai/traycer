@@ -8,9 +8,10 @@ import {
   type ReactNode,
 } from "react";
 import { AlertTriangle } from "lucide-react";
-import type {
-  ProviderCliState,
-  ProviderProfile,
+import {
+  PROVIDERS_LISTED_SIGN_IN_START_MINOR,
+  type ProviderCliState,
+  type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -44,6 +45,7 @@ import { CredentialRefusalNote } from "@/components/providers/credential-refusal
 import type { CachedProviderProfilesReader } from "@/hooks/providers/use-cached-providers-list";
 import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
+import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
   ADD_AS_NEW_PROFILE_TEXT,
@@ -57,6 +59,7 @@ function noop(): void {}
 interface ProviderProfileReauthPanelProps {
   readonly state: ProviderCliState;
   readonly profile: ProviderProfile;
+  readonly recordEnvironmentId?: string | null;
   readonly isLocalHost: boolean;
   /** Settles a reconnect of the SAME account without the acknowledgment card.
    *  The profile is already authenticated and persisted by the time the flow
@@ -90,6 +93,7 @@ export interface ReauthSignInOutcomes {
 export function ProviderProfileReauthPanel({
   state,
   profile,
+  recordEnvironmentId,
   isLocalHost,
   onSameAccountReconnected,
   onCancel,
@@ -125,8 +129,15 @@ export function ProviderProfileReauthPanel({
   // its account" (which would flip its own copy the instant it succeeded).
   // Freeze the row as it was on entry; it is the only record of who this
   // profile was when the user started, and everything below wants exactly it.
-  const [entryProfile] = useState(profile);
+  const [{ profile: entryProfile, environmentId }] = useState(() => ({
+    profile,
+    environmentId: recordEnvironmentId ?? null,
+  }));
   const supportsLoginOwnership = useProvidersLoginOwnership();
+  const loginVersion = readHostMethodSchemaVersion(
+    signInHostId,
+    "providers.startLogin",
+  );
   const hostBlock = providerHostBlock(state, "sign-in");
   const profileOutcomes =
     signInOutcomes === null ? null : signInOutcomes.reader;
@@ -137,6 +148,11 @@ export function ProviderProfileReauthPanel({
       mode: "reauth",
       providerId: state.providerId,
       existingProfileId: entryProfile.profileId,
+      listedEnvironmentId:
+        loginVersion?.major === 1 &&
+        loginVersion.minor >= PROVIDERS_LISTED_SIGN_IN_START_MINOR
+          ? environmentId
+          : null,
       loginCapability: state.loginCapability,
       startLogin,
       awaitLogin,

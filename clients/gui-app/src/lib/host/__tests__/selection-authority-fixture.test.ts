@@ -22,7 +22,14 @@ it("waits for an explicit discovery answer before serving an empty fleet from th
 it("rejects a seed fleet before discovery has answered", () => {
   expect(() =>
     mountTestSelectionAuthority({
-      hosts: [{ hostId: "computer-a", kind: "remote", teamOwned: false }],
+      hosts: [
+        {
+          hostId: "computer-a",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
       discovery: "pending",
     }),
   ).toThrow("Pending discovery requires an empty fleet and no local host");
@@ -33,6 +40,7 @@ it("keeps the reserved pool outside computer inputs and requires a pool address"
     hostId: POOL_HOST_ID,
     kind: "remote",
     teamOwned: false,
+    route: "relay" as const,
   } as const;
   const reservedIdMessage =
     "The reserved pool id is a serving peer, never a computer";

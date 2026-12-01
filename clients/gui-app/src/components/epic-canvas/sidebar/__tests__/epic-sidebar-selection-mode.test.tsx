@@ -2164,7 +2164,14 @@ describe("epic sidebar selection mode", () => {
     };
     testState.records = [{ ...recordFromNode(agent), hostId: "host-B" }];
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: "host-B", kind: "remote", teamOwned: true }],
+      hosts: [
+        {
+          hostId: "host-B",
+          kind: "remote",
+          teamOwned: true,
+          route: "relay" as const,
+        },
+      ],
     });
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -2206,7 +2213,14 @@ describe("epic sidebar selection mode", () => {
       };
       testState.records = [{ ...recordFromNode(agent), hostId: "host-B" }];
       const authority = mountTestSelectionAuthority({
-        hosts: [{ hostId: "host-B", kind: "remote", teamOwned: true }],
+        hosts: [
+          {
+            hostId: "host-B",
+            kind: "remote",
+            teamOwned: true,
+            route: "relay" as const,
+          },
+        ],
         readyComputers: ["host-B"],
       });
 
@@ -2248,7 +2262,14 @@ describe("epic sidebar selection mode", () => {
     };
     testState.records = [{ ...recordFromNode(agent), hostId: "host-B" }];
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: "host-B", kind: "remote", teamOwned: false }],
+      hosts: [
+        {
+          hostId: "host-B",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
       readyComputers: ["host-B"],
     });
 
@@ -2971,7 +2992,14 @@ describe("epic sidebar selection mode", () => {
       seedChatTree();
       testState.rowHostId = "host-B";
       const authority = mountTestSelectionAuthority({
-        hosts: [{ hostId: "host-B", kind: "remote", teamOwned: false }],
+        hosts: [
+          {
+            hostId: "host-B",
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
+        ],
       });
 
       render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);

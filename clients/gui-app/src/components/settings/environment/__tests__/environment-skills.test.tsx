@@ -410,7 +410,9 @@ describe("The Skills page", () => {
     it("redials the computer the skill's files were read from when that read never reached it", async () => {
       const hostId = mockLocalHostEntry.hostId;
       mountTestSelectionAuthority({
-        hosts: [{ hostId, kind: "local", teamOwned: false }],
+        hosts: [
+          { hostId, kind: "local", teamOwned: false, route: "relay" as const },
+        ],
         localHostId: hostId,
         readyComputers: [hostId],
         pool: "disabled",

@@ -1305,7 +1305,14 @@ describe("sidebar row first-use overlays", () => {
       .getState()
       .applyTuiAgentRecords([registryAgentRow("host-agent")], null);
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: "host-agent", kind: "remote", teamOwned: true }],
+      hosts: [
+        {
+          hostId: "host-agent",
+          kind: "remote",
+          teamOwned: true,
+          route: "relay" as const,
+        },
+      ],
     });
     render(
       <QueryClientProvider client={new QueryClient()}>

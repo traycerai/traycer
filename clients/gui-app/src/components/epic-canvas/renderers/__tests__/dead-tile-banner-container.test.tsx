@@ -117,6 +117,7 @@ const WINDOW_COMPUTER = {
   hostId: "host-test",
   kind: "remote",
   teamOwned: false,
+  route: "relay" as const,
 } as const;
 const cloneTargetState = vi.hoisted(() => ({
   client: null as {
@@ -670,7 +671,12 @@ describe("ChatDeadTileBannerContainer - pooled team Continue action", () => {
     const authority = mountTestSelectionAuthority({
       hosts: [
         WINDOW_COMPUTER,
-        { hostId: "team-host", kind: "remote", teamOwned: true },
+        {
+          hostId: "team-host",
+          kind: "remote",
+          teamOwned: true,
+          route: "relay" as const,
+        },
       ],
       readyComputers: [WINDOW_COMPUTER.hostId, "team-host"],
     });

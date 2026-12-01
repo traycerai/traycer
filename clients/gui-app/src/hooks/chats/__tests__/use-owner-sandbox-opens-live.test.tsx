@@ -339,6 +339,7 @@ function publishDeadOwnerLeaseFromAuthority(ownerHostId: string): void {
       hostId: ownerHostId,
       attemptId: `owner-chat-open-refusal-${attempt}`,
       outcome: "confirmed-refusal",
+      absentParkId: null,
       transportKind: "remote-relay",
       at: clock.now(),
     });

@@ -419,7 +419,14 @@ describe("Settings entry host resolution", () => {
     harness.hosts = [target];
     harness.activeHostId = target.hostId;
     mountTestSelectionAuthority({
-      hosts: [{ hostId: target.hostId, kind: "remote", teamOwned: false }],
+      hosts: [
+        {
+          hostId: target.hostId,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
       savedPick: target.hostId,
       readyComputers: [target.hostId],
       pool: "disabled",
@@ -941,7 +948,14 @@ describe("Settings entry host resolution", () => {
     harness.activeHostId = target.hostId;
     harness.defaultPick = PERSONAL_PICK;
     mountTestSelectionAuthority({
-      hosts: [{ hostId: target.hostId, kind: "remote", teamOwned: false }],
+      hosts: [
+        {
+          hostId: target.hostId,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
       savedPick: target.hostId,
       readyComputers: [target.hostId],
       pool: "disabled",

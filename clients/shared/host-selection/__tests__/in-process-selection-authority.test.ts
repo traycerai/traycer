@@ -92,6 +92,7 @@ describe("in-process selection authority - end to end over a real engine", () =>
       hostId: "H",
       attemptId: "after-supersede",
       outcome: "success",
+      absentParkId: null,
       transportKind: "local-ws",
       at: 0,
     });

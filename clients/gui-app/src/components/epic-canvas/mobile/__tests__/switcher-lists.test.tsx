@@ -796,7 +796,14 @@ describe("<SwitcherAgentsList />", () => {
     });
     holder.newChatUnavailable = true;
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: ownerHostId, kind: "remote", teamOwned: false }],
+      hosts: [
+        {
+          hostId: ownerHostId,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
     });
 
     render(<SwitcherAgentsList {...PROPS} />);

@@ -1538,7 +1538,14 @@ describe("useHistoryQuery", () => {
     settleProcessHostRpcTierPlan(poolEntry);
     const contextHostId = "history-context-computer";
     const authority = mountTestSelectionAuthority({
-      hosts: [{ hostId: contextHostId, kind: "local", teamOwned: false }],
+      hosts: [
+        {
+          hostId: contextHostId,
+          kind: "local",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
       localHostId: contextHostId,
       readyComputers: [contextHostId],
     });

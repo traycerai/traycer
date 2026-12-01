@@ -530,7 +530,14 @@ describe("useLandingComposerActions", () => {
     // Pre-created drafts read the real composer host snapshot. Match the
     // mocked client's host so they inherit the workspace/settings fixtures.
     mountTestSelectionAuthority({
-      hosts: [{ hostId: TEST_HOST_ID, kind: "remote", teamOwned: false }],
+      hosts: [
+        {
+          hostId: TEST_HOST_ID,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
       readyComputers: [TEST_HOST_ID],
       pool: "disabled",
     });

@@ -70,6 +70,26 @@ export interface TransportEvidenceReporter {
     attemptId: string,
     transportKind: SelectionTransportKind,
   ): void;
+  /**
+   * A refusal the relay gave by saying no leg for the host is attached at
+   * all: the host is not connected, as opposed to connected and refusing.
+   * `parkId` names the parked connection that got the answer.
+   */
+  reportDialHostAbsent(
+    hostId: string,
+    attemptId: string,
+    parkId: string,
+    transportKind: SelectionTransportKind,
+  ): void;
+  /**
+   * The parked connection `parkId` is gone; it is no longer watching for the
+   * host to attach.
+   */
+  reportHostAbsenceEnded(
+    hostId: string,
+    parkId: string,
+    transportKind: SelectionTransportKind,
+  ): void;
   /** A dial that ran out of time without an answer. Death evidence. */
   reportDialTimeout(
     hostId: string,
@@ -124,6 +144,8 @@ export const NO_TRANSPORT_EVIDENCE: TransportEvidenceReporter = {
   sessionLost: () => undefined,
   reportDialSuccess: () => undefined,
   reportDialRefusal: () => undefined,
+  reportDialHostAbsent: () => undefined,
+  reportHostAbsenceEnded: () => undefined,
   reportDialTimeout: () => undefined,
   reportDialIndeterminate: () => undefined,
   reportCompatVerdict: () => undefined,
@@ -408,6 +430,23 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     transportKind: SelectionTransportKind,
   ): void {
     this.target?.reportDialRefusal(hostId, attemptId, transportKind);
+  }
+
+  reportDialHostAbsent(
+    hostId: string,
+    attemptId: string,
+    parkId: string,
+    transportKind: SelectionTransportKind,
+  ): void {
+    this.target?.reportDialHostAbsent(hostId, attemptId, parkId, transportKind);
+  }
+
+  reportHostAbsenceEnded(
+    hostId: string,
+    parkId: string,
+    transportKind: SelectionTransportKind,
+  ): void {
+    this.target?.reportHostAbsenceEnded(hostId, parkId, transportKind);
   }
 
   reportDialTimeout(

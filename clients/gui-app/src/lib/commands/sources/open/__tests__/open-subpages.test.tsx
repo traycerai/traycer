@@ -900,6 +900,7 @@ const DEFAULT_COMPUTER = {
   hostId: "default-host",
   kind: "remote",
   teamOwned: false,
+  route: "relay" as const,
 } as const;
 
 function mountDefaultComputer() {
@@ -1408,7 +1409,14 @@ describe("Terminals opener sub-page", () => {
 
   it("opens and launches a terminal on a ready team computer while the pool serves", () => {
     mountTestSelectionAuthority({
-      hosts: [{ hostId: "terminal-host", kind: "remote", teamOwned: true }],
+      hosts: [
+        {
+          hostId: "terminal-host",
+          kind: "remote",
+          teamOwned: true,
+          route: "relay" as const,
+        },
+      ],
       readyComputers: ["terminal-host"],
     });
     extraHostsMock.options = [
@@ -1593,7 +1601,12 @@ describe("Terminals opener sub-page", () => {
       if (onPool) {
         const authority = mountTestSelectionAuthority({
           hosts: [
-            { hostId: "sleeping-host", kind: "sandbox", teamOwned: false },
+            {
+              hostId: "sleeping-host",
+              kind: "sandbox",
+              teamOwned: false,
+              route: "relay" as const,
+            },
           ],
         });
         authority.goCold("sleeping-host");
@@ -2307,7 +2320,14 @@ describe("Browser opener sub-page", () => {
       browserLifecycleMock.current = lifecycle;
       browserInventoryReadyMock.current = inventoryReady;
       const authority = mountTestSelectionAuthority({
-        hosts: [{ hostId: "browser-host", kind: "remote", teamOwned: false }],
+        hosts: [
+          {
+            hostId: "browser-host",
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
+        ],
         savedPick: "browser-host",
         readyComputers: ["browser-host"],
       });

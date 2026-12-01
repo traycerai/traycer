@@ -57,9 +57,8 @@ jobs:
         env:
           # A dedicated bot token makes the generated PR trigger CI —
           # GITHUB_TOKEN-authored pushes/PRs never start workflow runs (GitHub
-          # restriction). Falls back to GITHUB_TOKEN when the secret is unset:
-          # the PR still opens, but its checks must be started manually
-          # (re-run from the UI or push to the bot branch).
+          # restriction). If the secret is unset, restore the bot token so
+          # future generated PRs receive their automatic checks.
           GH_TOKEN: ${{ secrets.TRAYCER_RELEASE_BOT_TOKEN || secrets.GITHUB_TOKEN }}
         shell: bash
         run: |

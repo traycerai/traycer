@@ -91,7 +91,12 @@ describe("computer-only Retry controls on a cold pool", () => {
       const onRetry = vi.fn<() => Promise<void>>(() => Promise.resolve());
       const authority = mountTestSelectionAuthority({
         hosts: [
-          { hostId: hostContext.hostId, kind: "remote", teamOwned: false },
+          {
+            hostId: hostContext.hostId,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
         ],
       });
       const view = render(renderControl(onRetry));

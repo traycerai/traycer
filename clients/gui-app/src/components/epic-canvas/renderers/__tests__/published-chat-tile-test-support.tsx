@@ -1733,6 +1733,7 @@ export function mountPublishedChatCanvas() {
         hostId: OWNER_NODE.hostId,
         attemptId: `canvas-owner-refusal-${attempt}`,
         outcome: "confirmed-refusal",
+        absentParkId: null,
         transportKind: "remote-relay",
         at,
       });
