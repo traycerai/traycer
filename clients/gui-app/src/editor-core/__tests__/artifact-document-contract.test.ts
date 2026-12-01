@@ -104,7 +104,6 @@ describe("the editor schema against the host's document contract", () => {
       "editor attribute tableCell.align",
       "editor attribute tableHeader.align",
       "host attribute uiPreviewBlock.isCompleteHtml",
-      "host node mention",
       "editor attribute link.rel",
       "editor attribute link.class",
       "editor attribute link.title",
