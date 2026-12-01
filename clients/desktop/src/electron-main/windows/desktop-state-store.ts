@@ -99,6 +99,8 @@ export class DesktopStateStore {
   };
   /** Set while the file on disk holds windows this process could not read. */
   private unread: UnreadChanges | null = null;
+  /** Whether the windows served are the file's; see `loadedAuthoritatively`. */
+  private authoritative = false;
   private dirty = false;
   private queued: Array<PromiseWithResolvers<void>> = [];
   private inFlight: Promise<void> | null = null;
@@ -117,8 +119,10 @@ export class DesktopStateStore {
     switch (read.kind) {
       case "payload":
         this.payload = read.payload;
+        this.authoritative = true;
         break;
       case "missing":
+        this.authoritative = true;
         break;
       case "unparsable":
         if (!(await this.setAside())) this.unread = emptyUnreadChanges();
@@ -131,6 +135,16 @@ export class DesktopStateStore {
         this.unread = emptyUnreadChanges();
         break;
     }
+  }
+
+  /**
+   * Whether the window snapshots this store serves are the file's: `false`
+   * before `load` finishes, while a file that could not be read waits for a
+   * reread, and for the rest of a launch that set an unparsable file aside
+   * and serves no windows in its place.
+   */
+  loadedAuthoritatively(): boolean {
+    return this.authoritative;
   }
 
   getWindowSnapshots(): Readonly<Record<string, PerWindowSnapshot>> {
@@ -322,6 +336,7 @@ export class DesktopStateStore {
   private async mergeUnreadFile(changes: UnreadChanges): Promise<void> {
     const read = await this.readFileState();
     let disk: DesktopStatePayload;
+    let authoritative = true;
     switch (read.kind) {
       case "payload":
         disk = read.payload;
@@ -336,6 +351,7 @@ export class DesktopStateStore {
           );
         }
         disk = { version: DESKTOP_STATE_VERSION, windows: {}, ownership: [] };
+        authoritative = false;
         break;
       case "error":
         throw read.error;
@@ -360,6 +376,7 @@ export class DesktopStateStore {
       : disk.ownership;
     this.payload = { version: DESKTOP_STATE_VERSION, windows, ownership };
     this.unread = null;
+    this.authoritative = authoritative;
     this.logger.warn(
       "[desktop-state] read the state file again and kept its windows",
       {

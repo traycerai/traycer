@@ -9,6 +9,11 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { initLogger, log } from "../app/logger";
+import {
+  DRAFT_IMAGES_DIRECTORY_NAME,
+  DraftImageStore,
+  hexHashesIn,
+} from "../draft-images/draft-image-store";
 import { admitClientProcess } from "@traycer-clients/shared/host-lock/data-migration-admission";
 import { MigrationAdmissionError } from "@traycer/protocol/config/data-migration-admission";
 import {
@@ -726,6 +731,18 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     readAccountRetirements: () => authTokenStore.readAccountRetirements(),
   });
   await desktopStateService.load();
+  const draftImageStore = new DraftImageStore({
+    directory: join(
+      app.getPath("userData"),
+      DESKTOP_STATE_DIRECTORY_NAME,
+      DRAFT_IMAGES_DIRECTORY_NAME,
+    ),
+    logger: log,
+  });
+  // A store that could not load serves puts and reads and collects nothing.
+  await draftImageStore.load().catch((error: unknown) => {
+    log.warn("[draft-images] could not load the store", { error });
+  });
 
   const launchDisplay =
     readResolutionTestDisplay(process.env) ??
@@ -862,6 +879,17 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
 
   const ownership = new EpicWindowOwnership(desktopStateStore);
   const perWindowState = new PerWindowState(desktopStateStore);
+  // Every window's landing drafts and canvases, as main holds them and as the
+  // file has them: never narrower than either.
+  draftImageStore.registerPersistedImageRootSource(() => {
+    if (!desktopStateStore.loadedAuthoritatively()) {
+      throw new Error("desktop-windows.json has not loaded authoritatively");
+    }
+    const roots = new Set<string>();
+    hexHashesIn(perWindowState.allSnapshots(), roots);
+    hexHashesIn(desktopStateStore.getWindowSnapshots(), roots);
+    return roots;
+  });
   // The person's host-only tokens, in the file beside the credentials file and
   // written under its lock. Main is the only writer on this machine's desktop.
   const hostTokens = createHostTokenSource({
@@ -1054,6 +1082,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     desktopStateAdmissions.dispose();
   });
   bridge.installDesktopState(desktopStateService, desktopStateAdmissions);
+  bridge.installDraftImages(draftImageStore);
   // Before any window loads: the preload reads `localHostCapability`
   // synchronously at load.
   bridge.installHostLifecycle(hostLifecycle, localHostCapability);

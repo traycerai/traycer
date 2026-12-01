@@ -82,11 +82,7 @@ describe("<BotMessageComposer /> and its draft on the device", () => {
 
     function signOut(): void {
       ui.rtl.act(() => {
-        ui.auth.useAuthStore.setState({
-          status: "signed-out",
-          profile: null,
-          contextMetadata: null,
-        });
+        ui.auth.useAuthStore.getState().setSignedOut();
       });
     }
 

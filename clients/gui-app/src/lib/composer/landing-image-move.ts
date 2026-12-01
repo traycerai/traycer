@@ -22,6 +22,10 @@
  * destination that crashed before adopting simply retries on its next launch -
  * the handoff DB is deleted only after an adoption pass ran.
  *
+ * Desktop has no handoff: every window reads the main process's store, and
+ * main seeds the destination's snapshot before it prunes the source's, so a
+ * stored snapshot roots the draft's images throughout the move.
+ *
  * The handoff DB is driven with RAW IndexedDB rather than `idb-keyval`
  * deliberately: `createStore` holds its connection open forever (no close is
  * exposed), and `indexedDB.deleteDatabase` BLOCKS until every connection to
@@ -35,6 +39,7 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
 import { getImageBytes, putImage } from "@/lib/composer/landing-image-store";
 import { PERSIST_PREFIX } from "@/lib/persist/keys";
 
@@ -145,6 +150,7 @@ export async function stageDraftImageHandoff(
   draftId: string,
   hashes: ReadonlyArray<string>,
 ): Promise<void> {
+  if (desktopDraftImages() !== null) return;
   const entries: Array<readonly [string, Uint8Array<ArrayBuffer>]> = [];
   for (const hash of hashes) {
     const bytes = await getImageBytes(hash);
@@ -175,6 +181,7 @@ export async function adoptDraftImageHandoff(
   draftId: string,
   hashes: ReadonlyArray<string>,
 ): Promise<void> {
+  if (desktopDraftImages() !== null) return;
   const missing: string[] = [];
   for (const hash of hashes) {
     if ((await getImageBytes(hash)) === undefined) missing.push(hash);
@@ -215,5 +222,6 @@ export async function adoptDraftImageHandoff(
 
 /** Source-side cleanup for a refused or failed move. */
 export function discardDraftImageHandoff(draftId: string): Promise<void> {
+  if (desktopDraftImages() !== null) return Promise.resolve();
   return deleteHandoffDb(draftId);
 }

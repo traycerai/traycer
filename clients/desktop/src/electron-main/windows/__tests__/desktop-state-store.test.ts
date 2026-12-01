@@ -263,8 +263,10 @@ describe("DesktopStateStore with a file it could not read", () => {
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();
     expect(store.getRestorableWindowEntries()).toEqual([]);
+    expect(store.loadedAuthoritatively()).toBe(false);
     const perWindowState = new PerWindowState(store);
     await afterBatch(perWindowState.update("window-c", {}));
+    expect(store.loadedAuthoritatively()).toBe(true);
     await afterBatch(
       perWindowState.update("window-c", {
         epicTabs: [{ id: "tab-c", epicId: "epic-a", name: "Charlie" }],
@@ -305,6 +307,8 @@ describe("DesktopStateStore with a file it could not read", () => {
     await writeFile(filePath, "{ not json");
     const store = new DesktopStateStore({ filePath, logger });
     await store.load();
+    // No windows are served in place of the set-aside file's.
+    expect(store.loadedAuthoritatively()).toBe(false);
     await afterBatch(
       store.setWindowSnapshot("window-a", snapshotWithTab("tab-a", "Alpha")),
     );
