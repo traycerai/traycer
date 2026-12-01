@@ -99,6 +99,8 @@ export interface OwnershipReceipt {
  */
 export interface RailFollowOwner {
   readonly hostId: string;
+  /** This app's own computer, whose id alone a re-enrolment replaces. */
+  readonly isLocalMachine: boolean;
   readonly act: number;
 }
 
@@ -136,7 +138,12 @@ export function HostOverviewSettingsCard(props: {
           status: props.status,
           version: statusVersion,
         });
-  useMatchEnvironmentRail(props.hostId, railPick, props.railFollowRef);
+  useMatchEnvironmentRail(
+    props.hostId,
+    props.isLocalMachine,
+    railPick,
+    props.railFollowRef,
+  );
   if (model.kind === "loading" || props.status === null) {
     return (
       <>
@@ -600,16 +607,25 @@ function railFollowKey(pick: EnvironmentPick): string {
 /**
  * The follow's owner for this host, counting the Overview's opening as an act
  * when this host's Overview has none yet: the Overview has just opened. A
- * host id that goes null and comes back as the same host is the same opening.
+ * host id that goes null and comes back as the same host is the same opening,
+ * and so is this computer's id replaced by a re-enrolment while its Overview
+ * stays open: only this computer's id is ever replaced.
  */
 function railFollowOwner(
   railFollowRef: RefObject<RailFollowOwner | null>,
   hostId: string,
+  isLocalMachine: boolean,
 ): RailFollowOwner {
   const held = railFollowRef.current;
   if (held !== null && held.hostId === hostId) return held;
+  if (held !== null && held.isLocalMachine && isLocalMachine) {
+    const replaced = { ...held, hostId };
+    railFollowRef.current = replaced;
+    return replaced;
+  }
   const opened = {
     hostId,
+    isLocalMachine,
     act: useSettingsEnvironmentPickStore.getState().startFollow(),
   };
   railFollowRef.current = opened;
@@ -625,6 +641,7 @@ function railFollowOwner(
  */
 function useMatchEnvironmentRail(
   hostId: string,
+  isLocalMachine: boolean,
   pick: EnvironmentPick | null,
   railFollowRef: RefObject<RailFollowOwner | null>,
 ): void {
@@ -638,13 +655,21 @@ function useMatchEnvironmentRail(
   const currentKey = railFollowKey(current);
   const held = useRef<string | null>(null);
   useEffect(() => {
-    const owner = railFollowOwner(railFollowRef, hostId);
+    const owner = railFollowOwner(railFollowRef, hostId, isLocalMachine);
     if (pick === null || nextKey === null) return;
     if (held.current === nextKey) return;
     held.current = nextKey;
     if (nextKey === currentKey) return;
     followPick(owner.act, pick);
-  }, [hostId, pick, nextKey, currentKey, followPick, railFollowRef]);
+  }, [
+    hostId,
+    isLocalMachine,
+    pick,
+    nextKey,
+    currentKey,
+    followPick,
+    railFollowRef,
+  ]);
 }
 
 /**
@@ -761,11 +786,11 @@ export function HostOverviewSettingsCardSlot(props: {
   // environment follow.
   const railFollowRef = useRef<RailFollowOwner | null>(null);
   const { hostId } = props;
-  const { shownFromRow } = props;
+  const { shownFromRow, isLocalMachine } = props;
   useEffect(() => {
     if (hostId !== null && !shownFromRow)
-      railFollowOwner(railFollowRef, hostId);
-  }, [hostId, shownFromRow]);
+      railFollowOwner(railFollowRef, hostId, isLocalMachine);
+  }, [hostId, shownFromRow, isLocalMachine]);
   if (hidden) return null;
   return (
     <HostOverviewSettingsCard

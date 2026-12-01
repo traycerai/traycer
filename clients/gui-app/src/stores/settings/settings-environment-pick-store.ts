@@ -28,7 +28,9 @@ import {
  * answer (a Host Overview following its computer, a Settings host entry)
  * counts the act that started it (`startFollow`) and writes (`followPick`)
  * only while no later act has happened, so any later act, choosing the same
- * row again included, stops it for good.
+ * row again included, stops it for good. A change of account stops every
+ * waiting write too (`endFollows`): a follow started under one sign-in never
+ * writes under another.
  */
 interface SettingsEnvironmentPickState {
   readonly pick: EnvironmentPick | null;
@@ -42,6 +44,8 @@ interface SettingsEnvironmentPickState {
   readonly startFollow: () => number;
   /** Writes only while `act` is still the newest act. */
   readonly followPick: (act: number, pick: EnvironmentPick | null) => void;
+  /** The account changed: no write waiting from before it may land. */
+  readonly endFollows: () => void;
   readonly setDefaultPick: (
     pick: EnvironmentPick,
     hostId: string | null,
@@ -63,6 +67,7 @@ export const useSettingsEnvironmentPickStore =
     },
     followPick: (act, pick) =>
       set((state) => (state.acts === act ? { pick } : state)),
+    endFollows: () => set((state) => ({ acts: state.acts + 1 })),
     setDefaultPick: (defaultPick, defaultHostId) =>
       set({ defaultPick, defaultHostId }),
   }));

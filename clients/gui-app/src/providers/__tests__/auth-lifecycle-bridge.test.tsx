@@ -40,6 +40,7 @@ import {
   openSandboxDetails,
   useSandboxDetailsStore,
 } from "@/stores/sandboxes/sandbox-details-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   requestSandboxesPageConfiguration,
   useSandboxesPageStore,
@@ -607,6 +608,31 @@ describe("<EpicSessionLifecycleBridge />", () => {
 
     expect(useSandboxDetailsStore.getState().sandboxId).toBeNull();
     expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
+  });
+
+  it("stops a Settings follow started under the outgoing account from writing the next account's pick", () => {
+    const pick = useSettingsEnvironmentPickStore.getState();
+    pick.setPick({ kind: "personal" });
+    const aliceFollow = pick.startFollow();
+
+    render(
+      <EpicSessionLifecycleBridge>
+        <div />
+      </EpicSessionLifecycleBridge>,
+    );
+
+    act(() => {
+      resetAuth("signed-in", "bob@example.com", "user-bob");
+    });
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .followPick(aliceFollow, { kind: "team", environmentId: "env-alice" });
+    });
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
   });
 
   it("drops the shared watch-host pick on sign-out", () => {

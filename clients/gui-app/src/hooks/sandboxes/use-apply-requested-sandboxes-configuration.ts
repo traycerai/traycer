@@ -31,7 +31,8 @@ function environmentPickFor(
 /**
  * Moves the Environment group's pick, which the page shows, to the
  * configuration a caller opened the page on, once that team's environment is
- * known. A team that never resolves leaves the pick where it is.
+ * known, as the act that opened it (`followPick`): a pick the person made
+ * meanwhile stays. A team that never resolves leaves the pick where it is.
  */
 export function useApplyRequestedSandboxesConfiguration(): void {
   const { configurations, complete } = useSandboxConfigurations();
@@ -41,7 +42,9 @@ export function useApplyRequestedSandboxesConfiguration(): void {
     const pick = environmentPickFor(requested, configurations);
     if (pick === null && !complete) return;
     if (pick !== null) {
-      useSettingsEnvironmentPickStore.getState().setPick(pick);
+      useSettingsEnvironmentPickStore
+        .getState()
+        .followPick(useSandboxesPageStore.getState().requestedAct, pick);
     }
     clearRequestedSandboxesConfiguration();
   }, [complete, configurations, requested]);
