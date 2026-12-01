@@ -1914,6 +1914,96 @@ describe("BrowserViewAgentFocus", () => {
     });
   });
 
+  it("lifts owner emulation after its tile becomes agent-driven without another input", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    h.focusTile("owner");
+    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+    await vi.waitFor(() => {
+      expect(
+        h.matching("owner", "Emulation.setFocusEmulationEnabled"),
+      ).toContainEqual({ enabled: true });
+    });
+
+    const ownerSession = h.owner.debugSession;
+    if (ownerSession === null) {
+      throw new Error("the owner hold did not create its debug session");
+    }
+    const agentLease = ownerSession.acquire();
+    h.owner.agentCdpLease = agentLease;
+    await agentLease.ready();
+
+    h.flush();
+    h.releaseMouseAnswers();
+    await pending;
+
+    const start = h.matching(
+      "owner",
+      "Emulation.setFocusEmulationEnabled",
+    ).length;
+    h.focus.navigationStarted(h.owner);
+    expect(
+      h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+    ).toEqual([{ enabled: false }]);
+  });
+
+  it("keeps a newer agent emulation record when an earlier enable rejects", async () => {
+    const h = new FocusHarness();
+    h.entry.debugSession = h.session;
+    let rejectFirstEnable!: (reason: Error) => void;
+    h.focusEmulationGate = new Promise<void>((_resolve, reject) => {
+      rejectFirstEnable = reject;
+    });
+    const pendingInput = h.dispatch(PRESS);
+    await vi.waitFor(() => {
+      expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual(
+        [{ enabled: true }],
+      );
+    });
+
+    h.focusEmulationGate = null;
+    h.focus.navigationStarted(h.entry);
+    h.focus.frameCommitted(h.entry, TILE_FRAME, true);
+    await vi.waitFor(() => {
+      expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual(
+        [{ enabled: true }, { enabled: false }, { enabled: true }],
+      );
+    });
+
+    rejectFirstEnable(new Error("the earlier enable failed"));
+    await pendingInput;
+    const start = h.matching(
+      "agent",
+      "Emulation.setFocusEmulationEnabled",
+    ).length;
+    h.focus.navigationStarted(h.entry);
+    expect(
+      h.matching("agent", "Emulation.setFocusEmulationEnabled").slice(start),
+    ).toEqual([{ enabled: false }]);
+  });
+
+  it("restores agent emulation after a navigation that began before its first input", async () => {
+    const h = new FocusHarness();
+    h.entry.debugSession = h.session;
+    h.focus.navigationStarted(h.entry);
+
+    await expect(h.dispatch(PRESS)).resolves.toEqual(MOUSE_OK);
+    expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual(
+      [],
+    );
+    expect(h.agentPress()).not.toBeNull();
+
+    h.focus.frameCommitted(h.entry, TILE_FRAME, true);
+    await vi.waitFor(() => {
+      expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual(
+        [{ enabled: true }],
+      );
+    });
+  });
+
   it("lifts owner tile focus emulation for navigation and restores it afterward", async () => {
     const h = new FocusHarness();
     h.holdDeliveries = true;
@@ -1953,8 +2043,10 @@ describe("BrowserViewAgentFocus", () => {
     await pending;
   });
 
-  it("does not send a focus emulation command when an un-emulated tab starts navigation", () => {
+  it("does not disable focus emulation on an attached but un-emulated tab", () => {
     const h = new FocusHarness();
+    h.ownerContents.debugger.attach("1.3");
+    expect(h.ownerContents.debugger.isAttached()).toBe(true);
     h.focus.navigationStarted(h.owner);
     expect(h.matching("owner", "Emulation.setFocusEmulationEnabled")).toEqual(
       [],
