@@ -453,6 +453,7 @@ function ProfileEditAccountSection(props: {
   readonly onCloseAfterSignIn: () => void;
   readonly onFinishSignIn: (profile: ProviderProfile) => void;
   readonly signInOutcomes: ReauthSignInOutcomes | null;
+  readonly recordEnvironmentId: string | null;
 }): ReactNode {
   if (props.switchingAccount) {
     return (
@@ -470,6 +471,7 @@ function ProfileEditAccountSection(props: {
             : props.onCancelSwitchingAccount
         }
         signInOutcomes={props.signInOutcomes}
+        recordEnvironmentId={props.recordEnvironmentId}
       />
     );
   }
@@ -1004,6 +1006,9 @@ export function ProfileEditDialog(props: {
       )}
 
       <ProfileEditAccountSection
+        recordEnvironmentId={
+          recordAccount ? (props.profileRecordsEnvironmentId ?? null) : null
+        }
         providerId={providerId}
         state={props.state}
         profile={props.profile}
